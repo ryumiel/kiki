@@ -1,12 +1,9 @@
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
-use ts_rs::TS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 // Native transport is macOS-only; retain modes in the all-platform DTO shape.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum ConversationMode {
     Dcs,
     General,
@@ -14,9 +11,8 @@ pub enum ConversationMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum TranscriptRole {
     Pilot,
     Rio,
@@ -25,16 +21,16 @@ pub enum TranscriptRole {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct TranscriptEntry {
     pub id: String,
-    #[cfg_attr(test, ts(inline))]
+    #[cfg_attr(feature = "typegen", ts(inline))]
     pub role: TranscriptRole,
     pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct ClientSnapshot {
     pub endpoint: String,
     pub service_ready: bool,
@@ -43,7 +39,7 @@ pub struct ClientSnapshot {
     pub input_ready: bool,
     pub output_ready: bool,
     pub core_ready: bool,
-    #[cfg_attr(test, ts(inline))]
+    #[cfg_attr(feature = "typegen", ts(inline))]
     pub conversation_mode: Option<ConversationMode>,
     pub core_applicable: Option<bool>,
     pub operation_active: bool,
@@ -54,7 +50,7 @@ pub struct ClientSnapshot {
     pub available_inputs: Vec<String>,
     pub available_outputs: Vec<String>,
     pub device_names: std::collections::BTreeMap<String, String>,
-    #[cfg_attr(test, ts(inline))]
+    #[cfg_attr(feature = "typegen", ts(inline))]
     pub transcript: Vec<TranscriptEntry>,
     pub observed_actions: Vec<String>,
     pub recovery: String,
@@ -63,7 +59,7 @@ pub struct ClientSnapshot {
 
 /// Identity of a native state observation. A change retires old callbacks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct NativeStateIdentity {
     pub target_id: String,
     pub worker_instance_id: String,
@@ -76,7 +72,7 @@ pub struct NativeStateIdentity {
 /// Acknowledges source registration after the UI listener is installed. This
 /// observation-only acknowledgement grants no device or conversation authority.
 #[derive(Clone, Debug, Serialize)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct NativeStateSubscription {
     pub identity: NativeStateIdentity,
 }
@@ -85,7 +81,7 @@ pub struct NativeStateSubscription {
 /// reads use this shape. Revisions compare only under identical
 /// identity. Exhaustion retires the identity before another publication.
 #[derive(Clone, Debug, Serialize)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct NativeStateEnvelope {
     pub identity: NativeStateIdentity,
     pub revision: u32,
@@ -95,13 +91,13 @@ pub struct NativeStateEnvelope {
 /// Unordered notifications carry no replacement state. Consumers coalesce a
 /// fresh query and retain dirty invalidations arriving during that query.
 #[derive(Clone, Debug, Serialize)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct NativeStateInvalidation {
     pub identity: NativeStateIdentity,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum NativeOwnedEffectKind {
     Start,
@@ -109,7 +105,7 @@ pub enum NativeOwnedEffectKind {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 #[serde(tag = "action", rename_all = "lowercase")]
 #[serde(deny_unknown_fields)]
 pub enum NativeOwnedEffectRequest {
@@ -118,9 +114,8 @@ pub enum NativeOwnedEffectRequest {
     Cleanup { token: String },
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
 #[derive(Serialize)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct NativeOwnedEffectReservation {
     pub token: String,
 }

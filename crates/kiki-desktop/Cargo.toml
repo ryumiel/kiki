@@ -32,6 +32,7 @@ default = ["vosk-recognition"]
 vosk-recognition = ["kiki-runtime/vosk-recognition"]
 
 [dependencies]
+kiki-desktop-contracts = { workspace = true }
 tauri = { version = "=2.12.0", features = [] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -78,4 +79,7 @@ windows = { version = "0.58", features = [
 [dev-dependencies]
 async-trait = { workspace = true }
 tempfile = "3"
+
+[target.'cfg(target_os = "ios")'.dev-dependencies]
+kiki-desktop-contracts = { workspace = true, features = ["typegen"] }
 ts-rs = "10"

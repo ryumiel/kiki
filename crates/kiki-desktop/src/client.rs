@@ -11,17 +11,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::State;
 
-mod contract_types;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-use contract_types::NativeOwnedEffectKind;
+use kiki_desktop_contracts::client::NativeOwnedEffectKind;
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
-pub use contract_types::NativeOwnedEffectReservation;
-pub use contract_types::{
+pub use kiki_desktop_contracts::client::NativeOwnedEffectReservation;
+pub use kiki_desktop_contracts::client::{
     ClientSnapshot, ConversationMode, NativeOwnedEffectRequest, NativeStateEnvelope,
     NativeStateIdentity, NativeStateInvalidation, NativeStateSubscription,
 };
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
-pub use contract_types::{TranscriptEntry, TranscriptRole};
+pub use kiki_desktop_contracts::client::{TranscriptEntry, TranscriptRole};
 
 pub struct ClientState {
     inner: Arc<SnapshotSource>,

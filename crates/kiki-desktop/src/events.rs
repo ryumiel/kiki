@@ -1,61 +1,48 @@
-//! Wire-format payloads for the three domain-scoped Tauri event
-//! channels. ts-rs-derived; emitted from `wiring.rs::TauriEventBus`
-//! via `app.emit`.
-//!
-//! Type references go through `kiki_runtime::…` (re-exports of the
-//! `kiki_api` types) — this preserves the
-//! `kiki-desktop → kiki-runtime → kiki-api` dep graph. See
-//! docs/adr/contract-source-of-truth.md.
-
+//! Adapt runtime observations to the shared Tauri event payloads.
 
 use kiki_runtime::events::{ConnectivitySnapshot, FlightContextSnapshot};
 use kiki_runtime::CommsResponseData;
 #[cfg(test)]
 use kiki_runtime::SourceStatusResponse;
 
-mod contract_types;
-pub use contract_types::{CommsChangedPayload, ConnectivityChangedPayload, FlightContextChangedPayload};
+pub use kiki_desktop_contracts::events::{
+    CommsChangedPayload, ConnectivityChangedPayload, FlightContextChangedPayload,
+};
 
 // ── ConnectivityChangedPayload ────────────────────────────────────
 
-impl From<&ConnectivitySnapshot> for ConnectivityChangedPayload {
-    fn from(snap: &ConnectivitySnapshot) -> Self {
-        Self {
-            dcs_bios: snap.dcs_bios.clone(),
-            vaicom_state: snap.vaicom_state.clone(),
-            vaicom_events: snap.vaicom_events.clone(),
-            dcs_lua: snap.dcs_lua.clone(),
-            rio: snap.rio.clone(),
-        }
+pub(crate) fn connectivity_payload(snap: &ConnectivitySnapshot) -> ConnectivityChangedPayload {
+    ConnectivityChangedPayload {
+        dcs_bios: snap.dcs_bios.clone(),
+        vaicom_state: snap.vaicom_state.clone(),
+        vaicom_events: snap.vaicom_events.clone(),
+        dcs_lua: snap.dcs_lua.clone(),
+        rio: snap.rio.clone(),
     }
 }
 
 // ── CommsChangedPayload ───────────────────────────────────────────
 
-impl From<&CommsResponseData> for CommsChangedPayload {
-    fn from(data: &CommsResponseData) -> Self {
-        Self {
-            mission: data.mission.clone(),
-            player: data.player.clone(),
-            radios: data.radios.clone(),
-            recipients: data.recipients.clone(),
-            roster_observed: Some(data.roster_observed),
-        }
+pub(crate) fn comms_payload(data: &CommsResponseData) -> CommsChangedPayload {
+    CommsChangedPayload {
+        mission: data.mission.clone(),
+        player: data.player.clone(),
+        radios: data.radios.clone(),
+        recipients: data.recipients.clone(),
+        roster_observed: Some(data.roster_observed),
     }
 }
 
 // ── FlightContextChangedPayload ──────────────────────────────────
 
-impl From<&FlightContextSnapshot> for FlightContextChangedPayload {
-    fn from(snap: &FlightContextSnapshot) -> Self {
-        Self {
-            phase: snap.phase,
-            phase_confidence: snap.phase_confidence,
-            power_state: snap.power_state,
-            altitude_ft: snap.altitude_ft,
-            ias_kts: snap.ias_kts,
-            aircraft_type: snap.aircraft_type.clone(),
-        }
+pub(crate) fn flight_context_payload(snap: &FlightContextSnapshot) -> FlightContextChangedPayload {
+    FlightContextChangedPayload {
+        phase: snap.phase,
+        phase_confidence: snap.phase_confidence,
+        power_state: snap.power_state,
+        altitude_ft: snap.altitude_ft,
+        ias_kts: snap.ias_kts,
+        aircraft_type: snap.aircraft_type.clone(),
     }
 }
 
@@ -93,7 +80,7 @@ mod tests {
                 epoch: 0,
             },
         };
-        let payload = ConnectivityChangedPayload::from(&snap);
+        let payload = connectivity_payload(&snap);
         let value = serde_json::to_value(&payload).unwrap();
         assert_eq!(value["dcs_bios"]["connected"], true);
         assert_eq!(value["dcs_bios"]["epoch"], 7);
@@ -109,7 +96,7 @@ mod tests {
             recipients: json!({ "ATC": [{ "id_": 1001, "callsign": "Batumi" }] }),
             roster_observed: true,
         };
-        let payload = CommsChangedPayload::from(&data);
+        let payload = comms_payload(&data);
         let value = serde_json::to_value(&payload).unwrap();
         assert_eq!(value["mission"]["theatre"], "Caucasus");
         assert_eq!(value["player"]["callsign"], "Sniper 1-1");
@@ -133,7 +120,7 @@ mod tests {
             ias_kts: Some(350.0),
             aircraft_type: Some("F-14B".to_string()),
         };
-        let payload = FlightContextChangedPayload::from(&snap);
+        let payload = flight_context_payload(&snap);
         let value = serde_json::to_value(&payload).unwrap();
         // Critical: BFM must serialize as "Bfm" (PascalCase from
         // serde defaults), matching FlightPhaseName in

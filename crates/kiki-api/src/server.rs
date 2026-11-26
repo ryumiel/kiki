@@ -54,12 +54,7 @@ struct HttpServerState {
     shutdown: tokio::sync::watch::Receiver<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SourceStatusResponse {
-    pub connected: bool,
-    pub stale: bool,
-    pub epoch: u64,
-}
+pub use kiki_desktop_contracts::telemetry::SourceStatusResponse;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SnapshotResponse {

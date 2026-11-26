@@ -12,8 +12,7 @@ use std::{
 };
 use tauri::{AppHandle, Manager, State};
 
-mod contract_types;
-pub use contract_types::{BootstrapSnapshot, DeploymentMode};
+pub use kiki_desktop_contracts::bootstrap::{BootstrapSnapshot, DeploymentMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ApplicationRole {

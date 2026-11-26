@@ -198,7 +198,7 @@ impl FrontendSettings {
             .gate
             .publish(id, attachment?)
             .map_err(|_| SettingsSessionCode::Unavailable)?;
-        Ok(SettingsSession::production(id))
+        Ok(crate::application::settings_session::production_session(id))
     }
 
     pub fn retire_settings_view(&self, generation: Option<u32>) {

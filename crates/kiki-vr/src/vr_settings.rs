@@ -1,3 +1,6 @@
+#[cfg(windows)]
+mod desktop_contracts;
+
 use serde::{Deserialize, Serialize};
 
 /// Valid anchor zone strings for the 3x3 VR overlay grid.

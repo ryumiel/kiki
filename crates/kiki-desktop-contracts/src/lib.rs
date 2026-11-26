@@ -1,0 +1,19 @@
+//! Shared Rust declarations for the native Desktop and TypeScript boundary.
+
+pub mod audio_status;
+pub mod bootstrap;
+pub mod client;
+pub mod configuration;
+pub mod error;
+pub mod events;
+pub mod presentation;
+pub mod ptt;
+pub mod rio_voice;
+pub mod settings;
+pub mod settings_session;
+pub mod telemetry;
+
+#[cfg(all(test, feature = "typegen"))]
+extern crate self as kiki_desktop_contracts;
+#[cfg(all(test, feature = "typegen"))]
+mod contract_exports;

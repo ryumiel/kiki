@@ -1,9 +1,7 @@
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
-use ts_rs::TS;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum DeploymentMode {
     #[default]
@@ -12,7 +10,7 @@ pub enum DeploymentMode {
 }
 
 #[derive(Clone, Debug, Serialize)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct BootstrapSnapshot {
     pub current_mode: Option<DeploymentMode>,
     pub pending_restart_mode: Option<DeploymentMode>,

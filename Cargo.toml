@@ -9,6 +9,7 @@ members = [
     "crates/kiki-vr",
     "crates/kiki-tools",
     "crates/kiki-desktop",
+    "crates/kiki-desktop-contracts",
     "crates/kiki-headless",
     "crates/kiki-test-util",
 ]
@@ -22,12 +23,15 @@ default-members = [
     "crates/kiki-vr",
     "crates/kiki-tools",
     "crates/kiki-desktop",
+    "crates/kiki-desktop-contracts",
     "crates/kiki-headless",
     "crates/kiki-test-util",
 ]
 resolver = "2"
 
 [workspace.dependencies]
+kiki-desktop-contracts = { path = "crates/kiki-desktop-contracts" }
+
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

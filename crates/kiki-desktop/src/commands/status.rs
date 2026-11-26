@@ -76,20 +76,20 @@ pub fn connectivity_payload(
     rio_connected: bool,
 ) -> ConnectivityChangedPayload {
     let snapshot = kiki_runtime::events::build_connectivity_snapshot(world_model, rio_connected);
-    ConnectivityChangedPayload::from(&snapshot)
+    crate::events::connectivity_payload(&snapshot)
 }
 
 pub fn comms_payload(world_model: &kiki_runtime::WorldModel) -> CommsChangedPayload {
     let data = kiki_runtime::events::build_comms_snapshot(world_model)
         .unwrap_or_else(kiki_runtime::events::empty_comms_response_data);
-    CommsChangedPayload::from(&data)
+    crate::events::comms_payload(&data)
 }
 
 pub fn flight_context_payload(
     world_model: &kiki_runtime::WorldModel,
 ) -> FlightContextChangedPayload {
     let snapshot = kiki_runtime::events::build_flight_context_snapshot(world_model);
-    FlightContextChangedPayload::from(&snapshot)
+    crate::events::flight_context_payload(&snapshot)
 }
 
 #[tauri::command]

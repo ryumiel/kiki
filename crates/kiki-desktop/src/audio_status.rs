@@ -1,33 +1,10 @@
 //! Passive local iOS audio observation; never grants media authority.
 
-mod contract_types;
 #[cfg(any(target_os = "ios", test))]
-use contract_types::EngineObservation;
+use kiki_desktop_contracts::audio_status::EngineObservation;
 #[cfg(test)]
-use contract_types::SessionObservation;
-pub use contract_types::{AudioStatusSnapshot, ObservationStatus};
-
-impl AudioStatusSnapshot {
-    fn empty(status: ObservationStatus) -> Self {
-        Self {
-            sequence: 0,
-            status,
-            observed_at_ms: None,
-            session: None,
-            input_routes: None,
-            output_routes: None,
-            output_volume: None,
-            category: None,
-            mode: None,
-            engine: None,
-            engine_running: None,
-            input_voice_processing: None,
-            output_voice_processing: None,
-            input_muted: None,
-            agc_enabled: None,
-        }
-    }
-}
+use kiki_desktop_contracts::audio_status::SessionObservation;
+pub use kiki_desktop_contracts::audio_status::{AudioStatusSnapshot, ObservationStatus};
 
 #[cfg(any(target_os = "ios", test))]
 struct ObservationCache {

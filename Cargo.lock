@@ -3310,6 +3310,7 @@ dependencies = [
  "jsonschema",
  "kiki-core",
  "kiki-dcs",
+ "kiki-desktop-contracts",
  "libc",
  "log",
  "serde",
@@ -3328,6 +3329,7 @@ dependencies = [
  "env_logger",
  "hex",
  "jsonschema",
+ "kiki-desktop-contracts",
  "kiki-test-util",
  "log",
  "rand 0.8.5",
@@ -3381,6 +3383,7 @@ dependencies = [
  "cpal",
  "futures-util",
  "kiki-core",
+ "kiki-desktop-contracts",
  "kiki-runtime",
  "kiki-tools",
  "kiki-vr",
@@ -3404,6 +3407,17 @@ dependencies = [
  "webview2-com",
  "windows 0.58.0",
  "windows-core 0.62.2",
+]
+
+[[package]]
+name = "kiki-desktop-contracts"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "ts-rs",
 ]
 
 [[package]]
@@ -3431,6 +3445,7 @@ dependencies = [
  "kiki-api",
  "kiki-core",
  "kiki-dcs",
+ "kiki-desktop-contracts",
  "kiki-speech",
  "kiki-test-util",
  "kiki-vr",
@@ -3448,7 +3463,6 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tokio-tungstenite",
- "ts-rs",
  "uuid",
  "winapi",
  "windows 0.58.0",
@@ -3461,6 +3475,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "kiki-core",
+ "kiki-desktop-contracts",
  "log",
  "parking_lot",
  "proptest",
@@ -3515,6 +3530,7 @@ name = "kiki-vr"
 version = "0.1.0"
 dependencies = [
  "kiki-core",
+ "kiki-desktop-contracts",
  "kiki-vr-compositor",
  "log",
  "serde",

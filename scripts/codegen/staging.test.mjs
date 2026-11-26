@@ -408,9 +408,8 @@ test("Rust runner selects the standalone exporter and isolates its staging envir
           "test",
           "--locked",
           "-p",
-          "kiki-runtime",
-          "--test",
-          "desktop-contract-export",
+          "kiki-desktop-contracts",
+          "--lib",
           "--no-default-features",
           "--features",
           "typegen",
@@ -450,7 +449,6 @@ test("Rust runner selects the standalone exporter and isolates its staging envir
 });
 
 test("production Rust derives cannot reintroduce automatic repository exports", () => {
-  const source = path.join(root, "crates/kiki-desktop/src");
   function scan(directory) {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const file = path.join(directory, entry.name);
@@ -464,5 +462,6 @@ test("production Rust derives cannot reintroduce automatic repository exports", 
       }
     }
   }
-  scan(source);
+  scan(path.join(root, "crates/kiki-desktop/src"));
+  scan(path.join(root, "crates/kiki-desktop-contracts/src"));
 });

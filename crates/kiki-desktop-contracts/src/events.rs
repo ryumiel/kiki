@@ -1,20 +1,18 @@
-use kiki_runtime::SourceStatusResponse;
+use crate::telemetry::{FlightPhase, PowerState, SourceStatusResponse};
 use serde::Serialize;
-#[cfg(test)]
-use ts_rs::TS;
 
 #[derive(Debug, Clone, Serialize)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct ConnectivityChangedPayload {
-    #[cfg_attr(test, ts(type = "SourceStatus"))]
+    #[cfg_attr(feature = "typegen", ts(type = "SourceStatus"))]
     pub dcs_bios: SourceStatusResponse,
-    #[cfg_attr(test, ts(type = "SourceStatus"))]
+    #[cfg_attr(feature = "typegen", ts(type = "SourceStatus"))]
     pub vaicom_state: SourceStatusResponse,
-    #[cfg_attr(test, ts(type = "SourceStatus"))]
+    #[cfg_attr(feature = "typegen", ts(type = "SourceStatus"))]
     pub vaicom_events: SourceStatusResponse,
-    #[cfg_attr(test, ts(type = "SourceStatus"))]
+    #[cfg_attr(feature = "typegen", ts(type = "SourceStatus"))]
     pub dcs_lua: SourceStatusResponse,
-    #[cfg_attr(test, ts(type = "SourceStatus"))]
+    #[cfg_attr(feature = "typegen", ts(type = "SourceStatus"))]
     pub rio: SourceStatusResponse,
 }
 
@@ -26,28 +24,31 @@ pub struct ConnectivityChangedPayload {
 /// `state_contract.rs`; ts-rs cannot derive a TypeScript type from
 /// `Value`, so each field carries an explicit override.
 #[derive(Debug, Clone, Serialize)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct CommsChangedPayload {
-    #[cfg_attr(test, ts(type = "MissionContext"))]
+    #[cfg_attr(feature = "typegen", ts(type = "MissionContext"))]
     pub mission: serde_json::Value,
-    #[cfg_attr(test, ts(type = "PlayerInfo"))]
+    #[cfg_attr(feature = "typegen", ts(type = "PlayerInfo"))]
     pub player: serde_json::Value,
-    #[cfg_attr(test, ts(type = "CommsRadio[]"))]
+    #[cfg_attr(feature = "typegen", ts(type = "CommsRadio[]"))]
     pub radios: Vec<serde_json::Value>,
-    #[cfg_attr(test, ts(type = "{ [key: string]: RecipientInfo[] | undefined }"))]
+    #[cfg_attr(
+        feature = "typegen",
+        ts(type = "{ [key: string]: RecipientInfo[] | undefined }")
+    )]
     pub recipients: serde_json::Value,
-    #[cfg_attr(test, ts(optional))]
+    #[cfg_attr(feature = "typegen", ts(optional))]
     pub roster_observed: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct FlightContextChangedPayload {
-    #[cfg_attr(test, ts(type = "FlightPhaseName"))]
-    pub phase: kiki_core::context::FlightPhase,
+    #[cfg_attr(feature = "typegen", ts(type = "FlightPhaseName"))]
+    pub phase: FlightPhase,
     pub phase_confidence: f32,
-    #[cfg_attr(test, ts(type = "PowerState"))]
-    pub power_state: kiki_core::context_v2::PowerState,
+    #[cfg_attr(feature = "typegen", ts(type = "PowerState"))]
+    pub power_state: PowerState,
     pub altitude_ft: Option<f64>,
     pub ias_kts: Option<f64>,
     pub aircraft_type: Option<String>,

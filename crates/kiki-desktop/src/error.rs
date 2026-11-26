@@ -2,8 +2,7 @@
 use kiki_runtime::{RuntimeError, WiringError};
 use serde::Serialize;
 
-mod contract_types;
-pub use contract_types::{DesktopErrorCode, DesktopErrorKind};
+pub use kiki_desktop_contracts::error::{DesktopErrorCode, DesktopErrorKind};
 
 /// Private native-client device faults, mapped to operation abort and recovery.
 #[cfg(any(target_os = "macos", target_os = "ios", test))]

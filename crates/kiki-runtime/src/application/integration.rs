@@ -267,7 +267,7 @@ impl IntegrationHost {
     ) -> Result<SettingsSession, SettingsSessionCode> {
         self.settings
             .open_local(view_generation)
-            .map(SettingsSession::production)
+            .map(crate::application::settings_session::production_session)
     }
 
     pub async fn settings_request(

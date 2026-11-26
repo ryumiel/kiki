@@ -3,14 +3,13 @@ use crate::error::DesktopCommandError;
 use kiki_runtime::configuration::*;
 pub use kiki_runtime::settings::{PttBindingConfig, Settings};
 
-mod contract_types;
-pub use contract_types::SettingsPresentationVisibility;
+pub use kiki_desktop_contracts::presentation::SettingsPresentationVisibility;
 
 #[tauri::command]
 pub fn get_settings() -> Result<Settings, DesktopCommandError> {
     let snapshot = ConfigurationOwner::active()
         .and_then(|owner| owner.read(ConfigurationResource::RuntimeSettings))
-        .map_err(|e| DesktopCommandError::from(e.settings()))?;
+        .map_err(|e| DesktopCommandError::from(kiki_runtime::SettingsError::from(e)))?;
     match snapshot.document {
         ConfigurationDocument::RuntimeSettings(settings) => Ok(*settings),
         _ => unreachable!(),
@@ -180,15 +179,5 @@ pub(crate) fn retire_active_view(app: &tauri::AppHandle) {
     crate::frontend_preferences::retire_settings(app);
     if let Some(integration) = app.try_state::<Arc<IntegrationHost>>() {
         integration.retire_settings_view(None);
-    }
-}
-
-impl SettingsPresentationVisibility {
-    pub(crate) fn admit(&self, expected: Option<u32>) -> Result<u32, &'static str> {
-        if self.visible && expected.is_none_or(|expected| expected == self.revision) {
-            Ok(self.revision)
-        } else {
-            Err("Settings presentation is unavailable")
-        }
     }
 }

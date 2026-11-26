@@ -62,7 +62,8 @@ pub struct RecognitionOrchestrator {
 
 impl RecognitionOrchestrator {
     /// Default minimum confidence for local recognition dispatch.
-    pub const DEFAULT_CONFIDENCE_THRESHOLD: f32 = 0.3;
+    pub const DEFAULT_CONFIDENCE_THRESHOLD: f32 =
+        kiki_desktop_contracts::settings::DEFAULT_SPEECH_CONFIDENCE_THRESHOLD;
 
     pub fn new(
         catalog: Arc<IntentCatalog>,

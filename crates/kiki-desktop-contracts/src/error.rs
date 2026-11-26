@@ -1,11 +1,8 @@
 use serde::Serialize;
-#[cfg(test)]
-use ts_rs::TS;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
-#[cfg_attr(target_os = "ios", allow(dead_code))]
 pub enum DesktopErrorKind {
     Runtime,
     Validation,
@@ -16,7 +13,7 @@ pub enum DesktopErrorKind {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[cfg_attr(test, derive(TS))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 #[allow(dead_code)]
 pub enum DesktopErrorCode {

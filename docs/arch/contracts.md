@@ -28,27 +28,27 @@ export registration, validation and regeneration procedures.
 
 ### Pipeline 2 — Rust `#[derive(TS)]` → TypeScript
 
-- **Inputs:** Rust types in `kiki-desktop` and `kiki-runtime`, with independent
-  roots registered in [contract_exports.rs](../../crates/kiki-desktop/src/contract_exports.rs).
-  Dependencies are discovered by
-  ts-rs; the import map is not the root registry or output inventory. Keep inline
-  annotations on nested types to preserve the public shapes.
+- **Inputs:** App and exporter share the Rust declarations in
+  [kiki-desktop-contracts](../../crates/kiki-desktop-contracts/src/lib.rs).
+  Core, Runtime and API retain their existing Rust import paths through re-exports.
+  [contract_exports.rs](../../crates/kiki-desktop-contracts/src/contract_exports.rs)
+  registers the roots. ts-rs discovers their generated dependencies. Keep inline
+  annotations and schema-owned TypeScript references on the declarations.
 - **Test exports:** without an explicit staging parent, the exporter writes to
   a unique, automatically cleaned `TempDir`. No automatic `#[ts(export)]` or
   repository-relative `export_to` attributes are used. Building with `--no-run`
   does not generate bindings.
-- **Check:** `npm run validate:tsrs` runs the
-  [standalone exporter](../../crates/kiki-runtime/tests/desktop_contract_export.rs)
-  with the runtime's `typegen` feature. It compiles the same Rust type declarations
-  used by the app without building the Desktop crate or linking its binary.
-  The runner injects imports and formats the staged output before comparing it
-  with `desktop/src/contracts/`.
+- **Check:** `npm run validate:tsrs` runs the `kiki-desktop-contracts` library
+  test executable with `typegen` enabled. This build graph contains the shared
+  declarations and serialization dependencies. Runtime, VR and Desktop are
+  outside the graph. The runner injects imports and formats the staged output
+  before comparing it with `desktop/src/contracts/`.
 - **Publish:** `npm run generate:tsrs` uses the same staging pipeline, then
   explicitly publishes normalized artifacts to `desktop/src/contracts/`.
 - **Coverage:** iOS qualification uses the same registry through its Desktop
-  library tests. The standalone exporter disables the runtime default features on
-  all hosts and selects `aarch64-apple-darwin` on macOS. The Node runner preserves
-  the inherited Cargo environment and target-directory setting.
+  library tests. The standalone exporter selects `aarch64-apple-darwin` on macOS.
+  The Node runner preserves the inherited Cargo environment and target-directory
+  setting.
 - **Type verification:** `npm run typecheck:desktop` checks that cross-pipeline
   identifier references resolve.
 

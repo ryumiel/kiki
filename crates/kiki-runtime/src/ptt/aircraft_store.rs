@@ -75,14 +75,14 @@ impl AircraftPttStore {
         bindings: &HashMap<PttTxSlot, PttBindingConfig>,
     ) -> Result<(), RuntimeError> {
         let owner = crate::configuration::ConfigurationOwner::shared(&self.root)
-            .map_err(|e| e.settings())?;
+            .map_err(crate::SettingsError::from)?;
         let snapshot = owner
             .read(
                 crate::configuration::ConfigurationResource::AircraftBindings {
                     resource_key: aircraft_id.into(),
                 },
             )
-            .map_err(|e| e.settings())?;
+            .map_err(crate::SettingsError::from)?;
         let result = owner.update(crate::configuration::ConfigurationUpdate {
             resource: snapshot.resource,
             expected_revision: snapshot.revision,
@@ -91,7 +91,7 @@ impl AircraftPttStore {
             ),
         });
         if let Some(e) = result.error {
-            return Err(e.settings().into());
+            return Err(crate::SettingsError::from(e).into());
         }
         Ok(())
     }

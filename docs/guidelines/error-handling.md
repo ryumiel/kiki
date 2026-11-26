@@ -287,7 +287,7 @@ This is the pattern ecosystems like `hyper` use internally (opaque `Error` + cla
 
 ### 7.1) Current state
 
-Both `DesktopErrorKind` and `DesktopErrorCode` define their ts-rs derives in `crates/kiki-desktop/src/error/contract_types.rs`. The ts-rs-generated TypeScript bindings live in `desktop/src/contracts/` and are checked into the repository. The frontend imports them and narrows `CommandError.kind` / `CommandError.code` to the generated union types.
+Both `DesktopErrorKind` and `DesktopErrorCode` define their ts-rs derives in `crates/kiki-desktop-contracts/src/error.rs`. The ts-rs-generated TypeScript bindings live in `desktop/src/contracts/` and are checked into the repository. The frontend imports them and narrows `CommandError.kind` / `CommandError.code` to the generated union types.
 
 The wire format is `{ "kind": "...", "code": "...", "message": "..." }`. The [generation guide](../arch/contracts.md) documents how to regenerate and check these bindings.
 
