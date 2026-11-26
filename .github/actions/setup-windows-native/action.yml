@@ -1,5 +1,5 @@
 name: Set up Windows native prerequisites
-description: Install declared Rust/MSVC and pinned GHA sccache; verify native assets and runtime.
+description: Install declared Rust/MSVC and pinned sccache; verify native assets and runtime.
 inputs:
   runner-mode:
     description: Qualification requires hosted Windows. Ordinary CI also permits TORRENTNANO.
@@ -14,7 +14,7 @@ inputs:
     description: Allow compiler cache writes only for an exact trusted main revision.
     default: 'false'
   cache-namespace:
-    description: GHA compiler cache namespace; use a new value for cold-cache qualification.
+    description: Compiler cache namespace; use a new value for cold-cache qualification.
     default: kiki-windows-v1
 runs:
   using: composite
@@ -33,6 +33,14 @@ runs:
         $bin = Join-Path $env:USERPROFILE '.cargo/bin'
         if (!(Test-Path "$bin/rustup.exe")) { throw 'Provision rustup for the runner service account' }
         $bin >> $env:GITHUB_PATH
+        # Give each service job its own daemon so the cache mode and statistics are fresh.
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        try {
+          $listener.Start()
+          "SCCACHE_SERVER_PORT=$($listener.LocalEndpoint.Port)" >> $env:GITHUB_ENV
+        } finally {
+          $listener.Stop()
+        }
     - uses: ./.github/actions/setup-rust
       with:
         components: ${{ inputs.components }}

@@ -7,7 +7,7 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -50,10 +50,13 @@ export function cacheConfiguration(env, head) {
   if (!/^[a-zA-Z0-9_-]{1,100}$/.test(env.KIKI_CACHE_NAMESPACE ?? ""))
     throw new Error("Invalid compiler cache namespace");
   const write = env.KIKI_CACHE_WRITE === "true";
+  const service = env.RUNNER_ENVIRONMENT === "self-hosted";
+  const trustedEvent =
+    env.GITHUB_EVENT_NAME === "push" ||
+    (!service && env.GITHUB_EVENT_NAME === "workflow_dispatch");
   if (
     write &&
-    (env.RUNNER_ENVIRONMENT === "self-hosted" ||
-      !new Set(["push", "workflow_dispatch"]).has(env.GITHUB_EVENT_NAME) ||
+    (!trustedEvent ||
       env.GITHUB_REF !== "refs/heads/main" ||
       !/^[a-f0-9]{40}$/.test(head) ||
       head !== env.GITHUB_SHA)
@@ -61,11 +64,33 @@ export function cacheConfiguration(env, head) {
     throw new Error(
       "Compiler cache writes require the exact trusted main head",
     );
-  return {
+  const compiler = {
     CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER:
       env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER ?? "lld-link",
     CARGO_INCREMENTAL: "0",
     RUSTC_WRAPPER: "sccache",
+  };
+  if (service) {
+    if (!/^[a-z]:[\\/][^\r\n]+$/i.test(env.LOCALAPPDATA ?? ""))
+      throw new Error("The Windows service requires an absolute LOCALAPPDATA");
+    return {
+      ...compiler,
+      SCCACHE_DIR: win32.join(
+        env.LOCALAPPDATA,
+        "Kiki",
+        "sccache",
+        env.KIKI_CACHE_NAMESPACE,
+      ),
+      SCCACHE_CACHE_SIZE: "10G",
+      SCCACHE_LOCAL_RW_MODE: write ? "READ_WRITE" : "READ_ONLY",
+      // A nonempty GHA version enables the remote backend even with ENABLED=false.
+      SCCACHE_GHA_ENABLED: "false",
+      SCCACHE_GHA_VERSION: "",
+      SCCACHE_GHA_RW_MODE: "READ_ONLY",
+    };
+  }
+  return {
+    ...compiler,
     SCCACHE_GHA_ENABLED: "true",
     SCCACHE_GHA_RW_MODE: write ? "READ_WRITE" : "READ_ONLY",
     SCCACHE_GHA_VERSION: env.KIKI_CACHE_NAMESPACE,
@@ -152,6 +177,30 @@ function verify() {
       ],
     ])
       evidence.tools[[file, ...args].join(" ")] = command(file, args);
+    if (evidence.runnerEnvironment === "self-hosted") {
+      const stats = JSON.parse(
+        command("sccache", ["--show-stats", "--stats-format", "json"]),
+      );
+      const prefix = "Local disk: ";
+      if (
+        !stats.cache_location?.startsWith(prefix) ||
+        win32
+          .normalize(JSON.parse(stats.cache_location.slice(prefix.length)))
+          .toLowerCase() !==
+          win32.normalize(process.env.SCCACHE_DIR).toLowerCase() ||
+        stats.effective_cache_mode !==
+          (process.env.SCCACHE_LOCAL_RW_MODE === "READ_WRITE"
+            ? "ReadWrite"
+            : "ReadOnly")
+      )
+        throw new Error(
+          "sccache did not select the configured Windows service cache",
+        );
+      evidence.compilerCache = {
+        location: stats.cache_location,
+        mode: stats.effective_cache_mode,
+      };
+    }
     evidence.vosk = inspectVosk(join(root, "third_party", "vosk-win64-0.3.45"));
     // Microsoft documents these runtime keys independently of Edge installation.
     const registry = command("powershell.exe", [
