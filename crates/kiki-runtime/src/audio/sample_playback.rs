@@ -450,6 +450,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial(sample_decode_and_callback)]
     async fn sample_start_remains_pending_until_its_output_callback_consumes_a_frame() {
         let (mixer, mut playback, _claims, flight) = fixture();
         let (activation, revoke) =
@@ -613,6 +614,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(sample_decode_and_callback)]
     fn all_production_embedded_samples_decode_without_loose_assets_or_cwd_lookup() {
         thread::scope(|scope| {
             for (id, bytes) in SAMPLES {
