@@ -137,11 +137,25 @@ pub enum RevertPreflight {
 
 pub struct PatchOperation {
     config: PatcherConfig,
+    #[cfg(test)]
+    test_paths: Option<super::state::DcsPatcherPaths>,
 }
 
 impl PatchOperation {
     pub fn new(config: PatcherConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            #[cfg(test)]
+            test_paths: None,
+        }
+    }
+
+    fn build_plan(&self) -> PatchPlan {
+        #[cfg(test)]
+        if let Some(paths) = &self.test_paths {
+            return PatchPlan::from_config(&self.config, Ok(paths.clone()));
+        }
+        PatchPlan::from_config(&self.config, resolve_patcher_paths())
     }
 
     pub fn check_status(&self) -> PatchStatus {
@@ -149,6 +163,10 @@ impl PatchOperation {
     }
 
     pub fn status_report(&self) -> PatchStatusReport {
+        #[cfg(test)]
+        if self.test_paths.is_some() {
+            return build_status_report_from_plan(self.build_plan());
+        }
         build_status_report(&self.config)
     }
 
@@ -157,7 +175,7 @@ impl PatchOperation {
     }
 
     pub fn preview_apply_for_selection(&self, selection: ScopeSelection) -> ApplyPreflight {
-        let plan = build_patch_plan(&self.config);
+        let plan = self.build_plan();
         self.preview_apply_selection(&plan, selection)
     }
 
@@ -170,7 +188,7 @@ impl PatchOperation {
         selection: ScopeSelection,
         safety: RevertSafety,
     ) -> RevertPreflight {
-        let plan = build_patch_plan(&self.config);
+        let plan = self.build_plan();
         self.preview_revert_selection(&plan, selection, safety)
     }
 
@@ -179,7 +197,7 @@ impl PatchOperation {
     }
 
     pub fn apply_for_selection(&self, selection: ScopeSelection) -> Vec<PatchResult> {
-        let plan = build_patch_plan(&self.config);
+        let plan = self.build_plan();
         let preflight = self.preview_apply_selection(&plan, selection);
 
         if self.config.dry_run {
@@ -277,7 +295,7 @@ impl PatchOperation {
         selection: ScopeSelection,
         safety: RevertSafety,
     ) -> Vec<PatchResult> {
-        let plan = build_patch_plan(&self.config);
+        let plan = self.build_plan();
         let preflight = self.preview_revert_selection(&plan, selection, safety);
 
         if self.config.dry_run {
@@ -999,10 +1017,6 @@ fn pending_file_indices(
             Ok(file.plan_index)
         })
         .collect()
-}
-
-fn build_patch_plan(config: &PatcherConfig) -> PatchPlan {
-    PatchPlan::from_config(config, resolve_patcher_paths())
 }
 
 fn install_dir_from_state_file(state_file: &Path) -> Result<&Path, PatcherOperationError> {
@@ -1897,33 +1911,24 @@ mod tests {
         DcsVersion, InstallState, ManagedFileOperation, ManagedFileState, PatchPlan, PatcherConfig,
         RevertPreflight, TransactionState,
     };
-    use serial_test::serial;
-    use std::env;
     use std::fs;
     use std::path::Path;
     use std::path::PathBuf;
     use tempfile::TempDir;
 
-    struct EnvGuard {
-        key: &'static str,
-        old: Option<String>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let old = env::var(key).ok();
-            env::set_var(key, value);
-            Self { key, old }
+    fn patcher_paths(data: &TempDir) -> crate::patcher::DcsPatcherPaths {
+        let root = data.path().join("dcs-patcher");
+        crate::patcher::DcsPatcherPaths {
+            installations: root.join("installations"),
+            locks: root.join("locks"),
+            root,
         }
     }
 
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            if let Some(value) = &self.old {
-                env::set_var(self.key, value);
-            } else {
-                env::remove_var(self.key);
-            }
+    fn patch_operation(config: PatcherConfig, data: &TempDir) -> PatchOperation {
+        PatchOperation {
+            config,
+            test_paths: Some(patcher_paths(data)),
         }
     }
 
@@ -2015,22 +2020,20 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn apply_writes_committed_state() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
         let results = op.apply();
         assert!(results.iter().all(|result| result.success));
 
@@ -2048,10 +2051,8 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn apply_writes_bom_free_outputs_and_installs_kiki_export() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
@@ -2065,9 +2066,9 @@ mod tests {
         .unwrap();
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         write_root_targets(&plan);
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
 
         assert!(op.apply().iter().all(|result| result.success));
 
@@ -2113,22 +2114,20 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn revert_restores_backups_and_removes_state() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
         assert!(op.apply().iter().all(|result| result.success));
         assert!(op.revert().iter().all(|result| result.success));
 
@@ -2138,22 +2137,20 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn revert_from_preparing_recovers_patched_files() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
         assert!(op.apply().iter().all(|result| result.success));
 
         let mut state = load_install_state(plan.state_file.as_ref().unwrap()).unwrap();
@@ -2166,22 +2163,20 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn revert_reports_drift_when_target_no_longer_matches_expected_hash() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
         assert!(op.apply().iter().all(|result| result.success));
         write_target(&panel.target_path, "edited after patch");
 
@@ -2192,22 +2187,20 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn second_apply_becomes_a_noop_when_managed_state_is_already_patched() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
         assert!(op.apply().iter().all(|result| result.success));
 
         let second = op.apply();
@@ -2218,10 +2211,8 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn apply_adopts_already_patched_saved_games_and_only_writes_root() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
@@ -2244,7 +2235,7 @@ mod tests {
             }
         }
 
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
         let preview = op.preview_apply();
         match preview {
             ApplyPreflight::Ready { pending, mode, .. } => {
@@ -2270,10 +2261,8 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn apply_repairs_only_root_scope_when_saved_games_is_still_patched() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
@@ -2281,7 +2270,7 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         write_live_install_from_orig(&config);
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
         assert!(op.apply().iter().all(|result| result.success));
 
         for file in crate::patcher::CORE_LUA_FILES
@@ -2315,10 +2304,8 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn apply_root_scope_only_tracks_root_entries() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
@@ -2326,7 +2313,7 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         write_live_install_from_orig(&config);
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
 
         let results = op.apply_for_selection(super::ScopeSelection::root_only());
         assert!(results.iter().all(|result| result.success));
@@ -2334,7 +2321,7 @@ mod tests {
             .iter()
             .all(|result| result.file_name != "Export" && result.file_name != "KikiExport"));
 
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         let state = load_install_state(plan.state_file.as_ref().unwrap()).unwrap();
         assert!(state.entries.iter().all(|entry| {
             plan.file(&entry.file_id)
@@ -2369,10 +2356,8 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn revert_only_targets_saved_games_scope_when_root_is_already_vanilla() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
@@ -2380,7 +2365,7 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         write_live_install_from_orig(&config);
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
         assert!(op.apply().iter().all(|result| result.success));
 
         for file in crate::patcher::CORE_LUA_FILES
@@ -2421,7 +2406,7 @@ mod tests {
             assert_eq!(fs::read_to_string(&target).unwrap(), orig);
         }
         assert!(
-            !PatchPlan::from_config(&config, super::resolve_patcher_paths())
+            !PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)))
                 .state_file
                 .as_ref()
                 .unwrap()
@@ -2430,10 +2415,8 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn force_root_revert_restores_backup_when_root_drifted() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
@@ -2441,13 +2424,13 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         write_live_install_from_orig(&config);
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
         assert!(op
             .apply_for_selection(super::ScopeSelection::root_only())
             .iter()
             .all(|result| result.success));
 
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         let panel = plan
             .files
             .iter()
@@ -2481,10 +2464,8 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn force_root_revert_allows_stale_recorded_after_hash_when_backup_is_valid() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
@@ -2492,13 +2473,13 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         write_live_install_from_orig(&config);
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
         assert!(op
             .apply_for_selection(super::ScopeSelection::root_only())
             .iter()
             .all(|result| result.success));
 
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         let state_path = plan.state_file.as_ref().unwrap();
         let mut state = load_install_state(state_path).unwrap();
         let panel_entry = state
@@ -2525,10 +2506,8 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn revert_saved_games_append_preserves_other_user_content() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
@@ -2542,7 +2521,7 @@ mod tests {
             .unwrap()
             .target_path(&config.dcs.root, &config.dcs.saved_games);
 
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
         assert!(op.apply().iter().all(|result| result.success));
 
         let export_after_apply = fs::read_to_string(&export_target).unwrap();
@@ -2564,10 +2543,8 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn revert_saved_games_replace_restores_preexisting_file() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
@@ -2586,7 +2563,7 @@ mod tests {
         let expected_content = render_patched_text(vaicom_export_def, &config);
         write_target(&replace_target, &expected_content);
 
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
         assert!(op.apply().iter().all(|result| result.success));
         assert!(op.revert().iter().all(|result| result.success));
 
@@ -2596,17 +2573,15 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn revert_fails_when_managed_target_cannot_be_read() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         write_root_targets(&plan);
         let panel = plan
             .files
@@ -2615,7 +2590,7 @@ mod tests {
             .unwrap();
         write_target(&panel.target_path, "live panel");
 
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
         assert!(op.apply().iter().all(|result| result.success));
 
         let state = load_install_state(plan.state_file.as_ref().unwrap()).unwrap();
@@ -2648,17 +2623,15 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn apply_refuses_when_existing_state_file_is_invalid() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
@@ -2669,7 +2642,7 @@ mod tests {
         }
         fs::write(state_file, "{bad-json").unwrap();
 
-        let op = PatchOperation::new(config);
+        let op = patch_operation(config, &data_dir);
         let results = op.apply();
         assert_eq!(results.len(), 1);
         assert!(!results[0].success);
@@ -2679,17 +2652,15 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn apply_recovers_from_orphaned_install_directory_without_state_file() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
@@ -2699,7 +2670,7 @@ mod tests {
         fs::write(install_dir.join("backups").join("stale.bak"), "stale").unwrap();
         assert!(!plan.state_file.as_ref().unwrap().exists());
 
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
         let results = op.apply();
 
         assert!(results.iter().all(|result| result.success));
@@ -2714,10 +2685,8 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn apply_refuses_unmanaged_patched_install() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
@@ -2729,7 +2698,7 @@ mod tests {
             write_target(&target, &render_patched_text(file, &config));
         }
 
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
         let results = op.apply();
 
         assert_eq!(results.len(), 1);
@@ -2737,27 +2706,25 @@ mod tests {
         assert!(results[0]
             .message
             .contains("DCS Root files already contain unmanaged patch signatures"));
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         assert!(!plan.state_file.as_ref().unwrap().exists());
     }
 
     #[test]
-    #[serial]
     fn revert_refuses_state_entry_with_mismatched_target_path() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
         assert!(op.apply().iter().all(|result| result.success));
 
         let mut state = load_install_state(plan.state_file.as_ref().unwrap()).unwrap();
@@ -2773,22 +2740,20 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn revert_refuses_state_entry_with_escape_backup_path() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
         write_patch_sources(vaicom.path());
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         write_root_targets(&plan);
         let panel = &plan.files[0];
         write_target(&panel.target_path, "live panel");
 
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
         assert!(op.apply().iter().all(|result| result.success));
 
         let mut state = load_install_state(plan.state_file.as_ref().unwrap()).unwrap();
@@ -2810,10 +2775,8 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn apply_extends_after_scope_limited_revert_with_orphaned_backups() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
@@ -2821,7 +2784,7 @@ mod tests {
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
         write_live_install_from_orig(&config);
-        let op = PatchOperation::new(config.clone());
+        let op = patch_operation(config.clone(), &data_dir);
 
         // Step 1: full apply (both scopes)
         assert!(op.apply().iter().all(|result| result.success));
@@ -2849,7 +2812,7 @@ mod tests {
 
         // Verify orphaned backup files still exist on disk.
         // Backup files are named `{index:02}-{sanitized_file_id}.bak`.
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         let backups_dir = plan.backups_dir.as_ref().unwrap();
         let backup_entries: Vec<std::fs::DirEntry> = std::fs::read_dir(backups_dir)
             .expect("failed to read backups_dir when checking for orphaned backup files")
@@ -2895,7 +2858,6 @@ mod tests {
     }
 
     struct UpgradeFixture {
-        _guard: EnvGuard,
         _data: TempDir,
         _root: TempDir,
         _saved: TempDir,
@@ -2910,14 +2872,13 @@ mod tests {
         }
 
         fn with_missing_root_replace(missing: bool) -> Self {
-            let data = TempDir::new().unwrap();
-            let guard = EnvGuard::set("KIKI_DATA_DIR", data.path().to_str().unwrap());
+            let data_dir = TempDir::new().unwrap();
             let root = TempDir::new().unwrap();
             let saved = TempDir::new().unwrap();
             let sources = TempDir::new().unwrap();
             write_patch_sources(sources.path());
             let config = sample_config(root.path(), saved.path(), sources.path());
-            let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+            let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
             write_root_targets(&plan);
             if missing {
                 fs::remove_file(&plan.file("gameMessages").unwrap().target_path).unwrap();
@@ -2926,12 +2887,11 @@ mod tests {
                 &plan.file("Export").unwrap().target_path,
                 "-- user export hook\n",
             );
-            let op = PatchOperation::new(config);
+            let op = patch_operation(config, &data_dir);
             let results = op.apply();
             assert!(results.iter().all(|r| r.success), "{results:?}");
             Self {
-                _guard: guard,
-                _data: data,
+                _data: data_dir,
                 _root: root,
                 _saved: saved,
                 sources,
@@ -3045,7 +3005,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn extension_rejects_unknown_replacements_before_any_mutation() {
         for id in ["VAICOMPRO.export", "KikiExport"] {
             for content in [b"-- custom user script\n".as_slice(), b"".as_slice()] {
@@ -3096,7 +3055,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn extension_accepts_missing_and_exact_output_replacements() {
         for exact_output in [false, true] {
             let f = UpgradeFixture::new();
@@ -3143,7 +3101,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn invalid_desired_source_does_not_bypass_root_rollback_safety() {
         for fault in ["drift", "backup", "metadata"] {
             let f = UpgradeFixture::new();
@@ -3204,7 +3161,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn root_revert_ignores_invalid_desired_append_sources() {
         for unreadable in [false, true] {
             for missing_replace in [false, true] {
@@ -3265,7 +3221,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn upgrades_changed_content_preserves_originals_and_is_idempotent() {
         let f = UpgradeFixture::new();
         let original_state = f.state();
@@ -3347,7 +3302,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn upgrade_scope_and_drift_preflight_prevent_unselected_or_partial_writes() {
         let f = UpgradeFixture::new();
         f.change_sources();
@@ -3374,7 +3328,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn interrupted_upgrade_recovers_exact_previous_files_then_can_upgrade() {
         let f = UpgradeFixture::new();
         let previous = f.targets();
@@ -3395,7 +3348,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn interrupted_upgrade_refuses_tampered_snapshot_before_any_recovery_write() {
         let f = UpgradeFixture::new();
         f.interrupt_update();
@@ -3418,7 +3370,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn interrupted_upgrade_revert_restores_previous_installation() {
         let f = UpgradeFixture::new();
         let previous = f.targets();
@@ -3431,7 +3382,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn upgrade_refuses_corrupt_original_and_recovery_refuses_external_edits() {
         let f = UpgradeFixture::new();
         f.change_sources();
@@ -3465,7 +3415,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn recovery_refuses_changed_rollback_ownership() {
         let f = UpgradeFixture::new();
         f.interrupt_update();
@@ -3483,7 +3432,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn adopted_export_revert_refuses_corrupt_backup_before_any_target_write() {
         let f = UpgradeFixture::new();
         let backup = f.record_adopted_export_original();
@@ -3498,7 +3446,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn adopted_export_revert_resumes_after_original_was_restored() {
         let f = UpgradeFixture::new();
         let backup = f.record_adopted_export_original();
@@ -3537,11 +3484,12 @@ mod tests {
 
     #[test]
     fn captured_snapshot_paths_follow_catalog_on_unix_and_windows() {
+        let data_dir = TempDir::new().unwrap();
         let root = TempDir::new().unwrap();
         let saved = TempDir::new().unwrap();
         let snapshot = TempDir::new().unwrap();
         let config = sample_config(root.path(), saved.path(), root.path());
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         let paths = [
             "dcs-scripts/UI/RadioCommandDialogPanel/RadioCommandDialogsPanel.lua",
             "dcs-scripts/UI/RadioCommandDialogPanel/TabSheetBar.lua",
@@ -3566,17 +3514,15 @@ mod tests {
     /// Exercises the exact compatibility fingerprints without distributing DCS source.
     #[test]
     #[ignore = "requires KIKI_TEST_DCS_BASELINE pointing at a captured snapshot directory"]
-    #[serial]
     fn captured_vaicom_baseline_adopts_and_reverts_exactly() {
         let snapshot =
             PathBuf::from(std::env::var("KIKI_TEST_DCS_BASELINE").expect("baseline snapshot path"));
-        let data = TempDir::new().unwrap();
-        let _guard = EnvGuard::set("KIKI_DATA_DIR", data.path().to_str().unwrap());
+        let data_dir = TempDir::new().unwrap();
         let root = TempDir::new().unwrap();
         let saved = TempDir::new().unwrap();
         let mut config = sample_config(root.path(), saved.path(), root.path());
         config.vaicom_source = None;
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
         let mut originals = Vec::new();
         for file in &plan.files {
             let bytes = fs::read(captured_snapshot_file(&snapshot, file)).unwrap();
@@ -3603,7 +3549,7 @@ mod tests {
             }
             originals.push(bytes);
         }
-        let op = PatchOperation::new(config);
+        let op = patch_operation(config, &data_dir);
         let results = op.apply();
         assert!(results.iter().all(|r| r.success), "{results:?}");
         assert_eq!(op.check_status(), crate::patcher::PatchStatus::Patched);
@@ -3643,7 +3589,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn created_root_replace_can_upgrade_and_revert_without_original_backup() {
         for selection in [
             super::ScopeSelection::root_only(),
@@ -3683,7 +3628,6 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn created_root_replace_rejects_inconsistent_metadata_and_forced_drift() {
         let f = UpgradeFixture::with_missing_root_replace(true);
         let original_state = f.state();
@@ -3749,16 +3693,14 @@ mod tests {
     }
 
     #[test]
-    #[serial]
     fn verify_state_matches_plan_reports_install_id_mismatch() {
         let data_dir = TempDir::new().unwrap();
-        let _data_dir = EnvGuard::set("KIKI_DATA_DIR", data_dir.path().to_string_lossy().as_ref());
         let dcs_root = TempDir::new().unwrap();
         let saved_games = TempDir::new().unwrap();
         let vaicom = TempDir::new().unwrap();
 
         let config = sample_config(dcs_root.path(), saved_games.path(), vaicom.path());
-        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let plan = PatchPlan::from_config(&config, Ok(patcher_paths(&data_dir)));
 
         // Build a state whose install_id doesn't match the plan's install_id.
         let mut state = InstallState::new(
