@@ -813,10 +813,13 @@ mod process_tests {
             drop(read); drop(write);
         });
     }
-    struct LargeOwner(Arc<std::sync::atomic::AtomicBool>);
+    struct LargeOwner {
+        retired: Arc<std::sync::atomic::AtomicBool>,
+        child_ready: tokio::sync::watch::Receiver<bool>,
+    }
     impl AdminOwner for LargeOwner {
         fn connection_retired(&self, _: &str) {
-            self.0.store(true, SeqCst);
+            self.retired.store(true, SeqCst);
         }
         fn capabilities(&self) -> Vec<String> {
             vec!["settings_read".into()]
@@ -825,7 +828,12 @@ mod process_tests {
             (None, false)
         }
         fn handle(&self, _: Request) -> BoxFuture<'_, Result<DomainReply, AdminError>> {
-            Box::pin(async {
+            let mut child_ready = self.child_ready.clone();
+            Box::pin(async move {
+                child_ready
+                    .wait_for(|ready| *ready)
+                    .await
+                    .map_err(|_| AdminError::Unavailable)?;
                 Ok(DomainReply::new("settings_reply", json!({"resource":"runtime_settings","revision":"1","document":{"data":"x".repeat(900_000)}}).as_object().unwrap().clone()))
             })
         }
@@ -840,14 +848,19 @@ mod process_tests {
         let (outcome_tx, outcome_rx) = std::sync::mpsc::channel();
         let endpoint = Endpoint::new(&root).unwrap().observe_attachment(outcome_tx);
         let retired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (release_response, child_ready) = tokio::sync::watch::channel(false);
         let server = AdminServer::new(
             endpoint.clone(),
             "target".into(),
             credential("secret"),
-            Arc::new(LargeOwner(retired.clone())),
+            Arc::new(LargeOwner {
+                retired: retired.clone(),
+                child_ready,
+            }),
             ProjectionOwner::new(),
         )
         .unwrap()
+        .with_response_write_timeout(250)
         .bind()
         .unwrap();
         let (stop, shutdown) = tokio::sync::watch::channel(false);
@@ -855,6 +868,7 @@ mod process_tests {
         let mut joined = false;
         let mut child: Option<ChildGuard> = None;
         let result = std::panic::AssertUnwindSafe(async {
+            let spawned = std::time::Instant::now();
             child = Some(ChildGuard(
                 Command::new(std::env::current_exe().unwrap())
                     .args([
@@ -885,17 +899,22 @@ mod process_tests {
                 rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(),
                 "ready"
             );
+            let ready = spawned.elapsed();
+            // The child has finished its requests and will not read either response.
+            release_response.send_replace(true);
             // This observer is consumed by the first accepted fixture attachment only.
             assert!(matches!(
                 outcome_rx.recv_timeout(std::time::Duration::from_secs(15)),
                 Ok(Err(AdminError::Timeout))
             ));
+            let timed_out = spawned.elapsed();
             writeln!(child.0.stdin.as_mut().unwrap(), "probe").unwrap();
             assert_eq!(
                 rx.recv_timeout(std::time::Duration::from_secs(18))
                     .expect("original peer did not disconnect before shutdown"),
                 "disconnected"
             );
+            let disconnected = spawned.elapsed();
             assert!(retired.load(SeqCst));
             assert!(!task.is_finished());
             assert!(child.0.try_wait().unwrap().is_none());
@@ -903,6 +922,14 @@ mod process_tests {
                 .await
                 .unwrap();
             other.ready_identity().await.unwrap();
+            let replacement_ready = spawned.elapsed();
+            eprintln!(
+                "[pipe-timeout-phases] ready_ms={} timeout_ms={} disconnect_ms={} replacement_ms={}",
+                ready.as_secs_f64() * 1_000.0,
+                (timed_out - ready).as_secs_f64() * 1_000.0,
+                (disconnected - timed_out).as_secs_f64() * 1_000.0,
+                (replacement_ready - disconnected).as_secs_f64() * 1_000.0,
+            );
             drop(other);
             stop.send_replace(true);
             let stopped = tokio::time::timeout(std::time::Duration::from_secs(7), &mut task)
