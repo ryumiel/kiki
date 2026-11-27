@@ -679,6 +679,25 @@ test("compares decoded fragments verbatim to generated heading IDs", () => {
   );
 });
 
+test("reads updated headings when validation is run again", () => {
+  const root = fixture({
+    "guide.md": "[old](target.md#old)\n[new](target.md#new)\n",
+    "target.md": "# Old\n",
+  });
+  const fragments = () =>
+    analyzeDocPaths(root).advisories.filter((item) =>
+      item.includes("[fragment]"),
+    );
+
+  assert.deepEqual(fragments(), [
+    "guide.md:2 [fragment] #new does not match a recognizable heading",
+  ]);
+  fs.writeFileSync(path.join(root, "target.md"), "# New\n");
+  assert.deepEqual(fragments(), [
+    "guide.md:1 [fragment] #old does not match a recognizable heading",
+  ]);
+});
+
 test("excludes heading image alt text from GitHub IDs while retaining duplicate order", () => {
   const root = fixture({
     "target.md":
