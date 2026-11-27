@@ -144,6 +144,8 @@ pub struct AdminServer {
     credential: Credential,
     owner: Arc<dyn AdminOwner>,
     projections: ProjectionOwner,
+    #[cfg(all(test, windows))]
+    response_write_timeout_ms: Option<u64>,
 }
 impl AdminServer {
     pub fn new(
@@ -162,7 +164,14 @@ impl AdminServer {
             credential,
             owner,
             projections,
+            #[cfg(all(test, windows))]
+            response_write_timeout_ms: None,
         })
+    }
+    #[cfg(all(test, windows))]
+    pub(super) fn with_response_write_timeout(mut self, timeout_ms: u64) -> Self {
+        self.response_write_timeout_ms = Some(timeout_ms);
+        self
     }
     pub fn bind(self) -> Result<BoundAdminServer, AdminError> {
         let instance = uuid::Uuid::new_v4().to_string();
@@ -527,6 +536,13 @@ impl AdminServer {
                         continue;
                     }
                     validate(&response, false)?;
+                    // Shorten only fixture response writes. Handshake and handler deadlines
+                    // retain the registered limits, including on the replacement connection.
+                    #[cfg(all(test, windows))]
+                    let limits = Limits {
+                        request_timeout_ms: self.response_write_timeout_ms.unwrap_or(limits.request_timeout_ms),
+                        ..limits.clone()
+                    };
                     write_frame(&mut writer, &response, &limits, false).await?;
                     drop(continuation);
                 }
