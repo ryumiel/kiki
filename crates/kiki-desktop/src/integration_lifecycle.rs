@@ -258,14 +258,16 @@ impl IntegrationLifecycle {
             #[cfg(all(test, windows))]
             let administration = app_tests::controlled_administration(&app, administration);
             let mut administration = std::pin::pin!(administration);
+            let bounded_administration = observe_administration(administration.as_mut());
+            #[cfg(all(test, windows))]
             let bounded_administration =
-                tokio::time::timeout(std::time::Duration::from_secs(5), &mut administration);
+                app_tests::observe_lifecycle_administration(&app, bounded_administration);
             let (runtime, bounded_administration) =
                 tokio::join!(quit.wait(), bounded_administration);
             #[cfg(windows)]
             if startup_failed {
                 if runtime != HeadlessRetirement::Complete
-                    || !matches!(bounded_administration, Ok(true))
+                    || bounded_administration != Some(true)
                 {
                     std::mem::forget(integration.clone());
                 }
@@ -274,7 +276,7 @@ impl IntegrationLifecycle {
                 return;
             }
             if runtime != HeadlessRetirement::Complete
-                || !matches!(bounded_administration, Ok(true))
+                || bounded_administration != Some(true)
             {
                 log::warn!("[shutdown] Desktop retirement unconfirmed");
                 #[cfg(windows)]
@@ -293,8 +295,8 @@ impl IntegrationLifecycle {
                 },
                 async {
                     match bounded_administration {
-                        Ok(confirmed) => confirmed,
-                        Err(_) => administration.await,
+                        Some(confirmed) => confirmed,
+                        None => administration.await,
                     }
                 }
             );
@@ -323,6 +325,13 @@ impl IntegrationLifecycle {
             }
         });
     }
+}
+
+fn observe_administration(
+    administration: impl std::future::Future<Output = bool>,
+) -> impl std::future::Future<Output = Option<bool>> {
+    let observation = tokio::time::timeout(std::time::Duration::from_secs(5), administration);
+    async { observation.await.ok() }
 }
 
 async fn admit_product_integration(

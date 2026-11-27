@@ -11,8 +11,8 @@ mod lifecycle;
 
 #[cfg(windows)]
 pub(super) use lifecycle::{
-    controlled_administration, lifecycle_scenario, record_lifecycle_exit_request,
-    start_lifecycle_driver, LifecycleScenario,
+    controlled_administration, lifecycle_scenario, observe_lifecycle_administration,
+    record_lifecycle_exit_request, start_lifecycle_driver, LifecycleScenario,
 };
 
 #[cfg(all(debug_assertions, windows))]

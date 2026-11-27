@@ -497,14 +497,22 @@ fn capture_worker(
         let closing_observed = closing.load(Ordering::Acquire);
         let Some(raw) = receiver.try_pop() else {
             #[cfg(test)]
-            let hook = TEST_CAPTURE_EMPTY_HOOK.lock().take();
-            #[cfg(test)]
-            if let Some(hook) = hook {
+            let resumed = {
+                let hook = TEST_CAPTURE_EMPTY_HOOK.lock().take();
+                hook.is_some_and(|hook| {
                 let _ = hook.observed.send(());
-                let _ = hook.resume.recv_timeout(std::time::Duration::from_secs(5));
-            }
+                    hook.resume
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .is_ok()
+                })
+            };
             if closing_observed {
                 break;
+            }
+            // The test has finished publishing or closing while the worker was held.
+            #[cfg(test)]
+            if resumed {
+                continue;
             }
             thread::park_timeout(std::time::Duration::from_millis(10));
             continue;
@@ -2596,6 +2604,23 @@ mod tests {
         assert_eq!(release.err(), Some(MediaError::Loss));
     }
 
+    fn arm_capture_empty_hook() -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::SyncSender<()>) {
+        let (observed, empty) = std::sync::mpsc::sync_channel(1);
+        let (resume, released) = std::sync::mpsc::sync_channel(1);
+        *TEST_CAPTURE_EMPTY_HOOK.lock() = Some(CaptureEmptyHook {
+            observed,
+            resume: released,
+        });
+        (empty, resume)
+    }
+
+    fn wait_for_capture_empty(empty: std::sync::mpsc::Receiver<()>) {
+        if let Err(error) = empty.recv_timeout(std::time::Duration::from_secs(2)) {
+            TEST_CAPTURE_EMPTY_HOOK.lock().take();
+            panic!("capture worker did not acknowledge empty queue: {error}");
+        }
+    }
+
     #[test]
     fn streaming_capture_matches_whole_conversion_across_device_rates() {
         let _media_guard = TEST_MEDIA_LOCK.lock();
@@ -2613,37 +2638,23 @@ mod tests {
             let mut reference = CaptureConversion::new(rate, channels).unwrap();
             reference.push_interleaved(&samples).unwrap();
             let reference = reference.finish().unwrap();
-            let (observed_tx, observed_rx) = std::sync::mpsc::sync_channel(1);
-            let (mut resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
-            *TEST_CAPTURE_EMPTY_HOOK.lock() = Some(CaptureEmptyHook {
-                observed: observed_tx,
-                resume: resume_rx,
-            });
+            let (empty, mut resume) = arm_capture_empty_hook();
             let mut capture = CaptureSession::test_admitted(OP, "1", rate, channels).unwrap();
-            observed_rx
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .unwrap();
+            wait_for_capture_empty(empty);
             let mut streamed = Vec::new();
             for chunk in samples.chunks(211 * channels) {
                 // Install next empty-pop acknowledgement while worker is held at
                 // the prior empty pop. Publishing and resuming cannot race it.
-                let (next_observed_tx, next_observed_rx) = std::sync::mpsc::sync_channel(1);
-                let (next_resume_tx, next_resume_rx) = std::sync::mpsc::sync_channel(1);
-                *TEST_CAPTURE_EMPTY_HOOK.lock() = Some(CaptureEmptyHook {
-                    observed: next_observed_tx,
-                    resume: next_resume_rx,
-                });
+                let (empty, next_resume) = arm_capture_empty_hook();
                 capture.callback().on_samples(chunk);
-                resume_tx.send(()).unwrap();
-                next_observed_rx
-                    .recv_timeout(std::time::Duration::from_secs(2))
-                    .unwrap();
+                resume.send(()).unwrap();
+                wait_for_capture_empty(empty);
                 assert!(!capture.failed.load(Ordering::Acquire), "rate={rate}");
                 streamed.extend(capture.drain(OP, "1").unwrap());
-                resume_tx = next_resume_tx;
+                resume = next_resume;
             }
             assert!(!streamed.is_empty(), "no held frames at rate={rate}");
-            resume_tx.send(()).unwrap();
+            resume.send(()).unwrap();
             let final_audio = capture.release(OP, "1").unwrap();
             streamed.extend(final_audio.frames);
             assert_eq!(final_audio.final_samples, reference.final_samples);
@@ -2657,21 +2668,23 @@ mod tests {
     #[test]
     fn streaming_handoff_overflow_fails_without_committing_and_successor_is_clean() {
         let _media_guard = TEST_MEDIA_LOCK.lock();
+        let (empty, mut resume) = arm_capture_empty_hook();
         let mut capture = CaptureSession::test_admitted(OP, "1", 24_000, 1).unwrap();
-        for index in 0..=CAPTURE_FRAME_CAP {
+        wait_for_capture_empty(empty);
+        for count in 1..=CAPTURE_FRAME_CAP {
+            let (empty, next_resume) = arm_capture_empty_hook();
             capture.callback().on_samples(&[0.1; FRAME]);
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-            while !capture.failed.load(Ordering::Acquire)
-                && capture.frames.lock().len() < CAPTURE_FRAME_CAP.min(index + 1)
-                && std::time::Instant::now() < deadline
-            {
-                thread::sleep(std::time::Duration::from_millis(1));
-            }
-            if capture.failed.load(Ordering::Acquire) {
-                break;
-            }
+            resume.send(()).unwrap();
+            wait_for_capture_empty(empty);
+            assert_eq!(capture.frames.lock().len(), count);
+            assert!(!capture.failed.load(Ordering::Acquire), "frame {count}");
+            resume = next_resume;
         }
-        assert!(capture.release(OP, "1").is_err());
+        capture.callback().on_samples(&[0.1; FRAME]);
+        assert!(!capture.failed.load(Ordering::Acquire), "raw packet was admitted");
+        resume.send(()).unwrap();
+        assert_eq!(capture.release(OP, "1").err(), Some(MediaError::Loss));
+        assert_eq!(capture.frames.lock().len(), CAPTURE_FRAME_CAP);
         let mut successor = CaptureSession::test_admitted(OP, "2", 24_000, 1).unwrap();
         assert_eq!(successor.drain(OP, "1").err(), Some(MediaError::Identity));
         successor.callback().on_samples(&[0.25; 7]);
