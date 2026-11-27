@@ -212,7 +212,7 @@ export async function qualifyRelease(platform, output, operations = {}) {
           "--locked",
           "--release",
           "-p",
-          "kiki-tools",
+          "kiki-cli",
           "--bin",
           "kiki-cli",
           "-p",

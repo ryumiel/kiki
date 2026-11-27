@@ -3,7 +3,7 @@
 use std::io::Read;
 use std::time::Duration;
 
-use kiki_tools::HttpClientError;
+use crate::error::HttpClientError;
 
 /// HTTP client for the Core REST API.
 ///

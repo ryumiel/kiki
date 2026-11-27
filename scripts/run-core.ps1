@@ -1,1 +1,1 @@
-cargo run -p kiki-tools --bin kiki-cli
+cargo run -p kiki-cli --bin kiki-cli

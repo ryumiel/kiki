@@ -1,4 +1,5 @@
 mod core_client;
+mod error;
 mod gauge;
 mod http_client;
 mod standalone;

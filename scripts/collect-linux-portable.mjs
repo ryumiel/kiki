@@ -33,6 +33,7 @@ export const PORTABLE_PACKAGES = Object.freeze([
   "kiki-speech",
   "kiki-runtime",
   "kiki-tools",
+  "kiki-cli",
   "kiki-test-util",
   "kiki-headless",
 ]);

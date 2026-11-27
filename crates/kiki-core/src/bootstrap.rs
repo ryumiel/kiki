@@ -88,7 +88,7 @@ mod tests {
     }
 
     /// Construct a synthetic `AppPaths` rooted at the given directory.
-    /// Matches the pattern used in `kiki-tools/src/cli/standalone.rs`'s
+    /// Matches the pattern used in `kiki-cli/src/standalone.rs`'s
     /// `test_paths()` helper — all fields are `pub`, so direct struct
     /// literals are the idiomatic way to build test fixtures.
     fn test_paths(root: PathBuf) -> AppPaths {

@@ -7,7 +7,7 @@ const { execFileSync, spawnSync } = require("node:child_process");
 const { facts } = require("./prepare-core-peer.cjs");
 const repositoryRoot = path.resolve(__dirname, "../..");
 const products = [
-  ["kiki-tools", "kiki-cli"],
+  ["kiki-cli", "kiki-cli"],
   ["kiki-headless", "kiki-headless"],
 ];
 const configuration = "portable-cli-headless-v1";
@@ -31,7 +31,7 @@ function buildArgs(target, profile) {
     "--target",
     target,
     "-p",
-    "kiki-tools",
+    "kiki-cli",
     "--bin",
     "kiki-cli",
     "-p",

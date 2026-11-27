@@ -533,13 +533,13 @@ The default binary without `--simulate` retains the normal runtime composition.
 
 ### Portable Rust feature selection
 
-Tools and headless builds forward their hardware features explicitly. A
+CLI and headless builds forward their hardware features explicitly. A
 portable selection names its packages and disables their defaults; do not use
 full-workspace `--no-default-features` as the Linux coverage policy.
 
 ```bash
-cargo test --locked -p kiki-core -p kiki-api -p kiki-dcs -p kiki-speech -p kiki-runtime -p kiki-tools -p kiki-test-util -p kiki-headless --no-default-features --features kiki-tools/scenario-yaml
-cargo build --locked -p kiki-tools --bin kiki-cli -p kiki-headless --bin kiki-headless --no-default-features
+cargo test --locked -p kiki-core -p kiki-api -p kiki-dcs -p kiki-speech -p kiki-runtime -p kiki-tools -p kiki-cli -p kiki-test-util -p kiki-headless --no-default-features --features kiki-tools/scenario-yaml
+cargo build --locked -p kiki-cli --bin kiki-cli -p kiki-headless --bin kiki-headless --no-default-features
 ```
 
 These commands select the portable Rust crates and CLI/headless products; they
@@ -549,7 +549,7 @@ are outside this portable qualification. Existing platform predicates and the
 five filesystem-read bootstrap assertions retain only their narrow proof;
 supported desktop native obligations remain separate. Captured compatibility
 still requires the existing private baseline and is pending when it is absent.
-The [tools feature contract](../crates/kiki-tools/README.md#runtime-features)
+The [CLI feature contract](../crates/kiki-cli/README.md#runtime-features)
 owns available forwarding flags. Other selected packages can still enable
 features through Cargo's additive dependency resolution; inspect the resolved
 selection and use the [coverage guard](ci/pipeline-architecture.md#coverage-evidence-validation)
@@ -961,7 +961,8 @@ kiki/
 │   ├── kiki-headless/        # Headless binary (full runtime without Tauri)
 │   ├── kiki-vr/              # VR overlay runtime bridge (Windows)
 │   ├── kiki-vr-compositor/   # VR atlas rendering and shared-memory producer
-│   └── kiki-tools/           # `kiki-cli` plus VAICOM and DCS operational CLIs
+│   ├── kiki-cli/             # Runtime-backed command line
+│   └── kiki-tools/           # VAICOM and DCS operational CLIs
 ├── rio/                # Node/TypeScript Rio service
 ├── desktop/            # Tauri frontend and build config
 ├── contracts/          # JSON schemas and contracts

@@ -164,7 +164,9 @@ function inputs() {
   );
   const joint = structuredClone(base).filter(
     (a) =>
-      !["kiki-desktop", "kiki-vr", "kiki-vr-compositor"].includes(a.package),
+      !["kiki-desktop", "kiki-tools", "kiki-vr", "kiki-vr-compositor"].includes(
+        a.package,
+      ),
   );
   for (const a of joint)
     if (a.package === "kiki-runtime")
@@ -176,7 +178,7 @@ function inputs() {
       "gamepad",
       "vosk-recognition",
     ]),
-    bin("kiki-tools", "kiki-cli", [
+    bin("kiki-cli", "kiki-cli", [
       "audio-hardware",
       "default",
       "gamepad",
@@ -191,7 +193,7 @@ function inputs() {
       "build",
       "--locked",
       "-p",
-      "kiki-tools",
+      "kiki-cli",
       "--bin",
       "kiki-cli",
       "-p",

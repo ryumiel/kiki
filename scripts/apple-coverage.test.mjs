@@ -135,7 +135,7 @@ test("unowned ignored tests and changed actual target policy fail through the sh
   assert.throws(() => check(evidence(), checkout, targets));
 });
 
-test("pre-forwarding historical feature labels cannot qualify the changed tools configuration", () => {
+test("pre-split runtime feature labels cannot qualify the current tools configuration", () => {
   const actual = evidence();
   actual.compilerMessages = actual.compilerMessages
     .split("\n")
@@ -145,7 +145,13 @@ test("pre-forwarding historical feature labels cannot qualify the changed tools 
         record.package_id ===
         context.metadata.packages.find((p) => p.name === "kiki-tools").id
       )
-        record.features = ["default", "scenario-yaml"];
+        record.features = [
+          "audio-hardware",
+          "default",
+          "gamepad",
+          "scenario-yaml",
+          "vosk-recognition",
+        ];
       return JSON.stringify(record);
     })
     .join("\n");

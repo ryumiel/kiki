@@ -150,13 +150,7 @@
       "profile": {
         "test": false
       },
-      "features": [
-        "audio-hardware",
-        "default",
-        "gamepad",
-        "scenario-yaml",
-        "vosk-recognition"
-      ],
+      "features": ["default", "scenario-yaml"],
       "executable": false
     },
     {

@@ -9,4 +9,4 @@ pub mod patcher;
 pub mod terrain_presets;
 pub mod vaicom;
 
-pub use error::{BackupError, CliError, HttpClientError, LiveTestError, PatcherError, ToolsError};
+pub use error::{BackupError, LiveTestError, PatcherError, ToolsError};

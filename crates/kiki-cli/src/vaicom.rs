@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use super::http_client::CoreClient;
 use super::standalone::resolve_core_network_for_cli;
-use kiki_tools::error::CliError;
+use crate::error::CliError;
 
 #[derive(Subcommand, Debug)]
 pub enum VaicomAction {
