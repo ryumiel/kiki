@@ -520,6 +520,7 @@ jobs:
       - name: Run tests
         env:
           KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact
+          KIKI_RIO_USE_PREBUILT_ENTRYPOINT: '1'
         run: npm test
 
       - name: Retain peer compiler diagnostics
