@@ -29,7 +29,7 @@ jobs:
       context: ${{ steps.select.outputs.context }}
       checkout_sha: ${{ steps.select.outputs.checkout_sha }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -53,7 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha }}
           persist-credentials: false
@@ -81,7 +81,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
           persist-credentials: false
@@ -116,7 +116,7 @@ jobs:
       # Apply before sccache starts so large IPC messages fit.
       SCCACHE_MAX_FRAME_LENGTH: '134217728'
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha }}
           persist-credentials: false
@@ -191,7 +191,7 @@ jobs:
             throw 'Existing .kiki-dev must be preserved; use an isolated runner workspace'
           }
           Add-Content -Encoding utf8 $env:GITHUB_PATH 'C:\Program Files\PowerShell\7'
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
           fetch-depth: 0
@@ -385,7 +385,7 @@ jobs:
       KIKI_FIXTURE_EXPECTED_CHECKOUT: ${{ needs.select.outputs.checkout_sha }}
       KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha }}
           persist-credentials: false
@@ -458,7 +458,7 @@ jobs:
       run:
         working-directory: rio
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
           persist-credentials: false
@@ -549,7 +549,7 @@ jobs:
       run:
         working-directory: desktop
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
           persist-credentials: false
@@ -588,7 +588,7 @@ jobs:
       run:
         working-directory: rio
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
           persist-credentials: false
@@ -680,7 +680,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
           persist-credentials: false
@@ -700,7 +700,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
           persist-credentials: false
