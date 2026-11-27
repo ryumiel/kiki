@@ -1,38 +1,42 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  buildMmdcVersionInvocation,
-  checkMmdcAvailable,
-  formatMissingMmdcMessage,
+  extractMermaidBlocks,
+  formatMissingMermaidMessage,
 } from "./validate-mermaid.mjs";
 
-test("Mermaid CLI preflight uses local npx without install", () => {
-  const invocation = buildMmdcVersionInvocation("npx-test");
+test("Mermaid discovery preserves the source line of each diagram", () => {
+  const markdown = [
+    "# Diagrams",
+    "```mermaid",
+    "flowchart LR",
+    "  A --> B",
+    "```",
+    "",
+    "  ```MERMAID",
+    "  sequenceDiagram",
+    "  ```",
+  ].join("\r\n");
 
-  const args =
-    process.platform === "win32" ? invocation.args.slice(4) : invocation.args;
-  assert.deepEqual(args, ["--no-install", "mmdc", "--version"]);
+  assert.deepEqual(extractMermaidBlocks(markdown), [
+    { openingLine: 2, text: "flowchart LR\n  A --> B", unclosed: false },
+    { openingLine: 7, text: "  sequenceDiagram", unclosed: false },
+  ]);
 });
 
-test("Mermaid CLI preflight reports unavailable command as a single failure", () => {
-  const result = checkMmdcAvailable("definitely-not-a-real-npx-binary");
-
-  assert.equal(result.ok, false);
-  assert.equal(typeof result.details, "string");
-  assert.notEqual(result.details.trim(), "");
+test("Mermaid discovery keeps empty and unclosed blocks for validation", () => {
+  const markdown = ["```mermaid", "```", "```mermaid", "flowchart LR"].join(
+    "\n",
+  );
+  assert.deepEqual(extractMermaidBlocks(markdown), [
+    { openingLine: 1, text: "", unclosed: false },
+    { openingLine: 3, text: "flowchart LR", unclosed: true },
+  ]);
 });
 
-test("missing Mermaid CLI message is actionable and printed once", () => {
-  const message = formatMissingMmdcMessage(
-    "npm error could not determine executable to run",
-  );
-
-  assert.match(
-    message,
-    /Mermaid validation requires the local Mermaid CLI \(`mmdc`\)/,
-  );
-  assert.match(message, /Run `npm install` from the repository root/);
-  assert.match(message, /uses `npx --no-install`/);
-  assert.match(message, /could not determine executable to run/);
-  assert.equal(message.match(/Mermaid validation requires/g).length, 1);
+test("missing Mermaid renderer message identifies the dependency restore", () => {
+  const message = formatMissingMermaidMessage("Cannot find package\nDetails");
+  assert.match(message, /local Mermaid CLI package and its Puppeteer peer/);
+  assert.match(message, /Run `npm ci` from the repository root/);
+  assert.match(message, /Cannot find package\n {9}Details/);
 });

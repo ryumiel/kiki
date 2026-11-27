@@ -2,7 +2,7 @@
  * validate-mermaid.mjs
  *
  * Validates Mermaid fenced code blocks in Markdown by rendering each block with
- * the locally installed Mermaid CLI (`mmdc`). This catches syntax errors that
+ * the locally installed Mermaid CLI renderer. This catches syntax errors that
  * markdown linting and link validation do not.
  *
  * Usage:
@@ -11,9 +11,8 @@
  *   node scripts/validate-mermaid.mjs --verbose
  */
 
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -72,8 +71,7 @@ function resolveRequestedFiles(args) {
   return [...new Set(files)].sort();
 }
 
-function extractMermaidBlocks(filePath) {
-  const content = fs.readFileSync(filePath, "utf8");
+function extractMermaidBlocks(content) {
   const lines = content.split(/\r?\n/);
   const blocks = [];
 
@@ -118,191 +116,63 @@ function extractMermaidBlocks(filePath) {
   return blocks;
 }
 
-function findNpxBinary() {
-  return process.platform === "win32" ? "npx.cmd" : "npx";
-}
-
-function buildMmdcInvocation(
-  npxPath,
-  puppeteerConfigPath,
-  inputPath,
-  outputPath,
-) {
-  const cliArgs = [
-    "--no-install",
-    "mmdc",
-    "-q",
-    "-p",
-    puppeteerConfigPath,
-    "-i",
-    inputPath,
-    "-o",
-    outputPath,
-  ];
-
-  if (process.platform === "win32") {
-    return {
-      command: "cmd.exe",
-      args: ["/d", "/s", "/c", npxPath, ...cliArgs],
-    };
-  }
-
-  return {
-    command: npxPath,
-    args: cliArgs,
-  };
-}
-
-function buildMmdcVersionInvocation(npxPath) {
-  const cliArgs = ["--no-install", "mmdc", "--version"];
-
-  if (process.platform === "win32") {
-    return {
-      command: "cmd.exe",
-      args: ["/d", "/s", "/c", npxPath, ...cliArgs],
-    };
-  }
-
-  return {
-    command: npxPath,
-    args: cliArgs,
-  };
-}
-
-function compactOutput(output) {
-  return output
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .slice(-8)
-    .join("\n");
-}
-
-function checkMmdcAvailable(npxPath) {
-  const invocation = buildMmdcVersionInvocation(npxPath);
-  const result = spawnSync(invocation.command, invocation.args, {
-    cwd: ROOT,
-    encoding: "utf8",
-    windowsHide: true,
-  });
-
-  if (result.error) {
-    return {
-      ok: false,
-      details: result.error.message,
-    };
-  }
-
-  if (result.status !== 0) {
-    return {
-      ok: false,
-      details:
-        compactOutput(`${result.stdout || ""}\n${result.stderr || ""}`) ||
-        "mmdc was not found in local npm dependencies",
-    };
-  }
-
-  return {
-    ok: true,
-    details: compactOutput(`${result.stdout || ""}\n${result.stderr || ""}`),
-  };
-}
-
-function formatMissingMmdcMessage(details) {
+function formatMissingMermaidMessage(details) {
   return [
-    "❌ Mermaid validation requires the local Mermaid CLI (`mmdc`), but it is not available.",
+    "❌ Mermaid validation requires the local Mermaid CLI package and its Puppeteer peer.",
     "",
-    "Run `npm install` from the repository root, or restore `@mermaid-js/mermaid-cli` in devDependencies.",
-    "This validator intentionally uses `npx --no-install` and will not download packages during validation.",
+    "Run `npm ci` from the repository root to restore the locked dependencies.",
     details ? `Details: ${details.replace(/\n/g, "\n         ")}` : null,
   ]
     .filter(Boolean)
     .join("\n");
 }
 
-function validateBlock(
-  npxPath,
-  puppeteerConfigPath,
-  filePath,
-  relPath,
-  block,
-  blockIndex,
-  tempDir,
-) {
+async function loadMermaidRenderer() {
+  const mermaidCli = import.meta.resolve("@mermaid-js/mermaid-cli");
+  const { renderMermaid } = await import(mermaidCli);
+  const { launch } = createRequire(mermaidCli)("puppeteer");
+  return { renderMermaid, launch };
+}
+
+async function validateBlock(render, relPath, block, blockIndex) {
+  const location = `${relPath}:${block.openingLine} Mermaid block ${blockIndex}`;
   if (block.unclosed) {
-    console.log(
-      `❌ ${relPath}:${block.openingLine} Mermaid block ${blockIndex} is not closed`,
-    );
+    console.log(`❌ ${location} is not closed`);
     return false;
   }
 
   const diagramText = block.text.trim();
   if (!diagramText) {
-    console.log(
-      `❌ ${relPath}:${block.openingLine} Mermaid block ${blockIndex} is empty`,
-    );
+    console.log(`❌ ${location} is empty`);
     return false;
   }
 
-  const stem = path.basename(filePath, ".md").replace(/[^a-zA-Z0-9_-]/g, "_");
-  const inputPath = path.join(tempDir, `${stem}-${blockIndex}.mmd`);
-  const outputPath = path.join(tempDir, `${stem}-${blockIndex}.svg`);
-  fs.writeFileSync(inputPath, `${diagramText}\n`, "utf8");
-
-  const invocation = buildMmdcInvocation(
-    npxPath,
-    puppeteerConfigPath,
-    inputPath,
-    outputPath,
-  );
-
-  const result = spawnSync(invocation.command, invocation.args, {
-    cwd: ROOT,
-    encoding: "utf8",
-    windowsHide: true,
-  });
-
-  if (result.error) {
-    console.log(
-      `❌ ${relPath}:${block.openingLine} Mermaid block ${blockIndex} failed`,
-    );
-    console.log(`   ${result.error.message}`);
-    return false;
-  }
-
-  if (result.status !== 0) {
-    const details =
-      compactOutput(`${result.stdout || ""}\n${result.stderr || ""}`) ||
-      "Unknown Mermaid CLI failure";
-    console.log(
-      `❌ ${relPath}:${block.openingLine} Mermaid block ${blockIndex} failed`,
-    );
-    console.log(`   ${details.replace(/\n/g, "\n   ")}`);
+  try {
+    await render(diagramText);
+  } catch (error) {
+    console.log(`❌ ${location} failed`);
+    console.log(`   ${error.message.replace(/\n/g, "\n   ")}`);
     return false;
   }
 
   if (verbose) {
     const firstLine = diagramText.split(/\r?\n/, 1)[0];
-    console.log(
-      `✅ ${relPath}:${block.openingLine} Mermaid block ${blockIndex}: ${firstLine}`,
-    );
+    console.log(`✅ ${location}: ${firstLine}`);
   }
-
   return true;
 }
 
-function main() {
+async function main() {
   const files =
     requestedPaths.length > 0
       ? resolveRequestedFiles(requestedPaths)
       : collectMarkdownFiles(ROOT);
 
-  const npxPath = findNpxBinary();
   const filesToValidate = [];
   let blockCount = 0;
 
   for (const file of files) {
-    const blocks = extractMermaidBlocks(file);
+    const blocks = extractMermaidBlocks(fs.readFileSync(file, "utf8"));
     if (blocks.length === 0) continue;
 
     filesToValidate.push({ file, blocks });
@@ -316,57 +186,48 @@ function main() {
     return;
   }
 
-  const mmdcCheck = checkMmdcAvailable(npxPath);
-  if (!mmdcCheck.ok) {
-    console.error(formatMissingMmdcMessage(mmdcCheck.details));
-    process.exit(1);
+  let renderer;
+  try {
+    renderer = await loadMermaidRenderer();
+  } catch (error) {
+    console.error(formatMissingMermaidMessage(error.message));
+    process.exitCode = 1;
+    return;
   }
 
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "kiki-mermaid-"));
-  const puppeteerConfigPath = path.join(tempDir, "puppeteer-config.json");
-  fs.writeFileSync(
-    puppeteerConfigPath,
-    JSON.stringify(
-      {
-        // Avoid a localhost DevTools socket, which restricted runners may deny.
-        pipe: true,
-        args: ["--no-sandbox", "--disable-setuid-sandbox"],
-      },
-      null,
-      2,
-    ),
-    "utf8",
-  );
+  // Match the CLI renderer's defaults and keep the DevTools connection on a
+  // pipe. Each render opens and closes its own page in the shared browser.
+  const browser = await renderer.launch({
+    headless: "shell",
+    pipe: true,
+    args: ["--no-sandbox", "--disable-setuid-sandbox"],
+  });
+  const render = (definition) =>
+    renderer.renderMermaid(browser, definition, "svg", {
+      mermaidConfig: { theme: "default" },
+      viewport: { width: 800, height: 600, deviceScaleFactor: 1 },
+    });
 
-  let filesWithBlocks = 0;
+  const filesWithBlocks = filesToValidate.length;
   let failures = 0;
-
   try {
     for (const { file, blocks } of filesToValidate) {
-      const relPath = path.relative(ROOT, file).replace(/\\/g, "/");
-      filesWithBlocks++;
-      for (let i = 0; i < blocks.length; i++) {
-        const ok = validateBlock(
-          npxPath,
-          puppeteerConfigPath,
-          file,
-          relPath,
-          blocks[i],
-          i + 1,
-          tempDir,
-        );
-        if (!ok) failures++;
+      const relPath = path.relative(ROOT, file).replaceAll(path.sep, "/");
+      for (const [index, block] of blocks.entries()) {
+        if (!(await validateBlock(render, relPath, block, index + 1)))
+          failures++;
       }
     }
   } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    await browser.close();
   }
 
   if (failures > 0) {
     console.error(
       `\n❌ Mermaid validation failed for ${failures} block(s) across ${filesWithBlocks} file(s).`,
     );
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
 
   console.log(
@@ -378,13 +239,7 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  main();
+  await main();
 }
 
-export {
-  buildMmdcInvocation,
-  buildMmdcVersionInvocation,
-  checkMmdcAvailable,
-  compactOutput,
-  formatMissingMmdcMessage,
-};
+export { extractMermaidBlocks, formatMissingMermaidMessage };
