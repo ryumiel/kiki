@@ -1050,7 +1050,7 @@ test("desktop build owns type checking and failures block Code Gate", () => {
   assert.match(local, /npm\("--prefix", "desktop", "test"\)/);
   assert.match(
     local,
-    /\["desktop-build", script\("scripts\/build-desktop-validation\.mjs"\)\][\s\S]*"cargo-clippy"[\s\S]*"cargo-workspace-test"/,
+    /\["desktop-build", buildDesktop\][\s\S]*"cargo-clippy"[\s\S]*"cargo-workspace-test"/,
   );
   const localBundle = readFileSync(
     new URL("./build-desktop-validation.mjs", import.meta.url),

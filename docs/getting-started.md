@@ -767,6 +767,9 @@ Run `npm run validate:local` before pushing.
 Local validation builds the Desktop product bundle before the Rust checks.
 It keeps the existing `desktop/dist` files when the output paths and bytes
 match, so repeated validation preserves Cargo's existing Desktop build.
+The local validation command holds the bundle lock through the workspace Rust
+checks. Avoid running a separate Desktop build in the same checkout until
+those checks finish.
 
 | Change | Focused check | When to widen coverage |
 | --- | --- | --- |

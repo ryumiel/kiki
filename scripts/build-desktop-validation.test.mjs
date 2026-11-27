@@ -37,17 +37,9 @@ test("Desktop bundle publication preserves identical files, recovers after proce
     `
 const fs = require("node:fs");
 const path = require("node:path");
+if (process.argv.at(-2) !== "--outDir") process.exit(0);
 const out = process.argv.at(-1);
 if (process.env.KIKI_TEST_BUNDLE === "fail") process.exit(23);
-if (process.env.KIKI_TEST_READY) {
-  fs.writeFileSync(process.env.KIKI_TEST_READY, "");
-  const deadline = Date.now() + 10000;
-  const wait = new Int32Array(new SharedArrayBuffer(4));
-  while (!fs.existsSync(process.env.KIKI_TEST_RELEASE)) {
-    if (Date.now() > deadline) throw new Error("Timed out waiting to release fake build");
-    Atomics.wait(wait, 0, 0, 10);
-  }
-}
 fs.mkdirSync(out, { recursive: true });
 for (const [name, contents] of Object.entries(JSON.parse(process.env.KIKI_TEST_BUNDLE))) {
   fs.writeFileSync(path.join(out, name), contents);
@@ -121,15 +113,64 @@ syncBuiltinESMExports();
 
   const ready = join(root, "ready");
   const release = join(root, "release");
-  const owner = spawn(process.execPath, [script], {
-    stdio: "ignore",
-    env: {
-      ...process.env,
-      npm_execpath: npm,
-      KIKI_TEST_BUNDLE: JSON.stringify(next),
-      KIKI_TEST_READY: ready,
-      KIKI_TEST_RELEASE: release,
+  const validate = join(root, "scripts", "validate-local.mjs");
+  const cargoStub = join(root, "fake-validation-tools.mjs");
+  copyFileSync(new URL("./validate-local.mjs", import.meta.url), validate);
+  writeFileSync(
+    join(root, "scripts", "cargo-timings.cjs"),
+    "module.exports = (args) => args;",
+  );
+  writeFileSync(
+    join(root, "scripts", "observe-linker.mjs"),
+    "export const linkerEnvironment = () => null, linkerSnapshot = () => null;",
+  );
+  writeFileSync(
+    cargoStub,
+    `
+import childProcess from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const spawn = childProcess.spawnSync;
+childProcess.spawnSync = (command, args, options) => {
+  if (command === "cargo") {
+    if (args[0] === "clippy") {
+      fs.writeFileSync(process.env.KIKI_TEST_READY, "");
+      const deadline = Date.now() + 10000;
+      const pause = new Int32Array(new SharedArrayBuffer(4));
+      while (!fs.existsSync(process.env.KIKI_TEST_RELEASE)) {
+        if (Date.now() > deadline) throw new Error("Timed out waiting for Rust consumer");
+        Atomics.wait(pause, 0, 0, 10);
+      }
+    }
+    return { status: 0 };
+  }
+  if (["scripts/check-desktop-ipc-boundary.mjs", "scripts/validate-intent-contracts.mjs"].includes(args[0])) {
+    return { status: 0 };
+  }
+  return spawn(command, args, options);
+};
+syncBuiltinESMExports();
+`,
+  );
+  const owner = spawn(
+    process.execPath,
+    ["--import", pathToFileURL(cargoStub).href, validate],
+    {
+      cwd: root,
+      stdio: ["ignore", "ignore", "pipe"],
+      env: {
+        ...process.env,
+        npm_execpath: npm,
+        KIKI_VALIDATION_TIMINGS: "0",
+        KIKI_TEST_BUNDLE: JSON.stringify(next),
+        KIKI_TEST_READY: ready,
+        KIKI_TEST_RELEASE: release,
+      },
     },
+  );
+  let ownerErrors = "";
+  owner.stderr.setEncoding("utf8").on("data", (text) => {
+    ownerErrors += text;
   });
   const exited = once(owner, "exit");
   try {
@@ -137,7 +178,7 @@ syncBuiltinESMExports();
     while (!existsSync(ready) && Date.now() < deadline) await wait(10);
     assert.ok(
       existsSync(ready),
-      "the first build must hold the publication lock",
+      "the first validation must reach its Rust consumer",
     );
     const alias = join(
       dirname(root),
@@ -155,6 +196,6 @@ syncBuiltinESMExports();
   } finally {
     writeFileSync(release, "");
     const [status] = await exited;
-    assert.equal(status, 0);
+    assert.equal(status, 0, ownerErrors);
   }
 });

@@ -118,37 +118,50 @@ function publish(candidate) {
   return true;
 }
 
-const npm = process.env.npm_execpath;
-if (!npm) throw new Error("Run via npm run validate:local");
-mkdirSync(scratchParent, { recursive: true });
-if (!realpathSync(scratchParent).startsWith(desktop + sep)) {
-  throw new Error(`Desktop validation staging must stay inside ${desktop}`);
+export async function openDesktopValidationBundle() {
+  mkdirSync(scratchParent, { recursive: true });
+  if (!realpathSync(scratchParent).startsWith(desktop + sep)) {
+    throw new Error(`Desktop validation staging must stay inside ${desktop}`);
+  }
+  const lock = await acquirePublicationLock();
+  return {
+    build: buildAndPublish,
+    close: () => new Promise((resolve) => lock.close(resolve)),
+  };
 }
-const lock = await acquirePublicationLock();
-let staged;
-try {
+
+function buildAndPublish(env) {
+  const npm = env.npm_execpath;
+  if (!npm) throw new Error("Run via npm run validate:local");
   recoverPublication();
   // An interrupted builder may still hold its output directory open.
-  staged = mkdtempSync(join(scratchParent, "validation-bundle-"));
-  const result = spawnSync(
-    process.execPath,
-    [npm, "run", "build", "--", "--outDir", staged],
-    { cwd: desktop, stdio: "inherit" },
-  );
-  if (result.error) throw result.error;
-  const code =
-    result.status ??
-    (result.signal ? 128 + (constants.signals[result.signal] ?? 0) : 1);
-  if (code === 0) {
-    const changed = publish(staged);
-    recoverPublication();
-    console.log(changed ? "Desktop dist updated" : "Desktop dist reused");
-  }
-  process.exitCode = code;
-} finally {
+  const staged = mkdtempSync(join(scratchParent, "validation-bundle-"));
   try {
-    if (staged && existsSync(staged)) removeScratchDirectory(staged);
+    const result = spawnSync(
+      process.execPath,
+      [npm, "run", "build", "--", "--outDir", staged],
+      { cwd: desktop, env, stdio: "inherit" },
+    );
+    if (result.status === 0) {
+      const changed = publish(staged);
+      recoverPublication();
+      console.log(changed ? "Desktop dist updated" : "Desktop dist reused");
+    }
+    return result;
   } finally {
-    await new Promise((resolve) => lock.close(resolve));
+    if (existsSync(staged)) removeScratchDirectory(staged);
+  }
+}
+
+if (import.meta.main) {
+  const bundle = await openDesktopValidationBundle();
+  try {
+    const result = bundle.build(process.env);
+    if (result.error) throw result.error;
+    process.exitCode =
+      result.status ??
+      (result.signal ? 128 + (constants.signals[result.signal] ?? 0) : 1);
+  } finally {
+    await bundle.close();
   }
 }

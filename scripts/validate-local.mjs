@@ -10,11 +10,24 @@ import {
 } from "node:fs";
 import { constants } from "node:os";
 import { join } from "node:path";
+import { openDesktopValidationBundle } from "./build-desktop-validation.mjs";
 import cargoTimings from "./cargo-timings.cjs";
 import { linkerEnvironment, linkerSnapshot } from "./observe-linker.mjs";
 
 const npm = (...args) => [process.execPath, process.env.npm_execpath, ...args];
 const script = (file) => [process.execPath, file];
+let desktopBundle;
+
+async function buildDesktop(env) {
+  desktopBundle = await openDesktopValidationBundle();
+  return desktopBundle.build(env);
+}
+
+async function releaseDesktopBundle() {
+  if (!desktopBundle) return;
+  await desktopBundle.close();
+  desktopBundle = undefined;
+}
 
 const stages = [
   ["node-toolchain", npm("run", "validate:toolchain")],
@@ -22,7 +35,7 @@ const stages = [
   ["docs-validation", npm("run", "validate:docs")],
   ["format-check", npm("run", "format:check")],
   ["web-lint", npm("run", "lint:web")],
-  ["desktop-build", script("scripts/build-desktop-validation.mjs")],
+  ["desktop-build", buildDesktop],
   [
     "cargo-clippy",
     [
@@ -213,28 +226,45 @@ const report = enabled
   ? tryRecord(() => openReport(startedAt, start, env))
   : null;
 let exitCode = 0;
-for (const [id, [command, ...args]] of stages) {
-  const prior = report ? tryRecord(report.snapshot) : null;
-  const stageStart = performance.now();
-  const stageStartedAt = new Date().toISOString();
-  const result = spawnSync(
-    command,
-    command === "cargo" ? cargoTimings(args, env) : args,
-    { stdio: "inherit", env },
-  );
-  exitCode =
-    result.status ??
-    (result.signal
-      ? 128 + (constants.signals[result.signal] ?? 0)
-      : result.error?.code === "ENOENT"
-        ? 127
-        : 1);
-  if (result.error) console.error(`${id}: ${result.error.message}`);
-  if (report)
-    tryRecord(() =>
-      report.stage(id, stageStart, stageStartedAt, result, exitCode, prior),
-    );
-  if (exitCode !== 0) break;
+try {
+  for (const [id, action] of stages) {
+    const prior = report ? tryRecord(report.snapshot) : null;
+    const stageStart = performance.now();
+    const stageStartedAt = new Date().toISOString();
+    let result;
+    try {
+      if (typeof action === "function") {
+        result = await action(env);
+      } else {
+        const [command, ...args] = action;
+        result = spawnSync(
+          command,
+          command === "cargo" ? cargoTimings(args, env) : args,
+          { stdio: "inherit", env },
+        );
+      }
+    } catch (error) {
+      result = { error };
+    }
+    exitCode =
+      result.status ??
+      (result.signal
+        ? 128 + (constants.signals[result.signal] ?? 0)
+        : result.error?.code === "ENOENT"
+          ? 127
+          : 1);
+    if (result.error) console.error(`${id}: ${result.error.message}`);
+    if (report)
+      tryRecord(() =>
+        report.stage(id, stageStart, stageStartedAt, result, exitCode, prior),
+      );
+    // Drift generation has no Desktop dependency. Keep the published bundle
+    // locked until Cargo has finished the Clippy and workspace test stages.
+    if (id === "cargo-workspace-test") await releaseDesktopBundle();
+    if (exitCode !== 0) break;
+  }
+} finally {
+  await releaseDesktopBundle();
 }
 if (report) {
   const file = tryRecord(() => report.finish(exitCode));

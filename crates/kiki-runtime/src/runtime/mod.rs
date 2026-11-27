@@ -1584,7 +1584,7 @@ impl CoreRuntime {
     }
 }
 
-/// Headless entrypoint used by kiki-tools (`kiki-runtime` standalone binary).
+/// Runtime entrypoint used by the standalone `kiki-cli` binary.
 ///
 /// `data_dir: None` is intentional: the headless path has no writable data directory,
 /// so no IPC token file is written and IPC auth is disabled. There is therefore no
