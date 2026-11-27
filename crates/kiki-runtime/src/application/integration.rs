@@ -382,7 +382,7 @@ pub(crate) mod windows_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn lifecycle_discovery_distinguishes_absence_from_retiring_custody() {
-        let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+        let temp = crate::configuration::test_fixture::storage_test_directory();
         let root = temp.path().join("Kiki");
         let paths = AppPaths {
             config: root.join("config"),
@@ -550,7 +550,7 @@ pub(crate) mod windows_tests {
     async fn unconfirmed_migration_with_failed_readback_refuses_startup() {
         use crate::application::{HeadlessRetirement, HeadlessStartup};
         for inspect_report in [true, false] {
-            let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+            let temp = crate::configuration::test_fixture::storage_test_directory();
             let root = temp.path().join("Kiki");
             let paths = AppPaths {
                 config: root.join("config"),
@@ -690,7 +690,7 @@ pub(crate) mod windows_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn hard_linked_current_authority_cannot_start_or_prepare() {
-        let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+        let temp = crate::configuration::test_fixture::storage_test_directory();
         let root = temp.path().join("Kiki");
         let paths = AppPaths {
             config: root.join("config"),

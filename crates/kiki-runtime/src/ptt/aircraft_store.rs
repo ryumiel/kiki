@@ -192,18 +192,7 @@ pub type SharedAircraftPttStore = Arc<AircraftPttStore>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::env;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_root(prefix: &str) -> PathBuf {
-        let mut path = env::temp_dir();
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        path.push(format!("kiki-aircraft-store-{prefix}-{stamp}"));
-        path
-    }
+    use crate::configuration::test_fixture::storage_test_directory;
 
     fn make_config(device_name: &str, button_code: u32) -> PttBindingConfig {
         PttBindingConfig {
@@ -227,7 +216,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_load_bindings_returns_none_for_nonexistent_file() {
-        let root = temp_root("nonexistent");
+        let directory = storage_test_directory();
+        let root = directory.path().join("root");
         let store = AircraftPttStore::new(root);
         let result = store.load_bindings("F-14").await;
         assert!(result.is_none());
@@ -235,7 +225,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_save_and_load_bindings_round_trip() {
-        let root = temp_root("roundtrip");
+        let directory = storage_test_directory();
+        let root = directory.path().join("root");
         let store = AircraftPttStore::new(root);
 
         let mut bindings = HashMap::new();
@@ -273,7 +264,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_load_or_seed_seeds_on_first_call() {
-        let root = temp_root("seed-first");
+        let directory = storage_test_directory();
+        let root = directory.path().join("root");
         let store = AircraftPttStore::new(root);
 
         let mut defaults = HashMap::new();
@@ -292,7 +284,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_load_or_seed_loads_on_second_call() {
-        let root = temp_root("seed-second");
+        let directory = storage_test_directory();
+        let root = directory.path().join("root");
         let store = AircraftPttStore::new(root);
 
         let mut defaults = HashMap::new();
@@ -316,7 +309,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_save_creates_parent_directories() {
-        let root = temp_root("mkdir");
+        let directory = storage_test_directory();
+        let root = directory.path().join("root");
         let store = AircraftPttStore::new(root.clone());
 
         let mut bindings = HashMap::new();
@@ -331,7 +325,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_load_bindings_returns_none_for_empty_file() {
-        let root = temp_root("empty-file");
+        let directory = storage_test_directory();
+        let root = directory.path().join("root");
         let store = AircraftPttStore::new(root.clone());
 
         // Create parent dir and write invalid (empty) content
@@ -400,7 +395,8 @@ mod tests {
         // Structural test: verify that AircraftPttStore uses a single Mutex
         // for both load and save paths (enforced by the type system).
         // This test documents the design intent.
-        let root = temp_root("io-guard");
+        let directory = storage_test_directory();
+        let root = directory.path().join("root");
         let store = Arc::new(AircraftPttStore::new(root));
 
         // Concurrent save and load should both complete without panic

@@ -23,7 +23,7 @@ mod tests {
     ) {
         use kiki_core::paths::{AppMode, AppPaths};
 
-        let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+        let temp = crate::configuration::test_fixture::storage_test_directory();
         let root = temp.path().join("Kiki");
         let paths = AppPaths {
             config: root.join("config"),
@@ -50,7 +50,7 @@ mod tests {
         std::path::PathBuf,
         Arc<ConfigurationOwner>,
     ) {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::configuration::test_fixture::storage_test_directory();
         let root = temp.path().to_owned();
         let owner = Arc::new(ConfigurationOwner::open(&root).unwrap());
         (temp, root, owner)
