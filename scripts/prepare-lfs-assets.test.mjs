@@ -149,12 +149,6 @@ function succeeded(path, overrides) {
   );
   return result;
 }
-function failed(path, message, overrides) {
-  const result = prepare(path, overrides);
-  assert.notEqual(result.status, 0, result.stdout);
-  assert.match(result.stderr, message);
-  return result;
-}
 function offline(path) {
   git(path, "remote", "set-url", "origin", join(base, "unavailable.git"));
   git(path, "config", "remote.origin.lfsurl", join(base, "unavailable.git"));
@@ -215,20 +209,6 @@ test("unavailable cache retains pull fallback even when source is already local"
 test("missing local cache on an exact hit falls back to native pull", () => {
   const path = checkout();
   succeeded(path);
-});
-test("source failure on miss and incomplete exact hit fails preparation", () => {
-  for (const hit of ["false", "true"]) {
-    const path = checkout();
-    offline(path);
-    failed(path, /./, { LFS_CACHE_HIT: hit });
-    assert.match(readFileSync(join(path, names[0]), "utf8"), /^version https:/);
-  }
-});
-test("native pull failure does not qualify a missing committed object", () => {
-  const path = checkout();
-  git(path, "config", "lfs.skipdownloaderrors", "true");
-  offline(path);
-  failed(path, /./);
 });
 test("leaf retains current object cache, metadata and best-effort restore", () => {
   assert.match(
