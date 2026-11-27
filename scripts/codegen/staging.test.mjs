@@ -406,6 +406,7 @@ test("Rust runner selects the standalone exporter and isolates its staging envir
         assert.equal(command, "cargo");
         assert.deepEqual(args, [
           "test",
+          ...(process.env.KIKI_CARGO_TIMINGS === "1" ? ["--timings"] : []),
           "--locked",
           "-p",
           "kiki-desktop-contracts",

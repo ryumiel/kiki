@@ -131,14 +131,16 @@ jobs:
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-rust-cache
       - uses: ./.github/actions/setup-node
+      - name: Prepare linker observation for Linux Rust
+        run: node scripts/observe-linker.mjs target/ci/linker
       - name: Run portable Rust tests with normal defaults
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p target/ci
-          cargo test --locked -p kiki-api -p kiki-dcs -p kiki-test-util -p kiki-core --no-run --message-format=json 2>&1 | tee target/ci/linux-rust-build.log
+          cargo test --timings --locked -p kiki-api -p kiki-dcs -p kiki-test-util -p kiki-core --no-run --message-format=json 2>&1 | tee target/ci/linux-rust-build.log
           node scripts/ci-coverage.mjs ordinary-linux-list target/ci/linux-rust-build.log target/ci/linux-rust-discovery.json
-          cargo test --locked -p kiki-api -p kiki-dcs -p kiki-test-util -p kiki-core --verbose --message-format=json 2>&1 | tee target/ci/linux-rust.log
+          cargo test --timings --locked -p kiki-api -p kiki-dcs -p kiki-test-util -p kiki-core --verbose --message-format=json 2>&1 | tee target/ci/linux-rust.log
           node scripts/ci-coverage.mjs ordinary-linux target/ci/linux-rust.log target/ci/linux-rust-discovery.json
       - name: Retain ordinary Rust diagnostics
         if: ${{ always() }}
@@ -149,6 +151,9 @@ jobs:
             target/ci/linux-rust.log
             target/ci/linux-rust-build.log
             target/ci/linux-rust-discovery.json
+            target/cargo-timings/cargo-timing-*.html
+            target/ci/linker/linker-observation.json
+            target/ci/linker/linker-invocations/*.json
           if-no-files-found: error
           retention-days: 7
       - name: Observe compiler cache activity
@@ -245,20 +250,23 @@ jobs:
           runner-mode: ordinary
           cache-write: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
+      - name: Prepare linker observation for Windows Rust
+        run: node scripts/observe-linker.mjs logs/linker
+
       - name: Cargo clippy
         env:
           CARGO_TARGET_DIR: target/shared
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --timings --locked --workspace --all-targets -- -D warnings
 
       - name: Cargo test
         env:
           CARGO_TARGET_DIR: target/shared
-        run: cargo test --locked --workspace --exclude kiki-api --exclude kiki-dcs --exclude kiki-test-util --exclude kiki-core --verbose
+        run: cargo test --timings --locked --workspace --exclude kiki-api --exclude kiki-dcs --exclude kiki-test-util --exclude kiki-core --verbose
 
       - name: Cargo test full core
         env:
           CARGO_TARGET_DIR: target/shared
-        run: cargo test --locked -p kiki-core --verbose
+        run: cargo test --timings --locked -p kiki-core --verbose
 
       - name: Install root dependencies
         run: npm ci
@@ -266,7 +274,7 @@ jobs:
       - name: Link standalone Desktop products
         env:
           CARGO_TARGET_DIR: target/shared
-        run: cargo build --locked -p kiki-desktop --bins
+        run: cargo build --timings --locked -p kiki-desktop --bins
 
       - name: Check Desktop binary roles
         shell: pwsh
@@ -275,6 +283,7 @@ jobs:
       - name: Check ts-rs binding drift
         env:
           CARGO_TARGET_DIR: target/shared
+          KIKI_CARGO_TIMINGS: '1'
         run: npm run validate:tsrs
 
       - name: OpenXR shared-memory smoke test
@@ -307,9 +316,9 @@ jobs:
           CARGO_TARGET_DIR: target/shared
         shell: pwsh
         run: |
-          cargo build --locked -p kiki-tools --bin kiki-cli --verbose
+          cargo build --timings --locked -p kiki-tools --bin kiki-cli --verbose
           if ($LASTEXITCODE -ne 0) { throw "CLI build failed (exit $LASTEXITCODE)" }
-          cargo build -p kiki-headless --bin kiki-headless --no-default-features --locked --verbose
+          cargo build --timings -p kiki-headless --bin kiki-headless --no-default-features --locked --verbose
           if ($LASTEXITCODE -ne 0) { throw "IPC fixture build failed (exit $LASTEXITCODE)" }
 
       - name: Install Rio dependencies
@@ -357,6 +366,9 @@ jobs:
           path: |
             logs/windows-hosted-setup.json
             logs/windows-sccache.json
+            target/shared/cargo-timings/cargo-timing-*.html
+            logs/linker/linker-observation.json
+            logs/linker/linker-invocations/*.json
           if-no-files-found: error
           retention-days: 7
 
@@ -396,7 +408,11 @@ jobs:
         run: npm ci --prefix rio
       - name: Test canonical binary fixture hydration
         run: node --test scripts/unified-state-fixture-workflow.test.mjs scripts/prepare-lfs-assets.test.mjs scripts/ci-lfs-preparation.test.mjs
+      - name: Prepare linker observation for fixture generation
+        run: node scripts/observe-linker.mjs target/ci/linker
       - name: Produce current-run fixture and provenance
+        env:
+          KIKI_CARGO_TIMINGS: '1'
         run: node rio/scripts/unified-state-artifact.cjs produce
       - name: Verify custody and schema semantics before publication
         run: |
@@ -412,6 +428,17 @@ jobs:
             contracts/fixtures/unified-state-provenance.json
           retention-days: 1
           if-no-files-found: error
+
+      - name: Retain fixture compiler diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unified-state-fixture-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            target/cargo-timings/cargo-timing-*.html
+            target/ci/linker/linker-observation.json
+            target/ci/linker/linker-invocations/*.json
+          retention-days: 7
 
       - name: Observe compiler cache activity
         if: always()
@@ -477,8 +504,14 @@ jobs:
         working-directory: .
         run: node rio/scripts/unified-state-artifact.cjs verify
 
+      - name: Prepare linker observation for the Rio peer
+        working-directory: .
+        run: node scripts/observe-linker.mjs target/ci/linker
+
       - name: Prebuild actual runtime IPC peer
         working-directory: .
+        env:
+          KIKI_CARGO_TIMINGS: '1'
         run: node rio/scripts/prepare-core-peer.cjs
 
       - name: Type check
@@ -497,6 +530,9 @@ jobs:
           path: |
             target/ci/rio-peer.json
             target/ci/rio-peer-build-*/
+            target/cargo-timings/cargo-timing-*.html
+            target/ci/linker/linker-observation.json
+            target/ci/linker/linker-invocations/*.json
           retention-days: 7
           if-no-files-found: warn
 

@@ -768,6 +768,14 @@ cargo test --locked --workspace --verbose
 npm run validate:local
 ```
 
+Each run writes a `report.json` under `validation-timings/<run-id>/` in Cargo's
+effective target directory, including when `CARGO_TARGET_DIR` is set. The
+report records elapsed time and status for completed stages and the stage that
+stopped validation. It links to that run's Cargo HTML reports and observed
+linker invocations. Set `KIKI_VALIDATION_TIMINGS=0` to run the same validation
+commands without timing collection. See [ordinary validation timings](ci/pipeline-architecture.md#ordinary-validation-timings)
+for comparing local results with GitHub Actions.
+
 The package exclusions in Windows CI apply only to that hosted job. Required
 Linux CI runs the portable cohort, including full core tests and doctests.
 Windows runs the full normal-default core suite separately from its other

@@ -4,6 +4,7 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { createHash } = require("node:crypto");
 const { execFileSync, spawnSync } = require("node:child_process");
+const cargoTimings = require("../../scripts/cargo-timings.cjs");
 
 const repositoryRoot = path.resolve(__dirname, "../..");
 const configuration = "rio-runtime-peer-v1";
@@ -255,7 +256,7 @@ function prepareCorePeer({
     assert(fs.lstatSync(file).isFile(), "Peer output must be a regular file");
   fs.rmSync(file, { force: true });
   const args = buildArgs(expected.host);
-  const result = build("cargo", args, {
+  const result = build("cargo", cargoTimings(args, env), {
     cwd: root,
     env: { ...env, CARGO_TARGET_DIR: expected.targetDirectory },
     encoding: "utf8",
