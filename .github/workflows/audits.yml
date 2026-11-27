@@ -29,6 +29,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: ./.github/actions/setup-node
       - id: select
         run: node scripts/ci-policy.mjs audit-selection
@@ -41,6 +42,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-rust-cache
       - name: Install cargo-audit
@@ -92,6 +95,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-node
       - name: Audit dependencies
         shell: bash
@@ -133,6 +138,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-node
       - name: Audit dependencies
         shell: bash
@@ -174,6 +181,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-node
       - name: Audit dependencies
         shell: bash

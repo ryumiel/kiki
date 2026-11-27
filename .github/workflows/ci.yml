@@ -56,6 +56,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.select.outputs.checkout_sha }}
+          persist-credentials: false
       - name: Prepare LFS assets
         id: lfs
         uses: ./.github/actions/restore-lfs-cache
@@ -118,6 +119,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.select.outputs.checkout_sha }}
+          persist-credentials: false
       - name: Fetch pinned DCS-BIOS submodule
         run: git submodule update --init third_party/dcs-bios
       - name: Prepare required LFS fixtures
@@ -193,6 +195,7 @@ jobs:
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       # dtolnay/rust-toolchain uses shell: bash internally.
       # Use Git\bin (not Git\usr\bin) to avoid GNU link shadowing MSVC link.exe.
@@ -385,6 +388,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.select.outputs.checkout_sha }}
+          persist-credentials: false
       - name: Prepare LFS assets
         id: lfs
         uses: ./.github/actions/restore-lfs-cache
@@ -457,6 +461,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
+          persist-credentials: false
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
@@ -547,6 +552,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
+          persist-credentials: false
 
       - name: End authenticated source preparation
         id: source-preparation
@@ -585,6 +591,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
+          persist-credentials: false
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache

@@ -1,8 +1,15 @@
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import path from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   buildStateContextPrompt,
   CoreStateClient,
@@ -15,18 +22,21 @@ const {
   prepareUnifiedStateFixture,
 } = require("../../scripts/prepare-unified-state-fixture.cjs");
 
-const fixturePath = path.resolve(
-  __dirname,
-  "../../../contracts/fixtures/unified-state-full.json",
-);
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((complete) => {
+    resolve = complete;
+  });
+  return { promise, resolve };
+}
 
 describe("cross-language: Rust → TS unified-state fixture", () => {
   let state: UnifiedState;
 
   // Local preparation may compile Rust from a cold Cargo cache.
   beforeAll(() => {
-    prepareUnifiedStateFixture();
-    const raw = JSON.parse(fs.readFileSync(fixturePath, "utf-8"));
+    const fixture = prepareUnifiedStateFixture();
+    const raw = JSON.parse(fs.readFileSync(fixture, "utf-8"));
     state = normalizeUnifiedState(raw);
   }, 300_000);
 
@@ -106,6 +116,7 @@ describe("CoreStateClient real-server reconnect", () => {
   let port = 0;
   let client: CoreStateClient | null = null;
   let requestCount = 0;
+  let firstStream: Promise<() => void>;
 
   const telemetryFrame =
     'id: 1\nevent: telemetry\ndata: {"type":"telemetry","schema_version":"1.0.0",' +
@@ -117,6 +128,8 @@ describe("CoreStateClient real-server reconnect", () => {
   beforeEach(async () => {
     requestCount = 0;
     client = null;
+    const stream = deferred<() => void>();
+    firstStream = stream.promise;
     server = http.createServer((req, res) => {
       if (req.url?.startsWith("/v1/state")) {
         res.writeHead(200, { "Content-Type": "application/json" });
@@ -133,13 +146,9 @@ describe("CoreStateClient real-server reconnect", () => {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",
       });
+      const first = requestCount === 1;
       res.write(telemetryFrame, () => {
-        // After the frame is flushed to the socket, the first request drops
-        // mid-stream so the client has to reconnect. Subsequent requests stay
-        // open so the test can observe the successful reconnect handshake.
-        if (requestCount === 1) {
-          setTimeout(() => req.socket.destroy(), 100);
-        }
+        if (first) stream.resolve(() => req.socket.destroy());
       });
     });
     await new Promise<void>((resolve) => {
@@ -162,36 +171,39 @@ describe("CoreStateClient real-server reconnect", () => {
   });
 
   it("auto-reconnects after server drops the connection mid-stream", async () => {
-    client = new CoreStateClient(`http://127.0.0.1:${port}`);
-    const connectionEvents: boolean[] = [];
-    client.onConnectionChanged((c) => connectionEvents.push(c));
-    client.connect();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const jitter = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      client = new CoreStateClient(`http://127.0.0.1:${port}`);
+      const firstConnect = deferred<void>();
+      const disconnected = deferred<void>();
+      const reconnected = deferred<void>();
+      const connectionEvents: boolean[] = [];
+      client.onConnectionChanged((connected) => {
+        connectionEvents.push(connected);
+        if (!connected) disconnected.resolve();
+        else if (connectionEvents.length === 1) firstConnect.resolve();
+        else reconnected.resolve();
+      });
+      client.connect();
 
-    // Expected sequence: initial connect (true) → server drop → disconnect
-    // (false) → ~3s RECONNECT_BASE_MS backoff → reconnect (true). Budget
-    // ~10s total; poll at 50ms to catch the transitions as they happen.
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
-      if (
-        requestCount >= 2 &&
-        connectionEvents.includes(true) &&
-        connectionEvents.includes(false)
-      ) {
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 50));
+      await firstConnect.promise;
+      const dropFirstStream = await firstStream;
+      dropFirstStream();
+      await disconnected.promise;
+
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(requestCount).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await reconnected.promise;
+      expect(requestCount).toBe(2);
+      expect(connectionEvents).toEqual([true, false, true]);
+    } finally {
+      client?.disconnect();
+      client = null;
+      jitter.mockRestore();
+      vi.useRealTimers();
     }
-
-    // Second server request proves the reconnect actually fired and
-    // produced a valid HTTP handshake (not just an internal timer tick).
-    expect(requestCount).toBeGreaterThanOrEqual(2);
-    // First connection callback must be (true) — proves the initial
-    // handshake completed before the drop.
-    expect(connectionEvents[0]).toBe(true);
-    // A (false) transition proves the client detected the drop via one
-    // of the end/error/close handlers (we don't care which — all three
-    // short-circuit into the same scheduleStreamRetry path).
-    expect(connectionEvents).toContain(false);
   }, 15_000);
 });
 

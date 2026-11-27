@@ -946,15 +946,15 @@ build as required checks; documentation conformance and coverage remain
 advisory. The frontend bundle does not qualify native Tauri packaging. See the
 [CI architecture](ci/pipeline-architecture.md) for job and contract-check ownership.
 
-Rio's cross-language state-client test invokes the Rust fixture producer by
-default. Keep Cargo and the Rust workspace prerequisites available when running
-it locally; the generated `contracts/fixtures/unified-state-full.json` is
-ignored. CI instead downloads the current-run Rust artifact and uses artifact
-mode. The strict consumer requires both the payload and its provenance and
-compares the independently selected `KIKI_FIXTURE_EXPECTED_CHECKOUT`, repository,
+When run on its own, Rio's cross-language state-client test generates the Rust
+fixture in the ignored `contracts/fixtures/unified-state-full.json`. The full
+`validate:local` run shares the workspace test's private fixture between Rio's
+state-client test and contract validation. CI downloads the current-run Rust
+artifact and uses artifact mode. The strict consumer requires both the payload
+and its provenance and compares the independently selected
+`KIKI_FIXTURE_EXPECTED_CHECKOUT`, repository,
 run/attempt, Linux producer configuration, schema hashes and payload hash. Missing
-or mismatched provenance fails before parsing and never invokes Cargo. Local
-generation remains separate. See the
+or mismatched provenance fails before parsing and never invokes Cargo. See the
 [contract registry](../contracts/README.md#generated-verification-artifacts)
 for the artifact transfer and retention rules.
 

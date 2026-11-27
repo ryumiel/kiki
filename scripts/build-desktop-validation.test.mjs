@@ -37,6 +37,15 @@ test("Desktop bundle publication preserves identical files, recovers after proce
     `
 const fs = require("node:fs");
 const path = require("node:path");
+if (process.argv.includes("rio") && process.argv.some(arg => ["validate", "validate:contracts"].includes(arg))) {
+  const fixture = process.env.KIKI_LOCAL_UNIFIED_STATE_FIXTURE;
+  const digest = process.env.KIKI_LOCAL_UNIFIED_STATE_FIXTURE_SHA256;
+  if (process.env.KIKI_UNIFIED_STATE_FIXTURE_MODE !== "local-validation" ||
+      fs.readFileSync(fixture, "utf8") !== "{}" || !/^[a-f0-9]{64}$/.test(digest)) {
+    process.exit(24);
+  }
+  fs.appendFileSync(path.join(__dirname, "fixture-consumers.jsonl"), JSON.stringify({ fixture, digest }) + "\\n");
+}
 if (process.argv.at(-2) !== "--outDir") process.exit(0);
 const out = process.argv.at(-1);
 if (process.env.KIKI_TEST_BUNDLE === "fail") process.exit(23);
@@ -142,6 +151,9 @@ childProcess.spawnSync = (command, args, options) => {
         Atomics.wait(pause, 0, 0, 10);
       }
     }
+    if (args[0] === "test" && args.includes("--workspace")) {
+      fs.writeFileSync(options.env.KIKI_UNIFIED_STATE_FIXTURE_OUTPUT, "{}");
+    }
     return { status: 0 };
   }
   if (["scripts/check-desktop-ipc-boundary.mjs", "scripts/validate-intent-contracts.mjs"].includes(args[0])) {
@@ -162,6 +174,7 @@ syncBuiltinESMExports();
         ...process.env,
         npm_execpath: npm,
         KIKI_VALIDATION_TIMINGS: "0",
+        KIKI_UNIFIED_STATE_FIXTURE_MODE: "generate",
         KIKI_TEST_BUNDLE: JSON.stringify(next),
         KIKI_TEST_READY: ready,
         KIKI_TEST_RELEASE: release,
@@ -198,4 +211,11 @@ syncBuiltinESMExports();
     const [status] = await exited;
     assert.equal(status, 0, ownerErrors);
   }
+  const consumers = readFileSync(join(root, "fixture-consumers.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.equal(consumers.length, 2);
+  assert.deepEqual(consumers[0], consumers[1]);
+  assert.equal(existsSync(consumers[0].fixture), false);
 });

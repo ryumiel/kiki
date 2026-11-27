@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { realpathSync } from "node:fs";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
@@ -11,7 +12,7 @@ import { configuredProvider } from "./config";
 import { OpenAIProvider, type OpenAITransportFixture } from "./openai";
 import * as credentials from "./openai-credentials";
 import { OpenAIIntegrationProvider } from "./openai-integration";
-import { createRetirement } from "./openai-retirement";
+import { createRetirement, RETIREMENT_ACK_MS } from "./openai-retirement";
 import { PcmOutput } from "./pcm-output";
 import {
   GENERAL_CONVERSATION_INSTRUCTIONS,
@@ -513,6 +514,13 @@ it.each([
     expect(delivered).toHaveBeenCalledWith("1", Buffer.alloc(960, 7)),
   );
   expect(transcript).toHaveBeenCalledWith("fixture", "pilot", true);
+  const expires = evidence === "missing" || evidence === "mismatched";
+  if (expires) {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    cleanup.push(async () => {
+      vi.useRealTimers();
+    });
+  }
   expect(session.press({ channel: null }, "interruption")).toBe(true);
   session.appendAudio(Buffer.alloc(4800, 2));
   const replaceAfterAck = evidence.endsWith("replacement-after-ack");
@@ -620,6 +628,17 @@ it.each([
     );
     expect(delivered).toHaveBeenCalledTimes(2);
     return;
+  }
+  if (expires) {
+    if (evidence === "mismatched") {
+      // A pong confirms the earlier invalid acknowledgement reached the client.
+      const pong = once(f.sockets[0], "pong");
+      f.sockets[0].ping();
+      await pong;
+    }
+    expect(events(0, "input_audio_buffer.commit")).toHaveLength(1);
+    expect(f.sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(RETIREMENT_ACK_MS);
   }
   await accepts(1);
   expect(f.sockets[0].readyState).toBe(WebSocket.CLOSED);

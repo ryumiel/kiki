@@ -19,12 +19,13 @@ const action = readFileSync(
   new URL("../.github/actions/restore-lfs-cache/action.yml", import.meta.url),
   "utf8",
 );
-const command = action
-  .split("    - name: Materialize committed LFS assets")[1]
-  .split("      run: |\n")[1]
-  .split("\n")
-  .map((line) => line.slice(8))
-  .join("\n");
+const command = readFileSync(
+  new URL(
+    "../.github/actions/restore-lfs-cache/materialize.sh",
+    import.meta.url,
+  ),
+  "utf8",
+);
 const base = mkdtempSync(join(tmpdir(), "kiki-lfs-tests-"));
 after(() => rmSync(base, { recursive: true, force: true }));
 const env = {
@@ -131,7 +132,7 @@ function prepare(path, overrides = {}) {
       ...env,
       GIT_LFS_SKIP_SMUDGE: "0",
       LFS_CACHE_HIT: "true",
-      GITHUB_ACTIONS: "true",
+      GITHUB_ACTIONS: "false",
       GITHUB_WORKSPACE: path,
       ...overrides,
     },
@@ -242,7 +243,7 @@ test("fallback follows cache status and fails on incomplete restored inventory",
       writeFileSync(join(directory, file), JSON.stringify({ files }, null, 2));
     }
     const result = run("bash", ["-c", gitStub + command], directory, {
-      env: { ...env, LFS_CACHE_HIT: String(hit) },
+      env: { ...env, GITHUB_ACTIONS: "false", LFS_CACHE_HIT: String(hit) },
     });
     assert.equal(result.status, status, `${name}\n${result.stderr}`);
     assert.deepEqual(
@@ -251,6 +252,61 @@ test("fallback follows cache status and fails on incomplete restored inventory",
       name,
     );
     if (status) assert.match(result.stderr, /left unavailable assets/);
+  }
+});
+
+test("private LFS credentials are scoped to the Kiki pull", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "kiki-lfs-auth-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const stub = `git() {
+  if [[ "$*" == *"lfs pull origin" ]]; then
+    [[ "$KIKI_LFS_TOKEN" == fixture-token ]]
+    local args=()
+    while [[ "$1" == -c ]]; do
+      if [[ "$2" == credential.* ]]; then args+=("$1" "$2"); fi
+      shift 2
+    done
+    local authorized
+    authorized=$(printf 'protocol=https\\nhost=github.com\\npath=ryumiel/kiki.git/info/lfs\\n\\n' |
+      command git "\${args[@]}" credential fill)
+    grep -Fqx 'password=fixture-token' <<< "$authorized"
+    for request in 'https github.com ryumiel/other.git/info/lfs' \
+                   'https other.invalid ryumiel/kiki.git/info/lfs' \
+                   'http github.com ryumiel/kiki.git/info/lfs'; do
+      local protocol host path
+      read -r protocol host path <<< "$request"
+      if printf 'protocol=%s\\nhost=%s\\npath=%s\\n\\n' "$protocol" "$host" "$path" |
+        command git "\${args[@]}" credential fill >/dev/null 2>&1; then
+        echo 'Credential request exceeded Kiki HTTPS scope' >&2
+        return 97
+      fi
+    done
+    return 0
+  fi
+  [[ ! -v KIKI_LFS_TOKEN ]]
+  case "$*" in
+    "remote get-url origin") printf '%s\\n' "$TEST_ORIGIN" ;;
+    "lfs install --local"|*"lfs ls-files --json HEAD") ;;
+    *) return 98 ;;
+  esac
+}
+`;
+  for (const [origin, expected] of [
+    ["https://github.com/ryumiel/kiki", 0],
+    ["https://github.com/ryumiel/other", 1],
+  ]) {
+    const result = run("bash", ["-c", stub + command], directory, {
+      env: {
+        ...env,
+        TEST_ORIGIN: origin,
+        GITHUB_ACTIONS: "true",
+        KIKI_LFS_TOKEN: "fixture-token",
+        LFS_CACHE_HIT: "false",
+      },
+    });
+    assert.equal(result.status, expected, result.stderr);
+    assert.doesNotMatch(result.stdout + result.stderr, /fixture-token/);
+    if (expected) assert.match(result.stderr, /requires the Kiki HTTPS origin/);
   }
 });
 

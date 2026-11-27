@@ -33,22 +33,5 @@ runs:
       shell: bash
       env:
         LFS_CACHE_HIT: ${{ steps.lfs-cache.outputs.cache-hit }}
-      run: |
-        set -euo pipefail
-        git lfs install --local
-        if [[ "$LFS_CACHE_HIT" == true ]]; then
-          git -c lfs.fetchinclude= -c lfs.fetchexclude= lfs checkout
-        else
-          git -c lfs.fetchinclude= -c lfs.fetchexclude= lfs pull origin
-        fi
-        # Native checkout may skip missing local objects without failing. Inspect
-        # batch availability once before deciding whether an exact hit needs pull.
-        inventory=$(git -c lfs.fetchinclude= -c lfs.fetchexclude= lfs ls-files --json HEAD)
-        if [[ "$LFS_CACHE_HIT" == true ]] && grep -Eq '^ *"(downloaded|checkout)" *: *false' <<< "$inventory"; then
-          git -c lfs.fetchinclude= -c lfs.fetchexclude= lfs pull origin
-          inventory=$(git -c lfs.fetchinclude= -c lfs.fetchexclude= lfs ls-files --json HEAD)
-        fi
-        if grep -Eq '^ *"(downloaded|checkout)" *: *false' <<< "$inventory"; then
-          echo 'Git LFS preparation left unavailable assets' >&2
-          exit 1
-        fi
+        KIKI_LFS_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/materialize.sh"

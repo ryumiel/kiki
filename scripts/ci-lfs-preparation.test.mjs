@@ -42,12 +42,6 @@ function fixture(t) {
     return r.stdout.trim();
   };
   git("init");
-  git("config", "user.name", "CI preparation tests");
-  git("config", "user.email", "tests@example.invalid");
-  writeFileSync(join(root, "source"), "source\n");
-  git("add", ".");
-  git("commit", "-m", "fixture");
-  env.GITHUB_SHA = git("rev-parse", "HEAD");
   const helper = (name) => run("bash", [join(scripts, name)]);
   return { top, root, temp, env, git, helper };
 }
