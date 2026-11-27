@@ -364,6 +364,74 @@ See [App Data Directories](#app-data-directories) for config file locations.
 
 ---
 
+### Windows development worktree caches
+
+Run the [lockfile-based installs](#2-install-dependencies) in each worktree
+with the declared Node and npm versions. npm normally reuses the Windows
+developer account's download cache at `%LOCALAPPDATA%\npm-cache` across
+worktrees. Each worktree has its own root, Desktop, and Rio `node_modules`.
+Keep Cargo's output separate as well. By default each worktree uses its own
+`target/`.
+
+From the root of each worktree, check the effective npm download cache:
+
+```powershell
+npm config get cache
+npm --prefix desktop config get cache
+npm --prefix rio config get cache
+cargo metadata --locked --no-deps --format-version 1 |
+  ConvertFrom-Json | Select-Object -ExpandProperty target_directory
+```
+
+The npm paths should match across packages and worktrees. If they differ,
+check `NPM_CONFIG_CACHE` and the npm configuration used by each install for
+an override. Cargo's `target_directory` should differ between worktrees.
+If you set `CARGO_TARGET_DIR`, give each worktree a separate output directory.
+
+For Rust builds, install [sccache 0.20.1](https://github.com/mozilla/sccache/releases/tag/v0.20.1)
+for your Windows architecture. Compare `Get-FileHash -Algorithm SHA256` on
+the archive with its matching release checksum before extracting it. Put
+`sccache.exe` in a directory on your user `PATH`, such as `$HOME\.cargo\bin`,
+and run `sccache --version` to confirm the version.
+
+Merge these entries into the developer account's
+`$HOME\.cargo\config.toml`. If you already have either table, add or update
+its keys in place.
+
+```toml
+[build]
+rustc-wrapper = "sccache"
+
+[env]
+SCCACHE_ALLOW_INCREMENTAL = "1"
+SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS = "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
+```
+
+Keep Cargo incremental compilation enabled for normal edit and rebuild
+cycles. With `SCCACHE_ALLOW_INCREMENTAL=1`, crates using incremental
+compilation build normally and bypass sccache. Eligible nonincremental
+compiles can use the shared cache. A warm worktree may already have fresh
+Cargo outputs, in which case Cargo has no compilation to send to sccache.
+
+```powershell
+sccache --show-stats
+cargo build --locked -p kiki-desktop-contracts --lib -vv
+sccache --show-stats
+```
+
+Check the verbose Cargo invocation for the wrapper and compare the hit,
+miss, and non-cacheable counts before and after a build that compiles
+something. `Cache location` reports the effective local disk directory.
+The default is `%LOCALAPPDATA%\Mozilla\sccache\cache` on Windows.
+
+Absolute checkout paths can limit hits across worktrees. If you set
+`SCCACHE_BASEDIRS` for a controlled comparison, keep the verbatim
+environment keys above so crates that embed an absolute manifest path
+keep that path in the cache key. See the
+[sccache Rust cache limitations](https://github.com/mozilla/sccache/blob/v0.20.1/docs/Rust.md).
+The developer account setup is separate from the
+[GitHub Actions cache configuration](ci/pipeline-architecture.md#hosted-compiler-cache).
+
 ## App Data Directories
 
 Kiki uses a unified app data directory system for storing configuration, logs, backups, and runtime state.
