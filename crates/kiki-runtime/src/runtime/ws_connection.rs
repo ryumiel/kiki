@@ -154,6 +154,20 @@ fn invalid_branch_marker(classification: &InboundTextClassification) -> Option<&
 }
 
 pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionDeps) {
+    handle_rio_connection_inner(
+        stream,
+        deps,
+        #[cfg(test)]
+        None,
+    )
+    .await;
+}
+
+async fn handle_rio_connection_inner(
+    stream: TcpStream,
+    deps: WsConnectionDeps,
+    #[cfg(test)] auth_timer_started: Option<tokio::sync::oneshot::Sender<tokio::time::Instant>>,
+) {
     let WsConnectionDeps {
         runtime,
         world_model,
@@ -276,6 +290,10 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
     let mut authenticated = expected_token.is_none(); // pre-authenticated if no token configured
     let mut binary_warned = false;
     let auth_deadline = tokio::time::sleep(std::time::Duration::from_secs(5));
+    #[cfg(test)]
+    if let Some(started) = auth_timer_started {
+        let _ = started.send(auth_deadline.deadline());
+    }
     tokio::pin!(auth_deadline);
     let mut writer_finished = false;
     loop {
@@ -596,9 +614,11 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server_connections = connections.clone();
+        let (timer_started, auth_deadline) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
+            let mut timer_started = Some(timer_started);
             let mut tasks = Vec::new();
-            for _ in 0..3 {
+            for index in 0..3 {
                 let (stream, _) = listener.accept().await.unwrap();
                 let deps = WsConnectionDeps {
                     runtime: runtime.clone(),
@@ -613,7 +633,14 @@ mod tests {
                     response_failure: None,
                     network: Arc::new(NetworkConfig::default()),
                 };
-                tasks.push(tokio::spawn(handle_rio_connection(stream, deps)));
+                let started = if index == 1 {
+                    timer_started.take()
+                } else {
+                    None
+                };
+                tasks.push(tokio::spawn(handle_rio_connection_inner(
+                    stream, deps, started,
+                )));
             }
             for task in tasks {
                 task.await.unwrap();
@@ -634,9 +661,33 @@ mod tests {
         wait_for_rio_connected(&flag).await;
         let (mut unauthenticated, _) = connect().await.unwrap();
         unauthenticated.next().await.unwrap().unwrap();
-        timeout(Duration::from_secs(6), unauthenticated.next())
+        let deadline = timeout(Duration::from_secs(2), auth_deadline)
             .await
+            .expect("auth timer must start")
             .unwrap();
+        // Pause only after the real socket is ready. Resume before awaiting I/O
+        // so Tokio's idle-time auto-advance cannot race the network.
+        tokio::time::pause();
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(remaining > Duration::from_secs(1));
+        tokio::time::advance(remaining - Duration::from_secs(1)).await;
+        assert!(unauthenticated.next().now_or_never().is_none());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
+        let ended = timeout(Duration::from_secs(2), unauthenticated.next())
+            .await
+            .expect("unauthenticated socket must close after its deadline");
+        assert!(
+            matches!(
+                ended,
+                None | Some(Ok(Message::Close(_))) | Some(Err(
+                    tokio_tungstenite::tungstenite::Error::Protocol(
+                        tokio_tungstenite::tungstenite::error::ProtocolError::ResetWithoutClosingHandshake
+                    )
+                ))
+            ),
+            "expected unauthenticated socket closure, got {ended:?}"
+        );
         assert!(
             flag.load(Ordering::SeqCst),
             "unauthenticated timeout cleared Rio"
