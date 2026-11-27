@@ -222,7 +222,7 @@ pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResu
     let mut checkpoint_idx = 0;
     let mut cumulative_time = 0.0;
 
-    while let Some(frame) = harness.step() {
+    while let Some(frame) = harness.advance() {
         cumulative_time += frame.timing;
 
         if checkpoint_idx >= CHECKPOINTS.len() {
@@ -233,7 +233,7 @@ pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResu
 
         if cumulative_time >= checkpoint.offset_seconds {
             let window_end = checkpoint.offset_seconds + CHECKPOINT_SEARCH_WINDOW_SECONDS;
-            let snapshot = snapshot_from_bios_map(frame.bios_map);
+            let snapshot = snapshot_from_bios_map(harness.current_bios_map());
             let mut best =
                 evaluate_checkpoint(checkpoint, frame.frame_index, cumulative_time, snapshot);
 
@@ -244,12 +244,12 @@ pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResu
             }
 
             while cumulative_time <= window_end {
-                let Some(next_frame) = harness.step() else {
+                let Some(next_frame) = harness.advance() else {
                     break;
                 };
 
                 cumulative_time += next_frame.timing;
-                let next_snapshot = snapshot_from_bios_map(next_frame.bios_map);
+                let next_snapshot = snapshot_from_bios_map(harness.current_bios_map());
                 let candidate = evaluate_checkpoint(
                     checkpoint,
                     next_frame.frame_index,
