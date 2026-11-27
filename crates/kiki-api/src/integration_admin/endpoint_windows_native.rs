@@ -3,6 +3,7 @@ use std::{
     ffi::c_void,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr,
+    time::Duration,
 };
 pub(super) type Handle = *mut c_void;
 #[link(name = "advapi32")]
@@ -658,11 +659,17 @@ impl<'a> StoppedAdminReservation<'a> {
         root: &'a IdentityRoot,
         writer: &'a ExclusiveConfigurationRoot,
     ) -> Result<Self, AdminError> {
-        Self::acquire_checked(root, writer, |_| Ok(()))
+        Self::acquire_checked(
+            root,
+            writer,
+            Duration::from_millis(super::Limits::default().cleanup_timeout_ms),
+            |_| Ok(()),
+        )
     }
     fn acquire_checked(
         root: &'a IdentityRoot,
         writer: &'a ExclusiveConfigurationRoot,
+        cleanup_timeout: Duration,
         check: impl FnOnce(Handle) -> Result<(), AdminError>,
     ) -> Result<Self, AdminError> {
         let name = name(root)?;
@@ -685,7 +692,7 @@ impl<'a> StoppedAdminReservation<'a> {
             .and_then(|()| reservation.verify())
             .and_then(|()| check(reservation.pipe.0.as_ref().unwrap().as_raw_handle()));
         if let Err(error) = validation {
-            return match reservation.cleanup() {
+            return match reservation.cleanup(cleanup_timeout) {
                 Ok(()) => Err(error),
                 Err(_) => Err(AdminError::CleanupUnconfirmed),
             };
@@ -700,10 +707,9 @@ impl<'a> StoppedAdminReservation<'a> {
             .verify_custody(self.writer)
             .map_err(|_| AdminError::Security)
     }
-    fn cleanup(&mut self) -> Result<(), AdminError> {
+    fn cleanup(&mut self, timeout: Duration) -> Result<(), AdminError> {
         self.pipe.disconnect()?;
-        let deadline = std::time::Instant::now()
-            + std::time::Duration::from_millis(super::Limits::default().cleanup_timeout_ms);
+        let deadline = std::time::Instant::now() + timeout;
         self.cleanup_until(deadline)
     }
     fn cleanup_until(&mut self, deadline: std::time::Instant) -> Result<(), AdminError> {
@@ -737,7 +743,9 @@ impl<'a> StoppedAdminReservation<'a> {
         }
     }
     pub fn retire_confirmed(mut self) -> Result<(), AdminError> {
-        self.cleanup()
+        self.cleanup(Duration::from_millis(
+            super::Limits::default().cleanup_timeout_ms,
+        ))
     }
 }
 
@@ -848,31 +856,41 @@ mod reservation_tests {
         let scratch = scratch();
         let (root, writer) = IdentityRoot::acquire(&scratch.0.join("Kiki")).unwrap();
         assert!(matches!(
-            StoppedAdminReservation::acquire_checked(&root, &writer, |_| Err(AdminError::Security)),
+            StoppedAdminReservation::acquire_checked(
+                &root,
+                &writer,
+                Duration::from_millis(super::super::Limits::default().cleanup_timeout_ms),
+                |_| Err(AdminError::Security),
+            ),
             Err(AdminError::Security)
         ));
         let mut retained = None;
-        let result = StoppedAdminReservation::acquire_checked(&root, &writer, |handle| {
-            let mut duplicate = ptr::null_mut();
-            // SAFETY: duplicate the live owned server handle into the current process.
-            assert_ne!(
-                unsafe {
-                    DuplicateHandle(
-                        GetCurrentProcess(),
-                        handle,
-                        GetCurrentProcess(),
-                        &mut duplicate,
-                        0,
-                        0,
-                        2,
-                    )
-                },
-                0
-            );
-            // SAFETY: DuplicateHandle returned a unique handle.
-            retained = Some(unsafe { OwnedHandle::from_raw_handle(duplicate) });
-            Err(AdminError::Security)
-        });
+        let result = StoppedAdminReservation::acquire_checked(
+            &root,
+            &writer,
+            Duration::from_millis(250),
+            |handle| {
+                let mut duplicate = ptr::null_mut();
+                // SAFETY: duplicate the live owned server handle into the current process.
+                assert_ne!(
+                    unsafe {
+                        DuplicateHandle(
+                            GetCurrentProcess(),
+                            handle,
+                            GetCurrentProcess(),
+                            &mut duplicate,
+                            0,
+                            0,
+                            2,
+                        )
+                    },
+                    0
+                );
+                // SAFETY: DuplicateHandle returned a unique handle.
+                retained = Some(unsafe { OwnedHandle::from_raw_handle(duplicate) });
+                Err(AdminError::Security)
+            },
+        );
         assert!(matches!(result, Err(AdminError::CleanupUnconfirmed)));
         drop(retained);
         StoppedAdminReservation::acquire(&root, &writer)

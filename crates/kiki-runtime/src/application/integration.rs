@@ -672,7 +672,8 @@ pub(crate) mod windows_tests {
             .await
             .unwrap();
             assert!(
-                matches!(retry_startup, HeadlessStartup::Failed(error) if matches!(error.as_ref(), HeadlessStartupError::Bind { endpoint: "HTTP", .. }))
+                matches!(&retry_startup, HeadlessStartup::Failed(error) if matches!(error.as_ref(), HeadlessStartupError::Bind { endpoint: "HTTP", .. })),
+                "expected a retry to reach the reserved HTTP listener; got {retry_startup:?}"
             );
             assert!(!retry_application.ready());
             assert_eq!(

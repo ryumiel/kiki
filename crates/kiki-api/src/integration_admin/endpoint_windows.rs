@@ -5,6 +5,7 @@ use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::Path,
     ptr,
+    time::Duration,
 };
 use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, ServerOptions};
 
@@ -275,9 +276,14 @@ impl BoundEndpoint {
         Ok(stream)
     }
     pub(crate) async fn retire_confirmed(&mut self) -> Result<(), AdminError> {
+        self.retire_confirmed_with_timeout(Duration::from_millis(
+            super::Limits::default().cleanup_timeout_ms,
+        ))
+        .await
+    }
+    async fn retire_confirmed_with_timeout(&mut self, timeout: Duration) -> Result<(), AdminError> {
         self.listener.take();
-        let deadline = tokio::time::Instant::now()
-            + std::time::Duration::from_millis(super::Limits::default().cleanup_timeout_ms);
+        let deadline = tokio::time::Instant::now() + timeout;
         loop {
             self.endpoint
                 .verify_root()
@@ -535,10 +541,12 @@ mod tests {
         let endpoint = Endpoint::new(&path).unwrap();
         let mut bound = endpoint.bind().unwrap();
         let retained = endpoint.create(false).unwrap();
-        let result =
-            tokio::time::timeout(std::time::Duration::from_secs(7), bound.retire_confirmed())
-                .await
-                .unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(7),
+            bound.retire_confirmed_with_timeout(Duration::from_millis(250)),
+        )
+        .await
+        .unwrap();
         assert!(matches!(result, Err(AdminError::CleanupUnconfirmed)));
         assert!(endpoint.bind().is_err());
         drop(retained);
