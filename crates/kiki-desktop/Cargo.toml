@@ -79,6 +79,7 @@ windows = { version = "0.58", features = [
 [dev-dependencies]
 async-trait = { workspace = true }
 tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(target_os = "ios")'.dev-dependencies]
 kiki-desktop-contracts = { workspace = true, features = ["typegen"] }

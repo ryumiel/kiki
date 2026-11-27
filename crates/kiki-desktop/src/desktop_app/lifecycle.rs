@@ -1,6 +1,6 @@
 use super::*;
 use std::net::{SocketAddr, TcpListener};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LifecycleScenario {
@@ -24,6 +24,7 @@ struct LifecycleProbe {
     scenario: LifecycleScenario,
     requests: AtomicU64,
     continuations: AtomicU64,
+    continuation_ready: Notify,
     address: Option<SocketAddr>,
     fixture: Mutex<Option<(TcpListener, oneshot::Receiver<bool>)>>,
     release: Mutex<Option<oneshot::Sender<bool>>>,
@@ -46,6 +47,7 @@ pub(crate) async fn controlled_administration(
     }
     probe.continuations.fetch_add(1, Ordering::AcqRel);
     let (resource, release) = probe.fixture.lock().take().expect("one retained fixture");
+    probe.continuation_ready.notify_one();
     if release.await.unwrap_or(false) {
         drop(resource);
         assert!(TcpListener::bind(probe.address.unwrap()).is_ok());
@@ -55,6 +57,27 @@ pub(crate) async fn controlled_administration(
         *probe.quarantine.lock() = Some(resource);
         eprintln!("[lifecycle-test] controlled resource retained after failure");
         false
+    }
+}
+
+pub(crate) async fn observe_lifecycle_administration(
+    app: &AppHandle,
+    observation: impl std::future::Future<Output = Option<bool>>,
+) -> Option<bool> {
+    let Some(probe) = app.try_state::<Arc<LifecycleProbe>>() else {
+        return observation.await;
+    };
+    if !matches!(
+        probe.scenario,
+        LifecycleScenario::IncompleteThenComplete | LifecycleScenario::FailedCleanup
+    ) {
+        return observation.await;
+    }
+    // Exercise the expiry path only once the same continuation owns the fixture.
+    tokio::select! {
+        biased;
+        result = observation => panic!("observation settled before the custody signal: {result:?}"),
+        () = probe.continuation_ready.notified() => None,
     }
 }
 
@@ -142,6 +165,15 @@ async fn wait_for_status(app: &AppHandle, expected: ShutdownStatus) {
     .unwrap_or_else(|_| panic!("missing user-facing shutdown status: {expected:?}"));
 }
 
+async fn wait_for_owned_retirement(probe: &LifecycleProbe) {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        probe.continuation_ready.notified(),
+    )
+    .await
+    .expect("Quit did not reach owned retirement");
+}
+
 async fn repeat_quit(app: &AppHandle, probe: &LifecycleProbe, requests: u64) {
     app.exit(0);
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
@@ -179,25 +211,19 @@ pub(crate) fn start_lifecycle_driver(
         scenario,
         requests: AtomicU64::new(0),
         continuations: AtomicU64::new(0),
+        continuation_ready: Notify::new(),
         address,
         fixture: Mutex::new(fixture),
         release: Mutex::new(release),
         quarantine: Mutex::new(None),
     });
     assert!(app.manage(probe.clone()));
-    // Separate bounded native construction from the lifecycle scenario,
-    // which deliberately includes the production five-second observation.
+    // Separate bounded native construction from the lifecycle scenario.
     native_child_stage("lifecycle-ready");
     std::fs::write(ready, b"ready")?;
     tauri::async_runtime::spawn(async move {
         if scenario == LifecycleScenario::SessionEnd {
-            tokio::time::timeout(std::time::Duration::from_secs(3), async {
-                while probe.continuations.load(Ordering::Acquire) == 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .expect("parent Quit did not reach owned retirement");
+            wait_for_owned_retirement(&probe).await;
             assert!(probe.fixture.lock().is_none());
             assert!(TcpListener::bind(probe.address.unwrap()).is_err());
             on_main_thread(&app, |_| {
@@ -296,7 +322,9 @@ fn actual_lifecycle_fault_child() {
 async fn actual_lifecycle_faults_retain_custody() {
     use kiki_runtime::application::identity::{run_stopped_identity_action, IdentityAction};
     for scenario in ["session-end", "incomplete", "failed", "tray"] {
+        let scenario_started = std::time::Instant::now();
         let _scenario_guard = NATIVE_SCENARIO.lock().await;
+        let fixture_started = std::time::Instant::now();
         let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
         let root = temp.path().join("Kiki");
         let paths = kiki_core::paths::AppPaths {
@@ -356,6 +384,7 @@ async fn actual_lifecycle_faults_retain_custody() {
         let startup_deadline = std::time::Instant::now() + budget;
         let mut lifecycle_deadline = None;
         let mut waiting_quit = None;
+        let mut ready_seen = None;
         let status = loop {
             if let Some(status) = child.process.try_wait().unwrap() {
                 break Some(status);
@@ -372,6 +401,7 @@ async fn actual_lifecycle_faults_retain_custody() {
                 break None;
             }
             if lifecycle_deadline.is_none() && ready.is_file() {
+                ready_seen = Some(now);
                 lifecycle_deadline = Some(now + budget);
                 if scenario == "session-end" {
                     waiting_quit = Some(crate::integration_cli::quit_wait_for_test(&paths).await);
@@ -379,6 +409,7 @@ async fn actual_lifecycle_faults_retain_custody() {
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         };
+        let exit_seen = std::time::Instant::now();
         let diagnostics = child.diagnostics();
         eprintln!("{scenario}: {diagnostics}");
         assert_eq!(
@@ -417,5 +448,19 @@ async fn actual_lifecycle_faults_retain_custody() {
                 "{scenario}: {diagnostics}"
             );
         }
+        let spawned = child.started;
+        let cleanup_started = std::time::Instant::now();
+        drop(child);
+        drop(temp);
+        let ready_ms = ready_seen.map(|ready| (ready - spawned).as_millis());
+        let lifecycle_ms = ready_seen.map(|ready| (exit_seen - ready).as_millis());
+        eprintln!(
+            "[lifecycle-phases] {scenario} lock_ms={} fixture_ms={} ready_ms={ready_ms:?} lifecycle_ms={lifecycle_ms:?} child_ms={} cleanup_ms={} scenario_ms={}",
+            (fixture_started - scenario_started).as_millis(),
+            (spawned - fixture_started).as_millis(),
+            (exit_seen - spawned).as_millis(),
+            cleanup_started.elapsed().as_millis(),
+            fixture_started.elapsed().as_millis(),
+        );
     }
 }

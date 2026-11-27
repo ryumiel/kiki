@@ -1,6 +1,32 @@
 use super::*;
 use crate::fence_failed_setup;
 
+#[tokio::test(start_paused = true)]
+async fn administration_observation_expires_at_five_seconds_without_dropping_cleanup() {
+    use std::{task::Poll, time::Duration};
+    use tokio::sync::oneshot;
+
+    let (release, held) = oneshot::channel();
+    let (started, mut start_seen) = oneshot::channel();
+    let mut administration = std::pin::pin!(async {
+        started.send(()).unwrap();
+        held.await.expect("cleanup release")
+    });
+    {
+        let mut observation = std::pin::pin!(observe_administration(administration.as_mut()));
+        assert_eq!(futures_util::poll!(&mut observation), Poll::Pending);
+        start_seen.try_recv().expect("observation started cleanup");
+
+        tokio::time::advance(Duration::from_millis(4_999)).await;
+        assert_eq!(futures_util::poll!(&mut observation), Poll::Pending);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(futures_util::poll!(&mut observation), Poll::Ready(None));
+    }
+    assert_eq!(futures_util::poll!(administration.as_mut()), Poll::Pending);
+    release.send(true).expect("original cleanup still owns the receiver");
+    assert!(administration.await);
+}
+
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn product_admission_preserves_all_temporary_settings_capabilities() {
