@@ -546,7 +546,7 @@ mod tests {
 
     #[test]
     fn config_list_shows_unavailable_for_corrupt_settings() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = storage_test_directory();
         let config_dir = tmp.path().join("config");
         fs::create_dir_all(&config_dir).unwrap();
         // Write invalid JSON that won't deserialize into Settings
