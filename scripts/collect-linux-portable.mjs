@@ -400,12 +400,14 @@ export async function collectToolsYamlDisabled(run, metadata, target) {
     disabled.executable,
     [TOOLS_YAML_DISABLED_TEST, "--exact", ...LIBTEST_LIST_ARGS],
     30_000,
+    dirname(disabled.manifest_path),
   );
   const disabledStdout = await run(
     "tools-yaml-disabled-test",
     disabled.executable,
     [TOOLS_YAML_DISABLED_TEST, "--exact", "--format", "pretty"],
     180_000,
+    dirname(disabled.manifest_path),
   );
   const disabledResults = validateToolsYamlDisabledResults(
     disabledListing,
@@ -432,7 +434,7 @@ export async function collectToolsYamlDisabled(run, metadata, target) {
 }
 
 // Keep the existing exact fallback command bound to its primary executable.
-async function collectFallbackIntegration(run, runtime, checkout) {
+async function collectFallbackIntegration(run, runtime, checkout, cwd) {
   const fallbackSha256 = sha256(readFileSync(runtime.executable));
   assert.equal(
     fallbackSha256,
@@ -445,6 +447,7 @@ async function collectFallbackIntegration(run, runtime, checkout) {
       runtime.executable,
       [FALLBACK_INTEGRATION, "--ignored", "--exact", "--format", "pretty"],
       90_000,
+      cwd,
     ),
     [FALLBACK_INTEGRATION],
   );
@@ -784,7 +787,13 @@ export async function collectLinuxPortable(workspace = root) {
   const reportFile = join(output, "report.json");
   const save = () =>
     writeFileSync(reportFile, `${JSON.stringify(report, null, 2)}\n`);
-  async function run(name, executable, args, timeoutMs = 600_000) {
+  async function run(
+    name,
+    executable,
+    args,
+    timeoutMs = 600_000,
+    cwd = workspace,
+  ) {
     const step = {
       name,
       command: [executable, ...args],
@@ -796,7 +805,7 @@ export async function collectLinuxPortable(workspace = root) {
     const start = performance.now();
     try {
       const stdout = await runOwnedCommand(executable, args, {
-        cwd: workspace,
+        cwd,
         env,
         stdoutPath: join(output, `${name}.stdout.log`),
         stderrPath: join(output, `${name}.stderr.log`),
@@ -858,8 +867,16 @@ export async function collectLinuxPortable(workspace = root) {
       "Hardware feature escaped portable selection",
     );
     const harnesses = selectHarnesses(compiled, context.metadata);
+    // Direct libtest invocations need the same package directory as cargo test.
+    const packageDirectories = new Map(
+      context.metadata.packages.map((pkg) => [
+        pkg.id,
+        dirname(pkg.manifest_path),
+      ]),
+    );
     for (let index = 0; index < harnesses.length; index++) {
       const h = harnesses[index];
+      const cwd = packageDirectories.get(h.compiler.package_id);
       const executablePath = relative(
         realpathSync(compilerTarget),
         realpathSync(h.executable),
@@ -872,7 +889,13 @@ export async function collectLinuxPortable(workspace = root) {
       );
       const executableSha256 = sha256(readFileSync(h.executable));
       const inventory = parseInventory(
-        await run(`list-${index}`, h.executable, LIBTEST_LIST_ARGS, 30_000),
+        await run(
+          `list-${index}`,
+          h.executable,
+          LIBTEST_LIST_ARGS,
+          30_000,
+          cwd,
+        ),
       );
       const outcomes = parseOutcomes(
         await run(
@@ -880,6 +903,7 @@ export async function collectLinuxPortable(workspace = root) {
           h.executable,
           ["--format", "pretty"],
           180_000,
+          cwd,
         ),
         inventory,
       );
@@ -916,6 +940,7 @@ export async function collectLinuxPortable(workspace = root) {
       run,
       runtime,
       checkout,
+      packageDirectories.get(runtime.compiler.package_id),
     );
     const docPackages = PORTABLE_PACKAGES.filter((name) =>
       context.metadata.packages

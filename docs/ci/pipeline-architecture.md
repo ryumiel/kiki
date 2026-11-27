@@ -433,6 +433,8 @@ source tests, normal CLI/headless lifecycles and deterministic two-process
 simulation. Rio dependencies must be installed. Each command has a bounded
 deadline and owned process-group cleanup; wrappers remain unset and compilation
 uses a fresh target with dependency-cache observations reported separately.
+Direct libtest launches use Cargo's package working directory so tests can
+resolve the current checkout's fixtures.
 
 The primary portable selection disables selected-package defaults but retains
 DCS dependency defaults/scenario-yaml and explicitly enables tools scenario-yaml.
