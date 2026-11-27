@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
-  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -13,13 +12,16 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  authorizeQualification,
   authorizeRequest,
   qualificationGate,
   validateReceipt,
   validateRequest,
   validateWindowsControls,
+  verifyQualificationArtifacts,
   WINDOWS_CONTROL_IDS,
   workloadProof,
+  writeQualificationReceipt,
 } from "./platform-qualification.mjs";
 
 const head = "a".repeat(40),
@@ -267,90 +269,71 @@ test("producer rejects empty native tests, missing/failed cleanup and incomplete
     );
 });
 
-test("actual receipt/gate CLIs reject missing or altered same-run proof", {
-  skip:
-    process.platform === "win32"
-      ? "POSIX mock compiler harness; actual Windows receipts require hosted native qualification"
-      : false,
-}, (t) => {
+function receiptCommands(cwd, host, { checkout = head, changed = "" } = {}) {
+  return (command, args, options) => {
+    assert.deepEqual(options, { cwd, encoding: "utf8" });
+    switch ([command, ...args].join(" ")) {
+      case "git rev-parse HEAD":
+        return `${checkout}\n`;
+      case "git diff HEAD --name-only":
+        return changed;
+      case "rustc -vV":
+        return `rustc 1.99.1 (fixture)\nhost: ${host}\n`;
+      default:
+        assert.fail([command, ...args].join(" "));
+    }
+  };
+}
+
+test("receipt and gate reject missing or altered same-run proof", (t) => {
   const root = mkdtempSync(join(tmpdir(), "kiki-qualification-proof-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const git = (...args) =>
-    execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
-  git("init", "-q");
-  git("config", "user.email", "test@example.invalid");
-  git("config", "user.name", "Test");
-  writeFileSync(join(root, "source"), "current");
-  git("add", ".");
-  git("commit", "-qm", "candidate");
-  const checkout = git("rev-parse", "HEAD");
-  const tools = join(root, "tools");
-  mkdirSync(tools);
-  const rustc = join(tools, "rustc");
-  writeFileSync(
-    rustc,
-    "#!/bin/sh\nprintf 'rustc 1.99.1 (fixture)\\nhost: aarch64-apple-darwin\\n'\n",
-  );
-  chmodSync(rustc, 0o755);
   const value = authorization();
-  value.context = { ...context, qualified_commit_sha: checkout };
-  value.approvedHead = checkout;
-  value.evidence =
-    value.approvedEvidence = `2026-10-31T00:00:00Z ${checkout} ${base}`;
+  value.expectedTools.node = process.version;
   const request = authorizeRequest(value);
   const output = join(root, "apple");
   mkdirSync(join(output, "workload"), { recursive: true });
-  const reportPath = join(output, "workload/report.json");
   writeFileSync(
-    reportPath,
+    join(output, "workload/report.json"),
     JSON.stringify({
-      checkout,
+      checkout: head,
       completed: true,
       laneQualified: true,
       appleCoverage: { laneQualified: true },
     }),
   );
-  const script = fileURLToPath(
-    new URL("./platform-qualification.mjs", import.meta.url),
-  );
-  const env = {
-    ...process.env,
-    PATH: `${tools}:${process.env.PATH}`,
-    QUALIFICATION_REQUEST: JSON.stringify(request),
-    QUALIFICATION_NEEDS: JSON.stringify({ apple: { result: "success" } }),
-  };
-  execFileSync(process.execPath, [script, "receipt", "apple", output], {
-    cwd: root,
-    env,
-  });
-  // Model the exact artifact download layout, with no latest-success lookup.
-  const receipt = JSON.parse(
+  const produce = (checkout) =>
+    writeQualificationReceipt(request, "apple", output, {
+      cwd: root,
+      run: receiptCommands(root, "aarch64-apple-darwin", { checkout }),
+    });
+  assert.throws(() => produce(base), { code: "ERR_ASSERTION" });
+  produce(head);
+
+  const proof = JSON.parse(
     readFileSync(join(output, "proof/receipt.json"), "utf8"),
   );
-  for (const file of receipt.files)
-    writeFileSync(
-      join(output, file.path),
-      readFileSync(join(output, "proof", file.path)),
-    );
-  writeFileSync(join(output, "receipt.json"), JSON.stringify(receipt));
+  // Model the exact artifact download layout.
+  for (const file of proof.files) {
+    const archivedPath = join(output, file.path);
+    writeFileSync(archivedPath, readFileSync(join(output, "proof", file.path)));
+  }
+  const receiptPath = join(output, "receipt.json");
+  writeFileSync(receiptPath, JSON.stringify(proof));
   const gate = () =>
-    execFileSync(process.execPath, [script, "gate", root], {
-      cwd: root,
-      env,
-      stdio: "pipe",
+    verifyQualificationArtifacts(request, root, {
+      apple: { result: "success" },
     });
   gate();
-  writeFileSync(join(output, receipt.files[0].path), "changed");
-  assert.throws(gate);
-  rmSync(join(output, "receipt.json"));
-  assert.throws(gate);
-  assert.throws(() =>
-    execFileSync(process.execPath, [script, "receipt", "apple", output], {
-      cwd: root,
-      env,
-      stdio: "pipe",
-    }),
-  );
+
+  const evidence = join(output, proof.files[0].path);
+  writeFileSync(evidence, Buffer.alloc(proof.files[0].bytes));
+  assert.throws(gate, /Evidence digest differs/);
+  rmSync(evidence);
+  assert.throws(gate, { code: "ENOENT" });
+  rmSync(receiptPath);
+  assert.throws(gate, { code: "ENOENT" });
+  assert.throws(() => produce(head), { code: "EEXIST" });
 });
 
 function windowsControls(checkout = head) {
@@ -477,28 +460,9 @@ test("hosted proof requires candidate-linked prebuild and exact negative/positiv
   }
 });
 
-test("Windows receipt CLI requires archived controls and prebuild diagnostics", {
-  skip: process.platform === "win32" ? "POSIX mock compiler harness" : false,
-}, (t) => {
+test("Windows receipt requires archived controls and prebuild diagnostics", (t) => {
   const root = mkdtempSync(join(tmpdir(), "kiki-windows-proof-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const git = (...args) =>
-    execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
-  git("init", "-q");
-  git("config", "user.email", "test@example.invalid");
-  git("config", "user.name", "Test");
-  writeFileSync(join(root, "source"), "current");
-  git("add", ".");
-  git("commit", "-qm", "candidate");
-  const checkout = git("rev-parse", "HEAD");
-  const tools = join(root, "tools");
-  mkdirSync(tools);
-  const rustc = join(tools, "rustc");
-  writeFileSync(
-    rustc,
-    "#!/bin/sh\nprintf 'rustc 1.99.1 (fixture)\\nhost: x86_64-pc-windows-msvc\\n'\n",
-  );
-  chmodSync(rustc, 0o755);
   const json = (path, value) => {
     mkdirSync(join(path, ".."), { recursive: true });
     writeFileSync(path, JSON.stringify(value));
@@ -519,30 +483,18 @@ test("Windows receipt CLI requires archived controls and prebuild diagnostics", 
       "utf8",
     ),
   ).scenarios.length;
-  json(
-    join(root, "desktop/test-results/native-process-evidence-final.json"),
-    cleanup,
-  );
   const value = authorization("windows");
-  value.context = { ...context, qualified_commit_sha: checkout };
-  value.approvedHead = checkout;
-  value.evidence =
-    value.approvedEvidence = `2026-10-31T00:00:00Z ${checkout} ${base}`;
+  value.expectedTools.node = process.version;
   const request = authorizeRequest(value);
-  const script = fileURLToPath(
-    new URL("./platform-qualification.mjs", import.meta.url),
-  );
-  const env = {
-    ...process.env,
-    PATH: `${tools}:${process.env.PATH}`,
-    QUALIFICATION_REQUEST: JSON.stringify(request),
-  };
+  const checkout = head;
   for (const fault of [
     "none",
     "missing-cleanup",
     "stale-prebuild",
     "incomplete-prebuild",
     "wrong-positive-count",
+    "failed-final-cleanup",
+    "changed-tracked-input",
   ]) {
     const output = join(root, fault),
       controls = join(output, "controls");
@@ -604,17 +556,30 @@ test("Windows receipt CLI requires archived controls and prebuild diagnostics", 
           "startup/desktop-results/native-process-evidence-case.json",
         ),
       );
+    json(
+      join(root, "desktop/test-results/native-process-evidence-final.json"),
+      {
+        ...cleanup,
+        cleanup: fault === "failed-final-cleanup" ? "failed" : "completed",
+      },
+    );
     const invoke = () =>
-      execFileSync(process.execPath, [script, "receipt", "windows", output], {
+      writeQualificationReceipt(request, "windows", output, {
         cwd: root,
-        env,
-        stdio: "pipe",
+        run: receiptCommands(root, "x86_64-pc-windows-msvc", {
+          changed:
+            fault === "changed-tracked-input" ? "desktop/index.html\n" : "",
+        }),
       });
     if (fault === "wrong-positive-count")
       assert.throws(
         invoke,
         /Final native suite differs from fixed scenario inventory/,
       );
+    else if (fault === "changed-tracked-input")
+      assert.throws(invoke, /Native qualification changed tracked inputs/);
+    else if (fault === "failed-final-cleanup")
+      assert.throws(invoke, /cleanup/i);
     else if (fault !== "none") assert.throws(invoke);
     else {
       invoke();
@@ -702,115 +667,146 @@ test("wired cache observation CLI degrades for unavailable service but fails a r
   assert.doesNotMatch(statsStep, /throw|sccache --show-stats/);
 });
 
-test("trusted authorization pins a main ancestor for standalone and coordinated workers", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "qualification-history-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const git = (...args) =>
-    execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
-  git("init", "-q", "-b", "main");
-  const hooks = join(root, ".git", "empty-hooks");
-  mkdirSync(hooks);
-  git("config", "core.hooksPath", hooks);
-  git("config", "commit.gpgSign", "false");
-  git("config", "tag.gpgSign", "false");
-  git("config", "user.email", "test@example.invalid");
-  git("config", "user.name", "Test");
-  for (const file of ["package.json", "rust-toolchain.toml"]) {
-    writeFileSync(
-      join(root, file),
-      readFileSync(new URL(`../${file}`, import.meta.url)),
-    );
-  }
-  git("add", ".");
-  git("commit", "-qm", "target");
-  const target = git("rev-parse", "HEAD");
-  git("tag", "-am", "release", "release/v1");
-  git("commit", "--allow-empty", "-qm", "dispatch");
-  const dispatch = git("rev-parse", "HEAD");
-  git("switch", "-qc", "side");
-  git("commit", "--allow-empty", "-qm", "outside");
-  const outside = git("rev-parse", "HEAD");
-  git("switch", "-q", "main");
-  git("tag", "blob", git("rev-parse", "HEAD:package.json"));
-  const output = join(root, "outputs");
+test("trusted authorization pins a main ancestor for standalone and coordinated workers", () => {
+  const target = head;
+  const dispatch = base;
+  const outside = "d".repeat(40);
+  const tagObject = "e".repeat(40);
+  const blobObject = "f".repeat(40);
+  const releaseRef = "refs/tags/release/v1";
+  const refs = new Map([
+    [releaseRef, tagObject],
+    ["refs/tags/blob", blobObject],
+  ]);
   const evidence = `2026-11-23T00:00:00Z qualified=${target}`;
+  const calls = [];
+  let checkout = dispatch;
+  const commitLookup = (revision) => [
+    "rev-parse",
+    "--verify",
+    "--end-of-options",
+    `${revision}^{commit}`,
+  ];
+  const run = (command, args, options) => {
+    assert.equal(command, "git");
+    calls.push(args);
+    const [operation, ...parameters] = args;
+    switch (operation) {
+      case "check-ref-format":
+        assert.match(parameters[0], /^refs\/tags\//);
+        return "";
+      case "show-ref": {
+        const ref = parameters[2];
+        assert.deepEqual(parameters, ["--verify", "--hash", ref]);
+        if (!refs.has(ref)) throw new Error("Unknown tag");
+        return refs.get(ref);
+      }
+      case "rev-parse": {
+        if (parameters[0] === "HEAD") return checkout;
+        const revision = parameters[2].replace(/\^\{commit\}$/, "");
+        assert.deepEqual(args, commitLookup(revision));
+        if (revision === tagObject) return target;
+        if ([target, dispatch, outside].includes(revision)) return revision;
+        throw new Error("Not a commit");
+      }
+      case "merge-base":
+        assert.deepEqual(parameters, [
+          "--is-ancestor",
+          parameters[1],
+          dispatch,
+        ]);
+        if (parameters[1] === outside) throw new Error("Not a main ancestor");
+        return "";
+      case "show": {
+        const [revision, file] = parameters[0].split(":");
+        assert.ok([target, dispatch].includes(revision));
+        assert.equal(options, undefined);
+        return readFileSync(new URL(`../${file}`, import.meta.url));
+      }
+      default:
+        assert.fail(args.join(" "));
+    }
+  };
   const authorize = (platform, input, patch = {}) => {
-    writeFileSync(output, "");
-    const env = {
-      ...process.env,
-      GITHUB_EVENT_NAME: "workflow_dispatch",
-      GITHUB_REPOSITORY: "owner/kiki",
-      GITHUB_ACTOR: "owner",
-      GITHUB_REPOSITORY_OWNER: "owner",
-      GITHUB_REF: "refs/heads/main",
-      GITHUB_SHA: dispatch,
-      GITHUB_RUN_ATTEMPT: "1",
-      GITHUB_RUN_ID: "12",
-      GITHUB_OUTPUT: output,
-      GITHUB_WORKFLOW_REF: authorization(platform).workflow,
-      QUALIFICATION_TARGET: input,
-      QUALIFICATION_CONTEXT: "",
-      QUALIFICATION_MODE: "manual",
-      QUALIFICATION_COST_REVIEWED: "true",
-      QUALIFICATION_EVIDENCE: evidence,
-      QUALIFICATION_APPROVED_EVIDENCE: evidence,
-      QUALIFICATION_APPROVED_HEAD: target,
-      ...patch,
-    };
-    execFileSync(
-      process.execPath,
-      [
-        fileURLToPath(new URL("./platform-qualification.mjs", import.meta.url)),
-        "authorize",
-        platform,
-      ],
-      { cwd: root, env, stdio: "pipe" },
-    );
-    return JSON.parse(
-      readFileSync(output, "utf8")
-        .split("\n")
-        .find((line) => line.startsWith("request="))
-        .slice(8),
+    calls.length = 0;
+    return authorizeQualification(
+      platform,
+      {
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_REPOSITORY: "owner/kiki",
+        GITHUB_ACTOR: "owner",
+        GITHUB_REPOSITORY_OWNER: "owner",
+        GITHUB_REF: "refs/heads/main",
+        GITHUB_SHA: dispatch,
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_RUN_ID: "12",
+        GITHUB_WORKFLOW_REF: authorization(platform).workflow,
+        QUALIFICATION_TARGET: input,
+        QUALIFICATION_MODE: "manual",
+        QUALIFICATION_COST_REVIEWED: "true",
+        QUALIFICATION_EVIDENCE: evidence,
+        QUALIFICATION_APPROVED_EVIDENCE: evidence,
+        QUALIFICATION_APPROVED_HEAD: target,
+        ...patch,
+      },
+      run,
     );
   };
+  const pinnedCalls = [
+    ["rev-parse", "HEAD"],
+    commitLookup(target),
+    ["merge-base", "--is-ancestor", target, dispatch],
+    ["show", `${target}:rust-toolchain.toml`],
+    ["show", `${target}:package.json`],
+  ];
   for (const platform of ["apple", "windows"]) {
     assert.equal(
       authorize(platform, target).context.qualified_commit_sha,
       target,
     );
+    assert.deepEqual(calls, pinnedCalls);
   }
   const release = {
     QUALIFICATION_MODE: "release-candidate",
     GITHUB_WORKFLOW_REF: authorization("apple", "release-candidate").workflow,
   };
   const request = authorize("apple", "release/v1", release);
-  git("tag", "-f", "release/v1", dispatch);
+  assert.equal(request.context.qualified_commit_sha, target);
+  assert.deepEqual(calls, [
+    pinnedCalls[0],
+    ["check-ref-format", releaseRef],
+    ["show-ref", "--verify", "--hash", releaseRef],
+    commitLookup(tagObject),
+    ...pinnedCalls.slice(2),
+  ]);
+  refs.set(releaseRef, dispatch);
   for (const platform of ["apple", "windows"]) {
     assert.deepEqual(
-      authorize(platform, "", {
+      authorize(platform, "release/v1", {
         ...release,
         QUALIFICATION_CONTEXT: JSON.stringify(request.context),
       }),
       request,
     );
+    assert.deepEqual(calls, pinnedCalls);
   }
-  for (const invalid of [
-    "release/v1",
-    "missing",
-    "blob",
-    outside,
-    "main",
-    "HEAD~1",
-    "",
+  for (const [invalid, reason] of [
+    ["release/v1", /Released commit differs/],
+    ["missing", /Unknown tag/],
+    ["blob", /Not a commit/],
+    [tagObject, /Expected a commit object/],
+    [outside, /Not a main ancestor/],
+    ["main", /Unknown tag/],
+    ["HEAD~1", /Unknown tag/],
+    ["", /Missing or malformed qualification target/],
   ]) {
-    assert.throws(() => authorize("apple", invalid));
-    assert.equal(readFileSync(output, "utf8"), "");
+    assert.throws(() => authorize("apple", invalid), reason);
   }
   assert.throws(() =>
     authorize("apple", target, { GITHUB_REF: "refs/heads/topic" }),
   );
-  git("switch", "--detach", target);
-  assert.throws(() => authorize("apple", target));
+  checkout = target;
+  assert.throws(() => authorize("apple", target), /Dispatch checkout differs/);
 });
 
 test("all qualification workflows authorize main on Linux and pin the worker before candidate setup", () => {

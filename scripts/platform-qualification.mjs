@@ -39,11 +39,7 @@ function validateQualificationContext(context) {
   );
 }
 
-function git(...args) {
-  return execFileSync("git", args, { encoding: "utf8" }).trimEnd();
-}
-
-function resolveQualificationTarget(target, dispatchSha) {
+function resolveQualificationTarget(target, dispatchSha, git) {
   assert(sha(dispatchSha));
   assert.equal(
     git("rev-parse", "HEAD"),
@@ -522,179 +518,197 @@ function windowsControlFiles(directory, checkout) {
   return files;
 }
 
+export function authorizeQualification(platform, env, run = execFileSync) {
+  const git = (...args) => run("git", args, { encoding: "utf8" }).trimEnd();
+  const shared = env.QUALIFICATION_CONTEXT
+    ? JSON.parse(env.QUALIFICATION_CONTEXT)
+    : undefined;
+  if (shared) validateQualificationContext(shared);
+  const context = {
+    event: env.GITHUB_EVENT_NAME,
+    repository: env.GITHUB_REPOSITORY,
+    ref: env.GITHUB_REF,
+    qualified_commit_sha: resolveQualificationTarget(
+      shared?.qualified_commit_sha ?? env.QUALIFICATION_TARGET,
+      env.GITHUB_SHA,
+      git,
+    ),
+  };
+  validateQualificationContext(context);
+  if (shared) assert.deepEqual(shared, context);
+  const readCandidate = (file) =>
+    run("git", ["show", `${context.qualified_commit_sha}:${file}`]);
+  const rustToolchain = readCandidate("rust-toolchain.toml");
+  const manifest = readCandidate("package.json");
+  return authorizeRequest({
+    context,
+    platform,
+    mode: env.QUALIFICATION_MODE,
+    actor: env.GITHUB_ACTOR,
+    owner: env.GITHUB_REPOSITORY_OWNER,
+    workflow: env.GITHUB_WORKFLOW_REF,
+    run: env.GITHUB_RUN_ID,
+    attempt: env.GITHUB_RUN_ATTEMPT,
+    approvedHead: env.QUALIFICATION_APPROVED_HEAD,
+    evidence: env.QUALIFICATION_EVIDENCE,
+    approvedEvidence: env.QUALIFICATION_APPROVED_EVIDENCE,
+    costReviewed: env.QUALIFICATION_COST_REVIEWED,
+    expectedTools: {
+      rust: /^channel = "([^"]+)"/m.exec(rustToolchain.toString())?.[1],
+      node: `v${JSON.parse(manifest).volta.node}`,
+    },
+    toolchain: digest(Buffer.concat([rustToolchain, manifest])),
+  });
+}
+
+export function writeQualificationReceipt(
+  request,
+  platform,
+  directory,
+  { cwd = process.cwd(), run = execFileSync } = {},
+) {
+  validateRequest(request);
+  assert.equal(request.version, 2);
+  assert(request.platforms.includes(platform));
+  const checkout = run("git", ["rev-parse", "HEAD"], {
+    cwd,
+    encoding: "utf8",
+  }).trim();
+  const source =
+    platform === "apple"
+      ? join(directory, "workload/report.json")
+      : platform === "linux"
+        ? join(directory, "release/report.json")
+        : join(cwd, "desktop/test-results/results.json");
+  const cleanupPaths =
+    platform === "windows"
+      ? readdirSync(join(cwd, "desktop/test-results"))
+          .filter((f) => /^native-process-evidence-.*\.json$/.test(f))
+          .map((f) => join(cwd, "desktop/test-results", f))
+      : [];
+  const report = JSON.parse(readFileSync(source, "utf8"));
+  workloadProof(
+    platform,
+    report,
+    cleanupPaths.map((p) => JSON.parse(readFileSync(p, "utf8"))),
+  );
+  if (platform !== "windows") assert.equal(report.checkout, checkout);
+  else {
+    const inventory = JSON.parse(
+      readFileSync(join(cwd, "desktop/e2e/scenarios.json"), "utf8"),
+    );
+    assert(inventory.version === 1 && inventory.scenarios.length > 0);
+    assert.equal(
+      report.stats.expected,
+      inventory.scenarios.length,
+      "Final native suite differs from fixed scenario inventory",
+    );
+  }
+  mkdirSync(directory, { recursive: true });
+  const root = join(directory, "proof");
+  mkdirSync(root); // Exclusive: previous receipt cannot supply current proof.
+  const files = [];
+  const inputs = [source, ...cleanupPaths];
+  if (platform === "windows") {
+    inputs.push(...windowsControlFiles(directory, checkout));
+    assert.equal(
+      run("git", ["diff", "HEAD", "--name-only"], {
+        cwd,
+        encoding: "utf8",
+      }),
+      "",
+      "Native qualification changed tracked inputs",
+    );
+  }
+  const workloads = {
+    [platform === "linux"
+      ? "linux-release"
+      : platform === "apple"
+        ? "apple-native"
+        : "windows-desktop-e2e"]: "success",
+  };
+  if (request.mode === "release-candidate" && platform !== "linux") {
+    const releasePath = join(directory, "release/report.json");
+    const release = JSON.parse(readFileSync(releasePath, "utf8"));
+    assert.equal(release.completed, true, "Release workload incomplete");
+    assert.equal(release.checkout, checkout);
+    assert.equal(release.platform, platform);
+    assert.equal(release.profile, "release");
+    assert(release.artifacts.length > 0 && release.smokes.length > 0);
+    assert(release.smokes.every((smoke) => smoke.success === true));
+    inputs.push(releasePath);
+    workloads[`${platform}-release`] = "success";
+  }
+  for (const [i, path] of inputs.entries()) {
+    const controlSuffix =
+      platform === "windows"
+        ? relative(join(directory, "controls"), resolve(path))
+        : "";
+    const leaf =
+      controlSuffix &&
+      !isAbsolute(controlSuffix) &&
+      !controlSuffix.split(/[\\/]/).includes("..")
+        ? `controls/${controlSuffix.replaceAll("\\", "/")}`
+        : `evidence-${i}.json`;
+    mkdirSync(dirname(join(root, leaf)), { recursive: true });
+    copyFileSync(path, join(root, leaf));
+    const bytes = readFileSync(path);
+    files.push({ path: leaf, bytes: bytes.length, sha256: digest(bytes) });
+  }
+  const rust = run("rustc", ["-vV"], { cwd, encoding: "utf8" });
+  const receipt = {
+    version: 2,
+    request,
+    platform,
+    qualified_commit_sha: checkout,
+    completed: true,
+    profile: request.mode === "release-candidate" ? "release" : "dev/debug",
+    tools: {
+      rust,
+      node: process.version,
+      host: /^host: (.+)$/m.exec(rust)?.[1],
+    },
+    workloads,
+    files,
+  };
+  validateReceipt(request, platform, receipt);
+  writeFileSync(
+    join(root, "receipt.json"),
+    `${JSON.stringify(receipt, null, 2)}\n`,
+    { flag: "wx" },
+  );
+}
+
+export function verifyQualificationArtifacts(request, directory, needs) {
+  validateRequest(request);
+  const receipts = {};
+  for (const p of request.platforms) {
+    const root = resolve(directory, p);
+    receipts[p] = JSON.parse(readFileSync(join(root, "receipt.json"), "utf8"));
+    validateReceipt(request, p, receipts[p]);
+    verifyFiles(root, receipts[p]);
+  }
+  qualificationGate(request, needs, receipts);
+}
+
 async function main() {
   const [command, platform, directory] = process.argv.slice(2);
   if (command === "authorize") {
-    const shared = process.env.QUALIFICATION_CONTEXT
-      ? JSON.parse(process.env.QUALIFICATION_CONTEXT)
-      : undefined;
-    if (shared) validateQualificationContext(shared);
-    const context = {
-      event: process.env.GITHUB_EVENT_NAME,
-      repository: process.env.GITHUB_REPOSITORY,
-      ref: process.env.GITHUB_REF,
-      qualified_commit_sha: resolveQualificationTarget(
-        shared?.qualified_commit_sha ?? process.env.QUALIFICATION_TARGET,
-        process.env.GITHUB_SHA,
-      ),
-    };
-    validateQualificationContext(context);
-    if (shared) assert.deepEqual(shared, context);
-    const readCandidate = (file) =>
-      execFileSync("git", ["show", `${context.qualified_commit_sha}:${file}`]);
-    const rustToolchain = readCandidate("rust-toolchain.toml");
-    const manifest = readCandidate("package.json");
-    const request = authorizeRequest({
-      context,
-      platform,
-      mode: process.env.QUALIFICATION_MODE,
-      actor: process.env.GITHUB_ACTOR,
-      owner: process.env.GITHUB_REPOSITORY_OWNER,
-      workflow: process.env.GITHUB_WORKFLOW_REF,
-      run: process.env.GITHUB_RUN_ID,
-      attempt: process.env.GITHUB_RUN_ATTEMPT,
-      approvedHead: process.env.QUALIFICATION_APPROVED_HEAD,
-      evidence: process.env.QUALIFICATION_EVIDENCE,
-      approvedEvidence: process.env.QUALIFICATION_APPROVED_EVIDENCE,
-      costReviewed: process.env.QUALIFICATION_COST_REVIEWED,
-      expectedTools: {
-        rust: /^channel = "([^"]+)"/m.exec(rustToolchain.toString())?.[1],
-        node: `v${JSON.parse(manifest).volta.node}`,
-      },
-      toolchain: digest(Buffer.concat([rustToolchain, manifest])),
-    });
+    const request = authorizeQualification(platform, process.env);
+    const { context } = request;
     appendFileSync(
       process.env.GITHUB_OUTPUT,
       `request=${JSON.stringify(request)}\ncontext=${JSON.stringify(context)}\nqualified_commit_sha=${context.qualified_commit_sha}\n`,
     );
   } else if (command === "receipt") {
-    const request = validateRequest(
-      JSON.parse(process.env.QUALIFICATION_REQUEST),
-    );
-    assert.equal(request.version, 2);
-    assert(request.platforms.includes(platform));
-    const checkout = execFileSync("git", ["rev-parse", "HEAD"], {
-      encoding: "utf8",
-    }).trim();
-    const source =
-      platform === "apple"
-        ? join(directory, "workload/report.json")
-        : platform === "linux"
-          ? join(directory, "release/report.json")
-          : "desktop/test-results/results.json";
-    const cleanupPaths =
-      platform === "windows"
-        ? readdirSync("desktop/test-results")
-            .filter((f) => /^native-process-evidence-.*\.json$/.test(f))
-            .map((f) => join("desktop/test-results", f))
-        : [];
-    const report = JSON.parse(readFileSync(source, "utf8"));
-    workloadProof(
-      platform,
-      report,
-      cleanupPaths.map((p) => JSON.parse(readFileSync(p, "utf8"))),
-    );
-    if (platform !== "windows") assert.equal(report.checkout, checkout);
-    else {
-      const inventory = JSON.parse(
-        readFileSync(resolve("desktop/e2e/scenarios.json"), "utf8"),
-      );
-      assert(inventory.version === 1 && inventory.scenarios.length > 0);
-      assert.equal(
-        report.stats.expected,
-        inventory.scenarios.length,
-        "Final native suite differs from fixed scenario inventory",
-      );
-    }
-    mkdirSync(directory, { recursive: true });
-    const root = join(directory, "proof");
-    mkdirSync(root); // Exclusive: previous receipt cannot supply current proof.
-    const files = [];
-    const inputs = [source, ...cleanupPaths];
-    if (platform === "windows") {
-      inputs.push(...windowsControlFiles(directory, checkout));
-      assert.equal(
-        execFileSync("git", ["diff", "HEAD", "--name-only"], {
-          encoding: "utf8",
-        }),
-        "",
-        "Native qualification changed tracked inputs",
-      );
-    }
-    const workloads = {
-      [platform === "linux"
-        ? "linux-release"
-        : platform === "apple"
-          ? "apple-native"
-          : "windows-desktop-e2e"]: "success",
-    };
-    if (request.mode === "release-candidate" && platform !== "linux") {
-      const releasePath = join(directory, "release/report.json");
-      const release = JSON.parse(readFileSync(releasePath, "utf8"));
-      assert.equal(release.completed, true, "Release workload incomplete");
-      assert.equal(release.checkout, checkout);
-      assert.equal(release.platform, platform);
-      assert.equal(release.profile, "release");
-      assert(release.artifacts.length > 0 && release.smokes.length > 0);
-      assert(release.smokes.every((smoke) => smoke.success === true));
-      inputs.push(releasePath);
-      workloads[`${platform}-release`] = "success";
-    }
-    for (const [i, path] of inputs.entries()) {
-      const controlSuffix =
-        platform === "windows"
-          ? relative(join(directory, "controls"), resolve(path))
-          : "";
-      const leaf =
-        controlSuffix &&
-        !isAbsolute(controlSuffix) &&
-        !controlSuffix.split(/[\\/]/).includes("..")
-          ? `controls/${controlSuffix.replaceAll("\\", "/")}`
-          : `evidence-${i}.json`;
-      mkdirSync(dirname(join(root, leaf)), { recursive: true });
-      copyFileSync(path, join(root, leaf));
-      const bytes = readFileSync(path);
-      files.push({ path: leaf, bytes: bytes.length, sha256: digest(bytes) });
-    }
-    const rust = execFileSync("rustc", ["-vV"], { encoding: "utf8" });
-    const receipt = {
-      version: 2,
-      request,
-      platform,
-      qualified_commit_sha: checkout,
-      completed: true,
-      profile: request.mode === "release-candidate" ? "release" : "dev/debug",
-      tools: {
-        rust,
-        node: process.version,
-        host: /^host: (.+)$/m.exec(rust)?.[1],
-      },
-      workloads,
-      files,
-    };
-    validateReceipt(request, platform, receipt);
-    writeFileSync(
-      join(root, "receipt.json"),
-      `${JSON.stringify(receipt, null, 2)}\n`,
-      { flag: "wx" },
-    );
+    const request = JSON.parse(process.env.QUALIFICATION_REQUEST);
+    writeQualificationReceipt(request, platform, directory);
   } else if (command === "gate") {
-    const request = validateRequest(
-      JSON.parse(process.env.QUALIFICATION_REQUEST),
-    );
-    const receipts = {};
-    for (const p of request.platforms) {
-      const root = resolve(platform, p); // gate <download-root>
-      receipts[p] = JSON.parse(
-        readFileSync(join(root, "receipt.json"), "utf8"),
-      );
-      validateReceipt(request, p, receipts[p]);
-      verifyFiles(root, receipts[p]);
-    }
-    qualificationGate(
+    const request = JSON.parse(process.env.QUALIFICATION_REQUEST);
+    verifyQualificationArtifacts(
       request,
+      platform,
       JSON.parse(process.env.QUALIFICATION_NEEDS),
-      receipts,
     );
     console.log(
       `Qualified ${request.mode} candidate ${request.context.qualified_commit_sha}: ${request.platforms.join(", ")}`,

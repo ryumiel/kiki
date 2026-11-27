@@ -166,11 +166,6 @@ test("warm object cache materializes every pointer without source access", () =>
   offline(path);
   succeeded(path);
 });
-test("cold checkout downloads and materializes all assets", () => {
-  const path = checkout();
-  succeeded(path, { LFS_CACHE_HIT: "false" });
-  assert.deepEqual(readFileSync(objectPath(path)), payload);
-});
 test("partial cache downloads only the missing object", async () => {
   const path = checkout();
   const other = Buffer.from("different fixture object");
@@ -201,15 +196,64 @@ test("partial cache downloads only the missing object", async () => {
   for (const name of names)
     assert.deepEqual(readFileSync(join(path, name)), payload);
 });
-test("unavailable cache retains pull fallback even when source is already local", () => {
-  const path = checkout();
-  cache(path);
-  succeeded(path, { LFS_CACHE_HIT: "false" });
+test("fallback follows cache status and fails on incomplete restored inventory", (t) => {
+  const install = "lfs install --local";
+  const lfs = "-c lfs.fetchinclude= -c lfs.fetchexclude= lfs";
+  const checkout = `${lfs} checkout`;
+  const inventory = `${lfs} ls-files --json HEAD`;
+  const pull = `${lfs} pull origin`;
+  const available = { downloaded: true, checkout: true };
+  const missing = { downloaded: false, checkout: false };
+  const pointer = { downloaded: true, checkout: false };
+  const gitStub = `git() {
+    printf '%s\\n' "$*" >> calls
+    case "$*" in
+      "${install}"|"${checkout}") ;;
+      "${pull}") touch pulled ;;
+      "${inventory}")
+        if [[ -f pulled ]]; then cat after.json; else cat before.json; fi ;;
+      *) return 97 ;;
+    esac
+  }
+  `;
+  const fromHit = [install, checkout, inventory, pull, inventory];
+  const fromMiss = [install, pull, inventory];
+  for (const [name, hit, before, afterPull, calls, status] of [
+    ["warm", true, [available], [], [install, checkout, inventory], 0],
+    ["cold", false, [], [available], fromMiss, 0],
+    [
+      "partial hit",
+      true,
+      [available, pointer],
+      [available, available],
+      fromHit,
+      0,
+    ],
+    ["empty hit", true, [missing], [available], fromHit, 0],
+    ["incomplete after fallback", true, [missing], [pointer], fromHit, 1],
+    ["incomplete after cold pull", false, [], [missing], fromMiss, 1],
+  ]) {
+    const directory = mkdtempSync(join(tmpdir(), "kiki-lfs-fallback-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    for (const [file, files] of [
+      ["before.json", before],
+      ["after.json", afterPull],
+    ]) {
+      writeFileSync(join(directory, file), JSON.stringify({ files }, null, 2));
+    }
+    const result = run("bash", ["-c", gitStub + command], directory, {
+      env: { ...env, LFS_CACHE_HIT: String(hit) },
+    });
+    assert.equal(result.status, status, `${name}\n${result.stderr}`);
+    assert.deepEqual(
+      readFileSync(join(directory, "calls"), "utf8").trim().split(/\r?\n/),
+      calls,
+      name,
+    );
+    if (status) assert.match(result.stderr, /left unavailable assets/);
+  }
 });
-test("missing local cache on an exact hit falls back to native pull", () => {
-  const path = checkout();
-  succeeded(path);
-});
+
 test("leaf retains current object cache, metadata and best-effort restore", () => {
   assert.match(
     action,
