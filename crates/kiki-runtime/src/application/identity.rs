@@ -1015,7 +1015,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_stopped_identity_initializes_and_finish_refuses_absent() {
-        let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+        let temp = crate::configuration::test_fixture::storage_test_directory();
         let paths = fixture(temp.path().canonicalize().unwrap().join("absent"));
         assert!(matches!(
             run_stopped_identity_action(&paths, IdentityAction::FinishPending),

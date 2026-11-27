@@ -4,9 +4,14 @@ use kiki_runtime::configuration::{
 };
 use std::process::Command;
 
+#[path = "support/configuration.rs"]
+mod configuration_test_fixture;
+
+use configuration_test_fixture::storage_test_directory;
+
 #[test]
 fn cli_offline_commit_contention_and_live_refusal() {
-    let root = tempfile::tempdir().unwrap();
+    let root = storage_test_directory();
     let run = |offline: bool| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_kiki-cli"));
         command
@@ -48,7 +53,7 @@ fn cli_offline_commit_contention_and_live_refusal() {
 
 #[test]
 fn persisted_cli_reads_during_writer_custody_and_keeps_env_independent() {
-    let root = tempfile::tempdir().unwrap();
+    let root = storage_test_directory();
     let config = root.path().join("config");
     std::fs::create_dir(&config).unwrap();
     std::fs::write(config.join(".env"), "XAI_API_KEY=private-value\n").unwrap();
@@ -118,7 +123,7 @@ fn persisted_cli_reads_during_writer_custody_and_keeps_env_independent() {
 
 #[test]
 fn persisted_cli_missing_root_is_pure() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = storage_test_directory();
     let root = temp.path().canonicalize().unwrap().join("missing");
     let output = Command::new(env!("CARGO_BIN_EXE_kiki-cli"))
         .env("KIKI_DATA_DIR", &root)

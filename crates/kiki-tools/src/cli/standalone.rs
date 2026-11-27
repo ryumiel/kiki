@@ -472,8 +472,12 @@ fn save_settings_to(
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/configuration.rs"]
+mod configuration_test_fixture;
+
+#[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{configuration_test_fixture::storage_test_directory, *};
 
     fn test_paths(config_dir: &std::path::Path) -> AppPaths {
         let root = config_dir.parent().unwrap();
@@ -503,7 +507,7 @@ mod tests {
 
     #[test]
     fn get_round_trip_via_typed_settings() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = storage_test_directory();
         let config_dir = tmp.path().join("config");
         fs::create_dir_all(&config_dir).unwrap();
 
@@ -522,7 +526,7 @@ mod tests {
 
     #[test]
     fn set_round_trip_via_typed_settings() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = storage_test_directory();
         let config_dir = tmp.path().join("config");
         fs::create_dir_all(&config_dir).unwrap();
 

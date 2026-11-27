@@ -188,15 +188,26 @@ impl Sid {
     }
 }
 
-pub(super) fn validate(path: &Path, private: bool, _: bool) -> Result<(), StorageError> {
+pub(super) fn validate(path: &Path, private: bool, namespace: bool) -> Result<(), StorageError> {
+    let reject = |reason| {
+        let operation = if !namespace {
+            "validate private storage entry"
+        } else if private {
+            "validate storage root"
+        } else {
+            "validate storage ancestor"
+        };
+        log::warn!("Configuration storage rejected path {path:?} during {operation}: {reason}");
+        StorageError::UnsafePath
+    };
     let metadata = fs::symlink_metadata(path).map_err(StorageError::Io)?;
     // Reject junctions and other reparse points as well as symbolic links.
     if metadata.file_attributes() & 0x400 != 0 {
-        return Err(StorageError::UnsafePath);
+        return Err(reject("reparse points are not allowed"));
     }
     let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     if name[..name.len() - 1].contains(&0) {
-        return Err(StorageError::UnsafePath);
+        return Err(reject("invalid Windows path"));
     }
     let mut owner = ptr::null_mut();
     let mut dacl = ptr::null_mut();
@@ -219,11 +230,11 @@ pub(super) fn validate(path: &Path, private: bool, _: bool) -> Result<(), Storag
         || owner.is_null()
         || dacl.is_null()
     {
-        return Err(StorageError::UnsafePath);
+        return Err(reject("owner or discretionary ACL unavailable"));
     }
     // SAFETY: pointers came from successful GetNamedSecurityInfoW and are live.
     if unsafe { IsValidSid(owner) } == 0 || unsafe { IsValidAcl(dacl) } == 0 {
-        return Err(StorageError::UnsafePath);
+        return Err(reject("invalid owner or discretionary ACL"));
     }
     let user = Sid::current()?;
     let system = Sid::well_known(22)?;
@@ -236,7 +247,7 @@ pub(super) fn validate(path: &Path, private: bool, _: bool) -> Result<(), Storag
             || installer.as_ref().is_some_and(|i| i.matches(sid))
     };
     if !trusted(owner) {
-        return Err(StorageError::UnsafePath);
+        return Err(reject("owner is outside the trusted set"));
     }
     #[repr(C)]
     struct AclSize {
@@ -253,7 +264,7 @@ pub(super) fn validate(path: &Path, private: bool, _: bool) -> Result<(), Storag
     if unsafe { GetAclInformation(dacl, (&mut size as *mut AclSize).cast(), 12, 2) } == 0
         || size.count > 8192
     {
-        return Err(StorageError::UnsafePath);
+        return Err(reject("could not inspect discretionary ACL entries"));
     }
     let creator = Sid::well_known(3)?;
     // Ancestors must prevent rename/delete and protection changes. The actual
@@ -265,13 +276,13 @@ pub(super) fn validate(path: &Path, private: bool, _: bool) -> Result<(), Storag
         let mut ace = ptr::null_mut();
         // SAFETY: index is bounded by the native ACL count; output is live.
         if unsafe { GetAce(dacl, index, &mut ace) } == 0 || ace.is_null() {
-            return Err(StorageError::UnsafePath);
+            return Err(reject("could not read an ACL entry"));
         }
         // SAFETY: a validated ACL entry starts with the four-byte ACE_HEADER.
         let header = unsafe { std::slice::from_raw_parts(ace.cast::<u8>(), 4) };
         let bytes = usize::from(u16::from_ne_bytes([header[2], header[3]]));
         if bytes < 8 {
-            return Err(StorageError::UnsafePath);
+            return Err(reject("invalid ACL entry size"));
         }
         let inherited_only = header[1] & 8 != 0;
         if !private && inherited_only {
@@ -280,7 +291,7 @@ pub(super) fn validate(path: &Path, private: bool, _: bool) -> Result<(), Storag
         match header[0] {
             1 => continue, // Denial cannot grant access; no reliance on order.
             0 => (),
-            _ => return Err(StorageError::UnsafePath),
+            _ => return Err(reject("unsupported ACL entry type")),
         }
         // SAFETY: validated ACCESS_ALLOWED_ACE, size checked before mask/SID.
         let mask = unsafe { ptr::read_unaligned(ace.cast::<u8>().add(4).cast::<u32>()) };
@@ -288,17 +299,17 @@ pub(super) fn validate(path: &Path, private: bool, _: bool) -> Result<(), Storag
             continue;
         }
         if bytes < 16 {
-            return Err(StorageError::UnsafePath);
+            return Err(reject("invalid access-allowed ACL entry size"));
         }
         // SAFETY: ACCESS_ALLOWED_ACE SID starts at offset8, validated below.
         let sid = unsafe { ace.cast::<u8>().add(8).cast::<c_void>() };
         // SAFETY: validated ACL guarantees its SID storage is readable; bound
         // the native SID length to this entry before comparing identities.
         if unsafe { IsValidSid(sid) } == 0 || unsafe { GetLengthSid(sid) } as usize > bytes - 8 {
-            return Err(StorageError::UnsafePath);
+            return Err(reject("invalid ACL entry identity"));
         }
         if !trusted(sid) && !(inherited_only && creator.matches(sid)) {
-            return Err(StorageError::UnsafePath);
+            return Err(reject("disallowed ACL grant to a non-trusted principal"));
         }
     }
     Ok(())
@@ -363,27 +374,62 @@ mod tests {
             sacl: Handle,
         ) -> u32;
     }
+    fn set_protected_dacl(path: &Path, dacl: Handle) {
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: this test changes only its disposable directory and the
+        // caller retains the native descriptor that owns the DACL.
+        assert_eq!(
+            unsafe {
+                SetNamedSecurityInfoW(
+                    path.as_ptr(),
+                    1,
+                    0x8000_0004,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    dacl,
+                    ptr::null_mut(),
+                )
+            },
+            0
+        );
+    }
+
+    fn preserve_child_dacl(child: &Path) {
+        let name: Vec<u16> = child.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut dacl = ptr::null_mut();
+        let mut descriptor = Local(ptr::null_mut());
+        // SAFETY: NUL-terminated fixture path and writable native outputs.
+        assert_eq!(
+            unsafe {
+                GetNamedSecurityInfoW(
+                    name.as_ptr(),
+                    1,
+                    4,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut dacl,
+                    ptr::null_mut(),
+                    &mut descriptor.0,
+                )
+            },
+            0
+        );
+        assert!(!dacl.is_null());
+        set_protected_dacl(child, dacl);
+    }
+
     #[test]
     fn rejects_other_user_writable_dacl() {
-        struct Fixture(std::path::PathBuf);
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = Fixture(std::env::temp_dir().join(format!(
-            "kiki-configuration-acl-{}-{unique}",
-            std::process::id()
-        )));
-        fs::create_dir(&root.0).unwrap();
-        let text: Vec<u16> = "D:P(A;OICI;FA;;;WD)"
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
+        let _ = env_logger::builder().is_test(true).try_init();
+        let ancestor = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+        let ancestor_path = ancestor.path().canonicalize().unwrap();
+        let child = ancestor_path.join("configuration");
+        fs::create_dir(&child).unwrap();
+        super::super::validate_namespace(&child).unwrap();
+        // Keep the child valid when Windows propagates a parent ACL change.
+        preserve_child_dacl(&child);
+
+        let text: Vec<u16> = "D:P(A;;FA;;;WD)".encode_utf16().chain(Some(0)).collect();
         let mut descriptor = Local(ptr::null_mut());
         // SAFETY: fixed NUL-terminated SDDL and writable native allocation output.
         assert_ne!(
@@ -408,27 +454,17 @@ mod tests {
             0
         );
         assert_ne!(present, 0);
-        let path: Vec<u16> = root.0.as_os_str().encode_wide().chain(Some(0)).collect();
-        // SAFETY: only this disposable test-owned directory is changed. Protect
-        // its test DACL from inheritance so the Everyone grant is unambiguous.
-        assert_eq!(
-            unsafe {
-                SetNamedSecurityInfoW(
-                    path.as_ptr(),
-                    1,
-                    0x8000_0004,
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    dacl,
-                    ptr::null_mut(),
-                )
-            },
-            0
-        );
-        assert!(matches!(
-            super::super::super::ExclusiveConfigurationRoot::try_acquire(&root.0),
-            Err(StorageError::UnsafePath)
-        ));
-        assert!(!root.0.join(".configuration.lock").exists());
+        set_protected_dacl(&ancestor_path, dacl);
+        validate(&child, true, true).expect("child itself stays private");
+        for rejected in [&ancestor_path, &child] {
+            assert!(
+                matches!(
+                    super::super::super::ExclusiveConfigurationRoot::try_acquire(rejected),
+                    Err(StorageError::UnsafePath)
+                ),
+                "rejection must be classified as unsafe path at {rejected:?}"
+            );
+            assert!(!rejected.join(".configuration.lock").exists());
+        }
     }
 }

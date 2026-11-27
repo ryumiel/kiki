@@ -2486,7 +2486,7 @@ mod tests {
 
         let rt = test_runtime();
         let mut wiring = event_bus_test_wiring(&rt);
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::configuration::test_fixture::storage_test_directory();
         wiring.configuration_owner =
             Arc::new(crate::configuration::ConfigurationOwner::open(root.path()).unwrap());
         let owner = &wiring.configuration_owner;
