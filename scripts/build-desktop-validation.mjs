@@ -10,6 +10,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { constants } from "node:os";
@@ -39,7 +40,9 @@ function files(path) {
 }
 
 async function acquirePublicationLock() {
-  const id = createHash("sha256").update(desktop).digest("hex");
+  // Windows paths that differ only in casing must share one lock.
+  const { dev, ino } = statSync(desktop, { bigint: true });
+  const id = createHash("sha256").update(`${dev}:${ino}`).digest("hex");
   const name = `kiki-desktop-bundle-${id.slice(0, 24)}`;
   // The OS releases the endpoint when the publishing process exits.
   const endpoint =

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   copyFileSync,
   existsSync,
@@ -11,11 +12,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
-test("Desktop bundle publication preserves identical files and recovers after process death", (t) => {
+test("Desktop bundle publication preserves identical files, recovers after process death, and serializes writers", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "kiki-desktop-validation-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const desktop = join(root, "desktop");
@@ -37,6 +39,15 @@ const fs = require("node:fs");
 const path = require("node:path");
 const out = process.argv.at(-1);
 if (process.env.KIKI_TEST_BUNDLE === "fail") process.exit(23);
+if (process.env.KIKI_TEST_READY) {
+  fs.writeFileSync(process.env.KIKI_TEST_READY, "");
+  const deadline = Date.now() + 10000;
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  while (!fs.existsSync(process.env.KIKI_TEST_RELEASE)) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting to release fake build");
+    Atomics.wait(wait, 0, 0, 10);
+  }
+}
 fs.mkdirSync(out, { recursive: true });
 for (const [name, contents] of Object.entries(JSON.parse(process.env.KIKI_TEST_BUNDLE))) {
   fs.writeFileSync(path.join(out, name), contents);
@@ -59,10 +70,10 @@ fs.renameSync = (from, to) => {
 syncBuiltinESMExports();
 `,
   );
-  const run = (bundle, { fail = false, stopAt } = {}) =>
+  const run = (bundle, { fail = false, stopAt, entry = script } = {}) =>
     spawnSync(
       process.execPath,
-      [...(stopAt ? ["--import", pathToFileURL(interrupt).href] : []), script],
+      [...(stopAt ? ["--import", pathToFileURL(interrupt).href] : []), entry],
       {
         encoding: "utf8",
         timeout: 15_000,
@@ -107,4 +118,43 @@ syncBuiltinESMExports();
   assert.equal(existsSync(join(dist, "old.js")), false);
   assert.equal(readFileSync(join(dist, "new.js"), "utf8"), "new");
   assert.equal(existsSync(backup), false);
+
+  const ready = join(root, "ready");
+  const release = join(root, "release");
+  const owner = spawn(process.execPath, [script], {
+    stdio: "ignore",
+    env: {
+      ...process.env,
+      npm_execpath: npm,
+      KIKI_TEST_BUNDLE: JSON.stringify(next),
+      KIKI_TEST_READY: ready,
+      KIKI_TEST_RELEASE: release,
+    },
+  });
+  const exited = once(owner, "exit");
+  try {
+    const deadline = Date.now() + 5000;
+    while (!existsSync(ready) && Date.now() < deadline) await wait(10);
+    assert.ok(
+      existsSync(ready),
+      "the first build must hold the publication lock",
+    );
+    const alias = join(
+      dirname(root),
+      basename(root).toUpperCase(),
+      "scripts",
+      basename(script),
+    );
+    const contender = run(original, {
+      entry: existsSync(alias) ? alias : script,
+    });
+    assert.ifError(contender.error);
+    assert.notEqual(contender.status, 0, contender.stderr);
+    assert.match(contender.stderr, /EADDRINUSE/);
+    assert.equal(readFileSync(index, "utf8"), "second");
+  } finally {
+    writeFileSync(release, "");
+    const [status] = await exited;
+    assert.equal(status, 0);
+  }
 });
