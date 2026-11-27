@@ -53,13 +53,14 @@ const messages = (records) =>
     .map((r) => JSON.stringify(r))
     .join("\n");
 
-test("actual declared libtest and rustdoc pretty formats preserve panic and compile-fail identities", () => {
+test("pinned libtest and rustdoc listings and results match Kiki's parsers", () => {
   const directory = mkdtempSync(join(tmpdir(), "kiki-windows-formatter-"));
   try {
     const version = readFileSync(
       join(root, "rust-toolchain.toml"),
       "utf8",
     ).match(/^channel\s*=\s*"([0-9.]+)"/m)?.[1];
+    assert(version);
     assert(
       execFileSync("rustc", ["--version"], {
         cwd: root,
@@ -84,6 +85,7 @@ test("actual declared libtest and rustdoc pretty formats preserve panic and comp
       timeout: 10_000,
     });
     const inventory = parseInventory(list);
+    assert.deepEqual(inventory, ["ignored", "panics"]);
     const output = execFileSync(binary, ["--format", "pretty"], {
       encoding: "utf8",
       timeout: 10_000,
@@ -93,14 +95,10 @@ test("actual declared libtest and rustdoc pretty formats preserve panic and comp
       { panics: "ok", ignored: "ignored" },
     );
     assert.deepEqual(
-      { ...completeOutcomes(output.replace(/\n/g, "\r\n"), inventory) },
+      { ...completeOutcomes(output.replace(/\r?\n/g, "\r\n"), inventory) },
       { panics: "ok", ignored: "ignored" },
     );
-    const terse = execFileSync(binary, ["--list", "--format", "terse"], {
-      encoding: "utf8",
-      timeout: 10_000,
-    });
-    assert.throws(() => parseInventory(terse), /completion/);
+    assert.match(output, /^test panics - should panic \.\.\. ok\r?$/m);
     for (const edition of ["2021", "2024"]) {
       const argv = ["--test", `--edition=${edition}`, source, "--test-args"];
       const docList = execFileSync(
@@ -114,19 +112,45 @@ test("actual declared libtest and rustdoc pretty formats preserve panic and comp
         encoding: "utf8",
         timeout: 30_000,
       });
-      assert.equal(Object.keys(docOutcomes(docResult, docNames)).length, 2);
-      assert.throws(() =>
-        docOutcomes(docResult.replace(/^test .+ \.\.\. ok\n/m, ""), docNames),
+      const outcomes = docOutcomes(docResult, docNames);
+      assert.equal(docNames.inventory.length, 2);
+      assert(
+        docNames.inventory.some((name) => / - good \(line \d+\)$/.test(name)),
       );
-      assert.throws(() => docInventory(docList.replace(/^.+: test\n/m, "")));
-      assert.throws(() => docInventory(`${docList}missing: test\n`));
-      assert.throws(() =>
-        docOutcomes(`${docResult}test missing ... ok\n`, docNames),
+      assert(
+        docNames.inventory.some((name) => / - fail \(line \d+\)$/.test(name)),
+      );
+      assert.deepEqual(Object.values(outcomes), ["ok", "ok"]);
+      assert.match(
+        docResult,
+        /^test .+ - fail \(line \d+\) - compile fail \.\.\. ok\r?$/m,
       );
     }
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("doctest evidence rejects missing listing and execution entries and unexpected trailers", () => {
+  const good = "probe.rs - good (line 1)";
+  const fail = "probe.rs - fail (line 5)";
+  const listing = `${good}: test\n${fail}: test\n\n2 tests, 0 benchmarks\n`;
+  const inventory = docInventory(listing);
+  const output = `test ${good} ... ok\ntest ${fail} - compile fail ... ok\n${summary(2)}`;
+  assert.deepEqual(
+    { ...docOutcomes(output, inventory) },
+    { [good]: "ok", [fail]: "ok" },
+  );
+  for (const invalid of [
+    listing.replace(`${good}: test\n`, ""),
+    `${listing}missing: test\n`,
+  ])
+    assert.throws(() => docInventory(invalid));
+  for (const invalid of [
+    output.replace(`test ${good} ... ok\n`, ""),
+    `${output}test missing ... ok\n`,
+  ])
+    assert.throws(() => docOutcomes(invalid, inventory));
 });
 
 test("outcomes reject filtered, truncated, duplicate, unknown and failed results", () => {

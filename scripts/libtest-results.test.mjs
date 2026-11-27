@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
   LIBTEST_LIST_ARGS,
   parseInventory,
@@ -27,100 +23,6 @@ test("production listings share one canonical libtest argument declaration", () 
   }
 });
 
-test("listing adapter consumes actual pinned source-built libtest output", () => {
-  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  const directory = mkdtempSync(join(tmpdir(), "kiki-libtest-list-"));
-  const executable = join(
-    directory,
-    process.platform === "win32" ? "platform-tests.exe" : "platform-tests",
-  );
-  try {
-    const declared = readFileSync(
-      join(root, "rust-toolchain.toml"),
-      "utf8",
-    ).match(/^channel\s*=\s*"([0-9.]+)"/m)?.[1];
-    assert(declared);
-    assert(
-      execFileSync("rustc", ["--version"], {
-        cwd: root,
-        encoding: "utf8",
-      }).startsWith(`rustc ${declared} (`),
-    );
-    // Actual existing std-only source, compiled for this host. This checks the
-    // external libtest invocation contract, not Linux behavior/qualification.
-    execFileSync(
-      "rustc",
-      [
-        "--test",
-        "--edition=2021",
-        join(root, "crates/kiki-desktop/src/platform.rs"),
-        "-o",
-        executable,
-      ],
-      { cwd: root, timeout: 30_000, stdio: "pipe" },
-    );
-    const pretty = execFileSync(executable, LIBTEST_LIST_ARGS, {
-      encoding: "utf8",
-      timeout: 10_000,
-    });
-    const names = parseInventory(pretty);
-    assert(names.includes("tests::test_is_wsl_smoke"));
-    assert.throws(
-      () =>
-        parseInventory(
-          pretty.replace(/^\d+ tests?, \d+ benchmarks?\r?\n?/m, ""),
-        ),
-      /completion/,
-    );
-    assert.throws(
-      () => parseInventory(pretty.replace(/^.+: test\r?\n/m, "")),
-      /Truncated/,
-    );
-    const terse = execFileSync(executable, ["--list", "--format", "terse"], {
-      encoding: "utf8",
-      timeout: 10_000,
-    });
-    assert.throws(() => parseInventory(terse), /completion/);
-    // A std-only formatter probe supplements the actual production source
-    // listing above; it proves no application/native behavior.
-    const panicSource = join(directory, "panic.rs");
-    const panicExecutable = join(
-      directory,
-      process.platform === "win32" ? "panic-tests.exe" : "panic-tests",
-    );
-    writeFileSync(
-      panicSource,
-      '#[test]\n#[should_panic(expected="formatter fixture")]\nfn formatter_panic() { panic!("formatter fixture"); }\n',
-      { flag: "wx" },
-    );
-    execFileSync(
-      "rustc",
-      ["--test", "--edition=2021", panicSource, "-o", panicExecutable],
-      { cwd: root, timeout: 30_000, stdio: "pipe" },
-    );
-    const panicNames = parseInventory(
-      execFileSync(panicExecutable, LIBTEST_LIST_ARGS, {
-        encoding: "utf8",
-        timeout: 10_000,
-      }),
-    );
-    const panicOutput = execFileSync(panicExecutable, ["--format", "pretty"], {
-      encoding: "utf8",
-      timeout: 10_000,
-    });
-    assert.match(
-      panicOutput,
-      /^test formatter_panic - should panic \.\.\. ok$/m,
-    );
-    assert.deepEqual(
-      { ...parseOutcomes(panicOutput, panicNames) },
-      { formatter_panic: "ok" },
-    );
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
 test("inventory rejects truncation, duplicates, benchmarks and mixed completion", () => {
   assert.deepEqual(
     parseInventory("b: test\na: test\n\n2 tests, 0 benchmarks\n"),
@@ -129,6 +31,7 @@ test("inventory rejects truncation, duplicates, benchmarks and mixed completion"
   assert.deepEqual(parseInventory("0 tests, 0 benchmarks\n"), []);
   for (const output of [
     "a: test",
+    "a: test\nb: test\n",
     "a: test\n2 tests, 0 benchmarks",
     "a: test\na: test\n2 tests, 0 benchmarks",
     "0 tests, 1 benchmark",
