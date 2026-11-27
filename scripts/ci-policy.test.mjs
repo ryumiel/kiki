@@ -1048,7 +1048,18 @@ test("desktop build owns type checking and failures block Code Gate", () => {
     "utf8",
   );
   assert.match(local, /npm\("--prefix", "desktop", "test"\)/);
-  assert.match(local, /npm\("--prefix", "desktop", "run", "build"\)/);
+  assert.match(
+    local,
+    /\["desktop-build", script\("scripts\/build-desktop-validation\.mjs"\)\][\s\S]*"cargo-clippy"[\s\S]*"cargo-workspace-test"/,
+  );
+  const localBundle = readFileSync(
+    new URL("./build-desktop-validation.mjs", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    localBundle,
+    /\[npm, "run", "build", "--", "--outDir", staged\]/,
+  );
   assert.doesNotMatch(local, /typecheck:desktop|build:bundle/);
   const { scripts } = JSON.parse(
     readFileSync(new URL("../desktop/package.json", import.meta.url), "utf8"),

@@ -764,6 +764,10 @@ iOS/LAN qualification with their limits. Unix remains the default.
 During editing, run the checks closest to the change from the repository root.
 Run `npm run validate:local` before pushing.
 
+Local validation builds the Desktop product bundle before the Rust checks.
+It keeps the existing `desktop/dist` files when the output paths and bytes
+match, so repeated validation preserves Cargo's existing Desktop build.
+
 | Change | Focused check | When to widen coverage |
 | --- | --- | --- |
 | Rust module | `cargo test --locked -p kiki-api stream::tests` (substitute the owning package and filter) | Run the workspace suite for shared behavior, features, or dependency changes. Run the Windows product role check for Desktop startup and role changes. |

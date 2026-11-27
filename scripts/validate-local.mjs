@@ -22,6 +22,7 @@ const stages = [
   ["docs-validation", npm("run", "validate:docs")],
   ["format-check", npm("run", "format:check")],
   ["web-lint", npm("run", "lint:web")],
+  ["desktop-build", script("scripts/build-desktop-validation.mjs")],
   [
     "cargo-clippy",
     [
@@ -40,7 +41,6 @@ const stages = [
   ["codegen-tests", npm("run", "test:codegen")],
   ["desktop-ipc-boundary", script("scripts/check-desktop-ipc-boundary.mjs")],
   ["desktop-tests", npm("--prefix", "desktop", "test")],
-  ["desktop-build", npm("--prefix", "desktop", "run", "build")],
   ["rio-validate", npm("--prefix", "rio", "run", "validate")],
   [
     "rio-codegen-drift",
