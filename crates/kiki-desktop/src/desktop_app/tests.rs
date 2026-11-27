@@ -437,7 +437,7 @@ fn test_ptt_binding_clear_removes_hashmap_entry() {
 #[test]
 fn embedded_scripts_match_current_frontend_bundle() {
     let context = desktop_context(ApplicationRole::Integration);
-    let dist = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/dist");
+    let dist = std::env::current_dir().expect("test package directory").join("../../desktop/dist");
     let index = context
         .assets()
         .get(&"/index.html".into())

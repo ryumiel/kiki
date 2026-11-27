@@ -94,7 +94,6 @@ fn read_string(address: u16, max_length: u16, memory: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
     use crate::dcs_bios::load_aircraft_controls;
-    use std::path::PathBuf;
 
     fn catalog(controls: Vec<ControlDef>) -> DcsControlCatalog {
         DcsControlCatalog::new(
@@ -116,7 +115,8 @@ mod tests {
 
     #[test]
     fn loader_controls_decode_integer_and_string_values() {
-        let base_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        let base_dir = std::env::current_dir()
+            .expect("test package directory")
             .join("../../third_party/dcs-bios/Scripts/DCS-BIOS/doc/json");
         let catalog = DcsControlCatalog::new(
             load_aircraft_controls("F-14B", &base_dir).expect("F-14B controls should load"),

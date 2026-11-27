@@ -40,6 +40,18 @@ function invalidate() {
     );
 }
 
+async function observeWithTestClock(ms: number, trigger: () => void) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await act(async () => {
+      trigger();
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({ label: "main" }),
 }));
@@ -1086,9 +1098,8 @@ describe("deployment composition", () => {
     render(<App />);
     const start = await screen.findByRole("button", { name: "Start" });
     await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
-    fireEvent.click(start);
+    await observeWithTestClock(260, () => fireEvent.click(start));
     expect(screen.getByRole("button", { name: "Starting…" })).toBeDisabled();
-    await new Promise((resolve) => setTimeout(resolve, 260));
     rejectStart(new Error("Rio not_ready: configure_native_provider"));
     expect(await screen.findByRole("alert")).toHaveProperty(
       "textContent",
@@ -1793,12 +1804,13 @@ it("binds DOM cleanup and commands to the realm across remount", async () => {
   await screen.findByText(client.recovery);
   expect(descriptor.get!()).toBe(documentId);
   const before = observationCalls.length;
-  window.dispatchEvent(
-    new CustomEvent("native-state-dirty", {
-      detail: { identity: oldIdentity },
-    }),
+  await observeWithTestClock(300, () =>
+    window.dispatchEvent(
+      new CustomEvent("native-state-dirty", {
+        detail: { identity: oldIdentity },
+      }),
+    ),
   );
-  await new Promise((resolve) => setTimeout(resolve, 300));
   expect(observationCalls).toHaveLength(before);
   for (const [, args] of observationCalls)
     expect(args?.documentId).toBe(documentId);
@@ -1859,8 +1871,9 @@ it("joins old cleanup across module re-evaluation before admitting a successor",
   expect(add.mock.calls.filter(([name]) => name === "pagehide")).toHaveLength(
     0,
   );
-  reloaded.nativeStateObservation.setEligible(true);
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await observeWithTestClock(20, () =>
+    reloaded.nativeStateObservation.setEligible(true),
+  );
   expect(
     observationCalls.filter(([name]) => name === "subscribe_native_state"),
   ).toHaveLength(1);
@@ -1936,12 +1949,13 @@ it("parks a cached realm and suppresses focus and retry reentry", async () => {
     )!.get!(),
   ).toBeUndefined();
   const before = observationCalls.length;
-  fireEvent.focus(window);
-  fireEvent(document, new Event("visibilitychange"));
   const { nativeStateObservation } = await import(
     "../core/nativeStateObservation"
   );
-  nativeStateObservation.retry();
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await observeWithTestClock(300, () => {
+    fireEvent.focus(window);
+    fireEvent(document, new Event("visibilitychange"));
+    nativeStateObservation.retry();
+  });
   expect(observationCalls).toHaveLength(before);
 });

@@ -10,6 +10,7 @@
     "start": "node dist/index.js",
     "test": "vitest run",
     "test:watch": "vitest",
+    "validate": "npm run build && node scripts/test-built.cjs",
     "generate:contracts": "node ../scripts/codegen/index.js",
     "validate:contracts": "node scripts/validate-contracts.js",
     "simulate:transcripts": "node -r ts-node/register tests/sim/transcript.ts",

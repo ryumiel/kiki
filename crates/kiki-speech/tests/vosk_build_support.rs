@@ -4,7 +4,6 @@ mod build_support;
 use build_support::{
     classify_vosk_target, is_git_lfs_pointer_prefix, paths_refer_to_same_file, VoskTarget,
 };
-use std::path::PathBuf;
 
 #[test]
 fn classifies_cargo_target_os_for_vosk_handling() {
@@ -38,7 +37,7 @@ fn accepts_non_pointer_prefixes() {
 
 #[test]
 fn detects_equivalent_existing_paths() {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest_dir = std::env::current_dir().expect("test package directory");
     let source = manifest_dir.join("Cargo.toml");
     let equivalent = manifest_dir.join("tests").join("..").join("Cargo.toml");
 
@@ -47,7 +46,7 @@ fn detects_equivalent_existing_paths() {
 
 #[test]
 fn missing_target_is_not_the_same_file() {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest_dir = std::env::current_dir().expect("test package directory");
     let source = manifest_dir.join("Cargo.toml");
     let missing = manifest_dir.join("target-that-does-not-exist.dll");
 

@@ -79,3 +79,7 @@ url = "2.5.0"
 # Testing
 serial_test = "3.1"
 kiki-test-util = { path = "crates/kiki-test-util" }
+
+[profile.dev]
+debug = 1
+opt-level = 0

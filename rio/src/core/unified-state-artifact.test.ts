@@ -216,9 +216,15 @@ it("publishes provenance only after the exact generator test succeeds with fresh
         command === "git"
           ? expected.checkout
           : "rustc 1.99.1 (example 2026-01-01)";
-      const run = (command: string, args: string[]) => {
+      const run = (
+        command: string,
+        args: string[],
+        options: { env: NodeJS.ProcessEnv },
+      ) => {
         expect(command).toBe("cargo");
         expect(args).toEqual(artifact.generatorArgs);
+        const output = options.env.KIKI_UNIFIED_STATE_FIXTURE_OUTPUT;
+        expect(output).toBe(path.join(root, artifact.payloadPath));
         if (mode !== "no-output")
           writeFileSync(path.join(root, artifact.payloadPath), bytes);
         return {

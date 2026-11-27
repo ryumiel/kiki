@@ -112,8 +112,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      CARGO_PROFILE_DEV_DEBUG: '1'
-      CARGO_PROFILE_TEST_DEBUG: '1'
       # Apply before sccache starts so large IPC messages fit.
       SCCACHE_MAX_FRAME_LENGTH: '134217728'
     steps:
@@ -177,8 +175,6 @@ jobs:
     env:
       # Use the MSVC-compatible LLVM linker on the hosted image.
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
-      CARGO_PROFILE_DEV_DEBUG: '1'
-      CARGO_PROFILE_TEST_DEBUG: '1'
       # Apply before sccache starts so large IPC messages fit.
       SCCACHE_MAX_FRAME_LENGTH: '134217728'
     steps:
@@ -514,14 +510,10 @@ jobs:
           KIKI_CARGO_TIMINGS: '1'
         run: node rio/scripts/prepare-core-peer.cjs
 
-      - name: Type check
-        run: npm run build
-
-      - name: Run tests
+      - name: Build and test Rio
         env:
           KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact
-          KIKI_RIO_USE_PREBUILT_ENTRYPOINT: '1'
-        run: npm test
+        run: npm run validate
 
       - name: Retain peer compiler diagnostics
         if: always()

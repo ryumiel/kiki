@@ -78,7 +78,7 @@ mod tests {
     use std::sync::Arc;
 
     fn make_bridge() -> ToolBridge {
-        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let manifest_dir = std::env::current_dir().expect("test package directory");
         let catalog = Arc::new(
             IntentCatalog::load(&manifest_dir.join("../../contracts/intents"))
                 .unwrap_or_else(|e| panic!("Failed to load intent catalog: {e}")),

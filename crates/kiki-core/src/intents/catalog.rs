@@ -448,7 +448,7 @@ mod tests {
         }
 
         // Find workspace root (has contracts/intents/ directory)
-        let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let crate_dir = std::env::current_dir().expect("test package directory");
         let workspace_root = crate_dir
             .parent()
             .and_then(|p| p.parent())
@@ -1227,7 +1227,7 @@ mod tests {
     fn test_class_keywords_cover_all_recipient_class_variants() {
         // Load _recipient_map.json and verify every RecipientClass variant is reachable
         // via at least one class_keyword entry.
-        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let crate_dir = std::env::current_dir().expect("test package directory");
         let workspace_root = crate_dir
             .parent()
             .and_then(|p| p.parent())

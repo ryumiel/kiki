@@ -874,10 +874,18 @@ test("fixture custody and peer prebuild are independent of Windows and precede c
     assert.match(consumer, /unified-state-artifact.cjs verify/);
   }
   const typescript = section("typescript-tests");
+  assert.match(typescript, /run: npm run validate\n/);
+  assert.match(typescript, /KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact/);
+  assert.match(typescript, /KIKI_RIO_E2E_PEER_MANIFEST:/);
   assert(
     typescript.indexOf("prepare-core-peer.cjs") <
-      typescript.indexOf("run: npm test"),
+      typescript.indexOf("run: npm run validate"),
   );
+  const local = readFileSync(
+    new URL("./validate-local.mjs", import.meta.url),
+    "utf8",
+  );
+  assert.match(local, /npm\("--prefix", "rio", "run", "validate"\)/);
   assert.match(section("code-gate"), /needs: \[[^\]]*unified-state-fixture/);
   assert.doesNotMatch(
     ci,
@@ -1030,8 +1038,18 @@ test("desktop build owns type checking and failures block Code Gate", () => {
     .split("  desktop-tests:\n")[1]
     .split("  contract-validation:\n")[0];
   assert.match(desktop, /run: npm test\n/);
-  assert.match(desktop, /run: npm run build\n/);
+  assert.match(
+    desktop,
+    /name: Build frontend\n\s+if: \$\{\{ !cancelled\(\) && steps.source-preparation.outcome == 'success' \}\}\n\s+run: npm run build\n/,
+  );
   assert.doesNotMatch(desktop, /run:.*\btsc\b|continue-on-error/);
+  const local = readFileSync(
+    new URL("./validate-local.mjs", import.meta.url),
+    "utf8",
+  );
+  assert.match(local, /npm\("--prefix", "desktop", "test"\)/);
+  assert.match(local, /npm\("--prefix", "desktop", "run", "build"\)/);
+  assert.doesNotMatch(local, /typecheck:desktop|build:bundle/);
   const { scripts } = JSON.parse(
     readFileSync(new URL("../desktop/package.json", import.meta.url), "utf8"),
   );
@@ -1089,7 +1107,7 @@ test("ordinary Rust migration preserves full local Windows validation", () => {
   assert.doesNotMatch(local, /--exclude/);
 });
 
-test("limited CI debug and cache frames are scoped before ordinary Rust setup", () => {
+test("ordinary Rust checks inherit workspace debug settings and scope cache frames", () => {
   const ci = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
     "utf8",
@@ -1097,21 +1115,17 @@ test("limited CI debug and cache frames are scoped before ordinary Rust setup", 
   for (const id of ["linux-rust", "rust"]) {
     const job = ci.split(`\n  ${id}:\n`)[1].split(/\n {2}[a-z][a-z-]*:\n/)[0];
     const beforeSetup = job.split("    steps:\n")[0];
-    for (const setting of [
-      "CARGO_PROFILE_DEV_DEBUG: '1'",
-      "CARGO_PROFILE_TEST_DEBUG: '1'",
-      "SCCACHE_MAX_FRAME_LENGTH: '134217728'",
-    ])
-      assert(beforeSetup.includes(`      ${setting}`), `${id}: ${setting}`);
+    assert.match(
+      beforeSetup,
+      /      SCCACHE_MAX_FRAME_LENGTH: '134217728'/,
+      id,
+    );
   }
-  // A workflow-global or unrelated job override would change other workloads.
-  for (const key of [
-    "CARGO_PROFILE_DEV_DEBUG",
-    "CARGO_PROFILE_TEST_DEBUG",
-    "SCCACHE_MAX_FRAME_LENGTH",
-  ]) {
-    assert.equal(ci.split(`${key}:`).length - 1, 2, key);
-  }
+  assert.doesNotMatch(ci, /CARGO_PROFILE_(?:DEV|TEST)_DEBUG:/);
+  assert.equal(ci.split("SCCACHE_MAX_FRAME_LENGTH:").length - 1, 2);
+  const cargo = readFileSync(new URL("../Cargo.toml", import.meta.url), "utf8");
+  assert.match(cargo, /\[profile\.dev\]\s+debug = 1\s+opt-level = 0/);
+  assert.doesNotMatch(cargo, /\[profile\.test\]/);
   const linux = ci.split("\n  linux-rust:\n")[1].split("\n  rust:\n")[0];
   assert.doesNotMatch(linux, /CARGO_TARGET_DIR|--target-dir/);
 });

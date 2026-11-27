@@ -103,7 +103,8 @@ mod tests {
     use std::path::PathBuf;
 
     fn dcs_bios_json_dir() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        std::env::current_dir()
+            .expect("test package directory")
             .join("../../third_party/dcs-bios/Scripts/DCS-BIOS/doc/json")
     }
 

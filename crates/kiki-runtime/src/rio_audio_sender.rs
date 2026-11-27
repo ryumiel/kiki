@@ -430,7 +430,9 @@ mod tests {
         use std::process::Stdio;
         use tokio::io::{AsyncBufReadExt, BufReader};
 
-        let rio = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rio");
+        let rio = std::env::current_dir()
+            .expect("test package directory")
+            .join("../../rio");
         let mut child = tokio::process::Command::new("node")
             .args([
                 "-r",

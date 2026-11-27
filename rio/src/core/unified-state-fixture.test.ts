@@ -70,7 +70,14 @@ describe("unified-state fixture preparation", () => {
       prepareUnifiedStateFixture({
         env: { KIKI_UNIFIED_STATE_FIXTURE_MODE: "generate" },
         fileSystem: fixture.fileSystem,
-        runCommand: (command: string, args: string[]) => {
+        runCommand: (
+          command: string,
+          args: string[],
+          options: { env: NodeJS.ProcessEnv },
+        ) => {
+          expect(options.env.KIKI_UNIFIED_STATE_FIXTURE_OUTPUT).toBe(
+            unifiedStateFixturePath,
+          );
           launches.push({ command, args });
           return { status: 1 };
         },

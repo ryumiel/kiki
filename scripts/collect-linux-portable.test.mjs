@@ -570,6 +570,7 @@ test("exact fallback retains primary identity and rejects binary changes or igno
   const directory = mkdtempSync(join(tmpdir(), "kiki-fallback-bytes-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const executable = join(directory, "runtime");
+  const packageDirectory = join(directory, "crates", "kiki-runtime");
   const bytes = "owned fixture bytes; never executed";
   const runtime = {
     executable,
@@ -591,6 +592,7 @@ test("exact fallback retains primary identity and rejects binary changes or igno
     },
     runtime,
     "b".repeat(40),
+    packageDirectory,
   );
   assert.equal(result.executableSha256, runtime.executableSha256);
   assert.equal(result.checkout, "b".repeat(40));
@@ -601,6 +603,7 @@ test("exact fallback retains primary identity and rejects binary changes or igno
       executable,
       [FALLBACK_INTEGRATION, "--ignored", "--exact", "--format", "pretty"],
       90_000,
+      packageDirectory,
     ],
   ]);
   writeFileSync(executable, "changed before run");
@@ -611,6 +614,7 @@ test("exact fallback retains primary identity and rejects binary changes or igno
       },
       runtime,
       "b".repeat(40),
+      packageDirectory,
     ),
     /before fallback/,
   );
@@ -623,6 +627,7 @@ test("exact fallback retains primary identity and rejects binary changes or igno
       },
       runtime,
       "b".repeat(40),
+      packageDirectory,
     ),
     /during fallback/,
   );
@@ -638,6 +643,7 @@ test("exact fallback retains primary identity and rejects binary changes or igno
           ),
       runtime,
       "b".repeat(40),
+      packageDirectory,
     ),
   );
 });

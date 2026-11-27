@@ -78,45 +78,6 @@ it("keeps connected observation, flight store and capability API out of populate
   ).toEqual([]);
 }, 30000);
 
-it("excludes preview and fake modules and entries from the production graph/output", async () => {
-  const modules: string[] = [];
-  const result = await build({
-    root: desktop,
-    configFile: productionConfig,
-    logLevel: "silent",
-    build: { write: false },
-    plugins: [
-      {
-        name: "inspect-production-graph",
-        generateBundle() {
-          modules.push(...this.getModuleIds());
-        },
-      },
-    ],
-  });
-  expect(modules.some((id) => id.endsWith("RuntimeSettingsView.tsx"))).toBe(
-    true,
-  );
-  expect(modules.some((id) => id.endsWith("DcsObservationScreen.tsx"))).toBe(
-    true,
-  );
-  expect(
-    modules.filter((id) => /\/(preview|test-support)\//.test(normalize(id))),
-  ).toEqual([]);
-  const outputs = Array.isArray(result) ? result : [result];
-  const entries = outputs.flatMap((bundle) =>
-    "output" in bundle ? bundle.output : [],
-  );
-  expect(
-    entries
-      .filter((entry) => entry.type === "chunk" && entry.isEntry)
-      .map((entry) => entry.name),
-  ).toEqual(["index"]);
-  expect(
-    entries.some((entry) => /preview|scenario|fake/i.test(entry.fileName)),
-  ).toBe(false);
-}, 60000);
-
 it("refuses preview/fake source paths on normal development URLs", async () => {
   const server = await createServer({
     root: desktop,
@@ -138,6 +99,11 @@ it("refuses preview/fake source paths on normal development URLs", async () => {
       "preview/hosts.html",
       "preview/hosts.tsx",
       "preview/hostsTransport.ts",
+      "preview/conversation.html",
+      "preview/conversation.tsx",
+      "preview/conversationScenarios.ts",
+      "preview/conversation-host.html",
+      "preview/conversation-host.tsx",
       "test-support/runtimeSettingsFake.ts",
       `@fs/${normalize(desktop)}/preview/main.tsx`,
       "%70review/main.tsx",

@@ -502,25 +502,19 @@ describe("owned E2E process cleanup", () => {
         }
 
         const exactCreationDate = getCreationDate(exactPid);
-        const exactLaunch = fakeLaunch({ exitCode: 0 });
-        exactLaunch.ownedProcesses.set(`${exactPid}|${exactCreationDate}`, {
+        const launch = fakeLaunch({ exitCode: 0 });
+        launch.ownedProcesses.set(`${exactPid}|${exactCreationDate}`, {
           pid: exactPid,
           creationDate: exactCreationDate,
         });
-        await terminateValidatedTrackedProcesses(exactLaunch);
+        launch.ownedProcesses.set(`${mismatchedPid}|mismatched-creation-date`, {
+          pid: mismatchedPid,
+          creationDate: "mismatched-creation-date",
+        });
+        await terminateValidatedTrackedProcesses(launch);
         await waitForExit(exactProcess);
-
-        const mismatchedLaunch = fakeLaunch({ exitCode: 0 });
-        mismatchedLaunch.ownedProcesses.set(
-          `${mismatchedPid}|mismatched-creation-date`,
-          {
-            pid: mismatchedPid,
-            creationDate: "mismatched-creation-date",
-          },
-        );
-        await terminateValidatedTrackedProcesses(mismatchedLaunch);
-        await new Promise((resolve) => setTimeout(resolve, 100));
         expect(mismatchedProcess.exitCode).toBeNull();
+        expect(process.kill(mismatchedPid, 0)).toBe(true);
       } finally {
         if (exactProcess.exitCode === null) {
           exactProcess.kill();

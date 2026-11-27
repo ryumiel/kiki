@@ -433,6 +433,8 @@ source tests, normal CLI/headless lifecycles and deterministic two-process
 simulation. Rio dependencies must be installed. Each command has a bounded
 deadline and owned process-group cleanup; wrappers remain unset and compilation
 uses a fresh target with dependency-cache observations reported separately.
+Direct libtest launches use Cargo's package working directory so tests can
+resolve the current checkout's fixtures.
 
 The primary portable selection disables selected-package defaults but retains
 DCS dependency defaults/scenario-yaml and explicitly enables tools scenario-yaml.
@@ -1005,26 +1007,21 @@ Ordinary Windows checks use the hosted image's MSVC-compatible `lld-link` for
 Rust linking. Shared native setup preserves the workflow's linker selection;
 explicit Windows qualification retains `link.exe`.
 
+The workspace dev profile supplies limited debug information for local builds
+and ordinary CI. The test profile inherits it. See
+[Running Tests](../getting-started.md#running-tests) for session overrides.
 Ordinary Linux Rust Checks (`linux-rust`) and Windows Checks (`rust`) set
-`CARGO_PROFILE_DEV_DEBUG=1` and `CARGO_PROFILE_TEST_DEBUG=1`. Limited debug
-information reduces debug-data work while retaining existing commands, features,
-assertions and test selection. CI diagnostics have less variable/type information
-than the default full debug profile; local profiles are unchanged. These two
-jobs also set `SCCACHE_MAX_FRAME_LENGTH=134217728` (128 MiB) before cache setup
-starts the daemon, accommodating large IPC messages. The frame override addresses
-reproduced local transport failures; it is a hosted robustness measure, not a
-demonstrated hosted speedup. Other jobs and explicit qualification profiles are
-unchanged.
+`SCCACHE_MAX_FRAME_LENGTH=134217728` (128 MiB) before cache setup starts the
+daemon. This accommodates large IPC messages and addresses reproduced local
+transport failures. Release builds and explicit profile overrides keep their
+own settings.
 
 Profile changes and Windows' shared output path can change compiler-cache keys.
 The initial read-only PR run may miss older entries; normal trusted-main
 publication populates eligible new entries without changing cache trust.
 Confirm Linux and Windows correctness through their ordinary hosted jobs and
 observe timing/cache behavior as subsequent normal runs become available.
-Local Windows timing does not predict hosted or Linux benefit. Reverting these
-profile/frame overrides and restoring Windows' separate `target/clippy` and
-`target/dev` step assignments, together with the IPC binary path, rolls back
-this optimization while retaining the existing compiler-cache integration.
+Local Windows timing does not predict hosted or Linux benefit.
 
 Routine Linux `linux-rust` (Linux Rust Checks), `unified-state-fixture` (Linux Fixture)
 and `typescript-tests` (Shared Rio Checks), plus independent `audit-cargo` (Audit Cargo),

@@ -39,11 +39,9 @@ const stages = [
   ["tsrs-drift", npm("run", "validate:tsrs")],
   ["codegen-tests", npm("run", "test:codegen")],
   ["desktop-ipc-boundary", script("scripts/check-desktop-ipc-boundary.mjs")],
-  ["desktop-typecheck", npm("run", "typecheck:desktop")],
   ["desktop-tests", npm("--prefix", "desktop", "test")],
-  ["desktop-bundle", npm("--prefix", "desktop", "run", "build:bundle")],
-  ["rio-typecheck", npm("run", "typecheck:rio")],
-  ["rio-tests", npm("--prefix", "rio", "test")],
+  ["desktop-build", npm("--prefix", "desktop", "run", "build")],
+  ["rio-validate", npm("--prefix", "rio", "run", "validate")],
   [
     "rio-codegen-drift",
     npm("--prefix", "rio", "run", "generate:contracts", "--", "--check"),

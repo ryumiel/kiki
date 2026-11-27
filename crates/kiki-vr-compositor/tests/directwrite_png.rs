@@ -2,7 +2,7 @@
 mod windows_spike {
     use std::fs;
     use std::os::windows::ffi::OsStrExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use windows::core::{w, Result, PCWSTR};
     use windows::Win32::Foundation::GENERIC_WRITE;
@@ -37,18 +37,19 @@ mod windows_spike {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         }
 
-        let result = render_png();
+        let out = std::env::temp_dir().join(format!("kiki-directwrite-{}.png", std::process::id()));
+        let result = render_png(&out);
 
         unsafe {
             CoUninitialize();
         }
 
-        result
+        result?;
+        fs::remove_file(out).expect("remove temporary DirectWrite image");
+        Ok(())
     }
 
-    fn render_png() -> Result<()> {
-        let out_path = output_png_path()?;
-
+    fn render_png(out_path: &Path) -> Result<()> {
         unsafe {
             let wic: IWICImagingFactory =
                 CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
@@ -130,7 +131,7 @@ mod windows_spike {
             rt.EndDraw(None, None)?;
 
             let stream = wic.CreateStream()?;
-            let filename = to_pcwstr(&out_path);
+            let filename = to_pcwstr(out_path);
             stream.InitializeFromFilename(PCWSTR(filename.as_ptr()), GENERIC_WRITE.0)?;
 
             let encoder: IWICBitmapEncoder =
@@ -150,17 +151,6 @@ mod windows_spike {
         }
 
         Ok(())
-    }
-
-    fn output_png_path() -> Result<PathBuf> {
-        let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-output");
-        fs::create_dir_all(&out_dir).map_err(|_| {
-            windows::core::Error::new(
-                windows::core::HRESULT(0x8000_4005u32 as i32),
-                "create_dir_all failed",
-            )
-        })?;
-        Ok(out_dir.join("hello_vr.png"))
     }
 
     fn to_pcwstr(path: &Path) -> Vec<u16> {

@@ -47,7 +47,9 @@ command_tests: []
 
 #[test]
 fn unsupported_direct_intents_report_failure_in_both_clis() {
-    let catalog = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/intents");
+    let catalog = std::env::current_dir()
+        .expect("test package directory")
+        .join("../../contracts/intents");
     for intent in [
         "COMMS.CARRIER_BOLTER",
         "COMMS.CARRIER_WAVEOFF",

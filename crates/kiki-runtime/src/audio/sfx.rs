@@ -224,7 +224,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn sfx_dir() -> PathBuf {
-        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let manifest_dir = std::env::current_dir().expect("test package directory");
         manifest_dir.join("../../sound_effect_source")
     }
 

@@ -999,7 +999,10 @@ mod tests {
     use kiki_dcs::dcs_bios::{DcsBiosParser, DcsControlCatalog};
 
     fn load_contract_schema(file: &str) -> serde_json::Value {
-        let path = format!("{}/../../contracts/{}", env!("CARGO_MANIFEST_DIR"), file);
+        let path = std::env::current_dir()
+            .expect("test package directory")
+            .join("../../contracts")
+            .join(file);
         let payload = std::fs::read_to_string(path).expect("missing contract schema");
         serde_json::from_str(&payload).expect("invalid contract schema")
     }
@@ -1140,10 +1143,8 @@ mod tests {
         }
     }
 
-    /// Fixture generator: writes contracts/fixtures/unified-state-full.json
-    /// for the cross-language integration test in the CI contract-validation
-    /// job. This is NOT a pure test — it has a filesystem side effect by
-    /// design.
+    /// Validate and write the cross-language fixture. The artifact producer
+    /// supplies its output path; workspace tests use an isolated temporary file.
     #[test]
     fn test_write_unified_state_fixture() {
         let world_model = representative_world_model();
@@ -1174,14 +1175,19 @@ mod tests {
             );
         }
 
-        let fixture_path = format!(
-            "{}/../../contracts/fixtures/unified-state-full.json",
-            env!("CARGO_MANIFEST_DIR")
-        );
+        let output = std::env::var_os("KIKI_UNIFIED_STATE_FIXTURE_OUTPUT");
+        let temporary = output.is_none();
+        let fixture_path = output.map(std::path::PathBuf::from).unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("kiki-unified-state-{}.json", uuid::Uuid::new_v4()))
+        });
         let pretty =
             serde_json::to_string_pretty(&value).expect("fixture should serialize to pretty JSON");
-        std::fs::write(&fixture_path, format!("{}\n", pretty))
-            .unwrap_or_else(|e| panic!("failed to write fixture to {fixture_path}: {e}"));
+        std::fs::write(&fixture_path, format!("{}\n", pretty)).unwrap_or_else(|e| {
+            panic!("failed to write fixture to {}: {e}", fixture_path.display())
+        });
+        if temporary {
+            std::fs::remove_file(&fixture_path).expect("remove temporary fixture");
+        }
     }
 
     #[test]
@@ -1491,7 +1497,8 @@ mod tests {
     async fn detailed_cockpit_http_uses_one_qualified_observation_and_withdraws_on_loss() {
         use kiki_core::control_catalog::ControlCatalog;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        let root = std::env::current_dir()
+            .expect("test package directory")
             .join("../../third_party/dcs-bios/Scripts/DCS-BIOS/doc/json");
         let controls = kiki_dcs::dcs_bios::load_aircraft_controls("F-14B", &root).unwrap();
         let catalog = DcsControlCatalog::for_aircraft("F-14B", controls);
@@ -1796,7 +1803,8 @@ mod tests {
         }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        let root = std::env::current_dir()
+            .expect("test package directory")
             .join("../../third_party/dcs-bios/Scripts/DCS-BIOS/doc/json");
         let controls = kiki_dcs::dcs_bios::load_aircraft_controls("F-14B", &root).unwrap();
         let (shutdown, stop) = broadcast::channel(1);
