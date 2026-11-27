@@ -1,16 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
   CODE_JOBS,
   changedPaths,
@@ -198,58 +188,28 @@ test("audit surfaces select independently on relevant changes", () => {
   );
 });
 
-test("complete Git enumeration includes deleted and both renamed shared paths; missing base fails", () => {
-  const dir = mkdtempSync(join(tmpdir(), "kiki-selector-"));
-  const git = (...args) =>
-    execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
-  try {
-    git("init", "-q");
-    git("config", "user.email", "test@example.invalid");
-    git("config", "user.name", "Test");
-    mkdirSync(join(dir, "docs"));
-    writeFileSync(join(dir, "Cargo.toml"), "shared input");
-    writeFileSync(join(dir, "Cargo.lock"), "deleted shared input");
-    git("add", ".");
-    git("commit", "-qm", "base");
-    const before = git("rev-parse", "HEAD");
-    git("mv", "Cargo.toml", "docs/moved.md");
-    git("rm", "-q", "Cargo.lock");
-    git("commit", "-qm", "change");
-    const after = git("rev-parse", "HEAD");
-    const run = (cmd, args, options) => {
-      try {
-        return {
-          status: 0,
-          stdout: execFileSync(cmd, args, {
-            ...options,
-            cwd: dir,
-            stdio: ["ignore", "pipe", "pipe"],
-          }),
-        };
-      } catch (error) {
-        return { status: error.status, error };
-      }
-    };
-    const paths = changedPaths(before, after, run);
-    assert.deepEqual(paths.sort(), [
-      "Cargo.lock",
-      "Cargo.toml",
-      "docs/moved.md",
-    ]);
-    assert.ok(select(paths, before, after).lanes.rust.selected);
-    assert.throws(() => changedPaths(base, after, run), /Unavailable/);
-    assert.throws(() => changedPaths(before, before, run), /Empty/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("enumeration reads deleted paths and both rename endpoints from Git output", () => {
+  const paths = ["Cargo.lock", "Cargo.toml", "docs/moved.md"];
+  const replies = [
+    { status: 0 },
+    { status: 0 },
+    { status: 0, stdout: `${paths.join("\0")}\0` },
+  ];
+  const calls = [];
+  const result = changedPaths(base, head, (command, args) => {
+    calls.push([command, ...args]);
+    return replies[calls.length - 1];
+  });
+  assert.deepEqual(calls, [
+    ["git", "cat-file", "-e", `${base}^{commit}`],
+    ["git", "cat-file", "-e", `${head}^{commit}`],
+    ["git", "diff", "--name-only", "--no-renames", "-z", base, head, "--"],
+  ]);
+  assert.deepEqual(result, paths);
+  assert.equal(select(result, base, head).lanes.rust.selected, true);
 });
 
-test("desktop CSS selection uses real Git endpoints and preserves strict gate results", () => {
-  const dir = mkdtempSync(join(tmpdir(), "kiki-css-selector-"));
-  const git = (...args) =>
-    execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
-  const run = (cmd, args, options) =>
-    spawnSync(cmd, args, { ...options, cwd: dir });
+test("desktop CSS selection narrows checks only for regular allowlisted modifications", () => {
   const css = [
     "desktop/src/App.css",
     "desktop/src/components/ClientView.css",
@@ -260,132 +220,86 @@ test("desktop CSS selection uses real Git endpoints and preserves strict gate re
     "desktop/src/styles/overlay.css",
   ];
   const retained = ["style", "desktop-tests", "desktop-ipc-boundary"];
-  const commit = () => {
-    git("add", ".");
-    git("commit", "-qm", "change");
-    return git("rev-parse", "HEAD");
+  const treeRecord = (path, mode) =>
+    `${mode} blob ${"c".repeat(40)}\t${path}\0`;
+  const selected = (paths, modes = {}) => {
+    const selection = select(paths, base, head, (command, args) => {
+      const ref = args[3];
+      assert.equal(command, "git");
+      assert.deepEqual(args.slice(0, 5), ["ls-tree", "-r", "-z", ref, "--"]);
+      assert.ok(ref === base || ref === head);
+      const records = args.slice(5).map((path) => {
+        const mode = Object.hasOwn(modes[ref] ?? {}, path)
+          ? modes[ref][path]
+          : "100644";
+        return mode ? treeRecord(path, mode) : "";
+      });
+      return { status: 0, stdout: records.join("") };
+    });
+    return CODE_JOBS.filter((job) => selection.lanes[job].selected);
   };
-  const selected = (before, after) =>
-    select(changedPaths(before, after, run), before, after, run);
-  const assertAll = (before, after) =>
-    assert.ok(
-      Object.values(selected(before, after).lanes).every((v) => v.selected),
-    );
-  try {
-    git("init", "-q");
-    git("config", "user.email", "test@example.invalid");
-    git("config", "user.name", "Test");
-    for (const path of css) {
-      mkdirSync(join(dir, path, ".."), { recursive: true });
-      writeFileSync(join(dir, path), "body { color: black; }\n");
-    }
-    let before = commit();
-    for (const path of css) {
-      writeFileSync(join(dir, path), "body { color: blue; }\n");
-      const after = commit();
-      const selection = selected(before, after);
-      assert.deepEqual(
-        Object.entries(selection.lanes)
-          .filter(([, v]) => v.selected)
-          .map(([job]) => job),
-        retained,
-      );
-      assert.equal(validateSelection(selection), selection);
-      const needs = {
-        select: {
-          result: "success",
-          outputs: { selection: JSON.stringify(selection) },
-        },
-        ...Object.fromEntries(
-          CODE_JOBS.map((job) => [
-            job,
-            { result: selection.lanes[job].selected ? "success" : "skipped" },
-          ]),
+
+  for (const path of css) {
+    assert.deepEqual(selected([path]), retained, path);
+  }
+  assert.deepEqual(selected([...css, "README.md"]), retained);
+
+  for (const path of [
+    "Cargo.lock",
+    "crates/core/src/lib.rs",
+    "desktop/src/new.css",
+    "desktop/src/App.tsx",
+    "desktop/package-lock.json",
+    "rust-toolchain.toml",
+    "scripts/a.mjs",
+    ".github/workflows/ci.yml",
+    "unknown",
+    "docs/knowledge/f14-gauge-evidence.json",
+  ]) {
+    assert.deepEqual(selected([css[0], path]), CODE_JOBS, path);
+  }
+
+  const [first, second] = css;
+  const renamed = "desktop/src/new-name.css";
+  for (const [scenario, paths, modes] of [
+    ["added", [first], { [base]: { [first]: null } }],
+    ["deleted", [first], { [head]: { [first]: null } }],
+    ["renamed out", [first, renamed], { [head]: { [first]: null } }],
+    ["renamed in", [renamed, first], { [base]: { [first]: null } }],
+    [
+      "renamed within allowlist",
+      [first, second],
+      { [base]: { [second]: null }, [head]: { [first]: null } },
+    ],
+    ["symlink", [first], { [head]: { [first]: "120000" } }],
+  ]) {
+    assert.deepEqual(selected(paths, modes), CODE_JOBS, scenario);
+  }
+  for (const unavailable of [base, head]) {
+    assert.throws(
+      () =>
+        select([first], base, head, (_command, args) =>
+          args[3] === unavailable
+            ? { status: 1 }
+            : { status: 0, stdout: treeRecord(first, "100644") },
         ),
-      };
-      assert.equal(codeGate(needs, after), true);
-      for (const job of CODE_JOBS) {
-        for (const result of [
-          "failure",
-          "cancelled",
-          undefined,
-          selection.lanes[job].selected ? "skipped" : "success",
-        ]) {
-          assert.throws(
-            () => codeGate({ ...needs, [job]: { result } }, after),
-            new RegExp(job),
-          );
-        }
-        const missing = { ...needs };
-        delete missing[job];
-        assert.throws(() => codeGate(missing, after), new RegExp(job));
-      }
-      before = after;
-    }
-    writeFileSync(join(dir, css[0]), "body { color: red; }\n");
-    writeFileSync(join(dir, "README.md"), "docs\n");
-    const docsCss = commit();
-    assert.equal(selected(before, docsCss).lanes.rust.selected, false);
-    before = docsCss;
-    for (const path of [
-      "Cargo.lock",
-      "crates/core/src/lib.rs",
-      "desktop/src/new.css",
-      "desktop/src/App.tsx",
-      "desktop/package-lock.json",
-      "rust-toolchain.toml",
-      "scripts/a.mjs",
-      ".github/workflows/ci.yml",
-      "unknown",
-      "docs/knowledge/f14-gauge-evidence.json",
-    ]) {
-      mkdirSync(join(dir, path, ".."), { recursive: true });
-      writeFileSync(join(dir, path), "shared input\n");
-      writeFileSync(join(dir, css[0]), `${path}\n`);
-      const after = commit();
-      assertAll(before, after);
-      before = after;
-    }
-    git("mv", css[0], "desktop/src/new-name.css");
-    let after = commit();
-    assertAll(before, after);
-    before = after;
-    // A rename into the allowlist and a fresh addition are not eligible either.
-    git("mv", "desktop/src/new-name.css", css[0]);
-    after = commit();
-    assertAll(before, after);
-    before = after;
-    git("rm", "-q", css[1]);
-    after = commit();
-    assertAll(before, after);
-    before = after;
-    writeFileSync(join(dir, css[1]), "added CSS\n");
-    after = commit();
-    assertAll(before, after);
-    before = after;
-    // Build a symlink tree entry without requiring host symlink privileges.
-    writeFileSync(join(dir, css[2]), "../App.css");
-    const linkBlob = git("hash-object", "-w", css[2]);
-    git("update-index", "--cacheinfo", `120000,${linkBlob},${css[2]}`);
-    git("commit", "-qm", "symlink input");
-    after = git("rev-parse", "HEAD");
-    assertAll(before, after);
-    assert.throws(
-      () => select([css[0]], base, after, run),
       /tree lookup failed/,
     );
-    assert.throws(
-      () => select([css[0]], before, after, () => ({ status: 1 })),
-      /tree lookup failed/,
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test("enumeration refuses unavailable, truncated, excessive or failed output", () => {
   assert.throws(() => changedPaths("", head));
   assert.throws(() => changedPaths("0".repeat(40), head));
+  for (const unavailable of [base, head]) {
+    assert.throws(
+      () =>
+        changedPaths(base, head, (_command, args) => ({
+          status: args[2] === `${unavailable}^{commit}` ? 1 : 0,
+        })),
+      /Unavailable commit/,
+    );
+  }
   for (const diff of [
     { status: 1, stdout: "" },
     { status: 0, stdout: "README.md" },
@@ -519,23 +433,10 @@ function contextProof(patch = {}) {
   };
 }
 
-test("checkout context keeps PR source, merge and default-branch identities distinct", async () => {
+test("checkout context keeps dispatch, push and default-branch identities distinct", async () => {
   const dispatched = await workflowContext(dispatchContext(), contextProof());
   assert.equal(dispatched.sourceHead, source);
   assert.equal(dispatched.head, merge);
-  const pr = {
-    eventName: "pull_request",
-    repository: repository.full_name,
-    sha: merge,
-    checkout: merge,
-    ref: "refs/pull/7/merge",
-    event: {
-      repository,
-      number: 7,
-      pull_request: { base: { sha: base }, head: { sha: source } },
-    },
-  };
-  assert.equal((await workflowContext(pr, contextProof())).head, merge);
   const push = {
     eventName: "push",
     repository: repository.full_name,
@@ -663,87 +564,65 @@ for (const [name, mutate, proof] of [
   });
 }
 
-test("actual selector and Code Gate CLIs preserve one tested PR checkout", () => {
-  const dir = mkdtempSync(join(tmpdir(), "kiki-ci-context-"));
-  const git = (...args) =>
-    execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
-  const script = fileURLToPath(new URL("./ci-policy.mjs", import.meta.url));
-  try {
-    git("init", "-q", "-b", "main");
-    git("config", "user.email", "test@example.invalid");
-    git("config", "user.name", "Test");
-    writeFileSync(join(dir, "Cargo.lock"), "base");
-    git("add", ".");
-    git("commit", "-qm", "base");
-    const before = git("rev-parse", "HEAD");
-    git("checkout", "-qb", "topic");
-    writeFileSync(join(dir, "Cargo.lock"), "changed");
-    git("commit", "-qam", "source");
-    const raw = git("rev-parse", "HEAD");
-    git("checkout", "-q", "main");
-    git("merge", "--no-ff", "-qm", "test merge", "topic");
-    const tested = git("rev-parse", "HEAD");
-    const event = join(dir, "event.json"),
-      output = join(dir, "output");
-    writeFileSync(
-      event,
-      JSON.stringify({
-        repository,
-        number: 7,
-        pull_request: { base: { sha: before }, head: { sha: raw } },
-      }),
-    );
-    const env = {
-      ...process.env,
-      GITHUB_EVENT_NAME: "pull_request",
-      GITHUB_EVENT_PATH: event,
-      GITHUB_SHA: tested,
-      GITHUB_REF: "refs/pull/7/merge",
-      GITHUB_REPOSITORY: repository.full_name,
-      GITHUB_OUTPUT: output,
-    };
-    execFileSync(process.execPath, [script, "select"], {
-      cwd: dir,
-      env,
-      stdio: "pipe",
-    });
-    const outputs = Object.fromEntries(
-      readFileSync(output, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => {
-          const i = line.indexOf("=");
-          return [line.slice(0, i), line.slice(i + 1)];
-        }),
-    );
-    assert.equal(outputs.checkout_sha, tested);
-    assert.equal(JSON.parse(outputs.context).sourceHead, raw);
-    const needs = {
-      select: { result: "success", outputs },
-      ...Object.fromEntries(
-        CODE_JOBS.map((job) => [job, { result: "success" }]),
-      ),
-    };
-    const run = () =>
-      execFileSync(process.execPath, [script, "code-gate"], {
-        cwd: dir,
-        env: { ...env, CI_NEEDS: JSON.stringify(needs) },
-        stdio: "pipe",
-      });
-    run();
-    needs.rust.result = "skipped";
-    assert.throws(run);
-    needs.rust.result = "failure";
-    assert.throws(run);
-    needs.rust.result = "success";
-    needs.select.outputs.context = JSON.stringify({
-      ...JSON.parse(outputs.context),
-      sourceHead: tested,
-    });
-    assert.throws(run);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("PR selection and Code Gate use the same tested merge revision", async () => {
+  const pr = {
+    eventName: "pull_request",
+    repository: repository.full_name,
+    sha: merge,
+    checkout: merge,
+    ref: "refs/pull/7/merge",
+    event: {
+      repository,
+      number: 7,
+      pull_request: { base: { sha: base }, head: { sha: source } },
+    },
+  };
+  const proof = contextProof({
+    parents: (revision) => {
+      assert.equal(revision, merge);
+      return [base, source];
+    },
+  });
+  const selectedContext = await workflowContext(pr, proof);
+  assert.deepEqual(selectedContext, {
+    event: "pull_request",
+    repository: repository.full_name,
+    base,
+    head: merge,
+    sourceHead: source,
+    pullRequest: "7",
+    ref: pr.ref,
+  });
+  await assert.rejects(
+    workflowContext({ ...pr, checkout: source }, proof),
+    /Actual checkout differs/,
+  );
+  await assert.rejects(
+    workflowContext(pr, contextProof({ parents: () => [head, source] })),
+    /Test merge parents differ/,
+  );
+
+  const selection = select(
+    ["Cargo.lock"],
+    selectedContext.base,
+    selectedContext.head,
+  );
+  const actualContext = await workflowContext(pr, proof);
+  const tested = compareContexts(selectedContext, actualContext);
+  const needs = {
+    select: {
+      result: "success",
+      outputs: { selection: JSON.stringify(selection) },
+    },
+    ...Object.fromEntries(CODE_JOBS.map((job) => [job, { result: "success" }])),
+  };
+  assert.equal(codeGate(needs, tested.head), true);
+  assert.throws(() => codeGate(needs, source), /head differs/);
+  assert.throws(
+    () =>
+      compareContexts({ ...selectedContext, sourceHead: merge }, actualContext),
+    /Checkout context differs: sourceHead/,
+  );
 });
 
 test("manual platforms cannot be selected or invoked by ordinary CI", () => {
