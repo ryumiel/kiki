@@ -463,6 +463,48 @@ impl CommandHarness {
         actions
     }
 
+    async fn actions_until_completion(&self) -> Vec<VaicomCommand> {
+        const MARKER: u32 = u32::MAX;
+        // The manager handles FIFO commands and awaits each send. Echo a
+        // test-only marker through that queue onto this fixture's loopback socket.
+        timeout(DEADLINE, async {
+            self.runtime
+                .command_tx
+                .send(DcsCommand::DeviceAction {
+                    id: "test-completion".into(),
+                    payload: kiki_dcs::dcs_lua::protocol::DeviceActionPayload {
+                        device: MARKER,
+                        command: MARKER,
+                        value: Some(0.0),
+                    },
+                })
+                .await
+                .expect("queue completion marker");
+
+            let mut actions = Vec::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                let len = self
+                    .capture
+                    .recv(&mut buf)
+                    .await
+                    .expect("capture UDP packet");
+                match serde_json::from_slice(&buf[..len]).expect("production UDP must be valid") {
+                    VaicomCommand::RequestUpdate { .. } => {}
+                    VaicomCommand::DeviceControl { extsequence, .. }
+                        if matches!(extsequence.as_slice(), [action]
+                            if action.device == MARKER && action.command == MARKER) =>
+                    {
+                        return actions;
+                    }
+                    command => actions.push(command),
+                }
+            }
+        })
+        .await
+        .expect("manager must send the completion marker")
+    }
+
     async fn stop(&mut self) {
         self.shutdown.send(()).expect("manager shutdown receiver");
         timeout(DEADLINE, &mut self.manager)
@@ -987,8 +1029,8 @@ async fn jester_proxy_controls_reach_udp_with_catalog_values() {
                 response.outcome,
                 Some(kiki_core::contracts::ToolOutcome::Queued)
             ));
-            let actions = harness.actions(true).await;
-            assert_eq!(actions.len(), 1);
+            let actions = harness.actions_until_completion().await;
+            assert_eq!(actions.len(), 1, "{intent}: expected one UDP action");
             let json = serde_json::to_value(&actions[0]).unwrap();
             assert_eq!(
                 json["extsequence"],
