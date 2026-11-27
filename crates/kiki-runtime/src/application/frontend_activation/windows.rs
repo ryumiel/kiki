@@ -885,17 +885,30 @@ mod tests {
             std::thread::spawn(move || request.run(|| true));
             true
         }));
-        let start = Instant::now();
-        let result = claim_names_after_corroboration(&custody, &show, || {
-            std::thread::sleep(Duration::from_millis(5_100))
-        });
+        let elapsed = std::cell::Cell::new(0);
+        let notified = std::cell::Cell::new(false);
+        let start = native::tick();
+        let result = claim_names_with_custody(
+            &custody,
+            &show,
+            || elapsed.set(ATTEMPT_MS + 100),
+            native::Pipe::claim,
+            || start + elapsed.get(),
+            |_, _| {
+                notified.set(true);
+                false
+            },
+        );
+        guard.finish().await.unwrap();
         assert!(matches!(
             result,
             Admission::Unproven(Failure::ShowUnconfirmed)
         ));
-        assert!(start.elapsed() < Duration::from_secs(7));
+        assert!(
+            !notified.get(),
+            "corroboration must consume the same secondary deadline"
+        );
         assert!(!called.load(Ordering::SeqCst));
-        guard.finish().await.unwrap();
     }
 
     #[test]
@@ -980,6 +993,8 @@ mod tests {
                     client = Some(native::connect(name).unwrap());
                 })
             },
+            native::tick,
+            notify_until,
         );
         assert!(matches!(result, Admission::Unproven(Failure::Custody)));
         let client = client.unwrap();
@@ -1151,15 +1166,24 @@ fn claim_names_after_corroboration(
     show_name: &str,
     after: impl FnOnce(),
 ) -> Admission {
-    claim_names_with_custody(custody_name, show_name, after, native::Pipe::claim)
+    claim_names_with_custody(
+        custody_name,
+        show_name,
+        after,
+        native::Pipe::claim,
+        native::tick,
+        notify_until,
+    )
 }
 fn claim_names_with_custody(
     custody_name: &str,
     show_name: &str,
     after: impl FnOnce(),
     claim: impl FnOnce(&str) -> Result<native::Pipe, native::NativeError>,
+    tick: impl Fn() -> u64,
+    notify: impl FnOnce(&str, u64) -> bool,
 ) -> Admission {
-    let deadline = native::tick().saturating_add(ATTEMPT_MS);
+    let deadline = tick().saturating_add(ATTEMPT_MS);
     let custody = match claim(custody_name) {
         Ok(pipe) => Arc::new(pipe),
         Err(native::NativeError::Io(error)) if matches!(error.raw_os_error(), Some(5 | 231)) => {
@@ -1169,7 +1193,7 @@ fn claim_names_with_custody(
                 return Admission::Unproven(Failure::Custody);
             }
             after();
-            return if notify_until(show_name, deadline) {
+            return if tick() < deadline && notify(show_name, deadline) {
                 Admission::ActivatedExisting
             } else {
                 Admission::Unproven(Failure::ShowUnconfirmed)

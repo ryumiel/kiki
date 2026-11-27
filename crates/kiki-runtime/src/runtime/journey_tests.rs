@@ -546,8 +546,8 @@ async fn jester_direct_commands_reach_vaicom_without_menu_actions() {
                     response.outcome,
                     Some(kiki_core::contracts::ToolOutcome::Queued)
                 ));
-                let actions = harness.actions(true).await;
-                assert_eq!(actions.len(), 1, "{intent}: {actions:?}");
+                let actions = harness.actions_until_completion().await;
+                assert_eq!(actions.len(), 1, "{intent}: expected one UDP action");
                 let json = serde_json::to_value(&actions[0]).unwrap();
                 assert_eq!(json["type"], "mission.player.devicecontrol");
                 assert_eq!(json["client"], "KIKI");
