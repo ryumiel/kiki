@@ -47,22 +47,26 @@ jobs:
         run: |
           set +x
           set -euo pipefail
+          trap 'echo "Private LFS proof failed at line $LINENO" >&2' ERR
           token=$KIKI_LFS_TOKEN
           unset KIKI_LFS_TOKEN
           export -n token
 
           asset=contracts/fixtures/data-frame-4samples.bin
           pointer_oid=$(git cat-file blob "HEAD:$asset" | sed -n 's/^oid sha256://p' | tr -d '\r')
-          [[ $pointer_oid =~ ^[0-9a-f]{64}$ ]]
+          [[ $pointer_oid =~ ^[0-9a-f]{64}$ ]] || { echo 'Checked-in asset is not an LFS pointer' >&2; exit 1; }
           object=".git/lfs/objects/${pointer_oid:0:2}/${pointer_oid:2:2}/$pointer_oid"
-          [[ ! -e $object ]]
+          [[ ! -e $object ]] || { echo 'Expected a cold LFS object store after checkout' >&2; exit 1; }
           assert_clean() {
             local code=0
             git config --local --name-only --get-regexp '^(credential\.|http\..*extraheader$|includeif\..*\.path$)' >/dev/null || code=$?
-            [[ $code == 1 ]]
+            [[ $code == 1 ]] || { echo "Unexpected local credential configuration check status: $code" >&2; return 1; }
             local origin
             origin=$(git remote get-url origin)
-            [[ $origin == https://github.com/ryumiel/kiki || $origin == https://github.com/ryumiel/kiki.git ]]
+            [[ $origin == https://github.com/ryumiel/kiki || $origin == https://github.com/ryumiel/kiki.git ]] || {
+              echo 'Origin is not the expected credential-free Kiki URL' >&2
+              return 1
+            }
           }
           assert_object() {
             [[ -f $object ]]
