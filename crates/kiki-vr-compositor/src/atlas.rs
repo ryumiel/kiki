@@ -1421,12 +1421,11 @@ mod tests {
         assert!(!comms.is_empty());
         assert!(!checklist.is_empty());
 
-        let out = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("test-output")
-            .join("atlas_all_widgets.png");
+        let out = std::env::temp_dir().join(format!("kiki-atlas-{}.png", std::process::id()));
         atlas.write_png(&out).expect("png should be written");
 
         let metadata = std::fs::metadata(&out).expect("png should exist");
+        std::fs::remove_file(&out).expect("remove temporary atlas");
         assert!(metadata.len() > 1024);
     }
 

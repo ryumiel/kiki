@@ -103,12 +103,12 @@ mod vosk_integration {
 
     /// Walk up from the crate directory to find the workspace root.
     ///
-    /// `find_repo_root_from()` cannot be used here because it returns the first
-    /// ancestor with a `Cargo.toml`, which is the crate's own manifest when
-    /// called from `CARGO_MANIFEST_DIR`. This helper looks specifically for
+    /// `find_repo_root_from()` returns the first ancestor with a
+    /// `Cargo.toml`, which is the test package's own manifest. This helper looks for
     /// `[workspace]` to distinguish the workspace root from crate manifests.
     fn workspace_root() -> PathBuf {
-        let mut dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let package = std::env::current_dir().expect("test package directory");
+        let mut dir = package.as_path();
         loop {
             let cargo_toml = dir.join("Cargo.toml");
             if cargo_toml.is_file()
@@ -118,12 +118,9 @@ mod vosk_integration {
             {
                 return dir.to_path_buf();
             }
-            dir = dir.parent().unwrap_or_else(|| {
-                panic!(
-                    "workspace root not found from {}",
-                    env!("CARGO_MANIFEST_DIR")
-                )
-            });
+            dir = dir
+                .parent()
+                .unwrap_or_else(|| panic!("workspace root not found from {}", package.display()));
         }
     }
 

@@ -1596,10 +1596,14 @@ mod tests {
     // --- Schema validation helpers (pattern from ws.rs) ---
 
     fn load_contract_schema(file: &str) -> serde_json::Value {
-        let path = format!("{}/../../contracts/{}", env!("CARGO_MANIFEST_DIR"), file);
-        let content =
-            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("Failed to read {path}: {e}"));
-        serde_json::from_str(&content).unwrap_or_else(|e| panic!("Failed to parse {path}: {e}"))
+        let path = std::env::current_dir()
+            .expect("test package directory")
+            .join("../../contracts")
+            .join(file);
+        let content = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("Failed to read {}: {e}", path.display()));
+        serde_json::from_str(&content)
+            .unwrap_or_else(|e| panic!("Failed to parse {}: {e}", path.display()))
     }
 
     fn compile_stream_frame_schema() -> jsonschema::JSONSchema {

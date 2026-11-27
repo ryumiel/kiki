@@ -761,6 +761,34 @@ iOS/LAN qualification with their limits. Unix remains the default.
 
 ### Running Tests
 
+During editing, run the checks closest to the change from the repository root.
+Run `npm run validate:local` before pushing.
+
+| Change | Focused check | When to widen coverage |
+| --- | --- | --- |
+| Rust module | `cargo test --locked -p kiki-api stream::tests` (substitute the owning package and filter) | Run the workspace suite for shared behavior, features, or dependency changes. Run the Windows product role check for Desktop startup and role changes. |
+| Desktop UI | `npm --prefix desktop test -- src/__tests__/SettingsPresentation.test.tsx` (substitute the affected file) | Run the full Desktop tests and `npm --prefix desktop run build` for changes that cross views or affect the production bundle. |
+| Rio | `npm --prefix rio test -- src/transport/native-source.test.ts` (substitute the affected file) | Use `npm --prefix rio run validate` for the full Rio suite, child entrypoint changes, and cross-module behavior. Check contracts separately when their sources change. |
+| Docs or CI policy | `npm run validate:docs` or `npm run test:qualification` | Run the affected platform or workflow when selection, inputs, or artifact handling changes. |
+
+`npm --prefix rio run validate` is the same entrypoint used by local aggregate
+validation and Shared Rio Checks. It type-checks and emits JavaScript once.
+Only a successful build starts the tests, whose native-source children can
+reuse `rio/dist/index.js`. The plain Rio test command supports focused filters.
+
+Cargo's development profile uses debug level 1 and optimization level 0.
+Tests inherit those defaults. To enable full debug symbols for the current
+PowerShell session, set both profile overrides before running Cargo:
+
+```powershell
+$env:CARGO_PROFILE_DEV_DEBUG = '2'
+$env:CARGO_PROFILE_TEST_DEBUG = '2'
+```
+
+Clear both overrides with
+`Remove-Item Env:CARGO_PROFILE_DEV_DEBUG, Env:CARGO_PROFILE_TEST_DEBUG`
+to return to the workspace defaults.
+
 Windows developers keep full local workspace testing:
 
 ```sh
@@ -821,8 +849,7 @@ npm --prefix rio run test:offline-remote
 # Documentation checks, including Mermaid validator unit tests and rendering
 npm run validate:docs
 
-# Desktop type checks, unit tests, and frontend production build
-npm run typecheck:desktop
+# Desktop unit tests and frontend production build (includes type checking)
 npm --prefix desktop test
 npm --prefix desktop run build
 

@@ -22,8 +22,6 @@ const generatorArgs = [
   "--exact",
 ];
 
-const generatorCommand = `cargo ${generatorArgs.join(" ")}`;
-
 const requireReadableFixture = (fileSystem, message) => {
   try {
     if (!fileSystem.statSync(unifiedStateFixturePath).isFile()) {
@@ -48,7 +46,7 @@ const resolveMode = (env) => {
 const generatorFailure = (reason) =>
   new Error(
     `Failed to generate unified-state fixture at ${unifiedStateFixturePath}: ` +
-      `${reason}. Run '${generatorCommand}' from ${repositoryRoot}.`,
+      `${reason}. Run the Rio state-client integration test from ${repositoryRoot}.`,
   );
 
 const prepareUnifiedStateFixture = ({
@@ -78,6 +76,10 @@ const prepareUnifiedStateFixture = ({
   try {
     result = runCommand("cargo", cargoTimings(generatorArgs, env), {
       cwd: repositoryRoot,
+      env: {
+        ...env,
+        KIKI_UNIFIED_STATE_FIXTURE_OUTPUT: unifiedStateFixturePath,
+      },
       stdio: "inherit",
     });
   } catch (error) {

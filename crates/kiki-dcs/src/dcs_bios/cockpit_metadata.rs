@@ -109,7 +109,8 @@ mod tests {
     use crate::dcs_bios::{load_aircraft_controls, OutputDef};
     use kiki_core::cockpit_metadata::{CatalogError, CockpitCatalogPage};
     fn controls() -> HashMap<String, ControlDef> {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        let root = std::env::current_dir()
+            .expect("test package directory")
             .join("../../third_party/dcs-bios/Scripts/DCS-BIOS/doc/json");
         load_aircraft_controls("F-14B", &root).unwrap()
     }

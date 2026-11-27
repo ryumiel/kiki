@@ -183,7 +183,10 @@ function produceFixtureArtifact({
   fs.rmSync(path.join(root, provenancePath), { force: true });
   const result = run("cargo", cargoTimings(generatorArgs, env), {
     cwd: root,
-    env,
+    env: {
+      ...env,
+      KIKI_UNIFIED_STATE_FIXTURE_OUTPUT: path.join(root, payloadPath),
+    },
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
     timeout: 600_000,

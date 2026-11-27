@@ -404,7 +404,7 @@ mod tests {
     }
 
     fn fixtures_dir() -> String {
-        format!("{}/../../contracts/fixtures", env!("CARGO_MANIFEST_DIR"))
+        "../../contracts/fixtures".to_owned()
     }
 
     #[test]

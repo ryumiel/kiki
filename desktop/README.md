@@ -712,5 +712,8 @@ copy intents, scenario/host resets and long text at narrow widths. The
 `DcsObservationScreen`, `DcsObservationView`, `CallabilityView`, `RadioPanelView`
 and `settingsPreviewIsolation` Vitest suites cover passive semantics, actual
 connected recovery/effects, legacy consumers, complete preview import graphs,
-production build/output separation and ordinary-URL exclusion. Browser preview
-checks do not qualify native attachment, DCS, radio devices or clipboard access.
+and ordinary-URL exclusion. Run `npm run build` from `desktop/` to verify
+production isolation against the actual Vite module graph and bundle output.
+Shared Desktop Checks and root `npm run validate:local` both run that build.
+Browser preview checks do not qualify native attachment, DCS, radio devices or
+clipboard access.

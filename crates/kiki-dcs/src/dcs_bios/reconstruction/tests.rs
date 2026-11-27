@@ -597,7 +597,8 @@ const CONTROL_ABSENT_FROM_PINNED_CATALOG: &str = "RIO_ICS_UHF_UPR_LWR";
 
 #[test]
 fn reviewed_control_positions_and_lamps_match_the_pinned_catalog() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = std::env::current_dir()
+        .expect("test package directory")
         .join("../../third_party/dcs-bios/Scripts/DCS-BIOS/doc/json/F-14.json");
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("read pinned F-14 catalog {}: {error}", path.display()));

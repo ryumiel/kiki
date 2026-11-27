@@ -101,7 +101,9 @@ mod tests {
     const GAUGE: &str = "PLT_HYD_PRESS_COMB";
 
     fn bios_root() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/dcs-bios/Scripts/DCS-BIOS")
+        std::env::current_dir()
+            .expect("test package directory")
+            .join("../../third_party/dcs-bios/Scripts/DCS-BIOS")
     }
 
     fn fixture() -> (tempfile::TempDir, Capture) {

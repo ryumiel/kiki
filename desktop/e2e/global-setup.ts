@@ -1358,7 +1358,8 @@ export async function terminateValidatedTrackedProcesses(
     ...launch.ownedProcesses.values(),
   ]).replaceAll("'", "''");
   const script = [
-    `$known = @(ConvertFrom-Json '${knownProcesses}')`,
+    // Windows PowerShell 5.1 returns the decoded array as one pipeline item.
+    `$known = ConvertFrom-Json '${knownProcesses}'`,
     queryStage("processes", "begin"),
     "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)",
     queryStage("processes", "end"),

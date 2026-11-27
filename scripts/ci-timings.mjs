@@ -27,12 +27,13 @@ const stageIds = {
 
 function stageId(job, step) {
   if (job === "Shared Rio Checks") {
+    if (step === "Build and test Rio") return "rio-validate";
     if (step === "Type check") return "rio-typecheck";
     if (step === "Run tests") return "rio-tests";
   }
   if (job === "Shared Desktop Checks") {
     if (step === "Run tests") return "desktop-tests";
-    if (step === "Build frontend") return "desktop-bundle";
+    if (step === "Build frontend") return "desktop-build";
   }
   return stageIds[step] ?? null;
 }

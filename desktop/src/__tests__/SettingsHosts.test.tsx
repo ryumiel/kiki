@@ -1,0 +1,743 @@
+import "@testing-library/jest-dom/vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import profile from "../../../contracts/integration-admin-profile.json";
+import {
+  fixture,
+  previewFixture,
+} from "../../test-support/settingsModuleFixture";
+import {
+  FrontendSettingsHost,
+  IntegrationSettingsHost,
+} from "../components/settings/SettingsModule";
+import type { ConfigurationCommit } from "../contracts/ConfigurationCommit";
+import type { ConfigurationSnapshot } from "../contracts/ConfigurationSnapshot";
+import type { SettingsChoices } from "../contracts/SettingsChoices";
+import type { SettingsOperations } from "../core/settingsHost";
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe("shared settings hosts", () => {
+  it.each([
+    FrontendSettingsHost,
+    IntegrationSettingsHost,
+  ])("lists Integration audio through the scoped adapter in %s", async (Host) => {
+    const { adapter } = fixture();
+    let disconnected = false;
+    adapter.audioChoices = vi.fn<
+      NonNullable<SettingsOperations["audioChoices"]>
+    >(async (category) => {
+      if (disconnected) throw new Error("unavailable");
+      return {
+        category,
+        generation: "snapshot",
+        admission_health: "available",
+        supported_kinds: [],
+        entries:
+          category === "audio_input"
+            ? [
+                {
+                  id: "input-0",
+                  label: "Mic",
+                  is_default: true,
+                  availability: "available",
+                },
+                {
+                  id: "input-1",
+                  label: "Mic",
+                  is_default: false,
+                  availability: "busy",
+                },
+              ]
+            : [],
+      };
+    });
+    render(<Host adapter={adapter} />);
+
+    expect(await screen.findByText("Mic (1) · Default")).toBeTruthy();
+    expect(await screen.findByText("Mic (2) · In use")).toBeTruthy();
+    expect(await screen.findByText("No devices found.")).toBeTruthy();
+    expect(adapter.audioChoices).toHaveBeenCalledWith("audio_input");
+    expect(adapter.audioChoices).toHaveBeenCalledWith("audio_output");
+    expect(adapter.update).not.toHaveBeenCalled();
+
+    disconnected = true;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh audio devices" }),
+    );
+    expect(await screen.findAllByText("Device list unavailable.")).toHaveLength(
+      2,
+    );
+    expect(screen.queryByText("Mic (1) · Default")).toBeNull();
+    expect(screen.queryByText("No devices found.")).toBeNull();
+  });
+
+  it.each([
+    FrontendSettingsHost,
+    IntegrationSettingsHost,
+  ])("previews an unsaved immutable draft and waits for renderer feedback in %s", async (Host) => {
+    const f = previewFixture();
+    render(<Host adapter={f.adapter} />);
+    const preview = await screen.findByRole("button", {
+      name: "Open desktop preview",
+    });
+    await waitFor(() =>
+      expect((preview as HTMLButtonElement).disabled).toBe(false),
+    );
+    const radius = screen.getByLabelText("vr.cylinder_radius_m");
+    fireEvent.change(radius, { target: { value: "2.3" } });
+    fireEvent.click(preview);
+
+    const [session, action, requestId] = vi.mocked(f.adapter.acquireTemporary)
+      .mock.calls[0];
+    expect(session).toBe(f.adapter.sessionId);
+    if (action.kind !== "vr_preview") throw new Error("Unexpected lease kind");
+    expect(action.parameters.settings.cylinder_radius_m).toBe(2.3);
+    fireEvent.change(radius, { target: { value: "2.5" } });
+    expect(action.parameters.settings.cylinder_radius_m).toBe(2.3);
+    expect(f.current().vr.cylinder_radius_m).toBe(1.5);
+    expect(f.adapter.update).not.toHaveBeenCalled();
+
+    await act(async () => {
+      f.acknowledge({
+        lease_id: "preview-lease",
+        acquire_request_id: requestId,
+        admission: "accepted",
+        kind: "vr_preview",
+        remaining_ms: 30000,
+        maximum_remaining_ms: 300000,
+      });
+    });
+    expect(screen.queryByText("Preview is open on Integration.")).toBeNull();
+    f.updateStatus({
+      revision: 1,
+      leases: [
+        {
+          lease_id: "preview-lease",
+          acquire_request_id: requestId,
+          kind: "vr_preview",
+          state: "running",
+          outcome: "pending",
+          reason: null,
+          cleanup: "not_started",
+          remaining_ms: 29900,
+          maximum_remaining_ms: 299900,
+          result: { draft_id: action.parameters.draft_id, rendered: true },
+        },
+      ],
+    });
+    await screen.findByText("Preview is open on Integration.");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel preview" }));
+    await waitFor(() =>
+      expect(f.adapter.releaseTemporary).toHaveBeenCalledWith(
+        session,
+        "preview-lease",
+      ),
+    );
+  });
+  it.each([
+    FrontendSettingsHost,
+    IntegrationSettingsHost,
+  ])("publishes an immutable headset demo draft only on explicit request in %s", async (Host) => {
+    const f = previewFixture();
+    render(<Host adapter={f.adapter} />);
+    const preview = await screen.findByRole("button", {
+      name: "Show demo in headset",
+    });
+    await waitFor(() =>
+      expect((preview as HTMLButtonElement).disabled).toBe(false),
+    );
+    const radius = screen.getByLabelText("vr.cylinder_radius_m");
+    fireEvent.change(radius, { target: { value: "2.3" } });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const poll = () =>
+      act(() =>
+        vi.advanceTimersByTimeAsync(profile.limits.min_refresh_interval_ms),
+      );
+    fireEvent.click(preview);
+
+    const [session, action, requestId] = vi.mocked(f.adapter.acquireTemporary)
+      .mock.calls[0];
+    expect(session).toBe(f.adapter.sessionId);
+    if (action.kind !== "vr_headset_demo")
+      throw new Error("Unexpected lease kind");
+    expect(action.parameters.settings.cylinder_radius_m).toBe(2.3);
+    fireEvent.change(radius, { target: { value: "2.5" } });
+    expect(action.parameters.settings.cylinder_radius_m).toBe(2.3);
+    expect(f.current().vr.cylinder_radius_m).toBe(1.5);
+    expect(f.adapter.update).not.toHaveBeenCalled();
+
+    await act(async () => {
+      f.acknowledge({
+        lease_id: "preview-lease",
+        acquire_request_id: requestId,
+        admission: "accepted",
+        kind: "vr_headset_demo",
+        remaining_ms: 30000,
+        maximum_remaining_ms: 300000,
+      });
+    });
+    expect(
+      screen.queryByText(
+        "Demo published to the headset overlay. Check its appearance in the headset or VR View.",
+      ),
+    ).toBeNull();
+    f.updateStatus({
+      revision: 1,
+      leases: [
+        {
+          lease_id: "preview-lease",
+          acquire_request_id: requestId,
+          kind: "vr_headset_demo",
+          state: "running",
+          outcome: "pending",
+          reason: null,
+          cleanup: "not_started",
+          remaining_ms: 29900,
+          maximum_remaining_ms: 299900,
+          result: { draft_id: action.parameters.draft_id, published: true },
+        },
+      ],
+    });
+    await poll();
+    expect(
+      screen.getByText(
+        "Demo published to the headset overlay. Check its appearance in the headset or VR View.",
+      ),
+    ).toBeVisible();
+    vi.mocked(f.adapter.readTemporary).mockRejectedValueOnce(
+      new Error("status response lost"),
+    );
+    await poll();
+    expect(
+      screen.getByText("Preview status unavailable. Checking again."),
+    ).toBeVisible();
+    expect(
+      screen.queryByText(
+        "Demo published to the headset overlay. Check its appearance in the headset or VR View.",
+      ),
+    ).toBeNull();
+    await poll();
+    expect(
+      screen.getByText(
+        "Demo published to the headset overlay. Check its appearance in the headset or VR View.",
+      ),
+    ).toBeVisible();
+    let rejectCancel: (error: Error) => void = () => {};
+    vi.mocked(f.adapter.releaseTemporary).mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectCancel = reject;
+        }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Cancel headset demo" }),
+    );
+    expect(screen.getByText("Closing preview…")).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        "Demo published to the headset overlay. Check its appearance in the headset or VR View.",
+      ),
+    ).toBeNull();
+    await waitFor(() =>
+      expect(f.adapter.releaseTemporary).toHaveBeenCalledWith(
+        session,
+        "preview-lease",
+      ),
+    );
+    await act(async () => rejectCancel(new Error("cancel response lost")));
+    await screen.findByText(
+      "Cancel response unavailable. Checking preview status.",
+    );
+    expect(
+      screen.queryByText(
+        "Demo published to the headset overlay. Check its appearance in the headset or VR View.",
+      ),
+    ).toBeNull();
+  });
+
+  it("permits a corrected draft after a definitive acquire rejection", async () => {
+    const f = previewFixture();
+    vi.mocked(f.adapter.acquireTemporary).mockRejectedValueOnce({
+      code: "unavailable",
+    });
+    render(<FrontendSettingsHost adapter={f.adapter} />);
+    const preview = await screen.findByRole("button", {
+      name: "Open desktop preview",
+    });
+    await waitFor(() =>
+      expect((preview as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(preview);
+    await screen.findByText("Preview request rejected (unavailable).");
+    expect((preview as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(preview);
+    expect(f.adapter.acquireTemporary).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a replacement rejection visible while the old preview is polled", async () => {
+    const f = previewFixture();
+    const acquire = vi.mocked(f.adapter.acquireTemporary);
+    acquire
+      .mockImplementationOnce(async (_session, _action, requestId) => ({
+        lease_id: "preview-lease",
+        acquire_request_id: requestId,
+        admission: "accepted",
+        kind: "vr_preview",
+        remaining_ms: 30000,
+        maximum_remaining_ms: 300000,
+      }))
+      .mockRejectedValueOnce({ code: "invalid_request" });
+    render(<IntegrationSettingsHost adapter={f.adapter} />);
+    const preview = await screen.findByRole("button", {
+      name: "Open desktop preview",
+    });
+    await waitFor(() =>
+      expect((preview as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(preview);
+    const [, action, requestId] = acquire.mock.calls[0];
+    if (action.kind !== "vr_preview") throw new Error("Unexpected lease kind");
+    f.updateStatus({
+      revision: 1,
+      leases: [
+        {
+          lease_id: "preview-lease",
+          acquire_request_id: requestId,
+          kind: "vr_preview",
+          state: "running",
+          outcome: "pending",
+          reason: null,
+          cleanup: "not_started",
+          remaining_ms: 29900,
+          maximum_remaining_ms: 299900,
+          result: { draft_id: action.parameters.draft_id, rendered: true },
+        },
+      ],
+    });
+    await screen.findByText("Preview is open on Integration.");
+    fireEvent.click(preview);
+    const rejection = "Preview request rejected (invalid_request).";
+    await screen.findByText(rejection);
+    const reads = vi.mocked(f.adapter.readTemporary).mock.calls.length;
+    await waitFor(() =>
+      expect(f.adapter.readTemporary).toHaveBeenCalledTimes(reads + 1),
+    );
+    expect(screen.getByText(rejection)).toBeTruthy();
+    expect(screen.getByText("Preview is open on Integration.")).toBeTruthy();
+    expect(f.adapter.releaseTemporary).not.toHaveBeenCalled();
+  });
+
+  it("shows cleanup quarantine that develops after the view has reopened", async () => {
+    const f = previewFixture();
+    const capabilities = {
+      category: "capabilities",
+      generation: "current",
+      supported_kinds: ["vr_preview"],
+      entries: [],
+    } satisfies Omit<SettingsChoices, "admission_health">;
+    let first = true;
+    let health: SettingsChoices["admission_health"] = "busy";
+    vi.mocked(f.adapter.settingsChoices).mockImplementation(
+      async (_session, category) => {
+        if (category === "capabilities" && first) {
+          first = false;
+          throw new Error("Initial capability read timed out");
+        }
+        return { ...capabilities, category, admission_health: health };
+      },
+    );
+    render(<FrontendSettingsHost adapter={f.adapter} />);
+    await act(async () => {});
+    health = "cleanup_unconfirmed";
+    await screen.findAllByText("Temporary resource cleanup is unconfirmed.");
+    health = "available";
+    await waitFor(() =>
+      expect(
+        screen.queryAllByText("Temporary resource cleanup is unconfirmed."),
+      ).toHaveLength(0),
+    );
+    expect(f.adapter.readTemporary).not.toHaveBeenCalled();
+    expect(f.adapter.acquireTemporary).not.toHaveBeenCalled();
+  });
+
+  it("retains pending cancellation through a failed draft reload", async () => {
+    const f = previewFixture();
+    render(<FrontendSettingsHost adapter={f.adapter} />);
+    const preview = await screen.findByRole("button", {
+      name: "Open desktop preview",
+    });
+    await waitFor(() =>
+      expect((preview as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(preview);
+    vi.mocked(f.adapter.read).mockRejectedValueOnce(new Error("Read failed"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reload Runtime settings" }),
+    );
+    await screen.findByText("Read failed");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel preview" }));
+    expect(f.adapter.releaseTemporary).not.toHaveBeenCalled();
+
+    const [session, , requestId] = vi.mocked(f.adapter.acquireTemporary).mock
+      .calls[0];
+    await act(async () => {
+      f.acknowledge({
+        lease_id: "late-preview",
+        acquire_request_id: requestId,
+        admission: "accepted",
+        kind: "vr_preview",
+        remaining_ms: 30000,
+        maximum_remaining_ms: 300000,
+      });
+    });
+    expect(f.adapter.releaseTemporary).toHaveBeenCalledWith(
+      session,
+      "late-preview",
+    );
+    expect(f.adapter.acquireTemporary).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    FrontendSettingsHost,
+    IntegrationSettingsHost,
+  ])("preserves empty required text and clears populated optional text in %s", async (Host) => {
+    const f = fixture();
+    const binding = {
+      device_uuid: "fixture-uuid",
+      device_name: "HOTAS",
+      button_code: 1,
+      display_name: "Push to talk",
+    };
+    f.current().ptt.bindings.TX1 = structuredClone(binding);
+    f.current().audio.input_device = "Headset";
+    const read = f.adapter.read;
+    f.adapter.read = vi.fn(async (resource) =>
+      resource.resource === "aircraft_bindings"
+        ? ({
+            resource,
+            revision: "aircraft",
+            defaults: false,
+            document: {
+              kind: "aircraft_bindings",
+              value: { TX1: structuredClone(binding) },
+            },
+          } satisfies ConfigurationSnapshot)
+        : read(resource),
+    );
+    const update = f.adapter.update;
+    f.adapter.update = vi.fn(async (request) =>
+      request.document.kind === "aircraft_bindings"
+        ? ({
+            resource: request.resource,
+            revision: "aircraft-saved",
+            status: "committed",
+            application: "applied",
+            error: null,
+            fields: [],
+          } satisfies ConfigurationCommit)
+        : update(request),
+    );
+    render(<Host adapter={f.adapter} />);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Global TX1 display name")).toBeTruthy(),
+    );
+    for (const path of ["Global TX1 display name"])
+      fireEvent.change(screen.getByLabelText(path), {
+        target: { value: "" },
+      });
+    fireEvent.click(
+      screen.getByLabelText("Global TX1 backend identity present"),
+    );
+    fireEvent.change(screen.getByLabelText("Integration input device"), {
+      target: { value: "default" },
+    });
+    fireEvent.click(screen.getByText("Save Runtime settings"));
+    await waitFor(() => expect(f.adapter.update).toHaveBeenCalledOnce());
+    const runtime = vi.mocked(f.adapter.update).mock.calls[0][0].document;
+    if (runtime.kind !== "runtime_settings") throw new Error("wrong document");
+    expect(runtime.value.ptt.bindings.TX1?.display_name).toBe("");
+    expect(runtime.value.ptt.bindings.TX1?.device_uuid).toBeNull();
+    expect(runtime.value.audio.input_device).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByText(/Saved\. restart required/)).toBeTruthy(),
+    );
+    for (const path of ["Aircraft TX1 display name"])
+      fireEvent.change(screen.getByLabelText(path), {
+        target: { value: "" },
+      });
+    fireEvent.click(
+      screen.getByLabelText("Aircraft TX1 backend identity present"),
+    );
+    fireEvent.click(screen.getByText("Save Aircraft PTT bindings"));
+    await waitFor(() => expect(f.adapter.update).toHaveBeenCalledTimes(2));
+    const aircraft = vi.mocked(f.adapter.update).mock.calls[1][0].document;
+    if (aircraft.kind !== "aircraft_bindings")
+      throw new Error("wrong document");
+    expect(aircraft.value.TX1?.display_name).toBe("");
+    expect(aircraft.value.TX1?.device_uuid).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByText(/Saved\. applied/)).toBeTruthy(),
+    );
+    f.adapter.update = vi.fn(
+      async (request) =>
+        ({
+          resource: request.resource,
+          revision: request.expected_revision,
+          status: "rejected",
+          application: "not_applicable",
+          error: { code: "invalid_request" },
+          fields: [],
+        }) satisfies ConfigurationCommit,
+    );
+    fireEvent.change(screen.getByLabelText("vr.theme_preset"), {
+      target: { value: "" },
+    });
+    fireEvent.click(screen.getByText("Save Runtime settings"));
+    await waitFor(() =>
+      expect(screen.getByText("invalid_request")).toBeTruthy(),
+    );
+    const rejected = vi.mocked(f.adapter.update).mock.calls[0][0].document;
+    if (rejected.kind !== "runtime_settings") throw new Error("wrong document");
+    expect(rejected.value.vr.theme_preset).toBe("");
+    expect(screen.queryByText(/Save outcome unknown/)).toBeNull();
+  });
+  it.each([
+    FrontendSettingsHost,
+    IntegrationSettingsHost,
+  ])("keeps numeric fields typed after clearing and replacing their values in %s", async (Host) => {
+    const f = fixture();
+    render(<Host adapter={f.adapter} />);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Rio volume")).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByLabelText("Global TX1 assigned"));
+    fireEvent.change(screen.getByLabelText("Global TX1 device name"), {
+      target: { value: "HOTAS" },
+    });
+    for (const [path, replacement] of [
+      ["Rio volume", "60"],
+      ["vr.style_overrides.opacity", "0.5"],
+      ["Global TX1 button code", "3"],
+    ]) {
+      fireEvent.change(screen.getByLabelText(path), {
+        target: { value: "" },
+      });
+      expect(screen.getByLabelText(path).getAttribute("type")).toBe(
+        path === "vr.style_overrides.opacity" ? "number" : "text",
+      );
+      fireEvent.change(screen.getByLabelText(path), {
+        target: { value: replacement },
+      });
+    }
+    fireEvent.click(screen.getByText("Save Runtime settings"));
+    await waitFor(() => expect(f.adapter.update).toHaveBeenCalledOnce());
+    const update = vi.mocked(f.adapter.update).mock.calls[0][0];
+    expect(update.document.kind).toBe("runtime_settings");
+    if (update.document.kind !== "runtime_settings")
+      throw new Error("wrong document");
+    expect(update.document.value.audio.rio_volume).toBe(0.6);
+    expect(update.document.value.vr.style_overrides.opacity).toBe(0.5);
+    expect(update.document.value.ptt.bindings.TX1?.button_code).toBe(3);
+    await waitFor(() =>
+      expect(screen.getByText(/Saved\. restart required/)).toBeTruthy(),
+    );
+  });
+  it("keeps the new save result when an older application query arrives late", async () => {
+    const f = fixture();
+    const oldQueries: ((value: ConfigurationCommit[]) => void)[] = [];
+    f.adapter.applicationState = vi.fn(
+      () =>
+        new Promise<ConfigurationCommit[]>((resolve) => {
+          oldQueries.push(resolve);
+        }),
+    );
+    render(<FrontendSettingsHost adapter={f.adapter} />);
+    await waitFor(() =>
+      expect(screen.getByLabelText("dcs.auto_detect")).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByLabelText("dcs.auto_detect"));
+    fireEvent.click(screen.getByText("Save Runtime settings"));
+    await waitFor(() =>
+      expect(screen.getByText("Saved. restart required")).toBeTruthy(),
+    );
+    await act(async () => {
+      for (const resolve of oldQueries) resolve([]);
+    });
+    expect(screen.getByText("Saved. restart required")).toBeTruthy();
+  });
+  it.each([
+    "rejected",
+    "superseded",
+  ])("preserves the confirmed save when its application details are %s", async (detailOutcome) => {
+    const f = fixture();
+    f.adapter.applicationDetail =
+      detailOutcome === "rejected"
+        ? vi.fn().mockRejectedValue(new Error("unavailable"))
+        : vi.fn().mockResolvedValue([]);
+    f.adapter.update = vi.fn(
+      async (update): Promise<ConfigurationCommit> => ({
+        resource: update.resource,
+        status: "committed",
+        revision: "new",
+        application: "restart_required",
+        error: null,
+        fields: [],
+      }),
+    );
+    render(<FrontendSettingsHost adapter={f.adapter} />);
+    const runtime = within(
+      screen.getByRole("region", { name: "Runtime settings" }),
+    );
+    const detailFailure =
+      "Application details unavailable. Reload to check again.";
+    if (detailOutcome === "rejected") {
+      expect(await runtime.findByText(detailFailure)).toBeTruthy();
+    } else {
+      await runtime.findByLabelText("dcs.auto_detect");
+      expect(await runtime.findByText(detailFailure)).toBeVisible();
+    }
+
+    fireEvent.click(runtime.getByLabelText("dcs.auto_detect"));
+    fireEvent.click(runtime.getByText("Save Runtime settings"));
+    expect(await runtime.findByText("Saved. restart required")).toBeTruthy();
+    expect(await runtime.findByText(detailFailure)).toBeTruthy();
+  });
+  it("renders the same module in two hosts and rejects a stale editor plus non-UI change", async () => {
+    const f = fixture();
+    render(
+      <>
+        <div data-testid="frontend">
+          <FrontendSettingsHost adapter={f.adapter} />
+        </div>
+        <div data-testid="integration">
+          <IntegrationSettingsHost adapter={f.adapter} />
+        </div>
+      </>,
+    );
+    const a = within(screen.getByTestId("frontend")),
+      b = within(screen.getByTestId("integration"));
+    await waitFor(() =>
+      expect(a.getByLabelText("dcs.auto_detect")).toBeTruthy(),
+    );
+    expect(a.getByText("environment unavailable")).toBeTruthy();
+    expect(b.getByText("environment unavailable")).toBeTruthy();
+    fireEvent.click(a.getByLabelText("dcs.auto_detect"));
+    fireEvent.click(a.getByText("Save Runtime settings"));
+    await waitFor(() =>
+      expect(a.getByText("Saved. restart required")).toBeTruthy(),
+    );
+    f.nonUi();
+    fireEvent.click(b.getByText("Save Runtime settings"));
+    await waitFor(() => expect(b.getByText("stale_revision")).toBeTruthy());
+    expect(
+      (b.getByText("Save Runtime settings") as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(f.current().audio.system_volume).toBe(0.4);
+    expect(f.current().dcs.auto_detect).toBe(false);
+    const calls = vi.mocked(f.adapter.update).mock.calls.length;
+    fireEvent.click(b.getByText("Reload Runtime settings"));
+    await waitFor(() =>
+      expect(
+        (b.getByText("Save Runtime settings") as HTMLButtonElement).disabled,
+      ).toBe(false),
+    );
+    expect(vi.mocked(f.adapter.update).mock.calls.length).toBe(calls);
+    expect((a.getByText("Play sample") as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+  it.each([
+    FrontendSettingsHost,
+    IntegrationSettingsHost,
+  ])("keeps unavailable shell and reports failed application after persistence", async (Host) => {
+    const f = fixture();
+    f.adapter.read = vi.fn().mockRejectedValue(new Error("owner unavailable"));
+    render(<Host adapter={f.adapter} />);
+    await waitFor(() =>
+      expect(screen.getAllByText("owner unavailable")).toHaveLength(3),
+    );
+    expect(
+      screen.getAllByText(
+        "Configuration unavailable. Dependent actions are disabled.",
+      ),
+    ).toHaveLength(3);
+    cleanup();
+    const next = fixture();
+    next.adapter.update = vi.fn(
+      async (update): Promise<ConfigurationCommit> => ({
+        resource: update.resource,
+        status: "committed",
+        revision: "new",
+        application: "apply_failed",
+        error: { code: "apply_failed" },
+        fields: [
+          {
+            applied_revision: null,
+            key: "audio.rio_volume",
+            application: "apply_failed",
+          },
+          {
+            applied_revision: null,
+            key: "dcs.auto_detect",
+            application: "restart_required",
+          },
+        ],
+      }),
+    );
+    render(<Host adapter={next.adapter} />);
+    await waitFor(() =>
+      expect(screen.getByLabelText("dcs.auto_detect")).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByText("Save Runtime settings"));
+    await waitFor(() =>
+      expect(screen.getByText("Saved. apply failed")).toBeTruthy(),
+    );
+    expect(screen.getByText("dcs.auto_detect: restart required")).toBeTruthy();
+  });
+  it("retains invalid draft and treats a lost save reply as unknown without replay", async () => {
+    const f = fixture();
+    render(<FrontendSettingsHost adapter={f.adapter} />);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Rio volume")).toBeTruthy(),
+    );
+    fireEvent.change(screen.getByLabelText("Rio volume"), {
+      target: { value: "200" },
+    });
+    expect(screen.getByText("Save Runtime settings")).toBeDisabled();
+    expect(f.current().audio.rio_volume).toBe(1);
+    expect(
+      (screen.getByLabelText("Rio volume") as HTMLInputElement).value,
+    ).toBe("200");
+    fireEvent.change(screen.getByLabelText("Rio volume"), {
+      target: { value: "70" },
+    });
+    fireEvent.click(screen.getByText("Save Runtime settings"));
+    expect(await screen.findByText("Saved. restart required")).toBeTruthy();
+    f.adapter.update = vi.fn().mockRejectedValue(new Error("disconnected"));
+    fireEvent.change(screen.getByLabelText("Rio volume"), {
+      target: { value: "80" },
+    });
+    fireEvent.click(screen.getByText("Save Runtime settings"));
+    await waitFor(() =>
+      expect(screen.getByText(/Save outcome unknown/)).toBeTruthy(),
+    );
+    expect(screen.queryByText("Saved. restart required")).toBeNull();
+    expect(
+      (screen.getByLabelText("Rio volume") as HTMLInputElement).value,
+    ).toBe("80");
+    expect(vi.mocked(f.adapter.update)).toHaveBeenCalledTimes(1);
+  });
+});

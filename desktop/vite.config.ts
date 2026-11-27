@@ -46,10 +46,39 @@ export default defineConfig(async () => ({
           next();
         });
       },
-      generateBundle() {
-        for (const id of this.getModuleIds()) {
-          if (/(?:^|\/)(?:preview|test-support)\//.test(id.replace(/\\/g, "/")))
-            this.error(`Preview module reached the production graph: ${id}`);
+      generateBundle(_options, bundle) {
+        const modules = Array.from(this.getModuleIds(), (id) =>
+          id.replace(/\\/g, "/"),
+        );
+        for (const id of modules) {
+          if (/(?:^|\/)(?:preview|test-support)\//.test(id)) {
+            this.error("Preview module reached the production graph: " + id);
+          }
+        }
+        for (const path of [
+          "/src/components/settings/RuntimeSettingsView.tsx",
+          "/src/components/DcsObservationScreen.tsx",
+        ]) {
+          if (!modules.some((id) => id.endsWith(path))) {
+            this.error(
+              "Product screen missing from the production graph: " + path,
+            );
+          }
+        }
+        const entries = [];
+        for (const output of Object.values(bundle)) {
+          if (output.type === "chunk" && output.isEntry)
+            entries.push(output.name);
+          if (/preview|scenario|fake/i.test(output.fileName)) {
+            this.error(
+              "Preview output in the production bundle: " + output.fileName,
+            );
+          }
+        }
+        if (entries.length !== 1 || entries[0] !== "index") {
+          this.error(
+            "Expected only the index entry, got: " + entries.join(", "),
+          );
         }
       },
     },

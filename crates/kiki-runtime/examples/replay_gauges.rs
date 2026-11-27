@@ -143,7 +143,8 @@ mod tests {
     fn replay_fixture() -> (CoreRuntime, WorldModel, u16) {
         let (tx, _) = mpsc::channel(8);
         let (overlay, _) = broadcast::channel(8);
-        let catalog = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        let catalog = std::env::current_dir()
+            .expect("test package directory")
             .join("../../third_party/dcs-bios/Scripts/DCS-BIOS/doc/json");
         let controls =
             kiki_dcs::dcs_bios::json_loader::load_aircraft_controls("F-14B", &catalog).unwrap();

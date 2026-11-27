@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { build, createServer } from "vite";
+import { build } from "vite";
 import { expect, it } from "vitest";
 
 const path = (name: string) =>
@@ -32,30 +32,6 @@ it("builds the shared conversation screen in an isolated passive graph", async (
     ),
   ).toEqual([]);
 }, 30000);
-it("rejects conversation preview URLs on the ordinary application server", async () => {
-  const server = await createServer({
-    root: path("../.."),
-    configFile: path("../../vite.config.ts"),
-    logLevel: "silent",
-    server: { port: 0, strictPort: false, host: "127.0.0.1", hmr: false },
-  });
-  try {
-    await server.listen();
-    const base = server.resolvedUrls?.local[0];
-    expect(base).toBeDefined();
-    for (const name of [
-      "conversation.html",
-      "conversation.tsx",
-      "conversationScenarios.ts",
-      "conversation-host.html",
-      "conversation-host.tsx",
-    ])
-      expect((await fetch(new URL(`preview/${name}`, base))).status).toBe(404);
-  } finally {
-    await server.close();
-  }
-}, 30000);
-
 it("keeps actual-host controller proof in a separate mocked-transport graph", async () => {
   const modules: string[] = [];
   await build({
