@@ -67,6 +67,7 @@ const fixture = vi.hoisted(() => ({
   ownedEvent: (_event: OwnedAudioEvent) => {},
   transcripts: [] as string[],
 }));
+const providerSockets = new EventEmitter();
 
 vi.mock("ws", async (importOriginal) => {
   const actual = await importOriginal<typeof import("ws")>();
@@ -76,6 +77,7 @@ vi.mock("ws", async (importOriginal) => {
       if (String(address).startsWith("wss://api.x.ai/v1/realtime")) {
         const socket = new ControlledProviderSocket();
         fixture.providerSocket = socket;
+        providerSockets.emit("created", socket);
         return socket;
       }
       return new actual.default(address);
@@ -84,6 +86,23 @@ vi.mock("ws", async (importOriginal) => {
   );
 
   return { ...actual, default: FixtureWebSocket };
+});
+
+vi.mock("../../src/transport/reconnect-backoff", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../src/transport/reconnect-backoff")
+    >();
+  class ImmediateReconnectBackoff extends actual.ReconnectBackoff {
+    constructor(
+      options?: ConstructorParameters<typeof actual.ReconnectBackoff>[0],
+    ) {
+      // Backoff duration and jitter are covered by the scheduler unit tests.
+      // Keep this retry asynchronous and leave actual socket timers alone.
+      super({ ...options, baseMs: 0 });
+    }
+  }
+  return { ...actual, ReconnectBackoff: ImmediateReconnectBackoff };
 });
 
 vi.mock("../../src/transport/audio-ws", async (importOriginal) => {
@@ -255,6 +274,17 @@ async function openClient(url: string): Promise<import("ws").default> {
     client.once("open", () => resolveClient(client));
     client.once("error", rejectClient);
   });
+}
+
+async function waitForProviderReplacement(
+  previous: ControlledProviderSocket,
+): Promise<ControlledProviderSocket> {
+  const current = fixture.providerSocket;
+  if (current && current !== previous) return current;
+  const [replacement] = await once(providerSockets, "created", {
+    signal: AbortSignal.timeout(6_000),
+  });
+  return replacement;
 }
 
 function send(
@@ -622,11 +652,7 @@ test.each([
     await release();
     expect(eventsOf("conversation.item.truncate", provider)).toHaveLength(0);
     expect(eventsOf("input_audio_buffer.commit", provider)).toHaveLength(1);
-    await vi.waitFor(() => expect(fixture.providerSocket).not.toBe(provider), {
-      timeout: 6_000,
-    });
-    const replacement = fixture.providerSocket;
-    if (!replacement) throw new Error("Missing recovery socket");
+    const replacement = await waitForProviderReplacement(provider);
     replacement.open();
     await vi.waitFor(() =>
       expect(
@@ -683,11 +709,7 @@ test.each([
     await release();
     expect(eventsOf("input_audio_buffer.append", provider)).toHaveLength(1);
     expect(eventsOf("input_audio_buffer.commit", provider)).toHaveLength(1);
-    await vi.waitFor(() => expect(fixture.providerSocket).not.toBe(provider), {
-      timeout: 6000,
-    });
-    const replacement = fixture.providerSocket;
-    if (!replacement) throw new Error("Missing recovery socket");
+    const replacement = await waitForProviderReplacement(provider);
     replacement.open();
     await vi.waitFor(() =>
       expect(
@@ -809,13 +831,9 @@ test.each([
     type: "conversation.item.added",
     item: { id: "audio-2", type: "message", role: "assistant" },
   });
-  await vi.waitFor(() => expect(fixture.providerSocket).not.toBe(provider), {
-    timeout: 6000,
-  });
+  const replacement = await waitForProviderReplacement(provider);
   expect(eventsOf("input_audio_buffer.commit", provider)).toHaveLength(1);
   expect(eventsOf("input_audio_buffer.append", provider)).toHaveLength(1);
-  const replacement = fixture.providerSocket;
-  if (!replacement) throw new Error("Missing recovery socket");
   replacement.open();
   await vi.waitFor(() =>
     expect(

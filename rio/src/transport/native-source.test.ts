@@ -17,6 +17,24 @@ import { configuredProvider } from "../conversation/config";
 import { RioCoordinator } from "../coordinator/coordinator";
 import { selectServiceComposition } from "./native-source";
 
+const rioRoot = path.resolve(__dirname, "../..");
+const usePrebuiltEntrypoint =
+  process.env.KIKI_RIO_USE_PREBUILT_ENTRYPOINT === "1";
+const entrypoint = usePrebuiltEntrypoint ? "dist/index.js" : "src/index.ts";
+if (usePrebuiltEntrypoint && !existsSync(path.join(rioRoot, entrypoint))) {
+  throw new Error(
+    "Missing prebuilt Rio entrypoint. Run npm run build in rio before testing.",
+  );
+}
+
+function entrypointArgs(preload?: string) {
+  return [
+    ...(usePrebuiltEntrypoint ? [] : ["-r", "ts-node/register"]),
+    ...(preload ? ["-r", preload] : []),
+    entrypoint,
+  ];
+}
+
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
@@ -125,22 +143,18 @@ it.each([
     const root = mkdtempSync(path.join(tmpdir(), "kiki-reject-"));
     cleanup.push(() => rmSync(root, { recursive: true, force: true }));
     const app = path.join(root, "unallocated");
-    const child = spawn(
-      process.execPath,
-      ["-r", "ts-node/register", "src/index.ts"],
-      {
-        cwd: path.resolve(__dirname, "../.."),
-        env: {
-          ...process.env,
-          KIKI_DATA_DIR: app,
-          RIO_CLOUD_SOURCE: source,
-          RIO_PROVIDER: provider,
-          RIO_CONVERSATION_MODE: mode,
-          RIO_CODEX_AUTH_PATH: "/definitely/missing/private.json",
-        },
-        stdio: "pipe",
+    const child = spawn(process.execPath, entrypointArgs(), {
+      cwd: rioRoot,
+      env: {
+        ...process.env,
+        KIKI_DATA_DIR: app,
+        RIO_CLOUD_SOURCE: source,
+        RIO_PROVIDER: provider,
+        RIO_CONVERSATION_MODE: mode,
+        RIO_CODEX_AUTH_PATH: "/definitely/missing/private.json",
       },
-    );
+      stdio: "pipe",
+    });
     let diagnostics = "";
     child.stdout.on("data", (bytes) => {
       diagnostics += bytes.toString();
@@ -249,25 +263,21 @@ it.skipIf(process.platform !== "darwin")(
     );
     const root = mkdtempSync("/private/tmp/kiki-compose-");
     cleanup.push(() => rmSync(root, { recursive: true, force: true }));
-    const child = spawn(
-      process.execPath,
-      ["-r", "ts-node/register", "src/index.ts"],
-      {
-        cwd: path.resolve(__dirname, "../.."),
-        env: {
-          ...process.env,
-          KIKI_DATA_DIR: root,
-          KIKI_IPC_TOKEN: "fixture",
-          RIO_CLOUD_SOURCE: "kiki_frontend",
-          RIO_PROVIDER: "deterministic",
-          CORE_WS_URL: core.coreUrl,
-          CORE_HTTP_URL: "http://127.0.0.1:1",
-          CORE_AUDIO_WS_URL: core.audioUrl,
-          AUDIO_WS_PORT: String((pcm.address() as net.AddressInfo).port),
-        },
-        stdio: "pipe",
+    const child = spawn(process.execPath, entrypointArgs(), {
+      cwd: rioRoot,
+      env: {
+        ...process.env,
+        KIKI_DATA_DIR: root,
+        KIKI_IPC_TOKEN: "fixture",
+        RIO_CLOUD_SOURCE: "kiki_frontend",
+        RIO_PROVIDER: "deterministic",
+        CORE_WS_URL: core.coreUrl,
+        CORE_HTTP_URL: "http://127.0.0.1:1",
+        CORE_AUDIO_WS_URL: core.audioUrl,
+        AUDIO_WS_PORT: String((pcm.address() as net.AddressInfo).port),
       },
-    );
+      stdio: "pipe",
+    });
     let diagnostics = "";
     child.stdout.on("data", (bytes) => {
       diagnostics += bytes.toString();
@@ -378,36 +388,32 @@ if (process.platform === "win32") {
 }
 `,
       );
-      const child = spawn(
-        process.execPath,
-        ["-r", "ts-node/register", "-r", guard, "src/index.ts"],
-        {
-          cwd: path.resolve(__dirname, "../.."),
-          env: {
-            ...process.env,
-            KIKI_DATA_DIR: root,
-            KIKI_IPC_TOKEN: "must-not-read",
-            RIO_CONVERSATION_MODE: "general",
-            RIO_CLOUD_SOURCE: selector,
-            LOG_LEVEL: "info",
-            RIO_PROVIDER: "deterministic",
-            RIO_CLIENT_TRANSPORT: transport,
-            ...(transport === "tcp"
-              ? { RIO_REMOTE_LISTEN: `127.0.0.1:${port}` }
-              : {}),
-            CORE_WS_URL: "ws://127.0.0.1:1",
-            CORE_HTTP_URL: "http://127.0.0.1:1",
-            CORE_AUDIO_WS_URL: "ws://127.0.0.1:1",
-            AUDIO_WS_PORT: "invalid-unused",
-          },
-          stdio: [
-            "pipe",
-            "pipe",
-            "pipe",
-            process.platform === "win32" ? "ipc" : "ignore",
-          ],
+      const child = spawn(process.execPath, entrypointArgs(guard), {
+        cwd: rioRoot,
+        env: {
+          ...process.env,
+          KIKI_DATA_DIR: root,
+          KIKI_IPC_TOKEN: "must-not-read",
+          RIO_CONVERSATION_MODE: "general",
+          RIO_CLOUD_SOURCE: selector,
+          LOG_LEVEL: "info",
+          RIO_PROVIDER: "deterministic",
+          RIO_CLIENT_TRANSPORT: transport,
+          ...(transport === "tcp"
+            ? { RIO_REMOTE_LISTEN: `127.0.0.1:${port}` }
+            : {}),
+          CORE_WS_URL: "ws://127.0.0.1:1",
+          CORE_HTTP_URL: "http://127.0.0.1:1",
+          CORE_AUDIO_WS_URL: "ws://127.0.0.1:1",
+          AUDIO_WS_PORT: "invalid-unused",
         },
-      );
+        stdio: [
+          "pipe",
+          "pipe",
+          "pipe",
+          process.platform === "win32" ? "ipc" : "ignore",
+        ],
+      });
       let diagnostics = "";
       if (!child.stdout || !child.stderr)
         throw new Error("Expected piped child output");
