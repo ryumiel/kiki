@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const cargoTimings = require("../../scripts/cargo-timings.cjs");
 const { verifyFixtureArtifact } = require("./unified-state-artifact.cjs");
 
 const repositoryRoot = path.resolve(__dirname, "../..");
@@ -75,7 +76,7 @@ const prepareUnifiedStateFixture = ({
 
   let result;
   try {
-    result = runCommand("cargo", generatorArgs, {
+    result = runCommand("cargo", cargoTimings(generatorArgs, env), {
       cwd: repositoryRoot,
       stdio: "inherit",
     });

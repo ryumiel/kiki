@@ -862,6 +862,28 @@ target directory and its existing portable test invocation. If an earlier
 required step fails, later build and test steps are skipped; failure-reporting
 steps with `always()` can still run.
 
+### Ordinary validation timings
+
+Run `node scripts/ci-timings.mjs RUN_ID` with an authenticated GitHub CLI to
+read ordinary CI job and step timestamps. Job queue time uses job creation to
+job start. The report identifies all direct Code Gate prerequisites tied for
+last completion, the interval from that completion to gate start, and total
+elapsed time from run creation to gate completion. Skipped jobs have no measured
+execution time. After a partial rerun, jobs can come from different attempts
+and total elapsed time still starts at the original run's creation.
+
+Ordinary Cargo builds, tests and Clippy use `--timings`. The Windows setup,
+Linux Rust, Linux fixture-build and Rio peer-build diagnostics retain Cargo
+HTML reports and linker observation files. Use the existing Cargo logs for
+compilation completion and per-harness time, and the existing sccache output
+for hit and miss counts. The linker files record elapsed time and exit status
+for the process that invokes `lld-link` on Windows or the complete `cc`
+driver on Linux and macOS. Their start timestamps can be matched to an Actions
+step. A ready observation with no invocation files means none were observed.
+An unavailable observation or missing artifact provides no invocation evidence.
+Custom absolute linker paths may bypass the default PATH observer. Ordinary CI
+currently runs Windows and Linux. macOS qualification remains separate.
+
 ### Windows runner selection and diagnostics
 
 Ordinary Windows Checks use the same commands and Code Gate result on both runners.

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import cargoTimings from "../cargo-timings.cjs";
 import { runInjector } from "./inject-tsrs-imports.js";
 import { runStaged } from "./staging.js";
 
@@ -33,7 +34,7 @@ export function exportRust(
     "--",
     "--nocapture",
   ];
-  run("cargo", args, {
+  run("cargo", cargoTimings(args), {
     cwd: root,
     stdio: "inherit",
     env: { ...process.env, KIKI_TSRS_STAGE_PARENT: parent },

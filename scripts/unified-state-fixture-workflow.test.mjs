@@ -103,7 +103,7 @@ test("only existing routine compiler jobs install caching before their compiler 
   for (const [, id, body] of cached) {
     const compiler =
       id === "linux-rust"
-        ? "cargo test --locked -p kiki-api -p kiki-dcs -p kiki-test-util"
+        ? "cargo test --timings --locked -p kiki-api -p kiki-dcs -p kiki-test-util"
         : id === "unified-state-fixture"
           ? "node rio/scripts/unified-state-artifact.cjs produce"
           : "node rio/scripts/prepare-core-peer.cjs";

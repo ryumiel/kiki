@@ -763,7 +763,7 @@ test("manual platforms cannot be selected or invoked by ordinary CI", () => {
   assert.equal(CODE_JOBS.length, 9);
   assert.match(
     ci,
-    /cargo test --locked --workspace --exclude kiki-api --exclude kiki-dcs --exclude kiki-test-util --exclude kiki-core --verbose/,
+    /cargo test --timings --locked --workspace --exclude kiki-api --exclude kiki-dcs --exclude kiki-test-util --exclude kiki-core --verbose/,
   );
   const beforeCheckout = ci
     .split("  rust:\n")[1]
@@ -1051,7 +1051,7 @@ test("ordinary Rust migration preserves full local Windows validation", () => {
   assert.match(linux, /runs-on: ubuntu-latest/);
   assert.match(
     linux,
-    /cargo test --locked -p kiki-api -p kiki-dcs -p kiki-test-util -p kiki-core --verbose --message-format=json/,
+    /cargo test --timings --locked -p kiki-api -p kiki-dcs -p kiki-test-util -p kiki-core --verbose --message-format=json/,
   );
   assert.doesNotMatch(linux, /--no-default-features|--lib\b/);
   assert.match(
@@ -1063,7 +1063,7 @@ test("ordinary Rust migration preserves full local Windows validation", () => {
     .split("  unified-state-fixture:\n")[0];
   assert.match(
     windows,
-    /^ {8}run: cargo test --locked -p kiki-core --verbose$/m,
+    /^ {8}run: cargo test --timings --locked -p kiki-core --verbose$/m,
   );
   assert.doesNotMatch(
     windows,
@@ -1072,16 +1072,21 @@ test("ordinary Rust migration preserves full local Windows validation", () => {
   const scripts = JSON.parse(
     readFileSync(new URL("../package.json", import.meta.url), "utf8"),
   ).scripts;
-  assert.match(
-    scripts["validate:local"],
-    /cargo test --locked --workspace(?: &&|$)/,
+  assert.equal(scripts["validate:local"], "node scripts/validate-local.mjs");
+  const local = readFileSync(
+    new URL("./validate-local.mjs", import.meta.url),
+    "utf8",
   );
-  assert.match(scripts["validate:local"], /npm run lint:rust/);
+  assert.match(local, /\["cargo", "test", "--locked", "--workspace"\]/);
+  assert.match(
+    local,
+    /"clippy",\s*"--locked",\s*"--workspace",\s*"--all-targets",\s*"--",\s*"-D",\s*"warnings"/,
+  );
   assert.equal(
     scripts["lint:rust"],
     "cargo clippy --locked --workspace --all-targets -- -D warnings",
   );
-  assert.doesNotMatch(scripts["validate:local"], /--exclude/);
+  assert.doesNotMatch(local, /--exclude/);
 });
 
 test("limited CI debug and cache frames are scoped before ordinary Rust setup", () => {
@@ -1154,7 +1159,7 @@ test("Windows Rust builds and native checks agree on the shared output", () => {
   assert.ok(desktopLink >= 0);
   assert.match(
     steps[desktopLink],
-    /run: cargo build --locked -p kiki-desktop --bins\n/,
+    /run: cargo build --timings --locked -p kiki-desktop --bins\n/,
   );
   const roles = steps[desktopLink + 1];
   assert.match(roles, /^name: Check Desktop binary roles\n/);

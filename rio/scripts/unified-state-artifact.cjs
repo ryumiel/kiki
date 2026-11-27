@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const cargoTimings = require("../../scripts/cargo-timings.cjs");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { execFileSync, spawnSync } = require("node:child_process");
@@ -180,7 +181,7 @@ function produceFixtureArtifact({
     release = declaredRust(root);
   fs.rmSync(path.join(root, payloadPath), { force: true });
   fs.rmSync(path.join(root, provenancePath), { force: true });
-  const result = run("cargo", generatorArgs, {
+  const result = run("cargo", cargoTimings(generatorArgs, env), {
     cwd: root,
     env,
     encoding: "utf8",
