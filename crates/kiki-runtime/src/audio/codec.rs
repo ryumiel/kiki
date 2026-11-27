@@ -97,3 +97,48 @@ where
 
     Ok(bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ogg::writing::{PacketWriteEndInfo, PacketWriter};
+    use std::io::Cursor;
+
+    #[test]
+    fn decodes_one_mono_opus_packet_and_discards_pre_skip() {
+        const PRE_SKIP: u16 = 312;
+        const PACKET_FRAMES: usize = 960;
+        let mut head = b"OpusHead\x01\x01".to_vec();
+        head.extend_from_slice(&PRE_SKIP.to_le_bytes());
+        head.extend_from_slice(&48_000u32.to_le_bytes());
+        head.extend_from_slice(&[0, 0, 0]); // Output gain and channel mapping family.
+
+        let mut ogg = PacketWriter::new(Vec::new());
+        ogg.write_packet(head, 1, PacketWriteEndInfo::EndPage, 0)
+            .unwrap();
+        ogg.write_packet(
+            &b"OpusTags\0\0\0\0\0\0\0\0"[..],
+            1,
+            PacketWriteEndInfo::EndPage,
+            0,
+        )
+        .unwrap();
+        // One 20 ms Opus silence packet at 48 kHz.
+        ogg.write_packet(
+            &[0xf8, 0xff, 0xfe][..],
+            1,
+            PacketWriteEndInfo::EndStream,
+            PACKET_FRAMES as u64,
+        )
+        .unwrap();
+
+        let pcm = decode_ogg_opus_pcm16_mono_48khz(Cursor::new(ogg.into_inner())).unwrap();
+        assert_eq!(pcm.len(), (PACKET_FRAMES - usize::from(PRE_SKIP)) * 2);
+    }
+
+    #[test]
+    fn rejects_non_ogg_input() {
+        let result = decode_ogg_opus_pcm16_mono_48khz(Cursor::new(b"not an Ogg stream"));
+        assert!(matches!(result, Err(AudioError::Decode(_))), "{result:?}");
+    }
+}

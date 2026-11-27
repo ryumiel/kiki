@@ -646,23 +646,35 @@ mod tests {
         thread::scope(|scope| {
             for (id, bytes) in SAMPLES {
                 scope.spawn(move || {
-                    let pcm = decode_ogg_opus_pcm16_mono_48khz(Cursor::new(bytes)).unwrap();
-                    assert!(!pcm.is_empty(), "{id}");
-                    for rate in [24_000, 44_100, 48_000, 96_000] {
-                        let output = resample(&pcm, rate).unwrap();
-                        assert_eq!(
-                            output.len(),
-                            ((pcm.len() / 2) as u64 * rate as u64).div_ceil(SOURCE_RATE as u64)
-                                as usize
-                        );
-                        assert!(
-                            output.iter().any(|value| value.abs() > 0.001),
-                            "{id} {rate}"
-                        );
-                    }
+                    let pcm = decode_ogg_opus_pcm16_mono_48khz(Cursor::new(bytes))
+                        .unwrap_or_else(|error| panic!("{id}: {error}"));
+                    assert!(!pcm.is_empty(), "{id} decoded to empty PCM");
+                    assert!(
+                        pcm.as_chunks::<2>()
+                            .0
+                            .iter()
+                            .any(|sample| i16::from_le_bytes(*sample).unsigned_abs() > 32),
+                        "{id} decoded to silent PCM"
+                    );
                 });
             }
         });
+    }
+
+    #[test]
+    fn resample_preserves_length_and_the_last_partial_block() {
+        // Silence for one full block makes the final sample the only signal.
+        let mut pcm = vec![0; 960 * 2];
+        pcm.extend_from_slice(&i16::MAX.to_le_bytes());
+        for (rate, expected_frames) in [(24_000, 481), (44_100, 883), (48_000, 961), (96_000, 1922)]
+        {
+            let output = resample(&pcm, rate).unwrap();
+            assert_eq!(output.len(), expected_frames, "{rate} Hz");
+            assert!(
+                output.iter().any(|sample| sample.abs() > 0.001),
+                "{rate} Hz lost the final sample"
+            );
+        }
         assert!(resample(&[0], 44_100).is_err());
         assert!(resample(&[0, 0], 0).is_err());
     }

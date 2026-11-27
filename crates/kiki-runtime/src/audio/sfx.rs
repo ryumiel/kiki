@@ -229,98 +229,50 @@ mod tests {
     }
 
     #[test]
-    fn sfx_bank_load_all_three_files() {
-        let bank = SfxBank::load(&sfx_dir(), 48_000);
-        assert!(bank.is_ok());
-    }
-
-    #[test]
-    fn sfx_bank_get_ptt_pushed_returns_buffer() {
-        let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
-        let buf = bank.get(SfxId::PttPushed);
-        assert!(buf.is_some());
-        assert!(!buf.unwrap().is_empty());
-    }
-
-    #[test]
-    fn sfx_bank_get_ptt_released_returns_buffer() {
-        let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
-        let buf = bank.get(SfxId::PttReleased);
-        assert!(buf.is_some());
-        assert!(!buf.unwrap().is_empty());
-    }
-
-    #[test]
-    fn sfx_bank_get_error_returns_buffer() {
-        let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
-        let buf = bank.get(SfxId::Error);
-        assert!(buf.is_some());
-        assert!(!buf.unwrap().is_empty());
-    }
-
-    #[test]
-    fn sfx_bank_get_confirmed_returns_buffer() {
-        let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
-        let buf = bank.get(SfxId::Confirmed);
-        assert!(buf.is_some());
-        assert!(!buf.unwrap().is_empty());
-    }
-
-    #[test]
-    fn sfx_bank_get_earcon_confirmed_returns_buffer() {
-        let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
-        let buf = bank.get(SfxId::EarconConfirmed);
-        assert!(buf.is_some());
-        assert!(!buf.unwrap().is_empty());
-    }
-
-    #[test]
-    fn sfx_bank_get_earcon_blocked_returns_buffer() {
-        let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
-        let buf = bank.get(SfxId::EarconBlocked);
-        assert!(buf.is_some());
-        assert!(!buf.unwrap().is_empty());
-    }
-
-    #[test]
-    fn sfx_bank_get_earcon_warning_returns_buffer() {
-        let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
-        let buf = bank.get(SfxId::EarconWarning);
-        assert!(buf.is_some());
-        assert!(!buf.unwrap().is_empty());
-    }
-
-    #[test]
-    fn sfx_bank_earcon_buffers_under_100ms() {
-        let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap();
-        let max_samples = 4800; // 100ms at 48kHz
-        for id in [
-            SfxId::EarconConfirmed,
-            SfxId::EarconBlocked,
-            SfxId::EarconWarning,
+    fn sfx_bank_decodes_every_asset_and_keeps_earcons_within_100ms() {
+        let bank = SfxBank::load(&sfx_dir(), 48_000).unwrap_or_else(|error| panic!("{error:#}"));
+        for (id, max_frames) in [
+            (SfxId::PttPushed, None),
+            (SfxId::PttReleased, None),
+            (SfxId::Error, None),
+            (SfxId::Confirmed, None),
+            (SfxId::EarconConfirmed, Some(4800)),
+            (SfxId::EarconBlocked, Some(4800)),
+            (SfxId::EarconWarning, Some(4800)),
         ] {
-            let buf = bank.get(id).unwrap();
-            assert!(
-                buf.len() <= max_samples,
-                "{:?} buffer has {} samples (>{} limit)",
-                id,
-                buf.len(),
-                max_samples
-            );
+            let pcm = bank.get(id).unwrap_or_else(|| panic!("{id:?} is missing"));
+            assert!(!pcm.is_empty(), "{id:?} decoded to empty PCM");
+            if let Some(max_frames) = max_frames {
+                assert!(
+                    pcm.len() <= max_frames,
+                    "{id:?} has {} frames (limit {max_frames})",
+                    pcm.len()
+                );
+            }
         }
     }
 
     #[test]
-    fn sfx_bank_load_nonexistent_dir_returns_error() {
-        let result = SfxBank::load(Path::new("/nonexistent/path"), 48_000);
-        assert!(result.is_err());
+    fn sfx_bank_reports_the_missing_effect_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let Err(AudioError::SfxIo { path, source }) = SfxBank::load(dir.path(), 48_000) else {
+            panic!("expected a missing sound effect file");
+        };
+        assert_eq!(path, dir.path().join("ptt_pushed.opus"));
+        assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
     }
 
     #[test]
     fn resample_helper_changes_sample_count() {
-        let pcm16 = vec![0u8; 960]; // 480 samples at 48kHz (2 bytes per sample)
+        // Supply one complete 20 ms input block to exercise the sinc conversion.
+        let pcm16 = 10_000i16.to_le_bytes().repeat(960);
         let resampled = resample_to_device_rate(&pcm16, 48_000, 44_100);
-        let expected_samples = (480.0 * 44_100.0 / 48_000.0) as usize;
-        assert!((resampled.len() as i32 - expected_samples as i32).abs() < 50);
+        // Nominally 882 frames at 44.1 kHz, minus the initial filter delay.
+        assert!(
+            (882 - 256..=882).contains(&resampled.len()),
+            "{} frames",
+            resampled.len()
+        );
+        assert!(resampled.iter().any(|sample| sample.abs() > 0.001));
     }
 }
