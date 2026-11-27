@@ -144,6 +144,8 @@ struct Playback {
     progress: watch::Receiver<Progress>,
     worker: Option<tokio::task::JoinHandle<Retirement>>,
     retirement: Option<Retirement>,
+    #[cfg(test)]
+    first_submission_observed: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 impl Playback {
@@ -157,6 +159,8 @@ impl Playback {
             progress,
             worker: None,
             retirement: None,
+            #[cfg(test)]
+            first_submission_observed: None,
         }
     }
 }
@@ -171,8 +175,18 @@ impl TemporaryDevice for Playback {
         let bytes = self.bytes;
         let (progress, receiver) = watch::channel(Progress::Starting);
         self.progress = receiver;
+        #[cfg(test)]
+        let first_submission_observed = self.first_submission_observed.take();
         self.worker = Some(tokio::task::spawn_blocking(move || {
-            run(selected, bytes, activation, cancel, progress)
+            run(
+                selected,
+                bytes,
+                activation,
+                cancel,
+                progress,
+                #[cfg(test)]
+                first_submission_observed,
+            )
         }));
         Box::pin(async {
             let ready = self
@@ -245,6 +259,7 @@ fn run(
     activation: TemporaryActivation,
     cancel: Arc<AtomicBool>,
     progress: watch::Sender<Progress>,
+    #[cfg(test)] mut first_submission_observed: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Retirement {
     let SelectedSampleOutput { claim, output } = selected;
     let mut mixer = None;
@@ -270,6 +285,8 @@ fn run(
         let samples = resample(&pcm, feed.rate)?;
         let owner = activation.activate(|| feed.begin())??;
         contribution = Some((feed.clone(), owner));
+        #[cfg(test)]
+        let submitted = std::cell::Cell::new(false);
         let mut running = false;
         let mut observe_start = || {
             // Startup may be waiting on a stalled native callback. Observe
@@ -282,12 +299,23 @@ fn run(
                 running = true;
                 progress.send_replace(Progress::Running);
             }
+            #[cfg(test)]
+            if submitted.get() {
+                // Report the observation after the native-start check above.
+                if let Some(observed) = first_submission_observed.take() {
+                    let _ = observed.send(());
+                }
+            }
             Ok(())
         };
         let mut offset = 0;
         while offset < samples.len() {
             observe_start()?;
             let written = feed.write(owner, &samples[offset..])?;
+            #[cfg(test)]
+            if written > 0 {
+                submitted.set(true);
+            }
             offset += written;
             if written == 0 {
                 thread::sleep(POLL);
@@ -453,36 +481,35 @@ mod tests {
     #[serial_test::serial(sample_decode_and_callback)]
     async fn sample_start_remains_pending_until_its_output_callback_consumes_a_frame() {
         let (mixer, mut playback, _claims, flight) = fixture();
+        let (notify, observed) = tokio::sync::oneshot::channel();
+        playback.first_submission_observed = Some(notify);
         let (activation, revoke) =
             crate::application::settings_session::temporary_activation_fixture(
                 Duration::from_secs(30),
             );
         let mut startup = playback.start(activation);
-        let premature = tokio::time::timeout(Duration::from_secs(1), &mut startup)
+        let observed = tokio::time::timeout(Duration::from_secs(3), observed)
             .await
-            .is_ok();
-        if !premature {
-            tokio::time::timeout(Duration::from_secs(3), async {
-                loop {
-                    if let std::task::Poll::Ready(result) = futures_util::poll!(&mut startup) {
-                        break result;
-                    }
-                    mixer.mix_for_test(128);
-                    tokio::time::sleep(POLL).await;
-                }
-            })
-            .await
-            .unwrap()
-            .unwrap();
-        }
+            .is_ok_and(|signal| signal.is_ok());
+        let pending = observed && futures_util::poll!(&mut startup).is_pending();
+        let started = if pending {
+            mixer.mix_for_test(128);
+            tokio::time::timeout(Duration::from_secs(3), &mut startup)
+                .await
+                .is_ok_and(|result| result.is_ok())
+        } else {
+            false
+        };
         drop(startup);
         revoke();
         cleanup_with_callbacks(&mixer, &mut playback).await;
         flight.finish(true);
         assert!(
-            !premature,
-            "logical submission is not a native-start receipt"
+            observed,
+            "worker must observe startup after submitting a frame"
         );
+        assert!(pending, "logical submission is not a native-start receipt");
+        assert!(started, "the first callback must complete startup");
     }
 
     #[tokio::test]
