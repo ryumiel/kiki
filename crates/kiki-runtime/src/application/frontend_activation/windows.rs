@@ -144,15 +144,24 @@ mod tests {
             return;
         }
         if std::env::var_os("KIKI_FRONTEND_TEST_SECONDARY").is_some() {
-            let result = claim_names_after_corroboration(&custody, &show, || {
-                signal(std::path::Path::new(&root).join("corroborated"), b"yes").unwrap();
-                let deadline = Instant::now() + Duration::from_secs(10);
-                while !std::path::Path::new(&root).join("continue").exists()
-                    && Instant::now() < deadline
-                {
-                    std::thread::sleep(POLL);
-                }
-            });
+            let result = claim_names_with_custody(
+                &custody,
+                &show,
+                || {
+                    signal(std::path::Path::new(&root).join("corroborated"), b"yes").unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while !std::path::Path::new(&root).join("continue").exists() {
+                        assert!(Instant::now() < deadline, "parent did not release custody");
+                        std::thread::sleep(POLL);
+                    }
+                },
+                native::Pipe::claim,
+                native::tick,
+                |name, deadline| {
+                    // The parent retired the listener before releasing this child.
+                    notify_until(name, deadline.min(native::tick().saturating_add(250)))
+                },
+            );
             assert!(matches!(
                 result,
                 Admission::Unproven(Failure::ShowUnconfirmed)
@@ -857,14 +866,25 @@ mod tests {
             let (custody, show, barrier) = (custody.clone(), show.clone(), barrier.clone());
             callers.push(std::thread::spawn(move || {
                 barrier.wait();
-                claim_names(&custody, &show)
+                match claim_names(&custody, &show) {
+                    Admission::Primary(mut guard) => {
+                        assert!(guard.set_show_dispatcher(|request| {
+                            std::thread::spawn(move || request.run(|| true));
+                            true
+                        }));
+                        Admission::Primary(guard)
+                    }
+                    admission => admission,
+                }
             }));
         }
         barrier.wait();
         let mut primary = None;
         for caller in callers {
-            if let Admission::Primary(guard) = caller.join().unwrap() {
-                assert!(primary.replace(guard).is_none());
+            match caller.join().unwrap() {
+                Admission::Primary(guard) => assert!(primary.replace(guard).is_none()),
+                Admission::ActivatedExisting => (),
+                _ => panic!("competing claimant did not activate the primary"),
             }
         }
         primary.expect("one primary").finish().await.unwrap();

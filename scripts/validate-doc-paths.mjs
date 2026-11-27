@@ -90,15 +90,13 @@ function legacyEligible(ref) {
 const walk = walkMarkdownTree;
 function contained(root, candidate) {
   try {
-    const relative = path.relative(
-      fs.realpathSync(root),
-      fs.realpathSync(candidate),
-    );
+    const resolved = fs.realpathSync(candidate);
+    const relative = path.relative(fs.realpathSync(root), resolved);
     return relative === ".." ||
       relative.startsWith(`..${path.sep}`) ||
       path.isAbsolute(relative)
       ? null
-      : fs.realpathSync(candidate);
+      : resolved;
   } catch {
     return null;
   }
@@ -222,6 +220,7 @@ function advisory(list, rel, line, kind, message) {
 }
 
 export function analyzeDocPaths(root = DEFAULT_ROOT) {
+  const headingsByFile = new Map();
   const listed = trackedPaths(root);
   const blocking = [];
   const advisories = Array.isArray(listed)
@@ -412,7 +411,11 @@ export function analyzeDocPaths(root = DEFAULT_ROOT) {
           fragmentTarget.endsWith(".md") &&
           !(() => {
             try {
-              const targetHeadings = headingSlugs(fragmentTarget);
+              let targetHeadings = headingsByFile.get(fragmentTarget);
+              if (!targetHeadings) {
+                targetHeadings = headingSlugs(fragmentTarget);
+                headingsByFile.set(fragmentTarget, targetHeadings);
+              }
               if (targetHeadings.headings.has(fragment)) return true;
               if (targetHeadings.hasRawHtml) {
                 advisory(

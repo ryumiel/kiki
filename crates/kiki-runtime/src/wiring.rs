@@ -2375,7 +2375,6 @@ mod tests {
         AudioChunk, RecognitionOutcome, RecognizerBackend, SessionConfig, SessionHandle,
         SpeechError,
     };
-    use kiki_test_util::env::EnvVarGuard;
     use std::sync::mpsc as std_mpsc;
     use std::sync::Mutex as StdMutex;
 
@@ -4595,14 +4594,13 @@ mod tests {
     // or any helper they call), this test fails because the fresh env read
     // would overwrite the distinctive `http_port` we threaded in.
     //
-    // The test sets `CORE_HTTP_PORT` in the process env to a boundary value
+    // The test sets `CORE_HTTP_PORT` in a child process to a boundary value
     // different from the distinctive threaded value, so any re-resolve path
     // would reliably produce the env value, not the threaded one. The test
     // targets `build_stage_bootstrap` directly because it is the exact seam
     // where the deleted internal resolve previously lived; the threaded
     // `NetworkConfig` must reach `BootstrapStageOutputs.network` untouched.
     #[test]
-    #[serial_test::serial]
     fn build_stage_bootstrap_threads_network_without_re_resolving_env() {
         // Distinctive threaded port: far from any registered default so a
         // re-resolve would overwrite it with `ENV_HTTP_PORT` below.
@@ -4611,11 +4609,38 @@ mod tests {
         // re-resolve path reads process env, the threaded port would be
         // clobbered to this value.
         const ENV_HTTP_PORT: &str = "65535";
-
-        // RAII-scoped override: `CORE_HTTP_PORT` is restored on drop even
-        // if an assertion panics below, so a regression here cannot leak
-        // env state into later tests in this crate.
-        let _env_guard = EnvVarGuard::set("CORE_HTTP_PORT", ENV_HTTP_PORT);
+        const CHILD: &str = "KIKI_TEST_BOOTSTRAP_NETWORK_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "wiring::tests::build_stage_bootstrap_threads_network_without_re_resolving_env",
+                ])
+                .env(CHILD, "1")
+                .env("CORE_HTTP_PORT", ENV_HTTP_PORT)
+                .kill_on_drop(true);
+            let output = test_runtime().block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(10), command.output())
+                    .await
+                    .expect("bootstrap network child timed out")
+                    .expect("could not run bootstrap network child")
+            });
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success()
+                    && stdout
+                        .lines()
+                        .any(|line| line.starts_with("test result: ok. 1 passed;")),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr),
+            );
+            return;
+        }
+        assert_eq!(
+            std::env::var("CORE_HTTP_PORT").as_deref(),
+            Ok(ENV_HTTP_PORT)
+        );
 
         let threaded = NetworkConfig {
             http_port: DISTINCTIVE_HTTP_PORT,
