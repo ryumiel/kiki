@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   verify:
-    name: Verify private LFS on ${ matrix.os }
+    name: Verify private LFS on ${{ matrix.os }}
     if: github.repository == 'ryumiel/kiki'
     strategy:
       fail-fast: false
@@ -19,13 +19,13 @@ jobs:
             runner: '["ubuntu-latest"]'
           - os: Windows
             runner: '["self-hosted","Windows","X64","kiki-torrentnano"]'
-    runs-on: ${ fromJSON(matrix.runner) }
+    runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: 16
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${ github.sha }
-          path: private-lfs-proof-${ github.run_id }-${ github.run_attempt }
+          ref: ${{ github.sha }}
+          path: private-lfs-proof-${{ github.run_id }}-${{ github.run_attempt }}
           persist-credentials: false
       - name: Prepare self-hosted hooks and Bash
         if: runner.environment == 'self-hosted'
@@ -38,12 +38,12 @@ jobs:
           "path=$($hooks.FullName)" >> $env:GITHUB_OUTPUT
       - name: Verify cold download and exact-hit partial repair
         shell: bash
-        working-directory: private-lfs-proof-${ github.run_id }-${ github.run_attempt }
+        working-directory: private-lfs-proof-${{ github.run_id }}-${{ github.run_attempt }}
         env:
-          KIKI_LFS_TOKEN: ${ github.token }
-          GIT_CONFIG_COUNT: ${ runner.environment == 'self-hosted' && '1' || '0' }
+          KIKI_LFS_TOKEN: ${{ github.token }}
+          GIT_CONFIG_COUNT: ${{ runner.environment == 'self-hosted' && '1' || '0' }}
           GIT_CONFIG_KEY_0: core.hooksPath
-          GIT_CONFIG_VALUE_0: ${ steps.service-hooks.outputs.path }
+          GIT_CONFIG_VALUE_0: ${{ steps.service-hooks.outputs.path }}
         run: |
           set +x
           set -euo pipefail
