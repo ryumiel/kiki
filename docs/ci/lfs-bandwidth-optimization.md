@@ -44,22 +44,16 @@ bandwidth.
 
 ## Source access and manual compatibility
 
-Ordinary source preparation uses the checkout's read-only repository access for
-LFS and required submodules. Immediately afterwards,
-[credential cleanup](../../scripts/finish-ci-source.sh) removes persisted checkout
-authentication before unrelated setup, builds or tests. Cleanup also runs after
-preparation failure; a cleanup error fails the job. It removes only checked
-checkout credential references and their regular files under the owned runner
-temporary directory, including the pinned checkout action's v6 host/container
-include paths. It never prints credential values or deletes unrelated files.
-See [the pinned checkout implementation](https://github.com/actions/checkout/blob/d23441a48e516b6c34aea4fa41551a30e30af803/src/git-auth-helper.ts)
-for the provider's credential layout.
+Ordinary CI sets `persist-credentials: false` for checkout. The shared LFS
+action passes the repository read token to the `git lfs pull` process through a
+credential helper limited to Kiki's GitHub HTTPS endpoint. An exact hit with all
+objects available uses local LFS checkout. The public DCS-BIOS submodule is
+prepared at its pinned revision through the existing submodule step.
 
 Manual Apple, Windows, Linux collection and Linux Release workers retain pinned
 authenticated native checkout hydration (`lfs: true`) with credential persistence
 disabled and recursive submodules. Their redundant custom verifier call is
-removed. They neither depend on ordinary central hydration nor fetch new assets
-after checkout credential cleanup. Existing native setup, build, test, candidate
+removed. They hydrate their assets during checkout. Existing native setup, build, test, candidate
 and receipt checks retain ownership of actual input correctness. Their owner,
 first-attempt, execution-release checks, timeouts and deferred qualification
 obligations remain unchanged; local tests do not qualify a manual workload.
@@ -70,10 +64,10 @@ The shared action calculates the content-based key from sorted committed LFS
 OIDs, including duplicate identities consistently across runners. The current
 `lfs-objects-v2-` namespace stores only `.git/lfs/objects`. It excludes auxiliary
 logs and temporary download state; the obsolete whole-store cache is not restored.
-Current reviewed checkout and cache action pins are retained.
+Ordinary CI pins checkout and cache actions.
 
 The selected central job is the sole ordinary cache publisher. After successful
-preparation and credential cleanup, a non-exact hit may save prepared objects
+preparation, a non-exact hit may save prepared objects
 using the same key and cross-OS archive setting as consumers. Publication is
 best effort, including on ordinary pull requests under GitHub's cache scope.
 The former main-only fixture publisher and its save helper are retired. Workers

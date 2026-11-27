@@ -916,10 +916,14 @@ test("desktop build owns type checking and failures block Code Gate", () => {
   const desktop = ci
     .split("  desktop-tests:\n")[1]
     .split("  contract-validation:\n")[0];
-  assert.match(desktop, /run: npm test\n/);
+  assert.match(desktop, /name: Run tests\n\s+run: npm test\n/);
   assert.match(
     desktop,
-    /name: Build frontend\n\s+if: \$\{\{ !cancelled\(\) && steps.source-preparation.outcome == 'success' \}\}\n\s+run: npm run build\n/,
+    /name: Install dependencies\n\s+id: desktop-dependencies\n\s+run: npm ci/,
+  );
+  assert.match(
+    desktop,
+    /name: Build frontend\n\s+if: \$\{\{ !cancelled\(\) && steps.desktop-dependencies.outcome == 'success' \}\}\n\s+run: npm run build\n/,
   );
   assert.doesNotMatch(desktop, /run:.*\btsc\b|continue-on-error/);
   const local = readFileSync(

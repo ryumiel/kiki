@@ -60,11 +60,6 @@ jobs:
       - name: Prepare LFS assets
         id: lfs
         uses: ./.github/actions/restore-lfs-cache
-      - name: End authenticated source preparation
-        if: ${{ always() }}
-        shell: bash
-        run: bash scripts/finish-ci-source.sh
-        working-directory: ${{ github.workspace }}
       - name: Save prepared LFS objects
         if: ${{ success() && steps.lfs.outputs.cache-hit != 'true' }}
         continue-on-error: true
@@ -124,10 +119,6 @@ jobs:
         run: git submodule update --init third_party/dcs-bios
       - name: Prepare required LFS fixtures
         uses: ./.github/actions/restore-lfs-cache
-      - name: End authenticated source preparation
-        if: ${{ always() }}
-        shell: bash
-        run: bash scripts/finish-ci-source.sh
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-rust-cache
       - uses: ./.github/actions/setup-node
@@ -223,12 +214,6 @@ jobs:
           GIT_CONFIG_KEY_0: core.hooksPath
           GIT_CONFIG_VALUE_0: ${{ steps.service-hooks.outputs.path }}
 
-      - name: End authenticated source preparation
-        if: ${{ always() }}
-        shell: bash
-        run: bash scripts/finish-ci-source.sh
-        working-directory: ${{ github.workspace }}
-
       - uses: ./.github/actions/setup-node
         with:
           persistent-npm-cache: ${{ runner.environment == 'self-hosted' }}
@@ -240,7 +225,6 @@ jobs:
         id: native-data
         shell: pwsh
         run: node scripts/ci-native-workspace.mjs --prepare-rust
-
 
       - uses: ./.github/actions/setup-windows-native
         id: windows-setup
@@ -393,12 +377,6 @@ jobs:
         id: lfs
         uses: ./.github/actions/restore-lfs-cache
 
-      - name: End authenticated source preparation
-        if: ${{ always() }}
-        shell: bash
-        run: bash scripts/finish-ci-source.sh
-        working-directory: ${{ github.workspace }}
-
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-rust-cache
       - uses: ./.github/actions/setup-node
@@ -465,13 +443,6 @@ jobs:
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
-
-      - name: End authenticated source preparation
-        if: ${{ always() }}
-        shell: bash
-        run: bash scripts/finish-ci-source.sh
-        working-directory: ${{ github.workspace }}
-
 
       - name: Require exact producer output
         env:
@@ -554,26 +525,19 @@ jobs:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
           persist-credentials: false
 
-      - name: End authenticated source preparation
-        id: source-preparation
-        if: ${{ always() }}
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: bash scripts/finish-ci-source.sh
-
       - uses: ./.github/actions/setup-node
         with:
           cache-dependency-path: desktop/package-lock.json
 
       - name: Install dependencies
+        id: desktop-dependencies
         run: npm ci
 
       - name: Run tests
-        if: ${{ !cancelled() && steps.source-preparation.outcome == 'success' }}
         run: npm test
 
       - name: Build frontend
-        if: ${{ !cancelled() && steps.source-preparation.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.desktop-dependencies.outcome == 'success' }}
         run: npm run build
 
   contract-validation:
@@ -595,11 +559,6 @@ jobs:
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
-      - name: End authenticated source preparation
-        if: ${{ always() }}
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: bash scripts/finish-ci-source.sh
 
       - name: Require exact producer output
         env:

@@ -2,7 +2,7 @@ name: Restore LFS cache
 description: >
   Restore committed LFS objects and materialize through native Git LFS.
   Exact hits use checkout; unavailable or incomplete caches retain pull fallback.
-  Callers own authenticated source preparation, credential cleanup and cache save.
+  Pulls use a repository-scoped read token. Callers own cache save.
 
 outputs:
   cache-hit:
