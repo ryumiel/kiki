@@ -381,7 +381,7 @@ Keep `include_str!()` as the primary LUT source but allow a runtime overlay file
 - [gauge LUT data](../../contracts/aircraft/f-14/gauge-luts.json)
 - [extraction pipeline](../../crates/kiki-dcs/src/dcs_bios/generic_extract.rs)
 - [ingest coordinator](../../crates/kiki-dcs/src/ingest.rs)
-- [CLI entry point](../../crates/kiki-tools/src/cli/main.rs)
+- [CLI entry point](../../crates/kiki-cli/src/main.rs)
 - [DCS-BIOS UDP listener](../../crates/kiki-dcs/src/dcs_bios/udp.rs)
 - [ADR-008](dcs-source-selection.md)
 - [ADR-009](aircraft-data-architecture.md)

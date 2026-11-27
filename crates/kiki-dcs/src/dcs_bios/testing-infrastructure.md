@@ -93,7 +93,7 @@ These constants are defined in:
 
 We also have a built-in capture utility:
 
-- CLI `trace` command in [crates/kiki-tools/src/cli/main.rs](../../../kiki-tools/src/cli/main.rs) (records UDP multicast traffic to JSON)
+- CLI `trace` command in [crates/kiki-cli/src/main.rs](../../../kiki-cli/src/main.rs) (records UDP multicast traffic to JSON)
 
 ## Proposed approach: run DCS-BIOS BIOS.lua as a “mock exporter”
 
@@ -140,7 +140,7 @@ Use the CLI trace tool to confirm we’re receiving packets:
 
 The trace implementation and output format are in:
 
-- [crates/kiki-tools/src/cli/standalone.rs](../../../kiki-tools/src/cli/standalone.rs) (`run_trace`)
+- [crates/kiki-cli/src/standalone.rs](../../../kiki-cli/src/standalone.rs) (`run_trace`)
 
 After capturing, the resulting JSON can be replayed using the CLI `replay` command (same entrypoint file).
 

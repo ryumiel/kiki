@@ -312,7 +312,7 @@ jobs:
           CARGO_TARGET_DIR: target/shared
         shell: pwsh
         run: |
-          cargo build --timings --locked -p kiki-tools --bin kiki-cli --verbose
+          cargo build --timings --locked -p kiki-cli --bin kiki-cli --verbose
           if ($LASTEXITCODE -ne 0) { throw "CLI build failed (exit $LASTEXITCODE)" }
           cargo build --timings -p kiki-headless --bin kiki-headless --no-default-features --locked --verbose
           if ($LASTEXITCODE -ne 0) { throw "IPC fixture build failed (exit $LASTEXITCODE)" }

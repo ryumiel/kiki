@@ -27,7 +27,7 @@ The system follows a **domain crates + runtime wrappers** architecture with a se
 
 1. **Domain and API crates** (`kiki-core`, `kiki-dcs`, `kiki-speech`, `kiki-api`) - Authoritative local logic, telemetry/domain adapters, speech grammars, unified state shaping, and contract-bound HTTP/SSE surfaces.
 2. **Platform runtime** (`crates/kiki-runtime/`) - Long-lived supervisor for audio, PTT, speech wiring, DCS/VAICOM ingest, overlay broadcast bootstrap, settings, and bridge services. Compiles without Tauri. Used by both desktop and headless wrappers.
-3. **Wrappers and operator entry points** (`kiki-desktop`, `kiki-headless`, `kiki-tools`) - Fixed Tauri Frontend and Integration targets, client-only iOS entry, headless runtime host, and CLI/ops tools.
+3. **Wrappers and operator entry points** (`kiki-desktop`, `kiki-headless`, `kiki-cli`, `kiki-tools`) - Fixed Tauri Frontend and Integration targets, client-only iOS entry, headless runtime host, and CLI/ops tools.
 4. **Rio** (`rio/`) - Node/TypeScript service handling voice-agent orchestration, AI fallback, and Core IPC.
 
 On Windows, `kiki-runtime` bootstraps a typed overlay broadcast, the desktop app subscribes to it, and `kiki-vr` provides a Send+Sync `VrOverlayHandle` that renders overlay payloads on a dedicated thread. `kiki-vr` translates `kiki-core` overlay contracts into atlas updates via `kiki-vr-compositor` and publishes them to named shared memory for the OpenXR API layer (`openxr-layer/`).
@@ -53,7 +53,8 @@ Selected crates with cross-module architectural significance:
 | `kiki-headless` | Headless binary — full runtime without desktop UI | `kiki-runtime`, `kiki-core` |
 | `kiki-vr` | VR overlay handle, bridge, settings, profiles | `kiki-core`, `kiki-vr-compositor` |
 | `kiki-vr-compositor` | Atlas rendering, zone layout, shared memory | None |
-| `kiki-tools` | `kiki-cli` plus VAICOM and DCS operational CLIs | `kiki-runtime`, `kiki-core`, `kiki-dcs`, `kiki-speech`, `kiki-api` |
+| `kiki-cli` | Runtime-backed command line | `kiki-runtime`, `kiki-core`, `kiki-dcs` |
+| `kiki-tools` | VAICOM and DCS operational CLIs and libraries | `kiki-core`, `kiki-dcs` |
 
 `kiki-runtime` defaults to the `audio-hardware`, `gamepad`, and `vosk-recognition` feature set so reduced builds can compile without local device backends when needed.
 
@@ -71,6 +72,7 @@ flowchart TD
     KR[kiki-runtime]
     KDESK[kiki-desktop]
     KHEAD[kiki-headless]
+    KCLI[kiki-cli]
     KTOOLS[kiki-tools]
     KVR["kiki-vr (Windows only)"]
     KCOMP[kiki-vr-compositor]
@@ -95,11 +97,13 @@ flowchart TD
     KHEAD --> KR
     KHEAD --> KC
 
-    KTOOLS --> KR
+    KCLI --> KR
+    KCLI --> KC
+    KCLI --> KD
+
+    KDESK --> KTOOLS
     KTOOLS --> KC
     KTOOLS --> KD
-    KTOOLS --> KS
-    KTOOLS --> KA
 
     KVR --> KC
     KVR --> KCOMP

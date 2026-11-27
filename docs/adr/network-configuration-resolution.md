@@ -7,8 +7,8 @@ PR #139 introduced `CORE_HTTP_PORT` support and, while threading the registry re
 Three additional resolve sites emerged during that work at the CLI boundary:
 
 - `kiki-desktop/src/main.rs` (Tauri preflight fallback)
-- `kiki-tools/src/cli/standalone.rs` (`resolve_core_network_for_cli`)
-- `kiki-tools/src/cli/main.rs` (`resolve_default_core_http_port`)
+- `kiki-cli/src/standalone.rs` (`resolve_core_network_for_cli`)
+- `kiki-cli/src/main.rs` (`resolve_default_core_http_port`)
 
 All three independently reached for the same pattern to express "no `.env` layer": `NetworkConfig::from_env(Path::new(""))`. The sentinel works because `read_env_entries` fast-paths on `!path.exists()`, but each callsite carries a paragraph of per-callsite justification for why passing an empty path is safe. Independent convergence of three authoring contexts on the same workaround — accompanied by per-site rationale comments — is the signal that the API shape is wrong, not the callers.
 

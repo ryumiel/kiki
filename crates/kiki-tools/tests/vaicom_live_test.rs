@@ -46,7 +46,7 @@ command_tests: []
 }
 
 #[test]
-fn unsupported_direct_intents_report_failure_in_both_clis() {
+fn unsupported_direct_intents_report_failure() {
     let catalog = std::env::current_dir()
         .expect("test package directory")
         .join("../../contracts/intents");
@@ -56,33 +56,14 @@ fn unsupported_direct_intents_report_failure_in_both_clis() {
         "COMMS.CARRIER_DECLARE_EMERGENCY",
         "COMMS.CARRIER_REQUEST_TAXI_TO_CAT",
     ] {
-        for (binary, args) in [
-            (
-                env!("CARGO_BIN_EXE_kiki-cli"),
-                vec!["vaicom", "send-intent", intent],
-            ),
-            (
-                env!("CARGO_BIN_EXE_kiki-cli"),
-                vec!["vaicom", "send-intent", intent, "--unit-id", "42"],
-            ),
-            (
-                env!("CARGO_BIN_EXE_kiki-cli"),
-                vec!["vaicom", "send-intent", intent, "--recipient", "Stennis"],
-            ),
-            (
-                env!("CARGO_BIN_EXE_vaicom-live-test"),
-                vec!["--send-intent", intent],
-            ),
-        ] {
-            let output = Command::new(binary)
-                .args(args)
-                .env("INTENT_DEFINITIONS_DIR", &catalog)
-                .output()
-                .expect("run unsupported command offline");
-            assert!(!output.status.success(), "{binary}: {intent}");
-            assert!(String::from_utf8_lossy(&output.stderr).contains("NOT_IMPLEMENTED"));
-            assert!(!String::from_utf8_lossy(&output.stdout).contains("Sent"));
-        }
+        let output = Command::new(env!("CARGO_BIN_EXE_vaicom-live-test"))
+            .args(["--send-intent", intent])
+            .env("INTENT_DEFINITIONS_DIR", &catalog)
+            .output()
+            .expect("run unsupported command offline");
+        assert!(!output.status.success(), "{intent}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("NOT_IMPLEMENTED"));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("Sent"));
     }
 }
 

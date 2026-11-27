@@ -464,7 +464,7 @@ test("each product requires authenticated healthy normal exit and consistent own
 
 // Resolve actual Linux dependency selections without compiling or requiring
 // hardware. These tests catch transitive defaults escaping the tools boundary.
-function toolsRuntimeFeatures(args = []) {
+function cliRuntimeFeatures(args = []) {
   const output = execFileSync(
     "cargo",
     [
@@ -474,7 +474,7 @@ function toolsRuntimeFeatures(args = []) {
       "--target",
       "x86_64-unknown-linux-gnu",
       "-p",
-      "kiki-tools",
+      "kiki-cli",
       "--edges",
       "normal,build",
       "--prefix",
@@ -486,26 +486,56 @@ function toolsRuntimeFeatures(args = []) {
     { encoding: "utf8" },
   );
   const lines = output.split("\n").filter((l) => l.startsWith("kiki-runtime "));
-  assert(lines.length, "Missing actual tools runtime dependency");
+  assert(lines.length, "Missing actual CLI runtime dependency");
   return [
     ...new Set(
       lines.flatMap((l) => l.split("|")[1].split(",").filter(Boolean)),
     ),
   ].sort();
 }
-test("tools defaults retain runtime hardware capabilities while no-default selection disables them transitively", () => {
+test("CLI defaults retain runtime hardware capabilities while no-default selection disables them transitively", () => {
   const hardware = ["audio-hardware", "gamepad", "vosk-recognition"];
-  assert.deepEqual(toolsRuntimeFeatures(), hardware);
-  assert.deepEqual(toolsRuntimeFeatures(["--no-default-features"]), []);
+  assert.deepEqual(cliRuntimeFeatures(), hardware);
+  assert.deepEqual(cliRuntimeFeatures(["--no-default-features"]), []);
   for (const feature of hardware)
     assert.deepEqual(
-      toolsRuntimeFeatures([
+      cliRuntimeFeatures([
         "--no-default-features",
         "--features",
-        `kiki-tools/${feature}`,
+        `kiki-cli/${feature}`,
       ]),
       [feature],
     );
+});
+
+test("standalone portable Tools excludes Runtime, VR and wgpu from normal and dev dependencies", () => {
+  for (const args of [[], ["--no-default-features"]]) {
+    const output = execFileSync(
+      "cargo",
+      [
+        "tree",
+        "--locked",
+        "--offline",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-p",
+        "kiki-tools",
+        "--edges",
+        "normal,dev",
+        "--prefix",
+        "none",
+        "--format",
+        "{p}",
+        ...args,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.match(output, /^kiki-tools /m);
+    assert.doesNotMatch(
+      output,
+      /^(?:kiki-runtime|kiki-vr(?:-compositor)?|wgpu(?:-[^ ]*)?) /m,
+    );
+  }
 });
 
 function ordinaryFixture(extra = false) {

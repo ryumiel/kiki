@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use tokio::net::UdpSocket as TokioUdpSocket;
 
 use super::http_client::CoreClient;
-use kiki_tools::error::CliError;
+use crate::error::CliError;
 
 #[derive(Subcommand, Debug)]
 pub enum ConfigAction {
@@ -472,7 +472,7 @@ fn save_settings_to(
 }
 
 #[cfg(test)]
-#[path = "../../tests/support/configuration.rs"]
+#[path = "../tests/support/configuration.rs"]
 mod configuration_test_fixture;
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use kiki_core::intents::catalog::{IntentCatalog, IntentEntry};
 use serde_json::json;
 
 use super::http_client::CoreClient;
-use kiki_tools::error::{CliError, HttpClientError};
+use crate::error::{CliError, HttpClientError};
 
 fn connection_error(client: &CoreClient, err: HttpClientError) -> CliError {
     let inner = err.to_string();

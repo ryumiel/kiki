@@ -45,13 +45,7 @@
           "kiki-api": [],
           "kiki-dcs": ["default", "scenario-yaml"],
           "kiki-speech": ["vosk-recognition"],
-          "kiki-tools": [
-            "audio-hardware",
-            "default",
-            "gamepad",
-            "scenario-yaml",
-            "vosk-recognition"
-          ],
+          "kiki-tools": ["default", "scenario-yaml"],
           "kiki-vr": [],
           "kiki-vr-compositor": ["default"]
         }
@@ -107,13 +101,7 @@
           "kiki-api": [],
           "kiki-dcs": ["default", "scenario-yaml"],
           "kiki-speech": ["vosk-recognition"],
-          "kiki-tools": [
-            "audio-hardware",
-            "default",
-            "gamepad",
-            "scenario-yaml",
-            "vosk-recognition"
-          ],
+          "kiki-tools": ["default", "scenario-yaml"],
           "kiki-vr": [],
           "kiki-vr-compositor": ["default"]
         }
@@ -125,7 +113,7 @@
           "build",
           "--locked",
           "-p",
-          "kiki-tools",
+          "kiki-cli",
           "--bin",
           "kiki-cli",
           "-p",
@@ -136,14 +124,14 @@
         ],
         "targetMode": "host",
         "target": "aarch64-apple-darwin",
-        "packages": ["kiki-tools", "kiki-headless"],
+        "packages": ["kiki-cli", "kiki-headless"],
         "defaultFeatures": true,
         "enabledFeatures": [],
         "profile": "dev",
         "dependencyFeatures": [],
         "outputs": [
           {
-            "package": "kiki-tools",
+            "package": "kiki-cli",
             "kind": ["bin"],
             "name": "kiki-cli",
             "context": "build"
@@ -167,7 +155,7 @@
           "kiki-api": [],
           "kiki-dcs": ["default", "scenario-yaml"],
           "kiki-speech": ["vosk-recognition"],
-          "kiki-tools": [
+          "kiki-cli": [
             "audio-hardware",
             "default",
             "gamepad",
@@ -297,13 +285,7 @@
           "kiki-api": [],
           "kiki-dcs": ["default", "scenario-yaml"],
           "kiki-speech": ["vosk-recognition"],
-          "kiki-tools": [
-            "audio-hardware",
-            "default",
-            "gamepad",
-            "scenario-yaml",
-            "vosk-recognition"
-          ],
+          "kiki-tools": ["default", "scenario-yaml"],
           "kiki-vr": [],
           "kiki-vr-compositor": ["default"]
         }
@@ -379,7 +361,7 @@
       {
         "product": "kiki-cli",
         "build": "cliHeadless",
-        "package": "kiki-tools",
+        "package": "kiki-cli",
         "target": "kiki-cli"
       },
       {

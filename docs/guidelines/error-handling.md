@@ -116,7 +116,8 @@ This is strictly better than `#[from] io::Error` in every case where context is 
 
 Two crates demonstrate this pattern:
 
-- **`kiki-tools`**: `ToolsError` wraps `BackupError`, `CliError`, `LiveTestError`, `PatcherError`, and `PatcherOperationError`. Each sub-enum owns its `io::Error` wrapping via `{ action, path, source }` constructors.
+- **`kiki-tools`** owns `ToolsError`, which wraps `BackupError`, `LiveTestError`, `PatcherError`, and `PatcherOperationError`. Each sub-enum owns its `io::Error` wrapping via `{ action, path, source }` constructors.
+- **`kiki-cli`** owns `CliError` and `HttpClientError` for the Runtime-backed command line.
 - **`kiki-runtime`**: `RuntimeError` wraps `ProcessError`, `AudioError`, and `SettingsError`. Process lifecycle, audio hardware, and settings persistence evolve independently and have disjoint handling paths — the textbook decomposition signal. Three misc variants (`InvalidAircraftId`, `RioAudio`, `MissingTokioRuntime`) stay inline because they don't form a cohesive group.
 
 ---
@@ -209,7 +210,7 @@ Cross-crate error composition happens at **two seams per process** with differen
 In this workspace:
 
 - **Desktop process.** Composition: `WiringError`. Serialization: `DesktopCommandError` (at the Tauri command boundary).
-- **CLI process (`kiki-tools`).** Composition: `CliError` (absorbs `RuntimeError`, `CoreError`, `DcsError`, `CommError`, `HttpClientError`). Serialization: plain-text printing to `stderr` before exit.
+- **CLI process (`kiki-cli`).** `CliError` absorbs `RuntimeError`, `CoreError`, `DcsError`, `CommError`, and `HttpClientError`. The CLI prints errors to `stderr` before exit.
 - **Headless process.** Symmetric to desktop; composition via `WiringError`.
 
 **Composition seam.** A single typed enum at the bootstrap/wiring layer uses `#[from]` to absorb the error types of the subsystems it composes. Steady-state runtime errors do **not** flow through this seam — they stay in their own typed paths.

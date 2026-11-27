@@ -2,13 +2,13 @@ use clap::Subcommand;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use crate::error::CliError;
 use chrono::Local;
 use kiki_dcs::dcs_bios::gauge_lut;
 use kiki_dcs::dcs_bios::{
     ControlDef, GaugeDiffEntry, GaugeExportEntry, GaugeReading, OutputDef, UdpListener,
 };
 use kiki_dcs::ingest::IngestCoordinator;
-use kiki_tools::error::CliError;
 
 #[derive(Debug)]
 struct AircraftInfo {

@@ -3323,6 +3323,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiki-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "ctrlc",
+ "hex",
+ "kiki-core",
+ "kiki-dcs",
+ "kiki-runtime",
+ "kiki-test-util",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "ureq",
+]
+
+[[package]]
 name = "kiki-core"
 version = "0.1.0"
 dependencies = [
@@ -3503,13 +3525,11 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
- "ctrlc",
  "fs2",
  "hex",
  "jsonschema",
  "kiki-core",
  "kiki-dcs",
- "kiki-runtime",
  "kiki-test-util",
  "regex",
  "serde",
@@ -3520,7 +3540,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
- "ureq",
  "walkdir",
  "winreg 0.52.0",
 ]

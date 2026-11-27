@@ -105,7 +105,7 @@ Evidence: the installed Heatblur F-14 manual's **JESTER set commands** section
 the ARC-182 and TACAN system chapters define channel availability. These sources
 were checked for DCS 2.9.30.28738. Repeatable verification belongs to the
 [shared encoder tests](../../../crates/kiki-dcs/src/vaicom/jester/tuning.rs),
-[CLI tests](../../../crates/kiki-tools/src/cli/vaicom.rs),
+[CLI tests](../../../crates/kiki-cli/src/vaicom.rs),
 [runtime journey tests](../../../crates/kiki-runtime/src/runtime/journey_tests.rs)
 and [Rio tool tests](../../../rio/src/conversation/tools.test.ts). The runtime,
 tools and Rio modules own ongoing conformance; live DCS acceptance is separate.

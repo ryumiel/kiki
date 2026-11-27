@@ -123,7 +123,7 @@ test("both Apple activation paths prepare cold dependencies before the offline f
     new URL("./ci-coverage.test.mjs", import.meta.url),
     "utf8",
   )
-    .split("function toolsRuntimeFeatures(")[1]
+    .split("function cliRuntimeFeatures(")[1]
     .split("test(")[0];
   assert.match(features, /"--locked"/);
   assert.match(features, /"--offline"/);
@@ -154,7 +154,7 @@ test("both Apple activation paths prepare cold dependencies before the offline f
     if (command?.includes("apple-qualification.mjs harness")) {
       assert(
         prepared,
-        "Cold offline Linux feature check requires locked dependencies before the Apple harness",
+        "Cold offline Linux CLI feature check requires locked dependencies before the Apple harness",
       );
       reachedHarness = true;
     }

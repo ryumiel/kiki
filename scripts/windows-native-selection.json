@@ -9,11 +9,19 @@
     "kiki-vr",
     "kiki-vr-compositor",
     "kiki-tools",
+    "kiki-cli",
     "kiki-desktop",
     "kiki-headless"
   ],
   "testWorkspaceFeatures": {
     "kiki-api": [],
+    "kiki-cli": [
+      "audio-hardware",
+      "default",
+      "gamepad",
+      "scenario-yaml",
+      "vosk-recognition"
+    ],
     "kiki-core": [],
     "kiki-dcs": ["default", "scenario-yaml"],
     "kiki-desktop": ["default", "vosk-recognition"],
@@ -31,13 +39,7 @@
     ],
     "kiki-speech": ["default", "vosk-recognition"],
     "kiki-test-util": [],
-    "kiki-tools": [
-      "audio-hardware",
-      "default",
-      "gamepad",
-      "scenario-yaml",
-      "vosk-recognition"
-    ],
+    "kiki-tools": ["default", "scenario-yaml"],
     "kiki-vr": [],
     "kiki-vr-compositor": ["default"]
   },
@@ -222,11 +224,11 @@
   ],
   "products": [
     {
-      "package": "kiki-tools",
+      "package": "kiki-cli",
       "binary": "kiki-cli",
       "enabledFeatures": [],
       "expectedWorkspaceFeatures": {
-        "kiki-tools": [
+        "kiki-cli": [
           "audio-hardware",
           "default",
           "gamepad",
@@ -280,13 +282,7 @@
         "kiki-speech": ["vosk-recognition"],
         "kiki-vr": [],
         "kiki-vr-compositor": ["default"],
-        "kiki-tools": [
-          "audio-hardware",
-          "default",
-          "gamepad",
-          "scenario-yaml",
-          "vosk-recognition"
-        ]
+        "kiki-tools": ["default", "scenario-yaml"]
       }
     }
   ]

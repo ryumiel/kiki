@@ -15,7 +15,7 @@ described in [Core–Rio IPC](../ipc/core-rio.md#jester-tuning-parameters).
 - Record the current radio preset or TACAN channel, band and mode if restoration
   may be needed. Sending a valid command can change those selections.
 
-The [Clap definitions](../../crates/kiki-tools/src/cli/vaicom.rs) and command help
+The [Clap definitions](../../crates/kiki-cli/src/vaicom.rs) and command help
 own available flags, defaults and input constraints. The [behavior spec](../specs/comms-intents/flight-ground-jester-jtac.md#jester-channel-tuning)
 owns supported tuning behavior; the [integration note](../knowledge/jester-rio.md#4-radio-channel-tuning-via-set-commands-arc-182-and-tacan)
 explains the external encoding.

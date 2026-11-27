@@ -114,6 +114,7 @@
 - Where is the DCS Lua adapter documented? → [crates/kiki-dcs/src/dcs_lua/README.md](crates/kiki-dcs/src/dcs_lua/README.md)
 - Where is F-14 Jester device routing documented? → [crates/kiki-dcs/src/vaicom/jester/architecture.md](crates/kiki-dcs/src/vaicom/jester/architecture.md)
 - Where is the VR compositor documented? → [crates/kiki-vr-compositor/README.md](crates/kiki-vr-compositor/README.md)
+- Where is the Runtime-backed CLI documented? → [crates/kiki-cli/README.md](crates/kiki-cli/README.md)
 - Where are Rust ops tools documented? → [crates/kiki-tools/README.md](crates/kiki-tools/README.md)
 - Where is Rio documented? → [rio/README.md](rio/README.md)
 - Where does Rio select captured traffic and synchronize radio history? → [radio consumer architecture](rio/architecture.md#captured-radio-consumer) and [radio behavior](docs/specs/interaction-model.md#relevant-captured-traffic)

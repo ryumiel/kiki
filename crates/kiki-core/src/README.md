@@ -59,4 +59,4 @@ The checklist runner owns state transitions and the only approved automatic pred
 
 This crate is consumed by `kiki-runtime`, `kiki-tools`, `kiki-headless`, and
 other wrappers. There is no crate-local CLI in `kiki-core`; use
-`crates/kiki-tools` for `kiki-cli` and other operational binaries.
+`crates/kiki-cli` for the Runtime-backed CLI and `crates/kiki-tools` for operational binaries.
