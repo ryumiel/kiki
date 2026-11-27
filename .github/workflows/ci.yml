@@ -227,6 +227,7 @@ jobs:
 
       - uses: ./.github/actions/setup-node
         with:
+          persistent-npm-cache: ${{ runner.environment == 'self-hosted' }}
           cache-dependency-path: |
             package-lock.json
             rio/package-lock.json
