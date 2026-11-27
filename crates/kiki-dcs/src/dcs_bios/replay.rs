@@ -24,6 +24,13 @@ pub struct ReplayHarness {
     current_index: usize,
 }
 
+pub(super) struct ReplayPacket {
+    pub(super) frame_index: usize,
+    pub(super) timing: f64,
+    update_count: usize,
+    raw_data: Vec<u8>,
+}
+
 fn dcs_bios_json_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../third_party/dcs-bios/Scripts/DCS-BIOS/doc/json")
@@ -95,24 +102,28 @@ impl ReplayHarness {
     }
 
     pub fn step(&mut self) -> Option<ReplayFrame> {
-        if self.current_index >= self.messages.len() {
-            return None;
-        }
-
-        let msg = &self.messages[self.current_index];
-        let bytes = hex::decode(&msg.data).ok()?;
-
-        let updates = self.parser.parse_packet(&bytes);
-        let bios_map = generic_extract::extract_all(&self.controls, self.parser.memory());
-
-        self.current_index += 1;
-
+        let packet = self.advance()?;
         Some(ReplayFrame {
-            frame_index: self.current_index - 1,
+            frame_index: packet.frame_index,
+            timing: packet.timing,
+            update_count: packet.update_count,
+            bios_map: self.current_bios_map(),
+            raw_data: packet.raw_data,
+        })
+    }
+
+    /// Apply the next packet without extracting a snapshot of the current controls.
+    pub(super) fn advance(&mut self) -> Option<ReplayPacket> {
+        let frame_index = self.current_index;
+        let msg = self.messages.get(frame_index)?;
+        let raw_data = hex::decode(&msg.data).ok()?;
+        let update_count = self.parser.parse_packet(&raw_data).len();
+        self.current_index += 1;
+        Some(ReplayPacket {
+            frame_index,
             timing: msg.timing,
-            update_count: updates.len(),
-            bios_map,
-            raw_data: bytes,
+            update_count,
+            raw_data,
         })
     }
 
@@ -207,6 +218,51 @@ pub fn run_replay_test<P: AsRef<Path>>(path: P) -> Result<(), DcsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deferred_snapshot_retains_updates_from_earlier_packets() {
+        let control = ControlDef {
+            identifier: "FIXTURE".into(),
+            category: String::new(),
+            description: String::new(),
+            outputs: vec![json_loader::OutputDef::Integer {
+                address: 0x1200,
+                mask: 0xffff,
+                shift_by: 0,
+                max_value: u16::MAX,
+            }],
+        };
+        let mut harness = ReplayHarness {
+            parser: DcsBiosParser::new(),
+            controls: HashMap::from([(control.identifier.clone(), control)]),
+            messages: vec![
+                CapturedMessage {
+                    timing: 0.25,
+                    data: "55555555001202000700".into(),
+                },
+                CapturedMessage {
+                    timing: 0.5,
+                    data: "55555555021202000900".into(),
+                },
+            ],
+            current_index: 0,
+        };
+
+        let first = harness.advance().unwrap();
+        assert_eq!((first.frame_index, first.timing), (0, 0.25));
+        let frame = harness.step().unwrap();
+        assert_eq!((frame.frame_index, frame.timing), (1, 0.5));
+        assert_eq!(frame.update_count, 1);
+        assert_eq!(
+            frame.raw_data,
+            [0x55, 0x55, 0x55, 0x55, 2, 0x12, 2, 0, 9, 0]
+        );
+        assert!(matches!(
+            frame.bios_map.get("FIXTURE"),
+            Some(ControlValue::Integer(7))
+        ));
+        assert!(harness.advance().is_none());
+    }
 
     #[test]
     fn test_replay_from_captured_data() {

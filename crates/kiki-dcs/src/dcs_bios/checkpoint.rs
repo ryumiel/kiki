@@ -217,23 +217,30 @@ fn snapshot_from_bios_map(bios_map: HashMap<String, ControlValue>) -> ContextSna
 }
 
 pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResult>, DcsError> {
-    let mut harness = ReplayHarness::from_json_file(&path)?;
+    let harness = ReplayHarness::from_json_file(path)?;
+    Ok(collect_checkpoint_results(harness, &CHECKPOINTS))
+}
+
+fn collect_checkpoint_results(
+    mut harness: ReplayHarness,
+    checkpoints: &[FlightCheckpoint],
+) -> Vec<CheckpointResult> {
     let mut results = Vec::new();
     let mut checkpoint_idx = 0;
     let mut cumulative_time = 0.0;
 
-    while let Some(frame) = harness.step() {
+    while let Some(frame) = harness.advance() {
         cumulative_time += frame.timing;
 
-        if checkpoint_idx >= CHECKPOINTS.len() {
+        if checkpoint_idx >= checkpoints.len() {
             break;
         }
 
-        let checkpoint = &CHECKPOINTS[checkpoint_idx];
+        let checkpoint = &checkpoints[checkpoint_idx];
 
         if cumulative_time >= checkpoint.offset_seconds {
             let window_end = checkpoint.offset_seconds + CHECKPOINT_SEARCH_WINDOW_SECONDS;
-            let snapshot = snapshot_from_bios_map(frame.bios_map);
+            let snapshot = snapshot_from_bios_map(harness.current_bios_map());
             let mut best =
                 evaluate_checkpoint(checkpoint, frame.frame_index, cumulative_time, snapshot);
 
@@ -244,12 +251,12 @@ pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResu
             }
 
             while cumulative_time <= window_end {
-                let Some(next_frame) = harness.step() else {
+                let Some(next_frame) = harness.advance() else {
                     break;
                 };
 
                 cumulative_time += next_frame.timing;
-                let next_snapshot = snapshot_from_bios_map(next_frame.bios_map);
+                let next_snapshot = snapshot_from_bios_map(harness.current_bios_map());
                 let candidate = evaluate_checkpoint(
                     checkpoint,
                     next_frame.frame_index,
@@ -272,7 +279,7 @@ pub fn run_checkpoint_test<P: AsRef<Path>>(path: P) -> Result<Vec<CheckpointResu
         }
     }
 
-    Ok(results)
+    results
 }
 
 #[cfg(test)]
@@ -282,6 +289,56 @@ mod tests {
     use std::path::PathBuf;
 
     fn assert_snapshot_v2(_snapshot: &ContextSnapshotV2) {}
+
+    #[test]
+    fn checkpoint_search_evaluates_state_after_the_next_packet() {
+        use super::super::json_loader::{ControlDef, OutputDef};
+
+        let capture = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            capture.path(),
+            r#"[
+                {"timing": 0.25, "data": "55555555001202000000"},
+                {"timing": 0.25, "data": "55555555001202000100"}
+            ]"#,
+        )
+        .unwrap();
+        let identifier = "PLT_GEAR_LEVER".to_string();
+        let controls = HashMap::from([(
+            identifier.clone(),
+            ControlDef {
+                identifier,
+                category: String::new(),
+                description: String::new(),
+                outputs: vec![OutputDef::Integer {
+                    address: 0x1200,
+                    mask: 1,
+                    shift_by: 0,
+                    max_value: 1,
+                }],
+            },
+        )]);
+        let harness =
+            ReplayHarness::from_json_file_with_controls(capture.path(), controls).unwrap();
+        let checkpoints = [FlightCheckpoint {
+            name: "Cold Start",
+            offset_seconds: 0.25,
+            expected_phase: FlightPhase::Startup,
+            expected_wow: None,
+            expected_gear_down: true,
+            min_ias_kts: 0.0,
+            max_ias_kts: 5.0,
+        }];
+
+        let results = collect_checkpoint_results(harness, &checkpoints);
+
+        let [result] = results.as_slice() else {
+            panic!("expected one checkpoint result");
+        };
+        assert!(result.passed, "{:?}", result.failures);
+        assert_eq!((result.frame_index, result.timing), (1, 0.5));
+        assert!(gear_all_down_from_bios(&result.snapshot.bios));
+    }
 
     fn full_flight_capture_path() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -484,6 +541,13 @@ mod tests {
         }
 
         let results = full_flight_results();
+        assert_eq!(
+            results
+                .iter()
+                .map(|result| result.checkpoint)
+                .collect::<Vec<_>>(),
+            CHECKPOINTS.map(|checkpoint| checkpoint.name),
+        );
 
         println!("\n=== All Checkpoints Validation ===");
         for result in results {
