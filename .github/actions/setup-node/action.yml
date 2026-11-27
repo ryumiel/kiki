@@ -4,14 +4,33 @@ inputs:
   cache-dependency-path:
     description: Lockfiles that key the npm download cache.
     default: package-lock.json
+  persistent-npm-cache:
+    description: Use the Windows service account's persistent npm download cache.
+    default: "false"
 runs:
   using: composite
   steps:
     - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
       with:
         node-version-file: package.json
-        cache: npm
+        cache: ${{ inputs.persistent-npm-cache != 'true' && 'npm' || '' }}
         cache-dependency-path: ${{ inputs.cache-dependency-path }}
+        package-manager-cache: false
+    - name: Configure persistent npm download cache
+      if: inputs.persistent-npm-cache == 'true'
+      shell: pwsh
+      run: |
+        if (!$env:LOCALAPPDATA -or ![IO.Path]::IsPathFullyQualified($env:LOCALAPPDATA)) {
+          throw "The Windows service requires an absolute LOCALAPPDATA"
+        }
+        $env:NPM_CONFIG_CACHE = Join-Path $env:LOCALAPPDATA 'Kiki\npm-cache'
+        $effectiveCache = (npm.cmd config list --json | ConvertFrom-Json).cache
+        if ($LASTEXITCODE -ne 0 -or $effectiveCache -ne $env:NPM_CONFIG_CACHE) {
+          throw "npm did not select the Windows service cache"
+        }
+        Add-Content -LiteralPath $env:GITHUB_ENV -Value "NPM_CONFIG_CACHE=$effectiveCache"
+        Write-Output "Persistent npm download cache: $effectiveCache"
+        Write-Output "Existing npm cache data: $(Test-Path -LiteralPath (Join-Path $effectiveCache '_cacache') -PathType Container)"
     - name: Verify declared Node and npm versions
       shell: bash
       working-directory: ${{ github.workspace }}

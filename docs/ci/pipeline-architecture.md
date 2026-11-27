@@ -890,6 +890,14 @@ Same-repository PR jobs read the same local cache in read-only mode. Native setu
 starts the daemon after installing sccache and verifies its effective cache path
 and mode before the Rust checks. CI collects statistics and stops the daemon at
 the end of the job.
+
+Windows Checks on TORRENTNANO use the service account's
+`%LOCALAPPDATA%/Kiki/npm-cache` for npm downloads across jobs. The shared Node
+setup action logs the effective npm cache path and skips the GitHub Actions npm
+cache on this route. GitHub-hosted Windows uses the Actions npm cache keyed by
+the root and Rio lockfiles. Both routes verify the declared Node and npm versions
+and install from the lockfiles with `npm ci`.
+
 Native tests check window show/hide state on the service desktop. Interactive
 presentation remains part of desktop qualification.
 
