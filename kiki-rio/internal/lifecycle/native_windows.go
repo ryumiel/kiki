@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"sync"
@@ -175,20 +176,22 @@ func (n native) peer(handle syscall.Handle, proc *syscall.LazyProc) (winHandle, 
 
 type winRetirement struct{ winHandle }
 
-func (p winRetirement) Wait(ctx context.Context) error {
+func (p winRetirement) Wait(ctx context.Context) (bool, error) {
 	for ctx.Err() == nil {
 		result, err := syscall.WaitForSingleObject(syscall.Handle(p.winHandle), 20)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if result == 0 {
-			return nil
+			var code uint32
+			err := syscall.GetExitCodeProcess(syscall.Handle(p.winHandle), &code)
+			return code == 0, err
 		}
 		if result != waitTimeout {
-			return fmt.Errorf("unexpected Rio process wait result %d", result)
+			return false, fmt.Errorf("unexpected Rio process wait result %d", result)
 		}
 	}
-	return ctx.Err()
+	return false, ctx.Err()
 }
 
 func (n native) dial(ctx context.Context, observe bool) (stream, retirement, error) {
@@ -293,7 +296,7 @@ func (p *pipeListener) Accept() (stream, error) {
 		p.mu.Lock()
 		if err := p.ctx.Err(); err != nil {
 			p.mu.Unlock()
-			return nil, err
+			return nil, net.ErrClosed
 		}
 		p.active = true
 		handle := p.handle
@@ -311,16 +314,26 @@ func (p *pipeListener) Accept() (stream, error) {
 		closing := p.ctx.Err()
 		p.mu.Unlock()
 		if err != nil || closing != nil {
-			syscall.CloseHandle(handle)
-			return nil, errors.Join(err, closing)
+			closeErr := syscall.CloseHandle(handle)
+			if closing != nil && (err == nil || errors.Is(err, context.Canceled)) {
+				if closeErr != nil {
+					return nil, closeErr
+				}
+				return nil, net.ErrClosed
+			}
+			return nil, errors.Join(err, closeErr)
 		}
 		if dropped {
-			syscall.CloseHandle(handle)
+			if err := syscall.CloseHandle(handle); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		peer, err := p.n.peer(handle, getClientPID)
 		if err != nil {
-			syscall.CloseHandle(handle)
+			if err := syscall.CloseHandle(handle); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		peer.Close()
@@ -364,18 +377,38 @@ func connect(ctx context.Context, handle syscall.Handle) error {
 	return ctx.Err()
 }
 
-func (n native) spawn(executable string, args []string) (<-chan error, error) {
+func processInJob() (bool, error) {
 	process, err := syscall.GetCurrentProcess()
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	var inJob int32
 	ok, _, callErr := isInJob.Call(uintptr(process), 0, uintptr(unsafe.Pointer(&inJob)))
 	if ok == 0 {
-		return nil, callErr
+		return false, callErr
+	}
+	return inJob != 0, nil
+}
+
+// Breaking out of one job can leave a child in an outer job.
+func requireDetached() error {
+	inJob, err := processInJob()
+	if err != nil {
+		return err
+	}
+	if inJob {
+		return ErrEnclosingJob
+	}
+	return nil
+}
+
+func (n native) spawn(executable string, args []string) (<-chan error, error) {
+	inJob, err := processInJob()
+	if err != nil {
+		return nil, err
 	}
 	flags := uint32(0x00000008) // DETACHED_PROCESS
-	if inJob != 0 {
+	if inJob {
 		flags |= 0x01000000 // CREATE_BREAKAWAY_FROM_JOB
 	}
 	cmd := exec.Command(executable, args...)
@@ -384,6 +417,13 @@ func (n native) spawn(executable string, args []string) (<-chan error, error) {
 		return nil, fmt.Errorf("cannot launch Rio independently of the client: %w", err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == EnclosingJobExitCode {
+			err = ErrEnclosingJob
+		}
+		done <- err
+	}()
 	return done, nil
 }

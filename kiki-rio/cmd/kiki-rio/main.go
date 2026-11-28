@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/signal"
@@ -40,7 +41,7 @@ func run() error {
 			return json.NewEncoder(os.Stdout).Encode(status)
 		}
 		confirmed := false
-		err := lifecycle.Stop(ctx, func(status lifecycle.Status) (bool, error) {
+		err := lifecycle.Stop(ctx, func(confirmation context.Context, status lifecycle.Status) (bool, error) {
 			fmt.Println(status.Impact)
 			if len(*status.Clients) == 0 {
 				fmt.Println("Connected clients: none")
@@ -51,12 +52,9 @@ func run() error {
 				}
 			}
 			fmt.Print("Stop this Rio instance? [y/N] ")
-			answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
-			if err != nil {
-				return false, err
-			}
-			confirmed = strings.EqualFold(strings.TrimSpace(answer), "y")
-			return confirmed, nil
+			var err error
+			confirmed, err = readConfirmation(confirmation, os.Stdin)
+			return confirmed, err
 		})
 		if err == nil && confirmed {
 			fmt.Println("Rio stopped.")
@@ -99,9 +97,31 @@ func run() error {
 	})
 }
 
+func readConfirmation(ctx context.Context, input io.Reader) (bool, error) {
+	type result struct {
+		answer string
+		err    error
+	}
+	read := make(chan result, 1)
+	// The CLI exits on cancellation, including when its terminal read is blocked.
+	go func() {
+		answer, err := bufio.NewReaderSize(input, 64).ReadSlice('\n')
+		read <- result{string(answer), err}
+	}()
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case got := <-read:
+		return got.err == nil && strings.EqualFold(strings.TrimSpace(got.answer), "y"), got.err
+	}
+}
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		if errors.Is(err, lifecycle.ErrEnclosingJob) {
+			os.Exit(lifecycle.EnclosingJobExitCode)
+		}
 		os.Exit(1)
 	}
 }

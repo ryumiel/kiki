@@ -7,6 +7,10 @@ import (
 	"time"
 )
 
+var ErrEnclosingJob = errors.New("Rio cannot run independently in an enclosing Windows job")
+
+const EnclosingJobExitCode = 3
+
 func Run(ctx context.Context, config Config, detached, child bool, executable string, args []string, onReady func(string)) error {
 	n, err := newNative()
 	if err != nil {
@@ -17,6 +21,9 @@ func Run(ctx context.Context, config Config, detached, child bool, executable st
 
 func run(ctx context.Context, n native, config Config, detached, child bool, executable string, args []string, onReady func(string)) error {
 	if child {
+		if err := requireDetached(); err != nil {
+			return err
+		}
 		return serve(ctx, n, config, onReady)
 	}
 	startCtx, cancel := context.WithTimeout(ctx, startTimeout)

@@ -41,7 +41,7 @@ type localListener interface {
 
 type retirement interface {
 	io.Closer
-	Wait(context.Context) error
+	Wait(context.Context) (clean bool, err error)
 }
 
 type native struct {
@@ -125,10 +125,10 @@ func (s *service) leave() {
 	s.revision++
 }
 
-func (s *service) acceptStop(c stream, preview Status, req request) bool {
+func (s *service) acceptStop(c stream, preview Status, expires time.Time, req request) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state != "ready" || preview.State != "ready" || preview.Roster != "standalone" ||
+	if s.state != "ready" || preview.State != "ready" || preview.Roster != "standalone" || !time.Now().Before(expires) ||
 		req.Instance != s.instance || req.Instance != preview.Instance ||
 		req.Revision != preview.Revision || req.Revision != strconv.FormatUint(s.revision, 10) {
 		return false
@@ -143,12 +143,13 @@ func (s *service) acceptStop(c stream, preview Status, req request) bool {
 func (s *service) handle(c stream) bool {
 	r := bufio.NewReaderSize(c, maxFrame)
 	var preview Status
+	var expires time.Time
 	for {
-		timeout := messageTimeout
-		if preview.Instance != "" {
-			timeout = confirmationTimeout
+		deadline := expires
+		if deadline.IsZero() {
+			deadline = time.Now().Add(messageTimeout)
 		}
-		if c.SetDeadline(time.Now().Add(timeout)) != nil {
+		if c.SetDeadline(deadline) != nil {
 			return false
 		}
 		var req request
@@ -165,8 +166,9 @@ func (s *service) handle(c stream) bool {
 			if c.SetDeadline(time.Now().Add(messageTimeout)) != nil || writeFrame(c, preview) != nil {
 				return false
 			}
+			expires = time.Now().Add(confirmationTimeout)
 		case "stop":
-			return len(fields) == 4 && s.acceptStop(c, preview, req)
+			return len(fields) == 4 && s.acceptStop(c, preview, expires, req)
 		default:
 			return false
 		}
@@ -179,6 +181,7 @@ type management struct {
 	clients  map[stream]struct{}
 	workers  sync.WaitGroup
 	done     chan error
+	closeErr error
 }
 
 func startManagement(listener localListener, s *service) *management {
@@ -192,8 +195,8 @@ func startManagement(listener localListener, s *service) *management {
 			}
 			m.mu.Lock()
 			if len(m.clients) == maxControlConnections {
+				m.closeErr = joinCloseError(m.closeErr, c.Close())
 				m.mu.Unlock()
-				c.Close()
 				continue
 			}
 			m.clients[c] = struct{}{}
@@ -206,7 +209,10 @@ func startManagement(listener localListener, s *service) *management {
 				delete(m.clients, c)
 				m.mu.Unlock()
 				if !keep {
-					c.Close()
+					err := c.Close()
+					m.mu.Lock()
+					m.closeErr = joinCloseError(m.closeErr, err)
+					m.mu.Unlock()
 				}
 			}()
 		}
@@ -217,22 +223,27 @@ func startManagement(listener localListener, s *service) *management {
 func (m *management) close(acceptEnded bool, keep stream) error {
 	err := m.listener.Close()
 	if !acceptEnded {
-		<-m.done
+		err = joinCloseError(err, <-m.done)
 	}
 	m.mu.Lock()
 	for c := range m.clients {
 		if c != keep {
-			if e := c.Close(); !errors.Is(e, os.ErrClosed) && !errors.Is(e, net.ErrClosed) {
-				err = errors.Join(err, e)
-			}
+			err = joinCloseError(err, c.Close())
 		}
 	}
 	m.mu.Unlock()
 	m.workers.Wait()
-	return err
+	return errors.Join(err, m.closeErr)
 }
 
-func serve(signal context.Context, n native, config Config, onReady func(string)) error {
+func joinCloseError(previous, err error) error {
+	if errors.Is(err, os.ErrClosed) || errors.Is(err, net.ErrClosed) {
+		return previous
+	}
+	return errors.Join(previous, err)
+}
+
+func serve(signal context.Context, n native, config Config, onReady func(string)) (result error) {
 	if err := signal.Err(); err != nil {
 		return err
 	}
@@ -240,7 +251,7 @@ func serve(signal context.Context, n native, config Config, onReady func(string)
 	if err != nil {
 		return err
 	}
-	defer lease.Close()
+	defer func() { result = errors.Join(result, lease.Close()) }()
 
 	control, err := n.listen()
 	if err != nil {
@@ -299,15 +310,19 @@ func serve(signal context.Context, n native, config Config, onReady func(string)
 	s.mu.Unlock()
 	err = errors.Join(err, m.close(acceptEnded, requester))
 	if requester != nil {
-		if err == nil {
-			err = requester.SetDeadline(time.Now().Add(messageTimeout))
-			if err == nil {
-				err = writeFrame(requester, receipt{Type: "retired", Version: wireVersion, Instance: s.instance})
-			}
-		}
-		err = errors.Join(err, requester.Close())
+		err = finishStop(requester, s.instance, err)
 	}
 	return err
+}
+
+func finishStop(c stream, instance string, err error) error {
+	if err == nil {
+		err = c.SetDeadline(time.Now().Add(messageTimeout))
+		if err == nil {
+			err = writeFrame(c, receipt{Type: "retired", Version: wireVersion, Instance: instance})
+		}
+	}
+	return errors.Join(err, c.Close())
 }
 
 func Inspect(ctx context.Context) (Status, error) {
@@ -338,7 +353,7 @@ func controlDeadline(ctx context.Context, duration time.Duration) time.Time {
 	return deadline
 }
 
-func Stop(ctx context.Context, confirm func(Status) (bool, error)) error {
+func Stop(ctx context.Context, confirm func(context.Context, Status) (bool, error)) error {
 	n, err := newNative()
 	if err != nil {
 		return err
@@ -346,7 +361,7 @@ func Stop(ctx context.Context, confirm func(Status) (bool, error)) error {
 	return stop(ctx, n, confirm)
 }
 
-func stop(ctx context.Context, n native, confirm func(Status) (bool, error)) error {
+func stop(ctx context.Context, n native, confirm func(context.Context, Status) (bool, error)) error {
 	c, observer, err := n.dial(ctx, true)
 	if err != nil {
 		return err
@@ -364,12 +379,13 @@ func stop(ctx context.Context, n native, confirm func(Status) (bool, error)) err
 	if s.State != "ready" || s.Roster != "standalone" {
 		return errors.New("Rio has no current roster available for confirmation")
 	}
-	expires := controlDeadline(ctx, confirmationTimeout)
-	ok, err := confirm(s)
+	confirmation, cancelConfirmation := context.WithTimeout(ctx, confirmationTimeout)
+	defer cancelConfirmation()
+	ok, err := confirm(confirmation, s)
 	if err != nil || !ok {
 		return err
 	}
-	if ctx.Err() != nil || !time.Now().Before(expires) {
+	if confirmation.Err() != nil {
 		return errors.New("Rio Stop confirmation expired before submission")
 	}
 	ctx, cancel := context.WithTimeout(ctx, exitTimeout)
@@ -387,7 +403,7 @@ func stop(ctx context.Context, n native, confirm func(Status) (bool, error)) err
 		// The observation is tied to the previewed process, even if the receipt was lost.
 		check, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
 		defer cancel()
-		if observer.Wait(check) == nil {
+		if _, waitErr := observer.Wait(check); waitErr == nil {
 			return errors.Join(unconfirmed, errors.New("original process exited without a graceful receipt"), err)
 		}
 		return errors.Join(unconfirmed, err)
@@ -395,8 +411,12 @@ func stop(ctx context.Context, n native, confirm func(Status) (bool, error)) err
 	if _, err := r.ReadByte(); !errors.Is(err, io.EOF) {
 		return errors.Join(unconfirmed, fmt.Errorf("control connection did not retire: %v", err))
 	}
-	if err := observer.Wait(ctx); err != nil {
+	clean, err := observer.Wait(ctx)
+	if err != nil {
 		return errors.Join(unconfirmed, err)
+	}
+	if !clean {
+		return errors.Join(unconfirmed, errors.New("original process exited unsuccessfully"))
 	}
 	return nil
 }

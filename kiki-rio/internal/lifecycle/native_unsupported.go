@@ -10,6 +10,8 @@ import (
 
 var errUnsupported = errors.New("managed local Rio requires Windows or a native macOS build with the Apple SDK")
 
+func requireDetached() error { return errUnsupported }
+
 func newNative() (native, error)                { return native{}, errUnsupported }
 func (n native) listen() (localListener, error) { return nil, errUnsupported }
 func (n native) lock(string) (io.Closer, error) { return nil, errUnsupported }

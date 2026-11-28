@@ -36,7 +36,7 @@ management. Voice admission and pairing cannot authorize Stop.
 3. After confirmation, send Stop on that same connection with the observed
    instance and roster revision. If either changes, the request has no
    shutdown effect.
-4. Wait for Rio's retirement receipt, connection closure and exit of the
+4. Wait for Rio's retirement receipt, connection closure and successful exit of the
    observed process. A sent Stop with incomplete evidence is unconfirmed.
    Start a new preview for a later explicit request.
 

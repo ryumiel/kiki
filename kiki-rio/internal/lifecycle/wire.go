@@ -3,10 +3,12 @@ package lifecycle
 import (
 	"bufio"
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -55,6 +57,10 @@ func readFrame(r *bufio.Reader, value any) (map[string]json.RawMessage, error) {
 	if len(line) > maxFrame || !utf8.Valid(line) {
 		return nil, errors.New("invalid control frame")
 	}
+	return decodeFields(line, value)
+}
+
+func decodeFields(line []byte, value any) (map[string]json.RawMessage, error) {
 	// Reject duplicate and noncanonical keys before interpreting a request.
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
@@ -107,43 +113,53 @@ func writeFrame(w io.Writer, value any) error {
 
 func readStatus(r *bufio.Reader) (Status, error) {
 	var s Status
-	_, err := readFrame(r, &s)
+	fields, err := readFrame(r, &s)
 	if err != nil {
 		return Status{}, err
 	}
-	if s.Type != "status" || s.Version != wireVersion || s.Instance == "" || s.Impact != shutdownImpact {
+	_, invalidInstance := hex.DecodeString(s.Instance)
+	if s.Type != "status" || s.Version != wireVersion || len(s.Instance) != 32 ||
+		invalidInstance != nil || s.Instance != strings.ToLower(s.Instance) || s.Impact != shutdownImpact {
 		return Status{}, errors.New("incompatible Rio control status")
 	}
 	switch s.State {
 	case "ready":
-		if s.Address == "" || s.Listen == "" || s.Provider == "" {
+		if len(fields) != 11 || s.Address == "" || len(s.Address) > 255 ||
+			s.Listen == "" || len(s.Listen) > 255 || s.Provider != "deterministic" {
 			return Status{}, errors.New("Rio ready status has no verified configuration")
 		}
+		if err := validateRoster(s, fields["clients"]); err != nil {
+			return Status{}, err
+		}
 	case "starting", "stopping":
-		if s.Address != "" || s.Listen != "" || s.Provider != "" {
-			return Status{}, errors.New("non-ready Rio reported a voice endpoint")
+		if len(fields) != 6 || s.Roster != "unavailable" {
+			return Status{}, errors.New("non-ready Rio reported actionable status")
 		}
 	default:
 		return Status{}, fmt.Errorf("unknown Rio state %q", s.State)
 	}
-	switch s.Roster {
-	case "standalone":
-		if s.Revision == "" || s.Clients == nil {
-			return Status{}, errors.New("incomplete standalone roster")
-		}
-		for _, client := range *s.Clients {
-			if client.ID == "" || client.Label == "" {
-				return Status{}, errors.New("invalid standalone client")
-			}
-		}
-	case "unavailable":
-		if s.Revision != "" || s.Clients != nil {
-			return Status{}, errors.New("unavailable roster has membership data")
-		}
-	default:
-		return Status{}, errors.New("unknown roster scope")
-	}
 	return s, nil
+}
+
+func validateRoster(s Status, raw json.RawMessage) error {
+	revision, err := strconv.ParseUint(s.Revision, 10, 64)
+	if err != nil || strconv.FormatUint(revision, 10) != s.Revision ||
+		s.Roster != "standalone" || s.Clients == nil || len(*s.Clients) > 1 {
+		return errors.New("invalid standalone roster")
+	}
+	var clients []json.RawMessage
+	if err := json.Unmarshal(raw, &clients); err != nil {
+		return err
+	}
+	for _, raw := range clients {
+		var client Client
+		fields, err := decodeFields(raw, &client)
+		if err != nil || len(fields) != 2 || client.ID == "" || len(client.ID) > 20 ||
+			client.Label == "" || len(client.Label) > 128 {
+			return errors.New("invalid standalone client")
+		}
+	}
+	return nil
 }
 
 func query(c stream, r *bufio.Reader) (Status, error) {

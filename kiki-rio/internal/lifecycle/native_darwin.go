@@ -6,6 +6,7 @@ package lifecycle
 #include <errno.h>
 #include <stdlib.h>
 #include <sys/acl.h>
+#include <sys/event.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/mount.h>
@@ -302,7 +303,7 @@ func watchExit(pid int) (retirement, error) {
 	}
 	syscall.CloseOnExec(fd)
 	change := syscall.Kevent_t{Ident: uint64(pid), Filter: syscall.EVFILT_PROC,
-		Flags: syscall.EV_ADD | syscall.EV_ONESHOT, Fflags: syscall.NOTE_EXIT}
+		Flags: syscall.EV_ADD | syscall.EV_ONESHOT, Fflags: syscall.NOTE_EXIT | uint32(C.NOTE_EXITSTATUS)}
 	if _, err := syscall.Kevent(fd, []syscall.Kevent_t{change}, nil, nil); err != nil {
 		syscall.Close(fd)
 		return nil, err
@@ -312,24 +313,30 @@ func watchExit(pid int) (retirement, error) {
 
 func (w exitWatch) Close() error { return syscall.Close(w.fd) }
 
-func (w exitWatch) Wait(ctx context.Context) error {
+func (w exitWatch) Wait(ctx context.Context) (bool, error) {
 	for ctx.Err() == nil {
 		timeout := syscall.NsecToTimespec(int64(20 * time.Millisecond))
 		var events [1]syscall.Kevent_t
 		count, err := syscall.Kevent(w.fd, nil, events[:], &timeout)
 		if err != nil && !errors.Is(err, syscall.EINTR) {
-			return err
+			return false, err
 		}
 		if count > 0 {
 			event := events[0]
 			if event.Ident == uint64(w.pid) && event.Filter == syscall.EVFILT_PROC && event.Fflags&syscall.NOTE_EXIT != 0 {
-				return nil
+				if event.Fflags&uint32(C.NOTE_EXITSTATUS) == 0 {
+					return false, errors.New("Rio process exited without a verified exit status")
+				}
+				status := syscall.WaitStatus(event.Data)
+				return status.Exited() && status.ExitStatus() == 0, nil
 			}
-			return errors.New("unverified Rio process retirement event")
+			return false, errors.New("unverified Rio process retirement event")
 		}
 	}
-	return ctx.Err()
+	return false, ctx.Err()
 }
+
+func requireDetached() error { return nil }
 
 func (n native) spawn(executable string, args []string) (<-chan error, error) {
 	cmd := exec.Command(executable, args...)

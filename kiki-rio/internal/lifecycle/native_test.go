@@ -30,9 +30,12 @@ func TestNativeServiceChild(t *testing.T) {
 	n.name = name
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	err = serve(ctx, n, Config{Listen: "127.0.0.1:0", Provider: "deterministic"}, func(string) {})
+	err = run(ctx, n, Config{Listen: "127.0.0.1:0", Provider: "deterministic"}, false, true, "", nil, func(string) {})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if os.Getenv("KIKI_RIO_TEST_ABNORMAL_EXIT") == "1" {
+		os.Exit(9)
 	}
 }
 
@@ -57,7 +60,7 @@ func isolatedNative(t *testing.T) native {
 
 func assertStops(t *testing.T, ctx context.Context, n native, id string) {
 	t.Helper()
-	if err := stop(ctx, n, func(s Status) (bool, error) {
+	if err := stop(ctx, n, func(_ context.Context, s Status) (bool, error) {
 		if s.Instance != id {
 			return false, errors.New("refusing to stop an unexpected instance")
 		}
@@ -95,7 +98,9 @@ func TestNativeStartReuseAndStop(t *testing.T) {
 	a, b := <-results, <-results
 	status, err := inspect(ctx, n)
 	if err == nil && status.State == "ready" {
-		defer func() { stop(ctx, n, func(s Status) (bool, error) { return s.Instance == status.Instance, nil }) }()
+		defer func() {
+			stop(ctx, n, func(_ context.Context, s Status) (bool, error) { return s.Instance == status.Instance, nil })
+		}()
 	}
 	if a.err != nil || b.err != nil || a.address == "" || a.address != b.address || err != nil || status.Address != a.address {
 		t.Fatalf("concurrent launches returned %#v, %#v; status %#v, %v", a, b, status, err)
@@ -108,7 +113,7 @@ func TestNativeStartReuseAndStop(t *testing.T) {
 	}
 
 	var voice net.Conn
-	err = stop(ctx, n, func(s Status) (bool, error) {
+	err = stop(ctx, n, func(_ context.Context, s Status) (bool, error) {
 		if s.Clients == nil || len(*s.Clients) != 0 {
 			return false, errors.New("expected complete empty roster")
 		}
@@ -145,7 +150,7 @@ func TestNativeStartReuseAndStop(t *testing.T) {
 	}
 
 	// Replace the instance while the first connection is awaiting confirmation.
-	err = stop(ctx, n, func(s Status) (bool, error) {
+	err = stop(ctx, n, func(_ context.Context, s Status) (bool, error) {
 		assertStops(t, ctx, n, s.Instance)
 		if err := run(ctx, n, config, true, false, executable, []string{"-test.run=^TestNativeServiceChild$"}, func(string) {}); err != nil {
 			t.Fatal(err)
@@ -162,6 +167,29 @@ func TestNativeStartReuseAndStop(t *testing.T) {
 	assertStops(t, ctx, n, successor.Instance)
 	if _, err := inspect(ctx, n); !errors.Is(err, errAbsent) {
 		t.Fatalf("namespace did not retire: %v", err)
+	}
+}
+
+func TestNativeReceiptWithAbnormalExitIsUnconfirmed(t *testing.T) {
+	n := isolatedNative(t)
+	t.Setenv(childNamespace, n.name)
+	t.Setenv("KIKI_RIO_TEST_ABNORMAL_EXIT", "1")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	config := Config{Listen: "127.0.0.1:0", Provider: "deterministic"}
+	if err := run(ctx, n, config, true, false, executable, []string{"-test.run=^TestNativeServiceChild$"}, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	err = stop(ctx, n, func(context.Context, Status) (bool, error) { return true, nil })
+	if err == nil || !strings.Contains(err.Error(), "original process exited unsuccessfully") {
+		t.Fatalf("receipt followed by an abnormal exit was not distinguished: %v", err)
+	}
+	if _, err := inspect(ctx, n); !errors.Is(err, errAbsent) {
+		t.Fatalf("original process did not retire: %v", err)
 	}
 }
 
