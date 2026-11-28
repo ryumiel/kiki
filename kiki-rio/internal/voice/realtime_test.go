@@ -40,16 +40,37 @@ func newRealtimeFixtureWithSetup(t *testing.T, wrap func(net.Listener) net.Liste
 }
 
 func newRealtimeFixtureWithConfig(t *testing.T, wrap func(net.Listener) net.Listener, afterDial func(), configure func(*serviceConfig)) *realtimeFixture {
+	return newRealtimeTransportFixture(t, wrap, afterDial, configure, realtimeTestTransport{})
+}
+
+type realtimeTestTransport struct {
+	tls        bool
+	timeout    time.Duration
+	wrapSocket func(net.Conn) net.Conn
+	onPing     func(context.Context, []byte) bool
+}
+
+func newRealtimeTransportFixture(t *testing.T, wrap func(net.Listener) net.Listener, afterDial func(), configure func(*serviceConfig), transport realtimeTestTransport) *realtimeFixture {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	timeout := transport.timeout
+	if timeout == 0 {
+		timeout = 6 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	t.Cleanup(cancel)
 	peers := make(chan *websocket.Conn, 1)
-	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ws, err := websocket.Accept(w, r, nil)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{OnPingReceived: transport.onPing})
 		if err == nil {
 			peers <- ws
 		}
-	}))
+	})
+	var httpServer *httptest.Server
+	if transport.tls {
+		httpServer = httptest.NewTLSServer(handler)
+	} else {
+		httpServer = httptest.NewServer(handler)
+	}
 	t.Cleanup(httpServer.Close)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -59,8 +80,25 @@ func newRealtimeFixtureWithConfig(t *testing.T, wrap func(net.Listener) net.List
 		ln = wrap(ln)
 	}
 	f := &realtimeFixture{t: t, ctx: ctx, ln: ln, commands: make(chan object, 32), deadline: make(chan time.Time, 1), peers: peers}
+	client := httpServer.Client()
+	if transport.wrapSocket != nil {
+		rt := client.Transport.(*http.Transport).Clone()
+		dial := rt.DialContext
+		if dial == nil {
+			dial = (&net.Dialer{}).DialContext
+		}
+		rt.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dial(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return transport.wrapSocket(conn), nil
+		}
+		client = &http.Client{Transport: rt}
+		t.Cleanup(rt.CloseIdleConnections)
+	}
 	connect := func(ctx context.Context, _ object) (*websocket.Conn, error) {
-		ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(httpServer.URL, "http"), nil)
+		ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(httpServer.URL, "http"), &websocket.DialOptions{HTTPClient: client})
 		if err == nil && afterDial != nil {
 			afterDial()
 		}
@@ -466,6 +504,9 @@ func TestRealtimeDetachedTerminalRespectsWriterAndEpoch(t *testing.T) {
 	b := replacementPeer(t, f.ln, f.ctx)
 	readyPeer(b, op)
 	requestTurn(b, op, 4, 2, true)
+	if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != "r1" {
+		t.Fatal(cancel)
+	}
 	f.provider(responseTerminal("r1"))
 	f.wsBarrier()
 	requestTurn(b, op, 5, 2, true)

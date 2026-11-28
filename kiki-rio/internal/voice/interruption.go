@@ -1,0 +1,505 @@
+package voice
+
+import (
+	"errors"
+	"net"
+	"time"
+)
+
+const correctionTimeout = time.Second
+const maxHistoryEdits = 64
+
+// The service owns these records. Only dispatch arbitration is shared with the
+// provider writer. A healthy socket, a settled generation and a fenced device
+// writer each supply different evidence.
+type interruptionState struct {
+	current        *outputCorrection
+	waiting        *waitingUtterance
+	writes         map[providerActionID]*providerDispatch
+	history        map[historyEdit]*outputCorrection
+	needsHealth    bool
+	probe          *providerDispatch
+	probingRequest *waitingUtterance
+	lastWrite      providerActionID
+}
+
+type outputCorrection struct {
+	origin   *voiceAttachment
+	epoch    *deliveryEpoch
+	delivery *deliveryState
+	output   int
+	report   stopReport
+	part     assistantPart
+
+	fenced, resolved, consumed                                bool
+	confirmed, lateConfirmed                                  bool
+	editSettled, editWritten, editReceived, editCausalReceipt bool
+	edit                                                      providerAction
+	cutoff                                                    inputCutoff
+	timer                                                     <-chan time.Time
+	stopTimer                                                 func()
+}
+
+type stopReport struct {
+	output  int
+	samples int
+	delete  bool
+}
+
+type waitingUtterance struct {
+	origin     *voiceAttachment
+	epoch      *deliveryEpoch
+	command    command
+	correction *outputCorrection
+}
+
+type interruptionWriteResult struct {
+	op     *voiceOperation
+	action providerAction
+	err    error
+}
+
+type correctionObservation struct {
+	output                           int
+	fenced, confirmed, confirmedLate bool
+	resolved                         bool
+}
+
+func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, error) {
+	op := s.operation
+	if op == nil || op.writes == nil {
+		return false, nil
+	}
+	state := &op.interrupt
+	start := c.kind == "utterance_start"
+	if !start && c.data["state"] != "aborted" {
+		old := state.current
+		return old != nil && c.num("output_id") == old.output, nil
+	}
+	m := c.data["interruption"].(map[string]any)
+	if start && m["kind"] == "none" && !state.blocksInput() {
+		return false, nil
+	}
+	if !p.ready {
+		return true, nil
+	}
+	if start {
+		if c.data["context"] != nil {
+			return true, p.reply(c, "not_ready", "unsupported_turn")
+		}
+		id := c.num("utterance_id")
+		if id < s.state.nextInput {
+			return true, p.reply(c, "stale", "utterance_stale")
+		}
+		if id == maxID {
+			return true, p.reply(c, "capacity", "utterance_capacity")
+		}
+	}
+	reply := func(result, reason string) (bool, error) {
+		if start {
+			return true, p.reply(c, result, reason)
+		}
+		return true, nil
+	}
+	if p.input != 0 || s.input != nil || len(s.retiring) != 0 {
+		return reply("busy", "media_active")
+	}
+	prior := state.current
+	if start && m["kind"] == "none" {
+		if state.waiting != nil || p.output != 0 || s.generation != nil ||
+			len(s.fences) != 0 || (prior != nil && !prior.consumed) {
+			return reply("busy", "media_active")
+		}
+		state.waiting = &waitingUtterance{origin: p, epoch: p.epoch, command: c}
+		return true, nil
+	}
+	report := stopReport{output: int(m["output_id"].(float64)), delete: m["kind"] == "position_unavailable"}
+	if !report.delete {
+		report.samples = int(m["played_samples"].(float64))
+	}
+	if prior != nil && report.output == prior.output {
+		if prior.report != report {
+			return reply("invalid", "interruption_conflict")
+		}
+		if !start {
+			return true, nil
+		}
+		if prior.consumed || prior.origin != p {
+			return reply("stale", "output_stale")
+		}
+		if waiting := state.waiting; waiting != nil {
+			if c.num("request_id") == waiting.command.num("request_id") &&
+				c.num("utterance_id") == waiting.command.num("utterance_id") {
+				return true, nil
+			}
+			return reply("busy", "media_active")
+		}
+		state.waiting = &waitingUtterance{p, p.epoch, c, prior}
+		return true, nil
+	}
+	if p.output != report.output || p.delivery == nil {
+		return reply("stale", "output_stale")
+	}
+	if g := s.generation; (g != nil && g.token != p.delivery.token) ||
+		state.waiting != nil || len(s.fences) != 0 || (prior != nil && !prior.consumed) {
+		return reply("busy", "media_active")
+	}
+	delivery := p.delivery
+	delivery.frames.Lock()
+	if !report.delete && (report.samples < p.played || report.samples > max(delivery.sent, delivery.inFlightEnd)) {
+		delivery.frames.Unlock()
+		return reply("invalid", "invalid_playback_position")
+	}
+	// The writer cannot claim the next queued PCM frame after this report wins.
+	p.epoch.revoked.Store(true)
+	delivery.frames.Unlock()
+	correction := &outputCorrection{
+		origin: p, epoch: p.epoch, delivery: delivery, output: p.output,
+		report: report,
+	}
+	if delivery.itemVerified {
+		correction.part = delivery.part
+	}
+	state.current = correction
+	s.observeCorrection(correction)
+	p.output, p.outputSamples, p.played, p.delivery = 0, 0, 0, nil
+	s.retirePilot()
+	if err := s.revokeDelivery(p); err != nil {
+		return true, err
+	}
+	if start {
+		state.waiting = &waitingUtterance{p, p.epoch, c, correction}
+	}
+	return true, nil
+}
+
+func (state *interruptionState) blocksInput() bool {
+	return state.waiting != nil || state.needsHealth || len(state.writes) != 0 ||
+		(state.current != nil && !state.current.consumed)
+}
+
+func (s *voiceService) dropInterruption(p *voiceAttachment, reason string) {
+	if s.operation == nil {
+		return
+	}
+	state := &s.operation.interrupt
+	if w := state.waiting; w != nil && w.origin == p {
+		state.waiting = nil
+		if state.probingRequest == w {
+			state.probe.cancel()
+		}
+		if reason != "" && p.reply(w.command, "not_ready", reason) != nil {
+			s.detach(p)
+		}
+	}
+	if c := state.current; c != nil && c.origin == p {
+		c.consumed = true
+		s.expireCorrection(c)
+		state.current = nil
+	}
+}
+
+func (s *voiceService) interruptionFenced(epoch *deliveryEpoch) {
+	if s.operation == nil {
+		return
+	}
+	c := s.operation.interrupt.current
+	if c == nil || c.epoch != epoch || c.origin != s.current {
+		return
+	}
+	// The actual writer completed the fence. A failed tentative frame instead
+	// ends the attachment without producing this event.
+	c.delivery.frames.Lock()
+	sent := c.delivery.sent
+	c.delivery.frames.Unlock()
+	if !c.report.delete && c.report.samples > sent {
+		s.detach(c.origin)
+		return
+	}
+	now := s.config.correctionNow
+	if now == nil {
+		now = time.Now
+	}
+	c.fenced = true
+	c.cutoff = inputCutoff{at: now().Add(correctionTimeout), now: now}
+	if factory := s.config.correctionTimer; factory != nil {
+		c.timer, c.stopTimer = factory(correctionTimeout)
+	} else {
+		timer := time.NewTimer(correctionTimeout)
+		c.timer, c.stopTimer = timer.C, func() { timer.Stop() }
+	}
+	s.observeCorrection(c)
+	if c.origin.status("playback_progress") != nil {
+		s.detach(c.origin)
+	}
+}
+
+func (s *voiceService) observeCorrection(c *outputCorrection) {
+	if observe := s.config.observeCorrection; observe != nil {
+		observe(correctionObservation{c.output, c.fenced, c.confirmed, c.lateConfirmed, c.resolved})
+	}
+}
+
+func (s *voiceService) resolveCorrection(c *outputCorrection, confirmed bool) {
+	if c.resolved {
+		return
+	}
+	if c.stopTimer != nil {
+		c.stopTimer()
+		c.stopTimer = nil
+	}
+	c.timer = nil
+	c.resolved, c.confirmed = true, confirmed
+	s.observeCorrection(c)
+}
+
+func (s *voiceService) expireCorrection(c *outputCorrection) {
+	if c.edit.dispatch != nil {
+		c.edit.dispatch.cancel()
+	}
+	s.resolveCorrection(c, false)
+	s.settleHistoryReceipt(c)
+}
+
+func (s *voiceService) cancelRetiredGeneration(g *generation) {
+	if s.operation == nil || s.operation.writes == nil || !g.retired || g.response == "" || g.cancelWrite != nil {
+		return
+	}
+	if c := s.operation.interrupt.current; c != nil && c.delivery.token == g.token && !c.fenced {
+		return
+	}
+	dispatch := &providerDispatch{}
+	action := providerAction{providerActionID: providerActionID{kind: providerCancel, turn: g.token}, response: g.response, dispatch: dispatch}
+	if s.queueInterruptionWrite(action) {
+		g.cancelWrite = dispatch
+	}
+}
+
+func (s *voiceService) completeRetiredHistory(g *generation, part assistantPart) {
+	c := s.operation.interrupt.current
+	if c != nil && c.delivery.token == g.token && c.delivery.part == part {
+		c.part = part
+	}
+}
+
+func (s *voiceService) verifyAssistantItem(f providerFact) {
+	if c := s.operation.interrupt.current; c != nil && c.delivery.token == f.token &&
+		c.delivery.response == f.response && c.delivery.part.item == f.item {
+		c.part = c.delivery.part
+	}
+	g := s.generation
+	if g == nil || g.token != f.token || g.response != f.response || g.retired {
+		return
+	}
+	if g.assistantItems == nil {
+		g.assistantItems = make(map[string]struct{})
+	}
+	if len(g.assistantItems) < 8 {
+		g.assistantItems[f.item] = struct{}{}
+	}
+	if d := g.origin.delivery; d != nil && d.token == g.token && d.part.item == f.item {
+		d.itemVerified = true
+	}
+}
+
+func (s *voiceService) queueHistoryEdit(c *outputCorrection) {
+	if c.resolved || c.edit.dispatch != nil || c.part.item == "" {
+		return
+	}
+	edit := historyEdit{kind: providerTruncate, part: c.part, endMS: c.report.samples / 24}
+	if c.report.delete {
+		edit = historyEdit{kind: providerDelete, part: assistantPart{item: c.part.item}}
+	} else if c.part.index != 0 {
+		s.resolveCorrection(c, false)
+		return
+	}
+	state := &s.operation.interrupt
+	if len(state.history) >= maxHistoryEdits || state.history[edit] != nil {
+		s.resolveCorrection(c, false)
+		return
+	}
+	action := providerAction{
+		providerActionID: providerActionID{kind: edit.kind, turn: c.delivery.token},
+		dispatch:         &providerDispatch{}, cutoff: c.cutoff, edit: edit,
+	}
+	if !s.queueInterruptionWrite(action) {
+		return
+	}
+	if state.history == nil {
+		state.history = make(map[historyEdit]*outputCorrection)
+	}
+	state.history[edit] = c
+	c.edit = action
+}
+
+func (s *voiceService) queueInterruptionWrite(action providerAction) bool {
+	op := s.operation
+	select {
+	case op.writes <- action:
+		if op.interrupt.writes == nil {
+			op.interrupt.writes = make(map[providerActionID]*providerDispatch)
+		}
+		op.interrupt.writes[action.providerActionID] = action.dispatch
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *voiceService) beginInterruptionWrite(action providerAction) bool {
+	state := &s.operation.interrupt
+	if state.writes[action.providerActionID] != action.dispatch {
+		return false
+	}
+	switch action.kind {
+	case providerCancel:
+		g := s.generation
+		return g != nil && g.retired && g.cancelWrite == action.dispatch && g.response == action.response
+	case providerProbe:
+		return state.probe == action.dispatch
+	default:
+		return state.current != nil && state.current.edit.dispatch == action.dispatch &&
+			!state.current.resolved && !action.cutoff.expired()
+	}
+}
+
+func (s *voiceService) interruptionWritten(result interruptionWriteResult) {
+	state := &result.op.interrupt
+	action := result.action
+	if state.writes[action.providerActionID] != action.dispatch {
+		return
+	}
+	delete(state.writes, action.providerActionID)
+	if action.kind == providerProbe {
+		s.finishHealthProbe(action.dispatch, result.err)
+		return
+	}
+	if action.dispatch.started() {
+		state.lastWrite = action.providerActionID
+		state.needsHealth = true
+	}
+	if c := state.history[action.edit]; c != nil && c.edit.dispatch == action.dispatch {
+		if !action.dispatch.started() {
+			delete(state.history, action.edit)
+		}
+		c.editWritten = action.dispatch.started() && result.err == nil
+		c.editSettled = action.dispatch.started()
+		s.settleHistoryReceipt(c)
+	}
+}
+
+func (s *voiceService) historyReceipt(f providerFact) {
+	state := &s.operation.interrupt
+	c := state.history[f.edit]
+	if c == nil || c.edit.providerActionID != f.action || !c.edit.dispatch.started() {
+		return
+	}
+	if !c.resolved && c.cutoff.expired() {
+		s.expireCorrection(c)
+	}
+	if f.kind == factHistoryRejected {
+		s.resolveCorrection(c, false)
+		return
+	}
+	c.editReceived = true
+	// Only a receipt observed after this exact write returned can prove the
+	// transport is usable, and a late receipt changes history alone.
+	if f.afterWrite && !c.resolved && state.current == c {
+		// The writer result and this receipt can be delivered in either order.
+		c.editCausalReceipt = true
+	}
+	s.settleHistoryReceipt(c)
+}
+
+func (s *voiceService) settleHistoryReceipt(c *outputCorrection) {
+	if !c.editReceived || !c.editSettled {
+		return
+	}
+	state := &s.operation.interrupt
+	if !c.resolved && !c.cutoff.expired() && c.editWritten {
+		if c.editCausalReceipt && state.lastWrite == c.edit.providerActionID {
+			state.needsHealth = false
+		}
+		s.resolveCorrection(c, true)
+	} else if (c.resolved || c.cutoff.expired()) && !c.confirmed && !c.lateConfirmed {
+		s.resolveCorrection(c, false)
+		c.lateConfirmed = true
+		s.observeCorrection(c)
+	}
+}
+
+func (s *voiceService) finishHealthProbe(dispatch *providerDispatch, err error) {
+	state := &s.operation.interrupt
+	if state.probe != dispatch {
+		return
+	}
+	w := state.probingRequest
+	state.probe = nil
+	state.probingRequest = nil
+	switch {
+	case w != nil && state.waiting == w && err == nil && dispatch.started():
+		state.needsHealth = false
+	case errors.Is(err, net.ErrClosed):
+		s.lose()
+	case w != nil && state.waiting == w:
+		state.waiting = nil
+		if w.correction != nil {
+			w.correction.consumed = true
+		}
+		w.origin.retiredInput = w.command.num("utterance_id")
+		if w.origin.reply(w.command, "busy", "media_active") != nil {
+			s.detach(w.origin)
+		}
+	}
+}
+
+func (s *voiceService) advanceInterruption() {
+	if s.operation == nil || s.operation.writes == nil {
+		return
+	}
+	state := &s.operation.interrupt
+	if g := s.generation; g != nil && g.retired {
+		s.cancelRetiredGeneration(g)
+	}
+	if c := state.current; c != nil && c.fenced && !c.resolved {
+		if c.cutoff.expired() {
+			s.expireCorrection(c)
+		} else {
+			s.queueHistoryEdit(c)
+		}
+	}
+	w := state.waiting
+	if w == nil || len(state.writes) != 0 || s.admissionBlocked() {
+		return
+	}
+	if s.current != w.origin || w.origin.epoch != w.epoch || !w.origin.ready {
+		state.waiting = nil
+		return
+	}
+	if c := w.correction; c != nil && !c.resolved {
+		return
+	}
+	if state.needsHealth {
+		timeout := s.config.probeTimeout
+		if timeout == 0 {
+			timeout = providerIOTimeout
+		}
+		s.nextToken++
+		action := providerAction{
+			providerActionID: providerActionID{kind: providerProbe, turn: s.nextToken},
+			dispatch:         &providerDispatch{}, probeUntil: time.Now().Add(timeout),
+		}
+		if s.queueInterruptionWrite(action) {
+			state.probe = action.dispatch
+			state.probingRequest = w
+		}
+		return
+	}
+	state.waiting = nil
+	if w.correction != nil {
+		w.correction.consumed = true
+	}
+	if w.origin.grantInput(w.command) != nil {
+		s.detach(w.origin)
+	}
+}

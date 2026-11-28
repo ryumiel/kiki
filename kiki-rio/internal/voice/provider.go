@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"sync/atomic"
+	"sync"
 	"time"
 )
+
+const providerIOTimeout = 5 * time.Second
 
 type assistantPart struct {
 	item  string
@@ -14,14 +16,17 @@ type assistantPart struct {
 }
 
 type providerFact struct {
-	kind     providerFactKind
-	token    uint64
-	response string
-	part     assistantPart
-	pcm      []byte
-	action   providerActionID
-	item     string
-	text     string
+	kind       providerFactKind
+	token      uint64
+	response   string
+	part       assistantPart
+	pcm        []byte
+	action     providerActionID
+	item       string
+	text       string
+	cancelled  bool
+	edit       historyEdit
+	afterWrite bool
 }
 
 type providerFactKind uint8
@@ -36,6 +41,9 @@ const (
 	factCleared
 	factInputError
 	factPilotFinal
+	factAssistantItem
+	factHistoryEdited
+	factHistoryRejected
 )
 
 type voiceProvider interface {
@@ -50,6 +58,10 @@ const (
 	providerCommit
 	providerClear
 	providerCreate
+	providerCancel
+	providerTruncate
+	providerDelete
+	providerProbe
 )
 
 type providerActionID struct {
@@ -60,9 +72,22 @@ type providerActionID struct {
 
 type providerAction struct {
 	providerActionID
-	pcm      []byte
-	dispatch *providerDispatch
-	cutoff   inputCutoff
+	pcm        []byte
+	dispatch   *providerDispatch
+	cutoff     inputCutoff
+	response   string
+	edit       historyEdit
+	probeUntil time.Time
+}
+
+type historyEdit struct {
+	kind  providerActionKind
+	part  assistantPart
+	endMS int
+}
+
+func (a providerAction) isInterruption() bool {
+	return a.kind >= providerCancel && a.kind <= providerProbe
 }
 
 type inputCutoff struct {
@@ -75,7 +100,8 @@ func (c inputCutoff) expired() bool {
 }
 
 type providerDispatch struct {
-	state atomic.Uint32
+	mu    sync.Mutex
+	state uint8
 }
 
 const (
@@ -86,15 +112,36 @@ const (
 // Starting a write and retiring its eligibility have one arbitration point.
 // Beyond that point the command may have reached the provider.
 func (d *providerDispatch) start() bool {
-	return d.state.CompareAndSwap(0, dispatchStarted)
+	return d.startBefore(inputCutoff{})
+}
+
+func (d *providerDispatch) startBefore(cutoff inputCutoff) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.state != 0 || cutoff.expired() {
+		return false
+	}
+	d.state = dispatchStarted
+	return true
 }
 
 func (d *providerDispatch) cancel() bool {
-	return d.state.CompareAndSwap(0, dispatchCanceled) || d.state.Load() == dispatchCanceled
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.state == dispatchStarted {
+		return false
+	}
+	d.state = dispatchCanceled
+	return true
 }
 
 func (d *providerDispatch) started() bool {
-	return d != nil && d.state.Load() == dispatchStarted
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.state == dispatchStarted
 }
 
 type streamingProvider interface {

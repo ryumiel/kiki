@@ -40,6 +40,7 @@ type attachment struct {
 	admit                         func(int)
 	stage                         func([]byte)
 	discard                       func()
+	interrupt                     func(command) (bool, error)
 	retiredInput                  int
 	inputSamples                  int
 	send                          func(object) error
@@ -112,6 +113,9 @@ func (a *attachment) handle(c command) error {
 		if _, req := m["request_id"]; req {
 			return a.reply(c, "stale", "operation_stale")
 		}
+		if a.interrupt != nil && c.kind == "playback" && m["state"] == "aborted" {
+			return nil
+		}
 		return errWire
 	}
 	switch c.kind {
@@ -166,6 +170,11 @@ func (a *attachment) handle(c command) error {
 		if !a.ready {
 			return a.reply(c, "not_ready", "media_not_ready")
 		}
+		if a.interrupt != nil {
+			if handled, err := a.interrupt(c); handled {
+				return err
+			}
+		}
 		if a.input != 0 || a.output != 0 || (a.busy != nil && a.busy()) {
 			return a.reply(c, "busy", "media_active")
 		}
@@ -179,12 +188,7 @@ func (a *attachment) handle(c command) error {
 		if n == maxID {
 			return a.reply(c, "capacity", "utterance_capacity")
 		}
-		a.input = n
-		a.session.nextInput = n + 1
-		if a.admit != nil {
-			a.admit(n)
-		}
-		return a.replyAndStatus(c, "ok", "input_admitted")
+		return a.grantInput(c)
 	case "input_audio":
 		if a.input != c.num("utterance_id") {
 			if a.retiredInput == c.num("utterance_id") {
@@ -217,6 +221,11 @@ func (a *attachment) handle(c command) error {
 	case "utterance_end":
 		return a.finish(c)
 	case "playback":
+		if a.interrupt != nil {
+			if handled, err := a.interrupt(c); handled {
+				return err
+			}
+		}
 		if m["state"] == "aborted" {
 			return errors.New("playback interruption requires a qualified provider")
 		}
@@ -245,6 +254,16 @@ func (a *attachment) completePlayback() error {
 	a.outputSamples = 0
 	a.played = 0
 	return a.status("playback_progress")
+}
+
+func (a *attachment) grantInput(c command) error {
+	id := c.num("utterance_id")
+	a.input = id
+	a.session.nextInput = id + 1
+	if a.admit != nil {
+		a.admit(id)
+	}
+	return a.replyAndStatus(c, "ok", "input_admitted")
 }
 
 func (a *attachment) finish(c command) error {

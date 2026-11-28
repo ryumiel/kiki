@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"strconv"
 	"strings"
@@ -58,6 +59,13 @@ type realtimeProvider struct {
 
 	expected      atomic.Uint64
 	inputDispatch atomic.Pointer[providerActionID]
+	edits         atomic.Pointer[map[historyEdit]realtimeEdit]
+	editEvents    map[string]struct{} // owned by the single reader
+}
+
+type realtimeEdit struct {
+	id           providerActionID
+	writeSettled bool
 }
 
 func newRealtimeProvider(conn *websocket.Conn) *realtimeProvider {
@@ -68,6 +76,9 @@ func newRealtimeProvider(conn *websocket.Conn) *realtimeProvider {
 func (p *realtimeProvider) close() { p.conn.CloseNow() }
 
 func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) error {
+	if a.isInterruption() {
+		return p.writeInterruption(ctx, a)
+	}
 	m := object{"event_id": inputEventID(a.providerActionID)}
 	switch a.kind {
 	case providerAppend:
@@ -87,7 +98,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if err != nil {
 		return err
 	}
-	writeBy := time.Now().Add(5 * time.Second)
+	writeBy := time.Now().Add(providerIOTimeout)
 	if !a.cutoff.at.IsZero() && a.cutoff.at.Before(writeBy) {
 		writeBy = a.cutoff.at
 	}
@@ -112,6 +123,107 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		p.inputDispatch.Store(&id)
 	}
 	return p.conn.Write(ctx, websocket.MessageText, raw)
+}
+
+func (p *realtimeProvider) writeInterruption(ctx context.Context, a providerAction) error {
+	if a.kind == providerProbe {
+		ctx, stop := context.WithDeadline(ctx, a.probeUntil)
+		defer stop()
+		if ctx.Err() != nil || !a.dispatch.start() {
+			return context.DeadlineExceeded
+		}
+		return p.conn.Ping(ctx)
+	}
+	var m object
+	switch a.kind {
+	case providerCancel:
+		m = object{"type": "response.cancel", "response_id": a.response}
+	case providerTruncate:
+		m = object{"type": "conversation.item.truncate", "item_id": a.edit.part.item,
+			"content_index": a.edit.part.index, "audio_end_ms": a.edit.endMS}
+	case providerDelete:
+		m = object{"type": "conversation.item.delete", "item_id": a.edit.part.item}
+	}
+	m["event_id"] = interruptionEventID(a.providerActionID)
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	ctx, stop := context.WithTimeout(ctx, providerIOTimeout)
+	defer stop()
+	if a.kind == providerCancel {
+		if ctx.Err() != nil || !a.dispatch.start() {
+			return ctx.Err()
+		}
+		return p.conn.Write(ctx, websocket.MessageText, raw)
+	}
+	edits := p.historyEditsWith(a.edit, realtimeEdit{id: a.providerActionID})
+	// After preparation, arbitrate the original cutoff and withdrawal at
+	// the writer's single commitment to call the library. The reader can
+	// now retain this immutable receipt lookup independently of the owner.
+	if ctx.Err() != nil || !a.dispatch.startBefore(a.cutoff) {
+		return context.DeadlineExceeded
+	}
+	p.edits.Store(&edits)
+	err = p.conn.Write(ctx, websocket.MessageText, raw)
+	if err == nil {
+		written := p.historyEditsWith(a.edit, realtimeEdit{id: a.providerActionID, writeSettled: true})
+		p.edits.Store(&written)
+	}
+	return err
+}
+
+func (p *realtimeProvider) historyEditsWith(edit historyEdit, action realtimeEdit) map[historyEdit]realtimeEdit {
+	var next map[historyEdit]realtimeEdit
+	if current := p.edits.Load(); current != nil {
+		next = maps.Clone(*current)
+	} else {
+		next = make(map[historyEdit]realtimeEdit)
+	}
+	next[edit] = action
+	return next
+}
+
+func interruptionEventID(id providerActionID) string {
+	return fmt.Sprintf("stop-%d-%d", id.turn, id.kind)
+}
+
+func historyRejection(eventID string, receipts map[historyEdit]realtimeEdit) providerFact {
+	for edit, action := range receipts {
+		if interruptionEventID(action.id) == eventID {
+			return providerFact{kind: factHistoryRejected, action: action.id, edit: edit}
+		}
+	}
+	return providerFact{}
+}
+
+func (p *realtimeProvider) historyAcknowledgment(raw []byte, kind providerActionKind, receipts map[historyEdit]realtimeEdit) providerFact {
+	var ack struct {
+		EventID string `json:"event_id"`
+		ItemID  string `json:"item_id"`
+		Index   *int   `json:"content_index"`
+		EndMS   *int   `json:"audio_end_ms"`
+	}
+	edit := historyEdit{kind: kind}
+	if json.Unmarshal(raw, &ack) != nil || !validRealtimeID(ack.EventID) || !validRealtimeID(ack.ItemID) {
+		return providerFact{}
+	}
+	edit.part.item = ack.ItemID
+	if kind == providerTruncate {
+		if ack.Index == nil || ack.EndMS == nil || *ack.Index < 0 || *ack.EndMS < 0 {
+			return providerFact{}
+		}
+		edit.part.index, edit.endMS = *ack.Index, *ack.EndMS
+	}
+	if p.editEvents == nil {
+		p.editEvents = make(map[string]struct{})
+	}
+	if _, duplicate := p.editEvents[ack.EventID]; duplicate || len(p.editEvents) >= maxRealtimeInputIDs {
+		return providerFact{}
+	}
+	p.editEvents[ack.EventID] = struct{}{}
+	binding := receipts[edit]
+	return providerFact{kind: factHistoryEdited, action: binding.id, edit: edit, afterWrite: binding.writeSettled}
 }
 
 func inputEventID(id providerActionID) string {
@@ -233,12 +345,14 @@ type realtimeEnvelope struct {
 func validRealtimeID(id string) bool { return len(id) > 0 && len(id) <= maxRealtimeID }
 
 func (m realtimeEnvelope) terminalPart() (assistantPart, error) {
-	if m.Response.Status != "completed" || m.Response.Output == nil {
+	completed := m.Response.Status == "completed"
+	if (!completed && m.Response.Status != "cancelled") || m.Response.Output == nil {
 		return assistantPart{}, errRealtime
 	}
 	var part assistantPart
 	for _, item := range m.Response.Output {
-		if !validRealtimeID(item.ID) || item.Type != "message" || item.Role != "assistant" || item.Status != "completed" || item.Content == nil {
+		if !validRealtimeID(item.ID) || item.Type != "message" || item.Role != "assistant" ||
+			(completed && item.Status != "completed") || item.Content == nil {
 			return assistantPart{}, errRealtime
 		}
 		for index, c := range item.Content {
@@ -271,6 +385,10 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			return err
 		}
 		dispatched := p.inputDispatch.Load()
+		var receipts map[historyEdit]realtimeEdit
+		if snapshot := p.edits.Load(); snapshot != nil {
+			receipts = *snapshot
+		}
 		var h realtimeHeader
 		if kind != websocket.MessageText || json.Unmarshal(raw, &h) != nil {
 			return errRealtime
@@ -278,6 +396,10 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 		expected := p.expected.Load()
 		var fact providerFact
 		switch h.Type {
+		case "conversation.item.truncated":
+			fact = p.historyAcknowledgment(raw, providerTruncate, receipts)
+		case "conversation.item.deleted":
+			fact = p.historyAcknowledgment(raw, providerDelete, receipts)
 		case "input_audio_buffer.committed", "input_audio_buffer.cleared":
 			ackKind := factCommitted
 			if h.Type == "input_audio_buffer.cleared" {
@@ -309,6 +431,21 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			seenResponses[h.Response.ID] = struct{}{}
 			token, response = expected, h.Response.ID
 			fact = providerFact{kind: factCreated, token: token, response: response}
+		case "response.output_item.added", "response.output_item.done":
+			if response == "" || h.ResponseID != response || token != expected {
+				continue
+			}
+			var output struct {
+				Item struct {
+					ID   string `json:"id"`
+					Type string `json:"type"`
+					Role string `json:"role"`
+				} `json:"item"`
+			}
+			if json.Unmarshal(raw, &output) == nil && validRealtimeID(output.Item.ID) &&
+				output.Item.Type == "message" && output.Item.Role == "assistant" {
+				fact = providerFact{kind: factAssistantItem, token: token, response: response, item: output.Item.ID}
+			}
 		case "response.output_audio.delta", "response.output_audio.done", "response.done":
 			id := h.ResponseID
 			if h.Type == "response.done" {
@@ -324,6 +461,10 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				fact.kind = factInvalid
 			}
 		case "error":
+			if strings.HasPrefix(h.Error.EventID, "stop-") {
+				fact = historyRejection(h.Error.EventID, receipts)
+				break
+			}
 			if id, ok := parseInputEventID(h.Error.EventID); ok {
 				fact = providerFact{kind: factInputError, action: id}
 				break
@@ -352,6 +493,7 @@ func decodeRealtimeMedia(raw []byte, f *providerFact) error {
 	}
 	if m.Type == "response.done" {
 		f.kind = factTerminal
+		f.cancelled = m.Response.Status == "cancelled"
 		part, err := m.terminalPart()
 		f.part = part
 		return err
