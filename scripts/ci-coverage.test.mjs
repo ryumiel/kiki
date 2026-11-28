@@ -71,7 +71,9 @@ function appleFixture() {
     for (const [name, features] of Object.entries(b.workspaceFeatures)) {
       if (b.outputs.some((o) => o.package === name)) continue;
       const p = context.metadata.packages.find((p) => p.name === name);
-      const t = p.targets.find((t) => t.kind.includes("lib"));
+      const t = p.targets.find(
+        (t) => t.kind.includes("lib") || t.kind.includes("rlib"),
+      );
       policyRecords.push({
         package: name,
         kind: t.kind,

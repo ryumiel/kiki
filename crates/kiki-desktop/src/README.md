@@ -3,10 +3,11 @@
 ## Purpose
 
 Tauri GUI entry points and platform integration layer. On desktop this crate is the
-Tauri shell around `kiki-runtime`, `kiki-speech`, and `kiki-vr`: it owns app
-bootstrap, tray/window lifecycle, Tauri commands, and frontend event wiring,
-while the reusable runtime services live outside this crate. The iOS library entry
-provides only the remote Rio client; it excludes those desktop runtime services.
+product shell around the [shared desktop assembly](../../kiki-desktop-app/README.md).
+The product crate owns the executable targets, Tauri build configuration and
+bundle inputs. The shared assembly owns desktop bootstrap, tray and window
+lifecycle, Tauri commands, and frontend event wiring. The iOS library entry
+provides the remote Rio client and builds without the shared desktop assembly.
 
 Responsibilities:
 - Tauri window and system tray lifecycle
@@ -24,10 +25,12 @@ startup/cleanup proof, and neither route establishes physical audio behavior.
 
 ## Embedded frontend assets
 
-`build.rs` generates the Tauri context once per package build. The shared
-desktop implementation and the iOS library include it with `tauri_build_context!`.
-Tauri's build-script context generator also watches the frontend distribution
-directory so asset membership changes regenerate the included context.
+`build.rs` generates the Tauri context once per package build. The desktop
+product and its native test harness create the context with
+`tauri_build_context!` and pass a factory to the shared assembly. The iOS
+library creates its own context within this package. Tauri's build-script
+context generator watches the frontend distribution directory so asset
+membership changes regenerate the included context.
 
 Build the complete frontend before native compilation and keep it unchanged
 until compilation finishes. Raw Cargo builds do not run Tauri's

@@ -1,6 +1,40 @@
 {
   "compilerArtifacts": [
     {
+      "package": "kiki-desktop-contracts",
+      "target": {
+        "kind": ["lib"],
+        "crate_types": ["lib"],
+        "name": "kiki_desktop_contracts",
+        "edition": "2021",
+        "doc": true,
+        "doctest": true,
+        "test": true
+      },
+      "profile": {
+        "test": false
+      },
+      "features": [],
+      "executable": false
+    },
+    {
+      "package": "kiki-desktop-app",
+      "target": {
+        "kind": ["rlib"],
+        "crate_types": ["rlib"],
+        "name": "kiki_desktop_app",
+        "edition": "2021",
+        "doc": true,
+        "doctest": false,
+        "test": false
+      },
+      "profile": {
+        "test": false
+      },
+      "features": [],
+      "executable": false
+    },
+    {
       "package": "kiki-core",
       "target": {
         "kind": ["lib"],
