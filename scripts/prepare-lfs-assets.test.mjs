@@ -102,7 +102,7 @@ test("real Git LFS checks out local objects and transfers only the missing objec
   const files = [
     ["nested/asset with spaces.bin", cached, cachedOid],
     ["duplicate-한글.bin", cached, cachedOid],
-    ["other.bin", missing, missingOid],
+    ["another.bin", missing, missingOid],
   ];
   const pointer = (bytes, oid) =>
     `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize ${bytes.length}\n`;
