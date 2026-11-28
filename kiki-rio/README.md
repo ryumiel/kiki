@@ -29,9 +29,11 @@ The executable reads the selected source only when it admits a new Start. Wait
 for Start to report readiness before submitting audio. Reconnecting to the same
 operation does not repeat setup. End closes the provider session.
 
-Local synthetic HTTPS and WebSocket tests cover setup and ordinary voice turns.
-Live account qualification and provider history correction are still pending
-for this standalone path.
+Local tests use synthetic HTTPS and WebSocket peers to verify setup, input and
+reply PCM, and final pilot and Rio transcripts without credentials. They also
+verify interruption, exact history truncation and deletion, and continuation
+on the same usable operation when a correction stays unconfirmed. Live OpenAI
+qualification is pending.
 
 ## Verify the first conversation
 
@@ -53,9 +55,9 @@ independently.
 
 Go tests read the [shared wire cases](../contracts/fixtures/rio-voice-v3.json)
 directly. The Go decoder checks the client direction. The repository contract validator
-also checks server messages and the declared scenario data. Real provider history
-correction, device capture, cockpit fallback and Rust client scenario execution belong
-to later stages. See the [v3 protocol](../docs/ipc/rio-voice-v3.md) and
+also checks server messages and the declared scenario data. Device capture,
+cockpit fallback and Rust client scenario execution belong to later stages.
+See the [v3 protocol](../docs/ipc/rio-voice-v3.md) and
 [wire profile](../contracts/rio-voice-v3.json).
 
 CI checks formatting with `gofmt -l .` (empty output), builds and tests the module on
