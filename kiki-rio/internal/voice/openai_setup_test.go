@@ -34,6 +34,7 @@ type setupFixtureOptions struct {
 	timeout         time.Duration
 	mintBody        string
 	status          int
+	mintLocation    bool
 	mintRedirect    bool
 	upgradeRedirect bool
 	selection       []string
@@ -131,6 +132,9 @@ func newSetupFixture(t *testing.T, options setupFixtureOptions) *setupFixture {
 			if options.mintRedirect {
 				http.Redirect(w, r, "https://redirect.invalid/redirect-target", http.StatusTemporaryRedirect)
 				return
+			}
+			if options.mintLocation {
+				w.Header().Set("Location", "https://redirect.invalid/redirect-target")
 			}
 			if options.status != 0 {
 				w.WriteHeader(options.status)
@@ -246,15 +250,40 @@ func (f *setupFixture) expectCounts(source, mint, upgrade int32) {
 func (f *setupFixture) expectEffectiveUpdate(expected object) {
 	f.t.Helper()
 	update := f.wsCommand("session.update")
-	raw, err := json.Marshal(update["session"])
-	if err != nil || !expectedPersonalSession(expected).matches(raw) {
+	if !reflect.DeepEqual(update["session"], fixtureGeneralSession(expected)) {
 		f.t.Fatal("effective setup request did not match the General profile")
 	}
 }
 
 func (f *setupFixture) confirm(prompts object) {
 	f.t.Helper()
-	f.provider(object{"type": "session.updated", "session": expectedPersonalSession(prompts)})
+	f.provider(object{"type": "session.updated", "session": fixtureGeneralSession(prompts)})
+}
+
+// The peer owns its contract fixture independently of the connector. In
+// particular, building the reply with the client's builder would hide an
+// outgoing prompt, rate or profile regression from both peer assertions.
+func fixtureGeneralSession(prompts object) object {
+	text := "You are Kiki, a general conversation companion.\n" +
+		"Keep responses brief and use English for push-to-talk conversation.\n" +
+		"You have no action tools or access to live cockpit state.\n" +
+		"Do not claim to perform external actions or access live systems."
+	if value, ok := prompts["user_profile"].(string); ok && value != "" {
+		text = fmt.Sprintf("%s\n\nUser profile:\n%s", text, value)
+	}
+	if value, ok := prompts["ai_persona"].(string); ok && value != "" {
+		text = fmt.Sprintf("%s\n\nAI persona:\n%s", text, value)
+	}
+	return object{
+		"type": "realtime", "model": "gpt-realtime-2.1", "instructions": text, "tools": []any{},
+		"audio": object{
+			"input": object{
+				"format":         object{"type": "audio/pcm", "rate": float64(24000)},
+				"turn_detection": nil, "transcription": object{"model": "gpt-4o-mini-transcribe"},
+			},
+			"output": object{"format": object{"type": "audio/pcm", "rate": float64(24000)}, "voice": "marin"},
+		},
+	}
 }
 
 func TestPersonalSetupTLSRoundTrip(t *testing.T) {
@@ -365,6 +394,7 @@ func TestPersonalSetupRejectsBeforeReadiness(t *testing.T) {
 		}}, 0, 0, false},
 		{"mint-status", setupFixtureOptions{status: 401, mintBody: syntheticPersonalToken}, 1, 0, false},
 		{"mint-redirect", setupFixtureOptions{mintRedirect: true}, 1, 0, false},
+		{"mint-success-with-location", setupFixtureOptions{mintLocation: true}, 1, 0, false},
 		{"mint-oversize", setupFixtureOptions{mintBody: strings.Repeat("x", maxLine+1)}, 1, 0, false},
 		{"mint-malformed", setupFixtureOptions{mintBody: "{"}, 1, 0, false},
 		{"mint-uppercase", setupFixtureOptions{now: func() time.Time { return stableNow }, mintBody: `{"VALUE":"synthetic-temporary-816","EXPIRES_AT":1770000030}`}, 1, 0, false},
@@ -398,21 +428,25 @@ func TestPersonalSetupRejectsBeforeReadiness(t *testing.T) {
 }
 
 func TestPersonalSetupEffectiveConfigFailure(t *testing.T) {
-	for _, scenario := range []string{"mismatch", "case-alias-model", "case-alias-nested", "timeout"} {
+	for _, scenario := range []string{"mismatch", "case-alias-model", "case-alias-nested", "invalid-frame", "provider-error", "timeout"} {
 		t.Run(scenario, func(t *testing.T) {
-			f := newSetupFixture(t, setupFixtureOptions{timeout: 400 * time.Millisecond})
+			setupTimeout := 2500 * time.Millisecond
+			if scenario == "timeout" {
+				setupTimeout = 400 * time.Millisecond
+			}
+			f := newSetupFixture(t, setupFixtureOptions{timeout: setupTimeout})
 			p := realPeer(t, f.ln)
 			readyPeer(p, nil)
 			p.send(object{"type": "start", "request_id": 3})
 			f.watch(f.peers)
 			f.expectEffectiveUpdate(nil)
 			if scenario == "mismatch" {
-				changed := expectedPersonalSession(nil)
-				changed.Audio.Input.Transcription.Model = "synthetic-mismatch"
+				changed := fixtureGeneralSession(nil)
+				changed["audio"].(object)["input"].(object)["transcription"] = object{"model": "synthetic-mismatch"}
 				f.provider(object{"type": "session.updated", "session": changed})
 			}
 			if strings.HasPrefix(scenario, "case-alias") {
-				raw, err := json.Marshal(expectedPersonalSession(nil))
+				raw, err := json.Marshal(fixtureGeneralSession(nil))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -428,7 +462,25 @@ func TestPersonalSetupEffectiveConfigFailure(t *testing.T) {
 				}
 				f.provider(object{"type": "session.updated", "session": json.RawMessage(bogus)})
 			}
-			expectInputReply(p, 3, "not_ready")
+			if scenario == "invalid-frame" {
+				if err := f.wire.Write(f.ctx, websocket.MessageText, []byte("{malformed-synthetic")); err != nil {
+					t.Fatal("could not send synthetic malformed frame")
+				}
+			}
+			if scenario == "provider-error" {
+				f.provider(object{"type": "error", "error": object{"message": "synthetic-only-upstream-diagnostic"}})
+			}
+			if scenario != "timeout" {
+				if err := p.c.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if m := p.read("reply"); !reflect.DeepEqual(m, object{
+				"type": "reply", "request_id": float64(3), "operation_id": nil,
+				"result": "not_ready", "reason": "provider_unavailable",
+			}) {
+				t.Fatal("setup failure did not use the sanitized reply")
+			}
 			p.status(nil, false, false)
 			f.expectClosed()
 			f.expectCounts(1, 1, 1)
