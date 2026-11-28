@@ -651,6 +651,7 @@ func TestRealtimeNoAudioRequiresExplicitValidOutput(t *testing.T) {
 				return
 			}
 			f.wsBarrier()
+			p.status(op, false, false)
 			sendTurn(p, op, 6, 2, pcm)
 			p.reply(7)
 			if f.create(pcm) == token {
@@ -802,4 +803,63 @@ func TestRealtimeEarlyDrainWaitsForFinalWrite(t *testing.T) {
 	p.reply(8)
 	f.create(pcm)
 	f.noCreate()
+}
+
+func TestRealtimeRejectsNonCanonicalResponseToken(t *testing.T) {
+	f := newRealtimeFixture(t, nil)
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	pcm := testPCM(7, 23)
+	sendTurn(p, op, 4, 1, pcm)
+	p.reply(5)
+	token := f.create(pcm)
+	f.provider(responseCreated("wrong", "0"+token))
+	f.provider(responsePCM("wrong", pcm))
+	f.wsBarrier()
+	heartbeat(p)
+	f.provider(responseCreated("exact", token))
+	f.provider(responsePCM("exact", pcm))
+	p.status(op, false, true)
+	p.read("output_audio")
+	f.provider(responsePartDone("exact"))
+	f.provider(responseTerminal("exact"))
+	p.read("output_done")
+}
+
+func TestDeterministicReadinessRevocationSettlesPendingReply(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	stop := startTestVoice(t, ctx, func(ctx context.Context) error {
+		return Serve(ctx, ln, func(ctx context.Context, pcm []byte) ([]byte, error) {
+			close(entered)
+			<-release
+			return DeterministicReply(ctx, pcm)
+		})
+	})
+	t.Cleanup(stop)
+	t.Cleanup(free)
+	p := realPeer(t, ln)
+	op := beginOperation(p)
+	sendTurn(p, op, 4, 1, testPCM(7, 23))
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("responder never started")
+	}
+	p.send(object{"type": "media_ready", "request_id": 6, "ready": false})
+	retired := p.read("reply")
+	if retired["request_id"] != float64(5) || retired["operation_id"] != op || retired["result"] != "not_ready" {
+		t.Fatal(retired)
+	}
+	p.reply(6)
+	p.status(op, false, false)
+	free()
+	heartbeat(p)
 }

@@ -155,8 +155,8 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 		f := providerFact{token: token, response: response}
 		switch m.Type {
 		case "response.created":
-			next, err := strconv.ParseUint(m.Response.Metadata["turn"], 10, 64)
-			if err != nil || next != p.expected.Load() || next <= token {
+			next := p.expected.Load()
+			if next <= token || m.Response.Metadata["turn"] != strconv.FormatUint(next, 10) {
 				continue
 			}
 			_, reused := seenResponses[m.Response.ID]

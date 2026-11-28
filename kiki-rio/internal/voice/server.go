@@ -383,6 +383,13 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 
 func (s *voiceService) revoke(p *voiceAttachment) error {
 	old := p.epoch
+	if g := s.generation; g != nil && g.epoch == old && g.reply != nil {
+		reply := *g.reply
+		g.reply = nil
+		if err := p.reply(reply, "not_ready", "media_not_ready"); err != nil {
+			return err
+		}
+	}
 	s.retireEpoch(old)
 	p.epoch = &deliveryEpoch{}
 	s.fences[old] = p
@@ -581,6 +588,9 @@ func (s *voiceService) onProvider(f providerFact) {
 		}
 		if f.part.item == "" {
 			s.finishGeneration()
+			if p.status("response_completed") != nil {
+				s.detach(p)
+			}
 			return
 		}
 		g.terminal, g.terminalPart = true, f.part
