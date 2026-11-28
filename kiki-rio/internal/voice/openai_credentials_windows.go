@@ -84,6 +84,109 @@ public static class RioPrivateFile {
     } finally { LocalFree(descriptor); }
   }
 }
+
+// Windows PowerShell's ConvertFrom-Json accepts some non-JSON syntax.
+// Validate the original document before using that cmdlet for extraction.
+public sealed class RioStrictJson {
+  readonly string input;
+  int index;
+
+  RioStrictJson(string input) { this.input = input; }
+
+  public static void Verify(string input) {
+    var reader = new RioStrictJson(input);
+    reader.Value(0);
+    reader.Space();
+    if (reader.index != input.Length) Invalid();
+  }
+
+  static void Invalid() { throw new FormatException("invalid JSON"); }
+  char Next { get { return index == input.Length ? '\0' : input[index]; } }
+  static bool Digit(char c) { return c >= '0' && c <= '9'; }
+
+  void Space() {
+    while (Next == ' ' || Next == '\t' || Next == '\r' || Next == '\n') index++;
+  }
+
+  bool Take(char c) {
+    if (Next != c) return false;
+    index++;
+    return true;
+  }
+
+  void Need(char c) { if (!Take(c)) Invalid(); }
+
+  void Value(int depth) {
+    if (depth > 100) Invalid();
+    Space();
+    switch (Next) {
+      case '{': Container('}', depth, true); return;
+      case '[': Container(']', depth, false); return;
+      case '"': StringToken(); return;
+      case 't': Literal("true"); return;
+      case 'f': Literal("false"); return;
+      case 'n': Literal("null"); return;
+      default: Number(); return;
+    }
+  }
+
+  void Container(char end, int depth, bool members) {
+    index++;
+    Space();
+    if (Take(end)) return;
+    do {
+      Space();
+      if (members) {
+        StringToken();
+        Space();
+        Need(':');
+      }
+      Value(depth + 1);
+      Space();
+    } while (Take(','));
+    Need(end);
+  }
+
+  void StringToken() {
+    Need('"');
+    while (index < input.Length) {
+      char c = input[index++];
+      if (c == '"') return;
+      if (c < 0x20) Invalid();
+      if (c != '\\') continue;
+      if (index == input.Length) Invalid();
+      char escape = input[index++];
+      if (escape == 'u') {
+        for (int n = 0; n < 4; n++) {
+          if (!Uri.IsHexDigit(Next)) Invalid();
+          index++;
+        }
+      } else if ("\"\\/bfnrt".IndexOf(escape) < 0) {
+        Invalid();
+      }
+    }
+    Invalid();
+  }
+
+  void Literal(string text) {
+    foreach (char c in text) Need(c);
+  }
+
+  void Digits() {
+    if (!Digit(Next)) Invalid();
+    do { index++; } while (Digit(Next));
+  }
+
+  void Number() {
+    Take('-');
+    if (!Take('0')) Digits();
+    if (Take('.')) Digits();
+    if (Take('e') || Take('E')) {
+      if (!Take('+')) Take('-');
+      Digits();
+    }
+  }
+}
 '@
   $path = $env:KIKI_RIO_AUTH_FILE
   $root = [IO.Path]::GetPathRoot($path)
@@ -139,7 +242,9 @@ public static class RioPrivateFile {
     }
     if ($used -gt $limit) { throw 'size' }
     $encoding = [Text.UTF8Encoding]::new($false, $true)
-    $source = ConvertFrom-Json -InputObject $encoding.GetString($bytes, 0, $used)
+    $text = $encoding.GetString($bytes, 0, $used)
+    [RioStrictJson]::Verify($text)
+    $source = ConvertFrom-Json -InputObject $text
     $tokens = @($source.PSObject.Properties | Where-Object { $_.Name -ceq 'tokens' })
     if ($tokens.Length -ne 1) { throw 'tokens' }
     $access = @($tokens[0].Value.PSObject.Properties | Where-Object { $_.Name -ceq 'access_token' })
