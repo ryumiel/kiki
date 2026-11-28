@@ -540,6 +540,11 @@ impl BridgeClient {
         self.retiring_writers.push(writer);
     }
 
+    #[cfg(test)]
+    pub(crate) fn take_test_connection_task(&mut self) -> Option<JoinHandle<()>> {
+        self.connect_task.take()
+    }
+
     pub fn is_connected_and_alive(&self) -> bool {
         self.control_tx.is_some()
             && self
