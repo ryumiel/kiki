@@ -55,8 +55,10 @@ func realtimeServiceConfig(connect realtimeConnect, deadline func() (<-chan time
 // The caller supplies the connected transport. Authentication and endpoint
 // selection are intentionally outside this internal serving boundary.
 type realtimeProvider struct {
-	conn     *websocket.Conn
-	expected atomic.Uint64
+	conn *websocket.Conn
+
+	expected      atomic.Uint64
+	inputDispatch atomic.Pointer[providerActionID]
 }
 
 func newRealtimeProvider(conn *websocket.Conn) *realtimeProvider {
@@ -91,8 +93,12 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if !a.dispatch.start() {
 		return nil
 	}
-	if a.kind == providerCreate {
+	switch a.kind {
+	case providerCreate:
 		p.expected.Store(a.turn)
+	case providerCommit, providerClear:
+		id := a.providerActionID
+		p.inputDispatch.Store(&id)
 	}
 	return p.conn.Write(ctx, websocket.MessageText, raw)
 }
@@ -253,6 +259,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 		if err != nil {
 			return err
 		}
+		dispatched := p.inputDispatch.Load()
 		var h realtimeHeader
 		if kind != websocket.MessageText || json.Unmarshal(raw, &h) != nil {
 			return errRealtime
@@ -268,6 +275,11 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			fact, err = inputHistory.ack(raw, ackKind)
 			if err != nil {
 				return err
+			}
+			// Success ACKs have no client request ID. Freeze the wire slot
+			// observed at receipt before forwarding to the service owner.
+			if dispatched != nil {
+				fact.action = *dispatched
 			}
 		case "conversation.item.input_audio_transcription.completed":
 			fact = realtimePilotFinal(raw)

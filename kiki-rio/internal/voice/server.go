@@ -28,6 +28,7 @@ type serviceConfig struct {
 	setup               func(context.Context, object) (streamingProvider, error)
 	deadline            func() (<-chan time.Time, func())
 	beforeProviderWrite func(context.Context, providerActionID) bool
+	beforeProviderFact  func(context.Context, providerFact)
 	writerSettled       func(net.Conn)
 }
 
@@ -129,6 +130,7 @@ type inputLease struct {
 	deadline           <-chan time.Time
 	stop               func()
 	provisional        map[string]string
+	reportInactive     bool
 }
 
 type pilotTurn struct {
@@ -551,7 +553,12 @@ func (s *voiceService) setupStatus(op *voiceOperation, p *voiceAttachment, resul
 }
 
 func (s *voiceService) forwarder(op *voiceOperation) func(providerFact) bool {
-	return func(f providerFact) bool { return s.post(op.ctx, providerUpdate{op, f}) }
+	return func(f providerFact) bool {
+		if before := s.config.beforeProviderFact; before != nil {
+			before(op.ctx, f)
+		}
+		return s.post(op.ctx, providerUpdate{op, f})
+	}
 }
 
 func (s *voiceService) end() {
@@ -672,7 +679,17 @@ func (s *voiceService) discardStaging(in *inputLease) {
 	if in.startedAppends != 0 {
 		s.queueTransition(providerClear)
 	} else {
-		s.finishInput()
+		s.finishDiscard(in)
+	}
+}
+
+func (s *voiceService) finishDiscard(in *inputLease) {
+	s.finishInput()
+	p := in.origin
+	if in.reportInactive && s.current == p && p.epoch == in.epoch {
+		if err := p.status("input_discarded"); err != nil {
+			s.detach(p)
+		}
 	}
 }
 
@@ -723,11 +740,16 @@ func (s *voiceService) abortCapture(in *inputLease) {
 	}
 }
 
+func (s *voiceService) rejectUnsentCommit(in *inputLease) {
+	in.reportInactive = in.reply != nil && s.current == in.origin && in.origin.epoch == in.epoch
+	s.settleInputReply("not_ready", "provider_input_failed")
+	s.discardStaging(in)
+}
+
 func (s *voiceService) expireInput() {
 	in := s.input
 	if in.transition == providerCommit && in.transitionDispatch.cancel() {
-		s.settleInputReply("not_ready", "provider_input_failed")
-		s.discardStaging(in)
+		s.rejectUnsentCommit(in)
 		return
 	}
 	s.lose()
@@ -820,8 +842,7 @@ func (s *voiceService) providerWriteFailed(e providerWriteFailure) {
 		s.discardStaging(in)
 	case e.id.kind == providerAppend && in.transition == providerCommit && in.transitionDispatch.cancel(),
 		e.id.kind == providerCommit && in.transition == providerCommit && in.transitionDispatch.cancel():
-		s.settleInputReply("not_ready", "provider_input_failed")
-		s.discardStaging(in)
+		s.rejectUnsentCommit(in)
 	case e.id.kind == providerClear && in.transition == providerClear:
 		s.lose()
 	}
@@ -843,14 +864,21 @@ func (s *voiceService) providerInputError(id providerActionID) {
 
 func (s *voiceService) acknowledgeInput(f providerFact) {
 	in := s.input
-	if in == nil || !in.transitionDispatch.started() {
+	if in == nil || !in.transitionDispatch.started() || f.action.turn != in.token || f.action.kind != in.transition {
 		return
 	}
-	if f.kind == factCleared && in.transition == providerClear {
-		s.finishInput()
+	if (f.kind == factCleared && in.transition != providerClear) || (f.kind == factCommitted && in.transition != providerCommit) {
 		return
 	}
-	if f.kind != factCommitted || in.transition != providerCommit {
+	// An already-ready deadline wins even if select delivered the ACK first.
+	select {
+	case <-in.deadline:
+		s.expireInput()
+		return
+	default:
+	}
+	if f.kind == factCleared {
+		s.finishDiscard(in)
 		return
 	}
 	s.finishInput()

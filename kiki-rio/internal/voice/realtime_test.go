@@ -1342,6 +1342,9 @@ func TestRealtimeInputUnsentActionsRecoverAfterClear(t *testing.T) {
 			f.noCreate()
 			f.provider(f.cleared())
 			f.wsBarrier()
+			if kind == providerCommit {
+				p.status(op, false, false)
+			}
 			sendTurn(p, op, 7, 2, pcm)
 			token := f.create(pcm)
 			p.reply(8)
@@ -1446,6 +1449,7 @@ func TestRealtimeInputDeadlineCoversUnsentCommit(t *testing.T) {
 	f.wsCommand("input_audio_buffer.clear")
 	f.provider(f.cleared())
 	f.wsBarrier()
+	p.status(op, false, false)
 	sendTurn(p, op, 7, 2, pcm)
 	f.commit(pcm)
 	// The valid-looking early ACK was remembered although it could not bind
@@ -1457,4 +1461,154 @@ func TestRealtimeInputDeadlineCoversUnsentCommit(t *testing.T) {
 	f.provider(f.committed("valid-item"))
 	p.reply(8)
 	finishEmptyResponse(f, p, op, "recovered-response", f.responseCreate())
+}
+
+func requireSignal(t *testing.T, ctx context.Context, ch <-chan struct{}, description string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-ctx.Done():
+		t.Fatalf("did not observe %s", description)
+	}
+}
+
+func TestRealtimeInputEarlyACKCannotAcquireDispatch(t *testing.T) {
+	for _, kind := range []providerActionKind{providerCommit, providerClear} {
+		t.Run(fmt.Sprint(kind), func(t *testing.T) {
+			writeEntered, allowWrite := make(chan struct{}), make(chan struct{})
+			factReceived, forwardFact := make(chan struct{}), make(chan struct{})
+			resumeWrite := sync.OnceFunc(func() { close(allowWrite) })
+			resumeFacts := sync.OnceFunc(func() { close(forwardFact) })
+			var heldKind providerFactKind
+			if kind == providerCommit {
+				heldKind = factCommitted
+			} else {
+				heldKind = factCleared
+			}
+			holdFirstFact := sync.OnceFunc(func() { close(factReceived) })
+			f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) {
+				c.beforeProviderWrite = func(ctx context.Context, id providerActionID) bool {
+					if id.turn != 1 || id.kind != kind {
+						return true
+					}
+					close(writeEntered)
+					select {
+					case <-allowWrite:
+						return true
+					case <-ctx.Done():
+						return false
+					}
+				}
+				c.beforeProviderFact = func(ctx context.Context, f providerFact) {
+					if f.kind == heldKind {
+						holdFirstFact()
+						select {
+						case <-forwardFact:
+						case <-ctx.Done():
+						}
+					}
+				}
+			})
+			t.Cleanup(resumeWrite)
+			t.Cleanup(resumeFacts)
+			p := realPeer(t, f.ln)
+			op := beginOperation(p)
+			f.watch(f.peers)
+			pcm := testPCM(9, 19)
+			requestTurn(p, op, 4, 1, false)
+			sendInputFrame(p, op, 1, 0, pcm)
+			f.wsCommand("input_audio_buffer.append")
+			if kind == providerCommit {
+				endInput(p, op, 5, 1, len(pcm)/2)
+			} else {
+				abortInput(p, op, 5, 1)
+				p.reply(5)
+				p.status(op, false, false)
+			}
+			requireSignal(t, f.ctx, writeEntered, "actual provider write held before dispatch")
+			if kind == providerCommit {
+				f.provider(f.committed("early-item"))
+			} else {
+				f.provider(f.cleared())
+			}
+			requireSignal(t, f.ctx, factReceived, "ACK received by WS adapter before dispatch")
+			resumeWrite()
+			if kind == providerCommit {
+				f.wsCommand("input_audio_buffer.commit")
+			} else {
+				f.wsCommand("input_audio_buffer.clear")
+			}
+			resumeFacts()
+			f.wsBarrier()
+			requestTurn(p, op, 6, 2, true)
+			f.noCreate()
+			if kind == providerCommit {
+				f.provider(f.committed("actual-item"))
+				p.reply(5)
+				finishEmptyResponse(f, p, op, "response-a", f.responseCreate())
+			} else {
+				f.provider(f.cleared())
+				f.wsBarrier()
+				sendTurn(p, op, 7, 2, pcm)
+				token := f.create(pcm)
+				p.reply(8)
+				finishEmptyResponse(f, p, op, "response-b", token)
+			}
+		})
+	}
+}
+
+func TestRealtimeInputReadyDeadlineBeatsWaitingACK(t *testing.T) {
+	for _, kind := range []providerActionKind{providerCommit, providerClear} {
+		t.Run(fmt.Sprint(kind), func(t *testing.T) {
+			ownerPaused, resumeOwner := make(chan struct{}), make(chan struct{})
+			factReceived := make(chan struct{})
+			release := sync.OnceFunc(func() { close(resumeOwner) })
+			pauseFirstWriterEnd := sync.OnceFunc(func() {
+				close(ownerPaused)
+				<-resumeOwner
+			})
+			f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) {
+				c.writerSettled = func(net.Conn) { pauseFirstWriterEnd() }
+				c.beforeProviderFact = func(_ context.Context, f providerFact) {
+					if f.kind == factCommitted || f.kind == factCleared {
+						close(factReceived)
+					}
+				}
+			})
+			t.Cleanup(release)
+			a := realPeer(t, f.ln)
+			op := beginOperation(a)
+			f.watch(f.peers)
+			pcm := testPCM(9, 19)
+			requestTurn(a, op, 4, 1, false)
+			sendInputFrame(a, op, 1, 0, pcm)
+			f.wsCommand("input_audio_buffer.append")
+			if kind == providerCommit {
+				endInput(a, op, 5, 1, len(pcm)/2)
+				f.wsCommand("input_audio_buffer.commit")
+			} else {
+				abortInput(a, op, 5, 1)
+				a.reply(5)
+				a.status(op, false, false)
+				f.wsCommand("input_audio_buffer.clear")
+			}
+			if err := a.c.(*net.TCPConn).CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			requireSignal(t, f.ctx, ownerPaused, "serialized owner at actual writer settlement")
+			f.deadline <- time.Now()
+			if kind == providerCommit {
+				f.provider(f.committed("late"))
+			} else {
+				f.provider(f.cleared())
+			}
+			requireSignal(t, f.ctx, factReceived, "late ACK ready to be forwarded")
+			release()
+			f.expectClosed()
+			b := replacementPeer(t, f.ln, f.ctx)
+			readyPeer(b, nil)
+			heartbeat(b)
+		})
+	}
 }
