@@ -14,6 +14,7 @@ cross-module boundaries.
 Detailed review checks live in satellite docs:
 
 - [review-rust.md](review-rust.md) — Rust: panic discipline, unsafe, async, serde, platform
+- [review-go.md](review-go.md) - Go: package boundaries, protocol errors, goroutine lifetime and PCM ownership
 - [review-typescript.md](review-typescript.md) — TypeScript: type safety, contracts, WebSocket, deps
 - [review-domain.md](review-domain.md) — Domain: aviation safety, audio real-time, binary parsing, Tauri, VR, elevated helper, IPC boundary
 - [error-handling.md](error-handling.md) — Rust+TS: typed errors, seams per process, non_exhaustive policy, UI boundary shape, message style

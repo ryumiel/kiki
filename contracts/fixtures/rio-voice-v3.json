@@ -1,0 +1,2721 @@
+{
+  "version": 3,
+  "wire_cases": [
+    {
+      "id": "v3_hello",
+      "direction": "client",
+      "message": {
+        "type": "hello",
+        "request_id": 1,
+        "version": 3
+      },
+      "valid": true
+    },
+    {
+      "id": "reject_unsupported_hello_version",
+      "direction": "client",
+      "message": {
+        "type": "hello",
+        "request_id": 1,
+        "version": 2
+      },
+      "valid": false
+    },
+    {
+      "id": "reject_ptt_press",
+      "direction": "client",
+      "message": {
+        "type": "ptt_press",
+        "request_id": 4,
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "utterance_id": 1,
+        "interruption": {
+          "kind": "none"
+        }
+      },
+      "valid": false
+    },
+    {
+      "id": "estimated_zero",
+      "direction": "client",
+      "message": {
+        "type": "utterance_start",
+        "request_id": 4,
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "utterance_id": 1,
+        "interruption": {
+          "kind": "position_estimated",
+          "output_id": 7,
+          "played_samples": 0
+        }
+      },
+      "valid": true
+    },
+    {
+      "id": "unavailable",
+      "direction": "client",
+      "message": {
+        "type": "utterance_start",
+        "request_id": 4,
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "utterance_id": 1,
+        "interruption": {
+          "kind": "position_unavailable",
+          "output_id": 7
+        }
+      },
+      "valid": true
+    },
+    {
+      "id": "unavailable_with_count",
+      "direction": "client",
+      "message": {
+        "type": "utterance_start",
+        "request_id": 4,
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "utterance_id": 1,
+        "interruption": {
+          "kind": "position_unavailable",
+          "output_id": 7,
+          "played_samples": 0
+        }
+      },
+      "valid": false
+    },
+    {
+      "id": "estimated_missing_count",
+      "direction": "client",
+      "message": {
+        "type": "utterance_start",
+        "request_id": 4,
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "utterance_id": 1,
+        "interruption": {
+          "kind": "position_estimated",
+          "output_id": 7
+        }
+      },
+      "valid": false
+    },
+    {
+      "id": "aborted_without_output",
+      "direction": "client",
+      "message": {
+        "type": "playback",
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "state": "aborted",
+        "interruption": {
+          "kind": "none"
+        }
+      },
+      "valid": false
+    },
+    {
+      "id": "aborted_unknown",
+      "direction": "client",
+      "message": {
+        "type": "playback",
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "state": "aborted",
+        "interruption": {
+          "kind": "position_unavailable",
+          "output_id": 7
+        }
+      },
+      "valid": true
+    },
+    {
+      "id": "direct_context",
+      "direction": "client",
+      "message": {
+        "type": "utterance_start",
+        "request_id": 4,
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "utterance_id": 1,
+        "interruption": {
+          "kind": "none"
+        },
+        "context": {
+          "ptt_channel": {
+            "channel": "TX1",
+            "radio_name": null,
+            "frequency_mhz": 251.125,
+            "recipient": null,
+            "recipient_type": "SystemAgent",
+            "recipient_category": null
+          }
+        }
+      },
+      "valid": true
+    },
+    {
+      "id": "mixed_context",
+      "direction": "client",
+      "message": {
+        "type": "utterance_start",
+        "request_id": 4,
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "utterance_id": 1,
+        "interruption": {
+          "kind": "none"
+        },
+        "context": {
+          "ptt_channel": {
+            "channel": "TX1",
+            "radio_name": null,
+            "frequency_mhz": 251.125,
+            "recipient": null,
+            "recipient_type": "SystemAgent",
+            "recipient_category": null
+          },
+          "recipient_class": "Tower"
+        }
+      },
+      "valid": false
+    },
+    {
+      "id": "idle_with_cursor",
+      "direction": "server",
+      "message": {
+        "type": "status",
+        "provider": "unavailable",
+        "core": "ready",
+        "operation_id": null,
+        "input_active": false,
+        "output_active": false,
+        "reason": "connected",
+        "mode": "dcs",
+        "next_utterance_id": 1
+      },
+      "valid": false
+    },
+    {
+      "id": "open_without_cursor",
+      "direction": "server",
+      "message": {
+        "type": "status",
+        "provider": "ready",
+        "core": "ready",
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "input_active": false,
+        "output_active": false,
+        "reason": "connected",
+        "mode": "dcs"
+      },
+      "valid": false
+    },
+    {
+      "id": "utf8_2048_bytes",
+      "direction": "client",
+      "message": {
+        "type": "start",
+        "request_id": 3,
+        "prompts": {
+          "user_profile": "🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀"
+        }
+      },
+      "valid": true
+    },
+    {
+      "id": "utf8_2052_bytes",
+      "direction": "client",
+      "message": {
+        "type": "start",
+        "request_id": 3,
+        "prompts": {
+          "user_profile": "🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀"
+        }
+      },
+      "valid": false
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "matching_repress_before_admission",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4
+      },
+      "steps": [
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 4,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "interruption": {
+                  "kind": "none"
+                },
+                "context": {
+                  "ptt_channel": {
+                    "channel": "TX1",
+                    "radio_name": null,
+                    "frequency_mhz": 251.125,
+                    "recipient": "Rio",
+                    "recipient_type": "SystemAgent",
+                    "recipient_category": null
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AQACAA=="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AwA="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "server": {
+              "type": "reply",
+              "request_id": 4,
+              "result": "ok",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "reason": "input_admitted"
+            }
+          },
+          "expect": [
+            {
+              "client_pcm": {
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "start_sample": 0,
+                "pcm_base64": "AQACAAMA"
+              }
+            },
+            {
+              "client": {
+                "type": "utterance_end",
+                "request_id": 5,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "final_samples": 3
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission_during_matching_repress",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4
+      },
+      "steps": [
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 4,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "interruption": {
+                  "kind": "none"
+                },
+                "context": {
+                  "ptt_channel": {
+                    "channel": "TX1",
+                    "radio_name": null,
+                    "frequency_mhz": 251.125,
+                    "recipient": "Rio",
+                    "recipient_type": "SystemAgent",
+                    "recipient_category": null
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AQACAA=="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AwA="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "server": {
+              "type": "reply",
+              "request_id": 4,
+              "result": "ok",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "reason": "input_admitted"
+            }
+          },
+          "expect": [
+            {
+              "client_pcm": {
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "start_sample": 0,
+                "pcm_base64": "AQACAAMA"
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "BAA="
+          },
+          "expect": [
+            {
+              "client_pcm": {
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "start_sample": 3,
+                "pcm_base64": "BAA="
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_end",
+                "request_id": 5,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "final_samples": 4
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "other_channel_while_admission_pending",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4
+      },
+      "steps": [
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 4,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "interruption": {
+                  "kind": "none"
+                },
+                "context": {
+                  "ptt_channel": {
+                    "channel": "TX1",
+                    "radio_name": null,
+                    "frequency_mhz": 251.125,
+                    "recipient": "Rio",
+                    "recipient_type": "SystemAgent",
+                    "recipient_category": null
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AQACAA=="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX2",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": [
+            {
+              "effect": "busy"
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AwA="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "server": {
+              "type": "reply",
+              "request_id": 4,
+              "result": "ok",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "reason": "input_admitted"
+            }
+          },
+          "expect": [
+            {
+              "client_pcm": {
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "start_sample": 0,
+                "pcm_base64": "AQACAA=="
+              }
+            },
+            {
+              "client": {
+                "type": "utterance_end",
+                "request_id": 5,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "final_samples": 2
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "other_recipient_while_admission_pending",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4
+      },
+      "steps": [
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 4,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "interruption": {
+                  "kind": "none"
+                },
+                "context": {
+                  "ptt_channel": {
+                    "channel": "TX1",
+                    "radio_name": null,
+                    "frequency_mhz": 251.125,
+                    "recipient": "Rio",
+                    "recipient_type": "SystemAgent",
+                    "recipient_category": null
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AQACAA=="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Jester",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": [
+            {
+              "effect": "busy"
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AwA="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "server": {
+              "type": "reply",
+              "request_id": 4,
+              "result": "ok",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "reason": "input_admitted"
+            }
+          },
+          "expect": [
+            {
+              "client_pcm": {
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "start_sample": 0,
+                "pcm_base64": "AQACAA=="
+              }
+            },
+            {
+              "client": {
+                "type": "utterance_end",
+                "request_id": 5,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "final_samples": 2
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "other_ptt_while_admission_pending",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4
+      },
+      "steps": [
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 4,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "interruption": {
+                  "kind": "none"
+                },
+                "context": {
+                  "ptt_channel": {
+                    "channel": "TX1",
+                    "radio_name": null,
+                    "frequency_mhz": 251.125,
+                    "recipient": "Rio",
+                    "recipient_type": "SystemAgent",
+                    "recipient_category": null
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AQACAA=="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "secondary_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": [
+            {
+              "effect": "busy"
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AwA="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "server": {
+              "type": "reply",
+              "request_id": 4,
+              "result": "ok",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "reason": "input_admitted"
+            }
+          },
+          "expect": [
+            {
+              "client_pcm": {
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "start_sample": 0,
+                "pcm_base64": "AQACAA=="
+              }
+            },
+            {
+              "client": {
+                "type": "utterance_end",
+                "request_id": 5,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "final_samples": 2
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "delayed_fallback_while_admission_pending",
+      "clients": [
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4
+      },
+      "steps": [
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 4,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "interruption": {
+                  "kind": "none"
+                },
+                "context": {
+                  "ptt_channel": {
+                    "channel": "TX1",
+                    "radio_name": null,
+                    "frequency_mhz": 251.125,
+                    "recipient": "Rio",
+                    "recipient_type": "SystemAgent",
+                    "recipient_category": null
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AQACAA=="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": {
+              "action": "recognition_fallback",
+              "recipient_class": "Jester",
+              "pcm_base64": "AwA="
+            }
+          },
+          "expect": [
+            {
+              "effect": "discard_fallback"
+            }
+          ]
+        },
+        {
+          "input": {
+            "server": {
+              "type": "reply",
+              "request_id": 4,
+              "result": "ok",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "reason": "input_admitted"
+            }
+          },
+          "expect": [
+            {
+              "client_pcm": {
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "start_sample": 0,
+                "pcm_base64": "AQACAA=="
+              }
+            },
+            {
+              "client": {
+                "type": "utterance_end",
+                "request_id": 5,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "final_samples": 2
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "matching_press_after_utterance_end",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4
+      },
+      "steps": [
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 4,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "interruption": {
+                  "kind": "none"
+                },
+                "context": {
+                  "ptt_channel": {
+                    "channel": "TX1",
+                    "radio_name": null,
+                    "frequency_mhz": 251.125,
+                    "recipient": "Rio",
+                    "recipient_type": "SystemAgent",
+                    "recipient_category": null
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AQACAA=="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "server": {
+              "type": "reply",
+              "request_id": 4,
+              "result": "ok",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "reason": "input_admitted"
+            }
+          },
+          "expect": [
+            {
+              "client_pcm": {
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "start_sample": 0,
+                "pcm_base64": "AQACAA=="
+              }
+            },
+            {
+              "client": {
+                "type": "utterance_end",
+                "request_id": 5,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "final_samples": 2
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 6,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 2,
+                "interruption": {
+                  "kind": "none"
+                },
+                "context": {
+                  "ptt_channel": {
+                    "channel": "TX1",
+                    "radio_name": null,
+                    "frequency_mhz": 251.125,
+                    "recipient": "Rio",
+                    "recipient_type": "SystemAgent",
+                    "recipient_category": null
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "end_discards_pending_speech",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4
+      },
+      "steps": [
+        {
+          "input": {
+            "local": "ptt_down"
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 4,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "interruption": {
+                  "kind": "none"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AQACAA=="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "end"
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "end",
+                "request_id": 5,
+                "operation_id": "0123456789abcdef0123456789abcdef"
+              }
+            },
+            {
+              "effect": "discard_pending"
+            }
+          ]
+        },
+        {
+          "input": {
+            "server": {
+              "type": "reply",
+              "request_id": 4,
+              "result": "ok",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "reason": "input_admitted"
+            }
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "server": {
+              "type": "reply",
+              "request_id": 5,
+              "result": "ok",
+              "operation_id": null,
+              "reason": "operation_ended"
+            }
+          },
+          "expect": [
+            {
+              "effect": "idle"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "press_held_across_admission",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4
+      },
+      "steps": [
+        {
+          "input": {
+            "local": "ptt_down"
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 4,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "interruption": {
+                  "kind": "none"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AQACAA=="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "server": {
+              "type": "reply",
+              "request_id": 4,
+              "result": "ok",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "reason": "input_admitted"
+            }
+          },
+          "expect": [
+            {
+              "client_pcm": {
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "start_sample": 0,
+                "pcm_base64": "AQACAA=="
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AwA="
+          },
+          "expect": [
+            {
+              "client_pcm": {
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "start_sample": 2,
+                "pcm_base64": "AwA="
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_end",
+                "request_id": 5,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "final_samples": 3
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "admission_rejected",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4
+      },
+      "steps": [
+        {
+          "input": {
+            "local": "ptt_down"
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 4,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "interruption": {
+                  "kind": "none"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AQACAA=="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "server": {
+              "type": "reply",
+              "request_id": 4,
+              "result": "not_ready",
+              "operation_id": null,
+              "reason": "input_unavailable"
+            }
+          },
+          "expect": [
+            {
+              "effect": "discard_pending"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "disconnect_discards_capture",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4
+      },
+      "steps": [
+        {
+          "input": {
+            "local": "ptt_down"
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 4,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "interruption": {
+                  "kind": "none"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AQACAA=="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "connection_lost"
+          },
+          "expect": [
+            {
+              "effect": "discard_pending"
+            }
+          ]
+        },
+        {
+          "input": {
+            "local": "reconnect"
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "hello",
+                "request_id": 1,
+                "version": 3
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "server": {
+              "type": "hello_reply",
+              "request_id": 1,
+              "version": 3,
+              "result": "ok",
+              "mode": "dcs",
+              "reason": "version_accepted"
+            }
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "server": {
+              "type": "status",
+              "provider": "ready",
+              "core": "ready",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "input_active": false,
+              "output_active": false,
+              "reason": "connected",
+              "mode": "dcs",
+              "next_utterance_id": 2
+            }
+          },
+          "expect": [
+            {
+              "effect": "rejoin"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lost_start_reply",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": null,
+        "media_ready": true,
+        "next_request_id": 3
+      },
+      "steps": [
+        {
+          "input": {
+            "client": {
+              "type": "start",
+              "request_id": 3,
+              "prompts": {
+                "user_profile": "Pilot"
+              }
+            }
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "transport": "disconnect_before_lifecycle_reply"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "client": {
+              "type": "hello",
+              "request_id": 1,
+              "version": 3
+            }
+          },
+          "expect": [
+            {
+              "server": {
+                "type": "hello_reply",
+                "request_id": 1,
+                "version": 3,
+                "result": "ok",
+                "mode": "dcs",
+                "reason": "version_accepted"
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "rio": "settle_previous_start"
+          },
+          "expect": [
+            {
+              "server": {
+                "type": "status",
+                "provider": "ready",
+                "core": "ready",
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "input_active": false,
+                "output_active": false,
+                "reason": "connected",
+                "mode": "dcs",
+                "next_utterance_id": 1
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "server": {
+              "type": "status",
+              "provider": "ready",
+              "core": "ready",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "input_active": false,
+              "output_active": false,
+              "reason": "connected",
+              "mode": "dcs",
+              "next_utterance_id": 1
+            }
+          },
+          "expect": [
+            {
+              "effect": "rejoin"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lost_end_reply",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 5
+      },
+      "steps": [
+        {
+          "input": {
+            "client": {
+              "type": "end",
+              "request_id": 5,
+              "operation_id": "0123456789abcdef0123456789abcdef"
+            }
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "transport": "disconnect_before_lifecycle_reply"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "client": {
+              "type": "hello",
+              "request_id": 1,
+              "version": 3
+            }
+          },
+          "expect": [
+            {
+              "server": {
+                "type": "hello_reply",
+                "request_id": 1,
+                "version": 3,
+                "result": "ok",
+                "mode": "dcs",
+                "reason": "version_accepted"
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "rio": "settle_previous_end"
+          },
+          "expect": [
+            {
+              "server": {
+                "type": "status",
+                "provider": "unavailable",
+                "core": "ready",
+                "operation_id": null,
+                "input_active": false,
+                "output_active": false,
+                "reason": "connected",
+                "mode": "dcs"
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "server": {
+              "type": "status",
+              "provider": "unavailable",
+              "core": "ready",
+              "operation_id": null,
+              "input_active": false,
+              "output_active": false,
+              "reason": "connected",
+              "mode": "dcs"
+            }
+          },
+          "expect": [
+            {
+              "effect": "await_explicit_start"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "late_fallback_during_direct_input",
+      "clients": [
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 2,
+        "next_request_id": 7,
+        "active": "direct_input"
+      },
+      "steps": [
+        {
+          "input": {
+            "client": {
+              "type": "utterance_start",
+              "request_id": 7,
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "utterance_id": 2,
+              "interruption": {
+                "kind": "none"
+              },
+              "context": {
+                "recipient_class": "Tower"
+              }
+            }
+          },
+          "expect": [
+            {
+              "server": {
+                "type": "reply",
+                "request_id": 7,
+                "result": "busy",
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "reason": "fallback_busy"
+              }
+            },
+            {
+              "effect": "preserve_direct_input"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "late_fallback_during_provider_reply",
+      "clients": [
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 2,
+        "next_request_id": 7,
+        "active": "provider_reply"
+      },
+      "steps": [
+        {
+          "input": {
+            "client": {
+              "type": "utterance_start",
+              "request_id": 7,
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "utterance_id": 2,
+              "interruption": {
+                "kind": "none"
+              },
+              "context": {
+                "recipient_class": "Tower"
+              }
+            }
+          },
+          "expect": [
+            {
+              "server": {
+                "type": "reply",
+                "request_id": 7,
+                "result": "busy",
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "reason": "fallback_busy"
+              }
+            },
+            {
+              "effect": "preserve_provider_reply"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "position_estimated_matching_ack",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4,
+        "stopped_output_id": 7,
+        "provider_session": "usable",
+        "generation": "finished"
+      },
+      "steps": [
+        {
+          "input": {
+            "client": {
+              "type": "utterance_start",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "request_id": 4,
+              "utterance_id": 1,
+              "interruption": {
+                "kind": "position_estimated",
+                "output_id": 7,
+                "played_samples": 0
+              }
+            }
+          },
+          "expect": [
+            {
+              "effect": "truncate_to_zero"
+            }
+          ]
+        },
+        {
+          "input": {
+            "client": {
+              "type": "playback",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "state": "aborted",
+              "interruption": {
+                "kind": "position_estimated",
+                "output_id": 7,
+                "played_samples": 0
+              }
+            }
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "provider": "matching_ack"
+          },
+          "expect": [
+            {
+              "server": {
+                "type": "reply",
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "request_id": 4,
+                "result": "ok",
+                "reason": "input_admitted"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "position_estimated_correction_deadline",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4,
+        "stopped_output_id": 7,
+        "provider_session": "usable",
+        "generation": "finished"
+      },
+      "steps": [
+        {
+          "input": {
+            "client": {
+              "type": "playback",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "state": "aborted",
+              "interruption": {
+                "kind": "position_estimated",
+                "output_id": 7,
+                "played_samples": 0
+              }
+            }
+          },
+          "expect": [
+            {
+              "effect": "truncate_to_zero"
+            }
+          ]
+        },
+        {
+          "input": {
+            "client": {
+              "type": "utterance_start",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "request_id": 4,
+              "utterance_id": 1,
+              "interruption": {
+                "kind": "position_estimated",
+                "output_id": 7,
+                "played_samples": 0
+              }
+            }
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "clock": "correction_deadline"
+          },
+          "expect": [
+            {
+              "server": {
+                "type": "reply",
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "request_id": 4,
+                "result": "ok",
+                "reason": "input_admitted"
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "provider": "late_matching_ack"
+          },
+          "expect": []
+        }
+      ]
+    },
+    {
+      "id": "position_unavailable_matching_ack",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4,
+        "stopped_output_id": 7,
+        "provider_session": "usable",
+        "generation": "finished"
+      },
+      "steps": [
+        {
+          "input": {
+            "client": {
+              "type": "utterance_start",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "request_id": 4,
+              "utterance_id": 1,
+              "interruption": {
+                "kind": "position_unavailable",
+                "output_id": 7
+              }
+            }
+          },
+          "expect": [
+            {
+              "effect": "delete_interrupted_message"
+            }
+          ]
+        },
+        {
+          "input": {
+            "client": {
+              "type": "playback",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "state": "aborted",
+              "interruption": {
+                "kind": "position_unavailable",
+                "output_id": 7
+              }
+            }
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "provider": "matching_ack"
+          },
+          "expect": [
+            {
+              "server": {
+                "type": "reply",
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "request_id": 4,
+                "result": "ok",
+                "reason": "input_admitted"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "position_unavailable_correction_deadline",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4,
+        "stopped_output_id": 7,
+        "provider_session": "usable",
+        "generation": "finished"
+      },
+      "steps": [
+        {
+          "input": {
+            "client": {
+              "type": "playback",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "state": "aborted",
+              "interruption": {
+                "kind": "position_unavailable",
+                "output_id": 7
+              }
+            }
+          },
+          "expect": [
+            {
+              "effect": "delete_interrupted_message"
+            }
+          ]
+        },
+        {
+          "input": {
+            "client": {
+              "type": "utterance_start",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "request_id": 4,
+              "utterance_id": 1,
+              "interruption": {
+                "kind": "position_unavailable",
+                "output_id": 7
+              }
+            }
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "clock": "correction_deadline"
+          },
+          "expect": [
+            {
+              "server": {
+                "type": "reply",
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "request_id": 4,
+                "result": "ok",
+                "reason": "input_admitted"
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "provider": "late_matching_ack"
+          },
+          "expect": []
+        }
+      ]
+    },
+    {
+      "id": "retuned_slot_while_admission_pending",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4
+      },
+      "steps": [
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 4,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "interruption": {
+                  "kind": "none"
+                },
+                "context": {
+                  "ptt_channel": {
+                    "channel": "TX1",
+                    "radio_name": null,
+                    "frequency_mhz": 251.125,
+                    "recipient": "Rio",
+                    "recipient_type": "SystemAgent",
+                    "recipient_category": null
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AQACAA=="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 252.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": [
+            {
+              "effect": "busy"
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AwA="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "server": {
+              "type": "reply",
+              "request_id": 4,
+              "result": "ok",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "reason": "input_admitted"
+            }
+          },
+          "expect": [
+            {
+              "client_pcm": {
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "start_sample": 0,
+                "pcm_base64": "AQACAA=="
+              }
+            },
+            {
+              "client": {
+                "type": "utterance_end",
+                "request_id": 5,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "final_samples": 2
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "changed_recipient_category_while_admission_pending",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4
+      },
+      "steps": [
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 4,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "interruption": {
+                  "kind": "none"
+                },
+                "context": {
+                  "ptt_channel": {
+                    "channel": "TX1",
+                    "radio_name": null,
+                    "frequency_mhz": 251.125,
+                    "recipient": "Rio",
+                    "recipient_type": "SystemAgent",
+                    "recipient_category": null
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AQACAA=="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": "Flight"
+            }
+          },
+          "expect": [
+            {
+              "effect": "busy"
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AwA="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "server": {
+              "type": "reply",
+              "request_id": 4,
+              "result": "ok",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "reason": "input_admitted"
+            }
+          },
+          "expect": [
+            {
+              "client_pcm": {
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "start_sample": 0,
+                "pcm_base64": "AQACAA=="
+              }
+            },
+            {
+              "client": {
+                "type": "utterance_end",
+                "request_id": 5,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "final_samples": 2
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "frontend_matching_context_free_repress",
+      "clients": [
+        "frontend"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4
+      },
+      "steps": [
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "talk"
+            }
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 4,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "interruption": {
+                  "kind": "none"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AQACAA=="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "talk"
+            }
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "capture_pcm_base64": "AwA="
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "server": {
+              "type": "reply",
+              "request_id": 4,
+              "result": "ok",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "reason": "input_admitted"
+            }
+          },
+          "expect": [
+            {
+              "client_pcm": {
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "start_sample": 0,
+                "pcm_base64": "AQACAAMA"
+              }
+            },
+            {
+              "client": {
+                "type": "utterance_end",
+                "request_id": 5,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "final_samples": 3
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "repress_total_480000",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4
+      },
+      "steps": [
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 4,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "interruption": {
+                  "kind": "none"
+                },
+                "context": {
+                  "ptt_channel": {
+                    "channel": "TX1",
+                    "radio_name": null,
+                    "frequency_mhz": 251.125,
+                    "recipient": "Rio",
+                    "recipient_type": "SystemAgent",
+                    "recipient_category": null
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_runs": [
+              {
+                "sample": 1,
+                "count": 240000
+              }
+            ]
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "capture_runs": [
+              {
+                "sample": 2,
+                "count": 240000
+              }
+            ]
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "server": {
+              "type": "reply",
+              "request_id": 4,
+              "result": "ok",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "reason": "input_admitted"
+            }
+          },
+          "expect": [
+            {
+              "client_pcm": {
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "start_sample": 0,
+                "runs": [
+                  {
+                    "sample": 1,
+                    "count": 240000
+                  },
+                  {
+                    "sample": 2,
+                    "count": 240000
+                  }
+                ]
+              }
+            },
+            {
+              "client": {
+                "type": "utterance_end",
+                "request_id": 5,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "final_samples": 480000
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "repress_total_480001",
+      "clients": [
+        "frontend",
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 1,
+        "next_request_id": 4
+      },
+      "steps": [
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 4,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1,
+                "interruption": {
+                  "kind": "none"
+                },
+                "context": {
+                  "ptt_channel": {
+                    "channel": "TX1",
+                    "radio_name": null,
+                    "frequency_mhz": 251.125,
+                    "recipient": "Rio",
+                    "recipient_type": "SystemAgent",
+                    "recipient_category": null
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "capture_runs": [
+              {
+                "sample": 1,
+                "count": 240000
+              }
+            ]
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": {
+              "action": "ptt_down",
+              "ptt": "cockpit_ptt",
+              "channel": "TX1",
+              "recipient": "Rio",
+              "frequency_mhz": 251.125,
+              "recipient_type": "SystemAgent",
+              "recipient_category": null
+            }
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "capture_runs": [
+              {
+                "sample": 2,
+                "count": 240001
+              }
+            ]
+          },
+          "expect": [
+            {
+              "effect": "discard_pending"
+            }
+          ]
+        },
+        {
+          "input": {
+            "local": "ptt_up"
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "server": {
+              "type": "reply",
+              "request_id": 4,
+              "result": "ok",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "reason": "input_admitted"
+            }
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "input_abort",
+                "request_id": 5,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 1
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fallback_while_device_drains",
+      "clients": [
+        "integration"
+      ],
+      "initial": {
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "media_ready": true,
+        "next_utterance_id": 2,
+        "next_request_id": 7,
+        "active": "provider_reply",
+        "output_id": 7,
+        "generated_samples": 480,
+        "played_samples": 240
+      },
+      "steps": [
+        {
+          "input": {
+            "server": {
+              "type": "output_done",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "output_id": 7,
+              "final_samples": 480
+            }
+          },
+          "expect": []
+        },
+        {
+          "input": {
+            "local": {
+              "action": "recognition_fallback",
+              "recipient_class": "Tower",
+              "pcm_base64": "AwA="
+            }
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "utterance_start",
+                "request_id": 7,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "utterance_id": 2,
+                "interruption": {
+                  "kind": "none"
+                },
+                "context": {
+                  "recipient_class": "Tower"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "client": {
+              "type": "utterance_start",
+              "request_id": 7,
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "utterance_id": 2,
+              "interruption": {
+                "kind": "none"
+              },
+              "context": {
+                "recipient_class": "Tower"
+              }
+            }
+          },
+          "expect": [
+            {
+              "server": {
+                "type": "reply",
+                "request_id": 7,
+                "result": "busy",
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "reason": "fallback_busy"
+              }
+            },
+            {
+              "effect": "preserve_provider_reply"
+            }
+          ]
+        },
+        {
+          "input": {
+            "server": {
+              "type": "reply",
+              "request_id": 7,
+              "result": "busy",
+              "operation_id": "0123456789abcdef0123456789abcdef",
+              "reason": "fallback_busy"
+            }
+          },
+          "expect": [
+            {
+              "effect": "discard_fallback"
+            }
+          ]
+        },
+        {
+          "input": {
+            "local": "device_drained"
+          },
+          "expect": [
+            {
+              "client": {
+                "type": "playback",
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "output_id": 7,
+                "state": "complete",
+                "played_samples": 480
+              }
+            }
+          ]
+        },
+        {
+          "input": {
+            "clock": "after_playback_completion"
+          },
+          "expect": []
+        }
+      ]
+    }
+  ]
+}
