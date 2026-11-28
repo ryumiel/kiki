@@ -78,6 +78,7 @@ type providerAction struct {
 	response   string
 	edit       historyEdit
 	probeUntil time.Time
+	probeNow   func() time.Time
 }
 
 type historyEdit struct {

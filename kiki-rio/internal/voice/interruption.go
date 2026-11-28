@@ -34,6 +34,7 @@ type outputCorrection struct {
 	fenced, resolved, consumed                                bool
 	confirmed, lateConfirmed                                  bool
 	editSettled, editWritten, editReceived, editCausalReceipt bool
+	editUnavailable                                           bool
 	edit                                                      providerAction
 	cutoff                                                    inputCutoff
 	timer                                                     <-chan time.Time
@@ -84,6 +85,10 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 		return true, nil
 	}
 	if start {
+		if w := state.waiting; w != nil && w.origin == p && c.num("request_id") == w.command.num("request_id") {
+			// The waiting request owns its single reply until it settles.
+			return true, nil
+		}
 		if c.data["context"] != nil {
 			return true, p.reply(c, "not_ready", "unsupported_turn")
 		}
@@ -127,11 +132,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 		if prior.consumed || prior.origin != p {
 			return reply("stale", "output_stale")
 		}
-		if waiting := state.waiting; waiting != nil {
-			if c.num("request_id") == waiting.command.num("request_id") &&
-				c.num("utterance_id") == waiting.command.num("utterance_id") {
-				return true, nil
-			}
+		if state.waiting != nil {
 			return reply("busy", "media_active")
 		}
 		state.waiting = &waitingUtterance{p, p.epoch, c, prior}
@@ -303,19 +304,19 @@ func (s *voiceService) verifyAssistantItem(f providerFact) {
 }
 
 func (s *voiceService) queueHistoryEdit(c *outputCorrection) {
-	if c.resolved || c.edit.dispatch != nil || c.part.item == "" {
+	if c.resolved || c.editUnavailable || c.edit.dispatch != nil || c.part.item == "" {
 		return
 	}
 	edit := historyEdit{kind: providerTruncate, part: c.part, endMS: c.report.samples / 24}
 	if c.report.delete {
 		edit = historyEdit{kind: providerDelete, part: assistantPart{item: c.part.item}}
 	} else if c.part.index != 0 {
-		s.resolveCorrection(c, false)
+		c.editUnavailable = true
 		return
 	}
 	state := &s.operation.interrupt
 	if len(state.history) >= maxHistoryEdits || state.history[edit] != nil {
-		s.resolveCorrection(c, false)
+		c.editUnavailable = true
 		return
 	}
 	action := providerAction{
@@ -398,7 +399,7 @@ func (s *voiceService) historyReceipt(f providerFact) {
 		s.expireCorrection(c)
 	}
 	if f.kind == factHistoryRejected {
-		s.resolveCorrection(c, false)
+		c.editUnavailable = true
 		return
 	}
 	c.editReceived = true
@@ -416,7 +417,7 @@ func (s *voiceService) settleHistoryReceipt(c *outputCorrection) {
 		return
 	}
 	state := &s.operation.interrupt
-	if !c.resolved && !c.cutoff.expired() && c.editWritten {
+	if !c.resolved && !c.cutoff.expired() && c.editWritten && !c.editUnavailable {
 		if c.editCausalReceipt && state.lastWrite == c.edit.providerActionID {
 			state.needsHealth = false
 		}
@@ -487,7 +488,7 @@ func (s *voiceService) advanceInterruption() {
 		s.nextToken++
 		action := providerAction{
 			providerActionID: providerActionID{kind: providerProbe, turn: s.nextToken},
-			dispatch:         &providerDispatch{}, probeUntil: time.Now().Add(timeout),
+			dispatch:         &providerDispatch{}, probeUntil: time.Now().Add(timeout), probeNow: s.config.probeNow,
 		}
 		if s.queueInterruptionWrite(action) {
 			state.probe = action.dispatch

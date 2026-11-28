@@ -223,11 +223,21 @@ func TestRealtimeInterruptionPhysicalOutputFence(t *testing.T) {
 	for _, mode := range []string{"cancelled", "normal-wins", "terminal-queued-final", "failed-frame", "queued-only"} {
 		t.Run(mode, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
+			invalidHandled := make(chan struct{})
 			free := sync.OnceFunc(func() { close(release) })
 			observations := make(chan correctionObservation, 12)
 			f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 				return &interruptionTCPListener{Listener: ln, entered: entered, release: release, fail: mode == "failed-frame"}
-			}, nil, func(c *serviceConfig) { c.observeCorrection = func(v correctionObservation) { observations <- v } })
+			}, nil, func(c *serviceConfig) {
+				c.observeCorrection = func(v correctionObservation) { observations <- v }
+				if mode == "queued-only" {
+					c.afterVoiceCommand = func(cmd command) {
+						if cmd.kind == "utterance_start" && cmd.num("request_id") == 6 {
+							close(invalidHandled)
+						}
+					}
+				}
+			})
 			t.Cleanup(free)
 			p := realPeer(t, f.ln)
 			op := beginOperation(p)
@@ -252,10 +262,28 @@ func TestRealtimeInterruptionPhysicalOutputFence(t *testing.T) {
 			}
 			stopAndStart(p, op, 6, 2, report)
 			if mode == "queued-only" {
-				// The decoder and owner process the invalid report while the
-				// TCP writer still cannot send the queued-only frame.
-				// The valid stop immediately after it is an owner barrier.
-				stopAndStart(p, op, 7, 2, estimatedStop(output, 72))
+				waitSignal(t, f.ctx, invalidHandled)
+				select {
+				case v := <-observations:
+					t.Fatalf("a queued-only estimate began a correction: %+v", v)
+				default:
+				}
+				free()
+				for _, start := range []float64{48, 96} {
+					if frame := p.read("output_audio"); frame["start_sample"] != start || frame["output_id"] != output {
+						t.Fatal(frame)
+					}
+				}
+				if done := p.read("output_done"); done["output_id"] != output || done["final_samples"] != float64(144) {
+					t.Fatal(done)
+				}
+				expectInputReply(p, 6, "invalid")
+				p.send(object{"type": "playback", "operation_id": op, "output_id": output,
+					"played_samples": 144, "state": "complete"})
+				p.status(op, false, false)
+				f.wsBarrier()
+				f.noCreate()
+				return
 			}
 			awaitCorrection(f, observations, func(v correctionObservation) bool { return !v.fenced })
 			f.noCreate()
@@ -275,11 +303,6 @@ func TestRealtimeInterruptionPhysicalOutputFence(t *testing.T) {
 			if second := p.read("output_audio"); second["start_sample"] != float64(48) {
 				t.Fatal(second)
 			}
-			request := 6
-			if mode == "queued-only" {
-				expectInputReply(p, 6, "invalid")
-				request = 7
-			}
 			p.status(op, false, false)
 			if mode == "cancelled" || mode == "normal-wins" {
 				cancel := f.wsCommand("response.cancel")
@@ -297,7 +320,7 @@ func TestRealtimeInterruptionPhysicalOutputFence(t *testing.T) {
 				heartbeat(p)
 				f.provider(cancelledAnswer())
 			}
-			assertSuccessor(f, p, op, request, 2)
+			assertSuccessor(f, p, op, 6, 2)
 		})
 	}
 }
@@ -375,6 +398,7 @@ func TestRealtimeInterruptionLateHistoryAndFreshHealth(t *testing.T) {
 	if fresh.payload == old.payload {
 		t.Fatal("expired probe identity was reused")
 	}
+	stopAndStart(p, op, 8, 2, noStopReport())
 	stopAndStart(p, op, 10, 2, noStopReport())
 	expectInputReply(p, 10, "busy")
 	heartbeat(p)
@@ -389,6 +413,7 @@ func TestRealtimeInterruptionBeforeHandoffAndLateACK(t *testing.T) {
 			clock := newInterruptionClock()
 			entered, release := make(chan struct{}), make(chan struct{})
 			read, forward := make(chan struct{}), make(chan struct{})
+			rejectionHandled := make(chan struct{})
 			free := sync.OnceFunc(func() { close(release) })
 			deliver := sync.OnceFunc(func() { close(forward) })
 			observations := make(chan correctionObservation, 12)
@@ -416,6 +441,11 @@ func TestRealtimeInterruptionBeforeHandoffAndLateACK(t *testing.T) {
 						case <-forward:
 						case <-ctx.Done():
 						}
+					}
+				}
+				s.afterProviderFact = func(fact providerFact) {
+					if fact.kind == factHistoryRejected {
+						close(rejectionHandled)
 					}
 				}
 			})
@@ -467,6 +497,14 @@ func TestRealtimeInterruptionBeforeHandoffAndLateACK(t *testing.T) {
 			case "rejected":
 				edit := assertEdit(f, "conversation.item.truncate", "assistant-r1", 2)
 				f.provider(object{"type": "error", "error": object{"event_id": edit["event_id"], "code": "correction_rejected"}})
+				waitSignal(t, f.ctx, rejectionHandled)
+				heartbeat(p)
+				for len(observations) > 0 {
+					if v := <-observations; v.resolved {
+						t.Fatal("provider rejection resolved correction before original cutoff")
+					}
+				}
+				clock.expire(true)
 			}
 			assertSuccessor(f, p, op, 6, 2)
 		})
@@ -584,6 +622,16 @@ func TestRealtimeInterruptionAfterLibraryHandoff(t *testing.T) {
 					t.Fatal("broken original socket remained open")
 				}
 				heartbeat(p)
+				p.send(object{"type": "start", "request_id": 11})
+				next := p.reply(11)["operation_id"]
+				if next == op {
+					t.Fatal("loss reused the original operation")
+				}
+				p.status(next, false, false)
+				f.commands = make(chan object, 32)
+				f.watch(f.peers)
+				stopAndStart(p, next, 12, 1, noStopReport())
+				assertSuccessor(f, p, next, 12, 1)
 				return
 			}
 			if tc.kind == providerCancel {
@@ -601,6 +649,45 @@ func TestRealtimeInterruptionAfterLibraryHandoff(t *testing.T) {
 			respond()
 			assertSuccessor(f, p, op, 6, 2)
 		})
+	}
+}
+
+func TestRealtimeInterruptionProbeResultAtDeadlineIsUnusable(t *testing.T) {
+	clock := newInterruptionClock()
+	var probeOffset atomic.Int64
+	var pings atomic.Int32
+	f := newRealtimeTransportFixture(t, nil, nil, func(s *serviceConfig) {
+		clock.configure(s)
+		s.probeNow = func() time.Time { return time.Now().Add(time.Duration(probeOffset.Load())) }
+	}, realtimeTestTransport{
+		onPing: func(_ context.Context, _ []byte) bool {
+			if pings.Add(1) == 1 {
+				// Deliver the real matching Pong while the worker observes
+				// the absolute deadline reached and its context is still ready
+				// to return success from the library.
+				probeOffset.Store(int64(2 * providerIOTimeout))
+			} else {
+				probeOffset.Store(0)
+			}
+			return true
+		},
+	})
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	startAnswer(f, p, op)
+	output := sendAnswer(f, p, op, 48, true)
+	stopAndStart(p, op, 6, 2, estimatedStop(output, 48))
+	p.status(op, false, false)
+	assertEdit(f, "conversation.item.truncate", "assistant-r1", 2)
+	clock.expire(true)
+	expectInputReply(p, 6, "busy")
+	heartbeat(p)
+	f.noCreate()
+	stopAndStart(p, op, 8, 2, noStopReport())
+	assertSuccessor(f, p, op, 8, 2)
+	if got := pings.Load(); got != 2 {
+		t.Fatalf("got %d probes, want one per explicit request", got)
 	}
 }
 
@@ -786,6 +873,34 @@ func TestRealtimeInterruptionWaitsForExactOriginalItem(t *testing.T) {
 			assertSuccessor(f, p, op, 6, 2)
 		})
 	}
+}
+
+func TestRealtimeInterruptionUnsupportedPartKeepsOriginalDeadline(t *testing.T) {
+	clock := newInterruptionClock()
+	f := newRealtimeFixtureWithConfig(t, nil, nil, clock.configure)
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	startAnswer(f, p, op)
+	pcm := responsePCM("r1", testPCM(48, 17))
+	pcm["content_index"] = 1
+	f.provider(pcm)
+	p.status(op, false, true)
+	output := p.read("output_audio")["output_id"]
+	part := responsePartDone("r1")
+	part["content_index"] = 1
+	f.provider(part)
+	terminal := responseTerminal("r1")
+	item := terminal["response"].(object)["output"].([]object)[0]
+	item["content"] = append([]object{{"type": "output_text", "text": ""}}, item["content"].([]object)...)
+	f.provider(terminal)
+	p.read("output_done")
+	stopAndStart(p, op, 6, 2, estimatedStop(output, 48))
+	p.status(op, false, false)
+	heartbeat(p)
+	f.noCreate()
+	clock.expire(true)
+	assertSuccessor(f, p, op, 6, 2)
 }
 
 func TestRealtimeInterruptionLateACKCannotAffectSuccessor(t *testing.T) {

@@ -132,7 +132,18 @@ func (p *realtimeProvider) writeInterruption(ctx context.Context, a providerActi
 		if ctx.Err() != nil || !a.dispatch.start() {
 			return context.DeadlineExceeded
 		}
-		return p.conn.Ping(ctx)
+		if err := p.conn.Ping(ctx); err != nil {
+			return err
+		}
+		now := a.probeNow
+		if now == nil {
+			now = time.Now
+		}
+		// Ping may choose the Pong arm even if its deadline is also ready.
+		if !now().Before(a.probeUntil) {
+			return context.DeadlineExceeded
+		}
+		return nil
 	}
 	var m object
 	switch a.kind {

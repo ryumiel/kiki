@@ -35,8 +35,10 @@ type serviceConfig struct {
 	correctionNow       func() time.Time
 	correctionTimer     func(time.Duration) (<-chan time.Time, func())
 	probeTimeout        time.Duration
+	probeNow            func() time.Time
 	observeCorrection   func(correctionObservation)
 	afterProviderFact   func(providerFact)
+	afterVoiceCommand   func(command)
 }
 
 // Serve keeps the deterministic entry point and uses the same attachment and
@@ -266,8 +268,14 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 				}
 				return e.error
 			case readCommand:
-				if s.current == e.peer && e.peer.handle(e.cmd) != nil {
-					s.detach(e.peer)
+				if s.current == e.peer {
+					err := e.peer.handle(e.cmd)
+					if observe := s.config.afterVoiceCommand; observe != nil {
+						observe(e.cmd)
+					}
+					if err != nil {
+						s.detach(e.peer)
+					}
 				}
 			case readEnd:
 				if s.current == e.peer {
