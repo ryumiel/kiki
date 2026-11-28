@@ -290,8 +290,8 @@ func TestInvalidInputDiscardsSamplesAndReportsStatus(t *testing.T) {
 			a := attachment{
 				session: &conversation{id: op, nextInput: 2}, hello: true, ready: true,
 				input: 1, samples: make([]byte, tc.buffered*2),
-				respond: func(context.Context, []byte) ([]byte, error) { t.Fatal("discarded input committed"); return nil, nil },
-				send:    func(m object) error { messages = append(messages, m); return nil },
+				submit: func(command, []byte) error { t.Fatal("discarded input committed"); return nil },
+				send:   func(m object) error { messages = append(messages, m); return nil },
 			}
 			tc.message["operation_id"], tc.message["utterance_id"] = op, 1
 			line, err := json.Marshal(tc.message)
@@ -302,7 +302,7 @@ func TestInvalidInputDiscardsSamplesAndReportsStatus(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = a.handle(context.Background(), c); err != nil {
+			if err = a.handle(c); err != nil {
 				t.Fatal(err)
 			}
 
@@ -325,11 +325,11 @@ func TestProviderFailureDoesNotExposeDetails(t *testing.T) {
 	a := attachment{
 		session: &conversation{id: op, nextInput: 2}, hello: true, ready: true,
 		input: 1, samples: []byte{1, 0},
-		respond: func(context.Context, []byte) ([]byte, error) { return nil, errors.New("sensitive provider detail") },
-		send:    func(object) error { return nil },
+		submit: func(command, []byte) error { return errors.New("sensitive provider detail") },
+		send:   func(object) error { return nil },
 	}
 	c := command{kind: "utterance_end", data: object{"utterance_id": float64(1), "final_samples": float64(1)}}
-	err := a.handle(context.Background(), c)
+	err := a.handle(c)
 	if err == nil || strings.Contains(err.Error(), "sensitive provider detail") {
 		t.Fatalf("provider failure was not sanitized: %v", err)
 	}

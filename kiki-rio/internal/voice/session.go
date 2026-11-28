@@ -3,7 +3,6 @@ package voice
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 )
@@ -28,8 +27,15 @@ type conversation struct {
 	lastOutput int
 }
 type attachment struct {
-	session                       *conversation
-	respond                       Responder
+	session *conversation
+
+	start                         func(command, conversation) error
+	end                           func()
+	statusHeld                    func() bool
+	busy                          func() bool
+	completing                    func() bool
+	revoke                        func() error
+	submit                        func(command, []byte) error
 	send                          func(object) error
 	hello, ready                  bool
 	input                         int
@@ -47,6 +53,9 @@ func (a *attachment) reply(c command, result, reason string) error {
 	return a.send(object{"type": "reply", "request_id": c.data["request_id"], "operation_id": a.id(), "result": result, "reason": reason})
 }
 func (a *attachment) status(reason string) error {
+	if a.statusHeld != nil && a.statusHeld() {
+		return nil
+	}
 	m := object{"type": "status", "mode": "general", "core": "not_applicable", "provider": "unavailable", "operation_id": a.id(), "input_active": a.input != 0, "output_active": a.output != 0, "reason": reason}
 	if a.session.id != "" {
 		m["provider"] = "ready"
@@ -62,7 +71,7 @@ func (a *attachment) replyAndStatus(c command, result, reason string) error {
 }
 func (a *attachment) resetInput() { a.input = 0; a.samples = nil }
 func (a *attachment) resetMedia() { a.resetInput(); a.output = 0; a.outputSamples = 0; a.played = 0 }
-func (a *attachment) handle(ctx context.Context, c command) error {
+func (a *attachment) handle(c command) error {
 	m := c.data
 	if !a.hello {
 		if c.kind != "hello" {
@@ -90,6 +99,11 @@ func (a *attachment) handle(ctx context.Context, c command) error {
 	case "media_ready":
 		a.ready = m["ready"].(bool)
 		if !a.ready {
+			if a.revoke != nil {
+				if err := a.revoke(); err != nil {
+					return err
+				}
+			}
 			a.resetMedia()
 		}
 		return a.replyAndStatus(c, "ok", "media_updated")
@@ -105,17 +119,30 @@ func (a *attachment) handle(ctx context.Context, c command) error {
 			return err
 		}
 		prefs, _ := m["prompts"].(map[string]any)
-		*a.session = conversation{id: hex.EncodeToString(id[:]), nextInput: 1, prompts: prefs}
+		state := conversation{id: hex.EncodeToString(id[:]), nextInput: 1, prompts: prefs}
+		if a.start != nil {
+			return a.start(c, state)
+		}
+		*a.session = state
 		return a.replyAndStatus(c, "ok", "operation_started")
 	case "end":
-		*a.session = conversation{}
+		if a.revoke != nil {
+			if err := a.revoke(); err != nil {
+				return err
+			}
+		}
+		if a.end != nil {
+			a.end()
+		} else {
+			*a.session = conversation{}
+		}
 		a.resetMedia()
 		return a.replyAndStatus(c, "ok", "operation_ended")
 	case "utterance_start":
 		if !a.ready {
 			return a.reply(c, "not_ready", "media_not_ready")
 		}
-		if a.input != 0 || a.output != 0 {
+		if a.input != 0 || a.output != 0 || (a.busy != nil && a.busy()) {
 			return a.reply(c, "busy", "media_active")
 		}
 		if m["interruption"].(map[string]any)["kind"] != "none" || m["context"] != nil {
@@ -152,7 +179,7 @@ func (a *attachment) handle(ctx context.Context, c command) error {
 		a.resetInput()
 		return a.replyAndStatus(c, "ok", "input_discarded")
 	case "utterance_end":
-		return a.finish(ctx, c)
+		return a.finish(c)
 	case "playback":
 		if m["state"] == "aborted" {
 			return errors.New("playback interruption requires a qualified provider")
@@ -163,7 +190,7 @@ func (a *attachment) handle(ctx context.Context, c command) error {
 		}
 		a.played = n
 		if m["state"] == "complete" {
-			if n != a.outputSamples {
+			if n != a.outputSamples || (a.completing != nil && a.completing()) {
 				return errWire
 			}
 			a.output = 0
@@ -176,7 +203,7 @@ func (a *attachment) handle(ctx context.Context, c command) error {
 	}
 	return errWire
 }
-func (a *attachment) finish(ctx context.Context, c command) error {
+func (a *attachment) finish(c command) error {
 	if c.num("utterance_id") != a.input {
 		return a.reply(c, "stale", "utterance_stale")
 	}
@@ -185,28 +212,8 @@ func (a *attachment) finish(ctx context.Context, c command) error {
 	if len(input) == 0 || len(input)/2 != c.num("final_samples") {
 		return a.replyAndStatus(c, "invalid", "sample_count_mismatch")
 	}
-	pcm, err := a.respond(ctx, input)
-	if err != nil {
+	if err := a.submit(c, input); err != nil {
 		return errors.New("provider response failed")
 	}
-	if len(pcm) == 0 || len(pcm)%2 != 0 || len(pcm)/2 > maxID {
-		return errors.New("invalid provider PCM")
-	}
-	if a.session.lastOutput == maxID {
-		return a.replyAndStatus(c, "capacity", "output_capacity")
-	}
-	a.session.lastOutput++
-	a.output = a.session.lastOutput
-	a.outputSamples = len(pcm) / 2
-	a.played = 0
-	if err := a.replyAndStatus(c, "ok", "output_active"); err != nil {
-		return err
-	}
-	for offset := 0; offset < len(pcm); offset += maxFrame * 2 {
-		frame := pcm[offset:min(offset+maxFrame*2, len(pcm))]
-		if err := a.send(object{"type": "output_audio", "operation_id": a.id(), "output_id": a.output, "start_sample": offset / 2, "pcm_base64": base64.StdEncoding.EncodeToString(frame)}); err != nil {
-			return err
-		}
-	}
-	return a.send(object{"type": "output_done", "operation_id": a.id(), "output_id": a.output, "final_samples": a.outputSamples})
+	return nil
 }
