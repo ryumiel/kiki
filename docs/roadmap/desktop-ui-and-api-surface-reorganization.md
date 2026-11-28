@@ -5,12 +5,29 @@
 
 ## Transition to Rio clients
 
-The current embedded Integration settings editor is a migration baseline.
+Frontend currently embeds the Integration settings editor in its observation
+screen and client view. The immediate desktop delivery removes both entry
+points and the Frontend route for opening a writable session and forwarding
+settings actions. Direct commands, shortcuts and temporary changes must obey
+the same boundary. Exercise a cockpit PTT binding through the command handler:
+a Frontend request leaves the stored value and active binding intact.
+Integration can change both with Frontend closed. Frontend retains its own
+preferences and Rio conversation controls. This change works with the shipping
+service and leaves navigation redesign and read-only observation for separate work.
+[Frontend settings implementation](https://github.com/ryumiel/kiki/issues/531)
+
 In the target UI, each app edits its own settings. Integration keeps cockpit
 controls, local diagnostics and live telemetry. Frontend shows flight-status
 answers from Rio and owns full conversation history, export and the offline
 Phrasebook. Preserve affected behavior before retiring old destinations.
-See the [Kiki Rio delivery sequence](kiki-rio.md).
+The owner of a control stays the same across Setup, Flying and Review. In
+the layout below, cockpit PTT bindings, radio contacts, VR settings and the
+raw telemetry inspector belong to Integration on the DCS PC. Frontend can
+present the current Rio exchange and command outcomes without subscribing to
+DCS telemetry. It keeps history, export and the offline Phrasebook.
+
+The [Kiki Rio delivery sequence](kiki-rio.md) covers voice migration. The
+broader three-mode layout has its own completion criteria.
 
 ## Goal
 
@@ -72,7 +89,7 @@ Separate Tauri commands into three tiers without changing their implementation:
 | Agent | HTTP API only (bearer auth) | `/v1/command`, `/v1/capabilities`, `/v1/stream` |
 | Dev | Gated behind `KIKI_DEV` or app mode | `simulate_ptt`, `run_ptt_smoke`, `test_recognition_with_wav`, `log_frontend_error` |
 
-The frontend hides dev-tier UI when not in dev mode. Commands themselves remain registered; the
+Each desktop app hides its own dev-tier UI when not in dev mode. Commands themselves remain registered; the
 gate is on the desktop view layer.
 
 ### Three-mode desktop layout

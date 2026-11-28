@@ -5,8 +5,8 @@
 These requirements apply to the planned paired service. The current standalone
 v3 service accepts one loopback client and runs a deterministic provider.
 During client migration, the initiating app sends its configured prompt pair
-once at Start. The first-voice rule below applies when multiple clients share
-one conversation. See the [delivery sequence](../roadmap/kiki-rio.md).
+once at Start. In a shared conversation, the selected voice client supplies both
+prompt sets with its first voice request. See the [delivery sequence](../roadmap/kiki-rio.md).
 
 ## Service lifecycle and pairing
 
@@ -16,13 +16,18 @@ running after the last client closes. The host and local clients offer **Stop Ri
 Before stopping, they show which clients are connected and explain that stopping Rio
 ends the shared conversation for everyone. Remote clients can connect and disconnect.
 
-Rio supports same-machine and same-LAN connections. Frontend can discover a host by
-name or accept its address. On first connection, the user confirms a one-time pairing
-code. Pairing grants access to the conversation, available commands, and remote viewing
+Rio supports same-machine and same-LAN connections. Users can find a host by
+name in Frontend or enter its address. On first connection, the user confirms
+a one-time pairing code. Pairing grants access to the conversation, available commands, and remote viewing
 and editing of shareable Rio settings. No separate management permission is required.
 Rio validates and applies requested changes and reports the effective settings.
 Credential values stay on the host. Revoking a pairing on the host ends that device’s
-access.
+access. Frontend and Integration each edit their own device settings.
+
+Users can upgrade Rio and their clients one device at a time. Each connection
+exposes the capabilities both peers support. Voice handoff requires support
+from all participating clients. When the base protocols are incompatible,
+the client identifies which component needs an update.
 
 ### User-editable prompts
 
@@ -35,11 +40,12 @@ user edits a **User Profile** and an **AI Persona** for each context as free tex
 | User Profile | “Call me Min. I prefer explanations in Korean.” | “My callsign is Raven. I’m learning F-14 terminology in English.” |
 | AI Persona | “Use a relaxed tone and lead with the main point.” | “Speak like a calm RIO and keep flight status reports short.” |
 
-In the next-release shared conversation, the selected voice client supplies both sets
-when Rio receives its first voice request. Rio keeps that copy for the lifetime of the
-conversation. Activity selection determines which set Rio uses. For example, the pilot
-can enable DCS in Frontend on a Mac before anyone speaks. If the pilot selects cockpit
-voice and uses PTT to address Rio first, Rio uses Integration’s DCS profile and
+In a shared conversation, the selected voice client supplies both sets with
+the first voice request Rio receives. Rio keeps that copy for the lifetime of the
+conversation. The active context determines which set Rio uses.
+
+For example, the pilot can enable DCS in Frontend on a Mac before anyone speaks.
+If the pilot selects cockpit voice and uses PTT to address Rio first, Rio uses Integration’s DCS profile and
 persona. Ending DCS returns Rio to the General Conversation prompts from that same
 copy.
 
@@ -56,6 +62,7 @@ reconnecting, a client receives current state and the shared history of pilot
 exchanges, activity changes, and command outcomes. It then receives new events without
 gaps or duplicates. Catching up never plays earlier speech or executes a command.
 Private instructor assessments and raw DCS telemetry stay with their providers.
+
 Restarting Rio preserves pairings and saved settings and opens a fresh General
 Conversation. Saved transcripts remain available for review. Resuming a previous live
 conversation is a future feature.
@@ -72,7 +79,7 @@ One client at a time owns microphone input, PTT, and reply playback. Selecting *
 voice here** on the destination transfers all three while preserving the conversation
 and any ongoing drill. Opening a client or pressing PTT on an inactive device leaves
 voice on the selected device. If the client carrying voice disconnects, voice pauses
-until the pilot explicitly selects an available device.
+until the pilot selects an available device for voice.
 
 General Conversation and its built-in tools are always available. Rio provides tools to
 list, activate, and deactivate modules. DCS and Flight Training are optional
@@ -102,7 +109,11 @@ direct telemetry connection to Integration.
 
 Each app can advertise multiple capabilities over one Rio connection and withdraw them
 independently. Integration can disable “Start my flight logger” while continuing to
-offer DCS and cockpit voice. Closing an app withdraws its commands. Users configure
+offer DCS and cockpit voice. A functionality module can supply commands
+alongside the selected activity, including when another device carries voice.
+Clients can show and invoke newly advertised commands from their definitions.
+A specialized view requires support in the client that displays it.
+Closing an app withdraws its commands. Users configure
 built-in actions, keyboard shortcuts, and programs or scripts in the providing app on
 the computer that will execute them. Commands use Rio’s existing function tool
 definitions. The providing app validates optional named inputs and passes them as

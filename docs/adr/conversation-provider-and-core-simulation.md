@@ -9,17 +9,18 @@ PCM behavior. A local test path must exercise Core decisions without pretending
 that mocked execution qualifies DCS or a live provider.
 
 This decision extends the headless composition established by
-[ADR-005](headless-core-composition.md), preserves the separate media/control
-boundary in [ADR-013](core-rio-audio-transport.md), and retains the
+[ADR-005](headless-core-composition.md). The deployed cockpit route retains
+its separate media and control transports under [ADR-013](core-rio-audio-transport.md).
+The v3 client route carries control and both audio directions on one connection.
+Both retain the
 contract authority defined by [ADR-020](contract-source-of-truth.md).
 
 ## Decision
 
 Implement v3 in the independent Go module at `kiki-rio/` in the existing
 monorepo. Its executable is `kiki-rio` (Windows: `kiki-rio.exe`). Keep the
-TypeScript implementation in `rio/` on v2 while clients migrate. The separate
-executable lets both clients qualify against v3 while their working provider
-paths remain available. Extending v2 in place would couple those migrations.
+TypeScript implementation in `rio/` on v2 while clients migrate. With separate executables, both clients can test v3 while their existing
+provider paths continue to use v2. Extending v2 in place would couple those migrations.
 Both implementations retain the repository's shared contract ownership.
 
 Rio implements the Host role and owns the logical conversation and the OpenAI

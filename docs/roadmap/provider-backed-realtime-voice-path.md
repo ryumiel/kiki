@@ -22,9 +22,9 @@ The shipped same-Mac composition implements that boundary while retaining existi
 ## Migration to the shared client protocol
 
 Use the existing provider paths as the behavioral baseline. The
-[Kiki Rio delivery roadmap](kiki-rio.md) owns v3 sequencing and cutover
-criteria. The keyless loopback service establishes transport behavior;
-live Grok and OpenAI qualification remains open.
+[Kiki Rio delivery roadmap](kiki-rio.md) sets the order for migrating clients and the criteria for switching the
+default. The keyless loopback test verifies audio transport. Live sessions
+with Grok and OpenAI still need qualification.
 
 ## Current Status
 

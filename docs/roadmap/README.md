@@ -220,12 +220,42 @@ dependency is identified.
 - **Roadmap doc:** [pluggable-platform-architecture.md](pluggable-platform-architecture.md)
 - **Decision:** [Activity and Capability Authorization](../adr/activity-capability-and-client-boundaries.md)
 
+### Kiki Rio voice migration and shared service
+
+- **Status:** `Active`
+- **Current baseline:** The standalone v3 service completes a keyless loopback
+  exchange. The existing v2 service still serves both product clients.
+- **Remaining delivery:** Qualify providers and migrate both apps before
+  selecting v3 by default. Paired clients, shared activities and device-provided
+  commands follow in the shared-service release.
+- **Roadmap doc:** [Kiki Rio delivery](kiki-rio.md).
+
 ## Delivery Sequencing
 
-The [Kiki Rio delivery roadmap](kiki-rio.md) starts from the verified keyless
-v3 exchange. Qualify providers, Integration and Frontend in that order before
-switching the default. Paired multi-client operation follows that cutover.
+### Pilot outcomes for the next version
 
+| Goal | What the pilot can do | Delivery owner |
+| --- | --- | --- |
+| Fly in VR with Integration alone | Configure cockpit devices and bindings on the DCS PC. In VR, start and end a Rio conversation, use local shortcuts and ask for flight status with Frontend closed. | [Desktop UI transition](desktop-ui-and-api-surface-reorganization.md) and [voice migration](kiki-rio.md) |
+| Personalize the conversation | Save a User Profile and AI Persona for General Conversation and DCS in each app. | [Client prompt delivery](kiki-rio.md#voice-migration) |
+| Use Kiki across devices | Run Rio on Windows or Mac, join from Mac, Windows or iOS on the same LAN, and explicitly move voice while keeping the conversation. | [Shared conversation](../specs/shared-rio-conversation.md) |
+| Choose an activity | Keep General Conversation available, enter DCS or Flight Training, and review a completed Fallon drill. Use local NVIDIA-accelerated Training speech on Windows. | [Activities](../specs/shared-rio-conversation.md#conversation-voice-and-activities) and [platform qualification](kiki-rio.md#shared-service) |
+| Extend Kiki with personal commands | Invoke a built-in action, keyboard shortcut or saved program on its providing device and receive the result in the conversation. | [Device commands](../specs/shared-rio-conversation.md#status-queries-and-custom-commands) |
+
+A future 3D Avatar module can render video for a viewer. Rio would coordinate
+WebRTC signaling while the renderer sends video to the viewing client.
+Opening or losing the video leaves voice on the selected device.
+
+Recognition latency, telemetry source quality, multi-aircraft support and
+release distribution retain their own roadmap scope.
+
+### Implementation sequence
+
+The [Kiki Rio delivery roadmap](kiki-rio.md) builds on the verified keyless v3 exchange.
+Implement live provider conversations, migrate Integration, then migrate
+Frontend. Switch the default after both clients pass their supported voice
+checks. Paired multi-client operation follows that cutover. The development
+sequence does not constrain the order in which users install updates.
 
 Mac-local General, the first local naval Radio Training drill, and foreground
 iOS access over a trusted LAN are qualified. The shared TCP path includes Mac
@@ -279,13 +309,20 @@ its original attribution. Native retirement and state restoration were confirmed
 This accepted evidence does not establish a separate ordinary-overlay physical observation,
 through-lens optical quality or subjective tracking quality.
 The [Windows cockpit closeout](https://github.com/ryumiel/kiki/issues/529)
-records the accepted DCS parity baseline. Final verification (C) still needs
-affected Apple build evidence and the UI transition closeout. The old
-runtime UI narrows after parity is verified. Physical macOS window focus and presentation still
-require verification by the macOS presentation owner. See the [macOS lifecycle evidence](../getting-started.md#macos-frontend-and-integration-lifecycle)
+records the accepted DCS parity baseline.
+
+The current desktop milestone,
+[Kiki desktop — Integration settings ownership](https://github.com/ryumiel/kiki/milestone/9),
+removes every Frontend path that changes Integration settings. It can ship against the existing clients and service. A single
+implementation includes removal of the embedded editors and command forwarding,
+with regression coverage for persisted settings and runtime state.
+[Desktop settings ownership](https://github.com/ryumiel/kiki/issues/531)
+
+A separate [macOS window-focus observation](https://github.com/ryumiel/kiki/issues/530)
+needs an unlocked desktop. Record which existing window gets focus on activation,
+Show and duplicate launch. Voice and lifecycle changes own the physical iPhone
+regressions they affect. See the [macOS lifecycle evidence](../getting-started.md#macos-frontend-and-integration-lifecycle)
 and [platform qualification scope](../getting-started.md#platform-qualification-scope).
-The [transition issue](https://github.com/ryumiel/kiki/issues/519) tracks the remaining gates,
-including [final reconciliation](https://github.com/ryumiel/kiki/issues/531).
 
 **Desktop UI redesign and remaining follow-through.** Desktop mode layout (Flying, Setup, Review
 composite views), flight-phase intent filtering, and legacy event deprecation. This depends

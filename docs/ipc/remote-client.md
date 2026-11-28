@@ -477,8 +477,9 @@ The [#565](https://github.com/ryumiel/kiki/issues/565) Simulator run verified
 passive hydration on cold launch, foreground return, and document reload with
 the WebView visible and unfocused. Reload replaced the native document ID
 and the successor rejected reads using the retired subscription. Simulator
-coverage is limited to software and fixture behavior. Physical-device
-qualification is tracked in [#530](https://github.com/ryumiel/kiki/issues/530).
+coverage is limited to software and fixture behavior. [The desktop transition](https://github.com/ryumiel/kiki/issues/519) tracks
+which post-B iPhone routes the existing physical results cover. Future client
+changes qualify affected routes on their own candidate builds.
 
 ### iOS software verification
 

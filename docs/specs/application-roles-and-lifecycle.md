@@ -2,9 +2,11 @@
 
 This specification describes the A/B application split and its transitional
 local administration UI. The Windows and macOS baseline includes an embedded
-Integration settings editor. During final UI migration, Frontend drops that
-editor and direct telemetry views. Integration keeps its own settings and
-diagnostics. The [shared conversation spec](shared-rio-conversation.md)
+Integration settings editor. The next desktop implementation removes the
+editor and all Frontend paths that write, apply or temporarily change
+Integration settings. It preserves Frontend preferences and Rio conversation
+controls. Integration retains settings and diagnostics on the DCS PC.
+The later change to read-only telemetry presentation has its own scope. The [shared conversation spec](shared-rio-conversation.md)
 defines the subsequent paired-service behavior.
 
 ## Purpose and scope
@@ -14,8 +16,13 @@ Core rules, DCS adapter behavior or supported native conversations. This spec
 owns observable roles, settings and lifecycle. The
 [decision](../adr/application-roles-and-local-administration.md) owns rationale;
 [local administration](../ipc/integration-admin.md) owns protocol semantics.
-Component decomposition, migration algorithms, error-screen design, fixtures and
-the full Setup/Flying/Review redesign are outside this baseline.
+APP-01 through APP-06 and their acceptance table below describe the original
+split, including both settings entry points and passive DCS observation. They
+provide the baseline for deciding which routes to retest as the UI changes.
+The [desktop transition roadmap](../roadmap/desktop-ui-and-api-surface-reorganization.md)
+owns the target destinations. Component decomposition, migration algorithms,
+error-screen design, fixtures and the full Setup/Flying/Review redesign
+remain outside this baseline.
 
 ## Requirements
 
@@ -455,8 +462,8 @@ approval context. Source inspection of
 [bootstrap](../../crates/kiki-desktop/src/bootstrap.rs),
 [current settings](../../crates/kiki-runtime/src/settings.rs), and
 [desktop composition](../../crates/kiki-desktop/src/main.rs) establishes the
-single-host gap, not completion of this transition. Implementation evidence is
-pending with the desktop/runtime owners. Preserve the
+single-host gap, not completion of this transition. The [delivery record](../roadmap/README.md#delivery-sequencing) distinguishes
+the shipped A/B applications from the remaining platform qualification. Preserve the
 [Activity boundary](../adr/activity-capability-and-client-boundaries.md) and
 [provider boundary](../adr/conversation-provider-and-core-simulation.md).
 The [contract registry](../../contracts/README.md) names unique field authorities;
