@@ -38,10 +38,9 @@ supported route. Keep prompt contents out of diagnostics and history.
 After voice migration, users can pair clients with a Windows or Mac host on
 the same machine or LAN. Clients share one conversation, transfer voice on
 request and reconnect without replaying earlier exchanges. Then deliver activities and device-provided commands.
-Implement NVIDIA-accelerated local Training speech on Windows and exercise it
-with the existing Fallon drill while DCS runs. This work can proceed when the
-Windows hardware is available. If GPU initialization or synthesis fails, report
-Training voice as unavailable. Windows Training has no CPU fallback. The [behavior and acceptance scenarios](../specs/shared-rio-conversation.md)
+Implement local Kokoro speech synthesis for the Fallon drill on Windows with an
+NVIDIA GPU. If GPU initialization or synthesis fails, report the cause and mark
+Training voice unavailable without starting CPU synthesis. The [behavior and acceptance scenarios](../specs/shared-rio-conversation.md)
 cover pairing, reconnect, activity recovery and device commands.
 
 ## Exit Criteria
@@ -50,7 +49,10 @@ Both clients use the standalone service through their normal launch paths and
 preserve their supported conversation modes. Paired clients pass the
 [shared-service acceptance scenarios](../specs/shared-rio-conversation.md#acceptance-scenarios),
 including voice handoff, activity recovery and device-owned command execution.
-Windows Training runs the Fallon drill with NVIDIA speech while DCS is running.
+On a Windows NVIDIA PC, verify that Kokoro synthesizes audible
+Fallon drill speech on the GPU and that PTT interrupts playback. Exercise GPU
+initialization and synthesis failures. Both leave Training voice unavailable
+without starting CPU synthesis.
 
 ## Closeout Rule
 
