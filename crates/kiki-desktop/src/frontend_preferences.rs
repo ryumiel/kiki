@@ -3,10 +3,6 @@ use kiki_core::{
     frontend_preferences::{decode, Preferences, View},
     paths::AppPaths,
 };
-use kiki_runtime::application::{
-    integration::FrontendSettings,
-    settings_session::{SettingsSession, SettingsSessionCode},
-};
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::sync::Arc;
@@ -26,7 +22,6 @@ pub(crate) struct FrontendPreferences {
     observation_unconfirmed: std::sync::atomic::AtomicBool,
     #[cfg(any(target_os = "macos", windows))]
     observation_delivery: Mutex<ObservationDelivery>,
-    pub(crate) settings: Arc<FrontendSettings>,
     pub(crate) device_selection: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -136,7 +131,6 @@ impl FrontendPreferences {
                 observation_unconfirmed: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(any(target_os = "macos", windows))]
                 observation_delivery: Mutex::new(ObservationDelivery::default()),
-                settings: Arc::new(FrontendSettings::default()),
                 device_selection: Arc::new(tokio::sync::Mutex::new(())),
             },
             initial,
@@ -167,7 +161,7 @@ impl FrontendPreferences {
     pub(crate) fn save_view(&self, view: View) -> Result<(), &'static str> {
         let mut current = self.current.lock();
         if matches!(view, View::Observation) {
-            self.retire_selection(&mut current);
+            current.settings_session = None;
         }
         let storage = ExclusiveConfigurationRoot::frontend_preferences(&self.paths.root)
             .map_err(|_| "Frontend preferences could not be saved")?;
@@ -216,17 +210,11 @@ impl FrontendPreferences {
         {
             return Err("Frontend Settings presentation has retired");
         }
-        self.retire_selection(&mut current);
+        current.settings_session = None;
         current.settings_generation = generation;
         let session = Uuid::new_v4();
         current.settings_session = Some(session);
         Ok(session)
-    }
-
-    fn retire_selection(&self, current: &mut Selection) {
-        self.settings
-            .retire_settings_view(Some(current.settings_generation));
-        current.settings_session = None;
     }
 
     pub(crate) fn retire_settings(&self, generation: Option<u32>) {
@@ -234,11 +222,10 @@ impl FrontendPreferences {
         if let Some(generation) = generation {
             current.retired_through = current.retired_through.max(generation);
             if generation != current.settings_generation {
-                self.settings.retire_settings_view(Some(generation));
                 return;
             }
         }
-        self.retire_selection(&mut current);
+        current.settings_session = None;
     }
 
     #[cfg(any(target_os = "macos", windows))]
@@ -246,7 +233,6 @@ impl FrontendPreferences {
         let mut current = self.current.lock();
         current.quitting = true;
         current.settings_session = None;
-        self.settings.fence_quit();
         self.observation.send_replace(None);
     }
 
@@ -266,24 +252,8 @@ impl FrontendPreferences {
     fn close_settings(&self, session: Uuid) {
         let mut current = self.current.lock();
         if current.settings_session == Some(session) {
-            self.retire_selection(&mut current);
+            current.settings_session = None;
         }
-    }
-
-    pub(crate) async fn open_attachment(
-        &self,
-        generation: u32,
-    ) -> Result<SettingsSession, SettingsSessionCode> {
-        let target = {
-            let current = self.current.lock();
-            if generation != current.settings_generation || current.settings_session.is_none() {
-                return Err(SettingsSessionCode::Unavailable);
-            }
-            current.selected_target_id
-        };
-        self.settings
-            .open_frontend_settings(&self.paths, target, generation)
-            .await
     }
 
     fn select(&self, session: Uuid) -> Result<SelectionResult, &'static str> {
@@ -319,7 +289,7 @@ impl FrontendPreferences {
         if changed {
             #[cfg(any(target_os = "macos", windows))]
             self.observation.send_replace(None);
-            self.retire_selection(&mut current);
+            current.settings_session = None;
         }
         *current = Selection {
             selected_target_id: Some(target),
@@ -561,7 +531,6 @@ mod tests {
         let original = kiki_runtime::application::integration::local_target(&paths).unwrap();
 
         let first = preferences.open_settings(1).unwrap();
-        assert!(preferences.open_attachment(1).await.is_err());
         let selected = preferences.select(first).unwrap();
         assert!(selected.selected && selected.changed);
         let current = *preferences.current.lock();
@@ -585,8 +554,6 @@ mod tests {
             .settings_target(reopened)
             .unwrap()
             .unwrap();
-        let session = preferences.open_attachment(4).await.unwrap();
-        assert_ne!(session.session_id, reopened.to_string());
         let attached = attach(&endpoint, target, &original_credential).await;
         assert_eq!(attached["type"], "hello_reply");
         assert_eq!(attached["target_id"], json!(original));

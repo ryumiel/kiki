@@ -165,8 +165,8 @@ Code: `crates/kiki-runtime/src/ptt/feedback_event.rs`, `crates/kiki-runtime/src/
 
 ### 9. VR Preview and Config
 
-Windows Integration hosts the standalone renderer on behalf of both Settings
-hosts. The shared [temporary settings session](../ipc/integration-admin.md#temporary-resources-and-lifecycle)
+Windows Integration hosts the standalone renderer for its Settings view.
+The [temporary settings session](../ipc/integration-admin.md#temporary-resources-and-lifecycle)
 owns the lease and retains the renderer's Windows job through confirmed retirement.
 The draft uses the same font, padding and color mapping as flight. The sample
 atlas and cylindrical layout do not represent flight timing or stacking limits,

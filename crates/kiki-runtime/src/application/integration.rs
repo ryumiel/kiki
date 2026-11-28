@@ -437,6 +437,185 @@ pub(crate) mod windows_tests {
         assert!(connect_lifecycle(&paths).await.unwrap().1.is_none());
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn frontend_admin_cannot_change_the_persisted_or_active_cockpit_binding() {
+        use crate::{
+            configuration::{ConfigurationApplication, ConfigurationUpdate, FieldApplication},
+            ptt::{ptt_config_to_bindings, PttHandler, PttTxSlot},
+            settings::PttBindingConfig,
+        };
+        use kiki_api::integration_admin::{AdminError, ObservationStatus};
+        use serde_json::json;
+
+        let temp = crate::configuration::test_fixture::storage_test_directory();
+        let root = temp.path().join("Kiki");
+        let paths = AppPaths {
+            config: root.join("config"),
+            logs: root.join("logs"),
+            dcs_backups: root.join("backups"),
+            dcs_patcher: root.join("patcher"),
+            runtime: root.join("runtime"),
+            sessions: root.join("sessions"),
+            mode: AppMode::Custom(root.clone()),
+            root,
+        };
+        identity::run_stopped_identity_action(&paths, identity::IdentityAction::InitializeLegacy)
+            .unwrap();
+        let IntegrationAdmission::Primary(host) =
+            IntegrationHost::admit(&paths, || Box::pin(async { true }))
+                .await
+                .unwrap()
+        else {
+            panic!("primary expected")
+        };
+        let ptt = Arc::new(PttHandler::new());
+        let active = ptt.clone();
+        host.configuration
+            .set_application_handler(Arc::new(move |_, document, keys| {
+                let ConfigurationDocument::AircraftBindings(bindings) = document else {
+                    panic!("expected aircraft bindings");
+                };
+                assert!(active.try_apply_bindings(ptt_config_to_bindings(bindings)));
+                keys.iter()
+                    .map(|key| FieldApplication {
+                        key: key.clone(),
+                        application: ConfigurationApplication::Applied,
+                        applied_revision: None,
+                    })
+                    .collect()
+            }));
+        let aircraft = ConfigurationResource::AircraftBindings {
+            resource_key: "F-14".into(),
+        };
+        let binding = |button_code| {
+            std::collections::HashMap::from([(
+                PttTxSlot::TX1,
+                PttBindingConfig {
+                    device_uuid: None,
+                    device_name: "Fixture HOTAS".into(),
+                    button_code,
+                    display_name: "Fixture trigger".into(),
+                },
+            )])
+        };
+        let advance = |button, revision| SettingsAction::Update {
+            update: ConfigurationUpdate {
+                resource: aircraft.clone(),
+                expected_revision: revision,
+                document: ConfigurationDocument::AircraftBindings(binding(button)),
+            },
+        };
+        let view = host.open_settings_view(1).unwrap();
+        let session = Uuid::parse_str(&view.session_id).unwrap();
+        let initial = host.configuration.read(aircraft.clone()).unwrap();
+        let SettingsOutcome::Commit(seed) = host
+            .settings_request(session, advance(1, initial.revision))
+            .await
+            .unwrap()
+        else {
+            panic!("missing seed commit");
+        };
+        assert_eq!(seed.application, ConfigurationApplication::Applied);
+        let revision = seed.revision.unwrap();
+        let persisted = paths.root.join("aircraft/F-14/ptt-bindings.json");
+        let original_bytes = std::fs::read(&persisted).unwrap();
+        assert_eq!(
+            ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
+            1
+        );
+
+        let frontend =
+            administration::connect_settings(&paths, Some(local_target(&paths).unwrap()))
+                .await
+                .unwrap();
+        let subscription = frontend.ready_identity().await.unwrap().subscription_id;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            frontend
+                .observation()
+                .wait_for(|observation| observation.status == ObservationStatus::Current),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let read = frontend
+            .request(
+                "settings_read",
+                json!({"resource":"aircraft_bindings","resource_key":"F-14"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read["revision"], json!(revision));
+        assert!(frontend.request("show", json!({})).await.is_ok());
+
+        for (operation, payload) in [
+            (
+                "settings_update",
+                json!({
+                    "resource":"aircraft_bindings", "resource_key":"F-14", "expected_revision":revision,
+                    "document":binding(2),
+                }),
+            ),
+            (
+                "credential_replace",
+                json!({
+                    "key":"xai.api-key", "expected_revision":"fixture-revision", "value":"fixture-value",
+                }),
+            ),
+            (
+                "credential_remove",
+                json!({"key":"xai.api-key","expected_revision":"fixture-revision"}),
+            ),
+            (
+                "lease_acquire",
+                json!({
+                    "subscription_id":subscription, "acquire_request_id":"fixture-acquire",
+                    "kind":"vr_headset_demo", "parameters":{"draft_id":"fixture-draft","settings":{}},
+                }),
+            ),
+            (
+                "lease_renew",
+                json!({"subscription_id":subscription,"lease_id":"fixture-lease"}),
+            ),
+            (
+                "lease_release",
+                json!({"subscription_id":subscription,"lease_id":"fixture-lease"}),
+            ),
+        ] {
+            let result = frontend.request(operation, payload).await;
+            assert!(
+                matches!(result, Err(AdminError::Rejected(ref code)) if code == "unsupported"),
+                "{operation}: {result:?}"
+            );
+        }
+        assert_eq!(std::fs::read(&persisted).unwrap(), original_bytes);
+        assert_eq!(
+            ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
+            1
+        );
+        frontend.close().await.unwrap();
+
+        let SettingsOutcome::Commit(commit) = host
+            .settings_request(session, advance(2, revision))
+            .await
+            .unwrap()
+        else {
+            panic!("missing local commit");
+        };
+        assert_eq!(commit.application, ConfigurationApplication::Applied);
+        assert_ne!(std::fs::read(&persisted).unwrap(), original_bytes);
+        let saved = host.configuration.read(aircraft).unwrap();
+        let ConfigurationDocument::AircraftBindings(bindings) = saved.document else {
+            panic!("expected persisted aircraft bindings");
+        };
+        assert_eq!(bindings[&PttTxSlot::TX1].button_code, 2);
+        assert_eq!(
+            ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
+            2
+        );
+        assert!(host.retire().await);
+    }
+
     // Create legacy fixtures with the same owner required of guarded objects.
     pub(crate) mod fixture {
         use std::{
@@ -841,7 +1020,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn frontend_settings_consume_revision_detail_on_a_joined_product_peer() {
+    async fn legacy_frontend_can_read_but_cannot_change_settings_on_a_joined_product_peer() {
         use crate::configuration::ConfigurationUpdate;
         use std::process::Stdio;
         use tokio::io::AsyncWriteExt;
@@ -903,106 +1082,37 @@ mod tests {
             panic!("expected aircraft defaults");
         };
         assert_eq!(absent.defaults, None);
-        let SettingsOutcome::Commit(saved_aircraft) = frontend
+        let ConfigurationDocument::AircraftBindings(mut bindings) = absent.document else {
+            panic!("expected aircraft bindings");
+        };
+        bindings.insert(
+            crate::ptt::PttTxSlot::TX1,
+            crate::settings::PttBindingConfig {
+                device_uuid: None,
+                device_name: "Fixture HOTAS".into(),
+                button_code: 1,
+                display_name: "Fixture trigger".into(),
+            },
+        );
+        let denied = frontend
             .request(
                 session,
                 SettingsAction::Update {
                     update: ConfigurationUpdate {
                         resource: aircraft.clone(),
-                        expected_revision: absent.revision,
-                        document: absent.document.clone(),
+                        expected_revision: absent.revision.clone(),
+                        document: ConfigurationDocument::AircraftBindings(bindings),
                     },
                 },
             )
-            .await
-            .unwrap()
-        else {
-            panic!("expected a confirmed aircraft save");
-        };
-        assert_eq!(saved_aircraft.status, "committed");
+            .await;
+        assert!(matches!(denied, Err(error) if error.code == "unsupported"));
         let SettingsOutcome::Read(persisted) = read_aircraft().await.unwrap() else {
-            panic!("expected saved aircraft bindings");
+            panic!("expected unchanged aircraft bindings");
         };
-        assert_eq!(persisted.defaults, None);
-        assert_eq!(json!(persisted.document), json!(absent.document));
-        assert_eq!(Some(persisted.revision), saved_aircraft.revision);
-
+        assert_eq!(persisted.revision, absent.revision);
         let resource = ConfigurationResource::RuntimeSettings;
         let observer = attach(&paths, None).await.unwrap();
-
-        let SettingsOutcome::Read(snapshot) = frontend
-            .request(
-                session,
-                SettingsAction::Read {
-                    resource: resource.clone(),
-                },
-            )
-            .await
-            .unwrap()
-        else {
-            panic!("expected a typed settings read");
-        };
-        let ConfigurationDocument::RuntimeSettings(mut settings) = snapshot.document else {
-            panic!("expected runtime settings");
-        };
-        settings.audio.rio_volume = 0.7;
-        settings.dcs.auto_detect = false;
-        let SettingsOutcome::Commit(saved) = frontend
-            .request(
-                session,
-                SettingsAction::Update {
-                    update: ConfigurationUpdate {
-                        resource: resource.clone(),
-                        expected_revision: snapshot.revision,
-                        document: ConfigurationDocument::RuntimeSettings(settings),
-                    },
-                },
-            )
-            .await
-            .unwrap()
-        else {
-            panic!("expected a typed settings commit");
-        };
-        assert_eq!(saved.status, "committed");
-        let SettingsOutcome::ApplicationState(detail) = frontend
-            .request(
-                session,
-                SettingsAction::ApplicationState {
-                    resource: Some(resource.clone()),
-                    revision: saved.revision.clone(),
-                },
-            )
-            .await
-            .unwrap()
-        else {
-            panic!("expected revision-bound detail");
-        };
-        assert_eq!(detail.len(), 1);
-        assert_eq!(detail[0].revision, saved.revision);
-        for expected in [
-            ConfigurationApplication::ApplyFailed,
-            ConfigurationApplication::RestartRequired,
-        ] {
-            assert!(detail[0]
-                .fields
-                .iter()
-                .any(|field| field.application == expected));
-        }
-        let SettingsOutcome::Commit(rejected) = frontend
-            .request(
-                session,
-                SettingsAction::RemoveCredential {
-                    key: "xai.api-key".into(),
-                    expected_revision: Uuid::new_v4().to_string(),
-                },
-            )
-            .await
-            .unwrap()
-        else {
-            panic!("expected a typed credential rejection");
-        };
-        assert_eq!(rejected.status, "rejected");
-        assert_eq!(rejected.error.unwrap().code, "stale_revision");
 
         let unsupported = frontend
             .request(
@@ -1225,21 +1335,26 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(repair["resource"], "runtime_environment");
-        let mut document = repair["document"].clone();
-        let repaired = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        document["core.http-port"] = json!(repaired.local_addr().unwrap().port().to_string());
-        let updated = client
-            .request(
-                "settings_update",
-                json!({
-                    "resource": "runtime_environment",
-                    "expected_revision": repair["revision"],
-                    "document": document,
-                }),
-            )
-            .await
+        let snapshot = host
+            .configuration
+            .read(ConfigurationResource::RuntimeEnvironment)
             .unwrap();
-        assert_eq!(updated["results"][0]["status"], "committed");
+        let ConfigurationDocument::RuntimeEnvironment(mut environment) = snapshot.document else {
+            panic!("expected runtime environment");
+        };
+        let repaired = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        environment.insert(
+            "core.http-port".into(),
+            Some(repaired.local_addr().unwrap().port().to_string()),
+        );
+        let updated = host
+            .configuration
+            .update(crate::configuration::ConfigurationUpdate {
+                resource: snapshot.resource,
+                expected_revision: snapshot.revision,
+                document: ConfigurationDocument::RuntimeEnvironment(environment),
+            });
+        assert_eq!(updated.status, "committed");
         assert!(!application.ready());
         fs::remove_dir(&path).unwrap();
         fs::rename(displaced, path).unwrap();
@@ -1399,21 +1514,23 @@ mod tests {
                     })
                     .collect()
             }));
-        let read = client
-            .request("settings_read", json!({"resource":"runtime_settings"}))
-            .await
+        let snapshot = host
+            .configuration
+            .read(ConfigurationResource::RuntimeSettings)
             .unwrap();
-        let mut document = read["document"].clone();
-        document["audio"]["rio_volume"] = json!(0.7);
-        document["dcs"]["auto_detect"] = json!(false);
-        let update = json!({"resource":"runtime_settings", "expected_revision":read["revision"], "document":document});
-        let commit = client
-            .request("settings_update", update.clone())
-            .await
-            .unwrap();
-        assert_eq!(commit["results"][0]["status"], "committed");
-        let stale = client.request("settings_update", update).await.unwrap();
-        assert_eq!(stale["results"][0]["error"], "stale_revision");
+        let ConfigurationDocument::RuntimeSettings(mut settings) = snapshot.document else {
+            panic!("expected runtime settings");
+        };
+        settings.audio.rio_volume = 0.7;
+        settings.dcs.auto_detect = false;
+        let commit = host
+            .configuration
+            .update(crate::configuration::ConfigurationUpdate {
+                resource: snapshot.resource,
+                expected_revision: snapshot.revision,
+                document: ConfigurationDocument::RuntimeSettings(settings),
+            });
+        assert_eq!(commit.status, "committed");
         let current = tokio::time::timeout(
             Duration::from_secs(3),
             observations.wait_for(|state| {
@@ -1429,7 +1546,7 @@ mod tests {
         .clone();
         let application =
             &current.projections["configuration_application"].state["applications"][0];
-        assert_eq!(application["revision"], commit["results"][0]["revision"]);
+        assert_eq!(application["revision"], json!(commit.revision));
         let fields = application["fields"].as_array().unwrap();
         for expected in ["apply_failed", "restart_required"] {
             assert!(fields.iter().any(|field| field["application"] == expected));

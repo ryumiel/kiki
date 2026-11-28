@@ -23,7 +23,7 @@ function Scenario({ id }: { id: DcsScenarioId }) {
         onRetry={() =>
           setIntent("Preview retry requested; no observation started.")
         }
-        onOpenSettings={() => setIntent("Preview Settings requested.")}
+        onChooseSource={() => setIntent("Preview source selection requested.")}
         onCopy={(_, label) =>
           setFeedback(
             `Preview ${label.toLowerCase()} copy requested; clipboard unchanged.`,

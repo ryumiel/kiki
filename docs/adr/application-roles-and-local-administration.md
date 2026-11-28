@@ -12,10 +12,10 @@ boundary without relocating Core domain rules or Rio conversations.
 Frontend owns presentation and explicit native client sessions. It never starts
 the DCS runtime. Integration embeds that runtime, owns runtime configuration and
 its independent settings window, and exposes a bounded local administration
-adapter. The shipped transition UI renders Integration settings through either the
-direct owner adapter or the Frontend local adapter. Retire the Frontend editor
-and the path that forwards writable settings sessions and actions. Integration
-keeps its direct owner adapter. Each app edits its own settings. Both paired apps may edit
+adapter. Integration edits its settings through the direct owner adapter.
+Frontend edits its own preferences and uses the local administration adapter
+for passive observation. The product endpoint rejects legacy Frontend settings
+and temporary-action mutations. Both paired apps may edit
 the settings Rio owns. Only Integration edits cockpit device, binding and VR
 settings. The pilot can open Integration settings on the DCS PC with Frontend
 closed. The cockpit UI also provides conversation Start and End during migration.
@@ -42,7 +42,7 @@ compromised account against another process running as that account.
 
 Explicit entrypoints prevent missing or migrated preferences from starting flight
 resources in Frontend. One runtime/configuration owner preserves flight lifetime
-when a settings window closes and gives both settings presentations the same
+when a settings window closes and gives Integration and CLI writers the same
 validation and conflict behavior. Separating credential purposes prevents a Core
 token or voice attachment from becoming administrative authority.
 

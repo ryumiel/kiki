@@ -11,7 +11,7 @@ afterEach(cleanup);
 function mount(id: DcsScenarioId = "current") {
   const onCopy = vi.fn();
   const onRetry = vi.fn();
-  const onOpenSettings = vi.fn();
+  const onChooseSource = vi.fn();
   const onClearCopy = vi.fn();
   render(
     <DcsObservationScreen
@@ -19,11 +19,11 @@ function mount(id: DcsScenarioId = "current") {
       copyFeedback={null}
       onCopy={onCopy}
       onRetry={onRetry}
-      onOpenSettings={onOpenSettings}
+      onChooseSource={onChooseSource}
       onClearCopy={onClearCopy}
     />,
   );
-  return { onCopy, onRetry, onOpenSettings, onClearCopy };
+  return { onCopy, onRetry, onChooseSource, onClearCopy };
 }
 it.each(
   dcsScenarioIds,
@@ -70,12 +70,14 @@ it.each([
     expect(screen.getByText("Rio service: Connected.")).toBeTruthy();
 });
 it("offers Settings only for the exact no-selection recovery", () => {
-  const { onOpenSettings, onRetry } = mount("no-target");
+  const { onChooseSource, onRetry } = mount("no-target");
   expect(
-    screen.getByText("Select local Integration in Settings."),
+    screen.getByText("Choose the local Integration used for DCS observation."),
   ).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Open Settings" }));
-  expect(onOpenSettings).toHaveBeenCalledOnce();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Choose observation source" }),
+  );
+  expect(onChooseSource).toHaveBeenCalledOnce();
   expect(onRetry).not.toHaveBeenCalled();
   expect(
     screen.queryByRole("button", { name: "Retry observation" }),
@@ -92,7 +94,9 @@ it.each([
   expect(
     screen.getByRole("button", { name: "Retry observation" }),
   ).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Open Settings" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Choose observation source" }),
+  ).toBeNull();
 });
 it("preserves radio formatting and populated command class/text filters", () => {
   mount();
@@ -375,7 +379,7 @@ it.each([
       copyFeedback={null}
       onCopy={vi.fn()}
       onRetry={vi.fn()}
-      onOpenSettings={vi.fn()}
+      onChooseSource={vi.fn()}
       onClearCopy={vi.fn()}
     />,
   );

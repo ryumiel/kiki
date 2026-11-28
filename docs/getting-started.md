@@ -30,12 +30,12 @@ npm run validate:macos-preparation
 
 The driver launches the two debug products with a disposable target and serves
 a small probe to their WebViews. The probe invokes the products' Tauri commands.
-Frontend Settings uses the real Integration administration socket to read and
-commit a repair while Integration's HTTP bind is blocked. The driver checks
-that the repaired HTTP endpoint is unavailable, invokes explicit restart, and
-verifies that Core serves health. The driver checks that Frontend closes
-and reopens its settings attachment while Core stays available. It checks
-both ends of the closed Unix socket before reopening. Frontend Quit preserves
+The driver checks that Frontend settings commands are denied. It commits a
+repair through Integration's local configuration command while Integration's
+HTTP bind is blocked, verifies that the repaired endpoint stays unavailable
+until explicit restart, and checks Core health. It closes and reopens
+Frontend's read-only observation attachment and checks both ends of the
+retired Unix socket. Frontend Quit preserves
 Integration. Integration Quit removes the
 administration socket and releases the three Core listeners.
 
@@ -537,7 +537,8 @@ pending identity, run `--finish-pending-identity` instead while Integration is
 stopped. Ordinary launch refuses absent or invalid identity. Start the debug Vite
 assets separately with `npm --prefix desktop run dev`, then run
 `target\debug\kiki-integration.exe` and `target\debug\kiki-frontend.exe` in
-separate terminals. Select the local Integration in Frontend Settings.
+separate terminals. In Frontend's **DCS observation**, choose the observation
+source and select the local Integration. Edit cockpit settings in Kiki Integration.
 Closing Integration hides its window. The notification-area menu and the native
 Integration menu both offer **Show Integration window** and **Hide Integration
 window** for the running instance. Select **Quit Integration** to stop it. If the notification area is unavailable, Integration opens its window

@@ -46,7 +46,7 @@ function mount(configureCalls?: () => void) {
     <FrontendShell
       native={{ kind: "unavailable", reason: "Native voice unavailable." }}
       conversation={() => null}
-      observation={<DcsObservationView onOpenSettings={vi.fn()} />}
+      observation={<DcsObservationView onChooseSource={vi.fn()} />}
     />,
   );
   return channels;
@@ -177,7 +177,9 @@ it("ignores an exact no-selection rejection from a retired document", async () =
   act(startDcsObservation);
   await act(async () => reject("Select local Integration in Settings."));
   expect(screen.getByText("Loading DCS observation…")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Open Settings" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Choose observation source" }),
+  ).toBeNull();
 });
 
 it("displays assembled transcript text and distinguishes correlated action outcomes", async () => {

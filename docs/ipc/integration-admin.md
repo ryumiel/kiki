@@ -144,8 +144,10 @@ The probe releases immediately and never initializes storage. The
 The [spec](../specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
 owns writer custody and revision admission. Each mutation supplies its current
 resource revision. Owner serialization covers both validation and commit, including
-automatic changes and CLI/headless writers. Admission cannot bypass the same
-resource owner through a second settings presentation.
+automatic changes and CLI/headless writers. The Integration product endpoint
+advertises read and lifecycle operations. It rejects settings updates,
+credential writes and temporary lease mutations with `unsupported`. Historical
+request and response schemas remain defined for protocol validation.
 
 Aircraft settings requests and replies carry an explicit `resource_key` matching
 `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`. It is required only for
@@ -199,13 +201,9 @@ Clients can hydrate `configuration_application` together with `operations`
 through the existing snapshot protocol. The application domain starts with a
 current empty collection and forwards revisioned, per-field application
 results from the configuration owner. It contains no settings documents or
-credentials. Direct Integration repair uses the same revision and credential
-checks as authenticated administration.
-
-Frontend Settings reads application details from its current administration
-subscription, scoped to the resource and revision it read or saved. A
-projection read failure leaves the confirmed command result available. The
-settings view discards late results after the attachment or request retires.
+credentials. Direct Integration settings and repair use the configuration
+owner's revision and credential checks. Frontend uses a passive observation
+attachment for the selected local Integration.
 
 ## State handoff and recovery
 
@@ -478,29 +476,20 @@ checks it on the input owner when installing the observer. A revoked Arm cannot
 install after an earlier Remove, even if Arm was still waiting for queue space.
 Ordinary button routing and removal acknowledgements retain their existing path.
 
-The desktop settings bridge registers each view generation before connecting.
-The Frontend resolves the selected target from native preferences and reads
-the committed identity in Runtime. It connects a dedicated admin client to
-the fixed protected endpoint and waits for the matching `subscription_ready`
-reply. `hello_reply` establishes attachment context. It conveys no live
-lease authority. The server dispatches leases with the admitted subscription
-identity and a distinct internal admission ID. Each admission gets a fresh ID
-even when the peer reuses a subscription name. Unsubscribe confirms transport
-retirement, while the settings owner
-fences and cleans up device work separately. Frontend Quit fences new
-opens and joins bounded local transport retirement. An unconfirmed remote
-unsubscribe remains a distinct result when local ownership has ended.
+Integration registers each settings view generation with its local settings
+owner. Temporary actions are bound to that admission. Retiring a view fences
+and cleans up device work. Frontend has a separate visible presentation grant
+for updating its selected local observation target.
 
 The main window emits `settings-presentation-visibility` after successful
 show or hide. On macOS, AppKit application hide and unhide feed the same
 visibility state, including the application menu's Hide action. A hide retires
 the native view before publication. React subscribes to the event before
 calling `get_settings_presentation_visibility` and applies only increasing
-revisions. Each newly visible settings view gets a fresh generation. Both
-desktop open commands carry `presentationRevision`, which must match native
-visibility at admission and before the command returns a ready session. The
-local selection grant authorizes only explicit target selection and remains
-usable when the settings attachment is unavailable.
+revisions. Each newly visible settings or source-selection presentation gets
+a fresh generation. The open commands carry `presentationRevision`, which
+must match native visibility at admission and before they return a session
+or selection grant. The Frontend grant authorizes explicit target selection.
 
 Show observes/activates; window close hides; explicit user-initiated authorized
 Quit stops only Integration-owned resources. The

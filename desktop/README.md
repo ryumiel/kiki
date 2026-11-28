@@ -15,9 +15,9 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 
 ## Integration audio devices on Windows
 
-Open Settings in either desktop role and find **Integration audio devices**.
-In Frontend, first select the local Integration. The input and output lists
-show the Integration's current devices, default and availability. Use
+Open Kiki Integration's **Audio & speech** settings and find **Integration
+audio devices**. The input and output lists show Integration's current
+devices, default and availability. Use
 **Refresh audio devices** after changing Windows audio devices. See
 [Integration administration](../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
 for selection and admission behavior.
@@ -33,11 +33,9 @@ preferences and the explicit runtime restart. Open **Advanced** there to edit en
 Switching sections preserves drafts. **Save shared settings** lists each pending field and its
 section. Aircraft bindings, environment overrides, credentials and provider Apply save independently.
 
-Frontend Settings uses shortcuts to these tasks within its shared Settings view.
-
 Under **Microphone test**, select an available **Test microphone**
-and choose **Start microphone test**. Both settings roles show the selected
-Integration input's RMS/peak level and private operation/cleanup status. Use
+and choose **Start microphone test**. Integration shows the selected input's
+RMS/peak level and private operation/cleanup status. Use
 **Stop microphone test** to end it; closing or hiding Settings also retires the
 session. Refresh the microphone inputs after hotplug or a stale selection, then
 select explicitly again. A flight-owned input reports in use and is not stopped
@@ -121,19 +119,19 @@ The Rust client owns device selection, microphone capture, PTT and media
 transport. The React/Tauri frontend owns session controls, transcripts,
 connectivity and action feedback. Rio owns provider sessions and Core owns
 cockpit validation. **DCS observation** shows state from the selected local Integration on macOS and Windows.
-Select the target in the desktop Frontend Settings presentation. Status,
+On Windows, choose the target in **DCS observation**. On macOS, use **Select
+local Integration** in the conversation Settings. Status,
 conversation/history and diagnostics use a passive attachment, and Retry
 opens a fresh attachment after a disconnect. See the
 [feature map](../docs/arch/ui-observability.md#frontend-dcs-feature-map)
 for displayed data and history coverage.
 
-On Windows, standalone Integration and embedded Frontend settings render the
-[same settings module](src/components/settings/SettingsModule.tsx). The
-Frontend uses the selected Integration's settings session. See
-[Windows desktop roles](../docs/getting-started.md#windows-desktop-roles) for
-the two native entrypoints and
+Use Kiki Integration for cockpit audio, PTT, VR and runtime settings.
+Use Kiki Frontend for conversation device selection and the Rio connection.
+See [Windows desktop roles](../docs/getting-started.md#windows-desktop-roles)
+for the native entrypoints and
 [configuration recovery](../docs/specs/application-roles-and-lifecycle.md#app-03--safe-defaults-and-recoverability)
-for save and application outcomes.
+for Integration save and application outcomes.
 
 Client mode uses Ionic React for a bounded conversation screen. Start/End and
 hold-to-talk remain below the independently scrolling transcript; mode, session
@@ -316,7 +314,7 @@ This second entry in the existing preview tooling imports the real App after
 installing explicit Tauri IPC/event substitutes. It keeps the passive preview's
 graph separate. `host=frontend` selects the fixed desktop Frontend conversation
 and its real Ionic modal; `host=windows` selects the fixed Windows Frontend's
-DCS observation surface and inline editor. The platform declaration is fixture
+DCS observation surface and source selection. The platform declaration is fixture
 input, independent of the browser's actual OS.
 
 The typed [host scenarios](preview/hostScenarios.ts) provide `healthy`, `partial`
@@ -333,9 +331,8 @@ tests, with explicit typed scripts; unplanned commands/actions fail verification
 It controls admission replies, operation state, revocation acknowledgement and
 cleanup status separately. Checks exercise cancellation before a late acquire,
 retired replies, Integration tab hide/reopen, modal Done/Escape dismissal and
-native visibility retirement. The Windows inline check closes/reopens Settings,
-selects a changed local target, releases retired responses, and requires an
-explicit reopen bound to the new target.
+native visibility retirement. The Windows observation check changes the local
+source and verifies that Frontend leaves Integration settings commands idle.
 
 The actual desktop compositions run at 800×600. The real client modal also runs
 at 390×700 with production controls/styles, focus and vertical scrolling; shared
@@ -359,12 +356,10 @@ three graphs and ordinary URL exclusion.
 
 ### Connected hosts and configuration ownership
 
-[SettingsModule](src/components/settings/SettingsModule.tsx) renders in the
-Integration Settings tab and the desktop Frontend Settings modal after the
-host confirms a session. Its injected
+[SettingsModule](src/components/settings/SettingsModule.tsx) renders in
+Integration Settings after the local owner opens a session. Its injected
 [SettingsHostAdapter](src/core/settingsHost.ts) uses the generated Runtime
-types. The tab talks to the local owner. The modal uses its own authenticated
-administration attachment. See the
+types. See the
 [administration guide](../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
 for visibility, attachment and retirement behavior.
 
@@ -374,8 +369,7 @@ disabled. Direct reads label defaults when reported by the local owner. Every dr
 rejection preserves the draft and requires explicit reload/review/resubmission.
 A lost reply means unknown outcome and never automatic replay. Saved, applied,
 restart-required and failed application are separate, including mixed field
-outcomes. Frontend and Integration must run matching administration v2 builds.
-Under Aircraft PTT bindings, select a controller and TX slot and choose
+outcomes. Under Aircraft PTT bindings, select a controller and TX slot and choose
 **Listen for binding**. Press the button, then choose **Accept binding** to add
 the candidate to the draft. Choose **Save Aircraft PTT bindings** to commit
 the draft. The button can still trigger its existing flight action during capture.
@@ -388,8 +382,7 @@ See [temporary settings behavior](../docs/specs/application-roles-and-lifecycle.
 for cancellation and resource status. See [APP-02](../docs/specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
 for writer/storage behavior and downgrade limits.
 
-Windows Integration and Frontend Settings provide **Sample playback** through
-the same scoped adapter. Choose an Integration output and a bundled sample,
+Windows Integration Settings provides **Sample playback** through a scoped adapter. Choose an Integration output and a bundled sample,
 then **Play sample**. Admission displays starting; scoped status supplies native
 running, mixer-confirmed result and independent cleanup. **Cancel sample** stops
 only that contribution. Hardware audio already submitted may remain briefly
@@ -461,12 +454,11 @@ cross-session cache, and retains session/revision fencing.
   - `useToastStore` owns transient frontend notification messages and dismissal state.
 - Cross-module signal ownership and event correlation live in
   [docs/arch/ui-observability.md](../docs/arch/ui-observability.md).
-- In Windows Integration, open **VR overlay**. In Frontend Settings, open the VR fields in Runtime settings
-  and select **Open desktop preview** to show the unsaved draft in a standalone window on
-  Integration. Select **Cancel preview** or close that window to retire it.
+- In Windows Integration, open **VR overlay** and select **Open desktop preview**
+  to show the unsaved draft in a standalone window. Select **Cancel preview** or close that window to retire it.
   **Show demo in headset** displays sample widgets on the current headset overlay.
   Select **Cancel headset demo** to remove them. Both previews use the draft
-  without saving it. **Save shared settings** in Integration and **Save Runtime settings** in Frontend commit the draft.
+  without saving it. Choose **Save shared settings** to commit the draft.
   [VR preview architecture](../docs/arch/vr-system.md#9-vr-preview-and-config).
 
 Training displays its own mode and a brief Start/PTT guide. It uses the same

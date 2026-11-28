@@ -8,8 +8,7 @@ use crate::{
         DesktopApplication,
     },
     configuration::{
-        ConfigurationCommit, ConfigurationError, ConfigurationOwner, ConfigurationProjection,
-        ConfigurationResource, ConfigurationUpdate,
+        ConfigurationError, ConfigurationOwner, ConfigurationProjection, ConfigurationResource,
     },
 };
 use futures_util::future::BoxFuture;
@@ -582,15 +581,9 @@ impl AdminOwner for ProductOwner {
             "show",
             "history",
             "settings_read",
-            "settings_update",
             "credential_status",
-            "credential_replace",
-            "credential_remove",
             "settings_choices",
             "lease_read",
-            "lease_acquire",
-            "lease_renew",
-            "lease_release",
         ]
         .into_iter()
         .map(str::to_owned)
@@ -642,7 +635,7 @@ impl AdminOwner for ProductOwner {
                 Uuid::parse_str(string(request.value(), "lease_id")?)
                     .map_err(|_| AdminError::InvalidFrame)
             };
-            let lease = match request.operation() {
+            match request.operation() {
                 "settings_choices" => {
                     let category = serde_json::from_value(request.value()["category"].clone())
                         .map_err(|_| AdminError::InvalidFrame)?;
@@ -650,7 +643,7 @@ impl AdminOwner for ProductOwner {
                         .settings
                         .choices(&scope, category)
                         .map_err(lease_error)?;
-                    return Ok(reply("settings_choices_reply", json!(choices)));
+                    Ok(reply("settings_choices_reply", json!(choices)))
                 }
                 "lease_read" => {
                     let id = if request.value()["lease_id"].is_null() {
@@ -662,34 +655,10 @@ impl AdminOwner for ProductOwner {
                         .settings
                         .lease_status(&scope, id)
                         .map_err(lease_error)?;
-                    return Ok(reply("lease_status_reply", json!(status)));
+                    Ok(reply("lease_status_reply", json!(status)))
                 }
-                "lease_acquire" => {
-                    let parameters = serde_json::from_value(json!({
-                        "kind": request.value()["kind"],
-                        "parameters": request.value()["parameters"],
-                    }))
-                    .map_err(|_| AdminError::InvalidFrame)?;
-                    let acquire_request_id =
-                        string(request.value(), "acquire_request_id")?.to_owned();
-                    self.settings
-                        .acquire_for_session(scope, parameters, acquire_request_id)
-                        .await
-                }
-                "lease_renew" => self.settings.renew(&scope, lease_id()?),
-                "lease_release" => {
-                    self.settings
-                        .release(&scope, lease_id()?)
-                        .map_err(lease_error)?;
-                    return Ok(reply(
-                        "lease_release_ack",
-                        json!({"lease_id":request.value()["lease_id"]}),
-                    ));
-                }
-                _ => return Err(AdminError::Rejected("unsupported".into())),
+                _ => Err(AdminError::Rejected("unsupported".into())),
             }
-            .map_err(lease_error)?;
-            Ok(reply("lease_reply", json!(lease)))
         })
     }
 
@@ -792,45 +761,8 @@ impl ProductOwner {
                 data.insert("document".into(), json!(snapshot.document)["value"].clone());
                 Ok(DomainReply::new("settings_reply", data))
             }
-            "settings_update" => {
-                let resource = resource(request)?;
-                let document = serde_json::from_value(json!({
-                    "kind": request["resource"],
-                    "value": request["document"]
-                }))
-                .map_err(|_| AdminError::InvalidFrame)?;
-                let commit = owner.update(ConfigurationUpdate {
-                    resource,
-                    document,
-                    expected_revision: string(request, "expected_revision")?.into(),
-                });
-                Ok(reply(
-                    "mutation_reply",
-                    json!({"results": [commit_summary(commit)]}),
-                ))
-            }
-            "credential_status" | "credential_replace" | "credential_remove" => {
+            "credential_status" => {
                 let key = string(request, "key")?;
-                if operation != "credential_status" {
-                    let value = if operation == "credential_replace" {
-                        Some(string(request, "value")?)
-                    } else {
-                        None
-                    };
-                    let result =
-                        owner.credential(key, string(request, "expected_revision")?.into(), value);
-                    if let Some(error) = result.error {
-                        return Err(rejected(error));
-                    }
-                    let revision = result.revision.ok_or(AdminError::Unavailable)?;
-                    return Ok(reply(
-                        "credential_reply",
-                        json!({
-                            "revision": revision,
-                            "status": {"key":key, "configured":value.is_some(), "available":true}
-                        }),
-                    ));
-                }
                 let status = owner.credential_status(key).map_err(rejected)?;
                 Ok(reply(
                     "credential_reply",
@@ -884,17 +816,6 @@ fn lease_error(code: SettingsSessionCode) -> AdminError {
 
 fn rejected(error: ConfigurationError) -> AdminError {
     AdminError::Rejected(error_code(&error).into())
-}
-
-fn commit_summary(commit: ConfigurationCommit) -> Value {
-    let mut data = object(json!(commit.resource));
-    data.extend(object(json!({
-        "status": commit.status,
-        "revision": commit.revision,
-        "application": commit.application,
-        "error": commit.error.as_ref().map(error_code),
-    })));
-    Value::Object(data)
 }
 
 fn reply(kind: &str, payload: Value) -> DomainReply {

@@ -500,7 +500,7 @@ describe("deployment composition", () => {
     expect(invoke.mock.calls).toEqual([["get_bootstrap", undefined]]);
   });
 
-  it("routes Windows no-selection to Settings and a selected disconnect to Retry", async () => {
+  it("routes Windows no-selection to source selection and a selected disconnect to Retry", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
     let emit = () => {};
     let selected = false;
@@ -541,8 +541,6 @@ describe("deployment composition", () => {
           ];
         case "open_frontend_settings":
           return "selection-grant";
-        case "open_settings_session":
-          throw new Error("Select a target before editing its settings");
         case "select_local_integration_target":
           selected = true;
           return { selected: true, changed: true };
@@ -555,7 +553,9 @@ describe("deployment composition", () => {
       }
     });
     render(<App />);
-    const open = await screen.findByRole("button", { name: "Open Settings" });
+    const open = await screen.findByRole("button", {
+      name: "Choose observation source",
+    });
     expect(
       screen.getByText("Kiki Frontend", { selector: "strong" }),
     ).toBeVisible();
@@ -591,7 +591,11 @@ describe("deployment composition", () => {
     expect(
       screen.getByRole("button", { name: "Retry observation" }),
     ).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Open Settings" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Choose observation source" }),
+    ).toBeNull();
+    expect(calls("open_settings_session")).toHaveLength(0);
+    expect(calls("settings_action")).toHaveLength(0);
   });
 
   it("presents endpoint admission/storage errors and leaves Start unavailable", async () => {
@@ -684,8 +688,6 @@ describe("deployment composition", () => {
           return { visible: true, revision: 0 };
         case "open_frontend_settings":
           return "fixture-session";
-        case "open_settings_session":
-          throw new Error("Select a target before editing its settings");
         case "retire_settings_view":
           return;
         default:

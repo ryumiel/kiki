@@ -99,7 +99,7 @@ function observationStatus(
   if (status === "stale") return "DCS observation is stale.";
   if (status === "unavailable")
     return needsTarget
-      ? "Select local Integration in Settings."
+      ? "Choose the local Integration used for DCS observation."
       : "Local Integration disconnected or unavailable.";
   if (!state?.runtime_ready)
     return "Integration connected. DCS runtime unavailable.";
@@ -119,7 +119,7 @@ export interface DcsObservationScreenProps {
   >;
   copyFeedback: string | null;
   onRetry: () => void;
-  onOpenSettings?: () => void;
+  onChooseSource?: () => void;
   onCopy: (value: unknown, label: "History" | "Telemetry") => void;
   onClearCopy: () => void;
 }
@@ -128,7 +128,7 @@ export function DcsObservationScreen({
   observation,
   copyFeedback: copy,
   onRetry,
-  onOpenSettings,
+  onChooseSource,
   onCopy,
   onClearCopy,
 }: DcsObservationScreenProps) {
@@ -192,9 +192,9 @@ export function DcsObservationScreen({
         )}
       </p>
       {(status === "stale" || status === "unavailable") &&
-        (needsTarget && onOpenSettings ? (
-          <button type="button" onClick={onOpenSettings}>
-            Open Settings
+        (needsTarget && onChooseSource ? (
+          <button type="button" onClick={onChooseSource}>
+            Choose observation source
           </button>
         ) : (
           <button type="button" onClick={onRetry}>

@@ -2,9 +2,9 @@
 
 ## Purpose and scope
 
-The shared desktop settings workflow makes Integration runtime Audio and PTT
-configuration editable from either host. This spec owns the presentation and
-recovery behavior; [application roles and lifecycle](application-roles-and-lifecycle.md)
+Kiki Integration Settings makes runtime Audio and PTT configuration editable.
+This spec owns presentation and recovery behavior.
+The [application roles and lifecycle spec](application-roles-and-lifecycle.md)
 owns target authority and temporary-action lifecycle. Native configuration types,
 validation, persistence and application remain authoritative in
 [configuration.rs](../../crates/kiki-runtime/src/configuration.rs) and the
@@ -73,7 +73,7 @@ Component and controller tests cover complete saves, invalid raw input, reload,
 revision conflicts, unknown outcomes, owner replacement and candidate retirement.
 Device tests distinguish opaque IDs, display labels and authoritative names,
 including duplicate, unavailable and default choices. Browser checks exercise
-both hosts, keyboard access and narrow modal layout. Passive preview and actual
+Integration Settings, Frontend preferences, keyboard access and narrow modal layout. Passive preview and actual
 host test graphs remain separate and excluded from production. Native owner tests
 verify persisted application outcomes and explicit retry; mocked browser evidence
 does not establish physical device operation.

@@ -330,6 +330,8 @@ export function installSettingsHostScenario() {
         case "open_frontend_settings":
           return `${target}-presentation-${args.viewGeneration}`;
         case "open_settings_session": {
+          if (host !== "integration")
+            throw new Error("Integration settings are unavailable");
           const id = `${target}-session-${++sessionSerial}`;
           sessions.set(id, createSession());
           return { session_id: id, temporary: "supported" };
@@ -339,8 +341,6 @@ export function installSettingsHostScenario() {
           return;
         case "close_settings_session":
           return;
-        case "wait_settings_disconnect":
-          return new Promise(() => {});
         case "select_local_integration_target":
           target = "target-B";
           return { selected: true, changed: true };
