@@ -958,16 +958,8 @@ or mismatched provenance fails before parsing and never invokes Cargo. See the
 [contract registry](../contracts/README.md#generated-verification-artifacts)
 for the artifact transfer and retention rules.
 
-#### Rust test placement
-
-- Keep small unit tests in the implementation file in a `#[cfg(test)] mod tests { ... }` block.
-- When the tests or their fixtures grow, put the unit tests in `<module>/tests.rs`
-  and declare `#[cfg(test)] mod tests;` in the implementation module.
-- Convert an existing `<module>_tests.rs` to `<module>/tests.rs` when working on
-  its owning module. Keep test names that subprocesses, scripts, or CI select
-  explicitly, or update the callers with the move.
-- Use a crate's root `tests/` directory for Cargo integration tests that exercise
-  its public API or run a shipped executable.
+See the [Testing Guideline](guidelines/testing-guideline.md) for test design,
+responsibilities, and Rust test placement.
 
 ### Preparing a Windows coverage comparison
 
