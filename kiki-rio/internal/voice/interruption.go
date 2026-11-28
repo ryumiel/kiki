@@ -3,24 +3,27 @@ package voice
 import (
 	"errors"
 	"net"
+	"slices"
 	"time"
 )
 
 const correctionTimeout = time.Second
 const maxHistoryEdits = 64
+const maxRetiredPlayback = 64
 
 // The service owns these records. Only dispatch arbitration is shared with the
 // provider writer. A healthy socket, a settled generation and a fenced device
 // writer each supply different evidence.
 type interruptionState struct {
-	current        *outputCorrection
-	waiting        *waitingUtterance
-	writes         map[providerActionID]*providerDispatch
-	history        map[historyEdit]*outputCorrection
-	needsHealth    bool
-	probe          *providerDispatch
-	probingRequest *waitingUtterance
-	lastWrite      providerActionID
+	current         *outputCorrection
+	waiting         *waitingUtterance
+	writes          map[providerActionID]*providerDispatch
+	history         map[historyEdit]*outputCorrection
+	retiredPlayback []int // Published output IDs for the operation's current attachment.
+	needsHealth     bool
+	probe           *providerDispatch
+	probingRequest  *waitingUtterance
+	lastWrite       providerActionID
 }
 
 type outputCorrection struct {
@@ -74,8 +77,18 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	state := &op.interrupt
 	start := c.kind == "utterance_start"
 	if !start && c.data["state"] != "aborted" {
+		output := c.num("output_id")
+		if slices.Contains(state.retiredPlayback, output) {
+			return true, nil
+		}
 		old := state.current
-		return old != nil && c.num("output_id") == old.output, nil
+		if old == nil || old.origin != p || output != old.output {
+			return false, nil
+		}
+		old.delivery.frames.Lock()
+		published := old.delivery.sent > 0
+		old.delivery.frames.Unlock()
+		return published, nil
 	}
 	m := c.data["interruption"].(map[string]any)
 	if start && m["kind"] == "none" && !state.blocksInput() {
@@ -156,7 +169,11 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	}
 	// The writer cannot claim the next queued PCM frame after this report wins.
 	p.epoch.revoked.Store(true)
+	published := delivery.sent > 0
 	delivery.frames.Unlock()
+	if published {
+		state.rememberRetiredPlayback(p.output)
+	}
 	correction := &outputCorrection{
 		origin: p, epoch: p.epoch, delivery: delivery, output: p.output,
 		report: report,
@@ -175,6 +192,20 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 		state.waiting = &waitingUtterance{p, p.epoch, c, correction}
 	}
 	return true, nil
+}
+
+func (state *interruptionState) rememberRetiredPlayback(output int) {
+	ids := state.retiredPlayback
+	if len(ids) > 0 && ids[len(ids)-1] == output {
+		return
+	}
+	// An evicted ID has no retained publication evidence and follows normal
+	// playback validation, just like an unrecognized ID.
+	if len(ids) == maxRetiredPlayback {
+		copy(ids, ids[1:])
+		ids = ids[:len(ids)-1]
+	}
+	state.retiredPlayback = append(ids, output)
 }
 
 func (state *interruptionState) blocksInput() bool {
@@ -207,7 +238,8 @@ func (s *voiceService) interruptionFenced(epoch *deliveryEpoch) {
 	if s.operation == nil {
 		return
 	}
-	c := s.operation.interrupt.current
+	state := &s.operation.interrupt
+	c := state.current
 	if c == nil || c.epoch != epoch || c.origin != s.current {
 		return
 	}
@@ -219,6 +251,9 @@ func (s *voiceService) interruptionFenced(epoch *deliveryEpoch) {
 	if !c.report.delete && c.report.samples > sent {
 		s.detach(c.origin)
 		return
+	}
+	if sent > 0 {
+		state.rememberRetiredPlayback(c.output)
 	}
 	now := s.config.correctionNow
 	if now == nil {

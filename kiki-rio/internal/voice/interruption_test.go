@@ -117,6 +117,132 @@ func assertSuccessor(f *realtimeFixture, p peer, op any, request, utterance int)
 	f.noCreate()
 }
 
+func TestRealtimeInterruptionDropsOlderPlaybackProgress(t *testing.T) {
+	for _, states := range [][2]string{{"playing", "complete"}, {"complete", "playing"}} {
+		t.Run(states[0], func(t *testing.T) {
+			f := newRealtimeFixture(t, nil)
+			p := realPeer(t, f.ln)
+			op := beginOperation(p)
+			f.watch(f.peers)
+			startAnswer(f, p, op)
+			outputA := sendAnswer(f, p, op, 48, true)
+			stopAndStart(p, op, 6, 2, estimatedStop(outputA, 48))
+			p.status(op, false, false)
+			editA := assertEdit(f, "conversation.item.truncate", "assistant-r1", 2)
+			f.provider(editACK(editA, "ack-a"))
+			p.reply(6)
+			p.status(op, true, false)
+
+			pcm := testPCM(31, 23)
+			sendInputFrame(p, op, 2, 0, pcm)
+			endInput(p, op, 7, 2, len(pcm)/2)
+			f.provider(responseCreated("r2", f.create(pcm)))
+			p.reply(7)
+			f.provider(assistantItem("r2", "assistant-r2"))
+			f.provider(responsePCM("r2", testPCM(48, 9)))
+			p.status(op, false, true)
+			outputB := p.read("output_audio")["output_id"]
+			f.provider(responsePartDone("r2"))
+			f.provider(responseTerminal("r2"))
+			p.read("output_done")
+
+			stopAndStart(p, op, 8, 3, estimatedStop(outputB, 48))
+			p.status(op, false, false)
+			editB := assertEdit(f, "conversation.item.truncate", "assistant-r2", 2)
+			playback := func(output any, state string, played int) {
+				p.send(object{"type": "playback", "operation_id": op, "output_id": output,
+					"state": state, "played_samples": played})
+			}
+			for _, state := range states {
+				playback(outputA, state, 48)
+				heartbeat(p)
+			}
+			f.noCreate()
+
+			f.provider(editACK(editB, "ack-b"))
+			p.reply(8)
+			if status := p.read("status"); status["operation_id"] != op || status["next_utterance_id"] != float64(4) ||
+				status["input_active"] != true || status["output_active"] != false {
+				t.Fatal("stale progress affected successor admission or its cursor")
+			}
+			sendInputFrame(p, op, 3, 0, pcm)
+			endInput(p, op, 9, 3, len(pcm)/2)
+			f.provider(responseCreated("r3", f.create(pcm)))
+			p.reply(9)
+			f.provider(responsePCM("r3", testPCM(48, 14)))
+			p.status(op, false, true)
+			outputC := p.read("output_audio")["output_id"]
+			playback(outputA, "complete", 48)
+			heartbeat(p)
+			f.provider(responsePartDone("r3"))
+			f.provider(responseTerminal("r3"))
+			p.read("output_done")
+			playback(outputC, "playing", 24)
+			p.status(op, false, true)
+			playback(outputC, "complete", 48)
+			p.status(op, false, false)
+			f.wsBarrier()
+			heartbeat(p)
+			f.noCreate()
+		})
+	}
+}
+
+func TestRealtimeInterruptionUnpublishedPlaybackStillInvalid(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	observations := make(chan correctionObservation, 12)
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &firstWriteListener{
+			Listener: ln, entered: entered, release: release,
+			match: func(frame []byte) bool {
+				return bytes.Contains(frame, []byte(`"type":"status"`)) &&
+					bytes.Contains(frame, []byte(`"output_active":true`))
+			},
+		}
+	}, nil, func(c *serviceConfig) {
+		c.observeCorrection = func(v correctionObservation) { observations <- v }
+	})
+	t.Cleanup(resume)
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	startAnswer(f, p, op)
+	f.provider(responsePCM("r1", testPCM(48, 7)))
+	waitSignal(t, f.ctx, entered)
+	f.provider(responsePartDone("r1"))
+	f.provider(responseTerminal("r1"))
+	f.wsBarrier()
+
+	// The owner allocated ID 1, but its first PCM is still behind the held
+	// status write. A guessed stop can retire that delivery without sending it.
+	stopPlayback(p, op, object{"kind": "position_unavailable", "output_id": 1})
+	awaitCorrection(f, observations, func(v correctionObservation) bool { return v.output == 1 && !v.fenced })
+	resume()
+	p.status(op, false, true)
+	awaitCorrection(f, observations, func(v correctionObservation) bool { return v.output == 1 && v.fenced })
+	p.status(op, false, false)
+
+	p.send(object{"type": "playback", "operation_id": op, "output_id": 1,
+		"state": "playing", "played_samples": 0})
+	p.send(object{"type": "heartbeat"})
+	if _, err := readLine(p.r); err != io.EOF {
+		t.Fatalf("unpublished output ID did not close the attachment: %v", err)
+	}
+}
+
+func TestInterruptionRetiredPlaybackRetention(t *testing.T) {
+	var state interruptionState
+	for id := 1; id <= maxRetiredPlayback+1; id++ {
+		state.rememberRetiredPlayback(id)
+		state.rememberRetiredPlayback(id)
+	}
+	if ids := state.retiredPlayback; len(ids) != maxRetiredPlayback || ids[0] != 2 ||
+		ids[len(ids)-1] != maxRetiredPlayback+1 {
+		t.Fatal("retired playback did not retain the latest exact IDs")
+	}
+}
+
 func TestRealtimeInterruptionExactEdits(t *testing.T) {
 	for _, tc := range []struct {
 		name          string

@@ -504,6 +504,9 @@ func (s *voiceService) detach(p *voiceAttachment) {
 	}
 	s.current = nil
 	s.dropInterruption(p, "")
+	if s.operation != nil {
+		s.operation.interrupt.retiredPlayback = nil
+	}
 	p.rejectedHealthRequests = nil
 	s.retireEpoch(p.epoch)
 	s.retireInput(p, false)
