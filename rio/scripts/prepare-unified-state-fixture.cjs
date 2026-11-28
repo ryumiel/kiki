@@ -1,4 +1,5 @@
 const fs = require("node:fs");
+const { createHash } = require("node:crypto");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const cargoTimings = require("../../scripts/cargo-timings.cjs");
@@ -36,10 +37,10 @@ const requireReadableFixture = (fileSystem, message) => {
 const resolveMode = (env) => {
   const mode = env.KIKI_UNIFIED_STATE_FIXTURE_MODE;
   if (mode === undefined || mode === "generate") return "generate";
-  if (mode === "artifact") return "artifact";
+  if (mode === "artifact" || mode === "local-validation") return mode;
 
   throw new Error(
-    "KIKI_UNIFIED_STATE_FIXTURE_MODE must be unset, 'generate', or 'artifact'.",
+    "KIKI_UNIFIED_STATE_FIXTURE_MODE must be unset, 'generate', 'artifact', or 'local-validation'.",
   );
 };
 
@@ -64,6 +65,27 @@ const prepareUnifiedStateFixture = ({
     );
     verifyArtifact({ root: repositoryRoot, env });
     return unifiedStateFixturePath;
+  }
+
+  if (mode === "local-validation") {
+    const fixture = env.KIKI_LOCAL_UNIFIED_STATE_FIXTURE;
+    const expected = env.KIKI_LOCAL_UNIFIED_STATE_FIXTURE_SHA256;
+    if (
+      !fixture ||
+      !path.isAbsolute(fixture) ||
+      !/^[0-9a-f]{64}$/.test(expected ?? "") ||
+      !fileSystem.lstatSync(fixture).isFile()
+    ) {
+      throw new Error(
+        "Local validation requires a run-scoped Unified State fixture and digest",
+      );
+    }
+    const digest = createHash("sha256")
+      .update(fileSystem.readFileSync(fixture))
+      .digest("hex");
+    if (digest !== expected)
+      throw new Error("Local Unified State fixture digest mismatch");
+    return fixture;
   }
 
   try {

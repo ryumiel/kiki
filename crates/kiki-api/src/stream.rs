@@ -1200,14 +1200,49 @@ mod tests {
         assert!(ring.frames.len() <= MAX_RING_BUFFER_EVENTS);
     }
 
+    // Record each frame's wire size once, then derive the expected FIFO suffix
+    // independently of the broadcaster's stored sizes and eviction bookkeeping.
+    fn publish_and_check_history(
+        broadcaster: &StreamBroadcaster,
+        expected: &mut Vec<(u64, usize)>,
+        frame: StreamFrame,
+    ) {
+        expected.push((frame.seq, serde_json::to_vec(&frame).unwrap().len()));
+        broadcaster.broadcast_frame(frame);
+
+        let mut retained_bytes = 0;
+        let retained_count = expected
+            .iter()
+            .rev()
+            .take(MAX_RING_BUFFER_EVENTS)
+            .take_while(|(_, bytes)| {
+                if retained_bytes + bytes > HISTORY_BUDGET {
+                    return false;
+                }
+                retained_bytes += bytes;
+                true
+            })
+            .count();
+        let ring = broadcaster.ring_buffer.read().unwrap();
+        assert_eq!(ring.retained_bytes, retained_bytes);
+        assert_eq!(ring.frames.len(), retained_count);
+        assert!(ring
+            .frames
+            .iter()
+            .map(|entry| (entry.frame.seq, entry.serialized_bytes))
+            .eq(expected[expected.len() - retained_count..].iter().copied()));
+    }
+
     #[tokio::test]
     async fn history_count_bound_preserves_small_frame_replay() {
         let broadcaster = history_broadcaster();
         assert!(replay_sequences(&broadcaster, Some(0)).is_empty());
+        let mut expected = Vec::new();
         for _ in 0..MAX_RING_BUFFER_EVENTS + 2 {
-            broadcaster.broadcast_frame(history_frame(&broadcaster, Value::Null));
-            assert_history_bounds(&broadcaster);
+            let frame = history_frame(&broadcaster, Value::Null);
+            publish_and_check_history(&broadcaster, &mut expected, frame);
         }
+        assert_history_bounds(&broadcaster);
         assert_eq!(
             broadcaster.ring_buffer.read().unwrap().frames.len(),
             MAX_RING_BUFFER_EVENTS
@@ -1261,10 +1296,12 @@ mod tests {
             .unwrap()
             .len();
         let count = HISTORY_BUDGET / frame_bytes + 2;
+        let mut expected = Vec::new();
         for _ in 0..count {
-            broadcaster.broadcast_frame(history_frame(&broadcaster, payload.clone()));
-            assert_history_bounds(&broadcaster);
+            let frame = history_frame(&broadcaster, payload.clone());
+            publish_and_check_history(&broadcaster, &mut expected, frame);
         }
+        assert_history_bounds(&broadcaster);
         assert_eq!(broadcaster.client_count(), 0);
         let ring = broadcaster.ring_buffer.read().unwrap();
         let bytes: usize = ring

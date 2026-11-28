@@ -166,42 +166,30 @@ async fn no_duplicate_begin_under_coalesced_events() {
     setup_comms_for_jester(&ctx).await;
 
     let event_tx = ctx.ptt_handler.get_event_tx();
-    let loop_handle = tokio::spawn(run_ptt_event_loop(ctx));
+    let events = ctx.ptt_handler.get_event_rx();
+    let speech = ctx.speech_handle.clone();
+    for event in [
+        PttEvent::Pressed(PttTxSlot::TX1),
+        PttEvent::Released(PttTxSlot::TX1),
+        PttEvent::Pressed(PttTxSlot::TX1),
+    ] {
+        event_tx.send(event).await.unwrap();
+    }
+    // Close the input after queueing one burst. The handler owns a sender, so
+    // dropping the test sender alone cannot terminate the event loop.
+    events.lock().await.close();
+    let result = tokio::time::timeout(Duration::from_secs(2), run_ptt_event_loop(ctx)).await;
+    speech.shutdown().await;
+    result.expect("PTT loop must drain the closed input and exit");
 
-    let _ = event_tx.send(PttEvent::Pressed(PttTxSlot::TX1)).await;
-    let _ = event_tx.send(PttEvent::Released(PttTxSlot::TX1)).await;
-    let _ = event_tx.send(PttEvent::Pressed(PttTxSlot::TX1)).await;
-    let _ = event_tx.send(PttEvent::Released(PttTxSlot::TX1)).await;
-
-    drop(event_tx);
-    let _ = tokio::time::timeout(Duration::from_secs(2), loop_handle).await;
-
-    let begin_count = handles
+    let kinds: Vec<_> = handles
         .event_sink
         .events()
         .into_iter()
-        .filter(|(ch, payload)| {
-            ch == "voice-session"
-                && payload.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_begin")
-        })
-        .count();
-    let end_count = handles
-        .event_sink
-        .events()
-        .into_iter()
-        .filter(|(ch, payload)| {
-            ch == "voice-session"
-                && payload.get("kind").and_then(|v| v.as_str()) == Some("ptt_session_end")
-        })
-        .count();
-    assert!(
-        begin_count <= 2,
-        "expected at most 2 begins, got {begin_count}"
-    );
-    assert!(
-        begin_count >= end_count,
-        "begin_count ({begin_count}) must be >= end_count ({end_count})"
-    );
+        .filter(|(channel, _)| channel == "voice-session")
+        .filter_map(|(_, payload)| payload["kind"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(kinds, ["ptt_session_begin"]);
 }
 
 #[tokio::test(flavor = "current_thread")]

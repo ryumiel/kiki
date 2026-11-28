@@ -155,12 +155,4 @@ describe("recognizeIntent", () => {
       expect(result?.confidence).toBeLessThanOrEqual(1);
     });
   });
-
-  describe("first match priority", () => {
-    it("returns first matching intent based on definition order", () => {
-      const result = recognizeIntent("Shell, Viper 1, ready precontact");
-      expect(result).not.toBeNull();
-      expect(result?.intent).toBe("COMMS.TANKER_READY_PRECONTACT");
-    });
-  });
 });

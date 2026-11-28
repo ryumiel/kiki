@@ -29,7 +29,7 @@ jobs:
       context: ${{ steps.select.outputs.context }}
       checkout_sha: ${{ steps.select.outputs.checkout_sha }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -53,17 +53,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha }}
+          persist-credentials: false
       - name: Prepare LFS assets
         id: lfs
         uses: ./.github/actions/restore-lfs-cache
-      - name: End authenticated source preparation
-        if: ${{ always() }}
-        shell: bash
-        run: bash scripts/finish-ci-source.sh
-        working-directory: ${{ github.workspace }}
       - name: Save prepared LFS objects
         if: ${{ success() && steps.lfs.outputs.cache-hit != 'true' }}
         continue-on-error: true
@@ -80,7 +76,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
           persist-credentials: false
@@ -115,17 +111,14 @@ jobs:
       # Apply before sccache starts so large IPC messages fit.
       SCCACHE_MAX_FRAME_LENGTH: '134217728'
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha }}
+          persist-credentials: false
       - name: Fetch pinned DCS-BIOS submodule
         run: git submodule update --init third_party/dcs-bios
       - name: Prepare required LFS fixtures
         uses: ./.github/actions/restore-lfs-cache
-      - name: End authenticated source preparation
-        if: ${{ always() }}
-        shell: bash
-        run: bash scripts/finish-ci-source.sh
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-rust-cache
       - uses: ./.github/actions/setup-node
@@ -189,10 +182,11 @@ jobs:
             throw 'Existing .kiki-dev must be preserved; use an isolated runner workspace'
           }
           Add-Content -Encoding utf8 $env:GITHUB_PATH 'C:\Program Files\PowerShell\7'
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       # dtolnay/rust-toolchain uses shell: bash internally.
       # Use Git\bin (not Git\usr\bin) to avoid GNU link shadowing MSVC link.exe.
@@ -220,12 +214,6 @@ jobs:
           GIT_CONFIG_KEY_0: core.hooksPath
           GIT_CONFIG_VALUE_0: ${{ steps.service-hooks.outputs.path }}
 
-      - name: End authenticated source preparation
-        if: ${{ always() }}
-        shell: bash
-        run: bash scripts/finish-ci-source.sh
-        working-directory: ${{ github.workspace }}
-
       - uses: ./.github/actions/setup-node
         with:
           persistent-npm-cache: ${{ runner.environment == 'self-hosted' }}
@@ -237,7 +225,6 @@ jobs:
         id: native-data
         shell: pwsh
         run: node scripts/ci-native-workspace.mjs --prepare-rust
-
 
       - uses: ./.github/actions/setup-windows-native
         id: windows-setup
@@ -382,18 +369,13 @@ jobs:
       KIKI_FIXTURE_EXPECTED_CHECKOUT: ${{ needs.select.outputs.checkout_sha }}
       KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha }}
+          persist-credentials: false
       - name: Prepare LFS assets
         id: lfs
         uses: ./.github/actions/restore-lfs-cache
-
-      - name: End authenticated source preparation
-        if: ${{ always() }}
-        shell: bash
-        run: bash scripts/finish-ci-source.sh
-        working-directory: ${{ github.workspace }}
 
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-rust-cache
@@ -454,19 +436,13 @@ jobs:
       run:
         working-directory: rio
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
+          persist-credentials: false
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
-
-      - name: End authenticated source preparation
-        if: ${{ always() }}
-        shell: bash
-        run: bash scripts/finish-ci-source.sh
-        working-directory: ${{ github.workspace }}
-
 
       - name: Require exact producer output
         env:
@@ -544,30 +520,24 @@ jobs:
       run:
         working-directory: desktop
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
-
-      - name: End authenticated source preparation
-        id: source-preparation
-        if: ${{ always() }}
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: bash scripts/finish-ci-source.sh
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-node
         with:
           cache-dependency-path: desktop/package-lock.json
 
       - name: Install dependencies
+        id: desktop-dependencies
         run: npm ci
 
       - name: Run tests
-        if: ${{ !cancelled() && steps.source-preparation.outcome == 'success' }}
         run: npm test
 
       - name: Build frontend
-        if: ${{ !cancelled() && steps.source-preparation.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.desktop-dependencies.outcome == 'success' }}
         run: npm run build
 
   contract-validation:
@@ -582,17 +552,13 @@ jobs:
       run:
         working-directory: rio
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
+          persist-credentials: false
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
-      - name: End authenticated source preparation
-        if: ${{ always() }}
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        run: bash scripts/finish-ci-source.sh
 
       - name: Require exact producer output
         env:
@@ -673,7 +639,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
           persist-credentials: false
@@ -693,7 +659,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
           persist-credentials: false

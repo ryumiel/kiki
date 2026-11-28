@@ -52,7 +52,7 @@ on the same selected commit: native checkout on exact hits, native pull on
 misses or incomplete caches. Asset-free style, Desktop frontend and IPC-boundary
 checks remain independent. Native Tauri resources belong to the Windows job;
 frontend TypeScript/Vitest/Vite checks pass with product assets still pointers.
-Current Windows coverage, fixture provenance and credential cleanup remain
+Current Windows coverage, fixture provenance and scoped LFS authentication remain
 required. This restoration supplies no measured speedup or bandwidth-saving
 claim. See the [LFS operating guide](lfs-bandwidth-optimization.md) for source
 access, native availability limits, cache publication and worker fallback.
@@ -116,7 +116,7 @@ own complete assertions and file lists.
 | Controller responsibility | Reason retained | Invocation owner |
 | --- | --- | --- |
 | [Gate and selection policy](../../scripts/ci-policy.mjs), [native workspace](../../scripts/ci-native-workspace.mjs), [platform authorization](../../scripts/platform-qualification.mjs), [release evaluation](../../scripts/release-qualification.mjs) and [Windows setup/controls](../../scripts/windows-native-setup.mjs) | Reject unsafe omission, missing/failed results, wrong caller/candidate, reused data and invalid release proof | Both local aggregates and the ordinary workflow selector's explicit regression invocation |
-| [LFS preparation](../../.github/actions/restore-lfs-cache/action.yml) and [fixture production/custody](../../rio/scripts/unified-state-artifact.cjs) | Reject missing assets, unsafe source-credential cleanup and pointer-only or mismatched fixtures | Both local aggregates and the ordinary fixture producer's explicit regression invocation |
+| [LFS preparation](../../.github/actions/restore-lfs-cache/action.yml) and [fixture production/custody](../../rio/scripts/unified-state-artifact.cjs) | Reject missing assets, LFS credential use outside the repository, and pointer-only or mismatched fixtures | Both local aggregates and the ordinary fixture producer's explicit regression invocation |
 | [Current coverage validation](../../scripts/ci-coverage.mjs) | Reject incomplete target/feature/output evidence without historical membership pins | Both local aggregates, ordinary contract validation and the Apple harness |
 | [Apple workload controller](../../scripts/apple-qualification.mjs) | Reject inconsistent toolchain/resource inputs, timeouts and lifecycle/cleanup failures | Both local aggregates and the Apple harness |
 | [Shared libtest parsing](../../scripts/libtest-results.mjs), [Linux collector](../../scripts/collect-linux-portable.mjs), [collection authorization](../../.github/workflows/linux-portable-collection.yml) and [Windows comparison](../../scripts/windows-native-comparison.mjs) | Reject formatter incompatibility, incomplete compiler streams, changed current source/executable bytes and false collection completion | Both local aggregates; actual collection retains its explicit manual entrypoint |
@@ -1378,8 +1378,7 @@ be treated as guaranteed timings for later code, hardware, or cold builds.
 ### `.github/actions/restore-lfs-cache`
 
 The reusable action prepares all committed LFS inputs in each fresh private
-Actions checkout and preserves exact-hit restore metadata. It does not publish
-caches or authorize source access. Caller preparation and credential cleanup,
+Actions checkout and preserves exact-hit restore metadata. Scoped authentication,
 central cache publication, and native fallback are described by the
 [LFS operating guide](lfs-bandwidth-optimization.md).
 

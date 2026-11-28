@@ -200,11 +200,15 @@ describe("deployment composition", () => {
     });
     const starts = () =>
       observationCalls.filter(([name]) => name === "subscribe_native_state");
-    render(<App />);
-    await screen.findByRole("heading", { name: "Rio client" });
+    // Commit the bootstrapped view and its focus listener before delivering focus.
+    await act(async () => {
+      render(<App />);
+    });
+    expect(screen.getByRole("heading", { name: "Rio client" })).toBeVisible();
     expect(starts()).toHaveLength(0);
-    fireEvent.focus(window);
+    await act(async () => fireEvent.focus(window));
     await screen.findByText(client.recovery);
+    expect(starts()).toHaveLength(1);
 
     fireEvent.blur(window);
     hidden.mockReturnValue(true);

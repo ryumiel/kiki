@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -102,6 +103,47 @@ describe("unified-state fixture preparation", () => {
       }),
     ).toThrow(`from ${repositoryRoot}.`);
     expect(fixture.contents()).toBeUndefined();
+  });
+
+  it("reuses only the fixture produced by the current aggregate run", () => {
+    const fixture = path.join(
+      repositoryRoot,
+      "target",
+      "private",
+      "fixture.json",
+    );
+    let bytes = Buffer.from('{"fixture":"current"}');
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    const env = {
+      KIKI_UNIFIED_STATE_FIXTURE_MODE: "local-validation",
+      KIKI_LOCAL_UNIFIED_STATE_FIXTURE: fixture,
+      KIKI_LOCAL_UNIFIED_STATE_FIXTURE_SHA256: digest,
+    };
+    const options = {
+      env,
+      fileSystem: {
+        lstatSync: () => ({ isFile: () => true }),
+        readFileSync: (input: string) => {
+          expect(input).toBe(fixture);
+          return bytes;
+        },
+      },
+      runCommand: () => {
+        throw new Error("local validation must not regenerate");
+      },
+    };
+
+    expect(prepareUnifiedStateFixture(options)).toBe(fixture);
+    bytes = Buffer.from('{"fixture":"another-run"}');
+    expect(() => prepareUnifiedStateFixture(options)).toThrow(
+      /digest mismatch/,
+    );
+    expect(() =>
+      prepareUnifiedStateFixture({
+        ...options,
+        env: { ...env, KIKI_LOCAL_UNIFIED_STATE_FIXTURE: "relative.json" },
+      }),
+    ).toThrow(/run-scoped/);
   });
 
   it("requires an artifact fixture before consumers can read it", () => {

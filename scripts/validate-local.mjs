@@ -1,14 +1,17 @@
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
+  readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { constants } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDesktopValidationBundle } from "./build-desktop-validation.mjs";
 import cargoTimings from "./cargo-timings.cjs";
@@ -226,6 +229,7 @@ const report = enabled
   ? tryRecord(() => openReport(startedAt, start, env))
   : null;
 let exitCode = 0;
+let fixtureDirectory;
 try {
   for (const [id, action] of stages) {
     const prior = report ? tryRecord(report.snapshot) : null;
@@ -237,11 +241,36 @@ try {
         result = await action(env);
       } else {
         const [command, ...args] = action;
+        let stageEnv = env;
+        let fixture;
+        if (
+          id === "cargo-workspace-test" &&
+          [undefined, "generate", "local-validation"].includes(
+            env.KIKI_UNIFIED_STATE_FIXTURE_MODE,
+          )
+        ) {
+          fixtureDirectory = mkdtempSync(
+            join(tmpdir(), "kiki-validation-fixture-"),
+          );
+          fixture = join(fixtureDirectory, "unified-state-full.json");
+          stageEnv = { ...env, KIKI_UNIFIED_STATE_FIXTURE_OUTPUT: fixture };
+        }
         result = spawnSync(
           command,
           command === "cargo" ? cargoTimings(args, env) : args,
-          { stdio: "inherit", env },
+          { stdio: "inherit", env: stageEnv },
         );
+        if (fixture && result.status === 0) {
+          // The workspace Rust test produced this run input for both consumers.
+          const digest = createHash("sha256")
+            .update(readFileSync(fixture))
+            .digest("hex");
+          Object.assign(env, {
+            KIKI_UNIFIED_STATE_FIXTURE_MODE: "local-validation",
+            KIKI_LOCAL_UNIFIED_STATE_FIXTURE: fixture,
+            KIKI_LOCAL_UNIFIED_STATE_FIXTURE_SHA256: digest,
+          });
+        }
       }
     } catch (error) {
       result = { error };
@@ -264,7 +293,12 @@ try {
     if (exitCode !== 0) break;
   }
 } finally {
-  await releaseDesktopBundle();
+  try {
+    await releaseDesktopBundle();
+  } finally {
+    if (fixtureDirectory)
+      rmSync(fixtureDirectory, { recursive: true, force: true });
+  }
 }
 if (report) {
   const file = tryRecord(() => report.finish(exitCode));

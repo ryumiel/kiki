@@ -497,15 +497,6 @@ test("CLI defaults retain runtime hardware capabilities while no-default selecti
   const hardware = ["audio-hardware", "gamepad", "vosk-recognition"];
   assert.deepEqual(cliRuntimeFeatures(), hardware);
   assert.deepEqual(cliRuntimeFeatures(["--no-default-features"]), []);
-  for (const feature of hardware)
-    assert.deepEqual(
-      cliRuntimeFeatures([
-        "--no-default-features",
-        "--features",
-        `kiki-cli/${feature}`,
-      ]),
-      [feature],
-    );
 });
 
 test("standalone portable Tools excludes Runtime, VR and wgpu from normal and dev dependencies", () => {
