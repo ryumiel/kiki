@@ -140,7 +140,11 @@ public static class RioPrivateFile {
     if ($used -gt $limit) { throw 'size' }
     $encoding = [Text.UTF8Encoding]::new($false, $true)
     $source = ConvertFrom-Json -InputObject $encoding.GetString($bytes, 0, $used)
-    $token = $source.tokens.access_token
+    $tokens = @($source.PSObject.Properties | Where-Object { $_.Name -ceq 'tokens' })
+    if ($tokens.Length -ne 1) { throw 'tokens' }
+    $access = @($tokens[0].Value.PSObject.Properties | Where-Object { $_.Name -ceq 'access_token' })
+    if ($access.Length -ne 1) { throw 'token' }
+    $token = $access[0].Value
     if ($token -isnot [string] -or $token.Length -gt 8192 -or $token -cnotmatch '\A[A-Za-z0-9._~+/-]+=*\z') { throw 'token' }
     [Console]::Write($token)
   } finally {

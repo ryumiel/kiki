@@ -1,7 +1,6 @@
 package voice
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -109,9 +108,18 @@ func (s personalSetup) mint(ctx context.Context, access string) (ephemeralCreden
 	}
 	// The v2 route accepts a nested credential when client_secret is an object.
 	if nested := shape["client_secret"]; len(nested) > 0 && nested[0] == '{' {
-		raw = nested
+		shape = nil
+		if json.Unmarshal(nested, &shape) != nil {
+			return credential, errPersonalSetup
+		}
 	}
-	if json.Unmarshal(raw, &credential) != nil || !credential.eligible(s.now()) {
+	var expires *float64
+	if json.Unmarshal(shape["value"], &credential.Value) != nil ||
+		json.Unmarshal(shape["expires_at"], &expires) != nil || expires == nil {
+		return ephemeralCredential{}, errPersonalSetup
+	}
+	credential.Expires = *expires
+	if !credential.eligible(s.now()) {
 		return ephemeralCredential{}, errPersonalSetup
 	}
 	return credential, nil
@@ -166,11 +174,45 @@ func expectedPersonalSession(prompts object) personalSessionConfig {
 	return cfg
 }
 
-func (a personalSessionConfig) matches(b personalSessionConfig) bool {
-	return a.Type == b.Type && a.Model == b.Model && a.Instructions == b.Instructions &&
-		a.Tools != nil && len(a.Tools) == 0 && a.Audio.Input.Format == b.Audio.Input.Format &&
-		bytes.Equal(bytes.TrimSpace(a.Audio.Input.Turn), b.Audio.Input.Turn) &&
-		a.Audio.Input.Transcription == b.Audio.Input.Transcription && a.Audio.Output == b.Audio.Output
+func (expected personalSessionConfig) matches(raw []byte) bool {
+	var actual, want object
+	data, err := json.Marshal(expected)
+	if err != nil || json.Unmarshal(data, &want) != nil || json.Unmarshal(raw, &actual) != nil {
+		return false
+	}
+	return matchesSessionFields(actual, want)
+}
+
+func matchesSessionFields(actual, expected any) bool {
+	switch want := expected.(type) {
+	case object:
+		got, ok := actual.(object)
+		if !ok || got == nil {
+			return false
+		}
+		for key, value := range want {
+			found, present := got[key]
+			if !present || !matchesSessionFields(found, value) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		got, ok := actual.([]any)
+		if !ok || len(got) != len(want) {
+			return false
+		}
+		for i, value := range want {
+			if !matchesSessionFields(got[i], value) {
+				return false
+			}
+		}
+		return true
+	case string, float64, bool, nil:
+		return actual == want
+	default:
+		return false
+	}
 }
 
 func configurePersonalSession(ctx context.Context, conn *websocket.Conn, expected personalSessionConfig) error {
@@ -183,22 +225,20 @@ func configurePersonalSession(ctx context.Context, conn *websocket.Conn, expecte
 		return errPersonalSetup
 	}
 	for !setupExpiredAt(ctx, time.Now()) {
-		kind, raw, err := conn.Read(ctx)
-		if err != nil || kind != websocket.MessageText || !utf8.Valid(raw) {
+		messageType, raw, err := conn.Read(ctx)
+		if err != nil || messageType != websocket.MessageText || !utf8.Valid(raw) {
 			return errPersonalSetup
 		}
-		var event struct {
-			Type    string                `json:"type"`
-			Session personalSessionConfig `json:"session"`
-		}
-		if json.Unmarshal(raw, &event) != nil {
+		var event map[string]json.RawMessage
+		var kind string
+		if json.Unmarshal(raw, &event) != nil || json.Unmarshal(event["type"], &kind) != nil {
 			return errPersonalSetup
 		}
-		switch event.Type {
+		switch kind {
 		case "session.created":
 			continue
 		case "session.updated":
-			if event.Session.matches(expected) && !setupExpiredAt(ctx, time.Now()) {
+			if expected.matches(event["session"]) && !setupExpiredAt(ctx, time.Now()) {
 				return nil
 			}
 		}

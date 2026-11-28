@@ -38,6 +38,10 @@ func TestPersonalSourceDarwinNative(t *testing.T) {
 			t.Fatal("unsafe synthetic path accepted")
 		}
 	}
+	rejectInvalidNativeSource(t, ctx, path)
+	if err := os.WriteFile(path, []byte(syntheticPrivateSource), 0600); err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Dir(path)
 	if err := os.Chmod(dir, 0777); err != nil {
 		t.Fatal(err)

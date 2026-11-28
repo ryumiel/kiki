@@ -37,6 +37,10 @@ type setupFixtureOptions struct {
 	mintRedirect    bool
 	upgradeRedirect bool
 	selection       []string
+	mintReceived    chan struct{}
+	mintRelease     <-chan struct{}
+	mintFinished    chan struct{}
+	lateUpgrade     func(*http.Response)
 }
 
 type setupFixture struct {
@@ -71,14 +75,19 @@ func (w setupSelectionWriter) WriteHeader(code int) {
 }
 
 type observeSetupTransport struct {
-	base      http.RoundTripper
-	deadlines chan<- time.Time
+	base        http.RoundTripper
+	deadlines   chan<- time.Time
+	lateUpgrade func(*http.Response)
 }
 
 func (o observeSetupTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	deadline, _ := req.Context().Deadline()
 	o.deadlines <- deadline
-	return o.base.RoundTrip(req)
+	resp, err := o.base.RoundTrip(req)
+	if err == nil && resp.StatusCode == http.StatusSwitchingProtocols && o.lateUpgrade != nil {
+		o.lateUpgrade(resp)
+	}
+	return resp, err
 }
 
 func newSetupFixture(t *testing.T, options setupFixtureOptions) *setupFixture {
@@ -109,6 +118,15 @@ func newSetupFixture(t *testing.T, options setupFixtureOptions) *setupFixture {
 				json.NewDecoder(r.Body).Decode(&request) != nil ||
 				!reflect.DeepEqual(request, object{"session": object{"type": "realtime", "model": personalModel}}) {
 				t.Error("mint request differed from the personal route")
+			}
+			if options.mintReceived != nil {
+				close(options.mintReceived)
+				defer close(options.mintFinished)
+				select {
+				case <-options.mintRelease:
+				case <-ctx.Done():
+					return
+				}
 			}
 			if options.mintRedirect {
 				http.Redirect(w, r, "https://redirect.invalid/redirect-target", http.StatusTemporaryRedirect)
@@ -202,7 +220,9 @@ func newSetupFixture(t *testing.T, options setupFixtureOptions) *setupFixture {
 		}
 		return syntheticPersonalToken, nil
 	}
-	f.setup = newPersonalSetup(fixtureAuthPath, read, observeSetupTransport{transport, f.deadlines}, now)
+	f.setup = newPersonalSetup(fixtureAuthPath, read, observeSetupTransport{
+		base: transport, deadlines: f.deadlines, lateUpgrade: options.lateUpgrade,
+	}, now)
 	f.stop = sync.OnceFunc(startTestVoice(t, ctx, func(ctx context.Context) error {
 		cfg := realtimeServiceConfig(f.setup.connect, nil)
 		if options.timeout > 0 {
@@ -227,8 +247,7 @@ func (f *setupFixture) expectEffectiveUpdate(expected object) {
 	f.t.Helper()
 	update := f.wsCommand("session.update")
 	raw, err := json.Marshal(update["session"])
-	var actual personalSessionConfig
-	if err != nil || json.Unmarshal(raw, &actual) != nil || !actual.matches(expectedPersonalSession(expected)) {
+	if err != nil || !expectedPersonalSession(expected).matches(raw) {
 		f.t.Fatal("effective setup request did not match the General profile")
 	}
 }
@@ -348,6 +367,7 @@ func TestPersonalSetupRejectsBeforeReadiness(t *testing.T) {
 		{"mint-redirect", setupFixtureOptions{mintRedirect: true}, 1, 0, false},
 		{"mint-oversize", setupFixtureOptions{mintBody: strings.Repeat("x", maxLine+1)}, 1, 0, false},
 		{"mint-malformed", setupFixtureOptions{mintBody: "{"}, 1, 0, false},
+		{"mint-uppercase", setupFixtureOptions{now: func() time.Time { return stableNow }, mintBody: `{"VALUE":"synthetic-temporary-816","EXPIRES_AT":1770000030}`}, 1, 0, false},
 		{"expiry-too-short", setupFixtureOptions{now: func() time.Time { return stableNow }, mintBody: `{"value":"synthetic-temporary-816","expires_at":1770000009}`}, 1, 0, false},
 		{"expiry-wrong-unit", setupFixtureOptions{now: func() time.Time { return stableNow }, mintBody: `{"value":"synthetic-temporary-816","expires_at":1770000015000}`}, 1, 0, false},
 		{"upgrade-redirect", setupFixtureOptions{upgradeRedirect: true}, 1, 1, false},
@@ -378,7 +398,7 @@ func TestPersonalSetupRejectsBeforeReadiness(t *testing.T) {
 }
 
 func TestPersonalSetupEffectiveConfigFailure(t *testing.T) {
-	for _, scenario := range []string{"mismatch", "timeout"} {
+	for _, scenario := range []string{"mismatch", "case-alias-model", "case-alias-nested", "timeout"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newSetupFixture(t, setupFixtureOptions{timeout: 400 * time.Millisecond})
 			p := realPeer(t, f.ln)
@@ -391,12 +411,84 @@ func TestPersonalSetupEffectiveConfigFailure(t *testing.T) {
 				changed.Audio.Input.Transcription.Model = "synthetic-mismatch"
 				f.provider(object{"type": "session.updated", "session": changed})
 			}
+			if strings.HasPrefix(scenario, "case-alias") {
+				raw, err := json.Marshal(expectedPersonalSession(nil))
+				if err != nil {
+					t.Fatal(err)
+				}
+				from := `"model":"gpt-realtime-2.1"`
+				to := `"model":"wrong","MODEL":"gpt-realtime-2.1"`
+				if scenario == "case-alias-nested" {
+					from = `"voice":"marin"`
+					to = `"voice":"wrong","VOICE":"marin"`
+				}
+				bogus := strings.Replace(string(raw), from, to, 1)
+				if bogus == string(raw) {
+					t.Fatal("could not create effective alias fixture")
+				}
+				f.provider(object{"type": "session.updated", "session": json.RawMessage(bogus)})
+			}
 			expectInputReply(p, 3, "not_ready")
 			p.status(nil, false, false)
 			f.expectClosed()
 			f.expectCounts(1, 1, 1)
 		})
 	}
+}
+
+func TestPersonalSetupDiscardsLateMintResponse(t *testing.T) {
+	received, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	f := newSetupFixture(t, setupFixtureOptions{
+		timeout: 750 * time.Millisecond, mintReceived: received, mintRelease: release, mintFinished: finished,
+	})
+	t.Cleanup(resume)
+	p := realPeer(t, f.ln)
+	readyPeer(p, nil)
+	p.send(object{"type": "start", "request_id": 3})
+	select {
+	case <-received:
+	case <-f.ctx.Done():
+		t.Fatal("local HTTPS mint did not reach the response barrier")
+	}
+	expectInputReply(p, 3, "not_ready")
+	p.status(nil, false, false)
+	resume()
+	select {
+	case <-finished:
+	case <-f.ctx.Done():
+		t.Fatal("late HTTPS mint did not finish")
+	}
+	heartbeat(p)
+	f.expectCounts(1, 1, 0)
+}
+
+func TestPersonalSetupDisposesLateSuccessfulUpgrade(t *testing.T) {
+	held, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	f := newSetupFixture(t, setupFixtureOptions{
+		timeout: 750 * time.Millisecond,
+		lateUpgrade: func(*http.Response) {
+			close(held)
+			<-release
+		},
+	})
+	t.Cleanup(resume)
+	p := realPeer(t, f.ln)
+	readyPeer(p, nil)
+	p.send(object{"type": "start", "request_id": 3})
+	select {
+	case <-held:
+	case <-f.ctx.Done():
+		t.Fatal("local TLS upgrade did not return a real 101")
+	}
+	f.watch(f.peers)
+	expectInputReply(p, 3, "not_ready")
+	p.status(nil, false, false)
+	resume()
+	f.expectClosed() // Any session.update would be unexpected.
+	heartbeat(p)
+	f.expectCounts(1, 1, 1)
 }
 
 func TestPersonalSetupShortensEligibilityBeforeUpgrade(t *testing.T) {

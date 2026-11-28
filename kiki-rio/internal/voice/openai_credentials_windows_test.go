@@ -50,12 +50,7 @@ func TestPersonalSourceWindowsNative(t *testing.T) {
 			t.Fatal("ambiguous synthetic path accepted")
 		}
 	}
-	if err := os.WriteFile(path, make([]byte, maxPersonalSourceBytes+1), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if token, err := readPlatformPersonalSource(ctx, path); err == nil || token != "" {
-		t.Fatal("oversized synthetic source accepted")
-	}
+	rejectInvalidNativeSource(t, ctx, path)
 }
 
 func TestPersonalSourceWindowsNativeTrust(t *testing.T) {
