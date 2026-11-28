@@ -34,6 +34,8 @@
           }
         ],
         "workspaceFeatures": {
+          "kiki-desktop-contracts": [],
+          "kiki-desktop-app": [],
           "kiki-desktop": [],
           "kiki-core": [],
           "kiki-runtime": [
@@ -90,6 +92,8 @@
           }
         ],
         "workspaceFeatures": {
+          "kiki-desktop-contracts": [],
+          "kiki-desktop-app": ["vosk-recognition"],
           "kiki-desktop": ["default", "vosk-recognition"],
           "kiki-core": [],
           "kiki-runtime": [
@@ -144,6 +148,7 @@
           }
         ],
         "workspaceFeatures": {
+          "kiki-desktop-contracts": [],
           "kiki-headless": [
             "audio-hardware",
             "default",
@@ -195,6 +200,7 @@
           }
         ],
         "workspaceFeatures": {
+          "kiki-desktop-contracts": ["typegen"],
           "kiki-desktop": []
         }
       },
@@ -241,6 +247,7 @@
           }
         ],
         "workspaceFeatures": {
+          "kiki-desktop-contracts": [],
           "kiki-desktop": ["default", "vosk-recognition"]
         }
       },
@@ -274,6 +281,8 @@
           }
         ],
         "workspaceFeatures": {
+          "kiki-desktop-contracts": [],
+          "kiki-desktop-app": [],
           "kiki-desktop": [],
           "kiki-core": [],
           "kiki-runtime": [
@@ -317,6 +326,7 @@
           }
         ],
         "workspaceFeatures": {
+          "kiki-desktop-contracts": [],
           "kiki-headless": [],
           "kiki-core": [],
           "kiki-runtime": [],

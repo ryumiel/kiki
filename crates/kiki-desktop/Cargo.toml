@@ -1,6 +1,6 @@
 [package]
 name = "kiki-desktop"
-version = "0.1.0"
+version.workspace = true
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -29,7 +29,7 @@ tauri-build = { version = "2", features = ["codegen"] }
 
 [features]
 default = ["vosk-recognition"]
-vosk-recognition = ["kiki-runtime/vosk-recognition"]
+vosk-recognition = ["kiki-runtime/vosk-recognition", "kiki-desktop-app/vosk-recognition"]
 
 [dependencies]
 kiki-desktop-contracts = { workspace = true }
@@ -43,6 +43,7 @@ log = { workspace = true }
 thiserror = { workspace = true }
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
+kiki-desktop-app = { path = "../kiki-desktop-app" }
 tauri = { version = "=2.12.0", features = ["tray-icon"] }
 tauri-plugin-opener = "2"
 chrono = { workspace = true, features = ["serde"] }

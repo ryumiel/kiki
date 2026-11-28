@@ -22,7 +22,7 @@ use super::windows_startup_diagnostics::DEBUG_WEBVIEW2_BROWSER_ARGUMENTS;
 #[test]
 fn native_child_webviews_disable_shared_cdp_port() {
     for role in [ApplicationRole::Frontend, ApplicationRole::Integration] {
-        let mut context = desktop_context(role);
+        let mut context = desktop_context(role, build_tauri_context);
         configure_native_child_webviews(context.config_mut());
         for window in &context.config().app.windows {
             assert!(window.additional_browser_args.is_none());
@@ -33,7 +33,7 @@ fn native_child_webviews_disable_shared_cdp_port() {
 #[cfg(all(debug_assertions, windows))]
 #[test]
 fn debug_context_configures_webview2_remote_debugging_programmatically() {
-    let context = desktop_context(ApplicationRole::Integration);
+    let context = desktop_context(ApplicationRole::Integration, build_tauri_context);
 
     assert!(!context.config().app.windows.is_empty());
     assert!(context.config().app.windows.iter().all(|window| {
@@ -294,7 +294,7 @@ fn actual_setup_failure_child() {
     if std::env::var_os("KIKI_TEST_READY_FAILURE").is_none() {
         return;
     }
-    match run_product(ApplicationRole::Integration) {
+    match run_product(ApplicationRole::Integration, build_tauri_context) {
         Ok(()) => std::process::exit(0),
         Err(error) => {
             eprintln!("{error}");
@@ -436,7 +436,7 @@ fn test_ptt_binding_clear_removes_hashmap_entry() {
 #[cfg(not(dev))]
 #[test]
 fn embedded_scripts_match_current_frontend_bundle() {
-    let context = desktop_context(ApplicationRole::Integration);
+    let context = desktop_context(ApplicationRole::Integration, build_tauri_context);
     let dist = std::env::current_dir().expect("test package directory").join("../../desktop/dist");
     let index = context
         .assets()

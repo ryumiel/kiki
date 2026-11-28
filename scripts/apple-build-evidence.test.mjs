@@ -68,11 +68,14 @@ for (const [name, text] of [
 // inside a nested span, while Xcode writes destination rows to stderr.
 const splitDiagnostic =
   '{"reason":"compiler-message","package_id":"syn@2.0.114","message":{"spans":[{"text":[{"text":"    \\"-=\\"        \n  pub struct MinusEq/2"}]}]}}';
+const arm64MacDestination =
+  "{ platform:macOS, arch:arm64, variant:Designed for [iPad,iPhone], id:00008132-000919910EC1801C, name:My Mac }";
 const destinations = [
   "{ platform:iOS Simulator, arch:arm64, id:001889B9-3951-4933-87D0-B89FF8D561D9, OS:26.1, name:iPhone 17 Pro Max }",
   "{ platform:iOS Simulator, id:dvtdevice-DVTiOSDeviceSimulatorPlaceholder-iphonesimulator:placeholder, name:Any iOS Simulator Device }",
   "{ platform:iOS, id:dvtdevice-DVTiPhonePlaceholder-iphoneos:placeholder, name:Any iOS Device }",
   "{ platform:macOS, arch:undefined_arch, variant:Designed for [iPad,iPhone], id:0b2445f6b48a7c0670366b9929cb53561bd744b1, name:My Mac, error:Xcode doesn’t support My Mac’s macOS 15.8.2 (24H232).  }",
+  arm64MacDestination,
   "{ platform:visionOS Simulator, arch:arm64, variant:Designed for [iPad,iPhone], id:36223E31-67C6-43D8-9A57-9A4093A7EBE4, OS:2.5, name:Apple Vision Pro }",
 ];
 
@@ -148,6 +151,14 @@ for (const [name, row] of [
   ["inner curly", destinations[0].replace("iPhone", "{iPhone}")],
   ["unknown field", destinations[0].replace("name:", "unknown:")],
   ["destination suffix", `${destinations[0]} trailing`],
+  [
+    "invalid Mac destination ID",
+    arm64MacDestination.replace("000919910EC1801C", "invalid"),
+  ],
+  [
+    "unknown Mac destination field",
+    arm64MacDestination.replace("name:My Mac", "name:My Mac, extra:unexpected"),
+  ],
   ["truncated artifact", message.slice(0, -1)],
   ["split artifact", message.replace('"features":', '"features":\n')],
   ["malformed script", '{"reason":"build-script-executed",}'],

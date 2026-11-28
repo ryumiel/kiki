@@ -1,0 +1,58 @@
+[package]
+name = "kiki-desktop-app"
+version.workspace = true
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+test = false
+doctest = false
+
+[features]
+vosk-recognition = ["kiki-runtime/vosk-recognition"]
+
+[dependencies]
+kiki-desktop-contracts = { workspace = true }
+tauri = { version = "=2.12.0", features = [] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
+base64 = "0.21"
+parking_lot = { workspace = true }
+log = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+tauri = { version = "=2.12.0", features = ["tray-icon"] }
+tauri-plugin-opener = "2"
+chrono = { workspace = true, features = ["serde"] }
+cpal = "0.17"
+ringbuf = "0.5.2"
+tokio-tungstenite = "0.21"
+futures-util = { workspace = true }
+uuid = { workspace = true }
+rubato = "0.14"
+opusic-c = "1.5"
+ogg = "0.9"
+kiki-core = { path = "../kiki-core" }
+kiki-runtime = { path = "../kiki-runtime" }
+kiki-tools = { path = "../kiki-tools" }
+kiki-vr = { path = "../kiki-vr" }
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "=0.39.1"
+windows-core = "=0.62.2"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_System_Registry",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+] }

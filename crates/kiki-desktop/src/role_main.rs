@@ -10,3 +10,13 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(target_os = "ios")]
 include!("desktop_app.rs");
+
+#[cfg(target_os = "ios")]
+fn build_tauri_context() -> tauri::Context<tauri::Wry> {
+    tauri::tauri_build_context!()
+}
+
+#[cfg(target_os = "ios")]
+fn run_desktop(target: &str) -> std::process::ExitCode {
+    run_desktop_with_context(target, build_tauri_context)
+}

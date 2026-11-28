@@ -139,7 +139,9 @@ function inputs() {
           profile: { test: false },
           features: ["default", "vosk-recognition"],
         }
-      : a,
+      : a.package === "kiki-desktop-app"
+        ? { ...a, features: ["vosk-recognition"] }
+        : a,
   );
   primary(
     "macosApp",
@@ -164,9 +166,13 @@ function inputs() {
   );
   const joint = structuredClone(base).filter(
     (a) =>
-      !["kiki-desktop", "kiki-tools", "kiki-vr", "kiki-vr-compositor"].includes(
-        a.package,
-      ),
+      ![
+        "kiki-desktop",
+        "kiki-desktop-app",
+        "kiki-tools",
+        "kiki-vr",
+        "kiki-vr-compositor",
+      ].includes(a.package),
   );
   for (const a of joint)
     if (a.package === "kiki-runtime")
@@ -205,7 +211,9 @@ function inputs() {
     joint,
   );
   const ios = base.filter(
-    (a) => a.package === "kiki-desktop" && !a.target.kind.includes("bin"),
+    (a) =>
+      (a.package === "kiki-desktop" && !a.target.kind.includes("bin")) ||
+      a.package === "kiki-desktop-contracts",
   );
   primary(
     "iosLibrary",
@@ -224,8 +232,15 @@ function inputs() {
     ],
     ios.map((a) => ({
       ...a,
-      profile: { test: !a.target.kind.includes("custom-build") },
-      executable: !a.target.kind.includes("custom-build"),
+      profile: {
+        test:
+          a.package === "kiki-desktop" &&
+          !a.target.kind.includes("custom-build"),
+      },
+      executable:
+        a.package === "kiki-desktop" && !a.target.kind.includes("custom-build"),
+      features:
+        a.package === "kiki-desktop-contracts" ? ["typegen"] : a.features,
     })),
   );
   primary(
@@ -249,7 +264,13 @@ function inputs() {
       "--locked",
       "--message-format=json",
     ],
-    ios.map((a) => ({ ...a, features: ["default", "vosk-recognition"] })),
+    ios.map((a) => ({
+      ...a,
+      features:
+        a.package === "kiki-desktop"
+          ? ["default", "vosk-recognition"]
+          : a.features,
+    })),
     true,
   );
   const simulation = base
@@ -257,6 +278,7 @@ function inputs() {
       (a) =>
         ![
           "kiki-desktop",
+          "kiki-desktop-app",
           "kiki-tools",
           "kiki-vr",
           "kiki-vr-compositor",
