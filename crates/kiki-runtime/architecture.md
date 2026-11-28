@@ -106,11 +106,13 @@ The process adapter and its application owner use the same retirement fence
 for activation. Quit closes the fence before the host starts cleanup. On Unix,
 the supervisor retains an unreaped process-group leader before authorizing
 exec. Retiring stop can signal the owned group while the launch operation waits
-for the exec result. The supervisor publishes Running only after exec succeeds. On Windows, process creation assigns the suspended child
-to the owned job. Redirected standard handles pass through a suspended process
-inside that job, so an unrelated launch cannot inherit Rio's pipe handles.
-Mixed console output is forwarded to the host console. Managed Rio has no
-interactive console input when its output is redirected.
+for the exec result. The supervisor publishes Running only after exec succeeds.
+On Windows, process creation assigns Node to the owned job while suspended.
+The supervisor creates per-launch, local-only log and status pipes with
+current-account access, and checks the connecting PID against the retained
+child process before reading. Rio opens the pipes from its managed entry point.
+They do not use inherited handles. Development output is forwarded to the host
+console, and managed Rio has no interactive console input.
 Once cleanup has become uncertain, a retry may observe a Unix process group
 but may not signal its numeric ID again because the operating system can reuse it.
 

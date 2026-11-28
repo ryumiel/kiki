@@ -8,6 +8,7 @@ import { ContextQueryClient } from "./core/context-query";
 import { RadioContext } from "./core/radio-context";
 import { buildStateContextPrompt, CoreStateClient } from "./core/state-client";
 import { createLogger } from "./logging";
+import { managedStatus } from "./managed-output";
 import { resolveAppPaths } from "./paths";
 import { startAudioServer } from "./transport/audio-ws";
 import {
@@ -29,6 +30,7 @@ const reportVoiceStatus =
     ? managedVoiceStatus(
         process.env.KIKI_RIO_VOICE_LAUNCH,
         composition.provider,
+        managedStatus,
       )
     : null;
 reportVoiceStatus?.("starting");

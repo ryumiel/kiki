@@ -3,6 +3,7 @@
 mod wire;
 
 mod native;
+pub(crate) use native::create_private_stream;
 
 /// Offline probe: hold custody while proving exclusive ownership of the exact
 /// Show name. Neither handle serves traffic or touches application resources.
