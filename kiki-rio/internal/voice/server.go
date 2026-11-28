@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+const helloTimeout = 5 * time.Second
+
 // Serve takes ownership of the listener. Only one attachment can mutate the
 // conversation. Detaching retires its input and output without ending the session.
 func Serve(ctx context.Context, ln net.Listener, respond Responder) error {
@@ -63,6 +65,9 @@ func serveConn(ctx context.Context, conn net.Conn, session *conversation, respon
 	a := attachment{session: session, respond: respond, send: func(m object) error {
 		return writeMessage(conn, m, 5*time.Second)
 	}}
+	if err := conn.SetReadDeadline(time.Now().Add(helloTimeout)); err != nil {
+		return err
+	}
 	r := bufio.NewReaderSize(conn, maxLine)
 	for {
 		line, err := readLine(r)
@@ -75,6 +80,11 @@ func serveConn(ctx context.Context, conn net.Conn, session *conversation, respon
 		}
 		if err := a.handle(ctx, c); err != nil {
 			return err
+		}
+		if c.kind == "hello" {
+			if err := conn.SetReadDeadline(time.Time{}); err != nil {
+				return err
+			}
 		}
 	}
 }

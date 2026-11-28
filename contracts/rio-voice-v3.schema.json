@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://kiki.local/contracts/rio-voice-v3.schema.json",
   "title": "Kiki Rio v3 client voice protocol",
-  "description": "Validate each NDJSON message against definitions/client or definitions/server. Register the v2 kiki formats and kiki-prompt-utf8 (at most 2048 UTF-8 bytes of decoded text). State and framing checks are separate.",
+  "description": "Validate each NDJSON message against definitions/client or definitions/server. Register kiki-hex-id, kiki-safe-text, kiki-pcm-base64 and kiki-prompt-utf8 (at most 2048 UTF-8 bytes of decoded text). State and framing checks are separate.",
   "definitions": {
     "client": {
       "oneOf": [

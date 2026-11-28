@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -242,23 +243,57 @@ func TestStalledWriterReturnsDeadlineError(t *testing.T) {
 	}
 }
 
-func TestInvalidFinalCountDiscardsInput(t *testing.T) {
-	session := conversation{id: "0123456789abcdef0123456789abcdef", nextInput: 2}
-	var replies []object
-	a := attachment{
-		session: &session, hello: true, ready: true, input: 1, samples: []byte{1, 0},
-		respond: func(context.Context, []byte) ([]byte, error) { t.Fatal("partial input committed"); return nil, nil },
-		send:    func(m object) error { replies = append(replies, m); return nil },
+func TestInvalidInputDiscardsSamplesAndReportsStatus(t *testing.T) {
+	const op = "0123456789abcdef0123456789abcdef"
+	frame := func(offset int) object {
+		return object{"type": "input_audio", "start_sample": offset, "pcm_base64": "AQA="}
 	}
-	line := []byte(`{"type":"utterance_end","request_id":5,"operation_id":"0123456789abcdef0123456789abcdef","utterance_id":1,"final_samples":2}`)
-	c, err := decode(line)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = a.handle(context.Background(), c); err != nil {
-		t.Fatal(err)
-	}
-	if a.input != 0 || a.samples != nil || len(replies) != 1 || replies[0]["result"] != "invalid" {
-		t.Fatalf("partial input remained active: %v", replies)
+	aborted := object{"type": "input_aborted", "operation_id": op, "utterance_id": 1, "reason": "invalid_input"}
+	for _, tc := range []struct {
+		name       string
+		buffered   int
+		message    object
+		wantResult object
+	}{
+		{"skipped offset", 1, frame(2), aborted},
+		{"duplicate offset", 1, frame(0), aborted},
+		{"utterance limit", maxUtterance, frame(maxUtterance), aborted},
+		{"wrong final count", 1,
+			object{"type": "utterance_end", "request_id": 5, "final_samples": 2},
+			object{"type": "reply", "operation_id": op, "result": "invalid", "request_id": float64(5), "reason": "sample_count_mismatch"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var messages []object
+			a := attachment{
+				session: &conversation{id: op, nextInput: 2}, hello: true, ready: true,
+				input: 1, samples: make([]byte, tc.buffered*2),
+				respond: func(context.Context, []byte) ([]byte, error) { t.Fatal("discarded input committed"); return nil, nil },
+				send:    func(m object) error { messages = append(messages, m); return nil },
+			}
+			tc.message["operation_id"], tc.message["utterance_id"] = op, 1
+			line, err := json.Marshal(tc.message)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := decode(line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = a.handle(context.Background(), c); err != nil {
+				t.Fatal(err)
+			}
+
+			if a.input != 0 || a.samples != nil || len(messages) != 2 {
+				t.Fatalf("input after discard: id=%d, bytes=%d, messages=%v", a.input, len(a.samples), messages)
+			}
+			if !reflect.DeepEqual(messages[0], tc.wantResult) {
+				t.Fatalf("first message = %v, want %v", messages[0], tc.wantResult)
+			}
+			status := messages[1]
+			if status["type"] != "status" || status["operation_id"] != op || status["input_active"] != false {
+				t.Fatalf("status after discard: %v", status)
+			}
+		})
 	}
 }

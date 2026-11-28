@@ -16,10 +16,12 @@ import (
 )
 
 const (
-	maxLine      = 65536
-	maxFrame     = 480
-	maxUtterance = 480000
-	maxID        = 2147483647
+	wireVersion    = 3
+	maxPromptBytes = 2048
+	maxLine        = 65536
+	maxFrame       = 480
+	maxUtterance   = 480000
+	maxID          = 2147483647
 )
 
 var errWire = errors.New("invalid voice message")
@@ -74,7 +76,7 @@ func prompts(v any) bool {
 	}
 	for _, v := range m {
 		s, ok := v.(string)
-		if !ok || len(s) > 2048 {
+		if !ok || len(s) > maxPromptBytes {
 			return false
 		}
 	}
@@ -150,7 +152,7 @@ func decode(line []byte) (command, error) {
 	switch kind {
 	case "hello":
 		required = "request_id version"
-		valid = m["version"] == float64(3)
+		valid = m["version"] == float64(wireVersion)
 	case "media_ready":
 		required = "request_id ready"
 		_, valid = m["ready"].(bool)

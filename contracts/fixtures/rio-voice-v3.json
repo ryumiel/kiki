@@ -12,7 +12,7 @@
       "valid": true
     },
     {
-      "id": "v2_hello",
+      "id": "reject_unsupported_hello_version",
       "direction": "client",
       "message": {
         "type": "hello",
@@ -22,7 +22,7 @@
       "valid": false
     },
     {
-      "id": "legacy_ptt",
+      "id": "reject_ptt_press",
       "direction": "client",
       "message": {
         "type": "ptt_press",

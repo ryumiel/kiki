@@ -55,8 +55,8 @@ func (a *attachment) status(reason string) error {
 	}
 	return a.send(m)
 }
-func (a *attachment) accepted(c command, reason string) error {
-	if err := a.reply(c, "ok", reason); err != nil {
+func (a *attachment) replyAndStatus(c command, result, reason string) error {
+	if err := a.reply(c, result, reason); err != nil {
 		return err
 	}
 	return a.status(reason)
@@ -70,7 +70,7 @@ func (a *attachment) handle(ctx context.Context, c command) error {
 			return errWire
 		}
 		a.hello = true
-		if err := a.send(object{"type": "hello_reply", "request_id": m["request_id"], "version": 3, "result": "ok", "mode": "general", "reason": "version_accepted"}); err != nil {
+		if err := a.send(object{"type": "hello_reply", "request_id": m["request_id"], "version": wireVersion, "result": "ok", "mode": "general", "reason": "version_accepted"}); err != nil {
 			return err
 		}
 		return a.status("connected")
@@ -92,7 +92,7 @@ func (a *attachment) handle(ctx context.Context, c command) error {
 		if !a.ready {
 			a.resetMedia()
 		}
-		return a.accepted(c, "media_updated")
+		return a.replyAndStatus(c, "ok", "media_updated")
 	case "start":
 		if a.session.id != "" {
 			return a.reply(c, "busy", "operation_active")
@@ -106,11 +106,11 @@ func (a *attachment) handle(ctx context.Context, c command) error {
 		}
 		prefs, _ := m["prompts"].(map[string]any)
 		*a.session = conversation{id: hex.EncodeToString(id[:]), nextInput: 1, prompts: prefs}
-		return a.accepted(c, "operation_started")
+		return a.replyAndStatus(c, "ok", "operation_started")
 	case "end":
 		*a.session = conversation{}
 		a.resetMedia()
-		return a.accepted(c, "operation_ended")
+		return a.replyAndStatus(c, "ok", "operation_ended")
 	case "utterance_start":
 		if !a.ready {
 			return a.reply(c, "not_ready", "media_not_ready")
@@ -130,7 +130,7 @@ func (a *attachment) handle(ctx context.Context, c command) error {
 		}
 		a.input = n
 		a.session.nextInput = n + 1
-		return a.accepted(c, "input_admitted")
+		return a.replyAndStatus(c, "ok", "input_admitted")
 	case "input_audio":
 		if a.input != c.num("utterance_id") {
 			return errWire
@@ -138,7 +138,10 @@ func (a *attachment) handle(ctx context.Context, c command) error {
 		if c.num("start_sample") != len(a.samples)/2 || len(a.samples)+len(c.pcm) > 2*maxUtterance {
 			id := a.input
 			a.resetInput()
-			return a.send(object{"type": "input_aborted", "operation_id": a.id(), "utterance_id": id, "reason": "invalid_input"})
+			if err := a.send(object{"type": "input_aborted", "operation_id": a.id(), "utterance_id": id, "reason": "invalid_input"}); err != nil {
+				return err
+			}
+			return a.status("invalid_input")
 		}
 		a.samples = append(a.samples, c.pcm...)
 		return nil
@@ -147,7 +150,7 @@ func (a *attachment) handle(ctx context.Context, c command) error {
 			return a.reply(c, "stale", "utterance_stale")
 		}
 		a.resetInput()
-		return a.accepted(c, "input_discarded")
+		return a.replyAndStatus(c, "ok", "input_discarded")
 	case "utterance_end":
 		return a.finish(ctx, c)
 	case "playback":
@@ -180,7 +183,7 @@ func (a *attachment) finish(ctx context.Context, c command) error {
 	input := a.samples
 	a.resetInput()
 	if len(input) == 0 || len(input)/2 != c.num("final_samples") {
-		return a.reply(c, "invalid", "sample_count_mismatch")
+		return a.replyAndStatus(c, "invalid", "sample_count_mismatch")
 	}
 	pcm, err := a.respond(ctx, input)
 	if err != nil {
@@ -190,13 +193,13 @@ func (a *attachment) finish(ctx context.Context, c command) error {
 		return errors.New("invalid provider PCM")
 	}
 	if a.session.lastOutput == maxID {
-		return a.reply(c, "capacity", "output_capacity")
+		return a.replyAndStatus(c, "capacity", "output_capacity")
 	}
 	a.session.lastOutput++
 	a.output = a.session.lastOutput
 	a.outputSamples = len(pcm) / 2
 	a.played = 0
-	if err := a.accepted(c, "output_active"); err != nil {
+	if err := a.replyAndStatus(c, "ok", "output_active"); err != nil {
 		return err
 	}
 	for offset := 0; offset < len(pcm); offset += maxFrame * 2 {
