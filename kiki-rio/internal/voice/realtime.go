@@ -109,16 +109,22 @@ type realtimeEnvelope struct {
 func validRealtimeID(id string) bool { return len(id) > 0 && len(id) <= maxRealtimeID }
 
 func (m realtimeEnvelope) terminalPart() (assistantPart, error) {
-	if m.Response.Status != "completed" {
+	if m.Response.Status != "completed" || m.Response.Output == nil {
 		return assistantPart{}, errRealtime
 	}
 	var part assistantPart
 	for _, item := range m.Response.Output {
+		if !validRealtimeID(item.ID) || item.Type != "message" || item.Role != "assistant" || item.Content == nil {
+			return assistantPart{}, errRealtime
+		}
 		for index, c := range item.Content {
-			if c.Type != "output_audio" {
+			if c.Type == "output_text" {
 				continue
 			}
-			if item.Type != "message" || item.Role != "assistant" || !validRealtimeID(item.ID) || part.item != "" {
+			if c.Type != "output_audio" {
+				return assistantPart{}, errRealtime
+			}
+			if part.item != "" {
 				return assistantPart{}, errRealtime
 			}
 			part = assistantPart{item.ID, index}

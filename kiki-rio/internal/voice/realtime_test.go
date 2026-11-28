@@ -342,13 +342,14 @@ func TestRealtimeMissingPartAbortsBeforeIdle(t *testing.T) {
 }
 
 type gatedWrite struct {
+	match func([]byte) bool
 	net.Conn
 	entered chan struct{}
 	release chan struct{}
 }
 
 func (c *gatedWrite) Write(b []byte) (int, error) {
-	if bytes.Contains(b, []byte(`"request_id":5`)) && bytes.Contains(b, []byte(`"type":"reply"`)) {
+	if c.match(b) {
 		close(c.entered)
 		<-c.release
 	}
@@ -356,6 +357,7 @@ func (c *gatedWrite) Write(b []byte) (int, error) {
 }
 
 type firstWriteListener struct {
+	match func([]byte) bool
 	net.Listener
 	first            bool
 	entered, release chan struct{}
@@ -365,7 +367,13 @@ func (l *firstWriteListener) Accept() (net.Conn, error) {
 	c, err := l.Listener.Accept()
 	if err == nil && !l.first {
 		l.first = true
-		return &gatedWrite{Conn: c, entered: l.entered, release: l.release}, nil
+		match := l.match
+		if match == nil {
+			match = func(b []byte) bool {
+				return bytes.Contains(b, []byte(`"request_id":5`)) && bytes.Contains(b, []byte(`"type":"reply"`))
+			}
+		}
+		return &gatedWrite{Conn: c, entered: l.entered, release: l.release, match: match}, nil
 	}
 	return c, err
 }
@@ -554,4 +562,168 @@ func TestRealtimeDetachAfterTerminalBeforePartDone(t *testing.T) {
 	awaitAdmission(t, b, op, &request)
 	heartbeat(b)
 	f.noCreate()
+}
+
+func TestRealtimeProviderLossAbortsWhileFinalIsQueued(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	f := newRealtimeFixture(t, func(ln net.Listener) net.Listener {
+		return &firstWriteListener{Listener: ln, entered: entered, release: release, match: func(b []byte) bool {
+			return bytes.Contains(b, []byte(`"type":"output_audio"`)) && bytes.Contains(b, []byte(`"start_sample":480`))
+		}}
+	})
+	t.Cleanup(free)
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	in, out := testPCM(7, 17), testPCM(550, 31)
+	sendTurn(p, op, 4, 1, in)
+	p.reply(5)
+	f.provider(responseCreated("r1", f.create(in)))
+	f.provider(responsePCM("r1", out))
+	p.status(op, false, true)
+	id := p.read("output_audio")["output_id"]
+	select {
+	case <-entered:
+	case <-f.ctx.Done():
+		t.Fatal("second audio write never started")
+	}
+	f.provider(responsePartDone("r1"))
+	f.provider(responseTerminal("r1"))
+	f.wsBarrier()
+	// The reader reports failure. Only the service closes the real WS, so
+	// wait for closure before letting the already-in-flight TCP write return.
+	f.provider(object{"type": "error"})
+	select {
+	case _, ok := <-f.commands:
+		if ok {
+			t.Fatal("unexpected command before provider close")
+		}
+	case <-f.ctx.Done():
+		t.Fatal("provider did not close")
+	}
+	free()
+	if tail := p.read("output_audio"); tail["output_id"] != id {
+		t.Fatal(tail)
+	}
+	abort := p.read("output_abort")
+	if abort["operation_id"] != op || abort["output_id"] != id {
+		t.Fatal(abort)
+	}
+	p.status(nil, false, false)
+	heartbeat(p)
+}
+
+func TestRealtimeNoAudioRequiresExplicitValidOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		present bool
+		output  any
+		valid   bool
+	}{
+		{name: "missing"},
+		{name: "null", present: true},
+		{name: "malformed", present: true, output: []object{{}}},
+		{name: "empty", present: true, output: []object{}, valid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRealtimeFixture(t, nil)
+			p := realPeer(t, f.ln)
+			op := beginOperation(p)
+			f.watch(f.peers)
+			pcm := testPCM(7, 17)
+			sendTurn(p, op, 4, 1, pcm)
+			p.reply(5)
+			token := f.create(pcm)
+			f.provider(responseCreated("r1", token))
+			terminal := object{"id": "r1", "status": "completed"}
+			if tc.present {
+				terminal["output"] = tc.output
+			}
+			f.provider(object{"type": "response.done", "response": terminal})
+			if !tc.valid {
+				p.status(nil, false, false)
+				heartbeat(p)
+				f.noCreate()
+				return
+			}
+			f.wsBarrier()
+			sendTurn(p, op, 6, 2, pcm)
+			p.reply(7)
+			if f.create(pcm) == token {
+				t.Fatal("token reused")
+			}
+		})
+	}
+}
+
+type readStartListener struct {
+	net.Listener
+	started chan string
+}
+
+func (l readStartListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &readStartConnection{Conn: c, started: l.started}, nil
+}
+
+type readStartConnection struct {
+	net.Conn
+	once    sync.Once
+	started chan string
+}
+
+func (c *readStartConnection) Read(b []byte) (int, error) {
+	c.once.Do(func() { c.started <- c.RemoteAddr().String() })
+	return c.Conn.Read(b)
+}
+
+func TestRealtimeProviderLossBeforeReplacementHello(t *testing.T) {
+	started := make(chan string, 16)
+	f := newRealtimeFixture(t, func(ln net.Listener) net.Listener { return readStartListener{Listener: ln, started: started} })
+	a := realPeer(t, f.ln)
+	beginOperation(a)
+	f.watch(f.peers)
+	<-started
+	a.c.Close()
+	var b net.Conn
+	for f.ctx.Err() == nil {
+		c, err := net.DialTimeout("tcp", f.ln.Addr().String(), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case addr := <-started:
+			if addr == c.LocalAddr().String() {
+				b = c
+			}
+		case <-time.After(20 * time.Millisecond):
+		}
+		if b != nil {
+			break
+		}
+		c.Close()
+	}
+	if b == nil {
+		t.Fatal("replacement reader did not start")
+	}
+	defer b.Close()
+	b.SetDeadline(time.Now().Add(time.Second))
+	f.provider(object{"type": "error"})
+	select {
+	case _, ok := <-f.commands:
+		if ok {
+			t.Fatal("unexpected command before WS close")
+		}
+	case <-f.ctx.Done():
+		t.Fatal("provider never closed")
+	}
+	p := peer{t, b, bufio.NewReaderSize(b, maxLine)}
+	p.send(object{"type": "hello", "request_id": 1, "version": 3})
+	p.read("hello_reply")
+	p.status(nil, false, false)
+	heartbeat(p)
 }

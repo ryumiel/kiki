@@ -38,25 +38,30 @@ type deliveryEpoch struct {
 }
 
 type deliveryItem struct {
-	message           object
-	epoch             *deliveryEpoch
-	pcm               *deliveryPCM
-	requiresPublished *atomic.Bool
-	fence             *deliveryEpoch
+	message   object
+	epoch     *deliveryEpoch
+	pcm       *deliveryPCM
+	completed *deliveryState
+	abort     *deliveryState
+	fence     *deliveryEpoch
 }
 
+type deliveryState struct {
+	published, complete atomic.Bool
+}
 type deliveryPCM struct {
 	operation      any
 	output, offset int
 	pcm            []byte
-	published      *atomic.Bool
+	state          *deliveryState
 }
 
 type voiceAttachment struct {
 	*attachment
-	conn  net.Conn
-	out   chan deliveryItem
-	epoch *deliveryEpoch
+	conn     net.Conn
+	out      chan deliveryItem
+	epoch    *deliveryEpoch
+	delivery *deliveryState
 }
 
 type acceptedPeer struct{ net.Conn }
@@ -104,9 +109,9 @@ type generation struct {
 	response                     string
 	part, donePart, terminalPart assistantPart
 	terminal                     bool
-	published                    atomic.Bool
-	deadline                     <-chan time.Time
-	stop                         func()
+
+	deadline <-chan time.Time
+	stop     func()
 }
 
 type voiceService struct {
@@ -303,7 +308,7 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 		if item.epoch != nil && item.epoch.revoked.Load() {
 			continue
 		}
-		if item.requiresPublished != nil && !item.requiresPublished.Load() {
+		if item.abort != nil && (!item.abort.published.Load() || item.abort.complete.Load()) {
 			continue
 		}
 		if item.pcm != nil {
@@ -338,7 +343,7 @@ func writeAudio(conn net.Conn, epoch *deliveryEpoch, audio *deliveryPCM) error {
 		if err := writeMessage(conn, m, voiceWriteTimeout); err != nil {
 			return err
 		}
-		audio.published.Store(true)
+		audio.state.published.Store(true)
 	}
 	return nil
 }
@@ -479,16 +484,16 @@ func (s *voiceService) finishGeneration() {
 }
 
 func (s *voiceService) lose() {
-	p, g := s.current, s.generation
+	p := s.current
 	if p != nil {
 		if err := s.revoke(p); err != nil {
 			s.detach(p)
 			p = nil
 		}
 	}
-	if p != nil && g != nil && g.origin == p && p.output != 0 {
+	if p != nil && p.output != 0 && p.delivery != nil {
 		abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": "provider_lost"}
-		if p.enqueue(deliveryItem{message: abort, requiresPublished: &g.published}) != nil {
+		if p.enqueue(deliveryItem{message: abort, abort: p.delivery}) != nil {
 			s.detach(p)
 			p = nil
 		}
@@ -496,7 +501,7 @@ func (s *voiceService) lose() {
 	s.end()
 	if p != nil {
 		p.resetMedia()
-		if p.status("provider_lost") != nil {
+		if p.hello && p.status("provider_lost") != nil {
 			s.detach(p)
 		}
 	}
@@ -557,7 +562,7 @@ func (s *voiceService) onProvider(f providerFact) {
 		g.terminal, g.terminalPart = true, f.part
 	}
 	if s.current == p && g.terminal && g.donePart == g.terminalPart {
-		if err := p.enqueue(deliveryItem{epoch: g.epoch, message: object{"type": "output_done", "operation_id": p.id(), "output_id": p.output, "final_samples": p.outputSamples}}); err != nil {
+		if err := p.enqueue(deliveryItem{epoch: g.epoch, completed: p.delivery, message: object{"type": "output_done", "operation_id": p.id(), "output_id": p.output, "final_samples": p.outputSamples}}); err != nil {
 			s.detach(p)
 		}
 		s.finishGeneration()
@@ -577,11 +582,12 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 		}
 		s.state.lastOutput++
 		p.output = s.state.lastOutput
+		p.delivery = &deliveryState{}
 		if err := p.status("output_active"); err != nil {
 			return err
 		}
 	}
-	audio := &deliveryPCM{operation: p.id(), output: p.output, offset: p.outputSamples, pcm: pcm, published: &g.published}
+	audio := &deliveryPCM{operation: p.id(), output: p.output, offset: p.outputSamples, pcm: pcm, state: p.delivery}
 	if err := p.enqueue(deliveryItem{epoch: g.epoch, pcm: audio}); err != nil {
 		return err
 	}
