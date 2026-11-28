@@ -113,8 +113,8 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !a.dispatch.start() {
-		return nil
+	if started, err := a.dispatch.claimBefore(a.cutoff); !started {
+		return err
 	}
 	switch a.kind {
 	case providerCreate:
@@ -295,15 +295,19 @@ func (h realtimeInputHistory) ack(raw []byte, kind providerFactKind) (providerFa
 
 func realtimePilotFinal(raw []byte) providerFact {
 	var m struct {
-		Item  string  `json:"item_id"`
-		Index *int    `json:"content_index"`
-		Text  *string `json:"transcript"`
+		Item  string             `json:"item_id"`
+		Index *int               `json:"content_index"`
+		Text  realtimeTranscript `json:"transcript"`
 	}
 	if !utf8.Valid(raw) || json.Unmarshal(raw, &m) != nil || !validRealtimeID(m.Item) ||
-		m.Index == nil || *m.Index != 0 || m.Text == nil || utf8.RuneCountInString(*m.Text) > maxTranscriptRunes {
+		m.Index == nil || *m.Index != 0 || m.Text == nil {
 		return providerFact{}
 	}
-	return providerFact{kind: factPilotFinal, item: m.Item, text: *m.Text}
+	text, valid := m.Text.decodedText()
+	if !valid {
+		return providerFact{}
+	}
+	return providerFact{kind: factPilotFinal, item: m.Item, text: text}
 }
 
 type realtimeHeader struct {
@@ -370,15 +374,15 @@ func (t *realtimeTranscript) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-func (t realtimeTranscript) finalText() string {
+func (t realtimeTranscript) decodedText() (string, bool) {
 	if !utf8.Valid(t) || !t.hasPairedSurrogates() {
-		return ""
+		return "", false
 	}
 	var text string
 	if json.Unmarshal(t, &text) != nil || utf8.RuneCountInString(text) > maxTranscriptRunes {
-		return ""
+		return "", false
 	}
-	return text
+	return text, true
 }
 
 // t is a syntactically valid JSON string. Escaped backslashes are consumed like
@@ -446,7 +450,8 @@ func (m realtimeEnvelope) terminalAudio() (assistantPart, string, error) {
 		}
 	}
 	if completed && transcript != nil {
-		return part, transcript.finalText(), nil
+		text, _ := transcript.decodedText()
+		return part, text, nil
 	}
 	return part, "", nil
 }

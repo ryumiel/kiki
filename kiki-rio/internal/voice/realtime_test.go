@@ -1452,16 +1452,61 @@ func TestRealtimeInputPilotFinalAssociation(t *testing.T) {
 	heartbeat(p)
 }
 
+func TestRealtimePilotFinalRejectsMalformedSourceUnicode(t *testing.T) {
+	for _, tc := range []struct {
+		name, malformed, valid, want string
+		provisional                  bool
+	}{
+		{name: "provisional-unpaired-high", malformed: `"\ud800"`, valid: `"\ufffd � \ud83d\ude80"`, want: "� � 🚀", provisional: true},
+		{name: "settled-unpaired-low", malformed: `"\udc00"`, valid: `""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRealtimeFixture(t, nil)
+			p := realPeer(t, f.ln)
+			op := beginOperation(p)
+			f.watch(f.peers)
+			pcm := testPCM(11, 13)
+			sendTurn(p, op, 4, 1, pcm)
+			f.commit(pcm)
+			const item = "pilot-item"
+			ack := func() {
+				f.provider(f.committed(item))
+				p.reply(5)
+			}
+			if !tc.provisional {
+				ack()
+			}
+			for _, transcript := range []string{tc.malformed, tc.valid} {
+				frame := pilotFinal(item, "")
+				frame["transcript"] = json.RawMessage(transcript)
+				f.provider(frame)
+			}
+			if tc.provisional {
+				ack()
+			}
+			expectPilotFinal(p, op, tc.want)
+			finishEmptyResponse(f, p, op, "reply-after-final", f.responseCreate())
+			f.provider(pilotFinal(item, "duplicate"))
+			f.wsBarrier()
+			heartbeat(p)
+		})
+	}
+}
+
 func TestRealtimeInputDeadlineCoversUnsentCommit(t *testing.T) {
-	for _, notifyOwner := range []bool{true, false} {
-		t.Run(fmt.Sprintf("owner_timer_ready=%t", notifyOwner), func(t *testing.T) {
+	for _, reason := range []string{"owner-timer", "before-write", "at-claim"} {
+		t.Run(reason, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			done := sync.OnceFunc(func() { close(release) })
 			var advance atomic.Bool
+			var claimClock atomic.Int32
 			f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) {
 				c.inputNow = func() time.Time {
 					now := time.Now()
-					if advance.Load() {
+					if claimClock.CompareAndSwap(1, 2) {
+						return now
+					}
+					if claimClock.CompareAndSwap(2, 0) || advance.Load() {
 						return now.Add(inputTimeout + time.Second)
 					}
 					return now
@@ -1490,18 +1535,29 @@ func TestRealtimeInputDeadlineCoversUnsentCommit(t *testing.T) {
 			f.wsBarrier()
 			heartbeat(p)
 			f.noCreate()
-			if notifyOwner {
+			switch reason {
+			case "owner-timer":
 				f.deadline <- time.Now()
-			} else {
+			case "before-write":
 				// The cutoff has passed, but the owner's timer has not become
 				// readable. The transport must refuse to begin the commit.
 				advance.Store(true)
 				done()
+			case "at-claim":
+				// The first clock sample passes the preflight check. The next
+				// sample reaches the cutoff at the dispatch claim, with the
+				// owner timer still silent. A commit here would be the first
+				// unexpected frame instead of the recovery clear.
+				claimClock.Store(1)
+				done()
+				f.wsCommand("input_audio_buffer.clear")
 			}
 			expectInputReply(p, 5, "not_ready")
 			requestTurn(p, op, 6, 2, true)
 			done()
-			f.wsCommand("input_audio_buffer.clear")
+			if reason != "at-claim" {
+				f.wsCommand("input_audio_buffer.clear")
+			}
 			f.provider(f.cleared())
 			f.wsBarrier()
 			p.status(op, false, false)

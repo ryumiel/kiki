@@ -117,13 +117,21 @@ func (d *providerDispatch) start() bool {
 }
 
 func (d *providerDispatch) startBefore(cutoff inputCutoff) bool {
+	started, _ := d.claimBefore(cutoff)
+	return started
+}
+
+func (d *providerDispatch) claimBefore(cutoff inputCutoff) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.state != 0 || cutoff.expired() {
-		return false
+	if d.state != 0 {
+		return false, nil
+	}
+	if cutoff.expired() {
+		return false, context.DeadlineExceeded
 	}
 	d.state = dispatchStarted
-	return true
+	return true, nil
 }
 
 func (d *providerDispatch) cancel() bool {
