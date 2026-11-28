@@ -319,3 +319,18 @@ func TestInvalidInputDiscardsSamplesAndReportsStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestProviderFailureDoesNotExposeDetails(t *testing.T) {
+	const op = "0123456789abcdef0123456789abcdef"
+	a := attachment{
+		session: &conversation{id: op, nextInput: 2}, hello: true, ready: true,
+		input: 1, samples: []byte{1, 0},
+		respond: func(context.Context, []byte) ([]byte, error) { return nil, errors.New("sensitive provider detail") },
+		send:    func(object) error { return nil },
+	}
+	c := command{kind: "utterance_end", data: object{"utterance_id": float64(1), "final_samples": float64(1)}}
+	err := a.handle(context.Background(), c)
+	if err == nil || strings.Contains(err.Error(), "sensitive provider detail") {
+		t.Fatalf("provider failure was not sanitized: %v", err)
+	}
+}

@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"fmt"
 )
 
 // Responder consumes a committed utterance synchronously. Returned PCM stays valid
@@ -188,7 +187,7 @@ func (a *attachment) finish(ctx context.Context, c command) error {
 	}
 	pcm, err := a.respond(ctx, input)
 	if err != nil {
-		return fmt.Errorf("generate reply: %w", err)
+		return errors.New("provider response failed")
 	}
 	if len(pcm) == 0 || len(pcm)%2 != 0 || len(pcm)/2 > maxID {
 		return errors.New("invalid provider PCM")
