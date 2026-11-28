@@ -24,21 +24,23 @@ const (
 )
 
 type serviceConfig struct {
-	immediate           *responderProvider
-	setup               func(context.Context, object) (streamingProvider, error)
-	setupTimeout        time.Duration
-	deadline            func() (<-chan time.Time, func())
-	beforeProviderWrite func(context.Context, providerActionID) bool
-	beforeProviderFact  func(context.Context, providerFact)
-	inputNow            func() time.Time
-	writerSettled       func(net.Conn)
-	correctionNow       func() time.Time
-	correctionTimer     func(time.Duration) (<-chan time.Time, func())
-	probeTimeout        time.Duration
-	probeNow            func() time.Time
-	observeCorrection   func(correctionObservation)
-	afterProviderFact   func(providerFact)
-	afterVoiceCommand   func(command)
+	immediate                *responderProvider
+	setup                    func(context.Context, object) (streamingProvider, error)
+	setupTimeout             time.Duration
+	deadline                 func() (<-chan time.Time, func())
+	beforeProviderWrite      func(context.Context, providerActionID) bool
+	beforeProviderFact       func(context.Context, providerFact)
+	inputNow                 func() time.Time
+	writerSettled            func(net.Conn)
+	correctionNow            func() time.Time
+	correctionTimer          func(time.Duration) (<-chan time.Time, func())
+	probeTimeout             time.Duration
+	probeNow                 func() time.Time
+	observeCorrection        func(correctionObservation)
+	afterProviderFact        func(providerFact)
+	afterVoiceCommand        func(command)
+	beforeInterruptionResult func(context.Context, interruptionWriteResult)
+	afterInterruptionResult  func(interruptionWriteResult, bool)
 }
 
 // Serve keeps the deterministic entry point and uses the same attachment and
@@ -80,10 +82,11 @@ type deliveryPCM struct {
 
 type voiceAttachment struct {
 	*attachment
-	conn     net.Conn
-	out      chan deliveryItem
-	epoch    *deliveryEpoch
-	delivery *deliveryState
+	conn                   net.Conn
+	out                    chan deliveryItem
+	epoch                  *deliveryEpoch
+	delivery               *deliveryState
+	rejectedHealthRequests map[int]struct{}
 }
 
 type acceptedPeer struct{ net.Conn }
@@ -322,8 +325,12 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 					s.providerWriteFailed(e)
 				}
 			case interruptionWriteResult:
-				if s.operation == e.op {
+				current := s.operation == e.op
+				if current {
 					s.interruptionWritten(e)
+				}
+				if observe := s.config.afterInterruptionResult; observe != nil {
+					observe(e, current)
 				}
 			case providerFailure:
 				if s.operation == e.operation && (e.token == 0 || (s.generation != nil && s.generation.token == e.token)) {
@@ -395,7 +402,10 @@ func (s *voiceService) attach(conn net.Conn) {
 		submit: func(c command, pcm []byte) error { return s.submit(p, c, pcm) },
 	}
 	if s.config.immediate == nil {
-		p.admit = func(id int) { s.admitInput(p, id) }
+		p.admit = func(id int) {
+			p.rejectedHealthRequests = nil
+			s.admitInput(p, id)
+		}
 		p.stage = s.stageInput
 		p.discard = func() { s.retireInput(p, false) }
 		p.interrupt = func(c command) (bool, error) { return s.handleInterruption(p, c) }
@@ -481,6 +491,7 @@ func (s *voiceService) detach(p *voiceAttachment) {
 	}
 	s.current = nil
 	s.dropInterruption(p, "")
+	p.rejectedHealthRequests = nil
 	s.retireEpoch(p.epoch)
 	s.retireInput(p, false)
 	s.retiring[p] = struct{}{}
@@ -564,6 +575,7 @@ func (s *voiceService) start(p *voiceAttachment, c command, state conversation) 
 	if s.operation != nil {
 		return p.reply(c, "busy", "operation_active")
 	}
+	p.rejectedHealthRequests = nil
 	ctx, cancel := context.WithCancel(s.ctx)
 	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel}
 	s.operation = op
@@ -884,7 +896,13 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 			}
 			err := stream.writeAction(op.ctx, action)
 			if action.isInterruption() {
-				s.post(op.ctx, interruptionWriteResult{op: op, action: action, err: err})
+				result := interruptionWriteResult{op: op, action: action, err: err}
+				if observe := s.config.beforeInterruptionResult; observe != nil {
+					observe(s.ctx, result)
+				}
+				if !s.post(s.ctx, result) {
+					return
+				}
 			} else if err != nil && op.ctx.Err() == nil {
 				s.post(op.ctx, providerWriteFailure{op, id, !action.dispatch.started()})
 			}

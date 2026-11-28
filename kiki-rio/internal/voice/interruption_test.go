@@ -223,18 +223,19 @@ func TestRealtimeInterruptionPhysicalOutputFence(t *testing.T) {
 	for _, mode := range []string{"cancelled", "normal-wins", "terminal-queued-final", "failed-frame", "queued-only"} {
 		t.Run(mode, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
-			invalidHandled := make(chan struct{})
+			invalidHandled, duplicateHandled := make(chan struct{}), make(chan struct{})
 			free := sync.OnceFunc(func() { close(release) })
 			observations := make(chan correctionObservation, 12)
 			f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 				return &interruptionTCPListener{Listener: ln, entered: entered, release: release, fail: mode == "failed-frame"}
 			}, nil, func(c *serviceConfig) {
 				c.observeCorrection = func(v correctionObservation) { observations <- v }
-				if mode == "queued-only" {
-					c.afterVoiceCommand = func(cmd command) {
-						if cmd.kind == "utterance_start" && cmd.num("request_id") == 6 {
-							close(invalidHandled)
-						}
+				c.afterVoiceCommand = func(cmd command) {
+					if mode == "queued-only" && cmd.kind == "utterance_start" && cmd.num("request_id") == 6 {
+						close(invalidHandled)
+					}
+					if (mode == "cancelled" || mode == "normal-wins") && cmd.kind == "playback" && cmd.data["state"] == "aborted" {
+						close(duplicateHandled)
 					}
 				}
 			})
@@ -261,6 +262,10 @@ func TestRealtimeInterruptionPhysicalOutputFence(t *testing.T) {
 				report = estimatedStop(output, 120)
 			}
 			stopAndStart(p, op, 6, 2, report)
+			if mode == "cancelled" || mode == "normal-wins" {
+				stopPlayback(p, op, report)
+				waitSignal(t, f.ctx, duplicateHandled)
+			}
 			if mode == "queued-only" {
 				waitSignal(t, f.ctx, invalidHandled)
 				select {
@@ -355,21 +360,25 @@ func TestRealtimeInterruptionLateHistoryAndFreshHealth(t *testing.T) {
 		release chan struct{}
 	}
 	pings := make(chan probeHold, 4)
+	wirePings := make(chan struct{}, 8)
 	result := make(chan correctionObservation, 12)
 	f := newRealtimeTransportFixture(t, nil, nil, func(s *serviceConfig) {
 		clock.configure(s)
 		s.probeTimeout = 250 * time.Millisecond
 		s.observeCorrection = func(v correctionObservation) { result <- v }
-	}, realtimeTestTransport{onPing: func(ctx context.Context, payload []byte) bool {
-		h := probeHold{string(payload), make(chan struct{})}
-		pings <- h
-		select {
-		case <-h.release:
-			return true
-		case <-ctx.Done():
-			return false
-		}
-	}})
+	}, realtimeTestTransport{
+		wrapSocket: func(conn net.Conn) net.Conn { return &observePingWrites{Conn: conn, wirePings: wirePings} },
+		onPing: func(ctx context.Context, payload []byte) bool {
+			h := probeHold{string(payload), make(chan struct{})}
+			pings <- h
+			select {
+			case <-h.release:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		},
+	})
 	p := realPeer(t, f.ln)
 	op := beginOperation(p)
 	f.watch(f.peers)
@@ -380,6 +389,7 @@ func TestRealtimeInterruptionLateHistoryAndFreshHealth(t *testing.T) {
 	edit := assertEdit(f, "conversation.item.truncate", "assistant-r1", 2)
 	clock.expire(true)
 	old := awaitTestValue(t, f.ctx, pings)
+	awaitTestValue(t, f.ctx, wirePings)
 	heartbeat(p)
 	expectInputReply(p, 6, "busy")
 	sendInputFrame(p, op, 2, 0, testPCM(17, 14))
@@ -393,6 +403,9 @@ func TestRealtimeInterruptionLateHistoryAndFreshHealth(t *testing.T) {
 	default:
 	}
 	stopAndStart(p, op, 8, 2, noStopReport())
+	// The actual new Ping reaches the wire while the fake peer still
+	// holds its first callback. Only then allow the expired Pong.
+	awaitTestValue(t, f.ctx, wirePings)
 	close(old.release)
 	fresh := awaitTestValue(t, f.ctx, pings)
 	if fresh.payload == old.payload {
@@ -403,8 +416,40 @@ func TestRealtimeInterruptionLateHistoryAndFreshHealth(t *testing.T) {
 	expectInputReply(p, 10, "busy")
 	heartbeat(p)
 	f.noCreate()
+	expectInputReply(p, 8, "busy")
+	stopAndStart(p, op, 8, 2, noStopReport())
+	heartbeat(p)
+	f.noCreate()
+	select {
+	case <-wirePings:
+		t.Fatal("replaying a settled busy request launched a new probe")
+	default:
+	}
+	stopAndStart(p, op, 12, 2, noStopReport())
+	awaitTestValue(t, f.ctx, wirePings)
 	close(fresh.release)
-	assertSuccessor(f, p, op, 8, 2)
+	final := awaitTestValue(t, f.ctx, pings)
+	if final.payload == fresh.payload || final.payload == old.payload {
+		t.Fatal("probe identity reused")
+	}
+	heartbeat(p)
+	f.noCreate()
+	close(final.release)
+	assertSuccessor(f, p, op, 12, 2)
+}
+
+type observePingWrites struct {
+	net.Conn
+	wirePings chan<- struct{}
+}
+
+func (c *observePingWrites) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	// This test uses plain WS. 0x89 is the first byte of a final Ping frame.
+	if n == len(b) && n > 0 && err == nil && b[0] == 0x89 {
+		c.wirePings <- struct{}{}
+	}
+	return n, err
 }
 
 func TestRealtimeInterruptionBeforeHandoffAndLateACK(t *testing.T) {
@@ -771,9 +816,27 @@ func (c *observeSocketClose) Close() error {
 func TestRealtimeInterruptionEndClosesOriginalProbe(t *testing.T) {
 	clock := newInterruptionClock()
 	ping, pong, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	returned, releaseResult, observedStale := make(chan struct{}), make(chan struct{}), make(chan bool, 1)
 	var sockets atomic.Int32
 	respond := sync.OnceFunc(func() { close(pong) })
-	f := newRealtimeTransportFixture(t, nil, nil, clock.configure, realtimeTestTransport{
+	forward := sync.OnceFunc(func() { close(releaseResult) })
+	f := newRealtimeTransportFixture(t, nil, nil, func(s *serviceConfig) {
+		clock.configure(s)
+		s.beforeInterruptionResult = func(ctx context.Context, result interruptionWriteResult) {
+			if result.action.kind == providerProbe {
+				close(returned)
+				select {
+				case <-releaseResult:
+				case <-ctx.Done():
+				}
+			}
+		}
+		s.afterInterruptionResult = func(result interruptionWriteResult, current bool) {
+			if result.action.kind == providerProbe {
+				observedStale <- current
+			}
+		}
+	}, realtimeTestTransport{
 		wrapSocket: func(conn net.Conn) net.Conn {
 			if sockets.Add(1) == 1 {
 				return &observeSocketClose{Conn: conn, done: sync.OnceFunc(func() { close(closed) })}
@@ -791,6 +854,7 @@ func TestRealtimeInterruptionEndClosesOriginalProbe(t *testing.T) {
 		},
 	})
 	t.Cleanup(respond)
+	t.Cleanup(forward)
 	p := realPeer(t, f.ln)
 	op := beginOperation(p)
 	f.watch(f.peers)
@@ -807,6 +871,7 @@ func TestRealtimeInterruptionEndClosesOriginalProbe(t *testing.T) {
 	p.reply(7)
 	p.status(nil, false, false)
 	waitSignal(t, f.ctx, closed)
+	waitSignal(t, f.ctx, returned)
 	p.send(object{"type": "start", "request_id": 8})
 	next := p.reply(8)["operation_id"]
 	if next == op {
@@ -816,6 +881,10 @@ func TestRealtimeInterruptionEndClosesOriginalProbe(t *testing.T) {
 	f.commands = make(chan object, 32)
 	f.watch(f.peers)
 	respond()
+	forward()
+	if awaitTestValue(t, f.ctx, observedStale) {
+		t.Fatal("old worker result was treated as belonging to the new operation")
+	}
 	select {
 	case _, open := <-oldCommands:
 		if open {
@@ -859,6 +928,8 @@ func TestRealtimeInterruptionWaitsForExactOriginalItem(t *testing.T) {
 			opWrong := "0123456789abcdef0123456789abcdef"
 			stopAndStart(p, opWrong, 10, 2, report)
 			expectInputReply(p, 10, "stale")
+			stopAndStart(p, op, 11, 2, estimatedStop(output.(float64)+1, 48))
+			expectInputReply(p, 11, "stale")
 			f.wsBarrier()
 			f.noCreate()
 			if expires {

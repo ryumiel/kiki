@@ -85,6 +85,9 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 		return true, nil
 	}
 	if start {
+		if _, rejected := p.rejectedHealthRequests[c.num("request_id")]; rejected {
+			return true, nil
+		}
 		if w := state.waiting; w != nil && w.origin == p && c.num("request_id") == w.command.num("request_id") {
 			// The waiting request owns its single reply until it settles.
 			return true, nil
@@ -448,6 +451,12 @@ func (s *voiceService) finishHealthProbe(dispatch *providerDispatch, err error) 
 			w.correction.consumed = true
 		}
 		w.origin.retiredInput = w.command.num("utterance_id")
+		// A reconnect has its own request IDs. Within this attachment,
+		// retain only completed probes for the current unadmitted turn.
+		if w.origin.rejectedHealthRequests == nil {
+			w.origin.rejectedHealthRequests = make(map[int]struct{})
+		}
+		w.origin.rejectedHealthRequests[w.command.num("request_id")] = struct{}{}
 		if w.origin.reply(w.command, "busy", "media_active") != nil {
 			s.detach(w.origin)
 		}
