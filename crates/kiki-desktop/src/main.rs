@@ -11,3 +11,13 @@ fn main() -> std::process::ExitCode {
 // Keep the self-spawning native tests in this harness.
 #[cfg(any(test, target_os = "ios"))]
 include!("desktop_app.rs");
+
+#[cfg(any(test, target_os = "ios"))]
+fn build_tauri_context() -> tauri::Context<tauri::Wry> {
+    tauri::tauri_build_context!()
+}
+
+#[cfg(any(test, target_os = "ios"))]
+fn run_desktop(target: &str) -> std::process::ExitCode {
+    run_desktop_with_context(target, build_tauri_context)
+}

@@ -1,7 +1,9 @@
 //! Native application composition for desktop and iOS.
 
 #[cfg(all(not(target_os = "ios"), not(test)))]
-include!("desktop_app.rs");
+pub fn run_desktop(target: &str) -> std::process::ExitCode {
+    kiki_desktop_app::run_desktop_with_context(target, || tauri::tauri_build_context!())
+}
 
 // Mobile composition has no local Core, Rio supervisor, tray or provider services.
 #[cfg(target_os = "ios")]

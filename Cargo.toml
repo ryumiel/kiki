@@ -10,6 +10,7 @@ members = [
     "crates/kiki-tools",
     "crates/kiki-cli",
     "crates/kiki-desktop",
+    "crates/kiki-desktop-app",
     "crates/kiki-desktop-contracts",
     "crates/kiki-headless",
     "crates/kiki-test-util",
@@ -25,11 +26,15 @@ default-members = [
     "crates/kiki-tools",
     "crates/kiki-cli",
     "crates/kiki-desktop",
+    "crates/kiki-desktop-app",
     "crates/kiki-desktop-contracts",
     "crates/kiki-headless",
     "crates/kiki-test-util",
 ]
 resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
 
 [workspace.dependencies]
 kiki-desktop-contracts = { path = "crates/kiki-desktop-contracts" }

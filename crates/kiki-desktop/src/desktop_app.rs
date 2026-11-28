@@ -199,8 +199,10 @@ fn handle_presentation_menu(app: &AppHandle, event: tauri::menu::MenuEvent) {
     }
 }
 
-fn desktop_context(role: ApplicationRole) -> tauri::Context<tauri::Wry> {
-    let mut context = tauri::tauri_build_context!();
+type BuildContext = fn() -> tauri::Context<tauri::Wry>;
+
+fn desktop_context(role: ApplicationRole, build_context: BuildContext) -> tauri::Context<tauri::Wry> {
+    let mut context = build_context();
     let (identifier, title) = role.presentation();
     let config = context.config_mut();
     config.identifier = identifier.into();
@@ -269,14 +271,14 @@ fn show_shutdown_status(app: &AppHandle, status: ShutdownStatus) {
 }
 
 /// Runs the desktop application selected by the packaged executable target.
-pub fn run_desktop(target: &str) -> std::process::ExitCode {
+pub fn run_desktop_with_context(target: &str, build_context: BuildContext) -> std::process::ExitCode {
     let role = ApplicationRole::from_target(target);
     #[cfg(windows)]
     if let Some(code) = integration_cli::run_if_requested(role) {
         return std::process::ExitCode::from(code);
     }
     let result = match role {
-        Some(role) => run_product(role),
+        Some(role) => run_product(role, build_context),
         None => Err("unknown desktop application role".into()),
     };
     match result {
@@ -290,7 +292,10 @@ pub fn run_desktop(target: &str) -> std::process::ExitCode {
     }
 }
 
-fn run_product(role: ApplicationRole) -> Result<(), Box<dyn std::error::Error>> {
+fn run_product(
+    role: ApplicationRole,
+    build_context: BuildContext,
+) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(all(test, windows))]
     tests::native_child_stage("child-entry");
     #[cfg(all(test, windows))]
@@ -338,7 +343,7 @@ fn run_product(role: ApplicationRole) -> Result<(), Box<dyn std::error::Error>> 
         });
         wait.recv()?;
     }
-    let result = run_product_with_runtime(&runtime, role, args);
+    let result = run_product_with_runtime(&runtime, role, args, build_context);
     #[cfg(windows)]
     if result.is_err() {
         runtime.shutdown_background();
@@ -350,6 +355,7 @@ fn run_product_with_runtime(
     runtime: &tokio::runtime::Runtime,
     role: ApplicationRole,
     args: Vec<std::ffi::OsString>,
+    build_context: BuildContext,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let frontend = if role == ApplicationRole::Frontend {
         let Some(frontend) = FrontendLifecycle::admit(runtime, &args)? else {
@@ -381,7 +387,7 @@ fn run_product_with_runtime(
     #[cfg(windows)]
     let setup_failure_exit = setup_failure.clone();
     #[cfg(windows)]
-    let mut context = desktop_context(role);
+    let mut context = desktop_context(role, build_context);
     #[cfg(all(test, windows))]
     tests::configure_native_child_webviews(context.config_mut());
     #[cfg(windows)]
@@ -674,7 +680,7 @@ fn run_product_with_runtime(
         })
         .build({
             #[cfg(not(windows))]
-            let context = desktop_context(role);
+            let context = desktop_context(role, build_context);
             #[cfg(all(debug_assertions, windows))]
             log_native_startup_receipt(NativeStartupStage::Preconstruction, context.config());
             context

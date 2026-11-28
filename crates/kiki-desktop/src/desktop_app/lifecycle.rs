@@ -309,7 +309,7 @@ fn actual_lifecycle_fault_child() {
     if lifecycle_scenario().is_none() {
         return;
     }
-    match run_product(ApplicationRole::Integration) {
+    match run_product(ApplicationRole::Integration, build_tauri_context) {
         Ok(()) => std::process::exit(0),
         Err(error) => {
             eprintln!("{error}");
