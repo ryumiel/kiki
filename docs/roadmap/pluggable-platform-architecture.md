@@ -31,6 +31,11 @@ qualification, public-network hardening and release distribution remain separate
 work. A generalized plugin registry, marketplace, live Activity switching or
 client-side Training synchronization is not implied by this delivery.
 
+The planned [shared conversation](../specs/shared-rio-conversation.md) adds
+paired clients, explicit voice handoff and a shared activity selection. The
+Mac and iOS results above qualify the original routes. The shared service has
+its own [acceptance scenarios](../specs/shared-rio-conversation.md#acceptance-scenarios).
+
 The [roadmap index](README.md#delivery-sequencing) owns subsequent sequencing.
 Implementation details remain in code and its linked owners; issue status and
 review evidence remain in GitHub.

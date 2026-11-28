@@ -4,7 +4,12 @@
 [Wire profile](../../contracts/rio-voice-v3.json) ·
 [Shared test vectors](../../contracts/fixtures/rio-voice-v3.json)
 
-Kiki Rio, Frontend and Integration validate NDJSON messages by direction. Apply the
+This contract governs both clients as they migrate. The [standalone service](../../kiki-rio/README.md)
+currently exercises a General Conversation with a deterministic provider and a
+loopback test client. It accepts ordinary voice input. Turns with optional
+context or a reported interruption remain outside that implementation.
+
+Validate NDJSON messages by direction. Apply the
 profile limits to the encoded line including its newline, decoded PCM frames and
 complete utterance. Count decoded UTF-8 bytes for each prompt field.
 
@@ -44,8 +49,38 @@ A press after the client has sent `utterance_end` starts a new utterance with a 
 ID. End, rejection and connection loss discard the pending audio. End invalidates a
 late approval immediately.
 
-Integration labels buffered fallback with its recipient class. Rio rejects it before
-interrupting active direct input or an ongoing provider reply.
+Either client may include optional channel or recipient context in
+`utterance_start`. Context applies to that utterance alone. Discard it when
+the input is aborted. Integration labels buffered fallback with its recipient
+class. When direct input or a provider reply is active, Rio rejects the
+fallback without interrupting either one.
+
+## Provider and client migration requirements
+
+In either app, the user selects Start to open a conversation and End to close
+it. Start carries the initiating app’s optional prompts once. If the client
+sends End before receiving the new operation ID, it uses `operation_id: null`.
+Rio closes the operation, or succeeds if already idle. An explicit stale ID
+leaves the current operation open. Releasing PTT ends the utterance. Closing
+the app detaches the client.
+On reconnect, use Rio's current operation and next utterance ID. If Rio is
+idle, wait for the user to select Start. Never resubmit prompts,
+audio or commands during recovery.
+
+An interruption describes the previous output. Use `none` when there was no
+output to interrupt. For `position_estimated`, count response samples handed
+to device playback, excluding queued samples. Rio asks the provider to retain
+the heard prefix. For `position_unavailable`, remove just the interrupted
+assistant item. Earlier exchanges remain in the provider conversation.
+
+Block old audio before admitting the waiting utterance. Recover the local
+audio path first if old output could still play. Start one history-correction deadline once the old output has stopped and
+late frames can no longer play. Duplicate interruption reports keep the original
+deadline. A matching acknowledgment releases the waiting utterance once.
+If the deadline expires and the provider session is still usable, continue in
+that session and mark the correction unconfirmed. A late acknowledgment only updates its original output. Require
+a fresh Start only after unrecoverable provider session loss. Qualify these
+paths against both live providers during migration.
 
 ## Using the vectors
 

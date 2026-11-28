@@ -2,6 +2,26 @@
 
 This document defines the architectural boundaries and dependency rules for **Rio**.
 
+## Kiki Rio v3 and its clients
+
+The standalone [v3 service](../../kiki-rio/README.md) accepts one local client over loopback and uses a deterministic provider for
+General Conversation. The
+TypeScript service still supplies the supported product routes.
+
+In the shared-service design, Frontend is the general client and Integration
+is the specialized Windows DCS/VR client. Each owns its UI, devices, prompt
+preferences and local settings. Integration supplies current DCS readings
+through Core's state and query contracts. Rio uses those readings to answer
+the pilot's flight-status question. Frontend displays the answer. Rio
+owns conversation history, activity selection, provider sessions and shareable
+service settings. A module provider owns its state and command execution.
+
+Integration supplies the DCS activity. Rio hosts Flight Training. Each provider
+can advertise multiple capabilities on a connection and withdraw them
+independently. Clients can display commands from their advertised definitions. Each client
+must implement any specialized views it presents. See the [shared-service requirements](../specs/shared-rio-conversation.md)
+and [migration sequence](../roadmap/kiki-rio.md).
+
 ## Definition
 Rio is the orchestration layer of the system. It handles high-level intelligence,
 voice interaction, prompt construction, and best-effort intent recognition.

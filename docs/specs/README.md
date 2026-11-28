@@ -16,6 +16,7 @@ For system architecture, see [../arch/overview.md](../arch/overview.md). For con
 - [persona-boundaries.md](persona-boundaries.md) — persona goals, allowed style variation, and non-negotiable safety boundaries
 - [comms-intents.md](comms-intents.md) — comm intent and checklist spec entry point
 - [native-client-voice-session.md](native-client-voice-session.md) — intended Kiki desktop client mode, Start/End, PTT, ownership, playback, reconnect and action outcomes
+- [Shared Rio conversation](shared-rio-conversation.md) — how paired clients will share voice, select activities and recover on reconnect
 - [general-voice-chat.md](general-voice-chat.md) — intended same-Mac general voice conversation without Core, DCS, or action tools
 - [system-actions.md](system-actions.md) — system actions behavior spec
 

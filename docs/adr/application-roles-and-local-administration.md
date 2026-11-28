@@ -12,8 +12,15 @@ boundary without relocating Core domain rules or Rio conversations.
 Frontend owns presentation and explicit native client sessions. It never starts
 the DCS runtime. Integration embeds that runtime, owns runtime configuration and
 its independent settings window, and exposes a bounded local administration
-adapter. The same settings UI renders through the direct owner adapter or the
-Frontend local adapter. Rio remains a separate service and retains native
+adapter. The shipped transition UI renders Integration settings through either the
+direct owner adapter or the Frontend local adapter. Retire the Frontend editor
+and the path that forwards writable settings sessions and actions. Integration
+keeps its direct owner adapter. Each app edits its own settings. Both paired apps may edit
+the settings Rio owns. Only Integration edits cockpit device, binding and VR
+settings. The pilot can open Integration settings on the DCS PC with Frontend
+closed. The cockpit UI also provides conversation Start and End during migration.
+
+Rio remains a separate service and retains native
 provider credentials and conversation policy.
 
 The [application behavior](../specs/application-roles-and-lifecycle.md) owns roles,
@@ -59,11 +66,10 @@ preserve honest recovery claims.
 
 ## Consequences
 
-This is an approved target baseline. The application split, administration server,
-exclusive writer admission and lease cleanup are not yet implemented by these
-definitions. The current desktop bootstrap remains in place
-until its implementation changes. New definitions do not change the existing
-native-client or Core–Rio wire protocol.
+The Windows and macOS applications already have separate roles and a local
+administration path. Removing the Frontend write path preserves Integration's
+configuration and runtime ownership and can ship with the existing service. Existing
+native-client and Core–Rio contracts continue to govern the shipped routes.
 
 Implementers must verify platform endpoint protection, all writers and native
 mutation sites, operational bounds and resource cleanup. Failed feasibility or

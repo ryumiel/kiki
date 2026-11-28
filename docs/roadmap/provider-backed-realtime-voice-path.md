@@ -19,6 +19,13 @@ as the first native client for devices and presentation. Airbridge is not a
 delivery dependency.
 The shipped same-Mac composition implements that boundary while retaining existing local behavior.
 
+## Migration to the shared client protocol
+
+Use the existing provider paths as the behavioral baseline. The
+[Kiki Rio delivery roadmap](kiki-rio.md) sets the order for migrating clients and the criteria for switching the
+default. The keyless loopback test verifies audio transport. Live sessions
+with Grok and OpenAI still need qualification.
+
 ## Current Status
 
 The macOS preparation foundation provides provider-independent conversation control,
