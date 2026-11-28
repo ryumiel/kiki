@@ -2,8 +2,9 @@
 
 This standalone v3 service runs a keyless General Conversation exchange using a
 deterministic test provider. It listens on a loopback IP, accepts one active client,
-and returns fixed PCM for a completed input. TypeScript v2 in `../rio/` is still the
-default service.
+and returns fixed PCM for a completed input. The standalone executable can also
+select OpenAI explicitly for ordinary General turns. TypeScript v2 in `../rio/`
+is still the default service.
 
 ## Build and run
 
@@ -19,6 +20,18 @@ The process prints its bound address. Use a specific loopback port if a client n
 fixed endpoint. Ctrl+C closes the service.
 
 The built binary is `kiki-rio.exe` on Windows and `kiki-rio` on macOS.
+
+### OpenAI personal route
+
+Select `-provider openai` and set `RIO_CODEX_AUTH_PATH` to an explicit absolute
+private source as described by the [Rio personal-route recipe](../rio/README.md#personal-route-credential-recipe).
+The executable reads the selected source only when it admits a new Start. Wait
+for Start to report readiness before submitting audio. Reconnecting to the same
+operation does not repeat setup. End closes the provider session.
+
+Local synthetic HTTPS and WebSocket tests cover setup and ordinary voice turns.
+Live account qualification and provider history correction are still pending
+for this standalone path.
 
 ## Verify the first conversation
 

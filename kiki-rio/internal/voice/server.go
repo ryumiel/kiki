@@ -26,6 +26,7 @@ const (
 type serviceConfig struct {
 	immediate           *responderProvider
 	setup               func(context.Context, object) (streamingProvider, error)
+	setupTimeout        time.Duration
 	deadline            func() (<-chan time.Time, func())
 	beforeProviderWrite func(context.Context, providerActionID) bool
 	beforeProviderFact  func(context.Context, providerFact)
@@ -144,13 +145,15 @@ type pilotTurn struct {
 }
 
 type voiceOperation struct {
-	state    conversation
-	origin   *voiceAttachment
-	start    command
-	ctx      context.Context
-	cancel   context.CancelFunc
-	provider voiceProvider
-	writes   chan providerAction
+	state     conversation
+	origin    *voiceAttachment
+	start     command
+	ctx       context.Context
+	cancel    context.CancelFunc
+	setupCtx  context.Context
+	stopSetup context.CancelFunc
+	provider  voiceProvider
+	writes    chan providerAction
 }
 
 type generation struct {
@@ -219,11 +222,17 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 		if s.input != nil {
 			inputExpired = s.input.deadline
 		}
+		var setupExpired <-chan struct{}
+		if op := s.operation; op != nil && op.setupCtx != nil {
+			setupExpired = op.setupCtx.Done()
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-inputExpired:
 			s.expireInput()
+		case <-setupExpired:
+			s.setupFailed(s.operation)
 		case <-expired:
 			s.lose()
 		case item := <-s.events:
@@ -502,8 +511,10 @@ func (s *voiceService) start(p *voiceAttachment, c command, state conversation) 
 		s.state = state
 		return p.replyAndStatus(c, "ok", "operation_started")
 	}
+	setupCtx, stopSetup := context.WithTimeout(ctx, s.config.setupTimeout)
+	op.setupCtx, op.stopSetup = setupCtx, stopSetup
 	s.launch(func() {
-		provider, err := s.config.setup(ctx, state.prompts)
+		provider, err := s.config.setup(setupCtx, state.prompts)
 		if !s.post(s.ctx, setupResult{op, provider, err}) && provider != nil {
 			provider.close()
 		}
@@ -518,14 +529,14 @@ func (s *voiceService) setupFinished(e setupResult) {
 		}
 		return
 	}
-	p := s.current
-	if e.err != nil || e.provider == nil {
-		e.operation.provider = e.provider
-		s.end()
-		s.setupStatus(e.operation, p, "not_ready", "provider_unavailable")
+	op := e.operation
+	if e.err != nil || e.provider == nil || setupExpiredAt(op.setupCtx, time.Now()) {
+		op.provider = e.provider
+		s.setupFailed(op)
 		return
 	}
-	op := e.operation
+	op.stopSetup()
+	op.setupCtx, op.stopSetup = nil, nil
 	op.provider = e.provider
 	s.state = op.state
 	op.writes = make(chan providerAction, providerQueueSize)
@@ -536,7 +547,18 @@ func (s *voiceService) setupFinished(e setupResult) {
 			s.post(op.ctx, providerFailure{operation: op})
 		}
 	})
-	s.setupStatus(op, p, "ok", "operation_started")
+	s.setupStatus(op, s.current, "ok", "operation_started")
+}
+
+func setupExpiredAt(ctx context.Context, now time.Time) bool {
+	deadline, bounded := ctx.Deadline()
+	return ctx.Err() != nil || (bounded && !now.Before(deadline))
+}
+
+func (s *voiceService) setupFailed(op *voiceOperation) {
+	p := s.current
+	s.end()
+	s.setupStatus(op, p, "not_ready", "provider_unavailable")
 }
 
 func (s *voiceService) setupStatus(op *voiceOperation, p *voiceAttachment, result, reason string) {
@@ -572,6 +594,9 @@ func (s *voiceService) end() {
 	s.state = conversation{}
 	if op == nil {
 		return
+	}
+	if op.stopSetup != nil {
+		op.stopSetup()
 	}
 	op.cancel()
 	if op.provider != nil {

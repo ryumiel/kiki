@@ -5,9 +5,10 @@
 [Shared test vectors](../../contracts/fixtures/rio-voice-v3.json)
 
 This contract governs both clients as they migrate. The [standalone service](../../kiki-rio/README.md)
-currently exercises a General Conversation with a deterministic provider and a
-loopback test client. It accepts ordinary voice input. Turns with optional
-context or a reported interruption remain outside that implementation.
+accepts ordinary General voice input on loopback with a keyless deterministic
+default or an explicit OpenAI personal provider selection. Local synthetic
+tests exercise ordinary turns. Live OpenAI qualification and turns with optional
+context or a reported interruption remain outside the current implementation evidence.
 
 Validate NDJSON messages by direction. Apply the
 profile limits to the encoded line including its newline, decoded PCM frames and

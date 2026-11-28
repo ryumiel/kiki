@@ -33,10 +33,9 @@ func serveRealtime(ctx context.Context, ln net.Listener, connect realtimeConnect
 
 func realtimeServiceConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func())) serviceConfig {
 	return serviceConfig{
-		deadline: deadline,
+		deadline:     deadline,
+		setupTimeout: realtimeSetupTimeout,
 		setup: func(ctx context.Context, prompts object) (streamingProvider, error) {
-			ctx, cancel := context.WithTimeout(ctx, realtimeSetupTimeout)
-			defer cancel()
 			conn, err := connect(ctx, prompts)
 			if err != nil {
 				if conn != nil {

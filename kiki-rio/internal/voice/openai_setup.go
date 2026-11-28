@@ -1,0 +1,233 @@
+package voice
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/coder/websocket"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	personalModel         = "gpt-realtime-2.1"
+	personalMintURL       = "https://api.openai.com/v1/realtime/client_secrets"
+	personalRealtimeURL   = "wss://api.openai.com/v1/realtime?model=" + personalModel
+	personalTranscription = "gpt-4o-mini-transcribe"
+	personalVoice         = "marin"
+	personalRate          = 24000
+)
+
+const generalInstructions = `You are Kiki, a general conversation companion.
+Keep responses brief and use English for push-to-talk conversation.
+You have no action tools or access to live cockpit state.
+Do not claim to perform external actions or access live systems.`
+
+var errPersonalSetup = errors.New("openai personal setup failed")
+
+// ServeOpenAI reads the selected source only for a new operation that the
+// common standalone service owner admits.
+func ServeOpenAI(ctx context.Context, ln net.Listener, authPath string) error {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DisableKeepAlives = true
+	defer transport.CloseIdleConnections()
+	setup := newPersonalSetup(authPath, readPlatformPersonalSource, transport, time.Now)
+	return serveRealtime(ctx, ln, setup.connect, nil)
+}
+
+type personalSetup struct {
+	authPath string
+	source   personalSource
+	client   *http.Client
+	now      func() time.Time
+}
+
+func newPersonalSetup(path string, read sourceReader, transport http.RoundTripper, now func() time.Time) personalSetup {
+	return personalSetup{
+		authPath: path,
+		source:   personalSource{read: read, slot: make(chan struct{}, 1)},
+		client: &http.Client{
+			Transport:     transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		now: now,
+	}
+}
+
+type ephemeralCredential struct {
+	Value   string  `json:"value"`
+	Expires float64 `json:"expires_at"`
+}
+
+func (e ephemeralCredential) eligible(now time.Time) bool {
+	if len(e.Value) == 0 || len(e.Value) > maxPersonalTokenBytes {
+		return false
+	}
+	for _, c := range e.Value {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			c == 0x60 || strings.ContainsRune("!#$%&'*+.^_|~-", c)) {
+			return false
+		}
+	}
+	seconds := float64(now.Unix()) + float64(now.Nanosecond())/1e9
+	return e.Expires <= 100_000_000_000 && e.Expires-seconds >= 10
+}
+
+func (s personalSetup) mint(ctx context.Context, access string) (ephemeralCredential, error) {
+	var credential ephemeralCredential
+	if setupExpiredAt(ctx, time.Now()) {
+		return credential, errPersonalSetup
+	}
+	body := strings.NewReader(`{"session":{"type":"realtime","model":"` + personalModel + `"}}`)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, personalMintURL, body)
+	if err != nil {
+		return credential, errPersonalSetup
+	}
+	req.Header.Set("Authorization", "Bearer "+access)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return credential, errPersonalSetup
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(resp.Header.Values("Location")) != 0 {
+		return credential, errPersonalSetup
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxLine+1))
+	if err != nil || len(raw) > maxLine || !utf8.Valid(raw) {
+		return credential, errPersonalSetup
+	}
+	var shape map[string]json.RawMessage
+	if json.Unmarshal(raw, &shape) != nil {
+		return credential, errPersonalSetup
+	}
+	// The v2 route accepts a nested credential when client_secret is an object.
+	if nested := shape["client_secret"]; len(nested) > 0 && nested[0] == '{' {
+		raw = nested
+	}
+	if json.Unmarshal(raw, &credential) != nil || !credential.eligible(s.now()) {
+		return ephemeralCredential{}, errPersonalSetup
+	}
+	return credential, nil
+}
+
+type personalAudioFormat struct {
+	Type string `json:"type"`
+	Rate int    `json:"rate"`
+}
+
+type personalInputConfig struct {
+	Format        personalAudioFormat `json:"format"`
+	Turn          json.RawMessage     `json:"turn_detection"`
+	Transcription struct {
+		Model string `json:"model"`
+	} `json:"transcription"`
+}
+
+type personalOutputConfig struct {
+	Format personalAudioFormat `json:"format"`
+	Voice  string              `json:"voice"`
+}
+
+type personalSessionConfig struct {
+	Type         string            `json:"type"`
+	Model        string            `json:"model"`
+	Instructions string            `json:"instructions"`
+	Tools        []json.RawMessage `json:"tools"`
+	Audio        struct {
+		Input  personalInputConfig  `json:"input"`
+		Output personalOutputConfig `json:"output"`
+	} `json:"audio"`
+}
+
+func expectedPersonalSession(prompts object) personalSessionConfig {
+	instructions := generalInstructions
+	if profile, _ := prompts["user_profile"].(string); profile != "" {
+		instructions += "\n\nUser profile:\n" + profile
+	}
+	if persona, _ := prompts["ai_persona"].(string); persona != "" {
+		instructions += "\n\nAI persona:\n" + persona
+	}
+	cfg := personalSessionConfig{
+		Type: "realtime", Model: personalModel, Instructions: instructions,
+		Tools: []json.RawMessage{},
+	}
+	format := personalAudioFormat{Type: "audio/pcm", Rate: personalRate}
+	cfg.Audio.Input.Format = format
+	cfg.Audio.Input.Turn = json.RawMessage("null")
+	cfg.Audio.Input.Transcription.Model = personalTranscription
+	cfg.Audio.Output = personalOutputConfig{Format: format, Voice: personalVoice}
+	return cfg
+}
+
+func (a personalSessionConfig) matches(b personalSessionConfig) bool {
+	return a.Type == b.Type && a.Model == b.Model && a.Instructions == b.Instructions &&
+		a.Tools != nil && len(a.Tools) == 0 && a.Audio.Input.Format == b.Audio.Input.Format &&
+		bytes.Equal(bytes.TrimSpace(a.Audio.Input.Turn), b.Audio.Input.Turn) &&
+		a.Audio.Input.Transcription == b.Audio.Input.Transcription && a.Audio.Output == b.Audio.Output
+}
+
+func configurePersonalSession(ctx context.Context, conn *websocket.Conn, expected personalSessionConfig) error {
+	conn.SetReadLimit(maxLine)
+	update, err := json.Marshal(object{"type": "session.update", "session": expected})
+	if err != nil || setupExpiredAt(ctx, time.Now()) {
+		return errPersonalSetup
+	}
+	if conn.Write(ctx, websocket.MessageText, update) != nil {
+		return errPersonalSetup
+	}
+	for !setupExpiredAt(ctx, time.Now()) {
+		kind, raw, err := conn.Read(ctx)
+		if err != nil || kind != websocket.MessageText || !utf8.Valid(raw) {
+			return errPersonalSetup
+		}
+		var event struct {
+			Type    string                `json:"type"`
+			Session personalSessionConfig `json:"session"`
+		}
+		if json.Unmarshal(raw, &event) != nil {
+			return errPersonalSetup
+		}
+		switch event.Type {
+		case "session.created":
+			continue
+		case "session.updated":
+			if event.Session.matches(expected) && !setupExpiredAt(ctx, time.Now()) {
+				return nil
+			}
+		}
+		return errPersonalSetup
+	}
+	return errPersonalSetup
+}
+
+func (s personalSetup) connect(ctx context.Context, prompts object) (*websocket.Conn, error) {
+	access, err := s.source.load(ctx, s.authPath)
+	if err != nil {
+		return nil, errPersonalSetup
+	}
+	credential, err := s.mint(ctx, access)
+	if err != nil || setupExpiredAt(ctx, time.Now()) || !credential.eligible(s.now()) {
+		return nil, errPersonalSetup
+	}
+	protocols := []string{"realtime", "openai-insecure-api-key." + credential.Value}
+	conn, resp, err := websocket.Dial(ctx, personalRealtimeURL, &websocket.DialOptions{
+		HTTPClient: s.client, Subprotocols: protocols, CompressionMode: websocket.CompressionDisabled,
+	})
+	if err != nil {
+		return nil, errPersonalSetup
+	}
+	selected := resp.Header.Values("Sec-WebSocket-Protocol")
+	if len(selected) != 1 || (selected[0] != protocols[0] && selected[0] != protocols[1]) ||
+		configurePersonalSession(ctx, conn, expectedPersonalSession(prompts)) != nil {
+		conn.CloseNow()
+		return nil, errPersonalSetup
+	}
+	return conn, nil
+}
