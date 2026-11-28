@@ -3,6 +3,15 @@
 > **Status:** Active follow-through
 > **Affected areas:** `desktop/`, `crates/kiki-desktop/`, `crates/kiki-api/`, `crates/kiki-runtime/`, `contracts/`
 
+## Transition to Rio clients
+
+The current embedded Integration settings editor is a migration baseline.
+In the target UI, each app edits its own settings. Integration keeps cockpit
+controls, local diagnostics and live telemetry. Frontend shows flight-status
+answers from Rio and owns full conversation history, export and the offline
+Phrasebook. Preserve affected behavior before retiring old destinations.
+See the [Kiki Rio delivery sequence](kiki-rio.md).
+
 ## Goal
 
 Reorganize the desktop UI from a data-category-driven layout into a pilot-workflow-driven layout

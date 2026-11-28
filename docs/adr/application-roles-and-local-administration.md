@@ -12,8 +12,12 @@ boundary without relocating Core domain rules or Rio conversations.
 Frontend owns presentation and explicit native client sessions. It never starts
 the DCS runtime. Integration embeds that runtime, owns runtime configuration and
 its independent settings window, and exposes a bounded local administration
-adapter. The same settings UI renders through the direct owner adapter or the
-Frontend local adapter. Rio remains a separate service and retains native
+adapter. The shipped transition UI renders Integration settings through either the
+direct owner adapter or the Frontend local adapter. As the clients migrate,
+retire the embedded editor. Each app edits its own settings. Both paired apps
+may edit Rio-owned settings through Rio, while Integration remains the sole
+editor of cockpit devices, bindings and VR settings. This boundary lets a VR
+pilot configure the DCS PC with Frontend closed. Rio remains a separate service and retains native
 provider credentials and conversation policy.
 
 The [application behavior](../specs/application-roles-and-lifecycle.md) owns roles,

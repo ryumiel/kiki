@@ -222,6 +222,11 @@ dependency is identified.
 
 ## Delivery Sequencing
 
+The [Kiki Rio delivery roadmap](kiki-rio.md) starts from the verified keyless
+v3 exchange. Qualify providers, Integration and Frontend in that order before
+switching the default. Paired multi-client operation follows that cutover.
+
+
 Mac-local General, the first local naval Radio Training drill, and foreground
 iOS access over a trusted LAN are qualified. The shared TCP path includes Mac
 protocol conformance, physical voice journeys, and explicit recovery; the
@@ -273,9 +278,9 @@ preservation tests and the software follow-up's ordinary-overlay continuity evid
 its original attribution. Native retirement and state restoration were confirmed separately.
 This accepted evidence does not establish a separate ordinary-overlay physical observation,
 through-lens optical quality or subjective tracking quality.
-Final verification (C) remains the next gate. It covers physical DCS hardware
-and operational parity, including existing VR behavior, and physical Apple voice and observation
-behavior. The old
+The [Windows cockpit closeout](https://github.com/ryumiel/kiki/issues/529)
+records the accepted DCS parity baseline. Final verification (C) still needs
+affected Apple build evidence and the UI transition closeout. The old
 runtime UI narrows after parity is verified. Physical macOS window focus and presentation still
 require verification by the macOS presentation owner. See the [macOS lifecycle evidence](../getting-started.md#macos-frontend-and-integration-lifecycle)
 and [platform qualification scope](../getting-started.md#platform-qualification-scope).

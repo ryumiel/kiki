@@ -47,6 +47,27 @@ late approval immediately.
 Integration labels buffered fallback with its recipient class. Rio rejects it before
 interrupting active direct input or an ongoing provider reply.
 
+## Provider and client migration requirements
+
+Both apps explicitly Start and End. PTT release ends the utterance. App exit
+detaches the client. On reconnect, use Rio's current operation and next
+utterance ID; wait for explicit Start if Rio is idle. Never resubmit prompts,
+audio or commands during recovery.
+
+An interruption describes the previous output. Use `none` when there was no
+output to interrupt. For `position_estimated`, count response samples handed
+to device playback, excluding queued samples. Rio asks the provider to retain
+the heard prefix. For `position_unavailable`, remove just the interrupted
+assistant item. Earlier exchanges remain in the provider conversation.
+
+Block old audio before admitting the waiting utterance. Recover the local
+audio path first if old output could still play. Use one deadline per history
+correction. A matching acknowledgment releases the waiting utterance once.
+At expiry, continue in the same usable provider session and mark correction
+unconfirmed. A late acknowledgment only updates its original output. Require
+a fresh Start only after unrecoverable provider session loss. Qualify these
+paths against both live providers during migration.
+
 ## Using the vectors
 
 Each scenario starts independently from its stated operation and media state. For each

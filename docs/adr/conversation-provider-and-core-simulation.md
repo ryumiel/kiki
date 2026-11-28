@@ -15,6 +15,13 @@ contract authority defined by [ADR-020](contract-source-of-truth.md).
 
 ## Decision
 
+Implement v3 in the independent Go module at `kiki-rio/` in the existing
+monorepo. Its executable is `kiki-rio` (Windows: `kiki-rio.exe`). Keep the
+TypeScript implementation in `rio/` on v2 while clients migrate. The separate
+executable lets both clients qualify against v3 while their working provider
+paths remain available. Extending v2 in place would couple those migrations.
+Both implementations retain the repository's shared contract ownership.
+
 Rio implements the Host role and owns the logical conversation and the OpenAI
 Realtime provider session directly,
 including provider authentication, wire events, response creation, recovery and

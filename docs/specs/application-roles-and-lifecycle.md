@@ -1,6 +1,11 @@
 # Application roles, settings and lifecycle
 
-> **Status:** Approved intended behavior; implementation pending.
+This specification describes the A/B application split and its transitional
+local administration UI. The Windows and macOS baseline includes an embedded
+Integration settings editor. During final UI migration, Frontend drops that
+editor and direct telemetry views. Integration keeps its own settings and
+diagnostics. The [shared conversation spec](shared-rio-conversation.md)
+defines the subsequent paired-service behavior.
 
 ## Purpose and scope
 
