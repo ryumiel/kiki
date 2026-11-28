@@ -242,6 +242,68 @@ func TestInterruptionRetiredPlaybackRetention(t *testing.T) {
 	}
 }
 
+func TestRealtimeInterruptionConfirmsLateWriteAcrossReadiness(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	observations := make(chan correctionObservation, 12)
+	readinessRevoked := make(chan struct{}, 1)
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &firstWriteListener{
+			Listener: ln, entered: entered, release: release, afterWrite: true,
+			match: func(frame []byte) bool {
+				return bytes.Contains(frame, []byte(`"type":"output_audio"`)) &&
+					bytes.Contains(frame, []byte(`"output_id":1,`))
+			},
+		}
+	}, nil, func(c *serviceConfig) {
+		c.observeCorrection = func(v correctionObservation) { observations <- v }
+		c.afterVoiceCommand = func(cmd command) {
+			if cmd.kind == "media_ready" && cmd.data["ready"] == false {
+				readinessRevoked <- struct{}{}
+			}
+		}
+	})
+	t.Cleanup(resume)
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	startAnswer(f, p, op)
+	f.provider(responsePCM("r1", testPCM(48, 7)))
+	p.status(op, false, true)
+	audio := p.read("output_audio")
+	waitSignal(t, f.ctx, entered)
+	f.provider(responsePartDone("r1"))
+	f.provider(responseTerminal("r1"))
+	f.wsBarrier()
+
+	stopPlayback(p, op, estimatedStop(audio["output_id"], 24))
+	awaitCorrection(f, observations, func(v correctionObservation) bool { return !v.fenced })
+	p.send(object{"type": "media_ready", "request_id": 6, "ready": false})
+	waitSignal(t, f.ctx, readinessRevoked)
+	resume()
+	// This reply is behind both writer fences. No retired output_done may
+	// reach the client after readiness was cleared.
+	p.reply(6)
+	p.status(op, false, false)
+	p.send(object{"type": "media_ready", "request_id": 7, "ready": true})
+	p.reply(7)
+	p.status(op, false, false)
+	for _, state := range []string{"playing", "complete"} {
+		p.send(object{"type": "playback", "operation_id": op, "output_id": audio["output_id"],
+			"played_samples": 48, "state": state})
+		heartbeat(p)
+	}
+	f.noCreate()
+	pcm := testPCM(31, 23)
+	sendTurn(p, op, 8, 2, pcm)
+	token := f.create(pcm)
+	p.reply(9)
+	finishEmptyResponse(f, p, op, "successor-after-ready", token)
+	f.wsBarrier()
+	heartbeat(p)
+	f.noCreate()
+}
+
 func TestRealtimeInterruptionExactEdits(t *testing.T) {
 	for _, tc := range []struct {
 		name          string

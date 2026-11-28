@@ -51,7 +51,8 @@ func Serve(ctx context.Context, ln net.Listener, respond Responder) error {
 }
 
 type deliveryEpoch struct {
-	revoked atomic.Bool
+	revoked         atomic.Bool
+	retiredPlayback *pendingPlaybackPublication // service owner only
 }
 
 type deliveryItem struct {
@@ -297,6 +298,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 				delete(s.retiring, e.peer)
 				for epoch, peer := range s.fences {
 					if peer == e.peer {
+						epoch.retiredPlayback = nil
 						delete(s.fences, epoch)
 					}
 				}
@@ -304,7 +306,9 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 					s.config.writerSettled(e.peer.conn)
 				}
 			case writerFence:
+				peer := s.fences[e.epoch]
 				delete(s.fences, e.epoch)
+				s.settlePlaybackPublication(peer, e.epoch)
 				s.interruptionFenced(e.epoch)
 			case writerFinal:
 				if p := s.current; p == e.peer && p.delivery == e.state && p.output != 0 && e.state.drainPending {

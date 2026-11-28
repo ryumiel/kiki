@@ -44,6 +44,18 @@ type outputCorrection struct {
 	stopTimer                                                 func()
 }
 
+type pendingPlaybackPublication struct {
+	operation *voiceOperation
+	delivery  *deliveryState
+	output    int
+}
+
+func (p *pendingPlaybackPublication) written() bool {
+	p.delivery.frames.Lock()
+	defer p.delivery.frames.Unlock()
+	return p.delivery.sent > 0
+}
+
 type stopReport struct {
 	output  int
 	samples int
@@ -81,14 +93,13 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 		if slices.Contains(state.retiredPlayback, output) {
 			return true, nil
 		}
-		old := state.current
-		if old == nil || old.origin != p || output != old.output {
-			return false, nil
+		for epoch, peer := range s.fences {
+			pending := epoch.retiredPlayback
+			if peer == p && pending != nil && pending.operation == op && pending.output == output {
+				return pending.written(), nil
+			}
 		}
-		old.delivery.frames.Lock()
-		published := old.delivery.sent > 0
-		old.delivery.frames.Unlock()
-		return published, nil
+		return false, nil
 	}
 	m := c.data["interruption"].(map[string]any)
 	if start && m["kind"] == "none" && !state.blocksInput() {
@@ -170,9 +181,14 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	// The writer cannot claim the next queued PCM frame after this report wins.
 	p.epoch.revoked.Store(true)
 	published := delivery.sent > 0
+	inFlight := delivery.inFlightEnd > 0
 	delivery.frames.Unlock()
 	if published {
 		state.rememberRetiredPlayback(p.output)
+	} else if inFlight {
+		// Keep only a candidate until the writer records a successful frame.
+		// Readiness changes can discard the correction before this fence.
+		p.epoch.retiredPlayback = &pendingPlaybackPublication{operation: op, delivery: delivery, output: p.output}
 	}
 	correction := &outputCorrection{
 		origin: p, epoch: p.epoch, delivery: delivery, output: p.output,
@@ -208,6 +224,14 @@ func (state *interruptionState) rememberRetiredPlayback(output int) {
 	state.retiredPlayback = append(ids, output)
 }
 
+func (s *voiceService) settlePlaybackPublication(peer *voiceAttachment, epoch *deliveryEpoch) {
+	pending := epoch.retiredPlayback
+	epoch.retiredPlayback = nil
+	if pending != nil && peer != nil && peer == s.current && pending.operation == s.operation && pending.written() {
+		pending.operation.interrupt.rememberRetiredPlayback(pending.output)
+	}
+}
+
 func (state *interruptionState) blocksInput() bool {
 	return state.waiting != nil || state.needsHealth || len(state.writes) != 0 ||
 		(state.current != nil && !state.current.consumed)
@@ -238,8 +262,7 @@ func (s *voiceService) interruptionFenced(epoch *deliveryEpoch) {
 	if s.operation == nil {
 		return
 	}
-	state := &s.operation.interrupt
-	c := state.current
+	c := s.operation.interrupt.current
 	if c == nil || c.epoch != epoch || c.origin != s.current {
 		return
 	}
@@ -251,9 +274,6 @@ func (s *voiceService) interruptionFenced(epoch *deliveryEpoch) {
 	if !c.report.delete && c.report.samples > sent {
 		s.detach(c.origin)
 		return
-	}
-	if sent > 0 {
-		state.rememberRetiredPlayback(c.output)
 	}
 	now := s.config.correctionNow
 	if now == nil {

@@ -442,15 +442,25 @@ func TestRealtimeMissingPartAbortsBeforeIdle(t *testing.T) {
 type gatedWrite struct {
 	match func([]byte) bool
 	net.Conn
-	entered chan struct{}
-	release chan struct{}
+	entered    chan struct{}
+	release    chan struct{}
+	afterWrite bool
 }
 
 func (c *gatedWrite) Write(b []byte) (int, error) {
-	if c.match(b) {
-		close(c.entered)
-		<-c.release
+	if !c.match(b) {
+		return c.Conn.Write(b)
 	}
+	if c.afterWrite {
+		n, err := c.Conn.Write(b)
+		if err == nil && n == len(b) {
+			close(c.entered)
+			<-c.release
+		}
+		return n, err
+	}
+	close(c.entered)
+	<-c.release
 	return c.Conn.Write(b)
 }
 
@@ -458,6 +468,7 @@ type firstWriteListener struct {
 	match func([]byte) bool
 	net.Listener
 	first            bool
+	afterWrite       bool
 	entered, release chan struct{}
 }
 
@@ -471,7 +482,7 @@ func (l *firstWriteListener) Accept() (net.Conn, error) {
 				return bytes.Contains(b, []byte(`"request_id":5`)) && bytes.Contains(b, []byte(`"type":"reply"`))
 			}
 		}
-		return &gatedWrite{Conn: c, entered: l.entered, release: l.release, match: match}, nil
+		return &gatedWrite{Conn: c, entered: l.entered, release: l.release, match: match, afterWrite: l.afterWrite}, nil
 	}
 	return c, err
 }
