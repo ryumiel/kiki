@@ -24,6 +24,9 @@ Related process docs:
 - [CONTRIBUTING.md](../../CONTRIBUTING.md) — commit and PR policy
 - [documentation-checklists.md](documentation-checklists.md) — doc-update triggers
 - [Getting started](../getting-started.md#running-tests) — test guidance; [package.json](../../package.json) owns the full root script list
+- For test changes, identify the regression each assertion can observe and check
+  whether shared fixtures or reused outputs preserve that guarantee. See the
+  [Testing Guideline](testing-guideline.md).
 
 ---
 

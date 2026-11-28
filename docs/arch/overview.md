@@ -1,7 +1,7 @@
 # System Architecture Overview
 
 > **Status:** Living document reflecting current implementation state.
-> **Last Updated:** September 14, 2026
+> **Last Updated:** November 28, 2026
 
 This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Kiki".
 
@@ -49,7 +49,9 @@ Selected crates with cross-module architectural significance:
 | `kiki-dcs` | DCS-BIOS, DCS Lua, and VAICOM domain adapters and protocol types | `kiki-core` |
 | `kiki-speech` | Speech actor, grammars, recipient resolution, recognizer orchestration | `kiki-core` |
 | `kiki-runtime` | Runtime supervisor: ingest tasks, audio, PTT, bridge, settings, overlay bootstrap | `kiki-core`, `kiki-dcs`, `kiki-speech`, `kiki-api`, `kiki-vr` (Windows) |
-| `kiki-desktop` (Tauri) | Desktop Frontend and Integration; client-only iOS library entry | Desktop: `kiki-runtime`, `kiki-core`, `kiki-tools`, `kiki-vr` (Windows); iOS: Tauri and shared client codec/worker |
+| `kiki-desktop` (Tauri) | Product entrypoints, generated Tauri context and package inputs, client-only iOS library entry | Desktop: `kiki-desktop-app`, `kiki-runtime`, `kiki-tools`; iOS: Tauri and shared client codec/worker |
+| `kiki-desktop-app` | Shared non-iOS application assembly in a private Rust library | `kiki-desktop-contracts`, `kiki-runtime`, Tauri |
+| `kiki-desktop-contracts` | Rust types shared by the Desktop app and the TypeScript binding exporter | Serde, optional `ts-rs` for type export |
 | `kiki-headless` | Headless binary — full runtime without desktop UI | `kiki-runtime`, `kiki-core` |
 | `kiki-vr` | VR overlay handle, bridge, settings, profiles | `kiki-core`, `kiki-vr-compositor` |
 | `kiki-vr-compositor` | Atlas rendering, zone layout, shared memory | None |
@@ -58,7 +60,12 @@ Selected crates with cross-module architectural significance:
 
 `kiki-runtime` defaults to the `audio-hardware`, `gamepad`, and `vosk-recognition` feature set so reduced builds can compile without local device backends when needed.
 
+See [Rust Build and Crate Boundaries](../guidelines/rust-build-and-crate-boundaries.md)
+for deciding when to split a crate and verifying the affected build paths.
+
 ### Crate Dependency Graph
+
+Arrows point from each non-iOS consumer to selected direct dependencies.
 
 ```mermaid
 flowchart TD
@@ -71,6 +78,8 @@ flowchart TD
 
     KR[kiki-runtime]
     KDESK[kiki-desktop]
+    KAPP[kiki-desktop-app]
+    KCONTRACTS[kiki-desktop-contracts]
     KHEAD[kiki-headless]
     KCLI[kiki-cli]
     KTOOLS[kiki-tools]
@@ -88,10 +97,14 @@ flowchart TD
     KR --> KVR
 
     KDESK --> KR
+    KDESK --> KAPP
+    KDESK --> KCONTRACTS
+    KAPP --> KR
+    KAPP --> KCONTRACTS
+    KAPP --> KC
+    KAPP --> KTOOLS
+    KAPP --> KVR
     KDESK --> KC
-    KDESK --> KD
-    KDESK --> KS
-    KDESK --> KA
     KDESK --> KVR
 
     KHEAD --> KR

@@ -132,3 +132,7 @@ or manual implementation suffice?
 For audit findings, transitive advisories, temporary ignores, and `Cargo.lock`
 review expectations, use the
 [Dependency Audit Guideline](dependency-audit-guideline.md).
+
+For a crate split or feature change, check which consumers need each dependency
+and which product or test build verifies the new boundary. Check build-time
+claims against the affected command. See [Rust Build and Crate Boundaries](rust-build-and-crate-boundaries.md).

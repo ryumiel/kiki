@@ -18,4 +18,6 @@ Bucket index for `docs/guidelines/`: reusable engineering and documentation rule
 | [review-rust.md](review-rust.md) | Rust-specific review checks |
 | [review-typescript.md](review-typescript.md) | TypeScript-specific review checks |
 | [roadmap-item-template.md](roadmap-item-template.md) | Roadmap item template |
+| [rust-build-and-crate-boundaries.md](rust-build-and-crate-boundaries.md) | Crate boundaries, dependency and feature reviews, build verification, and timing comparisons |
 | [tech-debt-template.md](tech-debt-template.md) | Tech debt entry template |
+| [testing-guideline.md](testing-guideline.md) | Test design, responsibilities, fixtures, and Rust test placement |
