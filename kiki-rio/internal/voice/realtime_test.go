@@ -230,7 +230,7 @@ func responsePartDone(id string) object {
 	return object{"type": "response.output_audio.done", "response_id": id, "item_id": "assistant-" + id, "content_index": 0}
 }
 func responseTerminal(id string) object {
-	return object{"type": "response.done", "response": object{"id": id, "status": "completed", "output": []object{{"id": "assistant-" + id, "type": "message", "role": "assistant", "content": []object{{"type": "output_audio"}}}}}}
+	return object{"type": "response.done", "response": object{"id": id, "status": "completed", "output": []object{{"id": "assistant-" + id, "type": "message", "role": "assistant", "status": "completed", "content": []object{{"type": "output_audio", "transcript": ""}}}}}}
 }
 
 func testPCM(n, step int) []byte {
@@ -624,6 +624,9 @@ func TestRealtimeNoAudioRequiresExplicitValidOutput(t *testing.T) {
 		{name: "missing"},
 		{name: "null", present: true},
 		{name: "malformed", present: true, output: []object{{}}},
+		{name: "unfinished-text", present: true, output: []object{{"id": "a1", "type": "message", "role": "assistant", "status": "in_progress", "content": []object{{"type": "output_text", "text": "partial"}}}}},
+		{name: "missing-text", present: true, output: []object{{"id": "a1", "type": "message", "role": "assistant", "status": "completed", "content": []object{{"type": "output_text"}}}}},
+		{name: "missing-transcript", present: true, output: []object{{"id": "a1", "type": "message", "role": "assistant", "status": "completed", "content": []object{{"type": "output_audio"}}}}},
 		{name: "empty", present: true, output: []object{}, valid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -726,4 +729,77 @@ func TestRealtimeProviderLossBeforeReplacementHello(t *testing.T) {
 	p.read("hello_reply")
 	p.status(nil, false, false)
 	heartbeat(p)
+}
+
+func TestRealtimeProviderLossAfterWrittenFinalDoesNotAbort(t *testing.T) {
+	f := newRealtimeFixture(t, nil)
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	pcm := testPCM(9, 23)
+	sendTurn(p, op, 4, 1, pcm)
+	p.reply(5)
+	f.provider(responseCreated("r1", f.create(pcm)))
+	f.provider(responsePCM("r1", pcm))
+	p.status(op, false, true)
+	id := p.read("output_audio")["output_id"]
+	f.provider(responsePartDone("r1"))
+	f.provider(responseTerminal("r1"))
+	if done := p.read("output_done"); done["output_id"] != id {
+		t.Fatal(done)
+	}
+	f.provider(object{"type": "error"})
+	// No abort follows an already delivered final, even before device drain.
+	p.status(nil, false, false)
+	heartbeat(p)
+}
+
+func TestRealtimeEarlyDrainWaitsForFinalWrite(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	f := newRealtimeFixture(t, func(ln net.Listener) net.Listener {
+		return &firstWriteListener{Listener: ln, entered: entered, release: release, match: func(b []byte) bool {
+			return bytes.Contains(b, []byte(`"type":"output_done"`))
+		}}
+	})
+	t.Cleanup(free)
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	pcm := testPCM(9, 31)
+	sendTurn(p, op, 4, 1, pcm)
+	p.reply(5)
+	f.provider(responseCreated("r1", f.create(pcm)))
+	f.provider(responsePCM("r1", pcm))
+	p.status(op, false, true)
+	id := p.read("output_audio")["output_id"]
+	f.provider(responsePartDone("r1"))
+	f.provider(responseTerminal("r1"))
+	select {
+	case <-entered:
+	case <-f.ctx.Done():
+		t.Fatal("final write did not start")
+	}
+	p.send(object{"type": "playback", "operation_id": op, "output_id": id, "state": "complete", "played_samples": len(pcm) / 2})
+	p.send(object{"type": "utterance_start", "request_id": 6, "operation_id": op, "utterance_id": 2, "interruption": object{"kind": "none"}})
+	// The write is held. Sending a later WebSocket control frame also
+	// verifies that upstream remains responsive while the device writer is held.
+	f.wsBarrier()
+	select {
+	case m := <-f.commands:
+		t.Fatalf("premature provider command: %v", m)
+	case <-time.After(35 * time.Millisecond):
+	}
+	free()
+	if final := p.read("output_done"); final["output_id"] != id {
+		t.Fatal(final)
+	}
+	if reply := p.read("reply"); reply["result"] != "busy" || reply["request_id"] != float64(6) {
+		t.Fatal(reply)
+	}
+	p.status(op, false, false)
+	sendTurn(p, op, 7, 2, pcm)
+	p.reply(8)
+	f.create(pcm)
+	f.noCreate()
 }

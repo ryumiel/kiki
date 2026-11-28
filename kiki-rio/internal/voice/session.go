@@ -34,6 +34,7 @@ type attachment struct {
 	statusHeld                    func() bool
 	busy                          func() bool
 	completing                    func() bool
+	deferDrain                    func() bool
 	revoke                        func() error
 	submit                        func(command, []byte) error
 	send                          func(object) error
@@ -193,9 +194,10 @@ func (a *attachment) handle(c command) error {
 			if n != a.outputSamples || (a.completing != nil && a.completing()) {
 				return errWire
 			}
-			a.output = 0
-			a.outputSamples = 0
-			a.played = 0
+			if a.deferDrain != nil && a.deferDrain() {
+				return nil
+			}
+			return a.completePlayback()
 		}
 		return a.status("playback_progress")
 	case "outcomes":
@@ -203,6 +205,13 @@ func (a *attachment) handle(c command) error {
 	}
 	return errWire
 }
+func (a *attachment) completePlayback() error {
+	a.output = 0
+	a.outputSamples = 0
+	a.played = 0
+	return a.status("playback_progress")
+}
+
 func (a *attachment) finish(c command) error {
 	if c.num("utterance_id") != a.input {
 		return a.reply(c, "stale", "utterance_stale")

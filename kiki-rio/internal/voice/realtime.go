@@ -99,8 +99,11 @@ type realtimeEnvelope struct {
 			ID      string `json:"id"`
 			Type    string `json:"type"`
 			Role    string `json:"role"`
+			Status  string `json:"status"`
 			Content []struct {
-				Type string `json:"type"`
+				Type       string  `json:"type"`
+				Text       *string `json:"text"`
+				Transcript *string `json:"transcript"`
 			} `json:"content"`
 		} `json:"output"`
 	} `json:"response"`
@@ -114,14 +117,17 @@ func (m realtimeEnvelope) terminalPart() (assistantPart, error) {
 	}
 	var part assistantPart
 	for _, item := range m.Response.Output {
-		if !validRealtimeID(item.ID) || item.Type != "message" || item.Role != "assistant" || item.Content == nil {
+		if !validRealtimeID(item.ID) || item.Type != "message" || item.Role != "assistant" || item.Status != "completed" || item.Content == nil {
 			return assistantPart{}, errRealtime
 		}
 		for index, c := range item.Content {
 			if c.Type == "output_text" {
+				if c.Text == nil {
+					return assistantPart{}, errRealtime
+				}
 				continue
 			}
-			if c.Type != "output_audio" {
+			if c.Type != "output_audio" || c.Transcript == nil {
 				return assistantPart{}, errRealtime
 			}
 			if part.item != "" {

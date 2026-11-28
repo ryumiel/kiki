@@ -48,6 +48,7 @@ type deliveryItem struct {
 
 type deliveryState struct {
 	published, complete atomic.Bool
+	drainPending        bool // serialized service owner only
 }
 type deliveryPCM struct {
 	operation      any
@@ -78,6 +79,10 @@ type writerEnd struct {
 	peer *voiceAttachment
 }
 type writerFence struct{ epoch *deliveryEpoch }
+type writerFinal struct {
+	peer  *voiceAttachment
+	state *deliveryState
+}
 type setupResult struct {
 	operation *voiceOperation
 	provider  voiceProvider
@@ -196,6 +201,12 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 				}
 			case writerFence:
 				delete(s.fences, e.epoch)
+			case writerFinal:
+				if p := s.current; p == e.peer && p.delivery == e.state && p.output != 0 && e.state.drainPending {
+					if p.completePlayback() != nil {
+						s.detach(p)
+					}
+				}
 			case setupResult:
 				s.setupFinished(e)
 			case providerUpdate:
@@ -253,8 +264,15 @@ func (s *voiceService) attach(conn net.Conn) {
 		statusHeld: func() bool { return s.operation != nil && s.operation.provider == nil },
 		busy:       func() bool { return s.generation != nil || len(s.retiring) > 0 || len(s.fences) > 0 },
 		completing: func() bool { return s.generation != nil },
-		revoke:     func() error { return s.revoke(p) },
-		submit:     func(c command, pcm []byte) error { return s.submit(p, c, pcm) },
+		deferDrain: func() bool {
+			if p.delivery == nil || p.delivery.complete.Load() {
+				return false
+			}
+			p.delivery.drainPending = true
+			return true
+		},
+		revoke: func() error { return s.revoke(p) },
+		submit: func(c command, pcm []byte) error { return s.submit(p, c, pcm) },
 	}
 	s.current = p
 	s.launch(func() {
@@ -317,6 +335,12 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			}
 		} else if err := writeMessage(p.conn, item.message, voiceWriteTimeout); err != nil {
 			return err
+		}
+		if item.completed != nil {
+			item.completed.complete.Store(true)
+			if !s.post(s.ctx, writerFinal{p, item.completed}) {
+				return s.ctx.Err()
+			}
 		}
 	}
 	return nil
