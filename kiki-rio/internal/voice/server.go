@@ -19,12 +19,16 @@ const (
 	generationTimeout  = 30 * time.Second
 	deliveryQueueSize  = 64
 	maxRetiringWriters = 8
+	providerQueueSize  = 64
+	inputTimeout       = 10 * time.Second
 )
 
 type serviceConfig struct {
-	immediate voiceProvider
-	setup     func(context.Context, object) (voiceProvider, error)
-	deadline  func() (<-chan time.Time, func())
+	immediate           *responderProvider
+	setup               func(context.Context, object) (streamingProvider, error)
+	deadline            func() (<-chan time.Time, func())
+	beforeProviderWrite func(context.Context, providerActionID) bool
+	writerSettled       func(net.Conn)
 }
 
 // Serve keeps the deterministic entry point and uses the same attachment and
@@ -40,6 +44,7 @@ type deliveryEpoch struct {
 type deliveryItem struct {
 	message   object
 	epoch     *deliveryEpoch
+	turn      *deliveryEpoch
 	pcm       *deliveryPCM
 	completed *deliveryState
 	abort     *deliveryState
@@ -85,7 +90,7 @@ type writerFinal struct {
 }
 type setupResult struct {
 	operation *voiceOperation
-	provider  voiceProvider
+	provider  streamingProvider
 	err       error
 }
 type providerUpdate struct {
@@ -97,6 +102,43 @@ type providerFailure struct {
 	token     uint64
 }
 
+type providerWriteBegin struct {
+	op     *voiceOperation
+	action providerAction
+	permit chan bool
+}
+
+type providerWriteFailure struct {
+	op     *voiceOperation
+	id     providerActionID
+	unsent bool
+}
+
+type inputLease struct {
+	token          uint64
+	utterance      int
+	origin         *voiceAttachment
+	epoch          *deliveryEpoch
+	queuedAppends  int
+	startedAppends int
+	transition     providerActionKind
+
+	appendDispatch     *providerDispatch
+	transitionDispatch *providerDispatch
+	reply              *command
+	deadline           <-chan time.Time
+	stop               func()
+	provisional        map[string]string
+}
+
+type pilotTurn struct {
+	origin    *voiceAttachment
+	epoch     *deliveryEpoch
+	delivery  *deliveryEpoch
+	item      string
+	published bool
+}
+
 type voiceOperation struct {
 	state    conversation
 	origin   *voiceAttachment
@@ -104,6 +146,7 @@ type voiceOperation struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	provider voiceProvider
+	writes   chan providerAction
 }
 
 type generation struct {
@@ -114,6 +157,8 @@ type generation struct {
 	response                     string
 	part, donePart, terminalPart assistantPart
 	terminal                     bool
+
+	createDispatch *providerDispatch
 
 	deadline <-chan time.Time
 	stop     func()
@@ -128,6 +173,8 @@ type voiceService struct {
 	current    *voiceAttachment
 	operation  *voiceOperation
 	generation *generation
+	input      *inputLease
+	pilot      *pilotTurn
 	nextToken  uint64
 	// Only actual writer completion removes a retired peer or epoch.
 	retiring map[*voiceAttachment]struct{}
@@ -164,9 +211,15 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 		if s.generation != nil {
 			expired = s.generation.deadline
 		}
+		var inputExpired <-chan time.Time
+		if s.input != nil {
+			inputExpired = s.input.deadline
+		}
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-inputExpired:
+			s.expireInput()
 		case <-expired:
 			s.lose()
 		case item := <-s.events:
@@ -199,6 +252,9 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 						delete(s.fences, epoch)
 					}
 				}
+				if s.config.writerSettled != nil {
+					s.config.writerSettled(e.peer.conn)
+				}
 			case writerFence:
 				delete(s.fences, e.epoch)
 			case writerFinal:
@@ -212,6 +268,12 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 			case providerUpdate:
 				if s.operation == e.operation {
 					s.onProvider(e.fact)
+				}
+			case providerWriteBegin:
+				e.permit <- s.operation == e.op && s.beginProviderWrite(e.action)
+			case providerWriteFailure:
+				if s.operation == e.op {
+					s.providerWriteFailed(e)
 				}
 			case providerFailure:
 				if s.operation == e.operation && (e.token == 0 || (s.generation != nil && s.generation.token == e.token)) {
@@ -250,6 +312,13 @@ func (p *voiceAttachment) enqueue(item deliveryItem) error {
 	}
 }
 
+func (s *voiceService) admissionBlocked() bool {
+	// A retired writer and a provider input transition settle independently.
+	// A clear ACK releases the input gate even if a writer is still retiring.
+	settlingInput := s.input != nil && s.input.transition != 0
+	return settlingInput || s.generation != nil || len(s.retiring) > 0 || len(s.fences) > 0
+}
+
 func (s *voiceService) attach(conn net.Conn) {
 	if s.current != nil || len(s.retiring) >= maxRetiringWriters {
 		conn.Close()
@@ -262,7 +331,7 @@ func (s *voiceService) attach(conn net.Conn) {
 		start:      func(c command, state conversation) error { return s.start(p, c, state) },
 		end:        s.end,
 		statusHeld: func() bool { return s.operation != nil && s.operation.provider == nil },
-		busy:       func() bool { return s.generation != nil || len(s.retiring) > 0 || len(s.fences) > 0 },
+		busy:       s.admissionBlocked,
 		completing: func() bool { return s.generation != nil },
 		deferDrain: func() bool {
 			if p.delivery == nil || p.delivery.complete.Load() {
@@ -271,8 +340,13 @@ func (s *voiceService) attach(conn net.Conn) {
 			p.delivery.drainPending = true
 			return true
 		},
-		revoke: func() error { return s.revoke(p) },
+		revoke: func(ending bool) error { return s.revoke(p, ending) },
 		submit: func(c command, pcm []byte) error { return s.submit(p, c, pcm) },
+	}
+	if s.config.immediate == nil {
+		p.admit = func(id int) { s.admitInput(p, id) }
+		p.stage = s.stageInput
+		p.discard = func() { s.retireInput(p, false) }
 	}
 	s.current = p
 	s.launch(func() {
@@ -326,6 +400,9 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 		if item.epoch != nil && item.epoch.revoked.Load() {
 			continue
 		}
+		if item.turn != nil && item.turn.revoked.Load() {
+			continue
+		}
 		if item.abort != nil && (!item.abort.published.Load() || item.abort.complete.Load()) {
 			continue
 		}
@@ -352,6 +429,7 @@ func (s *voiceService) detach(p *voiceAttachment) {
 	}
 	s.current = nil
 	s.retireEpoch(p.epoch)
+	s.retireInput(p, false)
 	s.retiring[p] = struct{}{}
 	close(p.out)
 	p.conn.Close()
@@ -374,14 +452,26 @@ func writeAudio(conn net.Conn, epoch *deliveryEpoch, audio *deliveryPCM) error {
 
 func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 	epoch.revoked.Store(true)
-	if g := s.generation; g != nil && g.epoch == epoch && g.terminal {
-		// Exact provider completion can settle privately once no client
-		// needs the matching audio-part completion.
+	if g := s.generation; g != nil && g.epoch == epoch && (g.terminal || (g.createDispatch != nil && g.createDispatch.cancel())) {
+		// A completed response or one fenced before dispatch has no further
+		// provider evidence to await. The writer retires independently.
 		s.finishGeneration()
 	}
 }
 
-func (s *voiceService) revoke(p *voiceAttachment) error {
+func (s *voiceService) revoke(p *voiceAttachment, ending bool) error {
+	if ending {
+		s.settleInputReply("not_ready", "operation_ended")
+	} else {
+		s.retireInput(p, true)
+	}
+	if s.current != p {
+		return net.ErrClosed
+	}
+	return s.revokeDelivery(p)
+}
+
+func (s *voiceService) revokeDelivery(p *voiceAttachment) error {
 	old := p.epoch
 	if g := s.generation; g != nil && g.epoch == old && g.reply != nil {
 		reply := *g.reply
@@ -434,6 +524,8 @@ func (s *voiceService) setupFinished(e setupResult) {
 	op := e.operation
 	op.provider = e.provider
 	s.state = op.state
+	op.writes = make(chan providerAction, providerQueueSize)
+	s.launch(func() { s.writeProvider(op, e.provider) })
 	s.launch(func() {
 		err := e.provider.run(op.ctx, s.forwarder(op))
 		if err != nil && op.ctx.Err() == nil {
@@ -464,6 +556,8 @@ func (s *voiceService) forwarder(op *voiceOperation) func(providerFact) bool {
 
 func (s *voiceService) end() {
 	s.finishGeneration()
+	s.finishInput()
+	s.retirePilot()
 	op := s.operation
 	s.operation = nil
 	s.state = conversation{}
@@ -482,42 +576,353 @@ func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
 		return p.reply(c, "not_ready", "provider_unavailable")
 	}
 	if s.state.lastOutput == maxID {
+		s.retireInput(p, false)
 		return p.replyAndStatus(c, "capacity", "output_capacity")
 	}
-	s.nextToken++
-	deadline := s.config.deadline
-	if deadline == nil {
-		deadline = func() (<-chan time.Time, func()) {
-			t := time.NewTimer(generationTimeout)
-			return t.C, func() { t.Stop() }
-		}
+	if op.writes != nil {
+		s.input.reply = &c
+		s.queueTransition(providerCommit)
+		return nil
 	}
-	done, stop := deadline()
-	g := &generation{token: s.nextToken, origin: p, epoch: p.epoch, deadline: done, stop: stop}
-	s.generation = g
+	s.nextToken++
+	g := s.reserveGeneration(s.nextToken, p)
+	g.reply = &c
 	s.launch(func() {
-		if err := op.provider.create(op.ctx, g.token, pcm, s.forwarder(op)); err != nil && op.ctx.Err() == nil {
+		if err := s.config.immediate.create(op.ctx, g.token, pcm, s.forwarder(op)); err != nil && op.ctx.Err() == nil {
 			s.post(op.ctx, providerFailure{op, g.token})
 		}
 	})
-	if s.config.immediate != nil {
-		g.reply = &c
-		return nil
-	}
-	return p.reply(c, "ok", "output_active")
+	return nil
 }
 
+func (s *voiceService) deadline(duration time.Duration) (<-chan time.Time, func()) {
+	if s.config.deadline != nil {
+		return s.config.deadline()
+	}
+	t := time.NewTimer(duration)
+	return t.C, func() { t.Stop() }
+}
+
+func (s *voiceService) reserveGeneration(token uint64, p *voiceAttachment) *generation {
+	done, stop := s.deadline(generationTimeout)
+	g := &generation{token: token, origin: p, epoch: p.epoch, deadline: done, stop: stop}
+	if s.config.immediate == nil {
+		g.createDispatch = &providerDispatch{}
+	}
+	s.generation = g
+	return g
+}
+
+func (s *voiceService) admitInput(p *voiceAttachment, utterance int) {
+	s.retirePilot()
+	s.nextToken++
+	s.input = &inputLease{token: s.nextToken, utterance: utterance, origin: p, epoch: p.epoch}
+}
+
+func (s *voiceService) stageInput(pcm []byte) {
+	in := s.input
+	writes := s.operation.writes
+	// Reserve room for settlement even when capture saturates the writer.
+	if len(writes) >= cap(writes)-2 {
+		s.abortCapture(in)
+		s.discardStaging(in)
+		return
+	}
+	in.queuedAppends++
+	id := providerActionID{kind: providerAppend, turn: in.token, appendIndex: in.queuedAppends}
+	writes <- providerAction{providerActionID: id, pcm: pcm, dispatch: &providerDispatch{}}
+}
+
+func (s *voiceService) queueTransition(kind providerActionKind) {
+	in := s.input
+	if in.stop != nil {
+		in.stop()
+	}
+	in.transition = kind
+	in.transitionDispatch = &providerDispatch{}
+	in.deadline, in.stop = s.deadline(inputTimeout)
+	id := providerActionID{kind: kind, turn: in.token}
+	s.operation.writes <- providerAction{providerActionID: id, dispatch: in.transitionDispatch}
+}
+
+func (s *voiceService) finishInput() {
+	if in := s.input; in != nil {
+		if in.appendDispatch != nil {
+			in.appendDispatch.cancel()
+		}
+		if in.transitionDispatch != nil {
+			in.transitionDispatch.cancel()
+		}
+		if in.stop != nil {
+			in.stop()
+		}
+		s.input = nil
+	}
+}
+
+func (s *voiceService) discardStaging(in *inputLease) {
+	if s.input != in || in.transition == providerClear {
+		return
+	}
+	in.origin.retiredInput = in.utterance
+	if in.appendDispatch != nil && in.appendDispatch.cancel() {
+		in.startedAppends--
+		in.appendDispatch = nil
+	}
+	if in.startedAppends != 0 {
+		s.queueTransition(providerClear)
+	} else {
+		s.finishInput()
+	}
+}
+
+func (s *voiceService) retireInput(p *voiceAttachment, replying bool) {
+	if s.pilot != nil && s.pilot.origin == p {
+		s.retirePilot()
+	}
+	in := s.input
+	if in == nil || in.origin != p {
+		return
+	}
+	p.retiredInput = in.utterance
+	if replying {
+		s.settleInputReply("not_ready", "media_not_ready")
+	} else {
+		in.reply = nil
+	}
+	if in.transition != providerCommit || in.transitionDispatch.cancel() {
+		s.discardStaging(in)
+	}
+}
+
+func (s *voiceService) settleInputReply(result, reason string) {
+	in := s.input
+	if in == nil || in.reply == nil {
+		return
+	}
+	reply := *in.reply
+	in.reply = nil
+	p := in.origin
+	if s.current == p && p.epoch == in.epoch {
+		if err := p.reply(reply, result, reason); err != nil {
+			s.detach(p)
+		}
+	}
+}
+
+func (s *voiceService) abortCapture(in *inputLease) {
+	p := in.origin
+	if s.current != p || p.epoch != in.epoch || p.input != in.utterance {
+		return
+	}
+	p.retiredInput = in.utterance
+	p.resetInput()
+	m := object{"type": "input_aborted", "operation_id": p.id(), "utterance_id": in.utterance, "reason": "provider_input_failed"}
+	if p.send(m) != nil || p.status("provider_input_failed") != nil {
+		s.detach(p)
+	}
+}
+
+func (s *voiceService) expireInput() {
+	in := s.input
+	if in.transition == providerCommit && in.transitionDispatch.cancel() {
+		s.settleInputReply("not_ready", "provider_input_failed")
+		s.discardStaging(in)
+		return
+	}
+	s.lose()
+}
+
+func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvider) {
+	for {
+		select {
+		case <-op.ctx.Done():
+			return
+		case action := <-op.writes:
+			id := action.providerActionID
+			permit := make(chan bool, 1)
+			if !s.post(op.ctx, providerWriteBegin{op, action, permit}) {
+				return
+			}
+			select {
+			case <-op.ctx.Done():
+				return
+			case allowed := <-permit:
+				if !allowed {
+					continue
+				}
+			}
+			if before := s.config.beforeProviderWrite; before != nil && !before(op.ctx, id) {
+				action.dispatch.cancel()
+				s.post(op.ctx, providerWriteFailure{op, id, true})
+				continue
+			}
+			if err := stream.writeAction(op.ctx, action); err != nil && op.ctx.Err() == nil {
+				s.post(op.ctx, providerWriteFailure{op, id, !action.dispatch.started()})
+			}
+		}
+	}
+}
+
+func (s *voiceService) beginProviderWrite(action providerAction) bool {
+	id := action.providerActionID
+	if id.kind == providerCreate {
+		g := s.generation
+		if g == nil || g.token != id.turn {
+			return false
+		}
+		if s.current != g.origin || g.origin.epoch != g.epoch || !g.origin.ready {
+			s.finishGeneration()
+			return false
+		}
+		return true
+	}
+	in := s.input
+	if in == nil || in.token != id.turn {
+		return false
+	}
+	if id.kind == providerAppend {
+		if in.transition == providerClear {
+			return false
+		}
+		in.startedAppends = id.appendIndex
+		in.appendDispatch = action.dispatch
+		return true
+	}
+	return in.transition == id.kind && in.transitionDispatch == action.dispatch
+}
+
+func (s *voiceService) providerWriteFailed(e providerWriteFailure) {
+	if !e.unsent {
+		if e.id.kind == providerCreate {
+			if g := s.generation; g != nil && g.token == e.id.turn {
+				s.lose()
+			}
+		} else {
+			s.providerInputError(e.id)
+		}
+		return
+	}
+	in := s.input
+	if in == nil || in.token != e.id.turn {
+		if g := s.generation; e.id.kind == providerCreate && g != nil && g.token == e.id.turn {
+			if s.current != g.origin || g.origin.epoch != g.epoch {
+				s.finishGeneration()
+			} else {
+				s.lose()
+			}
+		}
+		return
+	}
+	switch {
+	case e.id.kind == providerAppend && in.transition == 0:
+		s.abortCapture(in)
+		s.discardStaging(in)
+	case e.id.kind == providerAppend && in.transition == providerCommit && in.transitionDispatch.cancel(),
+		e.id.kind == providerCommit && in.transition == providerCommit && in.transitionDispatch.cancel():
+		s.settleInputReply("not_ready", "provider_input_failed")
+		s.discardStaging(in)
+	case e.id.kind == providerClear && in.transition == providerClear:
+		s.lose()
+	}
+}
+
+func (s *voiceService) providerInputError(id providerActionID) {
+	in := s.input
+	if in == nil || id.turn != in.token {
+		return
+	}
+	if id.kind == providerAppend {
+		if id.appendIndex <= in.startedAppends {
+			s.lose()
+		}
+	} else if in.transition == id.kind && in.transitionDispatch.started() {
+		s.lose()
+	}
+}
+
+func (s *voiceService) acknowledgeInput(f providerFact) {
+	in := s.input
+	if in == nil || !in.transitionDispatch.started() {
+		return
+	}
+	if f.kind == factCleared && in.transition == providerClear {
+		s.finishInput()
+		return
+	}
+	if f.kind != factCommitted || in.transition != providerCommit {
+		return
+	}
+	s.finishInput()
+	p := in.origin
+	if s.current != p || p.epoch != in.epoch || !p.ready || in.reply == nil {
+		return
+	}
+	if err := p.reply(*in.reply, "ok", "output_active"); err != nil {
+		s.detach(p)
+		return
+	}
+	g := s.reserveGeneration(in.token, p)
+	s.pilot = &pilotTurn{origin: p, epoch: in.epoch, delivery: &deliveryEpoch{}, item: f.item}
+	if text, ok := in.provisional[f.item]; ok {
+		s.receivePilotFinal(providerFact{item: f.item, text: text})
+	}
+	if s.generation == g {
+		s.operation.writes <- providerAction{providerActionID: providerActionID{kind: providerCreate, turn: in.token}, dispatch: g.createDispatch}
+	}
+}
+
+func (s *voiceService) retirePilot() {
+	if s.pilot != nil {
+		s.pilot.delivery.revoked.Store(true)
+		s.pilot = nil
+	}
+}
+
+func (s *voiceService) receivePilotFinal(f providerFact) {
+	if in := s.input; in != nil {
+		if in.transition == providerCommit && in.transitionDispatch.started() && s.current == in.origin && in.origin.epoch == in.epoch && in.origin.ready {
+			const maxProvisionalItems = 8
+			if in.provisional == nil {
+				in.provisional = make(map[string]string)
+			}
+			if _, exists := in.provisional[f.item]; !exists && len(in.provisional) < maxProvisionalItems {
+				in.provisional[f.item] = f.text
+			}
+		}
+		return
+	}
+	pilot := s.pilot
+	if pilot == nil || pilot.item != f.item || pilot.published || s.current != pilot.origin || pilot.origin.epoch != pilot.epoch {
+		return
+	}
+	pilot.published = true
+	m := object{"type": "transcript", "operation_id": pilot.origin.id(), "speaker": "pilot", "text": f.text, "final": true}
+	if err := pilot.origin.enqueue(deliveryItem{message: m, epoch: pilot.epoch, turn: pilot.delivery}); err != nil {
+		s.detach(pilot.origin)
+	}
+}
 func (s *voiceService) finishGeneration() {
 	if s.generation != nil {
+		if s.generation.createDispatch != nil {
+			s.generation.createDispatch.cancel()
+		}
 		s.generation.stop()
 		s.generation = nil
 	}
 }
 
 func (s *voiceService) lose() {
+	if in := s.input; in != nil {
+		if in.transition == 0 {
+			s.abortCapture(in)
+		}
+		s.settleInputReply("not_ready", "provider_lost")
+		s.finishInput()
+	}
 	p := s.current
 	if p != nil {
-		if err := s.revoke(p); err != nil {
+		if err := s.revokeDelivery(p); err != nil {
 			s.detach(p)
 			p = nil
 		}
@@ -539,6 +944,17 @@ func (s *voiceService) lose() {
 }
 
 func (s *voiceService) onProvider(f providerFact) {
+	switch f.kind {
+	case factCommitted, factCleared:
+		s.acknowledgeInput(f)
+		return
+	case factInputError:
+		s.providerInputError(f.action)
+		return
+	case factPilotFinal:
+		s.receivePilotFinal(f)
+		return
+	}
 	g := s.generation
 	if g == nil || g.token != f.token {
 		return

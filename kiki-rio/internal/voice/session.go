@@ -35,8 +35,13 @@ type attachment struct {
 	busy                          func() bool
 	completing                    func() bool
 	deferDrain                    func() bool
-	revoke                        func() error
+	revoke                        func(bool) error
 	submit                        func(command, []byte) error
+	admit                         func(int)
+	stage                         func([]byte)
+	discard                       func()
+	retiredInput                  int
+	inputSamples                  int
 	send                          func(object) error
 	hello, ready                  bool
 	input                         int
@@ -70,7 +75,22 @@ func (a *attachment) replyAndStatus(c command, result, reason string) error {
 	}
 	return a.status(reason)
 }
-func (a *attachment) resetInput() { a.input = 0; a.samples = nil }
+func (a *attachment) resetInput() {
+	a.input, a.inputSamples = 0, 0
+	a.samples = nil
+}
+func (a *attachment) inputSampleCount() int {
+	if a.stage != nil {
+		return a.inputSamples
+	}
+	return len(a.samples) / 2
+}
+func (a *attachment) discardInput() {
+	if a.discard != nil {
+		a.discard()
+	}
+	a.resetInput()
+}
 func (a *attachment) resetMedia() { a.resetInput(); a.output = 0; a.outputSamples = 0; a.played = 0 }
 func (a *attachment) handle(c command) error {
 	m := c.data
@@ -101,7 +121,7 @@ func (a *attachment) handle(c command) error {
 		a.ready = m["ready"].(bool)
 		if !a.ready {
 			if a.revoke != nil {
-				if err := a.revoke(); err != nil {
+				if err := a.revoke(false); err != nil {
 					return err
 				}
 			}
@@ -119,6 +139,7 @@ func (a *attachment) handle(c command) error {
 		if _, err := rand.Read(id[:]); err != nil {
 			return err
 		}
+		a.retiredInput = 0
 		prefs, _ := m["prompts"].(map[string]any)
 		state := conversation{id: hex.EncodeToString(id[:]), nextInput: 1, prompts: prefs}
 		if a.start != nil {
@@ -127,10 +148,9 @@ func (a *attachment) handle(c command) error {
 		*a.session = state
 		return a.replyAndStatus(c, "ok", "operation_started")
 	case "end":
+		var revokeErr error
 		if a.revoke != nil {
-			if err := a.revoke(); err != nil {
-				return err
-			}
+			revokeErr = a.revoke(true)
 		}
 		if a.end != nil {
 			a.end()
@@ -138,6 +158,9 @@ func (a *attachment) handle(c command) error {
 			*a.session = conversation{}
 		}
 		a.resetMedia()
+		if revokeErr != nil {
+			return revokeErr
+		}
 		return a.replyAndStatus(c, "ok", "operation_ended")
 	case "utterance_start":
 		if !a.ready {
@@ -158,26 +181,38 @@ func (a *attachment) handle(c command) error {
 		}
 		a.input = n
 		a.session.nextInput = n + 1
+		if a.admit != nil {
+			a.admit(n)
+		}
 		return a.replyAndStatus(c, "ok", "input_admitted")
 	case "input_audio":
 		if a.input != c.num("utterance_id") {
+			if a.retiredInput == c.num("utterance_id") {
+				return nil
+			}
 			return errWire
 		}
-		if c.num("start_sample") != len(a.samples)/2 || len(a.samples)+len(c.pcm) > 2*maxUtterance {
+		count := a.inputSampleCount()
+		if c.num("start_sample") != count || count+len(c.pcm)/2 > maxUtterance {
 			id := a.input
-			a.resetInput()
+			a.discardInput()
 			if err := a.send(object{"type": "input_aborted", "operation_id": a.id(), "utterance_id": id, "reason": "invalid_input"}); err != nil {
 				return err
 			}
 			return a.status("invalid_input")
 		}
-		a.samples = append(a.samples, c.pcm...)
+		if a.stage != nil {
+			a.inputSamples += len(c.pcm) / 2
+			a.stage(c.pcm)
+		} else {
+			a.samples = append(a.samples, c.pcm...)
+		}
 		return nil
 	case "input_abort":
 		if a.input != c.num("utterance_id") {
 			return a.reply(c, "stale", "utterance_stale")
 		}
-		a.resetInput()
+		a.discardInput()
 		return a.replyAndStatus(c, "ok", "input_discarded")
 	case "utterance_end":
 		return a.finish(c)
@@ -216,11 +251,12 @@ func (a *attachment) finish(c command) error {
 	if c.num("utterance_id") != a.input {
 		return a.reply(c, "stale", "utterance_stale")
 	}
-	input := a.samples
-	a.resetInput()
-	if len(input) == 0 || len(input)/2 != c.num("final_samples") {
+	input, count := a.samples, a.inputSampleCount()
+	if count == 0 || count != c.num("final_samples") {
+		a.discardInput()
 		return a.replyAndStatus(c, "invalid", "sample_count_mismatch")
 	}
+	a.resetInput()
 	if err := a.submit(c, input); err != nil {
 		return errors.New("provider response failed")
 	}

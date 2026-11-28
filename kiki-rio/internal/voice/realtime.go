@@ -5,17 +5,20 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 )
 
 const maxRealtimeID = 128
 const maxRealtimeResponses = 4096
+const maxRealtimeInputIDs = 8192
 const realtimeSetupTimeout = 9 * time.Second
 
 var errRealtime = errors.New("invalid realtime provider event")
@@ -25,9 +28,13 @@ type realtimeConnect func(context.Context, object) (*websocket.Conn, error)
 // The injected connection is already configured. Each Start independently
 // owns its setup time and the resulting socket.
 func serveRealtime(ctx context.Context, ln net.Listener, connect realtimeConnect, deadline func() (<-chan time.Time, func())) error {
-	return serveVoice(ctx, ln, serviceConfig{
+	return serveVoice(ctx, ln, realtimeServiceConfig(connect, deadline))
+}
+
+func realtimeServiceConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func())) serviceConfig {
+	return serviceConfig{
 		deadline: deadline,
-		setup: func(ctx context.Context, prompts object) (voiceProvider, error) {
+		setup: func(ctx context.Context, prompts object) (streamingProvider, error) {
 			ctx, cancel := context.WithTimeout(ctx, realtimeSetupTimeout)
 			defer cancel()
 			conn, err := connect(ctx, prompts)
@@ -42,7 +49,7 @@ func serveRealtime(ctx context.Context, ln net.Listener, connect realtimeConnect
 			}
 			return newRealtimeProvider(conn), nil
 		},
-	})
+	}
 }
 
 // The caller supplies the connected transport. Authentication and endpoint
@@ -59,31 +66,103 @@ func newRealtimeProvider(conn *websocket.Conn) *realtimeProvider {
 
 func (p *realtimeProvider) close() { p.conn.CloseNow() }
 
-func writeRealtime(ctx context.Context, conn *websocket.Conn, m object) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	b, err := json.Marshal(m)
+func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) error {
+	m := object{"event_id": inputEventID(a.providerActionID)}
+	switch a.kind {
+	case providerAppend:
+		m["type"] = "input_audio_buffer.append"
+		m["audio"] = base64.StdEncoding.EncodeToString(a.pcm)
+	case providerCommit:
+		m["type"] = "input_audio_buffer.commit"
+	case providerClear:
+		m["type"] = "input_audio_buffer.clear"
+	case providerCreate:
+		id := strconv.FormatUint(a.turn, 10)
+		m = object{"type": "response.create", "event_id": "rio-" + id, "response": object{"metadata": object{"turn": id}}}
+	default:
+		return errRealtime
+	}
+	raw, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
-	return conn.Write(ctx, websocket.MessageText, b)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if !a.dispatch.start() {
+		return nil
+	}
+	if a.kind == providerCreate {
+		p.expected.Store(a.turn)
+	}
+	return p.conn.Write(ctx, websocket.MessageText, raw)
 }
 
-func (p *realtimeProvider) create(ctx context.Context, token uint64, pcm []byte, _ func(providerFact) bool) error {
-	p.expected.Store(token)
-	// Bound each provider message even for a maximum-size committed v3 turn.
-	const chunk = 24 * maxFrame * 2
-	for offset := 0; offset < len(pcm); offset += chunk {
-		m := object{"type": "input_audio_buffer.append", "audio": base64.StdEncoding.EncodeToString(pcm[offset:min(len(pcm), offset+chunk)])}
-		if err := writeRealtime(ctx, p.conn, m); err != nil {
-			return err
+func inputEventID(id providerActionID) string {
+	return fmt.Sprintf("input-%d-%d-%d", id.turn, id.kind, id.appendIndex)
+}
+
+func parseInputEventID(value string) (providerActionID, bool) {
+	parts := strings.Split(value, "-")
+	if len(parts) != 4 || parts[0] != "input" {
+		return providerActionID{}, false
+	}
+	turn, turnErr := strconv.ParseUint(parts[1], 10, 64)
+	kind, kindErr := strconv.ParseUint(parts[2], 10, 8)
+	index, indexErr := strconv.Atoi(parts[3])
+	id := providerActionID{providerActionKind(kind), turn, index}
+	if turnErr != nil || kindErr != nil || indexErr != nil || turn == 0 ||
+		id.kind < providerAppend || id.kind > providerClear ||
+		(id.kind == providerAppend && (index <= 0 || index > maxUtterance)) ||
+		(id.kind != providerAppend && index != 0) || inputEventID(id) != value {
+		return providerActionID{}, false
+	}
+	return id, true
+}
+
+type realtimeInputHistory struct {
+	acks  map[string]struct{}
+	items map[string]struct{}
+}
+
+func (h realtimeInputHistory) ack(raw []byte, kind providerFactKind) (providerFact, error) {
+	var m struct {
+		Event string          `json:"event_id"`
+		Item  json.RawMessage `json:"item_id"`
+	}
+	if json.Unmarshal(raw, &m) != nil || !validRealtimeID(m.Event) {
+		return providerFact{}, nil
+	}
+	if _, reused := h.acks[m.Event]; reused {
+		return providerFact{}, nil
+	}
+	if len(h.acks) >= maxRealtimeInputIDs {
+		return providerFact{}, errRealtime
+	}
+	h.acks[m.Event] = struct{}{}
+	fact := providerFact{kind: kind}
+	if kind == factCommitted {
+		if json.Unmarshal(m.Item, &fact.item) != nil || !validRealtimeID(fact.item) {
+			return providerFact{}, nil
 		}
+		if _, reused := h.items[fact.item]; reused {
+			return providerFact{}, nil
+		}
+		h.items[fact.item] = struct{}{}
 	}
-	if err := writeRealtime(ctx, p.conn, object{"type": "input_audio_buffer.commit"}); err != nil {
-		return err
+	return fact, nil
+}
+
+func realtimePilotFinal(raw []byte) providerFact {
+	var m struct {
+		Item  string  `json:"item_id"`
+		Index *int    `json:"content_index"`
+		Text  *string `json:"transcript"`
 	}
-	id := strconv.FormatUint(token, 10)
-	return writeRealtime(ctx, p.conn, object{"type": "response.create", "event_id": "rio-" + id, "response": object{"metadata": object{"turn": id}}})
+	if !utf8.Valid(raw) || json.Unmarshal(raw, &m) != nil || !validRealtimeID(m.Item) ||
+		m.Index == nil || *m.Index != 0 || m.Text == nil || utf8.RuneCountInString(*m.Text) > 4096 {
+		return providerFact{}
+	}
+	return providerFact{kind: factPilotFinal, item: m.Item, text: *m.Text}
 }
 
 type realtimeHeader struct {
@@ -168,6 +247,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	var token uint64
 	var response string
 	seenResponses := make(map[string]struct{})
+	inputHistory := realtimeInputHistory{acks: make(map[string]struct{}), items: make(map[string]struct{})}
 	for {
 		kind, raw, err := p.conn.Read(ctx)
 		if err != nil {
@@ -180,6 +260,17 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 		expected := p.expected.Load()
 		var fact providerFact
 		switch h.Type {
+		case "input_audio_buffer.committed", "input_audio_buffer.cleared":
+			ackKind := factCommitted
+			if h.Type == "input_audio_buffer.cleared" {
+				ackKind = factCleared
+			}
+			fact, err = inputHistory.ack(raw, ackKind)
+			if err != nil {
+				return err
+			}
+		case "conversation.item.input_audio_transcription.completed":
+			fact = realtimePilotFinal(raw)
 		case "response.created":
 			if expected <= token {
 				continue
@@ -210,6 +301,10 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				fact.kind = factInvalid
 			}
 		case "error":
+			if id, ok := parseInputEventID(h.Error.EventID); ok {
+				fact = providerFact{kind: factInputError, action: id}
+				break
+			}
 			origin := createEventToken(h.Error.EventID)
 			if origin == 0 || origin > expected {
 				return errRealtime
@@ -221,7 +316,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 		default:
 			continue
 		}
-		if !emit(fact) {
+		if fact.kind != 0 && !emit(fact) {
 			return ctx.Err()
 		}
 	}

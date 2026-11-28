@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync/atomic"
 )
 
 type assistantPart struct {
@@ -17,6 +18,9 @@ type providerFact struct {
 	response string
 	part     assistantPart
 	pcm      []byte
+	action   providerActionID
+	item     string
+	text     string
 }
 
 type providerFactKind uint8
@@ -27,12 +31,64 @@ const (
 	factPartDone
 	factTerminal
 	factInvalid
+	factCommitted
+	factCleared
+	factInputError
+	factPilotFinal
 )
 
 type voiceProvider interface {
 	run(context.Context, func(providerFact) bool) error
-	create(context.Context, uint64, []byte, func(providerFact) bool) error
 	close()
+}
+
+type providerActionKind uint8
+
+const (
+	providerAppend providerActionKind = iota + 1
+	providerCommit
+	providerClear
+	providerCreate
+)
+
+type providerActionID struct {
+	kind        providerActionKind
+	turn        uint64
+	appendIndex int
+}
+
+type providerAction struct {
+	providerActionID
+	pcm      []byte
+	dispatch *providerDispatch
+}
+
+type providerDispatch struct {
+	state atomic.Uint32
+}
+
+const (
+	dispatchStarted  = 1
+	dispatchCanceled = 2
+)
+
+// Starting a write and retiring its eligibility have one arbitration point.
+// Beyond that point the command may have reached the provider.
+func (d *providerDispatch) start() bool {
+	return d.state.CompareAndSwap(0, dispatchStarted)
+}
+
+func (d *providerDispatch) cancel() bool {
+	return d.state.CompareAndSwap(0, dispatchCanceled) || d.state.Load() == dispatchCanceled
+}
+
+func (d *providerDispatch) started() bool {
+	return d != nil && d.state.Load() == dispatchStarted
+}
+
+type streamingProvider interface {
+	voiceProvider
+	writeAction(context.Context, providerAction) error
 }
 
 type responderProvider struct {
