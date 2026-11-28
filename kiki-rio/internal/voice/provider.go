@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"sync/atomic"
+	"time"
 )
 
 type assistantPart struct {
@@ -61,6 +62,16 @@ type providerAction struct {
 	providerActionID
 	pcm      []byte
 	dispatch *providerDispatch
+	cutoff   inputCutoff
+}
+
+type inputCutoff struct {
+	at  time.Time
+	now func() time.Time
+}
+
+func (c inputCutoff) expired() bool {
+	return !c.at.IsZero() && !c.now().Before(c.at)
 }
 
 type providerDispatch struct {

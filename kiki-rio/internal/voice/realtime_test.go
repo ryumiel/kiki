@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1411,58 +1412,72 @@ func TestRealtimeInputPilotFinalAssociation(t *testing.T) {
 }
 
 func TestRealtimeInputDeadlineCoversUnsentCommit(t *testing.T) {
-	entered, release := make(chan struct{}), make(chan struct{})
-	done := sync.OnceFunc(func() { close(release) })
-	f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) {
-		c.beforeProviderWrite = func(ctx context.Context, id providerActionID) bool {
-			if id.turn == 1 && id.kind == providerCommit {
-				close(entered)
-				select {
-				case <-release:
-				case <-ctx.Done():
-					return false
+	for _, notifyOwner := range []bool{true, false} {
+		t.Run(fmt.Sprintf("owner_timer_ready=%t", notifyOwner), func(t *testing.T) {
+			entered, release := make(chan struct{}), make(chan struct{})
+			done := sync.OnceFunc(func() { close(release) })
+			var advance atomic.Bool
+			f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) {
+				c.inputNow = func() time.Time {
+					now := time.Now()
+					if advance.Load() {
+						return now.Add(inputTimeout + time.Second)
+					}
+					return now
 				}
+				c.beforeProviderWrite = func(ctx context.Context, id providerActionID) bool {
+					if id.turn == 1 && id.kind == providerCommit {
+						close(entered)
+						select {
+						case <-release:
+						case <-ctx.Done():
+							return false
+						}
+					}
+					return true
+				}
+			})
+			t.Cleanup(done)
+			p := realPeer(t, f.ln)
+			op := beginOperation(p)
+			f.watch(f.peers)
+			pcm := testPCM(11, 13)
+			sendTurn(p, op, 4, 1, pcm)
+			f.wsCommand("input_audio_buffer.append")
+			requireSignal(t, f.ctx, entered, "commit at pre-send barrier")
+			f.provider(f.committed("unsolicited-item"))
+			f.wsBarrier()
+			heartbeat(p)
+			f.noCreate()
+			if notifyOwner {
+				f.deadline <- time.Now()
+			} else {
+				// The cutoff has passed, but the owner's timer has not become
+				// readable. The transport must refuse to begin the commit.
+				advance.Store(true)
+				done()
 			}
-			return true
-		}
-	})
-	t.Cleanup(done)
-	p := realPeer(t, f.ln)
-	op := beginOperation(p)
-	f.watch(f.peers)
-	pcm := testPCM(11, 13)
-	sendTurn(p, op, 4, 1, pcm)
-	f.wsCommand("input_audio_buffer.append")
-	select {
-	case <-entered:
-	case <-f.ctx.Done():
-		t.Fatal("commit did not enter pre-send barrier")
+			expectInputReply(p, 5, "not_ready")
+			requestTurn(p, op, 6, 2, true)
+			done()
+			f.wsCommand("input_audio_buffer.clear")
+			f.provider(f.cleared())
+			f.wsBarrier()
+			p.status(op, false, false)
+			sendTurn(p, op, 7, 2, pcm)
+			f.commit(pcm)
+			// A previously observed unsolicited item cannot settle a later
+			// commit, even when the server event ID is different.
+			f.provider(f.committed("unsolicited-item"))
+			f.wsBarrier()
+			requestTurn(p, op, 9, 3, true)
+			f.noCreate()
+			f.provider(f.committed("valid-item"))
+			p.reply(8)
+			finishEmptyResponse(f, p, op, "recovered-response", f.responseCreate())
+		})
 	}
-	f.provider(f.committed("unsolicited-item"))
-	f.wsBarrier()
-	heartbeat(p)
-	f.noCreate()
-	f.deadline <- time.Now()
-	expectInputReply(p, 5, "not_ready")
-	requestTurn(p, op, 6, 2, true)
-	done()
-	f.wsCommand("input_audio_buffer.clear")
-	f.provider(f.cleared())
-	f.wsBarrier()
-	p.status(op, false, false)
-	sendTurn(p, op, 7, 2, pcm)
-	f.commit(pcm)
-	// The valid-looking early ACK was remembered although it could not bind
-	// an unsent command. Its item cannot settle a later commit.
-	f.provider(f.committed("unsolicited-item"))
-	f.wsBarrier()
-	requestTurn(p, op, 9, 3, true)
-	f.noCreate()
-	f.provider(f.committed("valid-item"))
-	p.reply(8)
-	finishEmptyResponse(f, p, op, "recovered-response", f.responseCreate())
 }
-
 func requireSignal(t *testing.T, ctx context.Context, ch <-chan struct{}, description string) {
 	t.Helper()
 	select {

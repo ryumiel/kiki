@@ -88,8 +88,20 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	writeBy := time.Now().Add(5 * time.Second)
+	if !a.cutoff.at.IsZero() && a.cutoff.at.Before(writeBy) {
+		writeBy = a.cutoff.at
+	}
+	ctx, cancel := context.WithDeadline(ctx, writeBy)
 	defer cancel()
+	// A command that has not entered transport by its input cutoff is
+	// still provably unsent, even if the owner has not handled its timer.
+	if a.cutoff.expired() {
+		return context.DeadlineExceeded
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if !a.dispatch.start() {
 		return nil
 	}

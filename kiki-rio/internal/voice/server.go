@@ -29,6 +29,7 @@ type serviceConfig struct {
 	deadline            func() (<-chan time.Time, func())
 	beforeProviderWrite func(context.Context, providerActionID) bool
 	beforeProviderFact  func(context.Context, providerFact)
+	inputNow            func() time.Time
 	writerSettled       func(net.Conn)
 }
 
@@ -131,6 +132,7 @@ type inputLease struct {
 	stop               func()
 	provisional        map[string]string
 	reportInactive     bool
+	cutoff             inputCutoff
 }
 
 type pilotTurn struct {
@@ -647,9 +649,14 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	}
 	in.transition = kind
 	in.transitionDispatch = &providerDispatch{}
-	in.deadline, in.stop = s.deadline(inputTimeout)
+	now := s.config.inputNow
+	if now == nil {
+		now = time.Now
+	}
+	in.cutoff = inputCutoff{at: now().Add(inputTimeout), now: now}
+	in.deadline, in.stop = s.deadline(time.Until(in.cutoff.at))
 	id := providerActionID{kind: kind, turn: in.token}
-	s.operation.writes <- providerAction{providerActionID: id, dispatch: in.transitionDispatch}
+	s.operation.writes <- providerAction{providerActionID: id, dispatch: in.transitionDispatch, cutoff: in.cutoff}
 }
 
 func (s *voiceService) finishInput() {
@@ -870,7 +877,11 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	if (f.kind == factCleared && in.transition != providerClear) || (f.kind == factCommitted && in.transition != providerCommit) {
 		return
 	}
-	// An already-ready deadline wins even if select delivered the ACK first.
+	// An already-reached deadline wins even if select delivered the ACK first.
+	if in.cutoff.expired() {
+		s.expireInput()
+		return
+	}
 	select {
 	case <-in.deadline:
 		s.expireInput()
