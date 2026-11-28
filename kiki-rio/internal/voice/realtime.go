@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -85,6 +86,30 @@ func (p *realtimeProvider) create(ctx context.Context, token uint64, pcm []byte,
 	return writeRealtime(ctx, p.conn, object{"type": "response.create", "event_id": "rio-" + id, "response": object{"metadata": object{"turn": id}}})
 }
 
+type realtimeHeader struct {
+	Type       string `json:"type"`
+	ResponseID string `json:"response_id"`
+	Response   struct {
+		ID       string          `json:"id"`
+		Metadata json.RawMessage `json:"metadata"`
+	} `json:"response"`
+	Error struct {
+		EventID string `json:"event_id"`
+	} `json:"error"`
+}
+
+func createEventToken(eventID string) uint64 {
+	raw, ok := strings.CutPrefix(eventID, "rio-")
+	if !ok {
+		return 0
+	}
+	token, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil || raw != strconv.FormatUint(token, 10) {
+		return 0
+	}
+	return token
+}
+
 type realtimeEnvelope struct {
 	Type         string `json:"type"`
 	ResponseID   string `json:"response_id"`
@@ -148,58 +173,83 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 		if err != nil {
 			return err
 		}
-		var m realtimeEnvelope
-		if kind != websocket.MessageText || json.Unmarshal(raw, &m) != nil {
+		var h realtimeHeader
+		if kind != websocket.MessageText || json.Unmarshal(raw, &h) != nil {
 			return errRealtime
 		}
-		f := providerFact{token: token, response: response}
-		switch m.Type {
+		expected := p.expected.Load()
+		var fact providerFact
+		switch h.Type {
 		case "response.created":
-			next := p.expected.Load()
-			if next <= token || m.Response.Metadata["turn"] != strconv.FormatUint(next, 10) {
+			if expected <= token {
 				continue
 			}
-			_, reused := seenResponses[m.Response.ID]
-			if !validRealtimeID(m.Response.ID) || reused || len(seenResponses) >= maxRealtimeResponses {
+			var metadata map[string]string
+			if json.Unmarshal(h.Response.Metadata, &metadata) != nil || metadata["turn"] != strconv.FormatUint(expected, 10) {
+				continue
+			}
+			_, reused := seenResponses[h.Response.ID]
+			if !validRealtimeID(h.Response.ID) || reused || len(seenResponses) >= maxRealtimeResponses {
 				return errRealtime
 			}
-			seenResponses[m.Response.ID] = struct{}{}
-			token, response = next, m.Response.ID
-			f = providerFact{kind: factCreated, token: token, response: response}
-		case "response.output_audio.delta", "response.output_audio.done":
-			if response == "" || m.ResponseID != response {
+			seenResponses[h.Response.ID] = struct{}{}
+			token, response = expected, h.Response.ID
+			fact = providerFact{kind: factCreated, token: token, response: response}
+		case "response.output_audio.delta", "response.output_audio.done", "response.done":
+			id := h.ResponseID
+			if h.Type == "response.done" {
+				id = h.Response.ID
+			}
+			if response == "" || id != response || token != expected {
 				continue
 			}
-			if !validRealtimeID(m.ItemID) || m.ContentIndex == nil || *m.ContentIndex < 0 {
-				return errRealtime
+			fact = providerFact{token: token, response: response}
+			if err := decodeRealtimeMedia(raw, &fact); err != nil {
+				// Settlement and acceptance of another turn may race this decode.
+				// Preserve the originating token even for invalid payloads.
+				fact.kind = factInvalid
 			}
-			f.part = assistantPart{m.ItemID, *m.ContentIndex}
-			f.kind = factPartDone
-			if m.Type == "response.output_audio.delta" {
-				f.kind = factPCM
-				f.pcm, err = base64.StdEncoding.Strict().DecodeString(m.Delta)
-				if err != nil || len(f.pcm) == 0 || len(f.pcm)%2 != 0 {
-					return errRealtime
-				}
-			}
-		case "response.done":
-			if response == "" || m.Response.ID != response {
-				continue
-			}
-			f.kind = factTerminal
-			f.part, err = m.terminalPart()
-			if err != nil {
-				return err
-			}
-			// The receiver of this fact owns the attachment epoch and decides
-			// whether exact audio must already have been delivered.
 		case "error":
-			return errRealtime
+			origin := createEventToken(h.Error.EventID)
+			if origin == 0 || origin > expected {
+				return errRealtime
+			}
+			if origin != expected {
+				continue
+			}
+			fact = providerFact{kind: factInvalid, token: origin}
 		default:
 			continue
 		}
-		if !emit(f) {
+		if !emit(fact) {
 			return ctx.Err()
 		}
 	}
+}
+
+func decodeRealtimeMedia(raw []byte, f *providerFact) error {
+	var m realtimeEnvelope
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return err
+	}
+	if m.Type == "response.done" {
+		f.kind = factTerminal
+		part, err := m.terminalPart()
+		f.part = part
+		return err
+	}
+	if !validRealtimeID(m.ItemID) || m.ContentIndex == nil || *m.ContentIndex < 0 {
+		return errRealtime
+	}
+	f.part = assistantPart{m.ItemID, *m.ContentIndex}
+	f.kind = factPartDone
+	if m.Type == "response.output_audio.delta" {
+		f.kind = factPCM
+		pcm, err := base64.StdEncoding.Strict().DecodeString(m.Delta)
+		if err != nil || len(pcm) == 0 || len(pcm)%2 != 0 {
+			return errRealtime
+		}
+		f.pcm = pcm
+	}
+	return nil
 }

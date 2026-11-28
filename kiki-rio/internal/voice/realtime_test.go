@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +28,10 @@ type realtimeFixture struct {
 }
 
 func newRealtimeFixture(t *testing.T, wrap func(net.Listener) net.Listener) *realtimeFixture {
+	return newRealtimeFixtureWithSetup(t, wrap, nil)
+}
+
+func newRealtimeFixtureWithSetup(t *testing.T, wrap func(net.Listener) net.Listener, afterDial func()) *realtimeFixture {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	t.Cleanup(cancel)
@@ -50,6 +53,9 @@ func newRealtimeFixture(t *testing.T, wrap func(net.Listener) net.Listener) *rea
 	f := &realtimeFixture{t: t, ctx: ctx, ln: ln, commands: make(chan object, 32), deadline: make(chan time.Time, 1), peers: peers}
 	connect := func(ctx context.Context, _ object) (*websocket.Conn, error) {
 		ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(httpServer.URL, "http"), nil)
+		if err == nil && afterDial != nil {
+			afterDial()
+		}
 		return ws, err
 	}
 	stop := startTestVoice(t, ctx, func(ctx context.Context) error {
@@ -419,9 +425,19 @@ func TestRealtimeDetachedTerminalRespectsWriterAndEpoch(t *testing.T) {
 		t.Fatal("old response token reused")
 	}
 	f.provider(responsePCM("r1", pcm))
-	f.provider(responseTerminal("r1"))
+	f.provider(object{"type": "response.done", "response": object{"id": "r1", "status": "failed", "output": "stale malformed payload"}})
+	f.provider(object{"type": "error", "error": object{"event_id": "rio-" + token}})
 	f.wsBarrier()
 	requestTurn(b, op, request+2, 3, true)
+	f.provider(responseCreated("r2", tokB))
+	f.provider(responsePCM("r2", pcm))
+	b.status(op, false, true)
+	id := b.read("output_audio")["output_id"]
+	f.provider(responsePartDone("r2"))
+	f.provider(responseTerminal("r2"))
+	if final := b.read("output_done"); final["output_id"] != id {
+		t.Fatal(final)
+	}
 	heartbeat(b)
 	f.noCreate()
 }
@@ -489,53 +505,37 @@ func TestRealtimeLiveTerminalWithoutPCMIsNotAnEmptyTurn(t *testing.T) {
 	f.noCreate()
 }
 
-type closeWitness struct{ closed chan struct{} }
-
-func (w closeWitness) run(context.Context, func(providerFact) bool) error {
-	return errors.New("unexpected read from canceled setup")
-}
-func (w closeWitness) create(context.Context, uint64, []byte, func(providerFact) bool) error {
-	return errors.New("unexpected create")
-}
-func (w closeWitness) close() { close(w.closed) }
-
 func TestRealtimeNullEndDisposesPendingSetup(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	t.Cleanup(cancel)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	entered, release, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	entered, release := make(chan struct{}), make(chan struct{})
 	free := sync.OnceFunc(func() { close(release) })
-	stop := startTestVoice(t, ctx, func(ctx context.Context) error {
-		return serveVoice(ctx, ln, serviceConfig{setup: func(context.Context, object) (voiceProvider, error) {
-			close(entered)
-			<-release
-			return closeWitness{closed}, nil
-		}})
+	f := newRealtimeFixtureWithSetup(t, nil, func() {
+		close(entered)
+		<-release
 	})
-	t.Cleanup(stop)
 	t.Cleanup(free)
-	a := realPeer(t, ln)
+	a := realPeer(t, f.ln)
 	readyPeer(a, nil)
 	a.send(object{"type": "start", "request_id": 3})
 	select {
 	case <-entered:
-	case <-ctx.Done():
-		t.Fatal("setup never started")
+	case <-f.ctx.Done():
+		t.Fatal("setup never connected")
 	}
+	f.watch(f.peers)
 	a.c.Close()
-	b := replacementPeer(t, ln, ctx)
-	heartbeat(b) // If reconnect status leaked before settlement, read sees it instead.
+	b := replacementPeer(t, f.ln, f.ctx)
+	heartbeat(b) // No authoritative reconnect status before settlement.
 	b.send(object{"type": "end", "request_id": 2, "operation_id": nil})
 	b.reply(2)
 	b.status(nil, false, false)
 	free()
 	select {
-	case <-closed:
-	case <-ctx.Done():
-		t.Fatal("late successful setup was not disposed")
+	case _, ok := <-f.commands:
+		if ok {
+			t.Fatal("unexpected command on canceled setup socket")
+		}
+	case <-f.ctx.Done():
+		t.Fatal("late successful WebSocket was not disposed")
 	}
 	heartbeat(b)
 }

@@ -543,6 +543,10 @@ func (s *voiceService) onProvider(f providerFact) {
 	if g == nil || g.token != f.token {
 		return
 	}
+	if f.kind == factInvalid {
+		s.lose()
+		return
+	}
 	if f.kind == factCreated {
 		if g.response == "" {
 			g.response = f.response

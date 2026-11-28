@@ -26,6 +26,7 @@ const (
 	factPCM
 	factPartDone
 	factTerminal
+	factInvalid
 )
 
 type voiceProvider interface {
