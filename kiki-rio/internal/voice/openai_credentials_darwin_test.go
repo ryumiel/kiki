@@ -80,6 +80,13 @@ func TestPersonalSourceDarwinNativeACL(t *testing.T) {
 			if out, err := exec.CommandContext(ctx, "/bin/chmod", "+a", tc.entry, target).CombinedOutput(); err != nil {
 				t.Fatalf("cannot prepare native synthetic ACL: %v %s", err, out)
 			}
+			t.Cleanup(func() {
+				cleanupCtx, stopCleanup := context.WithTimeout(context.Background(), 15*time.Second)
+				defer stopCleanup()
+				if out, err := exec.CommandContext(cleanupCtx, "/bin/chmod", "-a", tc.entry, target).CombinedOutput(); err != nil {
+					t.Errorf("cannot remove native synthetic ACL: %v %s", err, out)
+				}
+			})
 			if token, err := readPlatformPersonalSource(ctx, path); (err == nil && token == syntheticPersonalToken) != tc.safe {
 				t.Fatal("native ACL trust did not match expectation")
 			}
