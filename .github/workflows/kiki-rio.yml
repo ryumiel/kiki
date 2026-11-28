@@ -1,0 +1,41 @@
+name: Kiki Rio v3
+on:
+  push:
+    paths:
+      - "kiki-rio/**"
+      - "contracts/rio-voice-v3*.json"
+      - "contracts/fixtures/rio-voice-v3.json"
+      - ".github/workflows/kiki-rio.yml"
+  pull_request:
+    paths:
+      - "kiki-rio/**"
+      - "contracts/rio-voice-v3*.json"
+      - "contracts/fixtures/rio-voice-v3.json"
+      - ".github/workflows/kiki-rio.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  service:
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: kiki-rio
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: kiki-rio/go.mod
+          cache: false
+      - run: test -z "$(gofmt -l .)"
+      - run: go mod tidy -diff
+      - run: go build ./cmd/kiki-rio
+      - run: go vet ./...
+      - run: go test ./...
+      - if: runner.os == 'macOS'
+        run: go test -race ./...

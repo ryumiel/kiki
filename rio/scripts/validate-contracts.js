@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const { validateRioVoiceV3Contract } = require("./validate-rio-voice-v3.cjs");
 const Ajv2020 = require("ajv/dist/2020");
 const addFormats = require("ajv-formats");
 const {
@@ -231,6 +232,7 @@ const run = () => {
     throw new Error("Playback checkpoint must be terminal-only");
   }
   validateNativeClientContract();
+  validateRioVoiceV3Contract();
   validateIntegrationAdminContract();
   validateFrontendActivationContract();
   validateRemoteClientContract();

@@ -4,6 +4,8 @@ Registry of which artifact is authoritative for each shape that crosses a bounda
 
 Every artifact under `contracts/` belongs to exactly one tier below. Two kinds of file here are not artifacts: the `README.md` files, which are this registry and the folder guides, and `intents/_example.json`, the authoring template that [intents/README.md](intents/README.md) owns; every loader skips it (`scripts/codegen/generate-enums.js`, `scripts/validate-intent-contracts.mjs`, and `IntentCatalog::load` in `crates/kiki-core/src/intents/catalog.rs`) and it defines nothing. A PR that adds an artifact registers it here; if two artifacts claim the same shape, the PR reconciles them.
 
+The [v3 test vectors](fixtures/rio-voice-v3.json) are curated examples for both clients. The contract check validates their wire messages.
+
 ## Tiers
 
 ### Code-originated cross-boundary types
@@ -153,6 +155,8 @@ lifecycle remain runtime responsibilities.
 `intent-ux.json` is the recognition data, not the intent catalog. It holds the curated utterances (triggers and gold lines) that the surviving transcript simulation (`rio/tests/sim/transcript.ts`) loads through `loadIntentDefinitions`, and that the intent tests (`rio/src/coordinator/intent.test.ts`) consume through `recognizeIntent`; retain it as consumer-facing data while those verification consumers use it, and review a change as a change to their recognition behavior. `intents/` is authoritative for intent ids: `scripts/validate-intent-contracts.mjs` cross-checks this file's ids and triggers against the catalog, the subset has no one-to-one relationship with Rio's supported comms set, and changing the catalog does not require changing this file unless an entry stops resolving.
 
 `checklist-action.schema.json` owns the strict action object for checklist tool requests. `tool-request.schema.json` conditionally applies it to canonical `CHK.*` and legacy `CHECKLIST.*` envelopes; checklist content remains owned by `checklists.json`.
+
+[Rio voice v3 schema](rio-voice-v3.schema.json) and [profile](rio-voice-v3.json) define the proposed Kiki Rio v3 wire contract. The [IPC guide](../docs/ipc/rio-voice-v3.md) describes admission and reconnect ordering.
 
 `native-client.schema.json` owns the implemented shared v2 desktop–Rio JSON messages,
 including DCS, General and Training mode reporting and optional Training

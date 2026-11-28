@@ -1,0 +1,222 @@
+package voice
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	maxLine      = 65536
+	maxFrame     = 480
+	maxUtterance = 480000
+	maxID        = 2147483647
+)
+
+var errWire = errors.New("invalid voice message")
+
+type object = map[string]any
+
+// The caller consumes the frame before the reader is advanced again.
+func readLine(r *bufio.Reader) ([]byte, error) {
+	line, err := r.ReadSlice('\n')
+	if err == io.EOF && len(line) > 0 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(line) > maxLine || !utf8.Valid(line) {
+		return nil, errWire
+	}
+	return line[:len(line)-1], nil
+}
+
+func fields(m object, required, optional string) bool {
+	for _, k := range strings.Fields(required) {
+		if _, ok := m[k]; !ok {
+			return false
+		}
+	}
+	allowed := strings.Fields(required + " " + optional)
+	for key := range m {
+		if !slices.Contains(allowed, key) {
+			return false
+		}
+	}
+	return true
+}
+func integer(v any, min, max int) bool {
+	n, ok := v.(float64)
+	return ok && n == math.Trunc(n) && n >= float64(min) && n <= float64(max)
+}
+func operation(v any) bool {
+	s, ok := v.(string)
+	if !ok || len(s) != 32 || s != strings.ToLower(s) {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+func prompts(v any) bool {
+	m, ok := v.(map[string]any)
+	if !ok || !fields(m, "", "user_profile ai_persona") {
+		return false
+	}
+	for _, v := range m {
+		s, ok := v.(string)
+		if !ok || len(s) > 2048 {
+			return false
+		}
+	}
+	return true
+}
+func interruption(v any, allowNone bool) bool {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return false
+	}
+	switch m["kind"] {
+	case "none":
+		return allowNone && fields(m, "kind", "")
+	case "position_estimated":
+		return fields(m, "kind output_id played_samples", "") && integer(m["output_id"], 1, maxID) && integer(m["played_samples"], 0, maxID)
+	case "position_unavailable":
+		return fields(m, "kind output_id", "") && integer(m["output_id"], 1, maxID)
+	}
+	return false
+}
+func route(v any) bool {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return false
+	}
+	if fields(m, "recipient_class", "") {
+		s, ok := m["recipient_class"].(string)
+		return ok && s != ""
+	}
+	if !fields(m, "ptt_channel", "") {
+		return false
+	}
+	ch, ok := m["ptt_channel"].(map[string]any)
+	if !ok || !fields(ch, "channel radio_name frequency_mhz recipient recipient_type recipient_category", "") {
+		return false
+	}
+	switch ch["channel"] {
+	case "TX1", "TX2", "TX3", "TX4":
+	default:
+		return false
+	}
+	switch ch["recipient_type"] {
+	case "Radio", "Ics", "SystemAgent":
+	default:
+		return false
+	}
+	for _, k := range []string{"radio_name", "recipient", "recipient_category"} {
+		if _, ok := ch[k].(string); !ok && ch[k] != nil {
+			return false
+		}
+	}
+	_, number := ch["frequency_mhz"].(float64)
+	return number || ch["frequency_mhz"] == nil
+}
+
+type command struct {
+	kind string
+	data object
+	pcm  []byte
+}
+
+func (c command) num(k string) int { return int(c.data[k].(float64)) }
+func decode(line []byte) (command, error) {
+	var m object
+	if !utf8.Valid(line) || json.Unmarshal(line, &m) != nil {
+		return command{}, errWire
+	}
+	kind, _ := m["type"].(string)
+	c := command{kind: kind, data: m}
+	// Each admitted shape is closed. JSON numbers here are bounded to 31 bits.
+	var required, optional string
+	valid := true
+	switch kind {
+	case "hello":
+		required = "request_id version"
+		valid = m["version"] == float64(3)
+	case "media_ready":
+		required = "request_id ready"
+		_, valid = m["ready"].(bool)
+	case "start":
+		required = "request_id"
+		optional = "prompts"
+		if v, ok := m["prompts"]; ok {
+			valid = prompts(v)
+		}
+	case "end", "outcomes":
+		required = "request_id operation_id"
+	case "utterance_start":
+		required = "request_id operation_id utterance_id interruption"
+		optional = "context"
+		valid = interruption(m["interruption"], true)
+		if v, ok := m["context"]; ok {
+			valid = valid && route(v)
+		}
+	case "input_abort":
+		required = "request_id operation_id utterance_id"
+	case "utterance_end":
+		required = "request_id operation_id utterance_id final_samples"
+		valid = integer(m["final_samples"], 0, maxUtterance)
+	case "input_audio":
+		required = "operation_id utterance_id start_sample pcm_base64"
+		s, ok := m["pcm_base64"].(string)
+		if !ok || len(s) > 4*((maxFrame*2+2)/3) {
+			return command{}, errWire
+		}
+		b, err := base64.StdEncoding.Strict().DecodeString(s)
+		valid = err == nil && len(b) > 0 && len(b)%2 == 0 && len(b) <= maxFrame*2 && base64.StdEncoding.EncodeToString(b) == s && integer(m["start_sample"], 0, maxID)
+		c.pcm = b
+	case "playback":
+		if m["state"] == "aborted" {
+			required = "operation_id state interruption"
+			valid = interruption(m["interruption"], false)
+		} else {
+			required = "operation_id output_id played_samples state"
+			valid = (m["state"] == "complete" || m["state"] == "playing") && integer(m["output_id"], 1, maxID) && integer(m["played_samples"], 0, maxID)
+		}
+	case "heartbeat":
+	default:
+		return command{}, errWire
+	}
+	if !valid || !fields(m, strings.TrimSpace("type "+required), optional) {
+		return command{}, errWire
+	}
+	for _, k := range []string{"request_id", "utterance_id"} {
+		if v, ok := m[k]; ok && !integer(v, 1, maxID) {
+			return command{}, errWire
+		}
+	}
+	if v, ok := m["operation_id"]; ok && !operation(v) && !(kind == "end" && v == nil) {
+		return command{}, errWire
+	}
+	return c, nil
+}
+
+func encode(w io.Writer, m object) error {
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	if len(b)+1 > maxLine {
+		return fmt.Errorf("%w: outgoing line too large", errWire)
+	}
+	_, err = io.Copy(w, bytes.NewReader(append(b, '\n')))
+	return err
+}

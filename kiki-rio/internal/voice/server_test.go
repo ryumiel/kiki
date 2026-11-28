@@ -1,0 +1,264 @@
+package voice
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type peer struct {
+	t *testing.T
+	c net.Conn
+	r *bufio.Reader
+}
+
+func (p peer) send(m object) {
+	p.t.Helper()
+	if err := encode(p.c, m); err != nil {
+		p.t.Fatal(err)
+	}
+}
+func (p peer) read(kind string) object {
+	p.t.Helper()
+	b, err := readLine(p.r)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	var m object
+	if err = json.Unmarshal(b, &m); err != nil {
+		p.t.Fatal(err)
+	}
+	if m["type"] != kind {
+		p.t.Fatalf("expected %s, got %s", kind, b)
+	}
+	return m
+}
+func (p peer) reply(id int) object {
+	p.t.Helper()
+	m := p.read("reply")
+	if m["request_id"] != float64(id) || m["result"] != "ok" {
+		p.t.Fatalf("request %d: %v", id, m)
+	}
+	return m
+}
+func (p peer) status(op any, input, output bool) {
+	p.t.Helper()
+	m := p.read("status")
+	if m["operation_id"] != op || m["input_active"] != input || m["output_active"] != output {
+		p.t.Fatalf("unexpected status %v", m)
+	}
+}
+
+func TestGeneralRoundTrip(t *testing.T) {
+	// Distinct input chunks catch buffer reuse. The reply also spans a frame boundary.
+	wantInput := []byte{1, 0, 2, 0, 3, 0, 4, 0}
+	wantReply := append(bytes.Repeat([]byte{0x34, 0x12}, maxFrame), 0xfe, 0xff)
+	commits := make(chan []byte, 2)
+	provider := func(ctx context.Context, pcm []byte) ([]byte, error) {
+		commits <- bytes.Clone(pcm)
+		return DeterministicReply(ctx, pcm)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var serveErr error
+	go func() { defer close(done); serveErr = Serve(ctx, ln, provider) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("Serve did not return")
+		}
+	})
+	c, err := net.DialTimeout("tcp", ln.Addr().String(), 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	if err = c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	p := peer{t, c, bufio.NewReaderSize(c, maxLine)}
+	p.send(object{"type": "hello", "request_id": 1, "version": 3})
+	h := p.read("hello_reply")
+	if h["request_id"] != float64(1) || h["version"] != float64(3) || h["result"] != "ok" || h["mode"] != "general" {
+		t.Fatal(h)
+	}
+	p.status(nil, false, false)
+	p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	p.reply(2)
+	p.status(nil, false, false)
+	p.send(object{"type": "start", "request_id": 3})
+	op := p.reply(3)["operation_id"]
+	if !operation(op) {
+		t.Fatal(op)
+	}
+	p.status(op, false, false)
+	p.send(object{"type": "utterance_start", "request_id": 4, "operation_id": op, "utterance_id": 1, "interruption": object{"kind": "none"}})
+	p.reply(4)
+	p.status(op, true, false)
+	for i := 0; i < len(wantInput); i += 4 {
+		p.send(object{"type": "input_audio", "operation_id": op, "utterance_id": 1, "start_sample": i / 2, "pcm_base64": base64.StdEncoding.EncodeToString(wantInput[i : i+4])})
+	}
+	p.send(object{"type": "utterance_end", "request_id": 5, "operation_id": op, "utterance_id": 1, "final_samples": len(wantInput) / 2})
+	p.reply(5)
+	p.status(op, false, true)
+	if len(commits) != 1 || !bytes.Equal(<-commits, wantInput) {
+		t.Fatal("provider must commit original PCM exactly once")
+	}
+	var output any
+	var received []byte
+	for len(received) < len(wantReply) {
+		m := p.read("output_audio")
+		if output == nil {
+			output = m["output_id"]
+		}
+		if !integer(output, 1, maxID) || m["output_id"] != output || m["operation_id"] != op || m["start_sample"] != float64(len(received)/2) {
+			t.Fatal(m)
+		}
+		frame, err := base64.StdEncoding.DecodeString(m["pcm_base64"].(string))
+		if err != nil || len(frame) == 0 || len(frame)%2 != 0 || len(frame) > maxFrame*2 {
+			t.Fatal("invalid output frame")
+		}
+		received = append(received, frame...)
+	}
+	if !bytes.Equal(received, wantReply) {
+		t.Fatal("wrong output PCM")
+	}
+	end := p.read("output_done")
+	if end["operation_id"] != op || end["output_id"] != output || end["final_samples"] != float64(len(received)/2) {
+		t.Fatal(end)
+	}
+	p.send(object{"type": "playback", "operation_id": op, "output_id": output, "played_samples": 1, "state": "playing"})
+	p.status(op, false, true)
+	p.send(object{"type": "playback", "operation_id": op, "output_id": output, "played_samples": len(received) / 2, "state": "complete"})
+	p.status(op, false, false)
+	p.send(object{"type": "end", "request_id": 6, "operation_id": op})
+	if p.reply(6)["operation_id"] != nil {
+		t.Fatal("End kept old operation")
+	}
+	p.status(nil, false, false)
+	p.send(object{"type": "start", "request_id": 7})
+	fresh := p.reply(7)["operation_id"]
+	if !operation(fresh) || fresh == op {
+		t.Fatal("new Start did not create a fresh operation")
+	}
+	p.status(fresh, false, false)
+	cancel()
+	select {
+	case <-done:
+		if serveErr != nil {
+			t.Fatal(serveErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("server shutdown timed out")
+	}
+	if _, err = p.r.ReadByte(); !errors.Is(err, io.EOF) {
+		t.Fatalf("peer still open: %v", err)
+	}
+	if conn, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second); err == nil {
+		conn.Close()
+		t.Fatal("listener still accepts")
+	}
+}
+func TestSharedClientWireCases(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "rio-voice-v3.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixtures struct {
+		Wire []struct {
+			ID, Direction string
+			Message       json.RawMessage
+			Valid         bool
+		} `json:"wire_cases"`
+	}
+	if err = json.Unmarshal(b, &fixtures); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	for _, f := range fixtures.Wire {
+		if f.Direction == "client" {
+			count++
+			t.Run(f.ID, func(t *testing.T) {
+				_, err := decode(f.Message)
+				if (err == nil) != f.Valid {
+					t.Fatalf("accepted=%v, want %v", err == nil, f.Valid)
+				}
+			})
+		}
+	}
+	if count == 0 {
+		t.Fatal("missing shared client wire cases")
+	}
+}
+
+func TestFraming(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		ok         bool
+	}{
+		{"exact", strings.Repeat("a", maxLine-1) + "\n", true},
+		{"oversize", strings.Repeat("a", maxLine) + "\n", false},
+		{"truncated", "{}", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := readLine(bufio.NewReaderSize(strings.NewReader(tc.data), maxLine))
+			if (err == nil) != tc.ok {
+				t.Fatal(err)
+			}
+		})
+	}
+	r := bufio.NewReaderSize(io.MultiReader(strings.NewReader("{"), strings.NewReader("}\n{}\n")), maxLine)
+	for range 2 {
+		b, err := readLine(r)
+		if err != nil || string(b) != "{}" {
+			t.Fatal(string(b), err)
+		}
+	}
+}
+
+func TestStalledWriterReturnsDeadlineError(t *testing.T) {
+	server, unread := net.Pipe()
+	defer server.Close()
+	defer unread.Close()
+	err := writeMessage(server, object{"type": "heartbeat"}, time.Millisecond)
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal(err)
+	}
+}
+
+func TestInvalidFinalCountDiscardsInput(t *testing.T) {
+	session := conversation{id: "0123456789abcdef0123456789abcdef", nextInput: 2}
+	var replies []object
+	a := attachment{
+		session: &session, hello: true, ready: true, input: 1, samples: []byte{1, 0},
+		respond: func(context.Context, []byte) ([]byte, error) { t.Fatal("partial input committed"); return nil, nil },
+		send:    func(m object) error { replies = append(replies, m); return nil },
+	}
+	line := []byte(`{"type":"utterance_end","request_id":5,"operation_id":"0123456789abcdef0123456789abcdef","utterance_id":1,"final_samples":2}`)
+	c, err := decode(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.handle(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	if a.input != 0 || a.samples != nil || len(replies) != 1 || replies[0]["result"] != "invalid" {
+		t.Fatalf("partial input remained active: %v", replies)
+	}
+}
