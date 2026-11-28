@@ -26,21 +26,36 @@ type Lifecycle struct {
 	Failed func()
 }
 
-func ServeManaged(ctx context.Context, ln net.Listener, respond Responder, lifecycle Lifecycle) error {
+func ServeManaged(ctx context.Context, ln net.Listener, respond Responder, lifecycle Lifecycle) (result error) {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	var owner sync.Mutex
+	var failureMu sync.Mutex
+	var connectionCloseErr error
+	recordClose := func(err error) {
+		if err != nil && !errors.Is(err, net.ErrClosed) {
+			failureMu.Lock()
+			if connectionCloseErr == nil {
+				connectionCloseErr = err
+			}
+			failureMu.Unlock()
+		}
+	}
 	var session conversation
-	done := make(chan struct{})
+	closed := make(chan error, 1)
 	go func() {
-		defer close(done)
 		<-ctx.Done()
-		ln.Close()
+		err := ln.Close()
+		if errors.Is(err, net.ErrClosed) {
+			err = nil
+		}
+		closed <- err
 	}()
 	defer func() {
 		cancel()
-		<-done
+		listenerCloseErr := <-closed
 		workers.Wait()
+		result = errors.Join(result, listenerCloseErr, connectionCloseErr)
 	}()
 	for {
 		conn, err := ln.Accept()
@@ -54,36 +69,40 @@ func ServeManaged(ctx context.Context, ln net.Listener, respond Responder, lifec
 			return err
 		}
 		if !owner.TryLock() {
-			conn.Close()
+			recordClose(conn.Close())
 			continue
 		}
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
 			defer owner.Unlock()
-			if err := serveManagedConn(ctx, conn, &session, respond, lifecycle); err != nil && ctx.Err() == nil && !errors.Is(err, io.EOF) {
+			err, closeErr := serveManagedConn(ctx, conn, &session, respond, lifecycle)
+			recordClose(closeErr)
+			if err != nil && ctx.Err() == nil && !errors.Is(err, io.EOF) {
 				log.Printf("voice attachment closed: %v", err)
 			}
 		}()
 	}
 }
 func serveConn(ctx context.Context, conn net.Conn, session *conversation, respond Responder) error {
-	return serveManagedConn(ctx, conn, session, respond, Lifecycle{})
+	err, closeErr := serveManagedConn(ctx, conn, session, respond, Lifecycle{})
+	return errors.Join(err, closeErr)
 }
 
-func serveManagedConn(ctx context.Context, conn net.Conn, session *conversation, respond Responder, lifecycle Lifecycle) error {
+func serveManagedConn(ctx context.Context, conn net.Conn, session *conversation, respond Responder, lifecycle Lifecycle) (_ error, closeErr error) {
 	admitted := false
 	defer func() {
 		if admitted && lifecycle.Detach != nil {
 			lifecycle.Detach()
 		}
 	}()
-	closed := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() { defer close(closed); conn.Close() })
+	closeConnection := sync.OnceValue(conn.Close)
+	stop := context.AfterFunc(ctx, func() { closeConnection() })
 	defer func() {
-		conn.Close()
-		if !stop() {
-			<-closed
+		stop()
+		closeErr = closeConnection()
+		if errors.Is(closeErr, net.ErrClosed) {
+			closeErr = nil
 		}
 	}()
 	a := attachment{session: session, respond: respond, send: func(m object) error {
@@ -98,24 +117,24 @@ func serveManagedConn(ctx context.Context, conn net.Conn, session *conversation,
 		return nil
 	}}
 	if err := conn.SetReadDeadline(time.Now().Add(helloTimeout)); err != nil {
-		return err
+		return err, nil
 	}
 	r := bufio.NewReaderSize(conn, maxLine)
 	for {
 		line, err := readLine(r)
 		if err != nil {
-			return err
+			return err, nil
 		}
 		c, err := decode(line)
 		if err != nil {
-			return err
+			return err, nil
 		}
 		if err := a.handle(ctx, c); err != nil {
-			return err
+			return err, nil
 		}
 		if c.kind == "hello" {
 			if err := conn.SetReadDeadline(time.Time{}); err != nil {
-				return err
+				return err, nil
 			}
 		}
 	}

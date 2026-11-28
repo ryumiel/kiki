@@ -73,7 +73,7 @@ func decodeFields(line []byte, value any) (map[string]json.RawMessage, error) {
 			return nil, err
 		}
 		name, ok := key.(string)
-		if !ok || name != strings.ToLower(name) || fields[name] != nil {
+		if !ok || !canonicalField(name) || fields[name] != nil {
 			return nil, errors.New("invalid or repeated control field")
 		}
 		var raw json.RawMessage
@@ -94,6 +94,18 @@ func decodeFields(line []byte, value any) (map[string]json.RawMessage, error) {
 		return nil, errors.New("trailing control data")
 	}
 	return fields, nil
+}
+
+func canonicalField(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := range len(name) {
+		if name[i] < 'a' || name[i] > 'z' {
+			return false
+		}
+	}
+	return true
 }
 
 func writeFrame(w io.Writer, value any) error {

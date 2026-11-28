@@ -16,6 +16,7 @@ func TestMalformedStatusCannotAuthorizeReuseOrStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, change := range [][2]string{
+		{`"version"`, `"ver\u017fion"`},
 		{"123456789abcdeffedcba98765432100", "unverified"},
 		{`"revision":"1"`, `"revision":"001"`},
 		{`"standalone"`, `"unavailable"`},
@@ -48,6 +49,7 @@ func TestStopWithholdsReceiptOnCleanupFailure(t *testing.T) {
 
 func TestControlRequestFraming(t *testing.T) {
 	for _, input := range []string{
+		`{"type":"stop","ver\u017fion":1,"instance":"123456789abcdeffedcba98765432100","revision":"1"}` + "\n",
 		"{\"type\":\"status\",\"Version\":1}\n",
 		"{\"type\":\"status\",\"version\":2,\"version\":1}\n",
 		"{\"type\":\"status\",\"version\":1,\"revision\":null}\n",

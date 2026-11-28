@@ -302,6 +302,8 @@ func watchExit(pid int) (retirement, error) {
 		return nil, err
 	}
 	syscall.CloseOnExec(fd)
+	// Darwin allows exit status for a parent or a caller authorized to
+	// signal the target. A denied watch must fail before Stop is submitted.
 	change := syscall.Kevent_t{Ident: uint64(pid), Filter: syscall.EVFILT_PROC,
 		Flags: syscall.EV_ADD | syscall.EV_ONESHOT, Fflags: syscall.NOTE_EXIT | uint32(C.NOTE_EXITSTATUS)}
 	if _, err := syscall.Kevent(fd, []syscall.Kevent_t{change}, nil, nil); err != nil {

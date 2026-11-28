@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
@@ -170,26 +171,80 @@ func TestNativeStartReuseAndStop(t *testing.T) {
 	}
 }
 
-func TestNativeReceiptWithAbnormalExitIsUnconfirmed(t *testing.T) {
-	n := isolatedNative(t)
-	t.Setenv(childNamespace, n.name)
-	t.Setenv("KIKI_RIO_TEST_ABNORMAL_EXIT", "1")
+func TestNativeHostCommandChild(t *testing.T) {
+	action := os.Getenv("KIKI_RIO_TEST_HOST_ACTION")
+	if action == "" {
+		return
+	}
+	n, err := newNative()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.name = os.Getenv(childNamespace)
+	if n.name == "" {
+		t.Fatal("missing isolated service namespace")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if action == "start" {
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := Config{Listen: "127.0.0.1:0", Provider: "deterministic"}
+		if err := run(ctx, n, config, true, false, executable, []string{"-test.run=^TestNativeServiceChild$"}, func(string) {}); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	err = stop(ctx, n, func(context.Context, Status) (bool, error) { return true, nil })
+	switch action {
+	case "stop":
+		if err != nil {
+			t.Fatal(err)
+		}
+	case "stop-abnormal":
+		if err == nil || !strings.Contains(err.Error(), "original process exited unsuccessfully") {
+			t.Fatalf("receipt followed by an abnormal exit was not distinguished: %v", err)
+		}
+	default:
+		t.Fatalf("unexpected host fixture action %q", action)
+	}
+}
+
+func TestNativeStopFromSeparateProcess(t *testing.T) {
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	config := Config{Listen: "127.0.0.1:0", Provider: "deterministic"}
-	if err := run(ctx, n, config, true, false, executable, []string{"-test.run=^TestNativeServiceChild$"}, func(string) {}); err != nil {
-		t.Fatal(err)
-	}
-	err = stop(ctx, n, func(context.Context, Status) (bool, error) { return true, nil })
-	if err == nil || !strings.Contains(err.Error(), "original process exited unsuccessfully") {
-		t.Fatalf("receipt followed by an abnormal exit was not distinguished: %v", err)
-	}
-	if _, err := inspect(ctx, n); !errors.Is(err, errAbsent) {
-		t.Fatalf("original process did not retire: %v", err)
+	for _, action := range []string{"stop", "stop-abnormal"} {
+		t.Run(action, func(t *testing.T) {
+			n := isolatedNative(t)
+			t.Setenv(childNamespace, n.name)
+			exitMode := "0"
+			if action == "stop-abnormal" {
+				exitMode = "1"
+			}
+			t.Setenv("KIKI_RIO_TEST_ABNORMAL_EXIT", exitMode)
+			ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
+			defer cancel()
+			invoke := func(command string) {
+				t.Helper()
+				cmd := exec.CommandContext(ctx, executable, "-test.run=^TestNativeHostCommandChild$")
+				cmd.Env = append(os.Environ(), "KIKI_RIO_TEST_HOST_ACTION="+command)
+				if output, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%s invocation: %v\n%s", command, err, output)
+				}
+			}
+			invoke("start")
+			if _, err := inspect(ctx, n); err != nil {
+				t.Fatalf("service did not survive its launcher: %v", err)
+			}
+			invoke(action)
+			if _, err := inspect(ctx, n); !errors.Is(err, errAbsent) {
+				t.Fatalf("original process did not retire: %v", err)
+			}
+		})
 	}
 }
 
