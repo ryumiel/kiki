@@ -118,8 +118,11 @@ impl RioEntry {
     }
 }
 
+// Checkpoint timing is used by the Windows callback and the portable test mixer.
+#[cfg(any(windows, test))]
 const MATURITY_CAPACITY: usize = 64;
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy)]
 struct PendingCheckpoint {
     owner: Owner,
@@ -127,6 +130,7 @@ struct PendingCheckpoint {
     deadline: Option<Instant>,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy)]
 struct CheckpointProfile {
     rate: u32,
@@ -146,11 +150,13 @@ fn qualified_profile(
     None
 }
 
+#[cfg(any(windows, test))]
 struct CheckpointMaturity {
     entries: [Option<PendingCheckpoint>; MATURITY_CAPACITY],
     profile: Option<CheckpointProfile>,
     previous: Option<Instant>,
 }
+#[cfg(any(windows, test))]
 impl CheckpointMaturity {
     fn new() -> Self {
         Self {
@@ -159,7 +165,6 @@ impl CheckpointMaturity {
             previous: None,
         }
     }
-    #[allow(dead_code)]
     fn candidate(profile: CheckpointProfile) -> Self {
         Self {
             entries: [None; MATURITY_CAPACITY],
@@ -247,7 +252,7 @@ fn select_rio_sample(
     consumer: &mut HeapCons<RioEntry>,
     owners: &OwnerTable,
     budget: &mut usize,
-    maturity: &mut CheckpointMaturity,
+    #[cfg(any(windows, test))] maturity: &mut CheckpointMaturity,
 ) -> Option<f32> {
     while *budget > 0 {
         let entry = consumer.try_pop()?;
@@ -258,7 +263,10 @@ fn select_rio_sample(
             RioEntry::End(owner) => {
                 owners.drain(owner);
             }
-            RioEntry::Marker(owner, ticks) => maturity.marker(owner, ticks),
+            RioEntry::Marker(_owner, _ticks) => {
+                #[cfg(any(windows, test))]
+                maturity.marker(_owner, _ticks);
+            }
             _ => {}
         }
     }
@@ -863,11 +871,10 @@ impl AudioMixer {
             device_sample_rate,
             channels,
         );
-        #[cfg(not(windows))]
-        let profile = None;
         Self::acquire_mixer_profiled(
             device_sample_rate,
             channels,
+            #[cfg(windows)]
             profile,
             admission,
             cleanup_failed,
@@ -898,6 +905,7 @@ impl AudioMixer {
         Self::acquire_mixer_profiled(
             device_sample_rate,
             channels,
+            #[cfg(windows)]
             None,
             admission,
             cleanup_failed,
@@ -909,7 +917,7 @@ impl AudioMixer {
     fn acquire_mixer_profiled<S: NativeStream>(
         device_sample_rate: u32,
         channels: usize,
-        profile: Option<CheckpointProfile>,
+        #[cfg(windows)] profile: Option<CheckpointProfile>,
         admission: Option<&AudioAdmission>,
         cleanup_failed: &mut bool,
         build: impl FnOnce(
@@ -992,7 +1000,10 @@ impl AudioMixer {
                 owners: parts.owners.clone(),
                 current: None,
                 produced: false,
+                #[cfg(windows)]
                 checkpoint_candidate: profile.is_some(),
+                #[cfg(not(windows))]
+                checkpoint_candidate: false,
                 checkpoint_valid: false,
                 real_processed: 0,
                 output_frames: 0,
@@ -1028,8 +1039,11 @@ impl AudioMixer {
 
             let callback_diagnostics = parts.diagnostics.clone();
             let mut previous_callback: Option<Instant> = None;
+            #[cfg(windows)]
             let mut maturity =
                 profile.map_or_else(CheckpointMaturity::new, CheckpointMaturity::candidate);
+            #[cfg(all(not(windows), test))]
+            let mut maturity = CheckpointMaturity::new();
             check_admission()?;
             // Backends that start during construction must produce silence until admitted.
             let active = Arc::new(AtomicBool::new(admission.is_none()));
@@ -1074,6 +1088,7 @@ impl AudioMixer {
                             &mut rio_consumer,
                             &cb_owners,
                             &mut rio_budget,
+                            #[cfg(any(windows, test))]
                             &mut maturity,
                         ) {
                             Some(sample) => {
