@@ -49,12 +49,9 @@ and removes its roots while retaining per-process diagnostics in the requested
 output directory. Use a macOS test account with a short home path. The full
 activation socket path under the disposable home must fit in 103 UTF-8 bytes.
 
-The probe checks that the Frontend's DCS observation hydrates, the settings
-session can read capability discovery and private lease status, and production
-returns unsupported for unregistered temporary device operations. Run both
-binaries from the same v2 revision. The Runtime suite injects temporary
-adapters to prove cancellation and cleanup,
-and the desktop suite checks presentation behavior for unsupported operations.
+Run both binaries from the same candidate revision. The Runtime suite uses
+injected adapters to check temporary-action cancellation and cleanup. The
+Desktop suite checks how Integration Settings presents unsupported operations.
 Stock Integration still initializes its normal audio output. Record the
 revision and platform with the run result. Physical focus, live DCS and device
 behavior, Windows tray and OpenXR, and iOS Simulator and signed-device behavior
