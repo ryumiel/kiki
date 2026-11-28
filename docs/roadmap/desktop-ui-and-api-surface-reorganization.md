@@ -171,20 +171,14 @@ IntentTestingTab, DashboardView, and dev PTT controls from TranscriptView.
 
 ## Application separation and scope
 
+The common macOS application split and Windows Integration have shipped.
 The [application-role decision](../adr/application-roles-and-local-administration.md)
-and [state handoff](../ipc/integration-admin.md) establish a separate transition:
-common Frontend/settings and portable two-process behavior on macOS, then actual
-Windows Integration, then final Windows/Apple verification. Completing common
-preparation does not establish native platform behavior; each stage is accepted
-before the next starts. Original shell work can start independently of detailed
-adapter implementation.
+and [state handoff](../ipc/integration-admin.md) describe the platform boundaries.
+The current desktop change removes Frontend writes to Integration settings.
+The remaining physical macOS focus observation proceeds independently.
 
-Application separation does not include or complete this item's Setup/Flying/Review
-composition, dev gating or compatibility retirement. Keep those outcomes and
-estimates separate. Re-estimate the transition after auditing native mutation
-coverage and bridge scope; do not absorb this full redesign into its estimate.
-The approved baseline defines contracts only; each implementation updates current
-architecture/navigation when its behavior lands.
+Setup/Flying/Review composition, developer controls and compatibility retirement
+remain separate outcomes of this roadmap item.
 
 ## Phased Delivery
 

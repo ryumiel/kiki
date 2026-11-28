@@ -120,9 +120,12 @@ definitions. The providing app validates optional named inputs and passes them a
 separate arguments. The target device owns the executable, argument bindings, and OS
 permissions.
 
-Rio binds each invocation to its providing app, device, and request ID. A single match
-can run directly. An explicit target narrows the candidates. If several still match,
-Rio asks the user to choose for that invocation. The app that provides the command
+Rio binds each invocation to its providing app, device, and request ID. A single match identifies the target. An explicit target narrows the candidates. If several still match,
+Rio asks the user to choose for that invocation. The user sets a default for
+execution confirmation and can override it for each command. When confirmation
+is required, Rio waits for approval before dispatching the command.
+
+The app that provides the command
 checks availability immediately before execution. For confirmed success, the user can
 choose a spoken response from Rio, a preset sound, or silence, with a default and
 per-command overrides. Rio reports failures and unknown outcomes. A lost result remains

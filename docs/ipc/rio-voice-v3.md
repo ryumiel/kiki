@@ -74,8 +74,9 @@ the heard prefix. For `position_unavailable`, remove just the interrupted
 assistant item. Earlier exchanges remain in the provider conversation.
 
 Block old audio before admitting the waiting utterance. Recover the local
-audio path first if old output could still play. Use one deadline per history
-correction. A matching acknowledgment releases the waiting utterance once.
+audio path first if old output could still play. Start one history-correction deadline once the old output has stopped and
+late frames can no longer play. Duplicate interruption reports keep the original
+deadline. A matching acknowledgment releases the waiting utterance once.
 If the deadline expires and the provider session is still usable, continue in
 that session and mark the correction unconfirmed. A late acknowledgment only updates its original output. Require
 a fresh Start only after unrecoverable provider session loss. Qualify these

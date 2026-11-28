@@ -1,12 +1,23 @@
 # Kiki Rio delivery
 
-## Voice migration
+> **Status:** Active
+> **Affected areas:** Kiki Rio, Integration, Frontend and the shared voice contract
+
+## Goal
+
+Let pilots speak with Rio in the cockpit or from Frontend, then move an ongoing
+conversation to another paired device. Both apps need working provider paths
+before the standalone service can become the default.
+
+## Current Status
 
 A v3 test client can open a loopback conversation,
 exchange PCM with a deterministic provider, acknowledge playback and end the
 conversation. The standalone Go service builds and passes its tests on Windows and macOS. The published
 [wire contract](../ipc/rio-voice-v3.md) also describes scenarios that still
 need client implementations. The existing v2 service remains the default.
+
+## Voice migration
 
 | Order | Outcome | Evidence needed to advance |
 | --- | --- | --- |
@@ -29,9 +40,25 @@ the same machine or LAN. Clients share one conversation, transfer voice on
 request and reconnect without replaying earlier exchanges. Then deliver activities and device-provided commands.
 Implement NVIDIA-accelerated local Training speech on Windows and exercise it
 with the existing Fallon drill while DCS runs. This work can proceed when the
-Windows hardware is available. If GPU initialization or synthesis fails, report Training voice as
-unavailable. The [behavior and acceptance scenarios](../specs/shared-rio-conversation.md)
+Windows hardware is available. If GPU initialization or synthesis fails, report
+Training voice as unavailable. Windows Training has no CPU fallback. The [behavior and acceptance scenarios](../specs/shared-rio-conversation.md)
 cover pairing, reconnect, activity recovery and device commands.
+
+## Exit Criteria
+
+Both clients use the standalone service through their normal launch paths and
+preserve their supported conversation modes. Paired clients pass the
+[shared-service acceptance scenarios](../specs/shared-rio-conversation.md#acceptance-scenarios),
+including voice handoff, activity recovery and device-owned command execution.
+Windows Training runs the Fallon drill with NVIDIA speech while DCS is running.
+
+## Closeout Rule
+
+Record the supported configurations and their limits in the service, IPC and
+client documentation. Update the roadmap index and retire this plan once its
+exit criteria are met.
+
+## Future work
 
 A future avatar can advertise a video capability. Rio can coordinate WebRTC
 signaling while a renderer supplies video to the viewer. That work has no
