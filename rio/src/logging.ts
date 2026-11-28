@@ -1,4 +1,5 @@
 import pino from "pino";
+import { managedLog } from "./managed-output";
 
 /**
  * Narrow logger interface — consumers see only this, never pino.Logger.
@@ -35,15 +36,18 @@ function resolveLevel(): string {
   return "info";
 }
 
-const rootLogger = pino({
-  level: resolveLevel(),
-  timestamp: pino.stdTimeFunctions.isoTime,
-  formatters: {
-    level(label) {
-      return { level: label };
+const rootLogger = pino(
+  {
+    level: resolveLevel(),
+    timestamp: pino.stdTimeFunctions.isoTime,
+    formatters: {
+      level(label) {
+        return { level: label };
+      },
     },
   },
-});
+  managedLog,
+);
 
 export interface LoggerOptions {
   /** File descriptor to write to (default: 1 = stdout, use 2 for stderr). */
@@ -59,7 +63,7 @@ export interface LoggerOptions {
  * log.info({ port }, "Server started");
  */
 export function createLogger(module: string, options?: LoggerOptions): Logger {
-  if (options?.fd != null && options.fd !== 1) {
+  if (!managedLog && options?.fd != null && options.fd !== 1) {
     const dest = pino.destination({ fd: options.fd, sync: true });
     const custom = pino(
       {

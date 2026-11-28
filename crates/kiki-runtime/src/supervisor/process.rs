@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 #[cfg(unix)]
 use std::process::Child;
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(any(unix, test))]
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
@@ -43,6 +45,9 @@ use std::os::unix::process::CommandExt;
 pub(crate) mod windows_child;
 #[cfg(windows)]
 use windows_child::Child;
+#[cfg(windows)]
+#[path = "process/windows_output.rs"]
+mod windows_output;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum ProcessState {
@@ -364,13 +369,14 @@ impl ProcessManager {
 
         let rio_path = self.workspace_path.join("rio");
         #[cfg(windows)]
-        let mut cmd = rio_command("cmd", ["/C", "npm", "run", "dev"]);
+        let mut cmd = rio_command("node", ["src/managed-entry.cjs"]);
         #[cfg(unix)]
         let mut cmd = rio_command("npm", ["run", "dev"]);
         cmd.current_dir(&rio_path);
 
         // Determine if running in dev mode
         let is_dev = std::env::var("KIKI_DEV").is_ok();
+        #[cfg(unix)]
         if is_dev && preferences.is_none() {
             cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
             log::info!("[Supervisor] Rio stdio: inherited (dev mode)");
@@ -418,7 +424,7 @@ impl ProcessManager {
         inject_core_network_env(&mut cmd, &self.network);
 
         let voice = preferences.map(|preferences| RioVoiceLaunch::configure(&mut cmd, preferences));
-        self.spawn_owned_child(cmd, is_dev, voice)
+        self.spawn_owned_child(cmd, is_dev, voice, true)
     }
 
     fn is_retiring(&self) -> bool {
@@ -445,6 +451,7 @@ impl ProcessManager {
         cmd: Command,
         is_dev: bool,
         voice: Option<RioVoiceLaunch>,
+        #[cfg_attr(unix, allow(unused_variables))] managed_output: bool,
     ) -> Result<(), RuntimeError> {
         #[cfg(test)]
         if let Some(hook) = self.before_spawn.lock().unwrap().take() {
@@ -460,8 +467,8 @@ impl ProcessManager {
             .start_unix_group()
             .and_then(|pgid| self.spawn_before_exec(cmd, pgid));
         #[cfg(windows)]
-        let spawned = windows_child::spawn(&cmd, self.job_handle, is_dev && voice.is_none())
-            .map(|child| (child, None));
+        let spawned =
+            windows_child::spawn(cmd, self.job_handle, managed_output).map(|child| (child, None));
         let (child, gate_error) = spawned.map_err(|source| {
             self.cleanup_failed_managed_start();
             ProcessError::ProcessSpawn { source }
@@ -584,10 +591,41 @@ impl ProcessManager {
         let managed = process.as_mut().expect("spawned Rio child is retained");
         let child = &mut managed.child;
         #[cfg(windows)]
-        child
-            .confirm_job(self.job_handle)
-            .and_then(|()| child.release_donor())
-            .map_err(|error| ProcessError::ProcessJobObject(error.to_string()))?;
+        {
+            child
+                .confirm_job(self.job_handle)
+                .map_err(|error| ProcessError::ProcessJobObject(error.to_string()))?;
+            let voice = managed.voice.clone();
+            let console = is_dev && voice.is_none();
+            child
+                .watch_output(
+                    move |line| {
+                        if let Some(line) = line {
+                            if console {
+                                use std::io::Write;
+                                let _ = writeln!(std::io::stdout().lock(), "{line}");
+                            } else {
+                                log::info!("[Rio] {line}");
+                            }
+                        }
+                    },
+                    move |line| {
+                        if let Some(voice) = &voice {
+                            match line {
+                                Some(line) => {
+                                    voice.receive(line);
+                                }
+                                None => voice.stream_closed(),
+                            }
+                        }
+                    },
+                )
+                .map_err(|source| ProcessError::ProcessThreadSpawn {
+                    stream: "managed output",
+                    source,
+                })?;
+        }
+        #[cfg(unix)]
         if managed.voice.is_some() || !is_dev {
             if let Some(stdout) = child.stdout.take() {
                 let voice = managed.voice.clone();
@@ -609,15 +647,6 @@ impl ProcessManager {
                         log::warn!("[Agent:err] {line}");
                     }
                 })?;
-            }
-        } else {
-            #[cfg(windows)]
-            if let Some(stdout) = child.stdout.take() {
-                forward_console(stdout, std::io::stdout(), "stdout")?;
-            }
-            #[cfg(windows)]
-            if let Some(stderr) = child.stderr.take() {
-                forward_console(stderr, std::io::stderr(), "stderr")?;
             }
         }
 
@@ -812,8 +841,8 @@ impl ProcessManager {
         if self.job_is_empty()? {
             return Ok(());
         }
-        // SAFETY: self owns this live job. A failed launch may have created
-        // a donor that is still assigned even though no Rio child was returned.
+        // SAFETY: the supervisor owns this live job and must reconcile any
+        // remaining members before another launch.
         let result = unsafe { TerminateJobObject(self.job_handle, 1) };
         while !self.job_is_empty()? {
             if let Err(ref error) = result {
@@ -978,24 +1007,7 @@ fn rio_command(
     command
 }
 
-#[cfg(windows)]
-fn forward_console(
-    mut reader: impl std::io::Read + Send + 'static,
-    mut writer: impl std::io::Write + Send + 'static,
-    name: &'static str,
-) -> Result<(), ProcessError> {
-    std::thread::Builder::new()
-        .name(format!("rio-{name}-console"))
-        .spawn(move || {
-            let _ = std::io::copy(&mut reader, &mut writer);
-        })
-        .map_err(|source| ProcessError::ProcessThreadSpawn {
-            stream: name,
-            source,
-        })?;
-    Ok(())
-}
-
+#[cfg(unix)]
 fn forward_stream(
     stream: impl std::io::Read + Send + 'static,
     name: &'static str,
@@ -1127,7 +1139,7 @@ mod tests {
     fn start_test_command(manager: &ProcessManager, cmd: Command) -> Result<(), RuntimeError> {
         let _operation = manager.operation.lock().unwrap();
         manager.set_cleanup_state(ProcessState::Starting);
-        manager.spawn_owned_child(cmd, true, None)
+        manager.spawn_owned_child(cmd, true, None, false)
     }
 
     #[cfg(windows)]
@@ -1209,7 +1221,7 @@ mod tests {
             .apply_preferences_with(&owner, grok, true, |_| {
                 manager.stop_owned_child(Instant::now() + STOP_WAIT)?;
                 manager.set_cleanup_state(ProcessState::Starting);
-                manager.spawn_owned_child(test_child_command(), true, None)
+                manager.spawn_owned_child(test_child_command(), true, None, false)
             })
             .unwrap();
         assert_ne!(manager.get_status()[0].pid.unwrap(), old_pid);
@@ -1250,7 +1262,7 @@ mod tests {
                     requested.recv_timeout(STOP_WAIT).unwrap();
                     manager.stop_owned_child(Instant::now() + STOP_WAIT)?;
                     manager.set_cleanup_state(ProcessState::Starting);
-                    manager.spawn_owned_child(test_child_command(), true, None)
+                    manager.spawn_owned_child(test_child_command(), true, None, false)
                 })
                 .unwrap();
         });
@@ -1303,11 +1315,7 @@ mod tests {
             .enumerate()
         {
             #[cfg(windows)]
-            let mut command = rio_command(
-                "powershell",
-                ["-NoProfile", "-NonInteractive", "-Command",
-                 "if ($env:RIO_PROVIDER -eq 'openai') { if ($env:RIO_CODEX_AUTH_PATH -ne $env:KIKI_TEST_AUTH_PATH -or (Get-Content -LiteralPath $env:RIO_CODEX_AUTH_PATH -Raw | ConvertFrom-Json).tokens.access_token -ne 'fixture-only') { exit 1 } } elseif ($env:RIO_CODEX_AUTH_PATH) { exit 1 }; [Console]::WriteLine(\"KIKI_RIO_VOICE $env:KIKI_RIO_VOICE_LAUNCH $env:RIO_PROVIDER ready\"); Start-Sleep -Seconds 60"],
-            );
+            let mut command = windows_output_fixture_command("voice");
             #[cfg(unix)]
             let mut command = rio_command(
                 "sh",
@@ -1336,10 +1344,8 @@ mod tests {
             {
                 let _operation = manager.lock_rio_operation().unwrap();
                 manager.set_cleanup_state(ProcessState::Starting);
-                #[cfg(windows)]
-                windows_child::DONOR_PROBE_ORDINAL.set(Some(index + 1));
                 manager
-                    .spawn_owned_child(command, false, Some(voice))
+                    .spawn_owned_child(command, false, Some(voice.clone()), true)
                     .unwrap_or_else(|error| {
                         let report = anyhow::Error::new(error);
                         panic!(
@@ -1349,35 +1355,36 @@ mod tests {
                     });
             }
             tokio::time::timeout(STOP_WAIT, async {
-                loop {
-                    let status = manager.get_status().remove(0);
-                    let current = status.rio_voice.as_ref().unwrap();
-                    assert_eq!(current.launch, launch);
-                    assert_eq!(current.provider, provider);
-                    assert_ne!(current.state, RioVoiceState::Ready);
-                    manager.warm_managed_capture(&status).await;
-                    if current.state == RioVoiceState::WaitingForAudio {
-                        break;
-                    }
-                    sleep(Duration::from_millis(10)).await;
+                while voice.status().state != RioVoiceState::Ready {
+                    assert_ne!(voice.status().state, RioVoiceState::ProcessExited);
+                    voice.state_changed().notified().await;
                 }
             })
             .await
             .expect("synthetic Rio readiness marker");
+            let status = manager.get_status().remove(0);
+            let current = status.rio_voice.as_ref().unwrap();
+            assert_eq!(current.launch, launch);
+            assert_eq!(current.provider, provider);
+            assert_eq!(current.state, RioVoiceState::WaitingForAudio);
+            manager.warm_managed_capture(&status).await;
+            let connection = bridge.lock().await.take_test_connection_task().unwrap();
             let (socket, _) = tokio::time::timeout(STOP_WAIT, listener.accept())
                 .await
                 .unwrap()
                 .unwrap();
-            let _peer = tokio_tungstenite::accept_async(socket).await.unwrap();
-            tokio::time::timeout(STOP_WAIT, async {
-                while manager.get_status()[0].rio_voice.as_ref().unwrap().state
-                    != RioVoiceState::Ready
-                {
-                    sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .expect("capture writer installed for the managed Rio launch");
+            let _peer = tokio::time::timeout(STOP_WAIT, tokio_tungstenite::accept_async(socket))
+                .await
+                .unwrap()
+                .unwrap();
+            tokio::time::timeout(STOP_WAIT, connection)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                manager.get_status()[0].rio_voice.as_ref().unwrap().state,
+                RioVoiceState::Ready
+            );
             manager.stop_rio().unwrap();
             assert_eq!(manager.get_status()[0].rio_voice, None);
             prior_launch = Some(launch);
@@ -1606,44 +1613,49 @@ mod tests {
             PROCESS_TERMINATE,
         };
 
-        const MARKER: &str = "KIKI_RIO_WINDOWS_EXIT_TEST_MARKER";
-        if let Some(marker) = std::env::var_os(MARKER).map(PathBuf::from) {
+        use std::io::{BufRead, BufReader, Write};
+
+        const CHILD: &str = "KIKI_RIO_WINDOWS_EXIT_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
             let manager =
                 ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
-            let child = windows_child::spawn(&test_child_command(), manager.job_handle, false)
+            let child = windows_child::spawn(test_child_command(), manager.job_handle, true)
                 .expect("create suspended child in job");
-            std::fs::write(&marker, child.id().to_string()).unwrap();
-            let deadline = Instant::now() + STOP_WAIT;
-            while !marker.with_extension("exit").is_file() {
-                wait_for_stop(deadline).expect("parent test did not open child handle");
-            }
+            println!("KIKI_PID={}", child.id());
+            std::io::stdout().flush().unwrap();
+            assert_eq!(std::io::stdin().lines().next().unwrap().unwrap(), "exit");
             // Deliberately bypass destructors and supervisor publication.
             std::process::exit(0);
         }
 
-        let directory = tempfile::tempdir().unwrap();
-        let marker = directory.path().join("pid");
         let mut host = Command::new(std::env::current_exe().unwrap())
-            .arg("windows_job_terminates_suspended_child_after_parent_exit")
-            .env(MARKER, &marker)
+            .args(["--exact", "supervisor::process::tests::windows_job_terminates_suspended_child_after_parent_exit", "--nocapture"])
+            .env(CHILD, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + STOP_WAIT;
-        let pid = loop {
-            if let Ok(value) = std::fs::read_to_string(&marker) {
-                if let Ok(pid) = value.parse::<u32>() {
-                    break pid;
+        let stdout = BufReader::new(host.stdout.take().unwrap());
+        let (send, ready) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                if let Some(pid) = line.strip_prefix("KIKI_PID=") {
+                    let _ = send.send(pid.parse::<u32>());
+                    break;
                 }
             }
-            wait_for_stop(deadline).expect("child was not created");
-        };
+        });
+        let pid = ready
+            .recv_timeout(STOP_WAIT)
+            .expect("child was not created")
+            .unwrap();
         // SAFETY: the PID is the suspended test child. The test retains the
         // handle to wait and to clean up the child if containment regresses.
         let child = unsafe {
             let handle = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid).unwrap();
             OwnedHandle::from_raw_handle(handle.0)
         };
-        std::fs::write(marker.with_extension("exit"), b"").unwrap();
+        writeln!(host.stdin.take().unwrap(), "exit").unwrap();
         assert!(host.wait().unwrap().success());
         use std::os::windows::io::AsRawHandle;
         // SAFETY: child is the retained synchronization handle above.
@@ -1656,53 +1668,116 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn windows_output_fixture_command(mode: &str) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "supervisor::process::tests::windows_managed_output_child",
+            ])
+            .env("KIKI_MANAGED_OUTPUT_FIXTURE", mode);
+        command
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_managed_output_child() {
+        use std::io::{Read, Write};
+        let Ok(mode) = std::env::var("KIKI_MANAGED_OUTPUT_FIXTURE") else {
+            return;
+        };
+        let connect = |key| {
+            let mut pipe = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(std::env::var_os(key).unwrap())
+                .unwrap();
+            let mut acknowledgement = [0];
+            pipe.read_exact(&mut acknowledgement).unwrap();
+            assert_eq!(acknowledgement, [1]);
+            pipe
+        };
+        let mut logs = connect("KIKI_MANAGED_RIO_LOG_PIPE");
+        let mut status = connect("KIKI_MANAGED_RIO_STATUS_PIPE");
+        if mode == "voice" {
+            let provider = std::env::var("RIO_PROVIDER").unwrap();
+            if provider == "openai" {
+                let auth = std::env::var_os("RIO_CODEX_AUTH_PATH").unwrap();
+                assert_eq!(Some(auth.clone()), std::env::var_os("KIKI_TEST_AUTH_PATH"));
+                let value: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(auth).unwrap()).unwrap();
+                assert_eq!(value["tokens"]["access_token"], "fixture-only");
+            } else {
+                assert!(std::env::var_os("RIO_CODEX_AUTH_PATH").is_none());
+            }
+            let launch = std::env::var("KIKI_RIO_VOICE_LAUNCH").unwrap();
+            writeln!(status, "KIKI_RIO_VOICE {launch} {provider} ready").unwrap();
+        } else {
+            writeln!(logs, "{}", std::env::var("KIKI_TEST_RIO_LAUNCH").unwrap()).unwrap();
+            writeln!(status, "{}", std::env::current_dir().unwrap().display()).unwrap();
+        }
+        // Wait for host closure or owned-process termination.
+        let _ = status.read(&mut [0]);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn windows_job_launch_preserves_environment_working_directory_and_output() {
-        use std::io::Read;
-
         let directory = tempfile::Builder::new()
             .prefix("kiki Rio launch é ")
             .tempdir()
             .unwrap();
         let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
-        let mut command = rio_command(
-            "powershell",
-            [
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "[Console]::OutputEncoding = [Text.Encoding]::UTF8;                  [Console]::Write($env:KIKI_TEST_RIO_LAUNCH);                  [Console]::Error.Write([Environment]::CurrentDirectory)",
-            ],
-        );
+        let mut command = windows_output_fixture_command("output");
         command
             .current_dir(directory.path())
             .env("KIKI_TEST_RIO_LAUNCH", "env é value");
-        let mut child = windows_child::spawn(&command, manager.job_handle, false).unwrap();
-        child.release_donor().unwrap();
+        let mut unrelated = None;
+        let mut child = windows_child::spawn_prepared(command, manager.job_handle, true, || {
+            unrelated = Some(
+                Command::new("cmd")
+                    .args(["/D", "/Q"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+        })
+        .unwrap();
+        let mut unrelated = unrelated.unwrap();
+        let (logs, log_lines) = std::sync::mpsc::channel();
+        let (status, status_lines) = std::sync::mpsc::channel();
+        child
+            .watch_output(
+                move |line| {
+                    let _ = logs.send(line.map(str::to_owned));
+                },
+                move |line| {
+                    let _ = status.send(line.map(str::to_owned));
+                },
+            )
+            .unwrap();
         child.resume().unwrap();
-        let mut stdout = String::new();
-        let mut stderr = String::new();
-        child
-            .stdout
-            .take()
-            .unwrap()
-            .read_to_string(&mut stdout)
-            .unwrap();
-        child
-            .stderr
-            .take()
-            .unwrap()
-            .read_to_string(&mut stderr)
-            .unwrap();
-        child.wait().unwrap();
-        assert_eq!(
-            stdout,
-            "env é value",
-            "exit code: {:?}, stderr: {stderr}",
-            child.exit_code()
-        );
+        let stdout = log_lines.recv_timeout(STOP_WAIT).unwrap().unwrap();
+        let output_directory = status_lines.recv_timeout(STOP_WAIT).unwrap().unwrap();
+        assert_eq!(stdout, "env é value");
         let leaf = directory.path().file_name().unwrap().to_string_lossy();
-        assert!(stderr.ends_with(leaf.as_ref()), "unexpected cwd: {stderr}");
+        assert!(output_directory.ends_with(leaf.as_ref()));
+
+        // A concurrently live child created by this test process must not keep
+        // either pipe open after the Job-owned child is stopped.
+        let stopped = manager.terminate_owned_child(&mut child, Instant::now() + STOP_WAIT);
+        let closed = (
+            log_lines.recv_timeout(STOP_WAIT),
+            status_lines.recv_timeout(STOP_WAIT),
+        );
+        let unrelated_alive = unrelated.try_wait().unwrap().is_none();
+        let _ = unrelated.kill();
+        let _ = unrelated.wait();
+        stopped.unwrap();
+        assert_eq!(closed.0.unwrap(), None);
+        assert_eq!(closed.1.unwrap(), None);
+        assert!(unrelated_alive);
     }
 
     #[test]
@@ -1760,9 +1835,8 @@ mod tests {
 
     #[cfg(windows)]
     fn spawn_long_running_child(manager: &ProcessManager) -> Child {
-        let mut child = windows_child::spawn(&test_child_command(), manager.job_handle, true)
+        let mut child = windows_child::spawn(test_child_command(), manager.job_handle, false)
             .expect("spawn contained test child");
-        child.release_donor().expect("release test donor");
         child.resume().expect("resume contained test child");
         child
     }

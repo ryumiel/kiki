@@ -4,6 +4,8 @@
 mod macos;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::create_private_stream;
 #[cfg(target_os = "macos")]
 mod wire;
 

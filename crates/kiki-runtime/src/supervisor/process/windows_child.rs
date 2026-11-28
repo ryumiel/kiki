@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::ffi::OsStr;
-use std::io::{self, PipeReader, PipeWriter};
+use std::io;
 use std::marker::PhantomData;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -9,31 +9,26 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{
-    DuplicateHandle, BOOL, DUPLICATE_SAME_ACCESS, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
-};
+use windows::Win32::Foundation::{BOOL, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Globalization::{
     CompareStringOrdinal, CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN,
 };
-use windows::Win32::System::Console::{GetConsoleMode, CONSOLE_MODE};
 use windows::Win32::System::JobObjects::IsProcessInJob;
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
-    InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-    EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTF_USESTDHANDLES,
+    CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList, ResumeThread,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_JOB_LIST,
     STARTUPINFOEXW,
 };
 
 pub(crate) struct Child {
     process: OwnedHandle,
     thread: Option<OwnedHandle>,
-    donor: Option<Donor>,
     pid: u32,
-    pub(super) stdout: Option<PipeReader>,
-    pub(super) stderr: Option<PipeReader>,
+    output: Option<super::windows_output::PendingOutput>,
+    output_stop: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 impl Child {
@@ -53,10 +48,14 @@ impl Child {
         Ok(())
     }
 
-    pub(super) fn release_donor(&mut self) -> io::Result<()> {
-        if let Some(donor) = &self.donor {
-            donor.stop()?;
-            self.donor = None;
+    pub(super) fn watch_output(
+        &mut self,
+        log: impl FnMut(Option<&str>) + Send + 'static,
+        status: impl FnMut(Option<&str>) + Send + 'static,
+    ) -> io::Result<()> {
+        if let Some(output) = self.output.take() {
+            self.output_stop =
+                Some(output.start(self.process.try_clone()?, self.pid, log, status)?);
         }
         Ok(())
     }
@@ -182,8 +181,44 @@ fn spawn_error(operation: impl Into<Cow<'static, str>>, source: io::Error) -> io
     )
 }
 
-pub(super) fn spawn(command: &Command, job: HANDLE, inherit_output: bool) -> io::Result<Child> {
-    spawn_with_donor(command, job, inherit_output, || {})
+pub(super) fn spawn(command: Command, job: HANDLE, managed_output: bool) -> io::Result<Child> {
+    spawn_prepared(command, job, managed_output, || {})
+}
+
+pub(super) fn spawn_prepared(
+    mut command: Command,
+    job: HANDLE,
+    managed_output: bool,
+    prepared: impl FnOnce(),
+) -> io::Result<Child> {
+    let output = managed_output
+        .then(|| super::windows_output::PendingOutput::bind(&mut command))
+        .transpose()
+        .map_err(|e| spawn_error("open Rio output channels", e))?;
+    let program = system_executable(command.get_program())
+        .map_err(|e| spawn_error("resolve Rio executable", e))?;
+    let application = wide_nul(program.as_os_str())?;
+    let mut line = command_line(program.as_os_str(), &command)?;
+    let directory = command
+        .get_current_dir()
+        .map(|dir| wide_nul(dir.as_os_str()))
+        .transpose()?;
+    let environment = environment_block(&command)?;
+    let jobs = [job];
+    let attributes = Attributes::new(1)?;
+    attributes.set_handles(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+    prepared();
+    let info = create_suspended_process(
+        &application,
+        &mut line,
+        directory.as_deref(),
+        &environment,
+        &startup_info(&attributes),
+    )
+    .map_err(|e| spawn_error("create suspended Rio child in Job", e))?;
+    let mut child = owned_child(info);
+    child.output = output;
+    Ok(child)
 }
 
 /// Start the fixed native preview executable suspended and inside its
@@ -209,180 +244,8 @@ pub(crate) fn spawn_preview(command: &Command, job: HANDLE) -> io::Result<Child>
         Some(&directory),
         &environment,
         &startup_info(&attributes),
-        false,
-        true,
     )?;
-    Ok(owned_child(info, None, None, None))
-}
-
-fn spawn_with_donor(
-    command: &Command,
-    job: HANDLE,
-    inherit_output: bool,
-    prepared: impl FnOnce(),
-) -> io::Result<Child> {
-    let program = system_executable(command.get_program())
-        .map_err(|e| spawn_error("resolve Rio executable", e))?;
-    let application =
-        wide_nul(program.as_os_str()).map_err(|e| spawn_error("encode executable path", e))?;
-    let mut line = command_line(program.as_os_str(), command)
-        .map_err(|e| spawn_error("encode command line", e))?;
-    let directory = command
-        .get_current_dir()
-        .map(|dir| wide_nul(dir.as_os_str()))
-        .transpose()
-        .map_err(|e| spawn_error("encode working directory", e))?;
-    let environment =
-        environment_block(command).map_err(|e| spawn_error("encode environment block", e))?;
-    let child_creation_error = |e| {
-        let name = program.file_name().unwrap_or_default().to_string_lossy();
-        spawn_error(format!("create suspended child {name}"), e)
-    };
-    let stdin = std::io::stdin().as_raw_handle();
-    let stdout = std::io::stdout().as_raw_handle();
-    let stderr = std::io::stderr().as_raw_handle();
-    let [console_in, console_out, console_err] = [stdin, stdout, stderr].map(is_console);
-
-    // Without redirection, let Windows supply the attached console handles.
-    // These handles cannot be duplicated into another process.
-    if inherit_output
-        && [stdin, stdout, stderr]
-            .into_iter()
-            .all(|raw| HANDLE(raw).is_invalid() || is_console(raw))
-    {
-        let jobs = [job];
-        let attributes = Attributes::new(1)
-            .map_err(|e| spawn_error("initialize child startup attributes", e))?;
-        attributes
-            .set_handles(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)
-            .map_err(|e| spawn_error("set child job attribute", e))?;
-        prepared();
-        let info = create_suspended_process(
-            &application,
-            &mut line,
-            directory.as_deref(),
-            &environment,
-            &startup_info(&attributes),
-            false,
-            false,
-        )
-        .map_err(child_creation_error)?;
-        return Ok(owned_child(info, None, None, None));
-    }
-
-    let (stdout_reader, stdout_writer) =
-        output(inherit_output && !console_out).map_err(|e| spawn_error("open stdout pipe", e))?;
-    let (stderr_reader, stderr_writer) =
-        output(inherit_output && !console_err).map_err(|e| spawn_error("open stderr pipe", e))?;
-    // The donor's handle table is isolated from unrelated spawns in this
-    // process. Rio inherits the donor's job and its dedicated standard handles.
-    let donor = Donor::new(job)?;
-    let stdin = if console_in {
-        std::ptr::null_mut()
-    } else {
-        stdin
-    };
-    let stdout_handle = stdout_writer
-        .as_ref()
-        .map_or(stdout, AsRawHandle::as_raw_handle);
-    let stderr_handle = stderr_writer
-        .as_ref()
-        .map_or(stderr, AsRawHandle::as_raw_handle);
-    let standard = [
-        donor
-            .duplicate(stdin)
-            .map_err(|e| spawn_error("duplicate stdin into donor", e))?,
-        donor
-            .duplicate(stdout_handle)
-            .map_err(|e| spawn_error("duplicate stdout into donor", e))?,
-        donor
-            .duplicate(stderr_handle)
-            .map_err(|e| spawn_error("duplicate stderr into donor", e))?,
-    ];
-    let inherit = standard.iter().any(|handle| !handle.is_invalid());
-    let parents = [handle(&donor.0)];
-    let attributes =
-        Attributes::new(1).map_err(|e| spawn_error("initialize child startup attributes", e))?;
-    attributes
-        .set_handles(PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, &parents)
-        .map_err(|e| spawn_error("set child parent attribute", e))?;
-    let mut startup = startup_info(&attributes);
-    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    [
-        startup.StartupInfo.hStdInput,
-        startup.StartupInfo.hStdOutput,
-        startup.StartupInfo.hStdError,
-    ] = standard;
-    prepared();
-    let info = create_suspended_process(
-        &application,
-        &mut line,
-        directory.as_deref(),
-        &environment,
-        &startup,
-        inherit,
-        true,
-    )
-    .map_err(child_creation_error)?;
-    #[allow(unused_mut)] // Test-only diagnostics terminate the child on failure.
-    let mut child = owned_child(info, Some(donor), stdout_reader, stderr_reader);
-    #[cfg(test)]
-    for (index, source) in [stdout_writer.as_ref(), stderr_writer.as_ref()]
-        .into_iter()
-        .enumerate()
-    {
-        if let Some(source) = source {
-            if let Err(error) =
-                verify_inherited_writer(handle(&child.process), standard[index + 1], source)
-            {
-                let _ = child.kill();
-                return Err(spawn_error(
-                    ["verify inherited stdout", "verify inherited stderr"][index],
-                    error,
-                ));
-            }
-        }
-    }
-    Ok(child)
-}
-
-#[cfg(test)]
-fn verify_inherited_writer(
-    process: HANDLE,
-    inherited: HANDLE,
-    source: &PipeWriter,
-) -> io::Result<()> {
-    let mut duplicate = HANDLE::default();
-    // SAFETY: the suspended child owns inherited, and the current process
-    // receives a duplicate that is closed by OwnedHandle below.
-    unsafe {
-        DuplicateHandle(
-            process,
-            inherited,
-            GetCurrentProcess(),
-            &mut duplicate,
-            0,
-            false,
-            DUPLICATE_SAME_ACCESS,
-        )
-    }
-    .map_err(io::Error::other)?;
-    // SAFETY: DuplicateHandle returned a new owned handle.
-    let duplicate = unsafe { OwnedHandle::from_raw_handle(duplicate.0) };
-    // SAFETY: both handles remain live during comparison.
-    if !unsafe {
-        windows::Win32::Foundation::CompareObjectHandles(
-            handle(&duplicate),
-            HANDLE(source.as_raw_handle()),
-        )
-    }
-    .as_bool()
-    {
-        return Err(io::Error::other(
-            "child standard writer differs from source",
-        ));
-    }
-    Ok(())
+    Ok(owned_child(info))
 }
 
 fn create_suspended_process(
@@ -391,8 +254,6 @@ fn create_suspended_process(
     directory: Option<&[u16]>,
     environment: &[u16],
     startup: &STARTUPINFOEXW,
-    inherit: bool,
-    no_window: bool,
 ) -> io::Result<PROCESS_INFORMATION> {
     let mut info = PROCESS_INFORMATION::default();
     // SAFETY: all buffers are live and terminated as required. The caller
@@ -403,15 +264,11 @@ fn create_suspended_process(
             PWSTR(line.as_mut_ptr()),
             None,
             None,
-            inherit,
+            false,
             CREATE_SUSPENDED
                 | CREATE_UNICODE_ENVIRONMENT
                 | EXTENDED_STARTUPINFO_PRESENT
-                | if no_window {
-                    CREATE_NO_WINDOW
-                } else {
-                    Default::default()
-                },
+                | CREATE_NO_WINDOW,
             Some(environment.as_ptr().cast()),
             directory.map_or(PCWSTR::null(), |dir| PCWSTR(dir.as_ptr())),
             &startup.StartupInfo,
@@ -422,29 +279,16 @@ fn create_suspended_process(
     Ok(info)
 }
 
-fn owned_child(
-    info: PROCESS_INFORMATION,
-    donor: Option<Donor>,
-    stdout: Option<PipeReader>,
-    stderr: Option<PipeReader>,
-) -> Child {
+fn owned_child(info: PROCESS_INFORMATION) -> Child {
     // SAFETY: all callers pass successful process creation outputs, once.
     let (process, thread) = unsafe { take_process_handles(info) };
     Child {
         process,
         thread: Some(thread),
-        donor,
         pid: info.dwProcessId,
-        stdout,
-        stderr,
+        output: None,
+        output_stop: None,
     }
-}
-
-fn is_console(raw: std::os::windows::io::RawHandle) -> bool {
-    let mut mode = CONSOLE_MODE::default();
-    // SAFETY: raw is a standard handle value. An absent or redirected handle
-    // simply fails the query. mode is a valid writable output.
-    unsafe { GetConsoleMode(HANDLE(raw), &mut mode) }.is_ok()
 }
 
 fn startup_info(attributes: &Attributes<'_>) -> STARTUPINFOEXW {
@@ -464,199 +308,8 @@ unsafe fn take_process_handles(info: PROCESS_INFORMATION) -> (OwnedHandle, Owned
     }
 }
 
-struct Donor(OwnedHandle);
-
-#[cfg(test)]
-thread_local! {
-    pub(super) static DONOR_PROBE_ORDINAL: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-}
-
-#[cfg(test)]
-fn job_counts(job: HANDLE) -> windows::core::Result<[u32; 3]> {
-    use windows::Win32::System::JobObjects::{
-        JobObjectBasicAccountingInformation, QueryInformationJobObject,
-        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    };
-    let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-    // SAFETY: the manager owns the job throughout this call and info is writable.
-    unsafe {
-        QueryInformationJobObject(
-            job,
-            JobObjectBasicAccountingInformation,
-            (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
-            size_of_val(&info) as u32,
-            None,
-        )?;
-    }
-    Ok([
-        info.TotalProcesses,
-        info.ActiveProcesses,
-        info.TotalTerminatedProcesses,
-    ])
-}
-
-impl Donor {
-    fn new(job: HANDLE) -> io::Result<Self> {
-        let jobs = [job];
-        let attributes = Attributes::new(1)
-            .map_err(|e| spawn_error("initialize donor startup attributes", e))?;
-        attributes
-            .set_handles(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)
-            .map_err(|e| spawn_error("set donor job attribute", e))?;
-        let startup = startup_info(&attributes);
-        let system_cmd = system_executable(OsStr::new("cmd"))
-            .map_err(|e| spawn_error("resolve donor executable", e))?;
-        let application = wide_nul(system_cmd.as_os_str())
-            .map_err(|e| spawn_error("encode donor executable path", e))?;
-        let mut info = PROCESS_INFORMATION::default();
-        #[cfg(test)]
-        let probe = DONOR_PROBE_ORDINAL.take().map(|ordinal| {
-            static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-            let origin = ORIGIN.get_or_init(std::time::Instant::now);
-            let mut member = BOOL::default();
-            // SAFETY: a null job tests membership in any job for the current process.
-            let membership =
-                unsafe { IsProcessInJob(GetCurrentProcess(), HANDLE::default(), &mut member) }
-                    .map(|()| member.as_bool());
-            let immediate = if matches!(membership, Ok(true)) {
-                use windows::Win32::System::JobObjects::{
-                    JobObjectBasicLimitInformation, QueryInformationJobObject,
-                    JOBOBJECT_BASIC_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
-                };
-                let mut info = JOBOBJECT_BASIC_LIMIT_INFORMATION::default();
-                // SAFETY: a null job queries the creator's immediate job; info is writable.
-                let limit = unsafe {
-                    QueryInformationJobObject(
-                        HANDLE::default(),
-                        JobObjectBasicLimitInformation,
-                        (&mut info as *mut JOBOBJECT_BASIC_LIMIT_INFORMATION).cast(),
-                        size_of_val(&info) as u32,
-                        None,
-                    )
-                }
-                .map(|()| {
-                    info.LimitFlags
-                        .contains(JOB_OBJECT_LIMIT_ACTIVE_PROCESS)
-                        .then_some(info.ActiveProcessLimit)
-                });
-                let active = job_counts(HANDLE::default()).map(|counts| counts[1]);
-                Some((limit, active))
-            } else {
-                None
-            };
-            (
-                ordinal,
-                origin,
-                membership,
-                immediate,
-                job_counts(job),
-                origin.elapsed(),
-            )
-        });
-        // SAFETY: the donor starts suspended inside the job with no inherited
-        // handles. The API takes pointers to live inputs and writes info.
-        let created = unsafe {
-            CreateProcessW(
-                PCWSTR(application.as_ptr()),
-                PWSTR::null(),
-                None,
-                None,
-                false,
-                CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
-                None,
-                PCWSTR::null(),
-                &startup.StartupInfo,
-                &mut info,
-            )
-        };
-        #[cfg(test)]
-        if let Some((ordinal, origin, membership, immediate, before, start)) = probe {
-            // CreateProcessW's binding already captured GetLastError in created.
-            let end = origin.elapsed();
-            let after = job_counts(job);
-            let hr = created
-                .as_ref()
-                .err()
-                .map_or(0, |error| error.code().0 as u32);
-            eprintln!(
-                "DONOR_ACCOUNTING pid={} tid={} ordinal={ordinal} start_us={} end_us={} hr=0x{hr:08X} counts=[total,active,limit_terminated] before={before:?} after={after:?} creator_member={membership:?} immediate_job=(active_limit,active_count):{immediate:?}",
-                std::process::id(),
-                // SAFETY: the current thread ID requires no inputs.
-                unsafe { windows::Win32::System::Threading::GetCurrentThreadId() },
-                start.as_micros(),
-                end.as_micros(),
-            );
-        }
-        created.map_err(|e| spawn_error("create suspended cmd.exe donor", io::Error::other(e)))?;
-        // SAFETY: CreateProcessW succeeded and owns both returned handles.
-        let (process, _thread) = unsafe { take_process_handles(info) };
-        Ok(Self(process))
-    }
-
-    fn stop(&self) -> io::Result<()> {
-        // SAFETY: self owns a valid process handle with termination access.
-        let kill = unsafe { TerminateProcess(handle(&self.0), 1) };
-        let wait_ms = if kill.is_ok() {
-            super::STOP_WAIT.as_millis() as u32
-        } else {
-            0
-        };
-        // SAFETY: self retains the process handle for this bounded wait.
-        match unsafe { WaitForSingleObject(handle(&self.0), wait_ms) } {
-            WAIT_OBJECT_0 => Ok(()),
-            WAIT_TIMEOUT => match kill {
-                Ok(()) => Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "Rio handle donor stop unconfirmed",
-                )),
-                Err(error) => Err(io::Error::other(error)),
-            },
-            _ => Err(io::Error::last_os_error()),
-        }
-    }
-
-    fn duplicate(&self, raw: std::os::windows::io::RawHandle) -> io::Result<HANDLE> {
-        let source = HANDLE(raw);
-        if source.is_invalid() {
-            return Ok(HANDLE::default());
-        }
-        let mut duplicate = HANDLE::default();
-        // SAFETY: source is live in the caller. The returned handle value is
-        // owned by the donor process and only used in its inheritance table.
-        unsafe {
-            DuplicateHandle(
-                GetCurrentProcess(),
-                source,
-                handle(&self.0),
-                &mut duplicate,
-                0,
-                true,
-                DUPLICATE_SAME_ACCESS,
-            )
-        }
-        .map_err(io::Error::other)?;
-        Ok(duplicate)
-    }
-}
-
-impl Drop for Donor {
-    fn drop(&mut self) {
-        // SAFETY: the owned process handle has termination access. The donor
-        // never ran, and the job retains it if termination cannot be confirmed.
-        let _ = unsafe { TerminateProcess(handle(&self.0), 1) };
-    }
-}
-
 fn handle(owned: &OwnedHandle) -> HANDLE {
     HANDLE(owned.as_raw_handle())
-}
-
-fn output(inherit: bool) -> io::Result<(Option<PipeReader>, Option<PipeWriter>)> {
-    if inherit {
-        return Ok((None, None));
-    }
-    let (reader, writer) = io::pipe()?;
-    Ok((Some(reader), Some(writer)))
 }
 
 fn wide(value: &OsStr) -> io::Result<Vec<u16>> {
@@ -677,6 +330,19 @@ fn wide_nul(value: &OsStr) -> io::Result<Vec<u16>> {
 }
 
 fn system_executable(program: &OsStr) -> io::Result<PathBuf> {
+    if program == "node" {
+        return std::env::var_os("PATH")
+            .into_iter()
+            .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+            .filter(|directory| directory.is_absolute())
+            .map(|directory| directory.join("node.exe"))
+            .find(|candidate| candidate.is_file())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "node.exe not found on PATH"));
+    }
+    #[cfg(test)]
+    if std::path::Path::new(program).is_absolute() {
+        return Ok(PathBuf::from(program));
+    }
     let file = match program.to_str() {
         Some("cmd") => "cmd.exe",
         #[cfg(test)]
@@ -781,15 +447,15 @@ fn environment_block(command: &Command) -> io::Result<Vec<u16>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::ProcessManager;
     use super::*;
-    use kiki_core::config_registry::NetworkConfig;
-    use std::io::Read;
 
     #[test]
     fn spawn_diagnostic_retains_operation_and_hresult() {
         let denied = windows::core::Error::from_hresult(windows::Win32::Foundation::E_ACCESSDENIED);
-        let error = spawn_error("duplicate stdout into donor", io::Error::other(denied));
+        let error = spawn_error(
+            "create suspended Rio child in Job",
+            io::Error::other(denied),
+        );
         let error = crate::RuntimeError::from(crate::ProcessError::ProcessSpawn { source: error });
         let report = anyhow::Error::new(error);
         let native = report
@@ -803,69 +469,10 @@ mod tests {
             .expect("original Windows error");
         assert_eq!(native.code(), windows::Win32::Foundation::E_ACCESSDENIED);
         let message = format!("{report:#}");
-        assert!(message.contains("duplicate stdout into donor"), "{message}");
-        assert!(message.contains("0x80070005"), "{message}");
-    }
-
-    #[test]
-    fn concurrent_spawn_cannot_keep_rio_pipe_open() {
-        let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
-        let mut command = Command::new("cmd");
-        command.args(["/C", "echo", "rio"]);
-        let mut unrelated = None;
-        let mut rio = spawn_with_donor(&command, manager.job_handle, false, || {
-            unrelated = Some(
-                Command::new(system_executable(OsStr::new("powershell")).unwrap())
-                    .args([
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-Command",
-                        "Start-Sleep -Seconds 60",
-                    ])
-                    .spawn()
-                    .unwrap(),
-            );
-        })
-        .unwrap();
-        let mut unrelated = unrelated.unwrap();
-        let observed = (|| {
-            rio.release_donor()?;
-            rio.resume()?;
-            let mut output = rio.stdout.take().unwrap();
-            let mut stderr = rio.stderr.take().unwrap();
-            let (stderr_send, stderr_receive) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let mut text = String::new();
-                let result = stderr.read_to_string(&mut text).map(|_| text);
-                let _ = stderr_send.send(result);
-            });
-            let (send, receive) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let mut text = String::new();
-                let result = output.read_to_string(&mut text).map(|_| text);
-                let _ = send.send(result);
-            });
-            let text = receive
-                .recv_timeout(super::super::STOP_WAIT)
-                .map_err(io::Error::other)??;
-            let error_text = stderr_receive
-                .recv_timeout(super::super::STOP_WAIT)
-                .map_err(io::Error::other)??;
-            Ok::<_, io::Error>((
-                text,
-                unrelated.try_wait()?.is_none(),
-                rio.exit_code(),
-                error_text,
-            ))
-        })();
-        let _ = unrelated.kill();
-        let _ = unrelated.wait();
-        let (text, still_running, exit_code, stderr) = observed.unwrap();
-        assert_eq!(
-            text.trim(),
-            "rio",
-            "exit code: {exit_code:?}, stderr: {stderr}"
+        assert!(
+            message.contains("create suspended Rio child in Job"),
+            "{message}"
         );
-        assert!(still_running);
+        assert!(message.contains("0x80070005"), "{message}");
     }
 }

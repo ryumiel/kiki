@@ -188,7 +188,10 @@ impl RioPreferencesExt for RioPreferences {
 /// The status cell lives with exactly one owned child. Its stream reader can
 /// drain after stop without touching the replacement child's state.
 #[derive(Clone)]
-pub(super) struct RioVoiceLaunch(Arc<Mutex<RioVoiceStatus>>);
+pub(super) struct RioVoiceLaunch(
+    Arc<Mutex<RioVoiceStatus>>,
+    #[cfg(test)] Arc<tokio::sync::Notify>,
+);
 
 impl RioVoiceLaunch {
     pub(super) fn configure(command: &mut Command, preferences: &RioPreferences) -> Self {
@@ -204,19 +207,30 @@ impl RioVoiceLaunch {
                 command.env("RIO_CODEX_AUTH_PATH", path);
             }
         }
-        Self(Arc::new(Mutex::new(RioVoiceStatus {
-            launch: id,
-            provider: preferences.provider,
-            state: RioVoiceState::Starting,
-        })))
+        Self(
+            Arc::new(Mutex::new(RioVoiceStatus {
+                launch: id,
+                provider: preferences.provider,
+                state: RioVoiceState::Starting,
+            })),
+            #[cfg(test)]
+            Arc::new(tokio::sync::Notify::new()),
+        )
     }
 
     pub(super) fn status(&self) -> RioVoiceStatus {
         self.0.lock().expect("Rio voice status lock").clone()
     }
 
+    #[cfg(test)]
+    pub(super) fn state_changed(&self) -> &tokio::sync::Notify {
+        &self.1
+    }
+
     pub(super) fn stream_closed(&self) {
         self.0.lock().expect("Rio voice status lock").state = RioVoiceState::ProcessExited;
+        #[cfg(test)]
+        self.1.notify_one();
     }
 
     /// Marker lines are private control data and never forwarded to the logs.
@@ -245,6 +259,8 @@ impl RioVoiceLaunch {
                 "provider_unavailable" => RioVoiceState::ProviderUnavailable,
                 _ => return true,
             };
+            #[cfg(test)]
+            self.1.notify_one();
         }
         true
     }

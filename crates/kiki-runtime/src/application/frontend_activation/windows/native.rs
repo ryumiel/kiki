@@ -194,6 +194,32 @@ fn descriptor() -> Result<Local, NativeError> {
     }
     Ok(sd)
 }
+
+pub(crate) fn create_private_stream(
+    name: &str,
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    let security = || std::io::Error::other("private pipe security unconfirmed");
+    let sd = descriptor().map_err(|_| security())?;
+    let mut attributes = SecurityAttributes {
+        length: std::mem::size_of::<SecurityAttributes>() as u32,
+        descriptor: sd.0,
+        inherit: 0,
+    };
+    // SAFETY: the non-inheritable attributes and their descriptor are live
+    // through creation. The returned pipe owns its handle.
+    let pipe = unsafe {
+        tokio::net::windows::named_pipe::ServerOptions::new()
+            .first_pipe_instance(true)
+            .max_instances(1)
+            .reject_remote_clients(true)
+            .create_with_security_attributes_raw(
+                name,
+                (&mut attributes as *mut SecurityAttributes).cast(),
+            )
+    }?;
+    validate_handle(pipe.as_raw_handle()).map_err(|_| security())?;
+    Ok(pipe)
+}
 fn validate_handle(handle: Handle) -> Result<(), NativeError> {
     let mut owner = ptr::null_mut();
     let mut dacl = ptr::null_mut();
