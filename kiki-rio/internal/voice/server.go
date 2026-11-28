@@ -16,6 +16,17 @@ const helloTimeout = 5 * time.Second
 // Serve takes ownership of the listener. Only one attachment can mutate the
 // conversation. Detaching retires its input and output without ending the session.
 func Serve(ctx context.Context, ln net.Listener, respond Responder) error {
+	return ServeManaged(ctx, ln, respond, Lifecycle{})
+}
+
+// Lifecycle coordinates attachment admission with the service owner's stop fence.
+type Lifecycle struct {
+	Admit  func(reply func() error) error
+	Detach func()
+	Failed func()
+}
+
+func ServeManaged(ctx context.Context, ln net.Listener, respond Responder, lifecycle Lifecycle) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	var owner sync.Mutex
@@ -37,6 +48,9 @@ func Serve(ctx context.Context, ln net.Listener, respond Responder) error {
 			if ctx.Err() != nil {
 				return nil
 			}
+			if lifecycle.Failed != nil {
+				lifecycle.Failed()
+			}
 			return err
 		}
 		if !owner.TryLock() {
@@ -47,13 +61,23 @@ func Serve(ctx context.Context, ln net.Listener, respond Responder) error {
 		go func() {
 			defer workers.Done()
 			defer owner.Unlock()
-			if err := serveConn(ctx, conn, &session, respond); err != nil && ctx.Err() == nil && !errors.Is(err, io.EOF) {
+			if err := serveManagedConn(ctx, conn, &session, respond, lifecycle); err != nil && ctx.Err() == nil && !errors.Is(err, io.EOF) {
 				log.Printf("voice attachment closed: %v", err)
 			}
 		}()
 	}
 }
 func serveConn(ctx context.Context, conn net.Conn, session *conversation, respond Responder) error {
+	return serveManagedConn(ctx, conn, session, respond, Lifecycle{})
+}
+
+func serveManagedConn(ctx context.Context, conn net.Conn, session *conversation, respond Responder, lifecycle Lifecycle) error {
+	admitted := false
+	defer func() {
+		if admitted && lifecycle.Detach != nil {
+			lifecycle.Detach()
+		}
+	}()
 	closed := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() { defer close(closed); conn.Close() })
 	defer func() {
@@ -63,7 +87,15 @@ func serveConn(ctx context.Context, conn net.Conn, session *conversation, respon
 		}
 	}()
 	a := attachment{session: session, respond: respond, send: func(m object) error {
-		return writeMessage(conn, m, 5*time.Second)
+		send := func() error { return writeMessage(conn, m, 5*time.Second) }
+		if m["type"] != "hello_reply" || lifecycle.Admit == nil {
+			return send()
+		}
+		if err := lifecycle.Admit(send); err != nil {
+			return err
+		}
+		admitted = true
+		return nil
 	}}
 	if err := conn.SetReadDeadline(time.Now().Add(helloTimeout)); err != nil {
 		return err

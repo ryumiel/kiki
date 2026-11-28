@@ -8,6 +8,11 @@ The standalone [v3 service](../../kiki-rio/README.md) accepts one local client o
 General Conversation. The
 TypeScript service still supplies the supported product routes.
 
+The standalone executable owns its lifetime independently of its voice
+attachments. Its [local lifecycle channel](../ipc/rio-local-lifecycle.md) serves
+the host OS account. Normal Frontend and Integration launch and shared-session
+membership depend on the v3 migration and pairing.
+
 In the shared-service design, Frontend is the general client and Integration
 is the specialized Windows DCS/VR client. Each owns its UI, devices, prompt
 preferences and local settings. Integration supplies current DCS readings

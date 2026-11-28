@@ -15,10 +15,22 @@ go build ./cmd/kiki-rio
 go run ./cmd/kiki-rio -listen 127.0.0.1:0 -provider deterministic
 ```
 
-The process prints its bound address. Use a specific loopback port if a client needs a
-fixed endpoint. Ctrl+C closes the service.
+The process prints its bound address. Use a specific loopback port if a client
+needs a fixed endpoint. A second compatible invocation prints the address of
+the running service. Ctrl+C closes a foreground service.
 
 The built binary is `kiki-rio.exe` on Windows and `kiki-rio` on macOS.
+
+Use `kiki-rio start` to start or reuse Rio and return without keeping a launcher
+open. Use `kiki-rio status` to inspect the ready instance and its current
+standalone roster. Use `kiki-rio stop` to see the roster and confirm shutdown.
+On Windows, use `kiki-rio.exe` for these commands. Rio stays open after the
+last voice client disconnects. The commands share one service namespace per
+OS account. An explicit listen address that conflicts with an incumbent returns
+an error. macOS managed builds use the installed Apple SDK through cgo.
+
+The [local lifecycle guide](../docs/ipc/rio-local-lifecycle.md) covers the
+standalone boundary and the limits of its client evidence.
 
 ## Verify the first conversation
 

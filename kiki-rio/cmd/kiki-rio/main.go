@@ -1,22 +1,81 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
+	"github.com/ryumiel/kiki/kiki-rio/internal/lifecycle"
 )
 
 func run() error {
-	address := flag.String("listen", "127.0.0.1:0", "loopback TCP address")
-	provider := flag.String("provider", "deterministic", "test provider")
-	flag.Parse()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	args := os.Args[1:]
+	command := ""
+	if len(args) != 0 {
+		switch args[0] {
+		case "status", "stop", "start", "_serve":
+			command, args = args[0], args[1:]
+		}
+	}
+	switch command {
+	case "status", "stop":
+		if len(args) != 0 {
+			return fmt.Errorf("%s takes no arguments", command)
+		}
+		if command == "status" {
+			status, err := lifecycle.Inspect(ctx)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(status)
+		}
+		confirmed := false
+		err := lifecycle.Stop(ctx, func(status lifecycle.Status) (bool, error) {
+			fmt.Println(status.Impact)
+			if len(*status.Clients) == 0 {
+				fmt.Println("Connected clients: none")
+			} else {
+				fmt.Println("Connected clients:")
+				for _, client := range *status.Clients {
+					fmt.Printf("  %s (%s)\n", client.Label, client.ID)
+				}
+			}
+			fmt.Print("Stop this Rio instance? [y/N] ")
+			answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
+			if err != nil {
+				return false, err
+			}
+			confirmed = strings.EqualFold(strings.TrimSpace(answer), "y")
+			return confirmed, nil
+		})
+		if err == nil && confirmed {
+			fmt.Println("Rio stopped.")
+		}
+		return err
+	}
+
+	flags := flag.NewFlagSet("kiki-rio", flag.ContinueOnError)
+	address := flags.String("listen", "127.0.0.1:0", "loopback TCP address")
+	provider := flags.String("provider", "deterministic", "test provider")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("unexpected arguments")
+	}
 	if *provider != "deterministic" {
 		return errors.New("supported provider: deterministic")
 	}
@@ -27,15 +86,19 @@ func run() error {
 	if !net.ParseIP(host).IsLoopback() {
 		return errors.New("listen address must use a loopback IP")
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	ln, err := net.Listen("tcp", *address)
+	executable, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Kiki Rio v3 listening on %s\n", ln.Addr())
-	return voice.Serve(ctx, ln, voice.DeterministicReply)
+	listenExplicit := false
+	flags.Visit(func(f *flag.Flag) { listenExplicit = listenExplicit || f.Name == "listen" })
+	config := lifecycle.Config{Listen: *address, Provider: *provider, ListenExplicit: listenExplicit}
+	childArgs := []string{"_serve", "-listen", *address, "-provider", *provider}
+	return lifecycle.Run(ctx, config, command == "start", command == "_serve", executable, childArgs, func(addr string) {
+		fmt.Printf("Kiki Rio v3 listening on %s\n", addr)
+	})
 }
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
