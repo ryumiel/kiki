@@ -39,6 +39,7 @@ type serviceConfig struct {
 	observeCorrection        func(correctionObservation)
 	afterProviderFact        func(providerFact)
 	afterVoiceCommand        func(command)
+	observeOutputCompletion  func(*deliveryState)
 	beforeInterruptionResult func(context.Context, interruptionWriteResult)
 	afterInterruptionResult  func(interruptionWriteResult, bool)
 }
@@ -54,13 +55,14 @@ type deliveryEpoch struct {
 }
 
 type deliveryItem struct {
-	message   object
-	epoch     *deliveryEpoch
-	turn      *deliveryEpoch
-	pcm       *deliveryPCM
-	completed *deliveryState
-	abort     *deliveryState
-	fence     *deliveryEpoch
+	message    object
+	transcript object
+	epoch      *deliveryEpoch
+	turn       *deliveryEpoch
+	pcm        *deliveryPCM
+	completed  *deliveryState
+	abort      *deliveryState
+	fence      *deliveryEpoch
 }
 
 type deliveryState struct {
@@ -180,6 +182,7 @@ type generation struct {
 	epoch                        *deliveryEpoch
 	response                     string
 	part, donePart, terminalPart assistantPart
+	finalTranscript              string
 	terminal                     bool
 	retired                      bool
 	cancelWrite                  *providerDispatch
@@ -467,6 +470,16 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 		}
 		if item.abort != nil && (!item.abort.published.Load() || item.abort.complete.Load()) {
 			continue
+		}
+		if item.transcript != nil {
+			if err := writeMessage(p.conn, item.transcript, voiceWriteTimeout); err != nil {
+				return err
+			}
+			// A stop may have retired the output while the transcript write
+			// was in flight. The final frame requires its own fence check.
+			if item.epoch.revoked.Load() {
+				continue
+			}
 		}
 		if item.pcm != nil {
 			if err := writeAudio(p.conn, item.epoch, item.pcm); err != nil {
@@ -1190,10 +1203,22 @@ func (s *voiceService) onProvider(f providerFact) {
 			p.delivery.itemVerified = true
 		}
 		g.terminal, g.terminalPart = true, f.part
+		g.finalTranscript = f.text
 	}
 	if s.current == p && g.terminal && g.donePart == g.terminalPart {
-		if err := p.enqueue(deliveryItem{epoch: g.epoch, completed: p.delivery, message: object{"type": "output_done", "operation_id": p.id(), "output_id": p.output, "final_samples": p.outputSamples}}); err != nil {
+		completion := deliveryItem{
+			epoch: g.epoch, completed: p.delivery,
+			message: object{"type": "output_done", "operation_id": p.id(), "output_id": p.output, "final_samples": p.outputSamples},
+		}
+		if d := p.delivery; g.finalTranscript != "" && p.ready && p.output != 0 &&
+			d != nil && d.token == g.token && d.response == g.response && d.part == g.terminalPart {
+			completion.transcript = object{"type": "transcript", "operation_id": p.id(),
+				"speaker": "rio", "text": g.finalTranscript, "final": true}
+		}
+		if err := p.enqueue(completion); err != nil {
 			s.detach(p)
+		} else if observe := s.config.observeOutputCompletion; observe != nil {
+			observe(p.delivery)
 		}
 		s.finishGeneration()
 	}

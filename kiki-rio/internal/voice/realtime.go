@@ -20,6 +20,7 @@ import (
 const maxRealtimeID = 128
 const maxRealtimeResponses = 4096
 const maxRealtimeInputIDs = 8192
+const maxTranscriptRunes = 4096
 const realtimeSetupTimeout = 9 * time.Second
 
 var errRealtime = errors.New("invalid realtime provider event")
@@ -299,7 +300,7 @@ func realtimePilotFinal(raw []byte) providerFact {
 		Text  *string `json:"transcript"`
 	}
 	if !utf8.Valid(raw) || json.Unmarshal(raw, &m) != nil || !validRealtimeID(m.Item) ||
-		m.Index == nil || *m.Index != 0 || m.Text == nil || utf8.RuneCountInString(*m.Text) > 4096 {
+		m.Index == nil || *m.Index != 0 || m.Text == nil || utf8.RuneCountInString(*m.Text) > maxTranscriptRunes {
 		return providerFact{}
 	}
 	return providerFact{kind: factPilotFinal, item: m.Item, text: *m.Text}
@@ -345,44 +346,109 @@ type realtimeEnvelope struct {
 			Role    string `json:"role"`
 			Status  string `json:"status"`
 			Content []struct {
-				Type       string  `json:"type"`
-				Text       *string `json:"text"`
-				Transcript *string `json:"transcript"`
+				Type       string             `json:"type"`
+				Text       *string            `json:"text"`
+				Transcript realtimeTranscript `json:"transcript"`
 			} `json:"content"`
 		} `json:"output"`
 	} `json:"response"`
 }
 
+// Keep the original JSON string available to validate its Unicode before Go's
+// decoder can replace malformed encodings. Null still represents absence.
+type realtimeTranscript []byte
+
+func (t *realtimeTranscript) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		*t = nil
+		return nil
+	}
+	if len(raw) < 2 || raw[0] != '"' {
+		return errRealtime
+	}
+	*t = append((*t)[:0], raw...)
+	return nil
+}
+
+func (t realtimeTranscript) finalText() string {
+	if !utf8.Valid(t) || !t.hasPairedSurrogates() {
+		return ""
+	}
+	var text string
+	if json.Unmarshal(t, &text) != nil || utf8.RuneCountInString(text) > maxTranscriptRunes {
+		return ""
+	}
+	return text
+}
+
+// t is a syntactically valid JSON string. Escaped backslashes are consumed like
+// other escapes so literal text such as \uD800 is not treated as a code unit.
+func (t realtimeTranscript) hasPairedSurrogates() bool {
+	for i := 1; i < len(t)-1; i++ {
+		if t[i] != '\\' {
+			continue
+		}
+		i++
+		if t[i] != 'u' {
+			continue
+		}
+		if i+5 > len(t)-1 {
+			return false
+		}
+		unit, _ := strconv.ParseUint(string(t[i+1:i+5]), 16, 16)
+		i += 4
+		switch {
+		case unit >= 0xdc00 && unit <= 0xdfff:
+			return false
+		case unit >= 0xd800 && unit <= 0xdbff:
+			if i+7 > len(t)-1 || t[i+1] != '\\' || t[i+2] != 'u' {
+				return false
+			}
+			low, _ := strconv.ParseUint(string(t[i+3:i+7]), 16, 16)
+			if low < 0xdc00 || low > 0xdfff {
+				return false
+			}
+			i += 6
+		}
+	}
+	return true
+}
+
 func validRealtimeID(id string) bool { return len(id) > 0 && len(id) <= maxRealtimeID }
 
-func (m realtimeEnvelope) terminalPart() (assistantPart, error) {
+func (m realtimeEnvelope) terminalAudio() (assistantPart, string, error) {
 	completed := m.Response.Status == "completed"
 	if (!completed && m.Response.Status != "cancelled") || m.Response.Output == nil {
-		return assistantPart{}, errRealtime
+		return assistantPart{}, "", errRealtime
 	}
 	var part assistantPart
+	var transcript realtimeTranscript
 	for _, item := range m.Response.Output {
 		if !validRealtimeID(item.ID) || item.Type != "message" || item.Role != "assistant" ||
 			(completed && item.Status != "completed") || item.Content == nil {
-			return assistantPart{}, errRealtime
+			return assistantPart{}, "", errRealtime
 		}
 		for index, c := range item.Content {
 			if c.Type == "output_text" {
 				if c.Text == nil {
-					return assistantPart{}, errRealtime
+					return assistantPart{}, "", errRealtime
 				}
 				continue
 			}
 			if c.Type != "output_audio" || c.Transcript == nil {
-				return assistantPart{}, errRealtime
+				return assistantPart{}, "", errRealtime
 			}
 			if part.item != "" {
-				return assistantPart{}, errRealtime
+				return assistantPart{}, "", errRealtime
 			}
 			part = assistantPart{item.ID, index}
+			transcript = c.Transcript
 		}
 	}
-	return part, nil
+	if completed && transcript != nil {
+		return part, transcript.finalText(), nil
+	}
+	return part, "", nil
 }
 
 func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool) error {
@@ -505,8 +571,8 @@ func decodeRealtimeMedia(raw []byte, f *providerFact) error {
 	if m.Type == "response.done" {
 		f.kind = factTerminal
 		f.cancelled = m.Response.Status == "cancelled"
-		part, err := m.terminalPart()
-		f.part = part
+		part, text, err := m.terminalAudio()
+		f.part, f.text = part, text
 		return err
 	}
 	if !validRealtimeID(m.ItemID) || m.ContentIndex == nil || *m.ContentIndex < 0 {
