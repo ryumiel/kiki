@@ -192,6 +192,7 @@ func TestRealtimeInterruptionUnpublishedPlaybackStillInvalid(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	resume := sync.OnceFunc(func() { close(release) })
 	observations := make(chan correctionObservation, 12)
+	ended := make(chan string, 1)
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &firstWriteListener{
 			Listener: ln, entered: entered, release: release,
@@ -202,6 +203,7 @@ func TestRealtimeInterruptionUnpublishedPlaybackStillInvalid(t *testing.T) {
 		}
 	}, nil, func(c *serviceConfig) {
 		c.observeCorrection = func(v correctionObservation) { observations <- v }
+		c.writerSettled = func(conn net.Conn) { ended <- conn.RemoteAddr().String() }
 	})
 	t.Cleanup(resume)
 	p := realPeer(t, f.ln)
@@ -225,10 +227,7 @@ func TestRealtimeInterruptionUnpublishedPlaybackStillInvalid(t *testing.T) {
 
 	p.send(object{"type": "playback", "operation_id": op, "output_id": 1,
 		"state": "playing", "played_samples": 0})
-	p.send(object{"type": "heartbeat"})
-	if _, err := readLine(p.r); err != io.EOF {
-		t.Fatalf("unpublished output ID did not close the attachment: %v", err)
-	}
+	observeWriter(t, f, ended, p)
 }
 
 func TestInterruptionRetiredPlaybackRetention(t *testing.T) {
