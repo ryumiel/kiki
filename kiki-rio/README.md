@@ -60,3 +60,29 @@ to later stages. See the [v3 protocol](../docs/ipc/rio-voice-v3.md) and
 
 CI checks formatting with `gofmt -l .` (empty output), builds and tests the module on
 Windows and macOS, and runs `go test -race ./...` on macOS.
+
+### Windows race detector
+
+Run this check on native Windows x64 when changing Windows-specific file or
+permission handling, or concurrent session cleanup. Use an up-to-date
+[MSYS2 UCRT64 shell](https://www.msys2.org/) to install the GCC package.
+
+```sh
+pacman -S mingw-w64-ucrt-x86_64-gcc
+```
+
+From PowerShell in `kiki-rio/`, point `CC` at the installed UCRT64 compiler.
+Adjust the path if MSYS2 is installed outside `C:\msys64`. GCC must return the
+full path to an existing `libsynchronization.a` file.
+
+```powershell
+$env:CGO_ENABLED = '1'
+$env:CC = 'C:\msys64\ucrt64\bin\gcc.exe'
+$env:Path = "$(Split-Path $env:CC);$env:Path"
+$syncLibrary = & $env:CC --print-file-name libsynchronization.a
+if (-not [IO.Path]::IsPathFullyQualified($syncLibrary) -or
+    -not (Test-Path -LiteralPath $syncLibrary -PathType Leaf)) {
+    throw 'UCRT64 GCC did not resolve libsynchronization.a.'
+}
+go test -race -count=1 ./...
+```
