@@ -8,9 +8,9 @@ import { DcsObservationScreen } from "./DcsObservationScreen";
 
 /** Connected owner: document attachment and external effects stay here. */
 export function DcsObservationView({
-  onOpenSettings,
+  onChooseSource,
 }: {
-  onOpenSettings?: () => void;
+  onChooseSource?: () => void;
 }) {
   const observation = useDcsObservation();
   const [copy, setCopy] = useState<string | null>(null);
@@ -28,7 +28,7 @@ export function DcsObservationView({
       observation={observation}
       copyFeedback={copy}
       onRetry={startDcsObservation}
-      onOpenSettings={onOpenSettings}
+      onChooseSource={onChooseSource}
       onCopy={copyJson}
       onClearCopy={() => setCopy(null)}
     />

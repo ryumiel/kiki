@@ -31,10 +31,10 @@ The current desktop view layout and ownership boundaries are documented in
 [../../desktop/README.md](../../desktop/README.md).
 
 Settings microphone levels are private lease results from the selected
-Integration input, independent of ordinary flight audio health. Both Windows
-settings hosts render the same selector, test status and RMS/peak meter through
-the scoped settings adapter. Administration carries scalar measurements only;
-the [temporary-resource protocol](../ipc/integration-admin.md#temporary-resources-and-lifecycle)
+Integration input, independent of ordinary flight audio health. Windows
+Integration Settings renders the selector, test status and RMS/peak meter through
+the scoped local settings adapter.
+The [temporary-resource protocol](../ipc/integration-admin.md#temporary-resources-and-lifecycle)
 owns measurement bounds and retirement.
 
 Launch Readiness's microphone entry only navigates to the scoped Settings action;
@@ -48,8 +48,8 @@ to describe ordinary flight capture, independently of the private test levels.
 
 The settings feature's passive
 [RuntimeSettingsView](../../desktop/src/components/settings/RuntimeSettingsView.tsx)
-renders the runtime-settings form and configuration outcomes for both production
-hosts and a separate local preview. ResourceEditor in
+renders the runtime-settings form and configuration outcomes for Integration
+and a separate local preview. ResourceEditor in
 [SettingsModule](../../desktop/src/components/settings/SettingsModule.tsx)
 retains reads, drafts, saves, expected revisions, request generations, adapter
 identity and late-reply guards. The controller injects temporary native-action
@@ -71,9 +71,9 @@ for the entry, reset convention, isolation checks and evidence limits.
 The separate actual-host entry in that tooling loads the production App and
 ClientView only after installing explicitly scripted native IPC and event
 substitutes. It uses the real Ionic modal and CSS, the Integration Settings tab,
-and the Windows fixed Frontend's inline observation editor. It exercises the
-production session/adapter/controllers, including presentation retirement and
-target changes; it does not relocate conversation ownership. Its independent
+and the Windows fixed Frontend's observation source selection. It exercises
+Integration's settings session and Frontend's presentation retirement and target
+changes. Conversation remains a Frontend surface. Its independent
 resource and temporary-action fixtures extend the same strict controller fake.
 Admission, operation outcome, revocation acknowledgement and cleanup remain
 distinct observations. Browser evidence qualifies visible composition, focus,
@@ -171,9 +171,9 @@ This split matches the launcher store structure under `desktop/src/stores/`:
 | Comms, Voice HUD, Action Feedback and Session Timeline | Conversation and history displays bounded live transcript, voice and action entries. Captured radio uses the current ledger and `history` for retained coverage. Traced action history uses the current session log. Search, category filters and export are local. | Developer PTT stays in the runtime host. Unavailable legacy recovery is tracked separately from [#277](https://github.com/ryumiel/kiki/issues/277). |
 | Telemetry and System Health | Diagnostics displays process/audio status and bounded raw telemetry with inspect/copy controls. | Verify actual audio, devices and VR health on Windows. |
 | Callability and Intent Testing | Diagnostics uses projected callability entries for class and text filtering. | Recognition by device or WAV and intent test execution stay in the runtime-host developer view. |
-| Runtime, environment and aircraft settings | The native conversation Settings presentation reuses the same Integration settings module. It uses the existing settings and application-state operations with revision checks. Target selection is explicit. | Device list/test, binding capture, runtime application and qualified Windows binding go to [#527](https://github.com/ryumiel/kiki/issues/527). |
+| Runtime, environment and aircraft settings | Integration Settings uses the local settings and application-state operations with revision checks. The Frontend's explicit target choice selects its read-only observation source. | Device list/test, binding capture, runtime application and qualified Windows binding go to [#527](https://github.com/ryumiel/kiki/issues/527). |
 | Credentials and temporary settings actions | Settings uses status/replace/remove for the legacy runtime credential. Capability discovery gates temporary controls. Windows Integration reports the standalone renderer's acknowledgement in session-scoped VR preview status. | Provider credentials stay with Rio. Common admission, scoped status and discovery dispatch belong to [#591](https://github.com/ryumiel/kiki/issues/591). Audio discovery and the shared flight audio gate belong to [#592](https://github.com/ryumiel/kiki/issues/592). Native retirement and results belong to capture [#593](https://github.com/ryumiel/kiki/issues/593), playback [#594](https://github.com/ryumiel/kiki/issues/594), binding [#595](https://github.com/ryumiel/kiki/issues/595) and preview [#596](https://github.com/ryumiel/kiki/issues/596). |
-| Integration audio devices | Both Windows settings presentations show the selected Integration's current native input and output inventories, default and availability. Refresh is a read-only scoped request. | Integration owns the endpoint inventory and audio admission. [Administration IPC](../ipc/integration-admin.md#temporary-resources-and-lifecycle) defines selection freshness. |
+| Integration audio devices | Windows Integration Settings shows the current native input and output inventories, default and availability. Refresh is a read-only scoped request. | Integration owns the endpoint inventory and audio admission. [Administration IPC](../ipc/integration-admin.md#temporary-resources-and-lifecycle) defines selection freshness. |
 
 The Frontend reports stale or disconnected state and clears fields that no longer
 have a current source. Navigation preserves the selected attachment. Only an

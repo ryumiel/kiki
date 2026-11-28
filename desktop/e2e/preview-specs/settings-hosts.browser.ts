@@ -365,50 +365,46 @@ test("saves a mapped device and a fractional volume in one runtime update", asyn
   expect(JSON.stringify(update)).toContain('"auto_detect":false');
 });
 
-for (const host of ["integration", "windows"]) {
-  test(`reviews and saves a captured TX2 binding in ${host}`, async ({
-    page,
-  }) => {
-    await open(page, host, "binding-capture");
-    const shortcuts = page.getByRole("navigation", {
-      name: "Settings shortcuts",
-    });
-    const jump = shortcuts.getByRole("button", { name: "Aircraft PTT" });
-    await jump.focus();
-    await jump.press("Enter");
-    const aircraft = page.getByRole("region", {
-      name: "Aircraft PTT bindings",
-    });
-    await expect(aircraft).toBeFocused();
-    await aircraft
-      .getByRole("combobox", { name: "Controller", exact: true })
-      .selectOption("throttle");
-    await aircraft
-      .getByRole("combobox", { name: "PTT slot", exact: true })
-      .selectOption("TX2");
-    await aircraft.getByRole("button", { name: "Listen for binding" }).click();
-    await expect(
-      aircraft.getByText("Demo throttle, Button 18 for F-14 TX2"),
-    ).toBeVisible();
-    await aircraft.getByRole("button", { name: "Accept binding" }).click();
-    await expect(
-      aircraft.getByText(
-        "Added Demo throttle, Button 18 to the F-14 TX2 draft.",
-      ),
-    ).toBeVisible();
-    await shortcuts.getByRole("button", { name: "Microphone test" }).click();
-    await jump.click();
-    await expect(aircraft.getByLabel("Aircraft TX2 button code")).toHaveValue(
-      "18",
-    );
-    await aircraft
-      .getByRole("button", { name: "Save Aircraft PTT bindings" })
-      .click();
-    await expect(
-      aircraft.getByText("bindings.TX2: not applicable"),
-    ).toBeVisible();
+test("reviews and saves a captured TX2 binding in Integration", async ({
+  page,
+}) => {
+  await open(page, "integration", "binding-capture");
+  const shortcuts = page.getByRole("navigation", {
+    name: "Settings shortcuts",
   });
-}
+  const jump = shortcuts.getByRole("button", { name: "Aircraft PTT" });
+  await jump.focus();
+  await jump.press("Enter");
+  const aircraft = page.getByRole("region", {
+    name: "Aircraft PTT bindings",
+  });
+  await expect(aircraft).toBeFocused();
+  await aircraft
+    .getByRole("combobox", { name: "Controller", exact: true })
+    .selectOption("throttle");
+  await aircraft
+    .getByRole("combobox", { name: "PTT slot", exact: true })
+    .selectOption("TX2");
+  await aircraft.getByRole("button", { name: "Listen for binding" }).click();
+  await expect(
+    aircraft.getByText("Demo throttle, Button 18 for F-14 TX2"),
+  ).toBeVisible();
+  await aircraft.getByRole("button", { name: "Accept binding" }).click();
+  await expect(
+    aircraft.getByText("Added Demo throttle, Button 18 to the F-14 TX2 draft."),
+  ).toBeVisible();
+  await shortcuts.getByRole("button", { name: "Microphone test" }).click();
+  await jump.click();
+  await expect(aircraft.getByLabel("Aircraft TX2 button code")).toHaveValue(
+    "18",
+  );
+  await aircraft
+    .getByRole("button", { name: "Save Aircraft PTT bindings" })
+    .click();
+  await expect(
+    aircraft.getByText("bindings.TX2: not applicable"),
+  ).toBeVisible();
+});
 
 test("validates and saves an aircraft binding through the actual host", async ({
   page,
@@ -509,16 +505,25 @@ async function open(page: Page, host = "integration", scenario = "healthy") {
   await page.goto(
     `/hosts.html?host=${host}&scenario=${scenario}&layout=shortcuts`,
   );
-  if (host === "integration")
+  if (host === "integration") {
     await page
       .locator(".sidebar-nav")
       .getByRole("button", { name: "Settings", exact: true })
       .click();
-  else
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await expect(
+      page.getByRole("button", { name: "Save Runtime settings", exact: true }),
+    ).toBeVisible();
+    return;
+  }
+  await page
+    .getByRole("button", {
+      name: host === "windows" ? "Change observation source" : "Settings",
+      exact: true,
+    })
+    .click();
   await expect(
-    page.getByRole("button", { name: "Save Runtime settings", exact: true }),
-  ).toBeVisible();
+    page.getByRole("button", { name: "Select local Integration" }),
+  ).toBeEnabled();
 }
 
 async function chooseSample(page: Page) {
@@ -674,9 +679,10 @@ test("real Ionic Frontend modal opens, Done dismisses, Escape dismisses, native 
   await page.keyboard.press("Escape");
   await expect(modal).not.toBeVisible();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(
-    modal.getByRole("button", { name: "Save Runtime settings", exact: true }),
-  ).toBeVisible();
+  const select = modal.getByRole("button", {
+    name: "Select local Integration",
+  });
+  await expect(select).toBeEnabled();
   const old = await page.evaluate(
     () => window.__KIKI_SETTINGS_HOST__.retired.length,
   );
@@ -686,9 +692,8 @@ test("real Ionic Frontend modal opens, Done dismisses, Escape dismisses, native 
       page.evaluate(() => window.__KIKI_SETTINGS_HOST__.retired.length),
     )
     .toBeGreaterThan(old);
-  await expect(
-    modal.getByRole("button", { name: "Save Runtime settings", exact: true }),
-  ).toHaveCount(0);
+  await expect(select).toBeDisabled();
+  await expectNoIntegrationEditor(page);
 });
 
 for (const viewport of [
@@ -705,30 +710,26 @@ for (const viewport of [
     await expect(
       page.getByRole("dialog", { name: "Conversation settings" }),
     ).toBeVisible();
-    const inputVolume = await page
-      .getByLabel("Input volume", { exact: true })
-      .boundingBox();
-    const outputVolume = await page
-      .getByLabel("Output volume", { exact: true })
-      .boundingBox();
-    expect(
-      inputVolume &&
-        outputVolume &&
-        outputVolume.y >= inputVolume.y + inputVolume.height,
-    ).toBe(true);
-    await page.getByLabel("Rio volume", { exact: true }).focus();
-    await expect(page.getByLabel("Rio volume", { exact: true })).toBeFocused();
+    await expect(
+      modal.getByRole("button", { name: /^Input device/ }),
+    ).toBeVisible();
+    await expect(
+      modal.getByRole("button", { name: /^Output device/ }),
+    ).toBeVisible();
+    const select = modal.getByRole("button", {
+      name: "Select local Integration",
+    });
+    await select.focus();
+    await expect(select).toBeFocused();
+    await expectNoIntegrationEditor(page);
     const content = modal.locator("ion-content");
-    const overflow = await content.evaluate(async (el) => {
+    const overflowsHorizontally = await content.evaluate(async (el) => {
       const scroll = await (
         el as HTMLElement & { getScrollElement(): Promise<HTMLElement> }
       ).getScrollElement();
-      return {
-        horizontal: scroll.scrollWidth > scroll.clientWidth,
-        vertical: scroll.scrollHeight > scroll.clientHeight,
-      };
+      return scroll.scrollWidth > scroll.clientWidth;
     });
-    expect(overflow).toEqual({ horizontal: false, vertical: true });
+    expect(overflowsHorizontally).toBe(false);
     await info.attach("render-environment", {
       body: JSON.stringify({
         browser: browser.version(),
@@ -747,12 +748,8 @@ for (const viewport of [
       path: info.outputPath(`modal-${viewport.width}x${viewport.height}.png`),
       animations: "disabled",
     });
-    await modal
-      .getByRole("button", { name: "Refresh sample choices" })
-      .scrollIntoViewIfNeeded();
-    await expect(
-      modal.getByRole("button", { name: "Refresh sample choices" }),
-    ).toBeInViewport();
+    await select.scrollIntoViewIfNeeded();
+    await expect(select).toBeInViewport();
     await modal.getByRole("button", { name: "Done", exact: true }).click();
     await expect(modal).not.toBeVisible();
   });
@@ -793,45 +790,48 @@ test("scenario switch disposes pending work and actual Integration screenshot is
   });
 });
 
-test("Windows fixed Frontend inline close/target switch ignores retired replies and explicit reopen binds target", async ({
+test("Windows observation source selection leaves all Integration settings commands idle", async ({
   page,
 }) => {
-  await open(page, "windows", "late-read");
+  await open(page, "windows");
+  const select = page.getByRole("button", {
+    name: "Select local Integration",
+    exact: true,
+  });
+  await expectNoIntegrationEditor(page);
   await page
-    .getByRole("button", { name: "Close Settings", exact: true })
+    .getByRole("button", { name: "Close source selection", exact: true })
     .click();
-  await expect(
-    page.getByRole("button", { name: "Save Runtime settings", exact: true }),
-  ).toHaveCount(0);
-  await expect
-    .poll(() =>
-      page.evaluate(() => window.__KIKI_SETTINGS_HOST__.retired.length),
-    )
-    .toBe(1);
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "Save Runtime settings", exact: true }),
-  ).toBeVisible();
-  await page
-    .getByRole("button", { name: "Select local Integration", exact: true })
-    .click();
-  await expect(
-    page.getByRole("button", { name: "Settings", exact: true }),
-  ).toBeVisible();
-  await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.releaseReads());
-  await expect(
-    page.getByRole("button", { name: "Save Runtime settings", exact: true }),
-  ).toHaveCount(0);
-  await expect(page.getByText("target-A", { exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "Save Runtime settings", exact: true }),
-  ).toBeVisible();
-  await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.releaseReads());
-  await expect(
-    page.getByLabel("KIKI_SCENARIO_TARGET", { exact: true }),
-  ).toHaveValue("target-B");
+  await expect(select).toHaveCount(0);
+  const openSource = page.getByRole("button", {
+    name: "Change observation source",
+    exact: true,
+  });
+  await openSource.click();
+  await select.click();
+  await expect(page.getByText("Local Integration selected.")).toBeVisible();
+  await openSource.click();
+  await expect(select).toBeEnabled();
+  const calls = await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.calls);
+  expect(
+    calls.findLast((call) => call.command === "select_local_integration_target")
+      ?.args,
+  ).toEqual({ session: expect.stringMatching(/^target-A-presentation-/) });
+  await expectNoIntegrationEditor(page);
 });
+
+async function expectNoIntegrationEditor(page: Page) {
+  await expect(
+    page.getByRole("button", { name: "Save Runtime settings", exact: true }),
+  ).toHaveCount(0);
+  const calls = await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.calls);
+  expect(
+    calls.filter(
+      ({ command }) =>
+        command === "open_settings_session" || command === "settings_action",
+    ),
+  ).toEqual([]);
+}
 
 test("admission, operation, revocation and cleanup progress independently including late acquire after cancellation", async ({
   page,

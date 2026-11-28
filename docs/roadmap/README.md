@@ -311,12 +311,12 @@ through-lens optical quality or subjective tracking quality.
 The [Windows cockpit closeout](https://github.com/ryumiel/kiki/issues/529)
 records the accepted DCS parity baseline.
 
-The current desktop milestone,
-[Kiki desktop — Integration settings ownership](https://github.com/ryumiel/kiki/milestone/9),
-removes every Frontend path that changes Integration settings. It can ship against the existing clients and service. A single
-implementation includes removal of the embedded editors and command forwarding,
-with regression coverage for persisted settings and runtime state.
-[Desktop settings ownership](https://github.com/ryumiel/kiki/issues/531)
+[Kiki desktop — Integration settings ownership](https://github.com/ryumiel/kiki/milestone/9)
+establishes Integration as the only desktop app that edits cockpit settings.
+Frontend retains its preferences, Rio conversation controls and passive
+observation. The settings boundary covers both current commands and legacy
+Frontend requests over local administration. The desktop apps retain the
+existing Rio service. [Desktop settings ownership](https://github.com/ryumiel/kiki/issues/531)
 
 A separate [macOS window-focus observation](https://github.com/ryumiel/kiki/issues/530)
 needs an unlocked desktop. Record which existing window gets focus on activation,

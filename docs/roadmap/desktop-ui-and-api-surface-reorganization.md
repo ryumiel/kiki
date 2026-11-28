@@ -5,15 +5,12 @@
 
 ## Transition to Rio clients
 
-Frontend currently embeds the Integration settings editor in its observation
-screen and client view. The immediate desktop delivery removes both entry
-points and the Frontend route for opening a writable session and forwarding
-settings actions. Direct commands, shortcuts and temporary changes must obey
-the same boundary. Exercise a cockpit PTT binding through the command handler:
-a Frontend request leaves the stored value and active binding intact.
-Integration can change both with Frontend closed. Frontend retains its own
-preferences and Rio conversation controls. This change works with the shipping
-service and leaves navigation redesign and read-only observation for separate work.
+Integration owns desktop cockpit settings. Frontend retains its preferences,
+Rio conversation controls and passive observation. The settings ownership change
+covers direct commands, shortcuts and temporary changes. Its command-boundary
+regression checks that a Frontend request leaves both the stored and active
+cockpit PTT binding intact and that Integration can change both with Frontend
+closed. Navigation redesign and the future of passive observation are separate work.
 [Frontend settings implementation](https://github.com/ryumiel/kiki/issues/531)
 
 In the target UI, each app edits its own settings. Integration keeps cockpit

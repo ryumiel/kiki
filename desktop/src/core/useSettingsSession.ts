@@ -27,7 +27,7 @@ function nextViewGeneration() {
 
 export function useSettingsSession(
   active: boolean,
-  frontend = false,
+  selectionOnly = false,
   enabled = true,
   openingSuspended?: () => boolean,
 ) {
@@ -103,7 +103,7 @@ export function useSettingsSession(
 
     const isCurrent = () => current.current === opening;
     async function establish() {
-      if (frontend) {
+      if (selectionOnly) {
         const presentation = await openFrontendSettings(
           opening.generation,
           presentationRevision,
@@ -111,6 +111,7 @@ export function useSettingsSession(
         if (!isCurrent()) return;
         opening.presentation = presentation;
         setView({ ...opening });
+        return;
       }
       const session = await settingsLifecycle.openSession(
         opening.generation,
@@ -125,20 +126,13 @@ export function useSettingsSession(
         () => isCurrent() && opening.adapter !== null,
       );
       setView({ ...opening });
-      if (frontend) {
-        await settingsLifecycle.waitForDisconnect(session.session_id);
-        if (isCurrent()) {
-          opening.adapter = null;
-          opening.error =
-            "Local Integration disconnected. Reopen Settings to reconnect.";
-          setView({ ...opening });
-        }
-      }
     }
     void establish().catch(() => {
       if (isCurrent()) {
         opening.adapter = null;
-        opening.error = "Local Integration settings are unavailable.";
+        opening.error = selectionOnly
+          ? "Local Integration selection is unavailable."
+          : "Local Integration settings are unavailable.";
         setView({ ...opening });
       }
     });
@@ -150,7 +144,7 @@ export function useSettingsSession(
       window.removeEventListener("pagehide", onPageHide);
       if (isCurrent()) retire();
     };
-  }, [active, enabled, frontend, openingSuspended, retire, visibility]);
+  }, [active, enabled, selectionOnly, openingSuspended, retire, visibility]);
 
   return { view, retire, resume };
 }

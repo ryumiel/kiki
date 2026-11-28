@@ -774,11 +774,7 @@ pub fn command_allowed(command: &str, has_client: bool) -> bool {
         | "close_frontend_settings"
         | "select_local_integration_target"
         | "get_settings_presentation_visibility"
-        | "open_settings_session"
-        | "retire_settings_view"
-        | "close_settings_session"
-        | "wait_settings_disconnect"
-        | "settings_action" => has_client,
+        | "retire_settings_view" => has_client,
         _ => false,
     }
 }
@@ -1190,13 +1186,36 @@ mod tests {
             "start_core",
             "restart_rio",
             "get_settings",
+            "open_settings_session",
+            "close_settings_session",
+            "settings_action",
+            "wait_settings_disconnect",
+            "configuration_update",
+            "configuration_credential_replace",
+            "configuration_credential_remove",
+            "set_ptt_binding",
+            "set_output_device",
+            "set_lane_volume",
+            "update_vr_preview",
             "get_core_state",
             "start_audio_capture",
             "simulate_ptt",
             "launch_preview",
             "unknown_command",
         ] {
-            assert!(!command_allowed(command, true));
+            assert!(!command_allowed(command, true), "{command}");
+            assert!(!command_allowed(command, false), "{command}");
+        }
+        for command in [
+            "open_frontend_settings",
+            "close_frontend_settings",
+            "select_local_integration_target",
+            "client_select_device",
+            "client_start",
+            "client_end",
+            "client_ptt",
+        ] {
+            assert!(command_allowed(command, true), "{command}");
         }
         assert!(!command_allowed("client_start", false));
     }

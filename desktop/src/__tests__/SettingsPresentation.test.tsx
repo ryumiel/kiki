@@ -25,7 +25,6 @@ const native = vi.hoisted(() => ({
   invoke: vi.fn(),
   listening: undefined as VisibilityHandler | undefined,
   visible: vi.fn(),
-  disconnect: undefined as (() => void) | undefined,
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -152,10 +151,6 @@ function replies(open: (generation: number) => Promise<unknown>) {
         case "close_settings_session":
         case "retire_settings_view":
           return undefined;
-        case "wait_settings_disconnect":
-          return new Promise<void>((resolve) => {
-            native.disconnect = resolve;
-          });
         case "settings_action":
           throw new Error("Isolated editor read unavailable");
         default:
@@ -186,119 +181,66 @@ afterEach(() => {
   vi.restoreAllMocks();
   native.invoke.mockReset();
   native.visible.mockReset();
-  native.disconnect = undefined;
 });
 
-it("retires an externally dismissed Frontend view before its ready session arrives", async () => {
-  let late!: (value: unknown) => void;
-  replies(
-    () =>
-      new Promise((resolve) => {
-        late = resolve;
-      }),
-  );
-  render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
-  await waitFor(() =>
-    expect(callArgs("open_settings_session")).toHaveLength(1),
-  );
-  const [opening] = callArgs("open_settings_session");
-  fireEvent.click(screen.getByRole("button", { name: "Dismiss modal" }));
-  await waitFor(() =>
-    expect(callArgs("retire_settings_view")).toContainEqual({
-      viewGeneration: opening.viewGeneration,
-    }),
-  );
-  expect(screen.queryByRole("dialog")).toBeNull();
-  await act(async () => late({ session_id: "late", temporary: "unsupported" }));
-  expect(callArgs("close_settings_session")).toContainEqual({
-    session: "late",
-  });
+function assertNoIntegrationEditor() {
+  expect(
+    screen.queryByRole("button", { name: "Start microphone test" }),
+  ).toBeNull();
+  expect(callArgs("open_settings_session")).toEqual([]);
   expect(callArgs("settings_action")).toEqual([]);
-});
+}
 
-it("keeps first target selection available on refusal and requires explicit reopen", async () => {
-  const open = vi
-    .fn()
-    .mockRejectedValueOnce("unavailable")
-    .mockResolvedValue({ session_id: "ready", temporary: "unsupported" });
-  replies(open);
-  render(<App />);
-  const settings = await screen.findByRole("button", {
-    name: "Settings",
+it("retires a Frontend selection grant when the modal is dismissed", async () => {
+  replies(async () => {
+    throw new Error("Integration settings must stay closed");
   });
-  fireEvent.click(settings);
-  await screen.findByText("Local Integration settings are unavailable.");
-  fireEvent.click(
-    screen.getByRole("button", { name: "Select local Integration" }),
-  );
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  fireEvent.click(
-    screen.getByRole("button", { name: "Finish dismissal", hidden: true }),
-  );
-  expect(open).toHaveBeenCalledTimes(1);
-  fireEvent.click(settings);
-  expect(
-    await screen.findByRole("button", { name: "Start microphone test" }),
-  ).toBeDisabled();
-  expect(open).toHaveBeenCalledTimes(2);
-});
-
-it("reopens the mounted modal on native show and keeps selection available after disconnect", async () => {
-  replies(async (generation) => ({
-    session_id: `session-${generation}`,
-    temporary: "unsupported",
-  }));
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
-  await screen.findByRole("button", { name: "Start microphone test" });
-  const [first] = callArgs("open_settings_session");
-  changeVisibility(false, 2);
-  await waitFor(() =>
-    expect(callArgs("retire_settings_view")).toContainEqual({
-      viewGeneration: first.viewGeneration,
-    }),
-  );
-  expect(screen.getByRole("dialog")).toBeVisible();
-  expect(
-    screen.queryByRole("button", { name: "Start microphone test" }),
-  ).toBeNull();
-
-  changeVisibility(true, 3);
-  await screen.findByRole("button", { name: "Start microphone test" });
-  const [, second] = callArgs("open_settings_session");
-  expect(second.viewGeneration).toBeGreaterThan(first.viewGeneration);
-  changeVisibility(false, 2);
-  expect(
-    screen.getByRole("button", { name: "Start microphone test" }),
-  ).toBeDisabled();
-  await act(async () => native.disconnect?.());
-  expect(
-    await screen.findByText(/Local Integration disconnected/),
-  ).toBeVisible();
-  expect(
-    screen.queryByRole("button", { name: "Start microphone test" }),
-  ).toBeNull();
-  expect(callArgs("retire_settings_view")).toEqual([
-    { viewGeneration: first.viewGeneration },
-  ]);
-  expect(callArgs("open_settings_session")).toHaveLength(2);
-
   const select = screen.getByRole("button", {
     name: "Select local Integration",
   });
+  await waitFor(() => expect(select).toBeEnabled());
+  const [opening] = callArgs("open_frontend_settings");
+  assertNoIntegrationEditor();
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss modal" }));
+  expect(callArgs("retire_settings_view")).toContainEqual({
+    viewGeneration: opening.viewGeneration,
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(callArgs("select_local_integration_target")).toEqual([]);
+  assertNoIntegrationEditor();
+});
+
+it("renews the Frontend selection grant on native show without opening Integration settings", async () => {
+  replies(async () => {
+    throw new Error("Integration settings must stay closed");
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  const select = screen.getByRole("button", {
+    name: "Select local Integration",
+  });
+  await waitFor(() => expect(select).toBeEnabled());
+  const [first] = callArgs("open_frontend_settings");
+  changeVisibility(false, 2);
+  expect(select).toBeDisabled();
+  changeVisibility(true, 3);
+  await waitFor(() => expect(select).toBeEnabled());
+  const [, second] = callArgs("open_frontend_settings");
+  expect(second.viewGeneration).toBeGreaterThan(first.viewGeneration);
+  changeVisibility(false, 2);
   expect(select).toBeEnabled();
   fireEvent.click(select);
-  await waitFor(() =>
-    expect(callArgs("select_local_integration_target")).toEqual([
-      { session: `grant-${second.viewGeneration}` },
-    ]),
-  );
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(callArgs("retire_settings_view")).toContainEqual({
-    viewGeneration: second.viewGeneration,
-  });
-  expect(callArgs("open_settings_session")).toHaveLength(2);
+  expect(callArgs("select_local_integration_target")).toEqual([
+    { session: `grant-${second.viewGeneration}` },
+  ]);
+  expect(callArgs("retire_settings_view")).toEqual([
+    { viewGeneration: first.viewGeneration },
+    { viewGeneration: second.viewGeneration },
+  ]);
+  assertNoIntegrationEditor();
 });
 
 it.each([
@@ -544,9 +486,9 @@ it("retains the mounted Integration tab and opens a fresh view after native show
 it.each([
   false,
   true,
-])("keeps Frontend save and checks the resource and revision of delayed detail (%s)", async (includeMatching) => {
+])("keeps Integration save and checks the resource and revision of delayed detail (%s)", async (includeMatching) => {
   replies(async () => ({
-    session_id: "frontend-ready",
+    session_id: "integration-ready",
     temporary: "unsupported",
   }));
   const fallback = native.invoke.getMockImplementation();
@@ -595,14 +537,13 @@ it.each([
     },
   );
 
-  render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  render(<SettingsView active onRioRestart={async () => {}} />);
   const input = await screen.findByLabelText("KIKI_RIO_PORT");
   fireEvent.change(input, { target: { value: "7203" } });
   fireEvent.click(screen.getByRole("button", { name: "Save Environment" }));
   expect(await screen.findByText("Saved. apply failed")).toBeVisible();
   expect(callArgs("settings_action")).toContainEqual({
-    session: "frontend-ready",
+    session: "integration-ready",
     action: { action: "application_state", resource, revision: "saved" },
   });
 
@@ -676,29 +617,32 @@ it.each([
   render(<App />);
   const settings = await screen.findByRole("button", { name: "Settings" });
   fireEvent.click(settings);
-  await screen.findByRole("button", { name: "Start microphone test" });
-  fireEvent.click(
-    screen.getByRole("button", { name: "Select local Integration" }),
-  );
+  const select = screen.getByRole("button", {
+    name: "Select local Integration",
+  });
+  await waitFor(() => expect(select).toBeEnabled());
+  fireEvent.click(select);
   await waitFor(() =>
     expect(callArgs("select_local_integration_target")).toHaveLength(1),
   );
-  const [first] = callArgs("open_settings_session");
+  const [first] = callArgs("open_frontend_settings");
   changeVisibility(false, 2);
   changeVisibility(true, 3);
   expect(callArgs("retire_settings_view")).toContainEqual({
     viewGeneration: first.viewGeneration,
   });
-  expect(callArgs("open_settings_session")).toHaveLength(1);
+  expect(callArgs("open_frontend_settings")).toHaveLength(1);
 
   await act(async () => settle());
   expect(screen.queryByRole("dialog")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Finish dismissal" }));
-  expect(callArgs("open_settings_session")).toHaveLength(1);
+  expect(callArgs("open_frontend_settings")).toHaveLength(1);
 
   fireEvent.click(settings);
-  await screen.findByRole("button", { name: "Start microphone test" });
-  expect(callArgs("open_settings_session")).toHaveLength(2);
+  await waitFor(() =>
+    expect(callArgs("open_frontend_settings")).toHaveLength(2),
+  );
+  assertNoIntegrationEditor();
 });
 
 it("retains the session when the initial visibility sample fails after a native show", async () => {
@@ -724,10 +668,7 @@ it("retains the session when the initial visibility sample fails after a native 
   expect(callArgs("retire_settings_view")).toEqual([]);
 });
 
-it.each([
-  false,
-  true,
-])("closes a late session in isolation after native hide and show (Frontend: %s)", async (frontend) => {
+it("closes a late Integration session in isolation after native hide and show", async () => {
   let late!: (value: unknown) => void;
   const open = vi
     .fn()
@@ -740,12 +681,7 @@ it.each([
     .mockResolvedValue({ session_id: "successor", temporary: "unsupported" });
   native.visible.mockResolvedValue({ visible: true, revision: 4 });
   replies(open);
-  if (frontend) {
-    render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
-  } else {
-    render(<SettingsView active onRioRestart={async () => {}} />);
-  }
+  render(<SettingsView active onRioRestart={async () => {}} />);
   await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
   changeVisibility(false, 5);
   changeVisibility(true, 6);
@@ -755,9 +691,7 @@ it.each([
   expect(first.presentationRevision).toBe(4);
   expect(successor.presentationRevision).toBe(6);
   expect(successor.viewGeneration).toBeGreaterThan(first.viewGeneration);
-  expect(callArgs("open_frontend_settings")).toEqual(
-    frontend ? [first, successor] : [],
-  );
+  expect(callArgs("open_frontend_settings")).toEqual([]);
   await act(async () => late({ session_id: "late", temporary: "unsupported" }));
   expect(callArgs("close_settings_session")).toEqual([{ session: "late" }]);
   expect(callArgs("retire_settings_view")).toEqual([
@@ -814,7 +748,9 @@ async function pendingWindowsSelection() {
   fireEvent.click(
     await screen.findByRole("button", { name: "DCS observation" }),
   );
-  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Change observation source" }),
+  );
   const select = await screen.findByRole("button", {
     name: "Select local Integration",
   });
@@ -823,16 +759,22 @@ async function pendingWindowsSelection() {
   return (value: unknown) => finish(value);
 }
 
-it("Windows keeps a newer Settings presentation when an older selection settles", async () => {
+it("Windows keeps a newer source selection when an older selection settles", async () => {
   const finish = await pendingWindowsSelection();
-  fireEvent.click(screen.getByRole("button", { name: "Close Settings" }));
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Close source selection" }),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Change observation source" }),
+  );
   expect(callArgs("open_frontend_settings")).toHaveLength(1);
   await act(async () => finish({ selected: true, changed: true }));
   await waitFor(() =>
     expect(callArgs("open_frontend_settings")).toHaveLength(2),
   );
-  expect(screen.getByRole("button", { name: "Close Settings" })).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "Close source selection" }),
+  ).toBeVisible();
 });
 
 it("Windows suspends reopening while selection is pending across hide and show", async () => {
@@ -842,10 +784,14 @@ it("Windows suspends reopening while selection is pending across hide and show",
   expect(callArgs("open_frontend_settings")).toHaveLength(1);
   await act(async () => finish({ selected: true, changed: true }));
   await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Settings" })).toBeVisible(),
+    expect(
+      screen.getByRole("button", { name: "Change observation source" }),
+    ).toBeVisible(),
   );
   expect(callArgs("open_frontend_settings")).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Change observation source" }),
+  );
   await waitFor(() =>
     expect(callArgs("open_frontend_settings")).toHaveLength(2),
   );

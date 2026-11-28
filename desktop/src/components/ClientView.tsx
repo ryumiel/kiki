@@ -32,7 +32,6 @@ import { AudioStatusPanel } from "./AudioStatusPanel";
 import { ConversationView } from "./ConversationView";
 import { conversationDisplay } from "./conversationDisplay";
 import { DeploymentSettings } from "./DeploymentSettings";
-import { FrontendSettingsHost } from "./settings/SettingsModule";
 
 type VoiceIntent = {
   reservation: Promise<string>;
@@ -549,7 +548,9 @@ export function ClientView({
               </IonButton>
               {selection && <p role="status">{selection}</p>}
               {view?.error && <p role="status">{view.error}</p>}
-              {view?.adapter && <FrontendSettingsHost adapter={view.adapter} />}
+              <p>
+                Open Kiki Integration for cockpit audio, PTT and VR settings.
+              </p>
             </section>
           )}
           {!desktopFrontend && bootstrap.config_path !== "ios-client-only" && (

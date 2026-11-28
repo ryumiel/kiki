@@ -71,18 +71,6 @@ pub async fn open_settings_session(
     view_generation: u32,
     presentation_revision: u32,
 ) -> Result<SettingsSession, SettingsSessionCode> {
-    if let Some(frontend) = window.try_state::<FrontendPreferences>() {
-        let expected_revision = Some(presentation_revision);
-        let presentation = require_settings_window(&window, expected_revision)
-            .map_err(|_| SettingsSessionCode::Unavailable)?;
-        let session = frontend.open_attachment(view_generation).await?;
-        if require_settings_window(&window, expected_revision) != Ok(presentation) {
-            retire_settings_view(window, view_generation);
-            return Err(SettingsSessionCode::Unavailable);
-        }
-        return Ok(session);
-    }
-
     // Serialize local registration with native hide and show callbacks.
     let (reply, result) = tokio::sync::oneshot::channel();
     let target = window.clone();
@@ -140,19 +128,8 @@ pub fn close_settings_session(window: WebviewWindow, session: Uuid) {
     if window.label() != "main" {
         return;
     }
-    if let Some(frontend) = window.try_state::<FrontendPreferences>() {
-        frontend.settings.close_settings_session(session);
-    } else if let Some(integration) = window.try_state::<Arc<IntegrationHost>>() {
+    if let Some(integration) = window.try_state::<Arc<IntegrationHost>>() {
         integration.close_settings_session(session);
-    }
-}
-
-#[tauri::command]
-pub async fn wait_settings_disconnect(window: WebviewWindow, session: Uuid) {
-    if window.label() == "main" {
-        if let Some(frontend) = window.try_state::<FrontendPreferences>() {
-            frontend.settings.wait_for_disconnect(session).await;
-        }
     }
 }
 
@@ -166,9 +143,7 @@ pub async fn settings_action(
         code: "unavailable".into(),
     };
     require_settings_window(&window, None).map_err(|_| unavailable())?;
-    if let Some(frontend) = window.try_state::<FrontendPreferences>() {
-        frontend.settings.request(session, action).await
-    } else if let Some(integration) = window.try_state::<Arc<IntegrationHost>>() {
+    if let Some(integration) = window.try_state::<Arc<IntegrationHost>>() {
         integration.settings_request(session, action).await
     } else {
         Err(unavailable())

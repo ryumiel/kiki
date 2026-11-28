@@ -211,7 +211,7 @@ async function quit(child, cleaningUp = false) {
 }
 
 // Darwin lsof gives a socket's device ID and the peer ID as ->0x...
-// Match the Frontend client to the accepted Integration socket by both fields.
+// Match the Frontend observation to the accepted Integration socket by both fields.
 function unixSockets(child) {
   const result = spawnSync(
     "/usr/sbin/lsof",
@@ -228,7 +228,7 @@ function unixSockets(child) {
   return sockets;
 }
 
-function settingsPeers(owner, client) {
+function observationPeers(owner, client) {
   const candidates = new Set(
     unixSockets(owner)
       .filter((file) => file.name === socket)
@@ -333,13 +333,13 @@ try {
 
   const client = launch("kiki-frontend", shared);
   await receipt(frontend, "bootstrap", client);
-  await step(frontend, "attach", client);
+  await step(frontend, "select", client);
   assert(
     existsSync(join(shared, "config/frontend.json")),
     "Frontend target choice was not persisted",
   );
   await close(repair);
-  await step(frontend, "repair", client, repairedPort);
+  await step(integration, "repair", owner, repairedPort);
   assert(!(await health(repairedPort)), "Repair alone started flight");
   assert(
     !readFileSync(owner.log, "utf8").includes("Desktop runtime ready"),
@@ -348,26 +348,27 @@ try {
   await step(integration, "restart", owner);
   await until("restarted Core health", () => health(repairedPort), owner);
 
-  const peers = settingsPeers(owner, client);
-  assert.equal(peers.length, 1, "Expected one Frontend settings connection");
+  await step(frontend, "observe", client);
+  const peers = observationPeers(owner, client);
+  assert.equal(peers.length, 1, "Expected one Frontend observation connection");
   const [retired] = peers;
   assert.match(retired.id, /^0x[\da-f]+$/i);
-  await step(frontend, "close", client, repairedPort);
+  await step(frontend, "close", client);
   await until(
-    "closed Frontend settings socket pair",
+    "closed Frontend observation socket pair",
     () =>
       !unixSockets(client).some((file) => file.id === retired.id) &&
       !unixSockets(owner).some((file) => `->${file.id}` === retired.name),
     client,
   );
-  console.log(JSON.stringify({ event: "settings-socket-retired" }));
+  console.log(JSON.stringify({ event: "observation-socket-retired" }));
   assert(
     await health(repairedPort),
-    "Settings close interrupted Integration flight",
+    "Observation close interrupted Integration flight",
   );
-  await step(frontend, "reopen", client);
+  await step(frontend, "reobserve", client);
   assert.equal(
-    settingsPeers(owner, client).length,
+    observationPeers(owner, client).length,
     1,
     "Missing successor socket",
   );

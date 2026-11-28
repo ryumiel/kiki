@@ -184,7 +184,6 @@ impl FrontendLifecycle {
             app_handle.try_state::<frontend_preferences::FrontendPreferences>()
         {
             preferences.fence_settings_for_quit();
-            let settings = preferences.settings.clone();
             let app = app_handle.clone();
             let exit_ready = exit_ready.clone();
             let shutdown_started = shutdown_started.clone();
@@ -197,16 +196,14 @@ impl FrontendLifecycle {
                             .retire_stale(app.state::<client_state::DocumentGate>().inner())
                             .await;
                     }
-                    let observation = app
-                        .state::<frontend_preferences::FrontendPreferences>()
+                    app.state::<frontend_preferences::FrontendPreferences>()
                         .wait_for_observation_retirement()
-                        .await;
-                    observation && settings.wait_for_local_retirement().await
+                        .await
                 })
                 .await
                 .unwrap_or(false);
                 if local {
-                    log::info!("[shutdown] Frontend Settings and observation retirement confirmed");
+                    log::info!("[shutdown] Frontend observation retirement confirmed");
                     exit_ready.store(true, Ordering::Release);
                     app.exit(code.unwrap_or(0));
                 } else if startup_failed {
@@ -236,7 +233,6 @@ impl FrontendLifecycle {
         let exit_ready = &shutdown.exit_ready;
         let preferences = app_handle.state::<frontend_preferences::FrontendPreferences>();
         preferences.fence_settings_for_quit();
-        let settings = preferences.settings.clone();
         if let Some(guard) = retire_frontend_for_exit(&self.activation, shutdown_started, |guard| {
             guard.fence();
             close_rio_client(app_handle);
@@ -248,21 +244,11 @@ impl FrontendLifecycle {
         }) {
             let app = app_handle.clone();
             let exit_ready = exit_ready.clone();
-            let shutdown_started = shutdown_started.clone();
-            let frontend = self.activation.clone();
             app.state::<client_state::DocumentGate>().close();
             tauri::async_runtime::spawn(async move {
                 app.state::<client::ClientState>()
                     .retire_stale(app.state::<client_state::DocumentGate>().inner())
                     .await;
-                if !settings.wait_for_local_retirement().await {
-                    log::error!(
-                        "[shutdown] Frontend Settings local cleanup unconfirmed; retry Quit"
-                    );
-                    *frontend.lock() = Some(guard);
-                    shutdown_started.store(false, Ordering::Release);
-                    return;
-                }
                 match guard.finish().await {
                     Ok(()) => {
                         exit_ready.store(true, Ordering::Release);

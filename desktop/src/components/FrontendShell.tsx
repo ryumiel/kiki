@@ -73,8 +73,8 @@ export function FrontendShell({
         <main className="frontend-observation">
           <h1>DCS observation</h1>
           <p>
-            Use Kiki Frontend on Windows to observe DCS. Open Kiki Integration
-            for the DCS runtime and push-to-talk with either provider.
+            Use Kiki Frontend to observe DCS. Open Kiki Integration for the DCS
+            runtime, cockpit audio, push-to-talk and VR settings.
           </p>
           {observation ?? (
             <p role="status">

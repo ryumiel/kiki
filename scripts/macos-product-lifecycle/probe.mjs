@@ -3,8 +3,10 @@ import { Channel, invoke } from "/tauri/core.js";
 const envResource = { resource: "runtime_environment" };
 let generation = 0;
 let presentation;
-let attachment;
-let retired;
+let observation;
+let observationArgs;
+let observationAttempt = 0;
+let documentId;
 
 function check(condition, label) {
   if (!condition) throw new Error(label);
@@ -20,36 +22,28 @@ async function rejects(effect, code) {
   throw new Error("Retired or unsupported request unexpectedly succeeded");
 }
 
-async function open(attach = true) {
+async function openSelection() {
   const visibility = await invoke("get_settings_presentation_visibility");
-  check(visibility.visible, "Settings window is hidden");
-  const args = {
+  check(visibility.visible, "Frontend window is hidden");
+  presentation = await invoke("open_frontend_settings", {
     viewGeneration: ++generation,
     presentationRevision: visibility.revision,
-  };
-  presentation = await invoke("open_frontend_settings", args);
-  if (attach) attachment = await invoke("open_settings_session", args);
-}
-
-const action = (request, session = attachment.session_id) =>
-  invoke("settings_action", { session, action: request });
-
-async function readEnvironment() {
-  const result = await action({ action: "read", resource: envResource });
-  check(result.result === "read", "Missing authorized environment read");
-  return result.value;
-}
-
-async function verifyObservation() {
-  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-  Object.defineProperty(window, "__KIKI_NATIVE_STATE_DOCUMENT_ID__", {
-    value: nonce,
   });
+}
+
+async function observe() {
+  if (!documentId) {
+    documentId = Array.from(
+      crypto.getRandomValues(new Uint8Array(16)),
+      (byte) => byte.toString(16).padStart(2, "0"),
+    ).join("");
+    Object.defineProperty(window, "__KIKI_NATIVE_STATE_DOCUMENT_ID__", {
+      value: documentId,
+    });
+  }
   const token = crypto.randomUUID();
+  observationArgs = { token, attempt: ++observationAttempt, documentId };
   let timer;
-  let observation;
   try {
     await new Promise((resolve, reject) => {
       timer = setTimeout(
@@ -65,15 +59,12 @@ async function verifyObservation() {
                 message.status === "current" &&
                 message.state,
             )
-          ) {
+          )
             resolve();
-          }
         }, reject);
       });
       observation = invoke("observe_frontend_dcs", {
-        token,
-        attempt: 1,
-        documentId: nonce,
+        ...observationArgs,
         channel,
       });
       void observation.then(
@@ -83,14 +74,12 @@ async function verifyObservation() {
     });
   } finally {
     clearTimeout(timer);
-    await invoke("stop_frontend_dcs", { token, attempt: 1, documentId: nonce });
-    await observation;
   }
 }
 
 const steps = {
   async isolated() {
-    await open(false);
+    await openSelection();
     await rejects(
       invoke("select_local_integration_target", { session: presentation }),
       "Local Integration target is unavailable",
@@ -98,23 +87,22 @@ const steps = {
     await invoke("close_frontend_settings", { session: presentation });
   },
   async repair(port) {
-    const previous = await readEnvironment();
+    const previous = await invoke("configuration_read", {
+      resource: envResource,
+    });
     const document = previous.document;
     document.value["core.http-port"] = String(port);
-    const update = {
-      action: "update",
+    const result = await invoke("configuration_update", {
       update: {
         resource: envResource,
         expected_revision: previous.revision,
         document,
       },
-    };
-    const result = await action(update);
-    check(
-      result.result === "commit" && result.value.status === "committed",
-      "Configuration owner did not commit repair",
-    );
-    const current = await readEnvironment();
+    });
+    check(result.status === "committed", "Integration did not commit repair");
+    const current = await invoke("configuration_read", {
+      resource: envResource,
+    });
     check(
       current.revision !== previous.revision,
       "Repair did not advance revision",
@@ -127,69 +115,41 @@ const steps = {
   async restart() {
     await invoke("start_core");
   },
-  async attach() {
-    await open(false);
+  async select() {
+    await openSelection();
     const selected = await invoke("select_local_integration_target", {
       session: presentation,
     });
     check(selected.selected, "Local Integration target was not selected");
-    await open();
-    await readEnvironment();
-  },
-  async close(port) {
-    const read = await readEnvironment();
-    check(
-      read.document.value["core.http-port"] === String(port),
-      "Frontend did not read the committed Integration repair",
-    );
-    check(
-      attachment.temporary === "unsupported",
-      "Production temporary support advertised",
-    );
-    await verifyObservation();
-    const choices = await action({
-      action: "choices",
-      category: "capabilities",
-    });
-    check(
-      choices.result === "choices" &&
-        choices.value.supported_kinds.length === 0 &&
-        choices.value.entries.length === 0,
-      "Capability discovery advertised an unregistered adapter",
-    );
-    const snapshot = await action({ action: "lease_read", lease_id: null });
-    check(
-      snapshot.result === "lease_status" && snapshot.value.leases.length === 0,
-      "Unexpected retained lease in the production Settings session",
-    );
-    const selection = { id: "probe-device", generation: "probe-generation" };
-    for (const [kind, parameters] of Object.entries({
-      capture_test: { input: selection },
-      binding_listen: {
-        gamepad: selection,
-        aircraft_key: "F-14",
-        slot: "TX1",
-        draft_id: "probe-draft",
-        expected_revision: "probe-revision",
-      },
-      sample_playback: { output: selection, sample: selection },
-      vr_preview: { draft_id: "probe-draft", settings: {} },
-    })) {
-      await rejects(
-        action({
-          action: "acquire",
-          acquire_request_id: "probe-" + kind,
-          parameters: { kind, parameters },
-        }),
-        "unsupported",
-      );
-    }
-    retired = attachment.session_id;
-    await invoke("close_frontend_settings", { session: presentation });
+    const visibility = await invoke("get_settings_presentation_visibility");
     await rejects(
-      action({ action: "read", resource: envResource }, retired),
-      "unavailable",
+      invoke("open_settings_session", {
+        viewGeneration: ++generation,
+        presentationRevision: visibility.revision,
+      }),
+      "command_unavailable",
     );
+    await rejects(
+      invoke("settings_action", {
+        session: presentation,
+        action: { action: "read", resource: envResource },
+      }),
+      "command_unavailable",
+    );
+    await rejects(
+      invoke("configuration_update", {
+        update: {
+          resource: envResource,
+          expected_revision: "fixture",
+          document: { kind: "runtime_environment", value: {} },
+        },
+      }),
+      "command_unavailable",
+    );
+  },
+  async close() {
+    await invoke("stop_frontend_dcs", observationArgs);
+    await observation;
   },
   async shutdownFailure() {
     const deadline = performance.now() + 5000;
@@ -200,19 +160,8 @@ const steps = {
     } while (performance.now() < deadline);
     throw new Error("Failed retirement did not appear in the window title");
   },
-  async reopen() {
-    await open();
-    check(
-      attachment.session_id !== retired,
-      "Reopen reused retired settings identity",
-    );
-    await readEnvironment();
-    await rejects(
-      action({ action: "lease_read", lease_id: null }, retired),
-      "unavailable",
-    );
-    // Keep the successor attached so normal Frontend Quit must retire it.
-  },
+  observe,
+  reobserve: observe,
 };
 
 const pause = () => new Promise((resolve) => setTimeout(resolve, 75));

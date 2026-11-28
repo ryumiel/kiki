@@ -1,13 +1,10 @@
 # Application roles, settings and lifecycle
 
-This specification describes the A/B application split and its transitional
-local administration UI. The Windows and macOS baseline includes an embedded
-Integration settings editor. The next desktop implementation removes the
-editor and all Frontend paths that write, apply or temporarily change
-Integration settings. It preserves Frontend preferences and Rio conversation
-controls. Integration retains settings and diagnostics on the DCS PC.
-The later change to read-only telemetry presentation has its own scope. The [shared conversation spec](shared-rio-conversation.md)
-defines the subsequent paired-service behavior.
+Kiki Integration owns cockpit settings and diagnostics on the DCS PC.
+Kiki Frontend owns its preferences, the local Integration choice for passive
+DCS observation, and Rio conversation controls. The
+[shared conversation spec](shared-rio-conversation.md) defines paired-service
+behavior.
 
 ## Purpose and scope
 
@@ -16,9 +13,8 @@ Core rules, DCS adapter behavior or supported native conversations. This spec
 owns observable roles, settings and lifecycle. The
 [decision](../adr/application-roles-and-local-administration.md) owns rationale;
 [local administration](../ipc/integration-admin.md) owns protocol semantics.
-APP-01 through APP-06 and their acceptance table below describe the original
-split, including both settings entry points and passive DCS observation. They
-provide the baseline for deciding which routes to retest as the UI changes.
+APP-01 through APP-06 and their acceptance table define the application
+split, settings ownership and passive DCS observation.
 The [desktop transition roadmap](../roadmap/desktop-ui-and-api-surface-reorganization.md)
 owns the target destinations. Component decomposition, migration algorithms,
 error-screen design, fixtures and the full Setup/Flying/Review redesign
@@ -41,8 +37,7 @@ uses application identity `com.kiki.desktop`. Integration uses
 Frontend fixes its role before loading configuration or allocating services.
 Missing, old, corrupt or unsupported Frontend settings cannot select LocalRuntime
 or start DCS services. Frontend owns presentation and explicitly selected native
-sessions; Integration embeds the runtime and owns its configuration UI. Both
-presentations of Integration settings use the same module and owner behavior.
+sessions. Integration embeds the runtime and owns the Integration configuration UI.
 
 Application identity, configuration target, process incarnation and runtime
 readiness/incarnation are distinct. A second Integration launch for the same
@@ -79,8 +74,12 @@ Rio's [native provider credential source](../../rio/src/conversation/openai-cred
 retains its custody; neither app copies or receives those secrets. Core tokens
 and Integration administration credentials retain separate purposes.
 
-All writers obey the owning authority: both settings presentations, audio/PTT
-shortcuts, aircraft persistence, environment updates, migration, headless and CLI.
+The configuration owner admits Integration settings, audio/PTT shortcuts,
+aircraft persistence, environment updates, migration, and headless and CLI
+writes. Frontend cannot open a writable Integration settings session or request
+an Integration settings change. The Integration product administration endpoint
+rejects remote settings, credential and temporary lease mutations, including
+requests from older Frontend builds.
 Live CLI mutations go through the owner. Explicit offline CLI mutation uses the
 same validation/commit boundary only after exclusive ownership, without starting
 DCS. Contention cannot fall back to direct whole-file writes.
@@ -169,9 +168,8 @@ Integration advertises its isolated lease owner.
 ### APP-03 — Safe defaults and recoverability
 
 Integration labels role-safe defaults when the local owner confirms that no
-settings have been saved for the resource. The remote Frontend omits storage
-provenance labels when the settings reply supplies no such evidence. Explicit
-saves still show the confirmed outcome in both presentations. When application
+settings have been saved for the resource. Settings shows the confirmed
+outcome of explicit saves. When application
 details cannot be read, Settings shows that failure alongside any confirmed
 save result and offers a reload to check the current state. Supported older
 settings have one migration owner and recoverable retained input. Corrupt/newer unsupported
@@ -290,22 +288,21 @@ loses an acquire reply may look up the caller's acquisition ID in the same
 admission. Reopening Settings starts a fresh admission and exposes only coarse
 resource health through capability discovery.
 
-Desktop Integration Settings opens a local owner session. Desktop Frontend
-Settings opens an independent authenticated subscription to the selected
-Integration. A first-run Frontend can select the local Integration from a
-visible Settings presentation before it has a ready attachment. Selecting a
-different target closes the presentation and requires an explicit reopen. A
+Desktop Integration Settings opens a local owner session. Frontend's
+visible source-selection presentation grants an explicit local target choice
+for passive observation. Selecting a different target closes the presentation
+and requires an explicit reopen. A
 presentation awaiting the selection result cannot reopen automatically on
 show. An uncertain result also requires an explicit reopen.
 
-On Windows, both Settings presentations list the selected Integration's audio
-inputs and outputs. Refresh reads the Integration's native inventory and shows
+On Windows, Integration Settings lists its audio inputs and outputs.
+Refresh reads the Integration's native inventory and shows
 empty, unavailable, in-use and unconfirmed-cleanup states. Discovery is a
 read-only operation. The existing flight audio owner retains
 endpoint claims through confirmed retirement and arbitrates temporary admission
 against both capture and output, including output replacement.
 
-Both Windows Settings hosts can explicitly select an Integration output and one
+Windows Integration Settings can explicitly select an output and one
 bundled voice sample, play it, observe native start/result/failure and cancel it.
 Opening or refreshing choices never starts playback. The selected endpoint and
 sample generation are revalidated without name/default fallback. An existing
@@ -326,7 +323,7 @@ reloads current settings and never repeats an interrupted edit or device action.
 Conflicting flight media returns busy. Temporary actions cannot suspend flight,
 start normal flight capture, synthesize flight PTT, or stop native Rio sessions.
 Cleanup releases only the lease's resources and never reverts applied VR settings.
-In both Windows Settings hosts, **Open desktop preview** shows the current unsaved
+In Windows Integration, **Open desktop preview** shows the current unsaved
 VR draft in a standalone window on Integration. Each lease captures one immutable draft.
 Requesting a new preview retires the previous preview from the same admission
 before opening it. A different admission cannot cancel or replace that preview.
@@ -334,7 +331,7 @@ The window uses sample content independent of flight. It opens without applying,
 saving or restoring VR configuration. Observation, Show and state recovery
 cannot acquire devices, media, PTT or provider authority.
 
-Both Windows Settings hosts can explicitly **Show demo in headset** using one
+Windows Integration can explicitly **Show demo in headset** using one
 immutable unsaved VR draft. This is a separate temporary kind from standalone
 preview. The existing ordinary VR worker publishes built-in sample widgets
 through its production shared-memory/OpenXR path; it creates no second producer
@@ -386,9 +383,9 @@ the data degraded even when the attachment is current. With no DCS sources
 reported, source health is unknown. Rio service readiness is shown separately.
 
 A stale or disconnected observation clears current runtime fields and offers
-Retry. When Windows reports that no Integration is selected, Open Settings
-opens the existing Settings surface. Select local Integration remains an
-explicit choice. A changed selection refreshes the observation once and
+Retry. When Windows reports that no Integration is selected, **Choose
+observation source** opens source selection. Use **Select local Integration**
+to confirm the choice. A changed selection refreshes the observation once and
 retires the previous attachment before displaying a new projection. Navigation
 keeps one observation attachment per Frontend document.
 

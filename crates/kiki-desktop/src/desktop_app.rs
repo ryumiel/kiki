@@ -556,7 +556,6 @@ fn run_product_with_runtime(
                 settings::open_settings_session,
                 settings::retire_settings_view,
                 settings::close_settings_session,
-                settings::wait_settings_disconnect,
                 settings::settings_action,
                 settings::get_settings,
                 settings::configuration_read,

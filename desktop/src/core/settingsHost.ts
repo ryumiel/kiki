@@ -80,8 +80,6 @@ export const settingsLifecycle = {
     invokeCommand<void>("retire_settings_view", { viewGeneration }),
   closeSession: (sessionId: string) =>
     invokeCommand<void>("close_settings_session", { session: sessionId }),
-  waitForDisconnect: (sessionId: string) =>
-    invokeCommand<void>("wait_settings_disconnect", { session: sessionId }),
 };
 
 async function send(

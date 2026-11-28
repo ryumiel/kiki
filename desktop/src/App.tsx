@@ -17,7 +17,6 @@ import { GlobalStatusBar } from "./components/layout/GlobalStatusBar";
 import { MainLayout } from "./components/layout/MainLayout";
 import { Sidebar } from "./components/layout/Sidebar";
 import { StateViewerModal } from "./components/StateViewerModal";
-import { FrontendSettingsHost } from "./components/settings/SettingsModule";
 import {
   createProviderApplyStore,
   SettingsNavigation,
@@ -289,11 +288,7 @@ async function connect(endpoint: string, release: () => Promise<unknown>) {
   }
 }
 
-function LocalIntegrationSettings({
-  observation,
-}: {
-  observation: (openSettings: () => void) => ReactNode;
-}) {
+function LocalIntegrationSelection() {
   const [open, setOpen] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -338,16 +333,16 @@ function LocalIntegrationSettings({
       if (openRef.current) resume();
     }
   }
-  function showSettings() {
+  function showSelection() {
     if (!openRef.current) {
       openRef.current = true;
       presentation.current += 1;
       setOpen(true);
     }
   }
-  function toggleSettings() {
+  function toggleSelection() {
     if (!openRef.current) {
-      showSettings();
+      showSelection();
       return;
     }
     presentation.current += 1;
@@ -357,10 +352,10 @@ function LocalIntegrationSettings({
   }
   return (
     <>
-      {observation(showSettings)}
-      <section aria-label="Integration settings">
-        <button type="button" onClick={toggleSettings}>
-          {open ? "Close Settings" : "Settings"}
+      <DcsObservationView onChooseSource={showSelection} />
+      <section aria-label="DCS observation source">
+        <button type="button" onClick={toggleSelection}>
+          {open ? "Close source selection" : "Change observation source"}
         </button>
         {open && (
           <div>
@@ -372,7 +367,6 @@ function LocalIntegrationSettings({
               Select local Integration
             </button>
             {view?.error && <p role="status">{view.error}</p>}
-            {view?.adapter && <FrontendSettingsHost adapter={view.adapter} />}
           </div>
         )}
         {message && <p role="status">{message}</p>}
@@ -535,11 +529,7 @@ function App({
   let observation: ReactNode;
   if (canObserveDcs) {
     observation = windowsClient ? (
-      <LocalIntegrationSettings
-        observation={(openSettings) => (
-          <DcsObservationView onOpenSettings={openSettings} />
-        )}
-      />
+      <LocalIntegrationSelection />
     ) : (
       <DcsObservationView />
     );
