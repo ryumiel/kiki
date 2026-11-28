@@ -78,7 +78,8 @@ func (a *attachment) handle(ctx context.Context, c command) error {
 	if c.kind == "hello" {
 		return errWire
 	}
-	if id, ok := m["operation_id"]; ok && (a.session.id == "" || id != a.session.id) {
+	// The decoder permits a null operation ID only for End before Start is acknowledged.
+	if id := m["operation_id"]; id != nil && id != a.session.id {
 		if _, req := m["request_id"]; req {
 			return a.reply(c, "stale", "operation_stale")
 		}

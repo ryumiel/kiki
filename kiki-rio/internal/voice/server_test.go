@@ -153,12 +153,34 @@ func TestGeneralRoundTrip(t *testing.T) {
 		t.Fatal("End kept old operation")
 	}
 	p.status(nil, false, false)
-	p.send(object{"type": "start", "request_id": 7})
-	fresh := p.reply(7)["operation_id"]
-	if !operation(fresh) || fresh == op {
-		t.Fatal("new Start did not create a fresh operation")
-	}
-	p.status(fresh, false, false)
+	t.Run("End before reading Start reply", func(t *testing.T) {
+		p := peer{t, c, p.r}
+		p.send(object{"type": "start", "request_id": 7})
+		p.send(object{"type": "end", "request_id": 8, "operation_id": nil})
+		started := p.reply(7)["operation_id"]
+		if !operation(started) || started == op {
+			t.Fatalf("expected fresh operation, got %v", started)
+		}
+		p.status(started, false, false)
+		p.reply(8)
+		p.status(nil, false, false)
+
+		p.send(object{"type": "end", "request_id": 9, "operation_id": nil})
+		p.reply(9)
+		p.status(nil, false, false)
+
+		p.send(object{"type": "start", "request_id": 10})
+		fresh := p.reply(10)["operation_id"]
+		if !operation(fresh) || fresh == started {
+			t.Fatalf("expected fresh operation after cancellation, got %v", fresh)
+		}
+		p.status(fresh, false, false)
+		p.send(object{"type": "end", "request_id": 11, "operation_id": started})
+		reply := p.read("reply")
+		if reply["request_id"] != float64(11) || reply["result"] != "stale" || reply["operation_id"] != fresh {
+			t.Fatalf("stale End changed current operation: %v", reply)
+		}
+	})
 	cancel()
 	select {
 	case <-done:
