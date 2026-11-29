@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::audio::capture::direct_input::{Epochs, Packet};
-use crate::audio::capture::AudioResampler;
+use crate::audio::capture::TaggedAudioResampler;
 use crate::audio::{AudioCapture, DesktopAdmission};
 use crate::runtime::rio_v3_attachment::{
     validate_server, Attachment, Framed, Press, MAX_UTTERANCE_SAMPLES,
@@ -882,15 +882,10 @@ impl TaggedCapture {
                 self.drain = format
                     .filter(|(producer, _, _)| *producer == self.producer)
                     .and_then(|(_, rate, channels)| {
-                        AudioResampler::new(rate, channels, 24_000)
-                            .ok()
-                            .map(|resampler| Pcm {
-                                channels: channels as usize,
-                                sequence: 0,
-                                resampler,
-                                raw: Vec::new(),
-                                has_samples: false,
-                            })
+                        TaggedAudioResampler::new(rate, channels).map(|resampler| Pcm {
+                            sequence: 0,
+                            resampler,
+                        })
                     });
                 self.drain.is_some()
             }
@@ -904,24 +899,16 @@ impl TaggedCapture {
                     return false;
                 }
                 pcm.sequence += 1;
-                pcm.raw.extend_from_slice(&samples[..count]);
-                let block = pcm.channels * 480;
-                let complete = pcm.raw.len() / block * block;
-                let samples = pcm.resampler.process_samples(&pcm.raw[..complete]);
-                pcm.raw.drain(..complete);
-                pcm.has_samples |= !samples.is_empty();
-                emit_pcm(&samples)
+                pcm.resampler
+                    .push(&samples[..count])
+                    .is_some_and(|converted| emit_pcm(&converted))
             }),
             Packet::Finished { packets, .. } if !self.finished => {
-                self.finished = self.drain.as_mut().is_some_and(|pcm| {
+                self.finished = self.drain.take().is_some_and(|pcm| {
                     if pcm.sequence != packets {
                         return false;
                     }
-                    let Some(tail) = pcm.resampler.process_tail(std::mem::take(&mut pcm.raw))
-                    else {
-                        return false;
-                    };
-                    emit_pcm(&tail) && (pcm.has_samples || !tail.is_empty())
+                    pcm.resampler.finish().is_some_and(|tail| emit_pcm(&tail))
                 });
                 self.finished
             }
@@ -1073,11 +1060,8 @@ fn associate_fallback(
 type PendingStartRecognition = Pin<Box<dyn Future<Output = (u64, u64, bool)> + Send>>;
 type PendingRadioRelease = Pin<Box<dyn Future<Output = RecognitionResult> + Send>>;
 struct Pcm {
-    channels: usize,
     sequence: u64,
-    resampler: AudioResampler,
-    raw: Vec<f32>,
-    has_samples: bool,
+    resampler: TaggedAudioResampler,
 }
 
 struct Peer {

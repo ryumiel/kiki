@@ -93,19 +93,10 @@ impl AudioResampler {
             let mut output = Vec::new();
             let mut offset = 0;
             while frames - offset >= CHUNK_SAMPLES {
-                let mut mono = Vec::with_capacity(CHUNK_SAMPLES);
-                for frame in 0..CHUNK_SAMPLES {
-                    let mut sum = 0.0f32;
-                    let base = (offset + frame) * channels;
-                    for ch in 0..channels {
-                        sum += input[base + ch];
-                    }
-                    mono.push(sum / channels as f32);
-                }
-
-                let mono_f64: Vec<f64> = mono.into_iter().map(f64::from).collect();
+                let block = &input[offset * channels..(offset + CHUNK_SAMPLES) * channels];
+                let mono = mono_samples(block, channels).collect::<Vec<_>>();
                 let mut resampled = resampler
-                    .process(&[mono_f64], None)
+                    .process(&[mono], None)
                     .unwrap_or_else(|_| vec![Vec::new()]);
                 if let Some(channel) = resampled.first_mut() {
                     let expected_out = ((CHUNK_SAMPLES as f64)
@@ -123,46 +114,115 @@ impl AudioResampler {
 
             output
         } else {
-            let mut mono = Vec::with_capacity(frames);
-            for frame in 0..frames {
-                let mut sum = 0.0f32;
-                let base = frame * channels;
-                for ch in 0..channels {
-                    sum += input[base + ch];
-                }
-                mono.push(sum / channels as f32);
-            }
-
-            mono.into_iter().map(f64::from).collect()
+            return mono_samples(input, channels).map(pcm16).collect();
         }
         .into_iter()
-        .map(|sample| {
-            if sample <= -1.0 {
-                -32768
-            } else if sample >= 1.0 {
-                32767
-            } else {
-                (sample * 32767.0) as i16
-            }
-        })
+        .map(pcm16)
         .collect()
     }
+}
 
-    #[cfg(all(windows, feature = "audio-hardware"))]
-    pub(crate) fn process_tail(&mut self, mut input: Vec<f32>) -> Option<Vec<i16>> {
-        let channels = usize::from(self.source_channels);
-        if !input.len().is_multiple_of(channels) {
+fn mono_samples(input: &[f32], channels: usize) -> impl Iterator<Item = f64> + '_ {
+    input
+        .chunks_exact(channels)
+        .map(move |frame| f64::from(frame.iter().copied().sum::<f32>() / channels as f32))
+}
+
+fn pcm16(sample: f64) -> i16 {
+    if sample <= -1.0 {
+        i16::MIN
+    } else if sample >= 1.0 {
+        i16::MAX
+    } else {
+        (sample * f64::from(i16::MAX)) as i16
+    }
+}
+
+/// Converts a single tagged microphone press without substituting samples for
+/// the sinc filter's pending output.
+#[cfg(windows)]
+pub(crate) struct TaggedAudioResampler {
+    converter: AudioResampler,
+    pending: Vec<f32>,
+    source_frames: usize,
+    emitted: usize,
+}
+
+#[cfg(windows)]
+impl TaggedAudioResampler {
+    pub(crate) fn new(rate: u32, channels: u16) -> Option<Self> {
+        if rate == 0 || channels == 0 {
             return None;
         }
-        if input.is_empty() || self.resampler.is_none() {
-            return Some(self.process_samples(&input));
+        Some(Self {
+            converter: AudioResampler::new(rate, channels, TARGET_SAMPLE_RATE).ok()?,
+            pending: Vec::new(),
+            source_frames: 0,
+            emitted: 0,
+        })
+    }
+
+    pub(crate) fn push(&mut self, input: &[f32]) -> Option<Vec<i16>> {
+        self.pending.extend_from_slice(input);
+        let channels = usize::from(self.converter.source_channels);
+        let block_samples = CHUNK_SAMPLES * channels;
+        let mut pcm = Vec::new();
+        let mut blocks = self.pending.chunks_exact(block_samples);
+        for block in blocks.by_ref() {
+            let mono = mono_samples(block, channels);
+            if let Some(resampler) = &mut self.converter.resampler {
+                let output = resampler.process(&[mono.collect::<Vec<_>>()], None).ok()?;
+                pcm.extend(output.first()?.iter().copied().map(pcm16));
+            } else {
+                pcm.extend(mono.map(pcm16));
+            }
         }
-        let frames = input.len() / channels;
-        let count = (frames as f64 * f64::from(self.target_rate) / f64::from(self.source_rate))
-            .round() as usize;
-        input.resize(CHUNK_SAMPLES * channels, 0.0);
-        let mut pcm = self.process_samples(&input);
-        pcm.truncate(count);
+        let consumed = self.pending.len() - blocks.remainder().len();
+        self.pending.drain(..consumed);
+        self.source_frames = self.source_frames.checked_add(consumed / channels)?;
+        self.emitted = self.emitted.checked_add(pcm.len())?;
+        Some(pcm)
+    }
+
+    pub(crate) fn finish(mut self) -> Option<Vec<i16>> {
+        let channels = usize::from(self.converter.source_channels);
+        if !self.pending.len().is_multiple_of(channels) {
+            return None;
+        }
+        let frames = self
+            .source_frames
+            .checked_add(self.pending.len() / channels)? as u64;
+        let rate = u64::from(self.converter.source_rate);
+        // Round the duration once using only real source frames.
+        let target = frames
+            .checked_mul(u64::from(TARGET_SAMPLE_RATE))?
+            .checked_add(rate / 2)?
+            / rate;
+        if target == 0 {
+            return None;
+        }
+        let remaining = usize::try_from(target).ok()?.checked_sub(self.emitted)?;
+        let mono = mono_samples(&self.pending, channels);
+        let Some(resampler) = &mut self.converter.resampler else {
+            return Some(mono.map(pcm16).collect());
+        };
+        let mut partial = (!self.pending.is_empty()).then(|| [mono.collect::<Vec<_>>()]);
+        let mut pcm = Vec::with_capacity(remaining);
+        while pcm.len() < remaining {
+            // Padding is only input to the filter. Even a whole final block
+            // can leave real signal waiting for filter lookahead.
+            let output = resampler
+                .process_partial(partial.take().as_ref().map(|block| &block[..]), None)
+                .ok()?;
+            let samples = output.first().filter(|samples| !samples.is_empty())?;
+            pcm.extend(
+                samples
+                    .iter()
+                    .take(remaining - pcm.len())
+                    .copied()
+                    .map(pcm16),
+            );
+        }
         Some(pcm)
     }
 }
@@ -1140,14 +1200,23 @@ impl AudioCapture {
     pub(crate) fn start_with_direct_test_callbacks(
         &self,
     ) -> Result<(DirectTestCallback, DirectTestErrorCallback), RuntimeError> {
+        self.start_with_direct_test_format(24_000, 1)
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn start_with_direct_test_format(
+        &self,
+        rate: u32,
+        channels: u16,
+    ) -> Result<(DirectTestCallback, DirectTestErrorCallback), RuntimeError> {
         struct SilentStream;
         impl NativeStream for SilentStream {}
         let mut callback = None;
         let mut failure = None;
         self.restart_with(|| {
             self.acquire_stream(
-                24_000,
-                1,
+                rate,
+                channels,
                 |samples, error| {
                     callback = Some(samples);
                     failure = Some(error);

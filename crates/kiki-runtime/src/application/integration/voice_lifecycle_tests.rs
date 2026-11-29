@@ -408,6 +408,103 @@ async fn complete_input(peer: &mut Framed, id: u32) {
     assert_eq!(end["final_samples"], 480);
 }
 
+fn tagged_48k_reference(mono: &[f32]) -> Vec<i16> {
+    use rubato::{
+        Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+    };
+
+    // Use a single larger library block to obtain the reference, including the
+    // response to the final real frame independently of the product chunking.
+    let mut reference = SincFixedIn::<f64>::new(
+        0.5,
+        2.0,
+        SincInterpolationParameters {
+            sinc_len: 256,
+            f_cutoff: 0.95,
+            interpolation: SincInterpolationType::Linear,
+            oversampling_factor: 256,
+            window: WindowFunction::BlackmanHarris2,
+        },
+        960,
+        1,
+    )
+    .unwrap();
+    let source: Vec<_> = mono.iter().copied().map(f64::from).collect();
+    let rendered = reference.process_partial(Some(&[source]), None).unwrap();
+    rendered[0][..mono.len().div_ceil(2)]
+        .iter()
+        .map(|sample| (sample * 32767.0) as i16)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_tagged_48k_capture_preserves_resampler_tail() {
+    let mut fixture = Fixture::start().await;
+    let mut peer = fixture.connect(Some(A), 1, "capture_connected").await;
+    let wiring = fixture.app.wiring().unwrap();
+    let (mut capture, _) = wiring
+        .audio_capture
+        .start_with_direct_test_format(48_000, 2)
+        .unwrap();
+    let handler = &wiring.ptt_handler;
+    let tx4 = bind_direct_tx4(handler);
+
+    for (index, (frames, callback_frames)) in [(480, 480), (480, 101), (641, 641), (641, 113)]
+        .into_iter()
+        .enumerate()
+    {
+        let id = (index + 1) as u32;
+        let mut signal = vec![0.0; frames];
+        signal[0] = 0.75;
+        signal[frames / 2] = -0.625;
+        signal[frames - 1] = 0.875;
+        let stereo: Vec<_> = signal.iter().flat_map(|&sample| [sample, 0.0]).collect();
+        let mono: Vec<_> = signal.iter().map(|sample| sample * 0.5).collect();
+        let expected = tagged_48k_reference(&mono);
+        let output_mid = frames / 4;
+        for region in [
+            &expected[..8],
+            &expected[output_mid - 4..output_mid + 5],
+            &expected[expected.len() - 8..],
+        ] {
+            assert!(region.iter().any(|sample| sample.abs() > 500));
+        }
+
+        handler.on_joystick_button_down(&tx4).unwrap();
+        let start = next(&mut peer).await;
+        assert_eq!(start["utterance_id"], id);
+        grant(&mut peer, A, &start).await;
+        for callback in stereo.chunks(callback_frames * 2) {
+            capture(callback);
+        }
+        handler.on_joystick_button_up(&tx4);
+        capture(&[]);
+
+        let mut received = Vec::new();
+        loop {
+            let message = next(&mut peer).await;
+            assert_eq!(message["operation_id"], A);
+            assert_eq!(message["utterance_id"], id);
+            if message["type"] == "utterance_end" {
+                assert_eq!(message["final_samples"], expected.len());
+                break;
+            }
+            assert_eq!(message["type"], "input_audio");
+            assert_eq!(message["start_sample"], received.len());
+            received.extend(decode_pcm(message["pcm_base64"].as_str().unwrap()).unwrap());
+        }
+        assert_eq!(
+            received, expected,
+            "{frames} frames in {callback_frames}-frame callbacks"
+        );
+        quiet(&mut peer).await;
+        fixture
+            .status(&mut peer, Some(A), id + 1, "capture_turn_idle")
+            .await;
+    }
+    fixture.finish().await;
+}
+
 async fn output(peer: &mut Framed, id: u32, value: i16, samples: usize) {
     output_pcm(peer, id, &vec![value; samples]).await;
 }
