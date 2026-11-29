@@ -114,7 +114,7 @@ func (p *trainingProvider) exchangeAssessor(ctx context.Context, conn *websocket
 	if conn.Write(ctx, websocket.MessageText, raw) != nil {
 		return "", "", errTrainingAssessment
 	}
-	response := ""
+	response, completedItem := "", ""
 	for ctx.Err() == nil {
 		kind, frame, e := conn.Read(ctx)
 		if e != nil || kind != websocket.MessageText || !utf8.Valid(frame) {
@@ -144,7 +144,13 @@ func (p *trainingProvider) exchangeAssessor(ctx context.Context, conn *websocket
 			if response == "" {
 				return "", "", errTrainingAssessment
 			}
-			return p.assessorTerminal(frame, request, response)
+			return p.assessorTerminal(frame, request, response, completedItem)
+		case "conversation.item.done":
+			id := trainingCompletedToolItem(frame, "private_assessment")
+			if response == "" || id == "" || (completedItem != "" && completedItem != id) {
+				return "", "", errTrainingAssessment
+			}
+			completedItem = id
 		case "response.output_item.added", "response.output_item.done", "response.function_call_arguments.delta", "response.function_call_arguments.done":
 			if response == "" || header.ResponseID != response {
 				return "", "", errTrainingAssessment
@@ -172,7 +178,7 @@ func (p *trainingProvider) assessorRequest(input trainingInput, request string) 
 	return json.Marshal(object{"type": "response.create", "event_id": request, "response": object{"conversation": "none", "metadata": object{"request": request}, "output_modalities": []string{"text"}, "max_output_tokens": 1800, "tool_choice": object{"type": "function", "name": "private_assessment"}, "input": []object{{"type": "message", "role": "user", "content": []object{{"type": "input_text", "text": string(encoded)}}}}}})
 }
 
-func (*trainingProvider) assessorTerminal(raw []byte, request, response string) (string, string, error) {
+func (*trainingProvider) assessorTerminal(raw []byte, request, response, completedItem string) (string, string, error) {
 	if len(raw) > maxLine || !utf8.Valid(raw) || !validRealtimeID(request) || !validRealtimeID(response) {
 		return "", "", errTrainingAssessment
 	}
@@ -194,7 +200,7 @@ func (*trainingProvider) assessorTerminal(raw []byte, request, response string) 
 		return "", "", errTrainingAssessment
 	}
 	call := event.Response.Output[0]
-	if call.Type != "function_call" || !validRealtimeID(call.ID) || call.Name != "private_assessment" || len(call.Arguments) > 16000 || !utf8.ValidString(call.Arguments) {
+	if call.Type != "function_call" || !validRealtimeID(call.ID) || call.Name != "private_assessment" || (completedItem != "" && call.ID != completedItem) || len(call.Arguments) > 16000 || !utf8.ValidString(call.Arguments) {
 		return "", "", errTrainingAssessment
 	}
 	decoder := json.NewDecoder(strings.NewReader(call.Arguments))
@@ -272,6 +278,22 @@ type directorEventHeader struct {
 		ID       string            `json:"id"`
 		Metadata map[string]string `json:"metadata"`
 	} `json:"response"`
+}
+
+// The provider may finalize the tool item before sending response.done.
+// The item notification binds an identity only; response.done owns the result.
+func trainingCompletedToolItem(raw []byte, name string) string {
+	var event struct {
+		Item struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+			Name string `json:"name"`
+		} `json:"item"`
+	}
+	if json.Unmarshal(raw, &event) != nil || event.Item.Type != "function_call" || event.Item.Name != name || !validRealtimeID(event.Item.ID) {
+		return ""
+	}
+	return event.Item.ID
 }
 
 func benignDirectorEvent(h directorEventHeader, raw []byte) bool {
@@ -476,6 +498,12 @@ func (p *trainingProvider) exchangeDirectorRead(ctx context.Context, conn *webso
 			if response == "" || header.ResponseID != response {
 				return zero, errTrainingDirector
 			}
+		case "conversation.item.done":
+			id := trainingCompletedToolItem(frame, "radio_scene")
+			if response == "" || id == "" || (item != "" && item != id) {
+				return zero, errTrainingDirector
+			}
+			item = id
 		case "rate_limits.updated", "session.created":
 			if !benignDirectorEvent(header, frame) {
 				return zero, errTrainingDirector

@@ -108,6 +108,7 @@ func TestTrainingAssessorAcceptsBookkeepingAcrossAttempts(t *testing.T) {
 				{"type": "rate_limits.updated", "rate_limits": []object{}},
 				{"type": "response.created", "response": object{"id": "response-" + request, "metadata": object{"request": request}}},
 				{"type": "rate_limits.updated", "rate_limits": []object{}},
+				{"type": "conversation.item.done", "item": object{"type": "function_call", "id": "call-" + request, "name": "private_assessment"}},
 				{"type": "response.done", "response": object{"id": "response-" + request, "status": "completed", "metadata": object{"request": request}, "output": []object{{"type": "function_call", "id": "call-" + request, "name": "private_assessment", "arguments": `{"summary":"Valid.","result":"correct"}`}}}},
 			} {
 				raw, _ := json.Marshal(event)
@@ -182,7 +183,7 @@ func TestTrainingAssessorExchangeJoinsCreatedAndTerminal(t *testing.T) {
 
 type assessorCodec interface {
 	assessorRequest(trainingInput, string) ([]byte, error)
-	assessorTerminal([]byte, string, string) (string, string, error)
+	assessorTerminal([]byte, string, string, string) (string, string, error)
 }
 
 type assessmentRecorder interface {
@@ -511,9 +512,12 @@ func TestTrainingAssessorCodecIsPrivateAndRejectsMismatchedResults(t *testing.T)
 		}
 		return b
 	}
-	summary, verdict, err := codec.assessorTerminal(encode(terminal), "request-9", "response-9")
+	summary, verdict, err := codec.assessorTerminal(encode(terminal), "request-9", "response-9", "call-9")
 	if err != nil || verdict != "needs_practice" || summary != "Runway was omitted." {
 		t.Fatalf("got %q %q: %v", summary, verdict, err)
+	}
+	if _, _, err := codec.assessorTerminal(encode(terminal), "request-9", "response-9", "other-call"); err == nil {
+		t.Fatal("terminal did not match the completed assessment item")
 	}
 	for _, tc := range []struct{ name, request, response, args string }{
 		{"wrong request", "old", "response-9", `{"summary":"x","result":"correct"}`},
@@ -524,7 +528,7 @@ func TestTrainingAssessorCodecIsPrivateAndRejectsMismatchedResults(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			terminal["response"].(object)["output"].([]object)[0]["arguments"] = tc.args
-			if _, _, err := codec.assessorTerminal(encode(terminal), tc.request, tc.response); err == nil {
+			if _, _, err := codec.assessorTerminal(encode(terminal), tc.request, tc.response, "call-9"); err == nil {
 				t.Fatal("invalid assessment accepted")
 			}
 		})

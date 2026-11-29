@@ -482,6 +482,7 @@ func TestTrainingMeasurementLongInputUsesStreamingOwner(t *testing.T) {
 		id := request["response"].(map[string]any)["metadata"].(map[string]any)["request"]
 		for _, event := range []object{
 			{"type": "response.created", "response": object{"id": "director-response", "metadata": object{"request": id}}},
+			{"type": "conversation.item.done", "item": object{"type": "function_call", "id": "director-call", "name": "radio_scene"}},
 			{"type": "response.done", "response": object{"id": "director-response", "status": "completed", "metadata": object{"request": id}, "output": []object{{"type": "function_call", "id": "director-call", "name": "radio_scene", "arguments": `{"action":"clarify","speaker":"tower","slow":false,"context":"","dialogue":"Repeat the call."}`}}}},
 		} {
 			b, _ := json.Marshal(event)
