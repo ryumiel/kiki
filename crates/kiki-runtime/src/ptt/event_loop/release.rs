@@ -161,15 +161,13 @@ pub(crate) async fn handle_released(
     let committed = tagged_radio
         .as_ref()
         .and_then(|press| press.committed.clone());
-    let release_ctx = resolve_release_radio_context(channel, ctx.world_model.as_ref()).await;
     #[cfg(all(windows, feature = "audio-hardware"))]
-    let release_ctx = match tagged_radio.and_then(|press| press.radio_ctx) {
-        Some(radio) => Some((
-            radio,
-            release_ctx.map(|(_, units)| units).unwrap_or_default(),
-        )),
-        None => release_ctx,
+    let release_ctx = match &committed {
+        Some(radio) => Some((radio.radio().clone(), radio.flight_units())),
+        None => resolve_release_radio_context(channel, ctx.world_model.as_ref()).await,
     };
+    #[cfg(not(all(windows, feature = "audio-hardware")))]
+    let release_ctx = resolve_release_radio_context(channel, ctx.world_model.as_ref()).await;
 
     if let Some((rctx, _)) = &release_ctx {
         log::info!(

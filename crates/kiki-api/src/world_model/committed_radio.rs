@@ -1,6 +1,6 @@
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, TryLockError};
 
-use kiki_core::mission_context::{Binding, DispatchFence};
+use kiki_core::mission_context::{Binding, DispatchContext, DispatchFence};
 
 use super::{ActiveTx, RadioContext, WorldModel};
 
@@ -30,20 +30,25 @@ struct Authority {
     authenticated: bool,
 }
 
-#[derive(Debug)]
-struct Snapshot {
-    authority: Authority,
-    radios: [Option<Arc<RadioRoute>>; 3],
+impl Authority {
+    fn matches(&self, current: &DispatchContext) -> bool {
+        current.binding == self.binding
+            && current.observation_revision == self.observation_revision
+            && current.player_available == self.authenticated
+    }
 }
 
 #[derive(Debug)]
 struct RadioRoute {
+    authority: Authority,
     context: RadioContext,
-    recipients: Vec<(String, u64)>,
+    recipients: Vec<(String, String, u64)>,
 }
 
+type PublishedSlot = Arc<RwLock<Option<Arc<RadioRoute>>>>;
+
 #[derive(Debug, Default)]
-pub(super) struct CommittedRadio(Arc<RwLock<Option<Snapshot>>>);
+pub(super) struct CommittedRadio([PublishedSlot; 3]);
 
 impl Clone for CommittedRadio {
     fn clone(&self) -> Self {
@@ -54,16 +59,22 @@ impl Clone for CommittedRadio {
 
 #[derive(Clone, Debug)]
 pub struct CommittedRadioReader {
-    snapshot: Arc<RwLock<Option<Snapshot>>>,
+    slots: [PublishedSlot; 3],
     fence: DispatchFence,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RadioAccess<T = ()> {
+    Current(T),
+    Busy,
+    Withdrawn,
 }
 
 /// The context captured at a press, with its original authority.
 #[derive(Clone, Debug)]
 pub struct CommittedRadioContext {
-    reader: CommittedRadioReader,
-    slot: RadioTxSlot,
-    authority: Authority,
+    slot: PublishedSlot,
+    fence: DispatchFence,
     radio: Arc<RadioRoute>,
 }
 
@@ -73,53 +84,77 @@ impl CommittedRadioContext {
     }
 
     pub fn binding(&self) -> Option<&Binding> {
-        self.authority
+        self.radio
+            .authority
             .authenticated
-            .then_some(&self.authority.binding)
+            .then_some(&self.radio.authority.binding)
     }
 
-    pub fn is_current(&self) -> bool {
-        self.with_current(|| ()).is_some()
+    pub fn flight_units(&self) -> Vec<(String, u64)> {
+        self.radio
+            .recipients
+            .iter()
+            .filter(|(class, _, _)| class.eq_ignore_ascii_case("Flight"))
+            .map(|(_, callsign, id)| (callsign.clone(), *id))
+            .collect()
+    }
+
+    pub fn access(&self) -> RadioAccess {
+        self.with_current(|| ())
     }
 
     /// Run a short, nonblocking operation under the current radio authority.
-    pub fn with_current<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
-        let snapshot = self.reader.snapshot.try_read().ok()?;
-        let current = snapshot.as_ref()?;
-        let radio = current.radios[self.slot as usize].as_ref()?;
-        if current.authority != self.authority || !Arc::ptr_eq(radio, &self.radio) {
-            return None;
+    pub fn with_current<T>(&self, operation: impl FnOnce() -> T) -> RadioAccess<T> {
+        let fence = match self.fence.try_lock() {
+            Ok(fence) => fence,
+            Err(TryLockError::WouldBlock) => return RadioAccess::Busy,
+            Err(TryLockError::Poisoned(_)) => return RadioAccess::Withdrawn,
+        };
+        self.with_dispatch_context(&fence, operation)
+    }
+
+    /// Use the fence already held by the Core's synchronous command admission.
+    pub fn with_dispatch_context<T>(
+        &self,
+        fence: &DispatchContext,
+        operation: impl FnOnce() -> T,
+    ) -> RadioAccess<T> {
+        if !self.radio.authority.matches(fence) {
+            return RadioAccess::Withdrawn;
         }
-        self.reader.with_authority(&self.authority, operation)
+        match self.slot.try_read() {
+            Ok(current)
+                if current
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &self.radio)) =>
+            {
+                RadioAccess::Current(operation())
+            }
+            Err(TryLockError::WouldBlock) => RadioAccess::Busy,
+            _ => RadioAccess::Withdrawn,
+        }
     }
 }
 
 impl CommittedRadioReader {
     pub fn get(&self, slot: RadioTxSlot) -> Option<CommittedRadioContext> {
-        let snapshot = self.snapshot.try_read().ok()?;
-        let snapshot = snapshot.as_ref()?;
-        let radio = snapshot.radios[slot as usize].as_ref()?.clone();
-        self.with_authority(&snapshot.authority, || CommittedRadioContext {
-            reader: self.clone(),
-            slot,
-            authority: snapshot.authority.clone(),
+        let slot = &self.slots[slot as usize];
+        let radio = slot.try_read().ok()?.as_ref()?.clone();
+        let context = CommittedRadioContext {
+            slot: slot.clone(),
+            fence: self.fence.clone(),
             radio,
-        })
-    }
-
-    fn with_authority<T>(&self, expected: &Authority, operation: impl FnOnce() -> T) -> Option<T> {
-        let current = self.fence.try_lock().ok()?;
-        (current.binding == expected.binding
-            && current.observation_revision == expected.observation_revision
-            && current.player_available == expected.authenticated)
-            .then(operation)
+        };
+        // A busy authority fence does not change which route was captured.
+        // Integration holds this exact press until the existing owner can check it.
+        (context.access() != RadioAccess::Withdrawn).then_some(context)
     }
 }
 
 impl WorldModel {
     pub fn committed_radio_reader(&self) -> CommittedRadioReader {
         CommittedRadioReader {
-            snapshot: self.committed_radio.0.clone(),
+            slots: self.committed_radio.0.clone(),
             fence: self.context.dispatch_fence.clone(),
         }
     }
@@ -162,34 +197,46 @@ impl WorldModel {
             let mut recipients: Vec<_> = self
                 .recipients_for_tx(ActiveTx::Radio(context.radio_index))
                 .into_iter()
-                .map(|(category, recipient)| (category.to_owned(), recipient.id))
+                .map(|(category, recipient)| {
+                    (
+                        category.to_owned(),
+                        recipient.callsign.clone(),
+                        recipient.id,
+                    )
+                })
                 .collect();
             recipients.sort_unstable();
             Some(RadioRoute {
+                authority: authority.clone(),
                 context,
                 recipients,
             })
         });
-        let mut committed = self.committed_radio.0.write().expect("committed radio");
-        let previous = committed.as_ref().filter(|old| old.authority == authority);
-        let mut radios = radios.into_iter();
-        let radios = std::array::from_fn(|index| {
-            let radio = radios.next().flatten()?;
-            match previous.and_then(|old| old.radios[index].as_ref()) {
-                Some(old)
-                    if old.recipients == radio.recipients
-                        && same_radio(&old.context, &radio.context) =>
-                {
-                    Some(old.clone())
-                }
-                _ => Some(Arc::new(radio)),
-            }
-        });
-        *committed = Some(Snapshot { authority, radios });
+        for (slot, radio) in self.committed_radio.0.iter().zip(radios) {
+            publish_slot(slot, radio);
+        }
     }
 
     pub(super) fn withdraw_committed_radio(&self) {
-        *self.committed_radio.0.write().expect("committed radio") = None;
+        for slot in &self.committed_radio.0 {
+            publish_slot(slot, None);
+        }
+    }
+}
+
+fn publish_slot(slot: &PublishedSlot, radio: Option<RadioRoute>) {
+    // The WorldModel is the only publisher, including during withdrawal.
+    let unchanged = match (slot.read().expect("committed radio").as_deref(), &radio) {
+        (None, None) => true,
+        (Some(old), Some(new)) => {
+            old.authority == new.authority
+                && old.recipients == new.recipients
+                && same_radio(&old.context, &new.context)
+        }
+        _ => false,
+    };
+    if !unchanged {
+        *slot.write().expect("committed radio") = radio.map(Arc::new);
     }
 }
 
@@ -216,7 +263,7 @@ fn same_recipients(a: &[(String, String)], b: &[(String, String)]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world_model::{CommsRadio, VaicomSnapshot};
+    use crate::world_model::{CommsRadio, CommsRecipient, VaicomSnapshot};
 
     fn radio_snapshot(frequency_mhz: f64) -> VaicomSnapshot {
         VaicomSnapshot {
@@ -251,14 +298,82 @@ mod tests {
             Some(251.0)
         );
         model.update_from_vaicom(&radio_snapshot(251.0));
-        assert!(original.is_current());
+        assert_eq!(original.access(), RadioAccess::Current(()));
         model.update_from_vaicom(&radio_snapshot(253.0));
-        assert!(!original.is_current());
+        assert_eq!(original.access(), RadioAccess::Withdrawn);
         let retuned = reader.get(RadioTxSlot::Tx1).unwrap();
         assert_eq!(retuned.radio().frequency_mhz, Some(253.0));
         model.reset_roster_observation();
         assert!(reader.get(RadioTxSlot::Tx1).is_none());
-        assert!(!retuned.is_current());
+        assert_eq!(retuned.access(), RadioAccess::Withdrawn);
+    }
+
+    #[test]
+    fn reader_pins_the_same_slot_under_unrelated_publication_and_busy_authority() {
+        let mut model = WorldModel::default();
+        let reader = model.committed_radio_reader();
+        model.update_from_vaicom(&radio_snapshot(251.0));
+        let before = reader.get(RadioTxSlot::Tx1).unwrap();
+        let other_slot = reader.slots[RadioTxSlot::Tx2 as usize].write().unwrap();
+        let authority = reader.fence.lock().unwrap();
+        let held = reader.get(RadioTxSlot::Tx1).unwrap();
+        assert!(Arc::ptr_eq(&held.radio, &before.radio));
+        assert_eq!(
+            held.with_current(|| panic!("busy fence cannot authorize an effect")),
+            RadioAccess::<()>::Busy
+        );
+        drop(authority);
+        assert_eq!(held.access(), RadioAccess::Current(()));
+        drop(other_slot);
+
+        model.update_from_vaicom(&radio_snapshot(257.0));
+        model.update_from_vaicom(&radio_snapshot(251.0));
+        assert_eq!(held.access(), RadioAccess::Withdrawn);
+    }
+
+    #[test]
+    fn swapped_callsigns_revoke_the_exact_captured_unit_pairs() {
+        let mut model = WorldModel::default();
+        let reader = model.committed_radio_reader();
+        let mut snapshot = radio_snapshot(251.0);
+        let recipient = |id, callsign: &str| CommsRecipient {
+            id,
+            callsign: callsign.into(),
+            freq: Some(251.0),
+            ..Default::default()
+        };
+        snapshot.recipients.insert(
+            "Flight".into(),
+            [(1, recipient(1, "First")), (2, recipient(2, "Second"))].into(),
+        );
+        model.update_from_vaicom(&snapshot);
+        let old = reader.get(RadioTxSlot::Tx1).unwrap();
+        assert_eq!(
+            old.flight_units(),
+            [("First".into(), 1), ("Second".into(), 2)]
+        );
+
+        snapshot.recipients.insert(
+            "Flight".into(),
+            [(2, recipient(2, "Second")), (1, recipient(1, "First"))].into(),
+        );
+        model.update_from_vaicom(&snapshot);
+        assert_eq!(old.access(), RadioAccess::Current(()));
+
+        snapshot.recipients.insert(
+            "Flight".into(),
+            [(1, recipient(1, "Second")), (2, recipient(2, "First"))].into(),
+        );
+        model.update_from_vaicom(&snapshot);
+        assert_eq!(old.access(), RadioAccess::Withdrawn);
+        assert_eq!(
+            old.flight_units(),
+            [("First".into(), 1), ("Second".into(), 2)]
+        );
+        assert_eq!(
+            reader.get(RadioTxSlot::Tx1).unwrap().flight_units(),
+            [("First".into(), 2), ("Second".into(), 1)]
+        );
     }
 
     #[test]
@@ -279,7 +394,7 @@ mod tests {
             .unwrap()
             .withdraw_for_observation();
         assert!(reader.get(RadioTxSlot::Tx1).is_none());
-        assert!(!original.is_current());
+        assert_eq!(original.access(), RadioAccess::Withdrawn);
 
         model.context.observation_revision = revision;
         assert!(model.context.player_changed(Some("rio")));

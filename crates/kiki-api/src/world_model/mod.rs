@@ -5,7 +5,7 @@ mod navigation;
 mod recipients;
 mod types;
 
-pub use committed_radio::{CommittedRadioContext, CommittedRadioReader, RadioTxSlot};
+pub use committed_radio::{CommittedRadioContext, CommittedRadioReader, RadioAccess, RadioTxSlot};
 pub use types::{RadioContext, ToolValidationContext};
 
 use std::collections::HashMap;

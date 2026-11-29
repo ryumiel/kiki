@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kiki_api::world_model::{ActiveTx, CommittedRadioContext};
+use kiki_api::world_model::{ActiveTx, CommittedRadioContext, RadioAccess};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -181,7 +181,11 @@ async fn run_selected(
                 );
             }
         }
-        if input.edges.is_empty() {
+        if input.edges.is_empty()
+            && ready_fallback
+                .as_ref()
+                .is_some_and(|(_, _, radio)| radio.access() != RadioAccess::Busy)
+        {
             if let (Some((press, pcm, committed)), Some(peer)) = (ready_fallback.take(), &mut peer)
             {
                 peer.offer_fallback(&input.epochs, press, &pcm, committed);
@@ -219,26 +223,40 @@ async fn run_selected(
             }
         }
         if radio.is_none() && local_capture_allowed {
-            if let Some(held) = held_radio.take() {
-                let released_at = held.released;
-                let route = peer
-                    .as_ref()
-                    .and_then(|peer| peer.radio_route(held.press.id));
-                radio =
-                    begin_tagged_radio(ctx, dispatcher, state, &input.epochs, route, held.press)
-                        .await;
-                if let Some(active) = &mut radio {
-                    active.capture.tagged.released = released_at;
-                    for packet in held.packets {
-                        active.consume(
-                            packet,
-                            format,
-                            &input.capture,
-                            &input.epochs,
-                            ctx.speech_handle.is_session_active(),
-                        );
+            match held_radio.as_ref().map(|held| radio_access(&held.press)) {
+                Some(RadioAccess::Withdrawn) => {
+                    let held = held_radio.take().expect("withdrawn held radio press");
+                    input.epochs.publish_retirement(held.press.id);
+                }
+                Some(RadioAccess::Current(())) => {
+                    let held = held_radio.take().expect("ready held radio press");
+                    let released_at = held.released;
+                    let route = peer
+                        .as_ref()
+                        .and_then(|peer| peer.radio_route(held.press.id));
+                    radio = begin_tagged_radio(
+                        ctx,
+                        dispatcher,
+                        state,
+                        &input.epochs,
+                        route,
+                        held.press,
+                    )
+                    .await;
+                    if let Some(active) = &mut radio {
+                        active.capture.tagged.released = released_at;
+                        for packet in held.packets {
+                            active.consume(
+                                packet,
+                                format,
+                                &input.capture,
+                                &input.epochs,
+                                ctx.speech_handle.is_session_active(),
+                            );
+                        }
                     }
                 }
+                Some(RadioAccess::Busy) | None => {}
             }
         }
         if let Some(capture) = &idle_capture {
@@ -515,7 +533,10 @@ async fn run_selected(
                     }
                 } else if local_capture_allowed && !input.epochs.faulted(edge.id) {
                     if edge.slot != PttTxSlot::TX4 {
-                        if radio.is_none() {
+                        let access = radio_access(&edge);
+                        if access == RadioAccess::Withdrawn {
+                            input.epochs.publish_retirement(edge.id);
+                        } else if radio.is_none() && access == RadioAccess::Current(()) {
                             let route = peer.as_ref().and_then(|peer| peer.radio_route(edge.id));
                             radio = begin_tagged_radio(ctx, dispatcher, state, &input.epochs, route, edge).await;
                         } else if held_radio.is_none() {
@@ -625,7 +646,7 @@ async fn run_selected(
                         associate_fallback(Some(&mut released), request, #[cfg(test)] input.controls.as_deref());
                     }
                 }
-                if !timed_out && matches!(result, RecognitionResult::Fallback) {
+                if !timed_out && ready_fallback.is_none() && matches!(result, RecognitionResult::Fallback) {
                     if let (Some(route), Some(class)) = (released.route, released.fallback_class) {
                         let (generation, operation) = route;
                         let press = Press {
@@ -974,6 +995,13 @@ struct HeldRadio {
     packets: VecDeque<Packet>,
 }
 
+fn radio_access(edge: &DirectEdge) -> RadioAccess {
+    edge.radio
+        .as_ref()
+        .and_then(|radio| radio.committed.as_ref())
+        .map_or(RadioAccess::Withdrawn, CommittedRadioContext::access)
+}
+
 async fn begin_tagged_radio(
     ctx: &PttEventLoopContext,
     dispatcher: &PttDispatcher,
@@ -985,13 +1013,8 @@ async fn begin_tagged_radio(
     if epochs.faulted(edge.id) {
         return None;
     }
-    let Some((radio, committed)) = edge.radio.and_then(|radio| {
-        let committed = radio.committed.clone()?;
-        committed.is_current().then_some((radio, committed))
-    }) else {
-        epochs.publish_retirement(edge.id);
-        return None;
-    };
+    let radio = edge.radio?;
+    let committed = radio.committed.clone()?;
     state.tagged_radio = Some(radio);
     state.partial_epoch = Some((epochs.clone(), edge.id));
     dispatch_event(ctx, dispatcher, PttEvent::Pressed(edge.slot), state, None).await;
@@ -1125,7 +1148,7 @@ impl Peer {
             || self.capture.is_some()
             || self.attachment.has_output()
             || epochs.faulted(press.edge)
-            || !committed.is_current()
+            || committed.access() == RadioAccess::Withdrawn
             || !self.attachment.press(press.clone())
         {
             return;
@@ -1334,7 +1357,7 @@ impl Peer {
                 || lease
                     .radio
                     .as_ref()
-                    .is_some_and(|radio| !radio.is_current())
+                    .is_some_and(|radio| radio.access() == RadioAccess::Withdrawn)
         }) {
             if self.partial.as_ref().is_some_and(|partial| {
                 guarded_input(&partial.frame) && lease.owns_frame(&partial.frame)
@@ -1359,9 +1382,22 @@ impl Peer {
         let Some(peer) = peer else {
             return std::future::pending().await;
         };
-        if peer.partial.is_some() {
+        let waiting_for_radio = peer.attachment.outgoing_front().is_some_and(|frame| {
+            guarded_input(frame)
+                && peer
+                    .lease
+                    .as_ref()
+                    .filter(|lease| lease.owns_frame(frame))
+                    .and_then(|lease| lease.radio.as_ref())
+                    .is_some_and(|radio| radio.access() == RadioAccess::Busy)
+        });
+        if waiting_for_radio && peer.partial.is_some() {
+            // Keep the already submitted prefix intact. The runner tick or
+            // a physical edge will give this owner another write opportunity.
+            std::future::pending().await
+        } else if peer.partial.is_some() {
             SocketStep::Write(peer.socket.writable().await)
-        } else if peer.attachment.outgoing_front().is_none() {
+        } else if waiting_for_radio || peer.attachment.outgoing_front().is_none() {
             SocketStep::Read(peer.socket.read().await)
         } else {
             match peer.socket.read_or_write_ready().await {
@@ -1447,7 +1483,11 @@ impl Peer {
                         return None;
                     }
                     match &lease.radio {
-                        Some(radio) => radio.with_current(write),
+                        Some(radio) => match radio.with_current(write) {
+                            RadioAccess::Current(result) => Some(result),
+                            RadioAccess::Busy => Some(Err(io::ErrorKind::WouldBlock.into())),
+                            RadioAccess::Withdrawn => None,
+                        },
                         None => Some(write()),
                     }
                 }),

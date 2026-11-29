@@ -73,6 +73,11 @@ impl WriterFixture {
     }
 
     async fn queue_press(&mut self) -> Press {
+        self.queue_press_with_context(json!({"ptt_channel":{"channel":"TX4","radio_name":null,
+            "frequency_mhz":null,"recipient":null,"recipient_type":"SystemAgent","recipient_category":null}})).await
+    }
+
+    async fn queue_press_with_context(&mut self, context: Value) -> Press {
         self.handler.on_joystick_button_down(&self.button).unwrap();
         let edge = timeout(WAIT, self.edges.recv()).await.unwrap().unwrap();
         assert!(!edge.release && !edge.forced);
@@ -82,8 +87,7 @@ impl WriterFixture {
             edge: edge.id,
             generation: 1,
             operation: OPERATION.into(),
-            context: json!({"ptt_channel":{"channel":"TX4","radio_name":null,"frequency_mhz":null,
-                "recipient":null,"recipient_type":"SystemAgent","recipient_category":null}}),
+            context,
         };
         assert!(self.peer.attachment.press(press.clone()));
         let (operation, utterance) = self.peer.attachment.pending_identity().unwrap();
@@ -319,6 +323,71 @@ async fn writer_finishes_committed_interruption_line_before_reading_output_abort
         let next = fixture.read_frame().await;
         assert_eq!(next["utterance_id"], 2);
         assert_eq!(next["interruption"], json!({"kind":"none"}));
+    }
+}
+
+#[tokio::test]
+async fn writer_preserves_a_busy_radio_prefix_and_closes_only_on_withdrawal() {
+    use kiki_api::world_model::{RadioTxSlot, WorldModel};
+
+    for withdraw in [false, true] {
+        let mut fixture = WriterFixture::connect().await;
+        let mut world = WorldModel::default();
+        world.update_from_vaicom(&crate::ptt::event_loop::jester_radio_snapshot(1));
+        let radio = world
+            .committed_radio_reader()
+            .get(RadioTxSlot::Tx1)
+            .unwrap();
+        fixture
+            .queue_press_with_context(json!({"recipient_class":"Jester"}))
+            .await;
+        fixture.peer.lease.as_mut().unwrap().radio = Some(radio);
+        let original =
+            Framed::encode_line(fixture.peer.attachment.outgoing_front().unwrap()).unwrap();
+        let mut observed = fixture.send_prefix("utterance_start", 1).await;
+        {
+            let _busy = world.context.dispatch_fence.lock().unwrap();
+            fixture.peer.reap(&fixture.epochs).unwrap();
+            fixture
+                .peer
+                .write_one(&fixture.handler, &fixture.admission)
+                .unwrap();
+            assert_eq!(
+                fixture.peer.partial.as_ref().unwrap().offset,
+                observed.len()
+            );
+            assert_eq!(
+                fixture
+                    .receiver
+                    .get_ref()
+                    .try_read(&mut [0])
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::WouldBlock
+            );
+        }
+
+        if withdraw {
+            world.withdraw_context(false);
+            assert!(fixture.peer.reap(&fixture.epochs).is_err());
+            fixture.peer.close();
+            drop(fixture.peer);
+            assert_eq!(
+                timeout(WAIT, fixture.receiver.read(&mut [0]))
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                0
+            );
+        } else {
+            fixture.flush().await;
+            timeout(WAIT, fixture.receiver.read_until(b'\n', &mut observed))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(observed, original);
+            assert!(fixture.peer.lease.is_some());
+        }
     }
 }
 
