@@ -901,6 +901,13 @@ the runner service identity, use the PR head for same-repository pull requests,
 and log fresh Go test results by test. Review the cold Windows credential read
 and shared native fixture results in that job's output.
 
+Hosted macOS uses the pinned Go setup action to restore and save only the Go
+build and module cache directories. Both `kiki-rio/go.mod` and
+`kiki-rio/go.sum` feed its cache key. Windows leaves Actions caching off and
+uses Go's own directories. On every runner the ordinary tests run with
+`-count=1`. On macOS the race tests also run with `-count=1`, so restored
+compiled packages can speed up the job while the test binaries still run.
+
 For an offline runner, set `KIKI_WINDOWS_HOSTED_ONLY=true`, cancel the queued
 run and queue a fresh run. Remove the override to resume service routing.
 Runner access depends on repository permissions. Keep access restricted to

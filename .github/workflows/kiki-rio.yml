@@ -55,13 +55,16 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: kiki-rio/go.mod
-          cache: false
+          cache: ${{ runner.os == 'macOS' }}
+          cache-dependency-path: |
+            kiki-rio/go.mod
+            kiki-rio/go.sum
       - run: test -z "$(gofmt -l .)"
       - run: go mod tidy -diff
       - run: go build ./cmd/kiki-rio
       - run: go vet ./...
       - if: runner.environment != 'self-hosted'
-        run: go test ./...
+        run: go test -count=1 ./...
       - name: Run fresh Rio Go tests on TORRENTNANO
         if: runner.environment == 'self-hosted'
         run: |
@@ -69,4 +72,4 @@ jobs:
           go version
           go test -count=1 -v ./...
       - if: runner.os == 'macOS'
-        run: go test -race ./...
+        run: go test -race -count=1 ./...

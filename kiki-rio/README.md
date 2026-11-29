@@ -24,6 +24,17 @@ fixed endpoint. Ctrl+C closes the service.
 
 The built binary is `kiki-rio.exe` on Windows and `kiki-rio` on macOS.
 
+From `kiki-rio/`, inspect Go's effective build and module cache directories.
+
+```sh
+go env GOCACHE GOMODCACHE
+```
+
+Keep the same per-user directories to reuse compiled packages and downloaded
+modules across builds and worktrees on the same machine. The Go toolchain uses
+these directories directly, so local development requires no access to the
+GitHub Actions cache.
+
 ### OpenAI personal route
 
 Select `-provider openai` and set `RIO_CODEX_AUTH_PATH` to the absolute path
@@ -111,9 +122,16 @@ simulated Core IPC without DCS, audio devices or an external voice account.
 
 ```sh
 go test -v ./internal/voice -run TestGeneralRoundTrip
-go test ./...
+go test -count=1 ./...
 go vet ./...
 go mod tidy -diff
+```
+
+`-count=1` runs the tests again while allowing Go to reuse compiled packages.
+On a toolchain that supports the race detector, run the race tests fresh too.
+
+```sh
+go test -race -count=1 ./...
 ```
 
 The round-trip test starts a listener on an ephemeral TCP port and uses a test
@@ -133,7 +151,7 @@ See the [v3 protocol](../docs/ipc/rio-voice-v3.md) and
 [wire profile](../contracts/rio-voice-v3.json).
 
 CI checks formatting with `gofmt -l .` (empty output), builds and tests the module on
-Windows and macOS, and runs `go test -race ./...` on macOS.
+Windows and macOS, and runs fresh race tests on macOS.
 
 ### Windows race detector
 
