@@ -2148,10 +2148,11 @@ func exerciseDCSStopWithExtraOutput(t *testing.T, seatFirst, function bool, comp
 }
 
 func TestDCSExplicitStopPreservesHeardPrefixAfterReaderDetach(t *testing.T) {
-	for _, name := range []string{"terminal_pending", "final_queued", "already_claimed_edit"} {
+	for _, name := range []string{"terminal_pending", "final_queued", "already_claimed_edit", "published_before_stop"} {
 		t.Run(name, func(t *testing.T) {
 			complete := name != "terminal_pending"
 			claimed := name == "already_claimed_edit"
+			published := name == "published_before_stop"
 			core := newLifecycleFixture(t)
 			entered, release := make(chan struct{}), make(chan struct{})
 			free := sync.OnceFunc(func() { close(release) })
@@ -2159,6 +2160,10 @@ func TestDCSExplicitStopPreservesHeardPrefixAfterReaderDetach(t *testing.T) {
 			waiting, seatRetired, writerSettled := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
 			completions := make(chan *deliveryState, 1)
 			f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+				if published {
+					return &firstWriteListener{Listener: ln, entered: entered, release: release,
+						match: func(b []byte) bool { return bytes.Contains(b, []byte(`"type":"heartbeat"`)) }}
+				}
 				return &interruptionTCPListener{Listener: ln, entered: entered, release: release}
 			}, nil, func(c *serviceConfig) {
 				c.mode, c.dcs = "dcs", core.route
@@ -2185,7 +2190,9 @@ func TestDCSExplicitStopPreservesHeardPrefixAfterReaderDetach(t *testing.T) {
 			p.status(op, false, true)
 			output := p.read("output_audio")["output_id"]
 			f.provider(responsePCM(response, testPCM(48, 7)))
-			waitSignal(t, f.ctx, entered)
+			if !published {
+				waitSignal(t, f.ctx, entered)
+			}
 			const extra = "extra-after-stop"
 			items := []object{
 				{"id": assistant, "type": "message", "role": "assistant", "status": "incomplete",
@@ -2198,6 +2205,13 @@ func TestDCSExplicitStopPreservesHeardPrefixAfterReaderDetach(t *testing.T) {
 				f.provider(responsePartDone(response))
 				f.provider(object{"type": "response.done", "response": object{"id": response, "status": "completed", "output": items}})
 				awaitTestValue(t, f.ctx, completions)
+				if published {
+					p.read("output_audio")
+					p.read("transcript")
+					p.read("output_done")
+					p.send(object{"type": "heartbeat"})
+					waitSignal(t, f.ctx, entered)
+				}
 			}
 			stopAndStart(p, op, 6, 2, estimatedStop(output, 24))
 			waitSignal(t, f.ctx, waiting)
@@ -2230,6 +2244,11 @@ func TestDCSExplicitStopPreservesHeardPrefixAfterReaderDetach(t *testing.T) {
 			if claimed {
 				f.provider(editACK(originalEdit, "original-edit-only"))
 				assertDCSHistoryBeforeCommit(f, replacement, op, historyEdit{kind: providerDelete, part: assistantPart{item: extra}})
+				return
+			}
+			if published {
+				assertDCSHistoryBeforeCommit(f, replacement, op,
+					historyEdit{kind: providerTruncate, part: assistantPart{item: assistant}, endMS: 1})
 				return
 			}
 			assertDCSHistoryBeforeCommit(f, replacement, op,

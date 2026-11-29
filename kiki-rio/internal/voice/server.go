@@ -1310,13 +1310,17 @@ func (s *voiceService) prepareDCSExplicitCorrection(c *outputCorrection) {
 func (s *voiceService) correctRetiredDCSCorrection(r *dcsOutputRetirement) {
 	history, correction := r.history, r.correction
 	if !r.extrasHandled {
-		for _, item := range history.items {
-			if item != history.part.item {
-				s.rememberRetiredDCSItem(item)
+		if !r.delivery.complete.Load() {
+			for _, item := range history.items {
+				if item != history.part.item {
+					s.rememberRetiredDCSItem(item)
+				}
 			}
 		}
 		r.extrasHandled = true
 	}
+	// Wire completion can precede playback drain. A published answer can
+	// still have an explicit, unclaimed audio edit after the peer leaves.
 	if !r.recoverAudio || history.part != correction.delivery.part ||
 		!slices.Contains(history.items, history.part.item) {
 		return
@@ -1347,11 +1351,11 @@ func (s *voiceService) correctRetiredDCSHistory(r *dcsOutputRetirement) {
 	history := r.history
 	played := 0
 	if r.delivery != nil {
-		if r.delivery.complete.Load() {
-			return
-		}
 		if r.correction != nil {
 			s.correctRetiredDCSCorrection(r)
+			return
+		}
+		if r.delivery.complete.Load() {
 			return
 		}
 		r.delivery.frames.Lock()
