@@ -101,7 +101,7 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 		return cmd
 	}
 	if _, err := command("rio", "status").Output(); err == nil {
-		t.Skip("the current OS user already has a managed Rio instance")
+		t.Fatal("protected pairing acceptance requires an OS user without a managed Rio instance")
 	}
 	var nonce [7]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
