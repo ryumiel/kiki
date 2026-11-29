@@ -34,17 +34,17 @@ provider session across client reconnects. End closes that session.
 
 Local tests use synthetic HTTPS and WebSocket peers to verify setup, input and
 reply PCM, and final pilot and Rio transcripts without credentials. They also
-check interruption, exact history truncation and deletion, and continuation in
-the same operation when the provider session stays usable and the correction
-remains unconfirmed.
+check interruption, exact history truncation and deletion, late
+acknowledgments, and provider loss. They verify continuation in the same
+operation when the provider session stays usable and the correction remains
+unconfirmed.
 
 One live OpenAI smoke test with synthetic input verified two turns, a matching
 history-correction acknowledgment for an estimated playback position of zero,
 a client reconnect to the same operation, and End. It received both pilot
 transcripts and the final Rio transcript for the second turn. The test drained
-output into a software sink. Live verification of device playback,
-unknown-position deletion, and continuation after an unconfirmed correction
-remains pending.
+output into a software sink. Device playback is a separate client
+qualification item.
 
 ## Verify the first conversation
 
