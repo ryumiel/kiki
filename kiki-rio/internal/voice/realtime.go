@@ -479,6 +479,7 @@ type realtimeHeader struct {
 	ResponseID string `json:"response_id"`
 	Response   struct {
 		ID       string          `json:"id"`
+		Status   string          `json:"status"`
 		Metadata json.RawMessage `json:"metadata"`
 	} `json:"response"`
 	Error struct {
@@ -631,6 +632,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	seenCalls := make(map[string]struct{})
 	seenResponses := make(map[string]struct{})
 	inputHistory := realtimeInputHistory{acks: make(map[string]struct{}), items: make(map[string]struct{})}
+	dcsItems := make(map[string]realtimeDCSItemOwner)
 	for {
 		kind, raw, err := p.conn.Read(ctx)
 		if err != nil {
@@ -677,6 +679,9 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			if err != nil {
 				return err
 			}
+			if _, outputID := dcsItems[fact.item]; outputID {
+				return errRealtime
+			}
 			// Success ACKs have no client request ID. Freeze the wire slot
 			// observed at receipt before forwarding to the service owner.
 			if dispatched != nil {
@@ -711,9 +716,15 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					Role string `json:"role"`
 				} `json:"item"`
 			}
-			if json.Unmarshal(raw, &output) == nil && validRealtimeID(output.Item.ID) &&
-				output.Item.Type == "message" && output.Item.Role == "assistant" {
-				fact = providerFact{kind: factAssistantItem, token: token, response: response, item: output.Item.ID}
+			if json.Unmarshal(raw, &output) == nil && validRealtimeID(output.Item.ID) {
+				assistant := output.Item.Type == "message" && output.Item.Role == "assistant"
+				if create.dcs != nil && (assistant || output.Item.Type == "function_call") &&
+					!rememberRealtimeDCSItem(dcsItems, inputHistory.items, output.Item.ID, response, output.Item.Type) {
+					return errRealtime
+				}
+				if assistant {
+					fact = providerFact{kind: factAssistantItem, token: token, response: response, item: output.Item.ID}
+				}
 			}
 		case "response.output_audio.delta", "response.output_audio.done", "response.done":
 			id := h.ResponseID
@@ -732,7 +743,15 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					}
 				}
 			}
-			if h.Type == "response.done" && create.dcsFirst {
+			if h.Type == "response.done" && create.dcs != nil && h.Response.Status == "cancelled" {
+				ids, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items)
+				if err != nil {
+					fact.kind = factInvalid
+					break
+				}
+				fact.retiredIDs = ids
+			}
+			if h.Type == "response.done" && create.dcsFirst && h.Response.Status != "cancelled" {
 				call, err := dcsResponseCall(raw)
 				if err != nil {
 					fact.kind = factInvalid
@@ -740,7 +759,8 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				}
 				if call != nil {
 					_, duplicate := seenCalls[call.CallID]
-					if duplicate || len(seenCalls) >= maxRealtimeResponses {
+					if duplicate || len(seenCalls) >= maxRealtimeResponses ||
+						!rememberRealtimeDCSItem(dcsItems, inputHistory.items, call.ItemID, response, "function_call") {
 						fact.kind = factInvalid
 					} else {
 						seenCalls[call.CallID] = struct{}{}
@@ -755,6 +775,15 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				// Settlement and acceptance of another turn may race this decode.
 				// Preserve the originating token even for invalid payloads.
 				fact.kind = factInvalid
+			} else if create.dcs != nil {
+				if h.Type == "response.done" && h.Response.Status == "completed" {
+					if _, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items); err != nil {
+						fact.kind = factInvalid
+					}
+				} else if fact.part.item != "" &&
+					!rememberRealtimeDCSItem(dcsItems, inputHistory.items, fact.part.item, response, "message") {
+					fact.kind, fact.retiredIDs = factInvalid, nil
+				}
 			}
 		case "error":
 			if settledEvent != "" && h.Error.EventID == settledEvent {
@@ -783,6 +812,56 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			return ctx.Err()
 		}
 	}
+}
+
+type realtimeDCSItemOwner struct{ response, kind string }
+
+func rememberRealtimeDCSItem(items map[string]realtimeDCSItemOwner, inputs map[string]struct{}, id, response, kind string) bool {
+	_, input := inputs[id]
+	// Rio owns the function result namespace.
+	if !validRealtimeID(id) || input || strings.HasPrefix(id, "rio_dcs_") {
+		return false
+	}
+	owner := realtimeDCSItemOwner{response: response, kind: kind}
+	if previous, exists := items[id]; exists {
+		return previous == owner
+	}
+	if len(items) >= maxRealtimeInputIDs {
+		return false
+	}
+	items[id] = owner
+	return true
+}
+
+// Terminal item evidence records only identities, including unfinished items.
+// Tool arguments and assistant content are irrelevant to history ownership.
+func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string, items map[string]realtimeDCSItemOwner, inputs map[string]struct{}) ([]string, error) {
+	var event struct {
+		Response struct {
+			Metadata map[string]string `json:"metadata"`
+			Output   []struct {
+				ID   string `json:"id"`
+				Type string `json:"type"`
+				Role string `json:"role"`
+			} `json:"output"`
+		} `json:"response"`
+	}
+	if json.Unmarshal(raw, &event) != nil || event.Response.Output == nil || len(event.Response.Output) > 8 {
+		return nil, errRealtime
+	}
+	if m := event.Response.Metadata; m != nil &&
+		(m["turn"] != strconv.FormatUint(create.token, 10) || (m["dcs_tool_result"] == "true") != create.followup) {
+		return nil, errRealtime
+	}
+	ids := make([]string, 0, len(event.Response.Output))
+	for _, item := range event.Response.Output {
+		if (item.Type != "message" || item.Role != "assistant") && item.Type != "function_call" ||
+			slices.Contains(ids, item.ID) || !rememberRealtimeDCSItem(items, inputs, item.ID, response, item.Type) {
+			return nil, errRealtime
+		}
+		ids = append(ids, item.ID)
+	}
+	return ids, nil
 }
 
 // Only a completed tool-only response can propose a Core operation.

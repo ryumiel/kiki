@@ -20,13 +20,14 @@ import (
 )
 
 type lifecycleFixture struct {
-	route            *DCSRoute
-	selected         atomic.Int32
-	seat             atomic.Bool
-	laterObservation atomic.Bool
-	streams          chan context.CancelFunc
-	first            coreBinding
-	replacement      coreBinding
+	route              *DCSRoute
+	selected           atomic.Int32
+	controlConnections atomic.Int32
+	seat               atomic.Bool
+	laterObservation   atomic.Bool
+	streams            chan context.CancelFunc
+	first              coreBinding
+	replacement        coreBinding
 }
 
 func newLifecycleFixture(t *testing.T) *lifecycleFixture {
@@ -57,6 +58,7 @@ func newLifecycleFixture(t *testing.T) *lifecycleFixture {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		i := fixture.selected.Load()
 		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			fixture.controlConnections.Add(1)
 			control[i].ServeHTTP(w, r)
 			return
 		}
@@ -655,33 +657,141 @@ func TestDCSRetiredSeatAfterAckRemovesUnansweredInput(t *testing.T) {
 	finishDCSNoTool(f, p, op, replacement, "same-discussion")
 }
 
-func TestDCSRetiredSeatAfterCreateRemovesUnansweredInput(t *testing.T) {
-	core := newLifecycleFixture(t)
-	f, p, op := lifecycleVoice(t, core.route, nil)
-	first := dcsTestTurn(f, p, op, 4, 1, nil)
-	finishDCSNoTool(f, p, op, first, "completed-discussion")
+func TestDCSCancelledTerminalExactOffline(t *testing.T) {
+	scenarios := []struct {
+		name    string
+		output  []object
+		retired string
+		live    bool
+		reject  bool
+	}{
+		{name: "empty_retired_output", output: []object{}},
+		{name: "incomplete_function", retired: "abandoned-call", output: []object{{
+			"id": "abandoned-call", "type": "function_call", "status": "incomplete",
+			"call_id": "abandoned-call-id", "name": "execute_comm",
+			"arguments": "{\"intent\":\"COMMS.TANKER_REQUEST_REFUEL\",\"recipient\":",
+		}}},
+		{name: "partial_assistant_text", retired: "abandoned-text", output: []object{{
+			"id": "abandoned-text", "type": "message", "role": "assistant", "status": "incomplete",
+			"content": []object{{"type": "output_text", "text": "The abandoned request"}},
+		}}},
+		{name: "previous_item_conflict", reject: true, output: []object{{
+			"id": "pilot-1", "type": "message", "role": "assistant", "status": "incomplete",
+			"content": []object{{"type": "output_text", "text": "Conflicting item"}},
+		}}},
+		{name: "live_current_action", live: true},
+	}
+	for _, scenario := range scenarios {
+		t.Run(scenario.name, func(t *testing.T) {
+			core := newLifecycleFixture(t)
+			var beforeAction, wantDispatches int32
+			if scenario.live {
+				wantDispatches = 1
+			}
+			defer func() {
+				if got := core.controlConnections.Load() - beforeAction; got != wantDispatches {
+					t.Errorf("Core action control connections = %d, want %d", got, wantDispatches)
+				} else {
+					t.Logf("Core action control connections = %d", got)
+				}
+			}()
+			f, p, op := lifecycleVoice(t, core.route, nil)
+			first := dcsTestTurn(f, p, op, 4, 1, nil)
+			finishDCSNoTool(f, p, op, first, "completed-discussion")
+			beforeAction = core.controlConnections.Load()
+			next := dcsTestTurn(f, p, op, 6, 2, nil)
+			token := next["metadata"].(object)["turn"].(string)
+			if scenario.live {
+				proposeDCSTool(f, token, "live", "execute_comm", `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`)
+				outcome := p.read("outcome")["record"].(object)
+				result := settleDCSTool(f, p, op, "live", "Core confirmed the request.")
+				if outcome["operation_id"] != op || outcome["result"] != "executed" || outcome["trace_id"] == "" || result["trace_id"] != outcome["trace_id"] {
+					t.Fatalf("live outcome was not linked to Core: %v %v", result, outcome)
+				}
+				return
+			}
+			f.provider(responseCreated("unanswered-response", token))
+			f.wsBarrier()
+			select {
+			case disconnect := <-core.streams:
+				core.seat.Store(true)
+				disconnect()
+			case <-f.ctx.Done():
+				t.Fatal("context stream unavailable")
+			}
+			if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
+				t.Fatalf("seat change did not retire only the unanswered response: %v", status)
+			}
+			if stop := f.wsCommand("response.cancel"); stop["response_id"] != "unanswered-response" {
+				t.Fatalf("unexpected provider cancellation: %v", stop)
+			}
+			f.provider(object{"type": "response.done", "response": object{"id": "unrelated-response", "status": "cancelled", "output": []object{{"id": "unrelated-item", "type": "message", "role": "assistant"}}}})
+			f.provider(object{"type": "response.done", "response": object{"id": "unanswered-response", "status": "cancelled", "output": scenario.output}})
+			if scenario.reject {
+				status := p.read("status")
+				if status["operation_id"] == op && status["reason"] == "core_health_changed" {
+					status = p.read("status")
+				}
+				if status["operation_id"] != nil || status["reason"] != "provider_lost" {
+					t.Fatalf("conflicting terminal item identity did not fail closed: %v", status)
+				}
+				f.noCreate()
+				return
+			}
+			f.wsBarrier()
+			if status := p.read("status"); status["operation_id"] != op || status["reason"] != "core_health_changed" || status["core"] != "ready" {
+				t.Fatalf("matched cancelled terminal did not preserve operation: %v", status)
+			}
+			if scenario.retired != "" {
+				// Retired output must be deleted before this same operation commits again.
+				assertCancelledItemsBeforeCommit(f, p, op, "pilot-2", scenario.retired)
+			} else {
+				replacement := dcsTestTurn(f, p, op, 8, 3, nil, "pilot-2")
+				finishDCSNoTool(f, p, op, replacement, "same-discussion")
+			}
+		})
+	}
+}
 
-	next := dcsTestTurn(f, p, op, 6, 2, nil)
-	f.provider(responseCreated("unanswered-response", next["metadata"].(object)["turn"].(string)))
-	f.wsBarrier()
-	select {
-	case disconnect := <-core.streams:
-		core.seat.Store(true)
-		disconnect()
-	case <-f.ctx.Done():
-		t.Fatal("context stream unavailable")
+func assertCancelledItemsBeforeCommit(f *realtimeFixture, p peer, op any, pilotItem, assistantItem string) {
+	f.t.Helper()
+	p.send(object{"type": "utterance_start", "request_id": 8, "operation_id": op, "utterance_id": 3, "interruption": object{"kind": "none"}})
+	p.reply(8)
+	p.status(op, true, false)
+	pcm := testPCM(8, 13)
+	sendInputFrame(p, op, 3, 0, pcm)
+	endInput(p, op, 9, 3, len(pcm)/2)
+	f.wsCommand("input_audio_buffer.append")
+	pending := map[string]bool{pilotItem: true, assistantItem: true}
+	for {
+		select {
+		case next := <-f.commands:
+			switch next["type"] {
+			case "conversation.item.delete":
+				item, _ := next["item_id"].(string)
+				if !pending[item] {
+					f.t.Fatalf("unexpected provider history removal %q", item)
+				}
+				delete(pending, item)
+				f.provider(object{"type": "conversation.item.deleted", "item_id": "unrelated-item"})
+				f.wsBarrier()
+				f.noCreate()
+				f.provider(object{"type": "conversation.item.deleted", "item_id": item})
+			case "session.update":
+			case "input_audio_buffer.commit":
+				f.provider(f.committed("pilot-3"))
+				p.reply(9)
+				replacement := f.wsCommand("response.create")["response"].(object)
+				finishDCSNoTool(f, p, op, replacement, "same-discussion")
+				if len(pending) != 0 {
+					f.t.Fatalf("same-discussion replacement commit completed with obsolete provider history retained: %v", pending)
+				}
+				return
+			default:
+				f.t.Fatalf("unexpected provider write before next commit: %v", next)
+			}
+		case <-f.ctx.Done():
+			f.t.Fatalf("next commit unavailable, awaited history removals: %v", pending)
+		}
 	}
-	if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
-		t.Fatalf("seat change did not retire only the unanswered response: %v", status)
-	}
-	if stop := f.wsCommand("response.cancel"); stop["response_id"] != "unanswered-response" {
-		t.Fatalf("unexpected provider cancellation: %v", stop)
-	}
-	f.provider(object{"type": "response.done", "response": object{"id": "unanswered-response", "status": "cancelled", "output": []object{}}})
-	f.wsBarrier()
-	if status := p.read("status"); status["operation_id"] != op || status["reason"] != "core_health_changed" || status["core"] != "ready" {
-		t.Fatalf("seat did not resynchronize: %v", status)
-	}
-	replacement := dcsTestTurn(f, p, op, 8, 3, nil, "pilot-2")
-	finishDCSNoTool(f, p, op, replacement, "same-discussion")
 }

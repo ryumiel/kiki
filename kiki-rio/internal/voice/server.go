@@ -209,6 +209,7 @@ type generation struct {
 	dcsToolUsed                  bool
 	dcsInputItem                 string
 	dcsUnanswered                bool
+	dcsContextRetired            bool
 	reply                        *command
 	token                        uint64
 	origin                       *voiceAttachment
@@ -1325,6 +1326,18 @@ func (s *voiceService) onProvider(f providerFact) {
 	if g == nil || g.token != f.token {
 		return
 	}
+	if g.dcsContextRetired && g.retired && g.response != "" && g.response == f.response && f.retiredIDs != nil {
+		for _, item := range f.retiredIDs {
+			// Keep the audio item already handed to delivery and eligible for
+			// existing history correction. Other cancelled output is obsolete.
+			if item != g.part.item {
+				s.rememberRetiredDCSItem(item)
+			}
+		}
+		s.completeRetiredHistory(g, f.part)
+		s.finishGeneration()
+		return
+	}
 	if f.kind == factInvalid {
 		s.lose()
 		return
@@ -1437,6 +1450,9 @@ func (s *voiceService) onProvider(f providerFact) {
 }
 
 func (s *voiceService) withdrawDCSOutput(p *voiceAttachment) {
+	if g := s.generation; g != nil && g.dcs != nil && g.epoch == p.epoch {
+		g.dcsContextRetired = true
+	}
 	if p.output != 0 && p.delivery != nil {
 		abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": "context_changed"}
 		if p.enqueue(deliveryItem{message: abort, abort: p.delivery}) != nil {
