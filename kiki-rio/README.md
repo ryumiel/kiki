@@ -58,6 +58,13 @@ prints the bound address and one-time code as JSON for private transfer to the
 client. Keep the code out of shell history, shared output and logs. A new code
 invalidates the previous one.
 
+Run `kiki-rio pair-list` from the same OS account to list saved installations
+by ID, device and app. Run `kiki-rio pair-revoke <installation-id>` to remove
+one pairing and disconnect that installation. An unavailable or unknown
+installation makes the command fail. See the
+[local lifecycle contract](../docs/ipc/rio-local-lifecycle.md#list-or-revoke-a-paired-installation)
+for reply and storage failure behavior.
+
 Rio uses the named profile's persistent key on restart. Windows protects keys
 and client credentials with current-user DPAPI. macOS uses the current user's
 local login Keychain and requires the item to be accessible to the executable

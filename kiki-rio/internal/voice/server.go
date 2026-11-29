@@ -744,6 +744,10 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				return e.error
 			case readCommand:
 				if s.current == e.peer {
+					if pairingRevoked(e.peer.conn) {
+						s.detach(e.peer)
+						break
+					}
 					if e.peer.consumeTimedOutInstructor(e.cmd) {
 						if observe := s.config.afterVoiceCommand; observe != nil {
 							observe(e.cmd)
@@ -924,8 +928,13 @@ func (s *voiceService) admissionBlocked() bool {
 	return settlingInput || s.generation != nil || len(s.retiring) > 0 || len(s.fences) > 0 || (s.operation != nil && s.operation.directorRecovering)
 }
 
+func pairingRevoked(conn net.Conn) bool {
+	protected, ok := conn.(interface{ PairingRevoked() bool })
+	return ok && protected.PairingRevoked()
+}
+
 func (s *voiceService) attach(conn net.Conn) {
-	if s.current != nil || len(s.retiring) >= maxRetiringWriters {
+	if s.current != nil || len(s.retiring) >= maxRetiringWriters || pairingRevoked(conn) {
 		s.closeConnection(conn)
 		return
 	}

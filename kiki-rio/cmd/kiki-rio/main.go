@@ -25,7 +25,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	command := ""
 	if len(args) != 0 {
 		switch args[0] {
-		case "status", "stop", "pair-code":
+		case "status", "stop", "pair-code", "pair-list", "pair-revoke":
 			return runManagement(ctx, args, stdin, stdout)
 		case "start", "_serve":
 			command, args = args[0], args[1:]
@@ -120,17 +120,33 @@ func launchStandalone(ctx context.Context, config lifecycle.Config, command stri
 }
 
 func runManagement(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+	if args[0] == "pair-revoke" {
+		if len(args) != 2 {
+			return errors.New("usage: kiki-rio pair-revoke <installation-id>")
+		}
+		reply, err := lifecycle.PairRevoke(ctx, args[1])
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(reply)
+	}
 	if len(args) != 1 {
 		return fmt.Errorf("%s takes no arguments", args[0])
 	}
-	if args[0] == "pair-code" {
+	switch args[0] {
+	case "pair-list":
+		list, err := lifecycle.PairList(ctx)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(list)
+	case "pair-code":
 		invite, err := lifecycle.PairCode(ctx)
 		if err != nil {
 			return err
 		}
 		return json.NewEncoder(stdout).Encode(invite)
-	}
-	if args[0] == "status" {
+	case "status":
 		status, err := lifecycle.Inspect(ctx)
 		if err != nil {
 			return err

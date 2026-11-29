@@ -86,3 +86,36 @@ The code starts a [protected entry](rio-voice-v3.md#protected-entry) on the
 voice address. Stop still requires the local authority and sequence above.
 
 See the [standalone run guide](../../kiki-rio/README.md) for the host commands.
+
+## List or revoke a paired installation
+
+Query status on the verified same-user connection, then send `pairlist` or
+`pairrevoke` with the ready protected instance ID from that status. Each
+operation ends the exchange. A stale instance cannot authorize either action.
+
+A `listed` reply returns `installations` ordered by ID. Each record contains
+the stable installation `id`, device name (`device`) and app name (`app`).
+This is the saved installation list. The voice roster in status still
+describes current attachments. A list that cannot be read or returned within
+the frame limit returns `unavailable` and omits `installations`. An empty array
+represents a verified empty list.
+
+Revoke targets one installation ID. `revoked` confirms the stored deletion and
+closure of its authenticated transports. The voice service retires its
+attachment through the normal disconnect path. The deleted credential is
+rejected on reconnect. `not-found` means the ID is absent. `unavailable` leaves
+the outcome unconfirmed. A confirmed storage rollback preserves the existing
+pairing and connection. An uncertain commit closes only the target's transports
+and requires the store to reconcile the database before admitting further
+pairing work. Rio does not replay the revocation.
+
+The following frames follow a successful status query on each respective
+connection. The first two form the list exchange and the last two form the
+revoke exchange.
+
+```ndjson
+{"type":"pairlist","version":1,"instance":"123456789abcdeffedcba98765432100"}
+{"type":"pairlist","version":1,"instance":"123456789abcdeffedcba98765432100","result":"listed","installations":[{"id":"AQEBAQEBAQEBAQEBAQEBAQ","device":"Desk PC","app":"Frontend"}]}
+{"type":"pairrevoke","version":1,"instance":"123456789abcdeffedcba98765432100","id":"AQEBAQEBAQEBAQEBAQEBAQ"}
+{"type":"pairrevoke","version":1,"instance":"123456789abcdeffedcba98765432100","id":"AQEBAQEBAQEBAQEBAQEBAQ","result":"revoked"}
+```

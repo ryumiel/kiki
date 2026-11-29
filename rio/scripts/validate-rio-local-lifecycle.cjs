@@ -80,6 +80,31 @@ function validateRioLocalLifecycleContract(ajv) {
   assert.ok(service({ ...preview, profile: "example-rio" }));
   assert.ok(!client(invitation) && !service(issue));
 
+  const pairList = { ...issue, type: "pairlist" };
+  const id = Buffer.alloc(16, 1).toString("base64url");
+  const installation = { id, device: "Example device", app: "Example app" };
+  const listReply = {
+    ...pairList,
+    result: "listed",
+    installations: [installation],
+  };
+  const revoke = { ...issue, type: "pairrevoke", id };
+  assert.ok(client(pairList) && client(revoke) && service(listReply));
+  assert.ok(service({ ...pairList, result: "unavailable" }));
+  assert.ok(service({ ...listReply, installations: [] }));
+  assert.ok(!service(pairList) && !service({ ...pairList, result: "listed" }));
+  for (const result of ["revoked", "not-found", "unavailable"]) {
+    assert.ok(service({ ...revoke, result }));
+  }
+  assert.ok(!client(listReply) && !service(revoke));
+  assert.ok(!client({ ...revoke, id: `${id.slice(0, -1)}B` }));
+  assert.ok(!service({ ...revoke, result: "ok" }));
+  for (const key of ["code", "credential", "verifier"]) {
+    const record = { ...installation, [key]: "unexpected" };
+    assert.ok(!service({ ...listReply, installations: [record] }));
+    assert.ok(!client({ ...revoke, [key]: "unexpected" }));
+  }
+
   ajv.addSchema(pairing);
   const request = ajv.getSchema(`${pairing.$id}#/$defs/client-to-rio`);
   const result = ajv.getSchema(`${pairing.$id}#/$defs/rio-to-client`);

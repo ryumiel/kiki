@@ -20,11 +20,14 @@ const maxFrame = 64 * 1024
 const maxAddressLength = 255
 const shutdownImpact = "Stopping Rio ends the conversation for everyone."
 
+var errFrameTooLarge = errors.New("control frame exceeds limit")
+
 type request struct {
 	Type     string `json:"type"`
 	Version  int    `json:"version"`
 	Instance string `json:"instance,omitempty"`
 	Revision string `json:"revision,omitempty"`
+	ID       string `json:"id,omitempty"`
 }
 
 type Client struct {
@@ -118,7 +121,7 @@ func writeFrame(w io.Writer, value any) error {
 		return err
 	}
 	if len(line)+1 > maxFrame {
-		return errors.New("control frame exceeds limit")
+		return errFrameTooLarge
 	}
 	n, err := w.Write(append(line, '\n'))
 	if err == nil && n != len(line)+1 {
