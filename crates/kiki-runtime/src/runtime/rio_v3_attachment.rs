@@ -23,7 +23,7 @@ fn encode_bytes(bytes: &[u8]) -> String {
     out
 }
 
-fn encode_pcm(samples: &[i16]) -> String {
+pub(crate) fn encode_pcm(samples: &[i16]) -> String {
     encode_bytes(
         &samples
             .iter()
@@ -120,7 +120,7 @@ struct Capture {
     discarded: bool,
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(windows, feature = "audio-hardware")))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum EndTarget {
     Operation(String),
@@ -137,7 +137,7 @@ pub(crate) struct Attachment {
     pending: Option<Capture>,
     starting: bool,
     start_request: Option<u32>,
-    #[cfg(test)]
+    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
     assigned_start_operation: Option<String>,
     ending: bool,
     outgoing: Vec<Value>,
@@ -146,7 +146,7 @@ pub(crate) struct Attachment {
     retired: std::collections::HashSet<(String, u32)>,
     #[cfg(test)]
     end_after_reconnect: bool,
-    #[cfg(test)]
+    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
     end_target: Option<EndTarget>,
 }
 
@@ -199,7 +199,7 @@ impl Attachment {
             pending: None,
             starting: false,
             start_request: None,
-            #[cfg(test)]
+            #[cfg(any(test, all(windows, feature = "audio-hardware")))]
             assigned_start_operation: None,
             ending: false,
             outgoing: Vec::new(),
@@ -208,7 +208,7 @@ impl Attachment {
             retired: std::collections::HashSet::new(),
             #[cfg(test)]
             end_after_reconnect: false,
-            #[cfg(test)]
+            #[cfg(any(test, all(windows, feature = "audio-hardware")))]
             end_target: None,
         }
     }
@@ -268,9 +268,10 @@ impl Attachment {
         };
         self.starting = false;
         self.start_request = None;
-        #[cfg(test)]
+        #[cfg(any(test, all(windows, feature = "audio-hardware")))]
         {
             self.assigned_start_operation = None;
+            self.end_target = None;
         }
         self.ending = false;
     }
@@ -384,7 +385,7 @@ impl Attachment {
             p.down = false;
         }
     }
-    #[cfg(test)]
+    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
     fn promote_end_target_from_reply(&mut self, message: &Value) {
         let Some(EndTarget::PendingStart(request)) = self.end_target else {
             return;
@@ -443,7 +444,7 @@ impl Attachment {
         let request = self.request();
         self.outgoing.push(json!({"type":"input_abort","request_id":request,"operation_id":p.operation,"utterance_id":p.id}));
     }
-    #[cfg(test)]
+    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
     pub(crate) fn end(&mut self, sink: &dyn super::AudioPlaybackSink) {
         if self.ending {
             return;
@@ -470,7 +471,7 @@ impl Attachment {
             .push(json!({"type":"end","request_id":request,"operation_id":target}));
         self.operation = None;
     }
-    #[cfg(test)]
+    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
     fn current_target(&self) -> EndTarget {
         if let Some(op) = &self.operation {
             EndTarget::Operation(op.clone())
@@ -480,6 +481,24 @@ impl Attachment {
             EndTarget::PendingStart(request)
         } else {
             EndTarget::Idle
+        }
+    }
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn take_unsettled_end(&mut self) -> Option<String> {
+        match self.end_target.take() {
+            Some(EndTarget::Operation(operation)) if self.ending => Some(operation),
+            _ => None,
+        }
+    }
+
+    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+    pub(crate) fn settle_reconnected_end(
+        &mut self,
+        sink: &dyn super::AudioPlaybackSink,
+        target: &str,
+    ) {
+        if self.operation.as_deref() == Some(target) {
+            self.end(sink);
         }
     }
     #[cfg(all(test, feature = "audio-hardware"))]
@@ -1184,7 +1203,7 @@ mod transport_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(windows, feature = "audio-hardware")))]
 #[derive(Clone, Debug)]
 pub(crate) struct DeviceDrain {
     pub generation: u64,
@@ -1198,13 +1217,14 @@ struct Output {
     operation: String,
     id: u32,
     owner: u64,
+    route: Option<u64>,
     next_sample: usize,
     done: bool,
     retiring: bool,
     report_interruption: bool,
 }
 impl Attachment {
-    #[cfg(all(test, feature = "audio-hardware"))]
+    #[cfg(all(feature = "audio-hardware", any(test, windows)))]
     pub(crate) fn output_drain_fact(&self) -> Option<DeviceDrain> {
         self.output.as_ref().map(|output| DeviceDrain {
             generation: output.generation,
@@ -1242,6 +1262,7 @@ impl Attachment {
                 operation: operation.into(),
                 id,
                 owner,
+                route: trusted_output_route(sink),
                 next_sample: 0,
                 done: false,
                 retiring: false,
@@ -1293,10 +1314,33 @@ impl Attachment {
         o.done = true;
         true
     }
-    #[cfg(all(test, feature = "audio-hardware"))]
+    #[cfg(all(feature = "audio-hardware", any(test, windows)))]
     pub(crate) fn settle_retiring_output(&mut self, sink: &dyn super::AudioPlaybackSink) {
         if self.output.as_ref().is_some_and(|output| output.retiring) {
             self.retire_output(sink);
+        }
+    }
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn has_output(&self) -> bool {
+        self.output.is_some()
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn interrupt_output(&mut self, sink: &dyn super::AudioPlaybackSink) {
+        self.retire_output(sink);
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn drain_ticket(&self) -> Option<(DeviceDrain, u64, u64)> {
+        let output = self.output.as_ref()?;
+        if output.done && !output.retiring {
+            Some((
+                self.output_drain_fact()?,
+                output.route?,
+                output.next_sample as u64,
+            ))
+        } else {
+            None
         }
     }
     pub(super) fn retire_output(&mut self, sink: &dyn super::AudioPlaybackSink) -> bool {
@@ -1323,7 +1367,11 @@ impl Attachment {
             None
         } else {
             Some(match terminal.checkpoint {
-                Some(n) if n <= output.next_sample as u64 => {
+                Some(n)
+                    if n <= output.next_sample as u64
+                        && output.route.is_some()
+                        && output.route == trusted_output_route(sink) =>
+                {
                     json!({"kind":"position_estimated","output_id":output.id,"played_samples":n})
                 }
                 _ => json!({"kind":"position_unavailable","output_id":output.id}),
@@ -1342,7 +1390,7 @@ impl Attachment {
         }
         true
     }
-    #[cfg(test)]
+    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
     pub(crate) fn observe_drain(
         &mut self,
         sink: &dyn super::AudioPlaybackSink,
@@ -1385,6 +1433,12 @@ impl Attachment {
     }
 }
 
+fn trusted_output_route(sink: &dyn super::AudioPlaybackSink) -> Option<u64> {
+    sink.route()
+        .filter(|route| route.healthy && route.trusted)
+        .map(|route| route.id)
+}
+
 #[cfg(test)]
 mod output_tests {
     use super::*;
@@ -1400,6 +1454,13 @@ mod output_tests {
         pub(super) releases: std::sync::atomic::AtomicU64,
     }
     impl AudioPlaybackSink for Sink {
+        fn route(&self) -> Option<crate::runtime::AudioRoute> {
+            Some(crate::runtime::AudioRoute {
+                id: 1,
+                healthy: true,
+                trusted: true,
+            })
+        }
         fn begin(&self) -> Result<u64, crate::error::PlaybackError> {
             Ok(7 + self
                 .next_owner
@@ -1552,7 +1613,7 @@ impl Attachment {
         };
         match kind {
             "reply" => {
-                #[cfg(test)]
+                #[cfg(any(test, all(windows, feature = "audio-hardware")))]
                 self.promote_end_target_from_reply(message);
                 let request = number("request_id")?;
                 let ok = message["result"].as_str().ok_or("missing result")? == "ok";
@@ -1566,7 +1627,7 @@ impl Attachment {
                         return Ok(());
                     }
                 }
-                #[cfg(test)]
+                #[cfg(any(test, all(windows, feature = "audio-hardware")))]
                 if self.start_request == Some(request) {
                     self.assigned_start_operation = if ok {
                         message["operation_id"].as_str().map(str::to_string)
@@ -1778,12 +1839,10 @@ impl Framed {
             let target = attachment.end_target.clone();
             let pending_end = std::mem::take(&mut attachment.end_after_reconnect);
             attachment.recover(operation.clone(), cursor);
-            let matches = match target {
-                Some(EndTarget::Operation(op)) => operation.as_deref() == Some(&op),
-                _ => false,
-            };
-            if pending_end && matches {
-                attachment.end(sink);
+            if pending_end {
+                if let Some(EndTarget::Operation(target)) = target {
+                    attachment.settle_reconnected_end(sink, &target);
+                }
             }
             return Ok(());
         }

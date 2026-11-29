@@ -40,19 +40,25 @@ pub(crate) struct DirectDesktopInput {
     pub(crate) capture: Arc<AudioCapture>,
     pub(crate) local_start: Option<LocalStartRecognizer>,
     pub(crate) fallback: Option<mpsc::Receiver<FallbackRequest>>,
+    pub(crate) lifecycle: Option<LifecycleInbox>,
     #[cfg(test)]
     pub(crate) controls: Option<Arc<DirectTestControls>>,
 }
 
-#[cfg(test)]
-pub(crate) enum DirectTestCommand {
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum DirectLifecycleCommand {
+    #[cfg(test)]
     Start,
     End,
+    Reconnect(SocketAddr),
 }
+
+pub(crate) type LifecycleInbox = Arc<tokio::sync::Mutex<mpsc::Receiver<DirectLifecycleCommand>>>;
 
 #[cfg(test)]
 pub(crate) struct DirectTestControls {
-    pub(crate) commands: tokio::sync::Mutex<mpsc::Receiver<DirectTestCommand>>,
+    pub(crate) commands: LifecycleInbox,
+    pub(crate) playback_sink: Option<Arc<dyn AudioPlaybackSink>>,
     pub(crate) observed: mpsc::UnboundedSender<Value>,
     pub(crate) allow_media: watch::Receiver<bool>,
     pub(crate) allow_edges: watch::Receiver<bool>,
@@ -122,20 +128,13 @@ async fn run_selected(
         state.allow_timeout_watcher = Some(fixture.allow_timeout_watcher.clone());
         state.before_partial = fixture.before_partial.lock().take();
     }
-    let sink = input.sink.clone();
-    let open = async move {
-        match input.endpoint {
-            Some(endpoint) => {
-                tokio::time::timeout(Duration::from_secs(1), Peer::open(endpoint, sink))
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-            }
-            None => None,
-        }
-    };
-    tokio::pin!(open);
-    let mut opening = true;
+    let mut generation = 1;
+    let mut opening = input
+        .endpoint
+        .map(|endpoint| dial_peer(endpoint, input.sink.clone(), generation));
+    let mut reconnect = None;
+    let mut retired_output = None::<Attachment>;
+    let mut unsettled_end = None::<String>;
     let mut peer = None::<Peer>;
     let events = ctx.ptt_handler.get_event_rx();
     let speech_terminal = ctx.speech_handle.subscribe_session_terminal_events();
@@ -266,7 +265,28 @@ async fn run_selected(
             let _ = ctx.audio_capture.on_ptt_release();
             ctx.active_tx_tx.send_replace(ActiveTx::None);
         }
-        if let Some(peer) = &mut peer {
+        if let Some(attachment) = &mut retired_output {
+            attachment.settle_retiring_output(input.sink.as_ref());
+            if !attachment.has_output() {
+                retired_output = None;
+            }
+        }
+        if retired_output.is_none() && opening.is_none() {
+            if let Some(endpoint) = reconnect.take() {
+                generation += 1;
+                opening = Some(dial_peer(endpoint, input.sink.clone(), generation));
+            }
+        }
+        if let Some(peer) = peer.as_mut().filter(|peer| !peer.closed) {
+            if peer.saw_status {
+                if let Some(operation) = unsettled_end.take() {
+                    peer.attachment
+                        .settle_reconnected_end(peer.sink.as_ref(), &operation);
+                }
+            }
+            if !peer.closed {
+                peer.observe_playback();
+            }
             #[cfg(test)]
             let active_epoch = peer.capture.as_ref().map(|capture| capture.press.edge);
             if peer.reap(&input.epochs).is_err() {
@@ -311,25 +331,20 @@ async fn run_selected(
             }
         }
         if peer.as_ref().is_some_and(|peer| peer.closed) {
-            peer = None;
+            let mut old = peer.take().expect("closed peer");
+            if let Some(operation) = old.unsettled_end.take() {
+                unsettled_end = Some(operation);
+            }
+            if old.attachment.has_output() {
+                retired_output = Some(std::mem::replace(
+                    &mut old.attachment,
+                    Attachment::after_handshake(generation),
+                ));
+            }
             deferred = None;
             #[cfg(test)]
             if let Some(controls) = &input.controls {
                 let _ = controls.observed.send(json!({"test_disconnected":true}));
-            }
-        }
-        #[cfg(test)]
-        if let (Some(peer), Some(controls)) = (&mut peer, &input.controls) {
-            // Test-only commands invoke the same attachment owner and writer.
-            // They never select the route or authorize a press.
-            while let Ok(command) = controls.commands.lock().await.try_recv() {
-                match command {
-                    DirectTestCommand::Start => peer.attachment.start(),
-                    DirectTestCommand::End if peer.partial.is_none() => {
-                        peer.attachment.end(input.sink.as_ref());
-                    }
-                    DirectTestCommand::End => peer.close(),
-                }
             }
         }
         #[cfg(test)]
@@ -362,6 +377,43 @@ async fn run_selected(
         let edges_ready = edges_ready && edge_barrier.is_none();
         tokio::select! {
             biased;
+            command = async {
+                match &input.lifecycle {
+                    Some(inbox) => inbox.lock().await.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match command {
+                    Some(DirectLifecycleCommand::End) => {
+                        if let Some(peer) = &mut peer {
+                            peer.end();
+                        }
+                        deferred = None;
+                        ready_fallback = None;
+                        idle_capture = None;
+                    }
+                    Some(DirectLifecycleCommand::Reconnect(endpoint))
+                        if endpoint.ip().is_loopback() && endpoint.port() != 0 =>
+                    {
+                        if let Some(peer) = &mut peer {
+                            peer.close();
+                        }
+                        opening = None;
+                        reconnect = Some(endpoint);
+                        deferred = None;
+                        ready_fallback = None;
+                        idle_capture = None;
+                    }
+                    Some(DirectLifecycleCommand::Reconnect(_)) => {}
+                    #[cfg(test)]
+                    Some(DirectLifecycleCommand::Start) => {
+                        if let Some(peer) = &mut peer {
+                            peer.attachment.start();
+                        }
+                    }
+                    None => input.lifecycle = None,
+                }
+            }
             () = async {
                 #[cfg(test)]
                 if let Some(resume) = &mut edge_barrier {
@@ -376,8 +428,10 @@ async fn run_selected(
                     receive_forced_edge_first = true;
                 }
             }
-            ready = &mut open, if opening => {
-                opening = false;
+            ready = async {
+                opening.as_mut().expect("dialing Rio").await
+            }, if opening.is_some() => {
+                opening = None;
                 peer = ready.map(|mut connection| {
                     connection.operation_floor = ctx.ptt_handler.latest_direct_epoch();
                     connection
@@ -989,6 +1043,22 @@ struct Peer {
     sink: Arc<dyn AudioPlaybackSink>,
     operation_floor: u64,
     held_grant: Option<Value>,
+    saw_status: bool,
+    unsettled_end: Option<String>,
+}
+
+type DialPeer = Pin<Box<dyn Future<Output = Option<Peer>> + Send>>;
+
+fn dial_peer(endpoint: SocketAddr, sink: Arc<dyn AudioPlaybackSink>, generation: u64) -> DialPeer {
+    Box::pin(async move {
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            Peer::open(endpoint, sink, generation),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+    })
 }
 
 enum SocketStep {
@@ -1019,6 +1089,7 @@ impl Peer {
         if self.closed
             || self.lease.is_some()
             || self.capture.is_some()
+            || self.attachment.has_output()
             || epochs.faulted(press.edge)
             || !self.attachment.press(press.clone())
         {
@@ -1068,7 +1139,11 @@ impl Peer {
             })
     }
 
-    async fn open(endpoint: SocketAddr, sink: Arc<dyn AudioPlaybackSink>) -> io::Result<Self> {
+    async fn open(
+        endpoint: SocketAddr,
+        sink: Arc<dyn AudioPlaybackSink>,
+        generation: u64,
+    ) -> io::Result<Self> {
         let mut socket = Framed::connect(endpoint).await?;
         socket
             .send(&json!({"type":"hello","request_id":1,"version":3}))
@@ -1087,7 +1162,7 @@ impl Peer {
             .await?;
         let mut peer = Self {
             socket,
-            attachment: Attachment::after_handshake(1),
+            attachment: Attachment::after_handshake(generation),
             lease: None,
             capture: None,
             partial: None,
@@ -1097,12 +1172,15 @@ impl Peer {
             sink,
             operation_floor: 0,
             held_grant: None,
+            saw_status: false,
+            unsettled_end: None,
         };
         loop {
             let message = peer.socket.read().await?;
             peer.attachment
                 .receive(peer.sink.as_ref(), peer.attachment.generation(), &message)
                 .map_err(io::Error::other)?;
+            peer.saw_status |= message["type"] == "status";
             if message["type"] == "reply" && message["request_id"] == 2 {
                 return if message["result"] == "ok" {
                     Ok(peer)
@@ -1172,6 +1250,7 @@ impl Peer {
             press,
             tagged: TaggedCapture::new(edge.id, producer),
         });
+        self.attachment.interrupt_output(self.sink.as_ref());
     }
 
     fn edge(&mut self, edge: &DirectEdge) {
@@ -1266,6 +1345,7 @@ impl Peer {
                 self.attachment
                     .receive(self.sink.as_ref(), self.attachment.generation(), &message)
                     .map_err(io::Error::other)?;
+                self.saw_status |= message["type"] == "status";
                 if previous.as_deref() != self.attachment.operation() {
                     // Presses already accepted by the physical handler remain
                     // attached to the previous gate, even if still queued.
@@ -1359,9 +1439,45 @@ impl Peer {
         }
     }
 
+    fn observe_playback(&mut self) {
+        self.attachment.settle_retiring_output(self.sink.as_ref());
+        let Some((fact, route_id, expected)) = self.attachment.drain_ticket() else {
+            return;
+        };
+        if self
+            .sink
+            .route()
+            .is_some_and(|route| route.healthy && route.trusted && route.id == route_id)
+            && self
+                .sink
+                .terminal_snapshot(fact.owner)
+                .is_some_and(|snapshot| {
+                    snapshot.outcome == crate::runtime::AudioTerminal::Drained
+                        && snapshot.checkpoint == Some(expected)
+                })
+        {
+            self.attachment.observe_drain(self.sink.as_ref(), &fact);
+        }
+    }
+
+    fn end(&mut self) {
+        self.attachment.end(self.sink.as_ref());
+        self.capture = None;
+        self.lease = None;
+        self.held_grant = None;
+        if self
+            .partial
+            .as_ref()
+            .is_some_and(|partial| self.attachment.outgoing_front() != Some(&partial.frame))
+        {
+            self.close();
+        }
+    }
+
     fn close(&mut self) {
         if !self.closed {
             self.closed = true;
+            self.unsettled_end = self.attachment.take_unsettled_end();
             self.attachment.detach(self.sink.as_ref());
         }
     }

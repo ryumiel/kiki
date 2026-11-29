@@ -391,13 +391,16 @@ pub(super) fn validate_resources(
     network.ok_or_else(|| HeadlessStartupError::Configuration("unavailable".into()))
 }
 
+#[cfg(all(test, windows, feature = "audio-hardware"))]
+mod voice_lifecycle_tests;
+
 #[cfg(all(test, windows))]
 pub(crate) mod windows_tests {
     use super::*;
     use kiki_core::paths::AppMode;
 
     #[cfg(feature = "audio-hardware")]
-    async fn direct_runtime_host() -> (tempfile::TempDir, IntegrationHost) {
+    pub(super) async fn direct_runtime_host() -> (tempfile::TempDir, IntegrationHost) {
         let temp = crate::configuration::test_fixture::storage_test_directory();
         let root = temp.path().join("Kiki");
         let paths = AppPaths {
@@ -437,7 +440,7 @@ pub(crate) mod windows_tests {
     }
 
     #[cfg(feature = "audio-hardware")]
-    fn bind_direct_tx4(handler: &crate::ptt::PttHandler) -> crate::ptt::JoystickButton {
+    pub(super) fn bind_direct_tx4(handler: &crate::ptt::PttHandler) -> crate::ptt::JoystickButton {
         use crate::ptt::{JoystickButton, PttBinding, PttTxSlot};
         let button = JoystickButton {
             device_uuid: Some("direct-tx4".into()),
@@ -496,7 +499,8 @@ pub(crate) mod windows_tests {
                 Some(DirectInputs {
                     endpoint: Some(endpoint),
                     controls: Some(Arc::new(DirectTestControls {
-                        commands: Mutex::new(command_rx),
+                        commands: Arc::new(Mutex::new(command_rx)),
+                        playback_sink: None,
                         observed,
                         allow_edges: media_permission.clone(),
                         allow_packets: media_permission.clone(),
@@ -597,7 +601,8 @@ pub(crate) mod windows_tests {
         let (_allow, allow_media) = tokio::sync::watch::channel(true);
         let (allow_edges, edge_permission) = tokio::sync::watch::channel(true);
         let controls = Arc::new(DirectTestControls {
-            commands: tokio::sync::Mutex::new(command_rx),
+            commands: Arc::new(tokio::sync::Mutex::new(command_rx)),
+            playback_sink: None,
             observed,
             allow_edges: edge_permission,
             allow_packets: allow_media.clone(),
@@ -761,7 +766,8 @@ pub(crate) mod windows_tests {
             cutoff_outcome: parking_lot::Mutex::new(Some(cutoff_outcome)),
         });
         let controls = Arc::new(DirectTestControls {
-            commands: tokio::sync::Mutex::new(command_rx),
+            commands: Arc::new(tokio::sync::Mutex::new(command_rx)),
+            playback_sink: None,
             observed,
             allow_media: allowed.clone(),
             allow_edges: allowed.clone(),
@@ -1154,7 +1160,8 @@ pub(crate) mod windows_tests {
                 Some(DirectInputs {
                     endpoint: Some(endpoint),
                     controls: Some(Arc::new(DirectTestControls {
-                        commands: tokio::sync::Mutex::new(commands),
+                        commands: Arc::new(tokio::sync::Mutex::new(commands)),
+                        playback_sink: None,
                         observed,
                         allow_edges: edges_allowed,
                         allow_packets: packets_allowed,
@@ -1506,24 +1513,48 @@ pub(crate) mod windows_tests {
         while heard_rx.try_recv().is_ok() {}
 
         *outcome.lock().unwrap() = RecognitionOutcome::Error("scripted backend failure".into());
+        let radio_snapshot = wiring.world_model.read().await;
+        let press_context = crate::ptt::event_loop::resolve_press_context_from_model(
+            PttTxSlot::TX1,
+            Some(&radio_snapshot),
+        );
+        assert!(press_context.has_listener);
         handler.on_joystick_button_down(&tx1).unwrap();
+        drop(radio_snapshot);
         let error_epoch = handler.latest_direct_epoch();
         observe(&mut observations, |message| {
             message["test_edge_epoch"] == error_epoch
         })
         .await;
-        samples(&[0.25; 4_800]);
-        timeout(WAIT, heard_rx.recv()).await.unwrap().unwrap();
+        let sessions: Vec<_> = sink
+            .events()
+            .into_iter()
+            .filter_map(|(_, value)| {
+                (value["kind"] == "ptt_session_begin").then(|| value["session_id"].clone())
+            })
+            .collect();
+        assert_eq!(
+            sessions.len(),
+            4,
+            "the scripted Error requires a new radio session"
+        );
+        let error_session = &sessions[3];
+        assert!(!sessions[..3].contains(error_session));
+        samples(&[0.3125; 4_800]);
+        let observed = timeout(WAIT, heard_rx.recv()).await.unwrap().unwrap();
+        let expected = kiki_speech::resampler::resample_24k_to_16k_stateful(
+            &mut kiki_speech::resampler::ResamplerState::new(),
+            &[10_239; 480],
+        );
+        assert_eq!(observed, expected);
         handler.on_joystick_button_up(&tx1);
         samples(&[]);
         timeout(WAIT, async {
-            while sink
-                .events()
-                .iter()
-                .filter(|(_, value)| value["kind"] == "ptt_session_end")
-                .count()
-                < 4
-            {
+            while sink.events().iter().all(|(_, value)| {
+                !(value["kind"] == "ptt_session_end"
+                    && value["session_id"] == *error_session
+                    && value["timed_out"] == false)
+            }) {
                 sleep(Duration::from_millis(1)).await;
             }
         })
@@ -1727,7 +1758,8 @@ pub(crate) mod windows_tests {
                 Some(DirectInputs {
                     endpoint: None,
                     controls: Some(Arc::new(DirectTestControls {
-                        commands: tokio::sync::Mutex::new(command_rx),
+                        commands: Arc::new(tokio::sync::Mutex::new(command_rx)),
+                        playback_sink: None,
                         observed,
                         allow_edges: allow_media.clone(),
                         allow_packets: allow_media.clone(),
@@ -1802,7 +1834,8 @@ pub(crate) mod windows_tests {
         let (allow_packets, packet_permission) = tokio::sync::watch::channel(true);
         let (allow_admission, admission_permission) = tokio::sync::watch::channel(true);
         let controls = Arc::new(DirectTestControls {
-            commands: Mutex::new(command_rx),
+            commands: Arc::new(Mutex::new(command_rx)),
+            playback_sink: None,
             observed,
             allow_edges: tokio::sync::watch::channel(true).1,
             allow_packets: packet_permission,

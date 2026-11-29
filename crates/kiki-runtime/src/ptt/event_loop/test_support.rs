@@ -228,29 +228,56 @@ impl Drop for KeylessPeer {
 pub(crate) fn start_keyless_peer() -> Option<(KeylessPeer, std::net::SocketAddr)> {
     use std::io::BufRead;
     use std::process::{Command, Stdio};
-    let executable = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug/kiki-rio-820-fixture.exe");
+    let executable = match std::env::var_os("KIKI_TEST_KEYLESS_RIO") {
+        Some(path) => {
+            let path = std::path::PathBuf::from(path);
+            assert!(
+                path.is_file(),
+                "configured keyless Rio is missing: {}",
+                path.display()
+            );
+            path
+        }
+        None => std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/debug/kiki-rio-820-fixture.exe"),
+    };
     if !executable.exists() {
         eprintln!("SKIP: keyless Go fixture executable absent");
         return None;
     }
+    eprintln!("keyless Rio fixture: {}", executable.display());
     let mut child = KeylessPeer(
-        Command::new(executable)
+        Command::new(&executable)
             .args(["-provider", "deterministic", "-listen", "127.0.0.1:0"])
             .stdout(Stdio::piped())
             .spawn()
             .unwrap(),
     );
-    let mut address = String::new();
-    std::io::BufReader::new(child.0.stdout.take().unwrap())
-        .read_line(&mut address)
-        .unwrap();
-    let address = address
+    let stdout = child.0.stdout.take().expect("keyless Rio stdout");
+    let (ready, announcement) = std::sync::mpsc::sync_channel(1);
+    let reader = std::thread::spawn(move || {
+        let mut line = String::new();
+        let result = std::io::BufReader::new(stdout)
+            .read_line(&mut line)
+            .map(|_| line);
+        let _ = ready.send(result);
+    });
+    let line = match announcement.recv_timeout(std::time::Duration::from_secs(5)) {
+        Ok(Ok(line)) => line,
+        result => {
+            drop(child);
+            let _ = reader.join();
+            panic!("keyless Rio failed before announcing readiness: {result:?}");
+        }
+    };
+    reader.join().expect("keyless Rio readiness reader");
+    let address: std::net::SocketAddr = line
         .trim()
         .strip_prefix("Kiki Rio v3 listening on ")
-        .unwrap()
+        .unwrap_or_else(|| panic!("invalid keyless Rio readiness: {line:?}"))
         .parse()
-        .unwrap();
+        .expect("numeric keyless Rio address");
+    assert!(address.ip().is_loopback() && address.port() != 0);
     Some((child, address))
 }
 

@@ -58,6 +58,8 @@ impl WriterFixture {
                 sink: Arc::new(crate::audio::MixerHandle::new(writer)),
                 operation_floor: 0,
                 held_grant: None,
+                saw_status: true,
+                unsettled_end: None,
             },
             receiver: BufReader::new(receiver),
             handler,

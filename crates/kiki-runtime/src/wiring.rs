@@ -2053,16 +2053,31 @@ impl RuntimeWiring {
                                     ))
                                 })),
                             )?;
+                            let sink: Arc<dyn crate::runtime::AudioPlaybackSink> =
+                                self.mixer_handle.clone();
+                            #[cfg(test)]
+                            let sink = inputs
+                                .controls
+                                .as_ref()
+                                .and_then(|controls| controls.playback_sink.clone())
+                                .unwrap_or(sink);
                             Some(crate::ptt::event_loop::DirectDesktopInput {
                                 endpoint: inputs.loopback_endpoint(),
                                 epochs,
                                 packets,
                                 edges,
-                                sink: self.mixer_handle.clone(),
+                                sink,
                                 admission: audio.admission(),
                                 capture: self.audio_capture.clone(),
                                 local_start,
                                 fallback,
+                                #[cfg(test)]
+                                lifecycle: inputs
+                                    .controls
+                                    .as_ref()
+                                    .map(|controls| controls.commands.clone()),
+                                #[cfg(not(test))]
+                                lifecycle: None,
                                 #[cfg(test)]
                                 controls: inputs.controls.clone(),
                             })
