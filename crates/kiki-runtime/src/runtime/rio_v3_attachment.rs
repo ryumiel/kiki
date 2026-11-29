@@ -2147,9 +2147,11 @@ mod review_queued_end_orders {
         let start = old_peer.read().await.unwrap();
         assert_eq!(start["type"], "start");
 
+        attachment.outgoing.push(json!({"type":"heartbeat"}));
         attachment.end(&sink);
-        assert!(attachment.outgoing[0]["operation_id"].is_null());
-        assert_eq!(attachment.outgoing[0]["type"], "end");
+        assert_eq!(attachment.outgoing[0]["type"], "heartbeat");
+        assert_eq!(attachment.outgoing[1]["type"], "end");
+        assert!(attachment.outgoing[1]["operation_id"].is_null());
 
         old_peer
             .send(&json!({
@@ -2180,6 +2182,7 @@ mod review_queued_end_orders {
             failure.is_err(),
             "injected old write must fail deterministically"
         );
+        assert_eq!(failure.unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
         assert_eq!(attachment.generation, 2);
         assert!(attachment.end_after_reconnect);
 
@@ -2236,6 +2239,9 @@ mod review_queued_end_orders {
         assert_eq!(frame["type"], "end");
         assert_eq!(frame["operation_id"], A);
         assert!(attachment.outgoing.is_empty());
+        assert!(tokio::time::timeout(Duration::from_millis(25), peer.read())
+            .await
+            .is_err());
     }
 
     #[tokio::test]
