@@ -1781,6 +1781,51 @@ async fn keyless_handshake_failure_reports_stage_and_child_status() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keyless_fixture_children_have_independent_listeners() {
+    async fn attach(rio: &mut KeylessPeer) -> Framed {
+        let mut peer = Framed::connect(rio.endpoint()).await.unwrap();
+        send(
+            &mut peer,
+            json!({"type":"hello","request_id":1,"version":3}),
+        )
+        .await;
+        assert_eq!(next(&mut peer).await["type"], "hello_reply");
+        assert_eq!(next(&mut peer).await["type"], "status");
+        send(
+            &mut peer,
+            json!({"type":"media_ready","request_id":2,"ready":true}),
+        )
+        .await;
+        let reply = next(&mut peer).await;
+        assert_eq!(reply["request_id"], 2);
+        assert_eq!(reply["result"], "ok");
+        assert_eq!(next(&mut peer).await["type"], "status");
+        rio.require_running()
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        peer
+    }
+
+    let Some(mut first) = start_keyless_peer() else {
+        return;
+    };
+    let mut second = start_keyless_peer().expect("same configured keyless fixture");
+    assert_ne!(first.endpoint(), second.endpoint());
+    let mut first_socket = attach(&mut first).await;
+    let mut second_socket = attach(&mut second).await;
+
+    drop(first);
+    assert!(timeout(WAIT, first_socket.read()).await.unwrap().is_err());
+    send(&mut second_socket, json!({"type":"start","request_id":3})).await;
+    let reply = next(&mut second_socket).await;
+    assert_eq!(reply["request_id"], 3);
+    assert_eq!(reply["result"], "ok");
+    assert!(reply["operation_id"].is_string());
+    second
+        .require_running()
+        .unwrap_or_else(|failure| panic!("{failure}"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guarded_integration_radio_miss_round_trips_through_keyless_rio() {
     let Some(mut rio) = start_keyless_peer() else {
         return;

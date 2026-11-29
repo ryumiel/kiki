@@ -11,13 +11,22 @@ cargo check -p kiki-runtime --no-default-features
 
 ## Windows Rio v3 Keyless Verification
 
-Use an explicit deterministic Rio executable for the three Windows Integration
-cases. An invalid configured path fails the run. Keep the ordinary two-thread
-test grouping when checking startup or connection readiness.
+Build the keyless Go test executable from a clean source tree containing the
+selected Rio base and the fixture test. Each child binds its own loopback
+listener and runs the existing deterministic Go test server. This exercises
+the voice transport. Product CLI lifecycle verification has its own gate.
+
+Set the fixture path explicitly for the three Windows Integration cases. An
+invalid configured path fails the run. Use the two-thread grouping for
+connection readiness and transport verification.
 
 ```powershell
-$env:KIKI_TEST_KEYLESS_RIO = (Resolve-Path -LiteralPath 'C:\path\to\kiki-rio.exe' -ErrorAction Stop).Path
+$fixture = Join-Path $env:TEMP 'kiki-rio-keyless.test.exe'
+go -C kiki-rio test -tags kiki_keyless_fixture -c -o $fixture ./cmd/kiki-rio
+if ($LASTEXITCODE) { throw 'Could not build the keyless Rio fixture' }
+$env:KIKI_TEST_KEYLESS_RIO = (Resolve-Path -LiteralPath $fixture -ErrorAction Stop).Path
 cargo test -p kiki-runtime --features audio-hardware --lib keyless_rio -- --nocapture --test-threads=2
+cargo test -p kiki-runtime --features audio-hardware --lib keyless_fixture_children_have_independent_listeners
 ```
 
 On readiness failure the harness reports the connection stage, error or

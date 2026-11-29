@@ -237,8 +237,17 @@ impl KeylessPeer {
     }
 
     fn readiness_failure(&mut self, detail: serde_json::Value) -> String {
+        let process = self.child.try_wait();
+        self.format_readiness_failure(detail, process)
+    }
+
+    fn format_readiness_failure(
+        &self,
+        detail: serde_json::Value,
+        status: std::io::Result<Option<std::process::ExitStatus>>,
+    ) -> String {
         let pid = self.child.id();
-        let process = match self.child.try_wait() {
+        let process = match status {
             Ok(None) => serde_json::json!({"status": "running"}),
             Ok(Some(status)) => serde_json::json!({"status": "exited", "code": status.code()}),
             Err(error) => {
@@ -253,6 +262,16 @@ impl KeylessPeer {
                 "child_pid": pid, "child_before_cleanup": process, "handshake": detail,
             })
         )
+    }
+
+    pub(crate) fn require_running(&mut self) -> Result<(), String> {
+        match self.child.try_wait() {
+            Ok(None) => Ok(()),
+            status => Err(self.format_readiness_failure(
+                serde_json::json!({"stage": "media_ready_response", "error": {"kind": "owner_not_running"}}),
+                status,
+            )),
+        }
     }
 
     pub(crate) async fn wait_until_ready(
@@ -274,7 +293,7 @@ impl KeylessPeer {
         })
         .await;
         let detail = match outcome {
-            Ok(Some((true, _))) => return Ok(()),
+            Ok(Some((true, _))) => return self.require_running(),
             Ok(Some((false, detail))) if !detail.is_null() => detail,
             Ok(Some((false, _))) => {
                 serde_json::json!({"stage": "unobserved", "error": {"kind":"unexpected_missing_failure"}})
@@ -315,7 +334,7 @@ pub(crate) fn start_keyless_peer() -> Option<KeylessPeer> {
         }
         None => {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/debug/kiki-rio-820-fixture.exe");
+                .join("../../target/debug/kiki-rio-keyless.test.exe");
             if !path.is_file() {
                 eprintln!("SKIP: optional keyless Go fixture absent; required runs must set KIKI_TEST_KEYLESS_RIO");
                 return None;
@@ -326,7 +345,8 @@ pub(crate) fn start_keyless_peer() -> Option<KeylessPeer> {
     eprintln!("keyless Rio fixture: {}", executable.display());
     let mut child = KeylessPeer::new(
         Command::new(&executable)
-            .args(["-provider", "deterministic", "-listen", "127.0.0.1:0"])
+            .arg("-test.run=^TestKeylessFixtureChild$")
+            .env("KIKI_RIO_TEST_KEYLESS_CHILD", "1")
             .stdout(Stdio::piped())
             .spawn()
             .unwrap(),
