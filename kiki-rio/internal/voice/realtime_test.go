@@ -43,7 +43,12 @@ func newRealtimeFixtureWithConfig(t *testing.T, wrap func(net.Listener) net.List
 	return newRealtimeTransportFixture(t, wrap, afterDial, configure, realtimeTestTransport{})
 }
 
+func newTrainingRealtimeFixtureWithConfig(t *testing.T, wrap func(net.Listener) net.Listener, afterDial func(), configure func(*serviceConfig)) *realtimeFixture {
+	return newRealtimeTransportFixture(t, wrap, afterDial, configure, realtimeTestTransport{training: true})
+}
+
 type realtimeTestTransport struct {
+	training   bool
 	tls        bool
 	timeout    time.Duration
 	wrapSocket func(net.Conn) net.Conn
@@ -110,6 +115,10 @@ func newRealtimeTransportFixture(t *testing.T, wrap func(net.Listener) net.Liste
 			return serveRealtime(ctx, ln, connect, deadline)
 		}
 		cfg := realtimeServiceConfig(connect, deadline)
+		if transport.training {
+			cfg = trainingServiceConfig(cfg.setup, nil)
+			cfg.deadline = deadline
+		}
 		configure(&cfg)
 		return serveVoice(ctx, ln, cfg)
 	})

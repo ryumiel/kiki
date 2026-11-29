@@ -16,6 +16,10 @@ type assistantPart struct {
 }
 
 type providerFact struct {
+	instructor bool
+	direction  *trainingDirectorResult
+	stream     *trainingStreamEvent
+	assessment *trainingAssessmentResult
 	kind       providerFactKind
 	token      uint64
 	response   string
@@ -36,6 +40,11 @@ type providerFactKind uint8
 
 const (
 	factCreated providerFactKind = iota + 1
+	factTrainingDirection
+	factTrainingAssessment
+	factTrainingRecovered
+	factTrainingDraft
+	factTrainingStream
 	factPCM
 	factPartDone
 	factTerminal
@@ -44,6 +53,7 @@ const (
 	factCleared
 	factInputError
 	factPilotFinal
+	factPilotPartial
 	factAssistantItem
 	factHistoryEdited
 	factHistoryRejected
@@ -78,16 +88,17 @@ type providerActionID struct {
 
 type providerAction struct {
 	providerActionID
-	pcm        []byte
-	dispatch   *providerDispatch
-	cutoff     inputCutoff
-	response   string
-	edit       historyEdit
-	probeUntil time.Time
-	probeNow   func() time.Time
-	dcs        *dcsTurn
-	tool       *dcsToolCall
-	toolResult object
+	pcm          []byte
+	instructions string
+	dispatch     *providerDispatch
+	cutoff       inputCutoff
+	response     string
+	edit         historyEdit
+	probeUntil   time.Time
+	probeNow     func() time.Time
+	dcs          *dcsTurn
+	tool         *dcsToolCall
+	toolResult   object
 }
 
 type historyEdit struct {

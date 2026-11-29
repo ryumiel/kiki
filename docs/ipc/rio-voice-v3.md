@@ -5,7 +5,8 @@
 [Shared test vectors](../../contracts/fixtures/rio-voice-v3.json)
 
 This contract governs both clients as they migrate. The standalone service
-accepts General Conversation and explicitly configured OpenAI DCS on loopback.
+accepts General Conversation, explicitly configured OpenAI DCS, and Fallon
+Training on loopback.
 The provider setup and verification scope are documented for
 [Grok Realtime Voice](../../kiki-rio/README.md#grok-realtime-voice) and the
 [OpenAI personal route](../../kiki-rio/README.md#openai-personal-route).
@@ -85,6 +86,25 @@ confirms admission to the owner's queue. The Go service keeps up to 128
 in-flight and settled records in memory and expires settled records after
 60 seconds. General and Training have no Core action route. Integration
 continues to own local recognition and cockpit fast-path handling.
+
+## Training
+
+The standalone Training route uses the fixed Fallon lesson and ignores client
+prompt overrides. Start is silent. Ask for the briefing to begin the drill; help
+or review can leave that brief pending. The Director selects one public speaker
+from the current final input. Rio sends
+the existing final transcripts and output media, with the speaker role on Rio's
+transcript. Private assessment is not sent to the client. See the
+[Training setup and verification](../../kiki-rio/README.md#fallon-training).
+
+The client reports exact completed playback before a prompt can advance the
+scene. On interruption, the client fences old audio and reports its device
+position using the existing interruption messages. Tower speech is local and
+does not edit cloud Instructor history; interrupted Instructor speech follows
+the provider correction path. An interrupted brief or clearance remains
+pending, and an interrupted completion needs a fresh decision. End, loss of a
+required service, or attachment loss ends Training. A reconnect sees idle and
+requires a new Start; Training history is host-local to the ended operation.
 
 ## Provider and client migration requirements
 

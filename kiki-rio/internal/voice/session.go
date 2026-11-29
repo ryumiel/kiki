@@ -28,6 +28,7 @@ type conversation struct {
 }
 type attachment struct {
 	session *conversation
+	mode    string
 
 	start                         func(command, conversation) error
 	end                           func()
@@ -35,6 +36,8 @@ type attachment struct {
 	busy                          func() bool
 	completing                    func() bool
 	deferDrain                    func() bool
+	validateDrain                 func(int) bool
+	onDrain                       func()
 	revoke                        func(bool) error
 	submit                        func(command, []byte) error
 	admit                         func(command)
@@ -43,7 +46,6 @@ type attachment struct {
 	coreStatus                    func() string
 	reportedCore                  string
 	outcomes                      func(command) object
-	mode                          string
 	stage                         func([]byte)
 	discard                       func()
 	interrupt                     func(command) (bool, error)
@@ -72,7 +74,11 @@ func (a *attachment) status(reason string) error {
 	if a.statusHeld != nil && a.statusHeld() {
 		return nil
 	}
-	m := object{"type": "status", "mode": a.mode, "core": "not_applicable", "provider": "unavailable", "operation_id": a.id(), "input_active": a.input != 0, "output_active": a.output != 0, "reason": reason}
+	mode := a.mode
+	if mode == "" {
+		mode = "general"
+	}
+	m := object{"type": "status", "mode": mode, "core": "not_applicable", "provider": "unavailable", "operation_id": a.id(), "input_active": a.input != 0, "output_active": a.output != 0, "reason": reason}
 	if a.dcs != nil {
 		a.reportedCore = a.coreStatus()
 		m["core"] = a.reportedCore
@@ -113,7 +119,11 @@ func (a *attachment) handle(c command) error {
 			return errWire
 		}
 		a.hello = true
-		if err := a.send(object{"type": "hello_reply", "request_id": m["request_id"], "version": wireVersion, "result": "ok", "mode": a.mode, "reason": "version_accepted"}); err != nil {
+		mode := a.mode
+		if mode == "" {
+			mode = "general"
+		}
+		if err := a.send(object{"type": "hello_reply", "request_id": m["request_id"], "version": wireVersion, "result": "ok", "mode": mode, "reason": "version_accepted"}); err != nil {
 			return err
 		}
 		return a.status("connected")
@@ -251,6 +261,9 @@ func (a *attachment) handle(c command) error {
 			if n != a.outputSamples || (a.completing != nil && a.completing()) {
 				return errWire
 			}
+			if a.validateDrain != nil && !a.validateDrain(n) {
+				return errWire
+			}
 			if a.deferDrain != nil && a.deferDrain() {
 				return nil
 			}
@@ -266,6 +279,9 @@ func (a *attachment) handle(c command) error {
 	return errWire
 }
 func (a *attachment) completePlayback() error {
+	if a.onDrain != nil {
+		a.onDrain()
+	}
 	a.output = 0
 	a.outputSamples = 0
 	a.played = 0

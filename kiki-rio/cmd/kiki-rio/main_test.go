@@ -179,7 +179,6 @@ func TestCommandRejectsUnknownProviderAndNonLoopback(t *testing.T) {
 		}
 	}
 }
-
 func TestCommandDCSRejectsUnsupportedProviderBeforeLookup(t *testing.T) {
 	for _, args := range [][]string{{"-dcs"}, {"-provider", "grok", "-dcs"}} {
 		if err := runTest(context.Background(), args, io.Discard, io.Discard, func(key string) string {
@@ -247,7 +246,12 @@ func TestManagedStartDoesNotChangeProviderContract(t *testing.T) {
 		io.Discard, io.Discard, lookup, nil, nil, launch); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"start", "-provider", "openai"}, {"start", "-provider", "grok"}, {"_serve", "-provider", "openai", "-dcs"}} {
+	for _, args := range [][]string{
+		{"start", "-provider", "openai"},
+		{"start", "-provider", "grok"},
+		{"start", "-provider", "openai", "-mode", "training"},
+		{"_serve", "-provider", "openai", "-dcs"},
+	} {
 		if err := run(t.Context(), args, strings.NewReader(""), io.Discard, io.Discard, lookup, nil, nil, launch); err == nil || !strings.Contains(err.Error(), "supports the deterministic provider") {
 			t.Fatalf("%v unexpectedly entered a managed live route: %v", args, err)
 		}
@@ -301,5 +305,13 @@ func TestStopRequiresCompletePreviewBeforeReadingConfirmation(t *testing.T) {
 				t.Fatalf("incomplete preview consumed confirmation or allowed Stop: confirmed=%v, error=%v, unread=%d", ok, err, answer.Len())
 			}
 		})
+	}
+}
+
+func TestCommandTrainingRequiresOpenAI(t *testing.T) {
+	for _, args := range [][]string{{"-mode", "training"}, {"-mode", "unknown"}, {"-mode", "training", "-provider", "openai", "-dcs"}} {
+		if err := runTest(t.Context(), args, io.Discard, io.Discard, func(string) string { return "" }, nil, nil); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
 	}
 }

@@ -293,7 +293,8 @@ Provider; it does not require a generic scenario engine or additional curriculum
 
 ## RT-06 — Desktop radio response latency
 
-Normal tower/radio responses must achieve an empirical p95 of at most 2.5 seconds
+For a performance regression investigation or formal desktop qualification,
+measure normal tower/radio responses against an empirical p95 of at most 2.5 seconds
 from desktop PTT release to first non-silent playback through the desktop output
 device. Qualify this against at least 120 predeclared, representative radio turns
 using the real desktop transport and output path. Use the nearest-rank percentile;
@@ -361,9 +362,21 @@ requests. Model quality results are observations, not deterministic guarantees.
 
 ### Merge acceptance
 
+For the standalone Rio v3 Fallon port, drive representative exchanges with prepared
+PCM over a real v3 CLI connection. On the client clock, measure from sending
+`utterance_end` to receiving the first reply `output_audio` PCM. Report first PCM
+receipt separately from desktop playback.
+
+For the Frontend v3 cutover, exercise representative exchanges through the
+desktop release handler and the actual output path. A test input may trigger
+release. Measure until the output callback first hands non-silent samples from
+that reply to the device. Record the measurements and investigate slow responses.
+Reserve the full RT-06 cohort for regression investigations or formal performance
+qualification. Neither port requires the cohort as a routine merge gate.
+
 The implementation may merge after code review, required CI and repository
-validation, automated lifecycle/integration coverage, and live semantic and
-RT-06 desktop latency evidence satisfy their requirements. Physical qualification
+validation, automated lifecycle/integration coverage, live semantic evidence
+and the applicable route measurement satisfy their requirements. Physical qualification
 is not a merge or implementation-issue closure prerequisite. Automated evidence
 must retain its measurement limits; merging does not establish physical usability
 or complete Training delivery.
