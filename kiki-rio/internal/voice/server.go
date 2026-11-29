@@ -148,6 +148,7 @@ type voiceAttachment struct {
 	managedMu              sync.Mutex
 	managedClosed          bool
 	managedAdmitted        bool
+	managedHello           chan struct{}
 }
 
 type acceptedPeer struct{ net.Conn }
@@ -516,6 +517,9 @@ func (s *voiceService) attach(conn net.Conn) {
 		return
 	}
 	p := &voiceAttachment{conn: conn, out: make(chan deliveryItem, deliveryQueueSize), epoch: &deliveryEpoch{}}
+	if s.config.lifecycle != nil && s.config.lifecycle.Admit != nil {
+		p.managedHello = make(chan struct{}, 1)
+	}
 	p.attachment = &attachment{
 		session:    &s.state,
 		dcs:        s.config.dcs,
@@ -555,7 +559,22 @@ func (s *voiceService) attach(conn net.Conn) {
 		s.operation.dcsActions = false
 	}
 	s.launch(func() {
-		err := readVoiceCommands(conn, func(c command) bool { return s.post(s.ctx, readCommand{p, c}) })
+		err := readVoiceCommands(conn, func(c command) bool {
+			if !s.post(s.ctx, readCommand{p, c}) {
+				return false
+			}
+			if p.managedHello != nil && c.kind == "hello" {
+				// The managed writer owns admission. Park only the reader so
+				// queued commands cannot affect the conversation before it.
+				select {
+				case _, admitted := <-p.managedHello:
+					return admitted
+				case <-s.ctx.Done():
+					return false
+				}
+			}
+			return true
+		})
 		s.post(s.ctx, readEnd{p, err})
 	})
 	s.launch(func() {
@@ -659,6 +678,7 @@ func (s *voiceService) writeDeliveryMessage(p *voiceAttachment, message object) 
 		return err
 	}
 	p.managedAdmitted = true
+	p.managedHello <- struct{}{}
 	return nil
 }
 
@@ -695,6 +715,9 @@ func (s *voiceService) detach(p *voiceAttachment) {
 	if lifecycle := s.config.lifecycle; lifecycle != nil {
 		p.managedMu.Lock()
 		p.managedClosed = true
+		if p.managedHello != nil {
+			close(p.managedHello)
+		}
 		if p.managedAdmitted && lifecycle.Detach != nil {
 			lifecycle.Detach()
 		}

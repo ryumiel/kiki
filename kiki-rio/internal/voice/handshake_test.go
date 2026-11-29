@@ -200,3 +200,61 @@ func TestManagedHelloRegistersOnlyAdmittedWriter(t *testing.T) {
 		}
 	})
 }
+
+func TestFailedManagedHelloDiscardsPipelinedCommands(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		listener := &pipeListener{conn: make(chan net.Conn, 1), closed: make(chan struct{})}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		admitting := make(chan struct{})
+		reject := make(chan struct{})
+		var attempts atomic.Int32
+		go func() {
+			done <- ServeManaged(ctx, listener, DeterministicReply, Lifecycle{
+				Admit: func(reply func() error) error {
+					if attempts.Add(1) != 1 {
+						return reply()
+					}
+					close(admitting)
+					select {
+					case <-reject:
+						return errors.New("injected hello failure")
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				},
+			})
+		}()
+		defer func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}()
+		server, client := net.Pipe()
+		defer client.Close()
+		listener.conn <- server
+		// One write makes the entire sequence available while hello is pending.
+		pipeline := `{"type":"hello","request_id":1,"version":3}` + "\n" +
+			`{"type":"media_ready","request_id":2,"ready":true}` + "\n" +
+			`{"type":"start","request_id":3}` + "\n"
+		if _, err := io.WriteString(client, pipeline); err != nil {
+			t.Fatal(err)
+		}
+		<-admitting
+		synctest.Wait()
+		close(reject)
+		if _, err := client.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Fatalf("failed hello left the attachment open: %v", err)
+		}
+		synctest.Wait()
+
+		server, reopened := net.Pipe()
+		defer reopened.Close()
+		listener.conn <- server
+		p := peer{t, reopened, bufio.NewReaderSize(reopened, maxLine)}
+		p.send(object{"type": "hello", "request_id": 1, "version": 3})
+		p.read("hello_reply")
+		p.status(nil, false, false)
+	})
+}
