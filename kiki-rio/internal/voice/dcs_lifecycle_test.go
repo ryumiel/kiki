@@ -704,6 +704,7 @@ func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 		announced        string
 		completedReplay  bool
 		conflictingPilot bool
+		conflictingTool  bool
 	}{
 		{name: "empty_retired_output", output: []object{}},
 		{name: "completed_response_replay", completedReplay: true, output: []object{}},
@@ -721,15 +722,20 @@ func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 			"content": []object{{"type": "output_text", "text": "Conflicting item"}},
 		}}},
 		{name: "omitted_announced_item", reject: true, announced: "omitted-text", output: []object{}},
+		{name: "completed_text_after_seat_retirement", retired: "obsolete-completed-text", output: []object{{
+			"id": "obsolete-completed-text", "type": "message", "role": "assistant", "status": "completed",
+			"content": []object{{"type": "output_text", "text": "Outdated answer"}},
+		}}},
 		{name: "live_current_action", live: true},
 		{name: "prior_action_result_as_pilot", live: true, conflictingPilot: true},
+		{name: "wrong_completed_tool_identity", live: true, conflictingTool: true},
 	}
 	for _, scenario := range scenarios {
 		t.Run(scenario.name, func(t *testing.T) {
 			var toolRequests atomic.Int32
 			core := newLifecycleFixture(t, &toolRequests)
 			var wantDispatches int32
-			if scenario.live {
+			if scenario.live && !scenario.conflictingTool {
 				wantDispatches = 1
 			}
 			defer func() {
@@ -752,7 +758,18 @@ func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 			next := dcsTestTurn(f, p, op, 6, 2, nil)
 			token := next["metadata"].(object)["turn"].(string)
 			if scenario.live {
-				proposeDCSTool(f, token, "live", "execute_comm", `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`)
+				const args = `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`
+				if scenario.conflictingTool {
+					f.provider(responseCreated("first-live", token))
+					terminal := dcsToolTerminal("live", "execute_comm", args)
+					terminal["response"].(object)["metadata"] = object{"turn": "999"}
+					f.provider(terminal)
+					if status := p.read("status"); status["operation_id"] != nil || status["reason"] != "provider_lost" {
+						t.Fatalf("conflicting completed tool identity was accepted: %v", status)
+					}
+					return
+				}
+				proposeDCSTool(f, token, "live", "execute_comm", args)
 				outcome := p.read("outcome")["record"].(object)
 				result := settleDCSTool(f, p, op, "live", "Core confirmed the request.")
 				if outcome["operation_id"] != op || outcome["result"] != "executed" || outcome["trace_id"] == "" || result["trace_id"] != outcome["trace_id"] {
@@ -783,7 +800,11 @@ func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 				t.Fatalf("unexpected provider cancellation: %v", stop)
 			}
 			f.provider(object{"type": "response.done", "response": object{"id": "unrelated-response", "status": "cancelled", "output": []object{{"id": "unrelated-item", "type": "message", "role": "assistant"}}}})
-			f.provider(object{"type": "response.done", "response": object{"id": "unanswered-response", "status": "cancelled", "output": scenario.output}})
+			terminalStatus := "cancelled"
+			if scenario.name == "completed_text_after_seat_retirement" {
+				terminalStatus = "completed"
+			}
+			f.provider(object{"type": "response.done", "response": object{"id": "unanswered-response", "status": terminalStatus, "output": scenario.output}})
 			if scenario.name == "partial_assistant_text" {
 				// The terminal response is already settled. Its replay cannot
 				// acquire ownership of the successor's actual pilot item.
@@ -847,6 +868,10 @@ func TestDCSCompletedTerminalAllowsExactLateAudioClosure(t *testing.T) {
 		"id": "assistant-" + response, "type": "message", "role": "assistant", "status": "completed",
 		"content": []object{{"type": "output_audio", "transcript": "Completed audio"}},
 	}}}})
+	f.provider(object{"type": "error", "error": object{"event_id": "rio-" + create["metadata"].(object)["turn"].(string)}})
+	wrongPart := responsePartDone(response)
+	wrongPart["item_id"] = "unrelated-audio"
+	f.provider(wrongPart)
 	f.provider(responsePartDone(response))
 	if transcript := p.read("transcript"); transcript["text"] != "Completed audio" {
 		t.Fatalf("completed response lost exact late audio closure: %v", transcript)
@@ -858,7 +883,29 @@ func TestDCSCompletedTerminalAllowsExactLateAudioClosure(t *testing.T) {
 	finishDCSNoTool(f, p, op, next, "same-discussion")
 }
 
+func TestDCSExactCreateErrorBeforeTerminalWins(t *testing.T) {
+	core := newLifecycleFixture(t)
+	f, p, op := lifecycleVoice(t, core.route, nil)
+	create := dcsTestTurn(f, p, op, 4, 1, nil)
+	token := create["metadata"].(object)["turn"].(string)
+	f.provider(responseCreated("error-first", token))
+	f.provider(object{"type": "error", "error": object{"event_id": "rio-" + token}})
+	// The provider socket can already be closed after the error wins.
+	_ = writeRealtime(f.ctx, f.wire, object{"type": "response.done",
+		"response": object{"id": "error-first", "status": "completed", "output": []object{}}})
+	if status := p.read("status"); status["operation_id"] != nil || status["reason"] != "provider_lost" {
+		t.Fatalf("valid terminal displaced the first exact create error: %v", status)
+	}
+}
+
 func assertCancelledItemsBeforeCommit(f *realtimeFixture, p peer, op any, pilotItem, assistantItem string) {
+	f.t.Helper()
+	assertDCSHistoryBeforeCommit(f, p, op,
+		historyEdit{kind: providerDelete, part: assistantPart{item: pilotItem}},
+		historyEdit{kind: providerDelete, part: assistantPart{item: assistantItem}})
+}
+
+func assertDCSHistoryBeforeCommit(f *realtimeFixture, p peer, op any, edits ...historyEdit) {
 	f.t.Helper()
 	p.send(object{"type": "utterance_start", "request_id": 8, "operation_id": op, "utterance_id": 3, "interruption": object{"kind": "none"}})
 	p.reply(8)
@@ -867,21 +914,37 @@ func assertCancelledItemsBeforeCommit(f *realtimeFixture, p peer, op any, pilotI
 	sendInputFrame(p, op, 3, 0, pcm)
 	endInput(p, op, 9, 3, len(pcm)/2)
 	f.wsCommand("input_audio_buffer.append")
-	pending := map[string]bool{pilotItem: true, assistantItem: true}
+	pending := make(map[string]historyEdit)
+	for _, edit := range edits {
+		pending[edit.part.item] = edit
+	}
 	for {
 		select {
 		case next := <-f.commands:
 			switch next["type"] {
-			case "conversation.item.delete":
+			case "conversation.item.delete", "conversation.item.truncate":
 				item, _ := next["item_id"].(string)
-				if !pending[item] {
-					f.t.Fatalf("unexpected provider history removal %q", item)
+				edit, expected := pending[item]
+				if !expected {
+					f.t.Fatalf("unexpected provider history write: %v", next)
 				}
 				delete(pending, item)
-				f.provider(object{"type": "conversation.item.deleted", "item_id": "unrelated-item"})
+				ack := object{"type": "conversation.item.deleted", "item_id": item}
+				wrong := object{"type": "conversation.item.deleted", "item_id": "unrelated-item"}
+				if edit.kind == providerTruncate {
+					if next["type"] != "conversation.item.truncate" || next["content_index"] != float64(edit.part.index) ||
+						next["audio_end_ms"] != float64(edit.endMS) {
+						f.t.Fatalf("unexpected heard prefix edit: %v", next)
+					}
+					ack = object{"type": "conversation.item.truncated", "item_id": item, "content_index": edit.part.index, "audio_end_ms": edit.endMS}
+					wrong = object{"type": "conversation.item.truncated", "item_id": item, "content_index": edit.part.index, "audio_end_ms": edit.endMS + 1}
+				} else if next["type"] != "conversation.item.delete" {
+					f.t.Fatalf("unexpected deletion: %v", next)
+				}
+				f.provider(wrong)
 				f.wsBarrier()
 				f.noCreate()
-				f.provider(object{"type": "conversation.item.deleted", "item_id": item})
+				f.provider(ack)
 			case "session.update":
 			case "input_audio_buffer.commit":
 				f.provider(f.committed("pilot-3"))
@@ -898,5 +961,71 @@ func assertCancelledItemsBeforeCommit(f *realtimeFixture, p peer, op any, pilotI
 		case <-f.ctx.Done():
 			f.t.Fatalf("next commit unavailable, awaited history removals: %v", pending)
 		}
+	}
+}
+
+func TestDCSRetiredSeatCorrectsAudioHistory(t *testing.T) {
+	t.Run("unplayed", func(t *testing.T) { exerciseDCSRetiredAudio(t, 0, false) })
+	t.Run("heard_prefix", func(t *testing.T) { exerciseDCSRetiredAudio(t, 48, false) })
+	t.Run("normal_output_already_published", func(t *testing.T) { exerciseDCSRetiredAudio(t, 0, true) })
+}
+
+func exerciseDCSRetiredAudio(t *testing.T, played int, complete bool) {
+	t.Helper()
+	core := newLifecycleFixture(t)
+	f, p, op := lifecycleVoice(t, core.route, nil)
+	first := dcsTestTurn(f, p, op, 4, 1, nil)
+	finishDCSNoTool(f, p, op, first, "completed-discussion")
+	next := dcsTestTurn(f, p, op, 6, 2, nil)
+	const response = "seat-crossing-response"
+	assistant := "assistant-" + response
+	f.provider(responseCreated(response, next["metadata"].(object)["turn"].(string)))
+	f.provider(responsePCM(response, testPCM(96, 3)))
+	p.status(op, false, true)
+	output := p.read("output_audio")
+	if played != 0 {
+		p.send(object{"type": "playback", "state": "playing", "operation_id": op,
+			"output_id": output["output_id"], "played_samples": played})
+		p.status(op, false, true)
+	}
+	outputItem := object{"id": assistant, "type": "message", "role": "assistant", "status": "incomplete",
+		"content": []object{{"type": "output_audio", "transcript": "Old-seat speech"}}}
+	if complete {
+		outputItem["status"] = "completed"
+		f.provider(responsePartDone(response))
+		f.provider(object{"type": "response.done", "response": object{"id": response, "status": "completed", "output": []object{outputItem}}})
+		p.read("transcript")
+		p.read("output_done")
+	}
+	f.wsBarrier()
+	select {
+	case disconnect := <-core.streams:
+		core.seat.Store(true)
+		disconnect()
+	case <-f.ctx.Done():
+		t.Fatal("context stream unavailable")
+	}
+	if !complete {
+		p.read("output_abort")
+	}
+	if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
+		t.Fatalf("seat change did not preserve discussion: %v", status)
+	}
+	if !complete {
+		if stop := f.wsCommand("response.cancel"); stop["response_id"] != response {
+			t.Fatalf("unexpected provider cancellation: %v", stop)
+		}
+		f.provider(object{"type": "response.done", "response": object{"id": response, "status": "cancelled", "output": []object{outputItem}}})
+	}
+	if status := p.read("status"); status["operation_id"] != op || status["reason"] != "core_health_changed" || status["core"] != "ready" {
+		t.Fatalf("seat did not resynchronize: %v", status)
+	}
+	switch {
+	case complete:
+		assertDCSHistoryBeforeCommit(f, p, op)
+	case played > 0:
+		assertDCSHistoryBeforeCommit(f, p, op, historyEdit{kind: providerTruncate, part: assistantPart{item: assistant}, endMS: played / 24})
+	default:
+		assertCancelledItemsBeforeCommit(f, p, op, "pilot-2", assistant)
 	}
 }

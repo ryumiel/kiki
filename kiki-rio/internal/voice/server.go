@@ -210,6 +210,8 @@ type generation struct {
 	dcsInputItem                 string
 	dcsUnanswered                bool
 	dcsContextRetired            bool
+	dcsPlayed                    int
+	dcsTerminalItems             []string
 	reply                        *command
 	token                        uint64
 	origin                       *voiceAttachment
@@ -629,9 +631,16 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 		g.dcs.retire()
 		// A provider create write alone does not make an acknowledged
 		// utterance part of completed discussion. A sent Core action does.
-		if g.part.item == "" && !g.dcs.dispatch.started() {
+		unanswered := g.part.item == ""
+		if g.dcsContextRetired {
+			unanswered = g.dcsPlayed == 0
+		}
+		if unanswered && !g.dcs.dispatch.started() {
 			s.rememberRetiredDCSItem(g.dcsInputItem)
 			g.dcsUnanswered = true
+		}
+		if g.dcsContextRetired && g.terminal {
+			s.correctRetiredDCSHistory(g, g.dcsTerminalItems)
 		}
 	}
 	unsent := g.createDispatch != nil && g.createDispatch.cancel()
@@ -1214,6 +1223,18 @@ func (s *voiceService) rememberRetiredDCSItem(item string) {
 	}
 }
 
+func (s *voiceService) correctRetiredDCSHistory(g *generation, items []string) {
+	for _, item := range items {
+		if item == g.part.item && g.dcsPlayed > 0 {
+			if provider, ok := s.operation.provider.(interface{ rememberDCSHistoryEdit(historyEdit) }); ok {
+				provider.rememberDCSHistoryEdit(historyEdit{kind: providerTruncate, part: g.part, endMS: g.dcsPlayed / 24})
+			}
+			continue
+		}
+		s.rememberRetiredDCSItem(item)
+	}
+}
+
 func (s *voiceService) retirePilot() {
 	if s.pilot != nil {
 		s.pilot.delivery.revoked.Store(true)
@@ -1326,14 +1347,8 @@ func (s *voiceService) onProvider(f providerFact) {
 	if g == nil || g.token != f.token {
 		return
 	}
-	if g.dcsContextRetired && g.retired && g.response != "" && g.response == f.response && f.retiredIDs != nil {
-		for _, item := range f.retiredIDs {
-			// Keep the audio item already handed to delivery and eligible for
-			// existing history correction. Other cancelled output is obsolete.
-			if item != g.part.item {
-				s.rememberRetiredDCSItem(item)
-			}
-		}
+	if g.dcsContextRetired && g.retired && g.response != "" && g.response == f.response && f.terminalIDs != nil {
+		s.correctRetiredDCSHistory(g, f.terminalIDs)
 		s.completeRetiredHistory(g, f.part)
 		s.finishGeneration()
 		return
@@ -1428,6 +1443,7 @@ func (s *voiceService) onProvider(f providerFact) {
 			p.delivery.itemVerified = true
 		}
 		g.terminal, g.terminalPart = true, f.part
+		g.dcsTerminalItems = f.terminalIDs
 		g.finalTranscript = f.text
 	}
 	if s.current == p && g.terminal && g.donePart == g.terminalPart {
@@ -1452,6 +1468,11 @@ func (s *voiceService) onProvider(f providerFact) {
 func (s *voiceService) withdrawDCSOutput(p *voiceAttachment) {
 	if g := s.generation; g != nil && g.dcs != nil && g.epoch == p.epoch {
 		g.dcsContextRetired = true
+		if delivery := p.delivery; delivery != nil && delivery.token == g.token {
+			delivery.frames.Lock()
+			g.dcsPlayed = min(p.played, delivery.sent)
+			delivery.frames.Unlock()
+		}
 	}
 	if p.output != 0 && p.delivery != nil {
 		abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": "context_changed"}

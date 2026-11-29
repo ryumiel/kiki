@@ -25,10 +25,11 @@ type providerFact struct {
 	item       string
 	text       string
 	cancelled  bool
-	retiredIDs []string
 	edit       historyEdit
 	afterWrite bool
 	tool       *dcsToolCall
+
+	terminalIDs []string
 }
 
 type providerFactKind uint8

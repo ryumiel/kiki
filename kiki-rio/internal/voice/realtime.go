@@ -63,8 +63,8 @@ type realtimeProvider struct {
 
 	expected      atomic.Pointer[realtimeCreate]
 	dcsHistoryMu  sync.Mutex
-	dcsHistory    []string
-	dcsDeleting   atomic.Pointer[realtimeDCSDelete]
+	dcsHistory    []historyEdit
+	dcsEditing    atomic.Pointer[realtimeDCSHistoryEdit]
 	inputDispatch atomic.Pointer[realtimeInputWrite]
 	editMu        sync.Mutex // Serializes receipt snapshot changes by the writer and owner.
 	edits         atomic.Pointer[map[historyEdit]realtimeEdit]
@@ -86,14 +86,25 @@ func (c realtimeCreate) eventID() string {
 	return prefix + strconv.FormatUint(c.token, 10)
 }
 
-type realtimeDCSDelete struct {
-	item string
+type realtimeDCSHistoryEdit struct {
+	edit historyEdit
 	ack  chan struct{}
 }
 
 type realtimeInputWrite struct {
 	providerActionID
 	dcs bool
+}
+
+// The reader tracks only the current DCS create. Its first terminal wins;
+// a completed audio response may still close its exact part once.
+type realtimeDCSSettlement struct {
+	create    *realtimeCreate
+	response  string
+	terminal  bool
+	audioPart assistantPart
+	donePart  assistantPart
+	lateAudio assistantPart
 }
 
 type realtimeEdit struct {
@@ -238,15 +249,21 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 }
 
 func (p *realtimeProvider) rememberDCSHistory(item string) {
+	p.rememberDCSHistoryEdit(historyEdit{kind: providerDelete, part: assistantPart{item: item}})
+}
+
+func (p *realtimeProvider) rememberDCSHistoryEdit(edit historyEdit) {
 	p.dcsHistoryMu.Lock()
 	defer p.dcsHistoryMu.Unlock()
-	p.dcsHistory = append(p.dcsHistory, item)
+	if !slices.Contains(p.dcsHistory, edit) {
+		p.dcsHistory = append(p.dcsHistory, edit)
+	}
 }
 
 func (p *realtimeProvider) forgetDCSHistory(item string) {
 	p.dcsHistoryMu.Lock()
 	defer p.dcsHistoryMu.Unlock()
-	p.dcsHistory = slices.DeleteFunc(p.dcsHistory, func(id string) bool { return id == item })
+	p.dcsHistory = slices.DeleteFunc(p.dcsHistory, func(edit historyEdit) bool { return edit.part.item == item })
 }
 
 func (p *realtimeProvider) clearDCSHistory(ctx context.Context) error {
@@ -254,23 +271,50 @@ func (p *realtimeProvider) clearDCSHistory(ctx context.Context) error {
 	history := p.dcsHistory
 	p.dcsHistory = nil
 	p.dcsHistoryMu.Unlock()
-	for _, item := range history {
-		deletion := &realtimeDCSDelete{item: item, ack: make(chan struct{}, 1)}
-		p.dcsDeleting.Store(deletion)
-		err := writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.delete", "item_id": item})
+	for _, edit := range history {
+		pending := &realtimeDCSHistoryEdit{edit: edit, ack: make(chan struct{}, 1)}
+		p.dcsEditing.Store(pending)
+		message := object{"type": "conversation.item.delete", "item_id": edit.part.item}
+		if edit.kind == providerTruncate {
+			message["type"] = "conversation.item.truncate"
+			message["content_index"], message["audio_end_ms"] = edit.part.index, edit.endMS
+		}
+		err := writeJSONMessage(ctx, p.conn, message)
 		if err == nil {
 			select {
 			case <-ctx.Done():
 				err = ctx.Err()
-			case <-deletion.ack:
+			case <-pending.ack:
 			}
 		}
-		p.dcsDeleting.Store(nil)
+		p.dcsEditing.Store(nil)
 		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (p *realtimeProvider) acknowledgeDCSHistory(raw []byte, kind providerActionKind) bool {
+	pending := p.dcsEditing.Load()
+	if pending == nil || pending.edit.kind != kind {
+		return false
+	}
+	var receipt struct {
+		ItemID string `json:"item_id"`
+		Index  *int   `json:"content_index"`
+		EndMS  *int   `json:"audio_end_ms"`
+	}
+	if json.Unmarshal(raw, &receipt) != nil || receipt.ItemID != pending.edit.part.item ||
+		kind == providerTruncate && (receipt.Index == nil || receipt.EndMS == nil ||
+			*receipt.Index != pending.edit.part.index || *receipt.EndMS != pending.edit.endMS) {
+		return false
+	}
+	select {
+	case pending.ack <- struct{}{}:
+	default:
+	}
+	return true
 }
 
 func (p *realtimeProvider) writeInterruption(ctx context.Context, a providerAction) error {
@@ -633,9 +677,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	var token uint64
 	var response string
 	var isFollowup bool
-	var settledResponse, settledEvent string
-	var completedResponse string
-	var completedPart assistantPart
+	var settlement realtimeDCSSettlement
 	seenCalls := make(map[string]struct{})
 	seenResponses := make(map[string]struct{})
 	inputHistory := realtimeInputHistory{acks: make(map[string]struct{}), items: make(map[string]struct{})}
@@ -657,26 +699,22 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 		var create realtimeCreate
 		if pending := p.expected.Load(); pending != nil {
 			create = *pending
+			if create.dcs != nil && settlement.create != pending {
+				settlement = realtimeDCSSettlement{create: pending}
+			}
 		}
+		dcs := create.dcs != nil
 		expected := create.token
 		var fact providerFact
 		switch h.Type {
 		case "conversation.item.truncated":
-			fact = p.historyAcknowledgment(raw, providerTruncate, receipts)
-		case "conversation.item.deleted":
-			if clearing := p.dcsDeleting.Load(); clearing != nil {
-				var receipt struct {
-					ID string `json:"item_id"`
-				}
-				if json.Unmarshal(raw, &receipt) == nil && receipt.ID == clearing.item {
-					select {
-					case clearing.ack <- struct{}{}:
-					default:
-					}
-					break
-				}
+			if !p.acknowledgeDCSHistory(raw, providerTruncate) {
+				fact = p.historyAcknowledgment(raw, providerTruncate, receipts)
 			}
-			fact = p.historyAcknowledgment(raw, providerDelete, receipts)
+		case "conversation.item.deleted":
+			if !p.acknowledgeDCSHistory(raw, providerDelete) {
+				fact = p.historyAcknowledgment(raw, providerDelete, receipts)
+			}
 		case "input_audio_buffer.committed", "input_audio_buffer.cleared":
 			ackKind := factCommitted
 			if h.Type == "input_audio_buffer.cleared" {
@@ -701,7 +739,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			fact = realtimePilotFinal(raw)
 		case "response.created":
 			wantsFollowup := create.followup
-			if expected < token || (expected == token && (!wantsFollowup || isFollowup)) {
+			if dcs && settlement.terminal || expected < token || (expected == token && (!wantsFollowup || isFollowup)) {
 				continue
 			}
 			var metadata map[string]string
@@ -714,10 +752,13 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			}
 			seenResponses[h.Response.ID] = struct{}{}
 			token, response, isFollowup = expected, h.Response.ID, wantsFollowup
+			if dcs {
+				settlement.response = response
+			}
 			fact = providerFact{kind: factCreated, token: token, response: response}
 		case "response.output_item.added", "response.output_item.done":
-			if response == "" || h.ResponseID != response || response == settledResponse ||
-				response == completedResponse || token != expected {
+			if response == "" || h.ResponseID != response || token != expected ||
+				dcs && (settlement.response != response || settlement.terminal) {
 				continue
 			}
 			var output struct {
@@ -742,17 +783,16 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			if h.Type == "response.done" {
 				id = h.Response.ID
 			}
-			if response == "" || id != response || response == settledResponse || token != expected {
+			if response == "" || id != response || token != expected || dcs && settlement.response != response {
 				continue
 			}
 			fact = providerFact{token: token, response: response}
-			if response == completedResponse {
-				// The exact audio closure may follow response.done. No later
-				// event can add items or revise the completed terminal.
-				if h.Type != "response.output_audio.done" || completedPart.item == "" ||
-					decodeRealtimeMedia(raw, &fact) != nil || fact.part != completedPart {
+			if dcs && settlement.terminal {
+				if h.Type != "response.output_audio.done" || settlement.lateAudio.item == "" ||
+					decodeRealtimeMedia(raw, &fact) != nil || fact.part != settlement.lateAudio {
 					continue
 				}
+				settlement.lateAudio = assistantPart{}
 				break
 			}
 			if isFollowup && create.dcs != nil && create.dcs.ctx.Err() == nil &&
@@ -763,15 +803,6 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					}
 				}
 			}
-			if h.Type == "response.done" && create.dcs != nil && h.Response.Status == "cancelled" {
-				ids, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items)
-				if err != nil {
-					fact.kind = factInvalid
-					break
-				}
-				settledResponse, settledEvent = response, create.eventID()
-				fact.retiredIDs = ids
-			}
 			if h.Type == "response.done" && create.dcsFirst && h.Response.Status != "cancelled" {
 				call, err := dcsResponseCall(raw)
 				if err != nil {
@@ -780,12 +811,13 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				}
 				if call != nil {
 					_, duplicate := seenCalls[call.CallID]
-					if duplicate || len(seenCalls) >= maxRealtimeResponses ||
-						!rememberRealtimeDCSItem(dcsItems, inputHistory.items, call.ItemID, response, "function_call") {
+					if duplicate || len(seenCalls) >= maxRealtimeResponses {
+						fact.kind = factInvalid
+					} else if _, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items); err != nil {
 						fact.kind = factInvalid
 					} else {
 						seenCalls[call.CallID] = struct{}{}
-						settledResponse, settledEvent = response, create.eventID()
+						settlement.terminal = true
 						p.rememberDCSHistory(call.ItemID)
 						fact.kind, fact.tool = factDCSTool, call
 					}
@@ -796,22 +828,33 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				// Settlement and acceptance of another turn may race this decode.
 				// Preserve the originating token even for invalid payloads.
 				fact.kind = factInvalid
-			} else if create.dcs != nil {
-				if h.Type == "response.done" && h.Response.Status == "completed" {
-					if _, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items); err != nil {
+			}
+			if dcs {
+				if h.Type == "response.done" && (fact.kind == factTerminal || h.Response.Status == "cancelled") {
+					ids, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items)
+					if err != nil {
+						fact.kind = factInvalid
+						break
+					}
+					fact.terminalIDs = ids
+					settlement.terminal = true
+					if !fact.cancelled && fact.part != settlement.donePart {
+						settlement.lateAudio = fact.part
+					}
+				} else if fact.kind == factPCM {
+					if !rememberRealtimeDCSItem(dcsItems, inputHistory.items, fact.part.item, response, "message") {
 						fact.kind = factInvalid
 					} else {
-						completedResponse, completedPart = response, fact.part
+						settlement.audioPart = fact.part
 					}
-				} else if fact.part.item != "" &&
-					!rememberRealtimeDCSItem(dcsItems, inputHistory.items, fact.part.item, response, "message") {
-					fact.kind, fact.retiredIDs = factInvalid, nil
+				} else if fact.kind == factPartDone {
+					if fact.part != settlement.audioPart {
+						continue
+					}
+					settlement.donePart = fact.part
 				}
 			}
 		case "error":
-			if settledEvent != "" && h.Error.EventID == settledEvent {
-				continue
-			}
 			if strings.HasPrefix(h.Error.EventID, "stop-") {
 				fact = historyRejection(h.Error.EventID, receipts)
 				break
@@ -827,6 +870,12 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			if h.Error.EventID != create.eventID() {
 				continue
 			}
+			if dcs {
+				if settlement.terminal {
+					continue
+				}
+				settlement.terminal = true
+			}
 			fact = providerFact{kind: factInvalid, token: origin}
 		default:
 			continue
@@ -839,17 +888,22 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 
 type realtimeDCSItemOwner struct{ response, kind string }
 
-func rememberRealtimeDCSItem(items map[string]realtimeDCSItemOwner, inputs map[string]struct{}, id, response, kind string) bool {
+func canOwnRealtimeDCSItem(items map[string]realtimeDCSItemOwner, inputs map[string]struct{}, id string, owner realtimeDCSItemOwner) bool {
 	_, input := inputs[id]
 	// Rio owns the function result namespace.
 	if !validRealtimeID(id) || input || strings.HasPrefix(id, dcsResultItemPrefix) {
 		return false
 	}
+	previous, exists := items[id]
+	return !exists || previous == owner
+}
+
+func rememberRealtimeDCSItem(items map[string]realtimeDCSItemOwner, inputs map[string]struct{}, id, response, kind string) bool {
 	owner := realtimeDCSItemOwner{response: response, kind: kind}
-	if previous, exists := items[id]; exists {
-		return previous == owner
+	if !canOwnRealtimeDCSItem(items, inputs, id, owner) {
+		return false
 	}
-	if len(items) >= maxRealtimeInputIDs {
+	if _, known := items[id]; !known && len(items) >= maxRealtimeInputIDs {
 		return false
 	}
 	items[id] = owner
@@ -862,7 +916,6 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 	var event struct {
 		Response struct {
 			Metadata map[string]string `json:"metadata"`
-			Status   string            `json:"status"`
 			Output   []struct {
 				ID   string `json:"id"`
 				Type string `json:"type"`
@@ -878,19 +931,28 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 		return nil, errRealtime
 	}
 	ids := make([]string, 0, len(event.Response.Output))
+	newItems := 0
 	for _, item := range event.Response.Output {
 		if (item.Type != "message" || item.Role != "assistant") && item.Type != "function_call" ||
-			slices.Contains(ids, item.ID) || !rememberRealtimeDCSItem(items, inputs, item.ID, response, item.Type) {
+			slices.Contains(ids, item.ID) ||
+			!canOwnRealtimeDCSItem(items, inputs, item.ID, realtimeDCSItemOwner{response: response, kind: item.Type}) {
 			return nil, errRealtime
+		}
+		if _, known := items[item.ID]; !known {
+			newItems++
 		}
 		ids = append(ids, item.ID)
 	}
-	if event.Response.Status == "cancelled" {
-		for id, owner := range items {
-			if owner.response == response && !slices.Contains(ids, id) {
-				return nil, errRealtime
-			}
+	if len(items)+newItems > maxRealtimeInputIDs {
+		return nil, errRealtime
+	}
+	for id, owner := range items {
+		if owner.response == response && !slices.Contains(ids, id) {
+			return nil, errRealtime
 		}
+	}
+	for _, item := range event.Response.Output {
+		items[item.ID] = realtimeDCSItemOwner{response: response, kind: item.Type}
 	}
 	return ids, nil
 }
