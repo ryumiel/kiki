@@ -1,6 +1,18 @@
 use super::*;
 use std::net::{Ipv4Addr, TcpListener};
 
+#[test]
+fn start_status_rejects_a_protected_replacement() {
+    let mut status = serde_json::json!({
+        "type": "status", "version": 1, "state": "ready",
+        "provider": "deterministic", "roster": "standalone",
+        "instance": "0123456789abcdef0123456789abcdef", "address": "127.0.0.1:5151"
+    });
+    assert!(standalone_ready(&serde_json::to_vec(&status).unwrap()).is_ok());
+    status["profile"] = serde_json::json!("protected");
+    assert!(standalone_ready(&serde_json::to_vec(&status).unwrap()).is_err());
+}
+
 #[tokio::test]
 async fn stop_accepts_only_the_exact_standalone_preview() {
     for roster in [

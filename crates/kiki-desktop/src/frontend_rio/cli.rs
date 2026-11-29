@@ -26,6 +26,7 @@ pub(super) struct Ready {
     state: String,
     provider: String,
     roster: String,
+    profile: Option<String>,
     pub(super) instance: String,
     pub(super) address: SocketAddr,
 }
@@ -42,12 +43,17 @@ pub(super) async fn start(binary: &Path) -> io::Result<Ready> {
 
 async fn status(binary: &Path) -> io::Result<Ready> {
     let output = succeeded(command(binary, "status").output()).await?;
-    let ready: Ready = serde_json::from_slice(&output.stdout).map_err(io::Error::other)?;
+    standalone_ready(&output.stdout)
+}
+
+fn standalone_ready(stdout: &[u8]) -> io::Result<Ready> {
+    let ready: Ready = serde_json::from_slice(stdout).map_err(io::Error::other)?;
     if ready.kind != "status"
         || ready.version != 1
         || ready.state != "ready"
         || ready.provider != "deterministic"
         || ready.roster != "standalone"
+        || ready.profile.is_some()
         || !ready.address.ip().is_loopback()
         || ready.address.port() == 0
         || ready.instance.len() != 32
