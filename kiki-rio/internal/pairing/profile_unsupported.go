@@ -2,6 +2,9 @@
 
 package pairing
 
+import "os"
+
+func lockClientFile(*os.File) error               { return ErrInvalidProfile }
 func privateRoot() (string, error)                { return "", ErrInvalidProfile }
 func privateDirectory(string) error               { return ErrInvalidProfile }
 func (p Profile) load(string) ([]byte, error)     { return nil, ErrInvalidProfile }

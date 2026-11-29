@@ -4,6 +4,7 @@ package pairing
 
 /*
 #cgo LDFLAGS: -framework Security -framework CoreFoundation
+#define __STDC_WANT_LIB_EXT1__ 1
 #include <Security/Security.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -53,7 +54,7 @@ static OSStatus rio_secret(SecKeychainRef keychain, const char *account,
 
 static void rio_free_secret(void *data, UInt32 size) {
 	if (data) {
-		explicit_bzero(data, size);
+		(void)memset_s(data, size, 0, size);
 		SecKeychainItemFreeContent(NULL, data);
 	}
 }
@@ -69,6 +70,10 @@ import (
 	"syscall"
 	"unsafe"
 )
+
+func lockClientFile(f *os.File) error {
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+}
 
 func userHome() (string, error) {
 	account, err := user.Current()

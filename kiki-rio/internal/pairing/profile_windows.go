@@ -10,6 +10,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func lockClientFile(f *os.File) error {
+	return windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY,
+		0, 1, 0, &windows.Overlapped{})
+}
+
 func privateRoot() (string, error) {
 	base, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
 	if err != nil || !filepath.IsAbs(base) {

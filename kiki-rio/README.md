@@ -67,7 +67,8 @@ original key while the profile is still initializing.
 Use a fresh client profile to pair with a different Rio. After a rejected
 code, request a new code and retry on the same client profile. If the
 enrollment reply is lost, reconnect once with the staged profile to recover
-an enrollment that committed. See [protected entry](../docs/ipc/rio-voice-v3.md#protected-entry).
+an enrollment that committed. A definitive rejection from the pinned Rio
+releases the staged profile for a fresh code. See [protected entry](../docs/ipc/rio-voice-v3.md#protected-entry).
 
 Run the subprocess acceptance on the target OS from `kiki-rio/`, under a user
 with no managed Rio running. On macOS, use a login session with access to its

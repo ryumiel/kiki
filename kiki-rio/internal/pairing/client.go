@@ -57,6 +57,11 @@ func (p Profile) Enroll(ctx context.Context, address, code, device, app string) 
 	if !validAddress(address) || len(device) == 0 || len(device) > 128 || len(app) == 0 || len(app) > 128 {
 		return ErrInvalidProfile
 	}
+	lock, err := p.lockClient()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	if _, err := p.loadClient(); !errors.Is(err, errSecretAbsent) {
 		return ErrInvalidProfile
 	}
@@ -90,6 +95,11 @@ func (p Profile) Enroll(ctx context.Context, address, code, device, app string) 
 // Connect reuses the existing installation and enters the authenticated v3
 // stream only when the saved Rio key has been verified.
 func (p Profile) Connect(ctx context.Context) (net.Conn, error) {
+	lock, err := p.lockClient()
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
 	record, err := p.loadClient()
 	if err != nil {
 		return nil, ErrInvalidProfile
@@ -101,6 +111,9 @@ func (p Profile) Connect(ctx context.Context) (net.Conn, error) {
 	reader, err := exchange(ctx, conn, record.request("reconnect"), ErrCredentialRejected)
 	if err != nil {
 		conn.Close()
+		if record.Pending && errors.Is(err, ErrCredentialRejected) && p.remove("client") != nil {
+			return nil, errors.Join(err, ErrInvalidProfile)
+		}
 		return nil, err
 	}
 	if record.Pending {

@@ -17,7 +17,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -261,16 +260,8 @@ func assertNoPairingBytes(t *testing.T, address string, connect func()) {
 
 func removeFixtureProfiles(t *testing.T, names []string) {
 	t.Helper()
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Error("cannot locate test profile cleanup root")
-		return
-	}
-	root := filepath.Join(home, "Library", "KikiRioPairing")
-	if runtime.GOOS == "windows" {
-		root = filepath.Join(os.Getenv("LOCALAPPDATA"), "KikiRioPairing")
-	}
-	if !filepath.IsAbs(root) {
+	root, keychain, err := fixtureStoragePaths()
+	if err != nil || !filepath.IsAbs(root) {
 		t.Error("test cleanup root is unavailable")
 		return
 	}
@@ -279,7 +270,7 @@ func removeFixtureProfiles(t *testing.T, names []string) {
 			t.Error("invalid test cleanup selector")
 			continue
 		}
-		for _, file := range []string{"pairing.db", "host.dpapi", "client.dpapi"} {
+		for _, file := range []string{"pairing.db", "host.dpapi", "client.dpapi", "client.lock"} {
 			if err := os.Remove(filepath.Join(root, name, file)); err != nil && !errors.Is(err, os.ErrNotExist) {
 				t.Error("test profile file cleanup failed")
 			}
@@ -287,8 +278,7 @@ func removeFixtureProfiles(t *testing.T, names []string) {
 		if err := os.Remove(filepath.Join(root, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Error("test profile directory cleanup failed")
 		}
-		if runtime.GOOS == "darwin" {
-			keychain := filepath.Join(home, "Library", "Keychains", "login.keychain-db")
+		if keychain != "" {
 			for _, role := range []string{"host", "client"} {
 				if !removeFixtureKeychainItem(keychain, role+"."+name) {
 					t.Error("test Keychain item cleanup could not be verified")
