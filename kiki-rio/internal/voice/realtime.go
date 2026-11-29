@@ -10,6 +10,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -60,6 +61,7 @@ type realtimeProvider struct {
 
 	expected      atomic.Uint64
 	inputDispatch atomic.Pointer[providerActionID]
+	editMu        sync.Mutex // Serializes receipt snapshot changes by the writer and owner.
 	edits         atomic.Pointer[map[historyEdit]realtimeEdit]
 	editEvents    map[string]struct{} // owned by the single reader
 }
@@ -169,22 +171,44 @@ func (p *realtimeProvider) writeInterruption(ctx context.Context, a providerActi
 		}
 		return p.conn.Write(ctx, websocket.MessageText, raw)
 	}
+	p.editMu.Lock()
 	edits := p.historyEditsWith(a.edit, realtimeEdit{id: a.providerActionID})
 	// After preparation, arbitrate the original cutoff and withdrawal at
 	// the writer's single commitment to call the library. The reader can
 	// now retain this immutable receipt lookup independently of the owner.
 	if ctx.Err() != nil || !a.dispatch.startBefore(a.cutoff) {
+		p.editMu.Unlock()
 		return context.DeadlineExceeded
 	}
 	p.edits.Store(&edits)
+	p.editMu.Unlock()
 	err = p.conn.Write(ctx, websocket.MessageText, raw)
 	if err == nil {
-		written := p.historyEditsWith(a.edit, realtimeEdit{id: a.providerActionID, writeSettled: true})
-		p.edits.Store(&written)
+		p.markHistoryEditWritten(a.edit, a.providerActionID)
 	}
 	return err
 }
 
+func (p *realtimeProvider) markHistoryEditWritten(edit historyEdit, id providerActionID) {
+	p.editMu.Lock()
+	defer p.editMu.Unlock()
+	if current := p.edits.Load(); current != nil && (*current)[edit].id == id {
+		next := p.historyEditsWith(edit, realtimeEdit{id: id, writeSettled: true})
+		p.edits.Store(&next)
+	}
+}
+
+func (p *realtimeProvider) retireHistoryEdit(edit historyEdit, id providerActionID) {
+	p.editMu.Lock()
+	defer p.editMu.Unlock()
+	if current := p.edits.Load(); current != nil && (*current)[edit].id == id {
+		next := maps.Clone(*current)
+		delete(next, edit)
+		p.edits.Store(&next)
+	}
+}
+
+// The caller holds editMu. Readers may still own earlier snapshots.
 func (p *realtimeProvider) historyEditsWith(edit historyEdit, action realtimeEdit) map[historyEdit]realtimeEdit {
 	var next map[historyEdit]realtimeEdit
 	if current := p.edits.Load(); current != nil {

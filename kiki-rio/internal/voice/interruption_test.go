@@ -757,11 +757,18 @@ type interruptionWireGate struct {
 	armed            *atomic.Bool
 	entered, release chan struct{}
 	broken           bool
+	afterWrite       bool
 }
 
 func (g *interruptionWireGate) Write(b []byte) (int, error) {
 	if !g.armed.CompareAndSwap(true, false) {
 		return g.Conn.Write(b)
+	}
+	if g.afterWrite {
+		n, err := g.Conn.Write(b)
+		close(g.entered)
+		<-g.release
+		return n, err
 	}
 	close(g.entered)
 	<-g.release
@@ -1320,10 +1327,42 @@ func TestRealtimeInterruptionUnsupportedPartKeepsOriginalDeadline(t *testing.T) 
 func TestRealtimeInterruptionLateACKCannotAffectSuccessor(t *testing.T) {
 	clock := newInterruptionClock()
 	observations := make(chan correctionObservation, 12)
-	f := newRealtimeFixtureWithConfig(t, nil, nil, func(s *serviceConfig) {
+	writes := make(chan historyLookupCounts, 2)
+	receipts := make(chan historyLookupCounts, 2)
+	entered, release := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	var armed atomic.Bool
+	truncates := 0
+	var owner *voiceOperation
+	f := newRealtimeTransportFixture(t, nil, nil, func(s *serviceConfig) {
 		clock.configure(s)
 		s.observeCorrection = func(v correctionObservation) { observations <- v }
+		s.beforeProviderWrite = func(_ context.Context, id providerActionID) bool {
+			if id.kind == providerTruncate {
+				truncates++
+				if truncates == 2 {
+					armed.Store(true)
+				}
+			}
+			return true
+		}
+		s.afterInterruptionResult = func(result interruptionWriteResult, current bool) {
+			if current && result.action.kind == providerTruncate {
+				owner = result.op
+				writes <- historyLookups(owner)
+			}
+		}
+		s.afterProviderFact = func(fact providerFact) {
+			if owner != nil && fact.kind == factHistoryEdited && fact.action.turn != 0 {
+				receipts <- historyLookups(owner)
+			}
+		}
+	}, realtimeTestTransport{
+		wrapSocket: func(conn net.Conn) net.Conn {
+			return &interruptionWireGate{Conn: conn, armed: &armed, entered: entered, release: release, afterWrite: true}
+		},
 	})
+	t.Cleanup(free)
 	p := realPeer(t, f.ln)
 	op := beginOperation(p)
 	f.watch(f.peers)
@@ -1332,6 +1371,9 @@ func TestRealtimeInterruptionLateACKCannotAffectSuccessor(t *testing.T) {
 	stopAndStart(p, op, 6, 2, estimatedStop(output, 48))
 	p.status(op, false, false)
 	edit := assertEdit(f, "conversation.item.truncate", "assistant-r1", 2)
+	if got := awaitTestValue(t, f.ctx, writes); got != (historyLookupCounts{active: 1, wire: 1}) {
+		t.Fatalf("unacknowledged original edit was not retained: %+v", got)
+	}
 	clock.expire(true)
 	p.reply(6)
 	p.status(op, true, false)
@@ -1340,22 +1382,41 @@ func TestRealtimeInterruptionLateACKCannotAffectSuccessor(t *testing.T) {
 	endInput(p, op, 7, 2, len(pcm)/2)
 	token := f.create(pcm)
 	p.reply(7)
-	f.provider(editACK(edit, "during-successor"))
-	awaitCorrection(f, observations, func(v correctionObservation) bool { return v.confirmedLate && !v.confirmed })
-	f.provider(editACK(edit, "during-successor"))
 	f.provider(responsePCM("r1", pcm))
 	f.provider(responseCreated("r2", token))
+	f.provider(assistantItem("r2", "assistant-r2"))
 	f.provider(responsePCM("r2", pcm))
 	p.status(op, false, true)
-	if audio := p.read("output_audio"); audio["output_id"] == output {
+	nextOutput := p.read("output_audio")["output_id"]
+	if nextOutput == output {
 		t.Fatal("retired output reused")
 	}
 	f.provider(responsePartDone("r2"))
 	f.provider(responseTerminal("r2"))
 	p.read("output_done")
-	f.wsBarrier()
+	stopAndStart(p, op, 8, 3, estimatedStop(nextOutput, 0))
+	p.status(op, false, false)
+	nextEdit := assertEdit(f, "conversation.item.truncate", "assistant-r2", 0)
+	waitSignal(t, f.ctx, entered)
+	f.provider(editACK(edit, "during-successor"))
+	if got := awaitTestValue(t, f.ctx, receipts); got != (historyLookupCounts{active: 1, retired: 1, wire: 1}) {
+		t.Fatalf("late ACK must retire only its original edit: %+v", got)
+	}
+	awaitCorrection(f, observations, func(v correctionObservation) bool {
+		return v.output == int(output.(float64)) && v.confirmedLate && !v.confirmed
+	})
+	f.provider(editACK(edit, "during-successor"))
 	heartbeat(p)
 	f.noCreate()
+	free()
+	if got := awaitTestValue(t, f.ctx, writes); got != (historyLookupCounts{active: 1, retired: 1, wire: 1}) {
+		t.Fatalf("successor write settlement revived the retired original or lost its own edit: %+v", got)
+	}
+	f.provider(editACK(nextEdit, "successor-ack"))
+	if got := awaitTestValue(t, f.ctx, receipts); got != (historyLookupCounts{retired: 2}) {
+		t.Fatalf("matching successor ACK did not retire its edit: %+v", got)
+	}
+	assertSuccessor(f, p, op, 8, 3)
 }
 
 func TestRealtimeInterruptionCancelsExactLateCreateAfterDetach(t *testing.T) {

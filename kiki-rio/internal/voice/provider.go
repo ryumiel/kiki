@@ -158,6 +158,10 @@ type streamingProvider interface {
 	writeAction(context.Context, providerAction) error
 }
 
+type historyEditRetirer interface {
+	retireHistoryEdit(historyEdit, providerActionID)
+}
+
 type responderProvider struct {
 	respond Responder
 	// Older Responder implementations may reuse their returned PCM. Both

@@ -20,6 +20,7 @@ type interruptionState struct {
 	waiting         *waitingUtterance
 	writes          map[providerActionID]*providerDispatch
 	history         map[historyEdit]*outputCorrection
+	retiredHistory  map[historyEdit]struct{}
 	retiredPlayback []int // Published output IDs for the operation's current attachment.
 	needsHealth     bool
 	probe           *providerDispatch
@@ -379,7 +380,12 @@ func (s *voiceService) queueHistoryEdit(c *outputCorrection) {
 		return
 	}
 	state := &s.operation.interrupt
-	if len(state.history) >= maxHistoryEdits || state.history[edit] != nil {
+	// Server acknowledgments can repeat the wire key without echoing our
+	// action ID. Reserve retired keys for the operation. At most one edit
+	// can be handed off per accepted response.
+	if _, retired := state.retiredHistory[edit]; retired || state.history[edit] != nil ||
+		len(state.history) >= maxHistoryEdits ||
+		len(state.history)+len(state.retiredHistory) >= maxRealtimeResponses {
 		c.editUnavailable = true
 		return
 	}
@@ -459,11 +465,16 @@ func (s *voiceService) historyReceipt(f providerFact) {
 	if c == nil || c.edit.providerActionID != f.action || !c.edit.dispatch.started() {
 		return
 	}
+	rejected := f.kind == factHistoryRejected
+	if rejected {
+		// Expiry can settle an earlier receipt. Record a conflicting
+		// rejection before that path can credit or retire the edit.
+		c.editUnavailable = true
+	}
 	if !c.resolved && c.cutoff.expired() {
 		s.expireCorrection(c)
 	}
-	if f.kind == factHistoryRejected {
-		c.editUnavailable = true
+	if rejected {
 		return
 	}
 	c.editReceived = true
@@ -477,11 +488,11 @@ func (s *voiceService) historyReceipt(f providerFact) {
 }
 
 func (s *voiceService) settleHistoryReceipt(c *outputCorrection) {
-	if !c.editReceived || !c.editSettled {
+	if !c.editReceived || !c.editSettled || c.editUnavailable {
 		return
 	}
 	state := &s.operation.interrupt
-	if !c.resolved && !c.cutoff.expired() && c.editWritten && !c.editUnavailable {
+	if !c.resolved && !c.cutoff.expired() && c.editWritten {
 		if c.editCausalReceipt && state.lastWrite == c.edit.providerActionID {
 			state.needsHealth = false
 		}
@@ -490,6 +501,17 @@ func (s *voiceService) settleHistoryReceipt(c *outputCorrection) {
 		s.resolveCorrection(c, false)
 		c.lateConfirmed = true
 		s.observeCorrection(c)
+	}
+	if (c.confirmed || c.lateConfirmed) && state.history[c.edit.edit] == c {
+		key := c.edit.edit
+		if state.retiredHistory == nil {
+			state.retiredHistory = make(map[historyEdit]struct{})
+		}
+		state.retiredHistory[key] = struct{}{}
+		delete(state.history, key)
+		if adapter, ok := s.operation.provider.(historyEditRetirer); ok {
+			adapter.retireHistoryEdit(key, c.edit.providerActionID)
+		}
 	}
 }
 
