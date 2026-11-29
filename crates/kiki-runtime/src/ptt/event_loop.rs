@@ -14,7 +14,7 @@ mod tasks;
 #[cfg(all(windows, feature = "audio-hardware"))]
 pub(crate) use context::resolve_press_context_from_model;
 #[cfg(all(windows, feature = "audio-hardware"))]
-pub(crate) use direct::{run_selected_desktop_ptt_event_loop, DirectDesktopInput};
+pub(crate) use direct::{run_selected_desktop_ptt_event_loop, DirectDesktopInput, QualifiedDrain};
 #[cfg(all(test, windows, feature = "audio-hardware"))]
 pub(crate) use direct::{
     DirectLifecycleCommand as DirectTestCommand, DirectTestControls, DirectTestPlayback,

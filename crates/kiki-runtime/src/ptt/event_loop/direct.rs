@@ -679,6 +679,12 @@ async fn run_selected(
                         }
                     }
                     if matches!(step, SocketStep::Write(Ok(()))) && !*controls.allow_media.borrow() {
+                        if let Some(frame) = peer.attachment.outgoing_front().filter(|frame| {
+                            frame["type"] == "playback"
+                        }) {
+                            let _ = controls.observed.send(json!({"test_playback_waiting":frame["output_id"]}));
+                            return std::future::pending().await;
+                        }
                         if let Some(frame) = peer.attachment.outgoing_front().filter(|frame| matches!(
                             frame["type"].as_str(), Some("input_audio" | "utterance_end")
                         )) {

@@ -1428,10 +1428,28 @@ pub(crate) mod windows_tests {
             "only complete, ordered TX1 PCM belongs to its recognizer"
         );
 
+        let radio_snapshot = wiring.world_model.read().await;
+        assert!(
+            crate::ptt::event_loop::resolve_press_context_from_model(
+                PttTxSlot::TX2,
+                Some(&radio_snapshot),
+            )
+            .has_listener
+        );
         handler.on_joystick_button_down(&tx2).unwrap();
+        drop(radio_snapshot);
+        let tx2_epoch = handler.latest_direct_epoch();
+        observe(&mut observations, |message| {
+            message["test_edge_epoch"] == tx2_epoch && message["test_edge_released"] == false
+        })
+        .await;
         samples(&[0.375; 960]);
         handler.on_joystick_button_up(&tx2);
         samples(&[]);
+        observe(&mut observations, |message| {
+            message["test_finished_epoch"] == tx2_epoch
+        })
+        .await;
         resume.send(()).unwrap();
         let tx2_audio = timeout(WAIT, heard_rx.recv()).await.unwrap().unwrap();
         assert!(tx2_audio.iter().any(|sample| *sample > 10_000));

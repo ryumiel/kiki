@@ -20,6 +20,10 @@ struct Record {
     owner: Owner,
     table: Arc<OwnerTable>,
     produced: bool,
+    #[cfg(windows)]
+    drops_at_begin: u64,
+    #[cfg(windows)]
+    finished_source_samples: Option<u64>,
 }
 struct State {
     writer: RioWriteState,
@@ -50,6 +54,25 @@ impl MixerHandle {
         }
     }
 
+    #[cfg(windows)]
+    pub(crate) fn estimated_sink(self: &Arc<Self>) -> Arc<dyn AudioPlaybackSink> {
+        Arc::new(EstimatedMixerSink(self.clone()))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn take_estimated_completion(&self, id: u64, route: u64) -> Option<u64> {
+        let mut state = self.state.lock();
+        let current = state.writer.owner_table();
+        let record = state.records.get_mut(&id)?;
+        if record.table.route_id() != route
+            || !Arc::ptr_eq(&record.table, &current)
+            || !record.table.has_estimated_completion(record.owner)
+        {
+            return None;
+        }
+        record.finished_source_samples.take()
+    }
+
     /// Revoke the old table before installing a new writer. Retained records
     /// keep the old table alive until their outcomes have been submitted.
     pub fn swap_state(&self, new_state: RioWriteState) {
@@ -75,6 +98,48 @@ impl MixerHandle {
             }
         }
         true
+    }
+
+    fn begin_owner(&self, #[cfg(windows)] estimated: bool) -> Result<u64, PlaybackError> {
+        let mut state = self.state.lock();
+        let table = state.writer.owner_table();
+        let slot = (0..OWNER_CAPACITY)
+            .find(|slot| {
+                !state
+                    .records
+                    .values()
+                    .any(|record| Arc::ptr_eq(&record.table, &table) && record.owner.slot == *slot)
+            })
+            .ok_or(PlaybackError::OwnerCapacity)?;
+        let epoch = NEXT_EPOCH
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+                (next <= MAX_EPOCH).then_some(next + 1)
+            })
+            .map_err(|_| PlaybackError::EpochExhausted)?;
+        let owner = Owner { slot, epoch };
+        #[cfg(windows)]
+        if estimated {
+            state.writer.begin_estimated(owner)?;
+        } else {
+            state.writer.begin(owner)?;
+        }
+        #[cfg(not(windows))]
+        state.writer.begin(owner)?;
+        #[cfg(windows)]
+        let drops_at_begin = state.writer.drops.load(Ordering::Relaxed);
+        state.records.insert(
+            epoch,
+            Record {
+                owner,
+                table,
+                produced: false,
+                #[cfg(windows)]
+                drops_at_begin,
+                #[cfg(windows)]
+                finished_source_samples: None,
+            },
+        );
+        Ok(epoch)
     }
 }
 
@@ -120,32 +185,10 @@ impl AudioPlaybackSink for MixerHandle {
         }
     }
     fn begin(&self) -> Result<u64, PlaybackError> {
-        let mut state = self.state.lock();
-        let table = state.writer.owner_table();
-        let slot = (0..OWNER_CAPACITY)
-            .find(|slot| {
-                !state
-                    .records
-                    .values()
-                    .any(|record| Arc::ptr_eq(&record.table, &table) && record.owner.slot == *slot)
-            })
-            .ok_or(PlaybackError::OwnerCapacity)?;
-        let epoch = NEXT_EPOCH
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
-                (next <= MAX_EPOCH).then_some(next + 1)
-            })
-            .map_err(|_| PlaybackError::EpochExhausted)?;
-        let owner = Owner { slot, epoch };
-        state.writer.begin(owner)?;
-        state.records.insert(
-            epoch,
-            Record {
-                owner,
-                table,
-                produced: false,
-            },
-        );
-        Ok(epoch)
+        self.begin_owner(
+            #[cfg(windows)]
+            false,
+        )
     }
     fn write_samples(&self, id: u64, pcm: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
         let waiting = std::time::Instant::now();
@@ -177,16 +220,29 @@ impl AudioPlaybackSink for MixerHandle {
             return Err(PlaybackError::OwnerNotOpen { owner: id });
         }
         state.writer.finish()?;
-        state
+        #[cfg(windows)]
+        let completed = (
+            state.writer.drops.load(Ordering::Relaxed),
+            state.writer.estimated_source_samples(),
+        );
+        let record = state
             .records
             .get_mut(&id)
-            .expect("record retained while locked")
-            .produced = true;
+            .expect("record retained while locked");
+        record.produced = true;
+        #[cfg(windows)]
+        if completed.0 == record.drops_at_begin {
+            record.finished_source_samples = completed.1;
+        }
         Ok(())
     }
     fn abort(&self, id: u64, why: AudioAbortReason) {
         let mut state = self.state.lock();
-        if let Some(record) = state.records.get(&id) {
+        if let Some(record) = state.records.get_mut(&id) {
+            #[cfg(windows)]
+            {
+                record.finished_source_samples = None;
+            }
             let owner = record.owner;
             let table = record.table.clone();
             if Arc::ptr_eq(&table, &state.writer.owner_table()) {
@@ -245,5 +301,45 @@ impl AudioPlaybackSink for MixerHandle {
             .records
             .get(&id)
             .is_some_and(|record| record.produced)
+    }
+}
+
+#[cfg(windows)]
+struct EstimatedMixerSink(Arc<MixerHandle>);
+
+#[cfg(windows)]
+impl AudioPlaybackSink for EstimatedMixerSink {
+    fn route(&self) -> Option<AudioRoute> {
+        self.0.route()
+    }
+    fn begin(&self) -> Result<u64, PlaybackError> {
+        self.0.begin_owner(true)
+    }
+    fn write_samples(&self, id: u64, pcm: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+        self.0.write_samples(id, pcm)
+    }
+    fn finish(&self, id: u64) -> Result<(), PlaybackError> {
+        self.0.finish(id)
+    }
+    fn abort(&self, id: u64, why: AudioAbortReason) {
+        self.0.abort(id, why);
+    }
+    fn terminal(&self, id: u64) -> Option<AudioTerminal> {
+        self.0.terminal(id)
+    }
+    fn terminal_snapshot(&self, id: u64) -> Option<AudioTerminalSnapshot> {
+        self.0.terminal_snapshot(id)
+    }
+    fn release(&self, id: u64) {
+        self.0.release(id);
+    }
+    fn progress(&self) -> u64 {
+        self.0.progress()
+    }
+    fn pending(&self) -> u64 {
+        self.0.pending()
+    }
+    fn has_output(&self, id: u64) -> bool {
+        self.0.has_output(id)
     }
 }

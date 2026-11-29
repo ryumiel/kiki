@@ -2053,10 +2053,13 @@ impl RuntimeWiring {
                                     ))
                                 })),
                             )?;
-                            let sink: Arc<dyn crate::runtime::AudioPlaybackSink> =
-                                self.mixer_handle.clone();
-                            // The Windows mixer reports callback consumption, not device drain.
-                            let qualified_drain = None;
+                            let sink = self.mixer_handle.estimated_sink();
+                            let mixer = self.mixer_handle.clone();
+                            let qualified_drain: Option<
+                                Arc<crate::ptt::event_loop::QualifiedDrain>,
+                            > = Some(Arc::new(move |owner, route| {
+                                mixer.take_estimated_completion(owner, route)
+                            }));
                             #[cfg(test)]
                             let (sink, qualified_drain) = inputs
                                 .controls

@@ -566,6 +566,9 @@ estimate already eligible at drain. It omits the field when no eligible
 marker exists. An explicit zero requires evidence that the played prefix is
 zero. A checkpoint supports partial truncation only. Exact playback
 completion cannot be inferred from a checkpoint or mixer drain.
+Windows Integration's [v3 normal playback completion](rio-voice-v3.md) uses a
+separate CPAL timing estimate. Core terminal and checkpoint semantics remain as
+defined here.
 
 For a matching output, Rio must validate the checkpoint against
 `source_samples` before using the terminal. The value must be at most the

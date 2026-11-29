@@ -148,6 +148,7 @@ struct Fixture {
     listener: TcpListener,
     commands: mpsc::Sender<DirectTestCommand>,
     allow_edges: watch::Sender<bool>,
+    allow_media: watch::Sender<bool>,
     observations: mpsc::UnboundedReceiver<Value>,
     device: Arc<OutputDevice>,
     legacy: TcpListener,
@@ -180,6 +181,7 @@ impl Fixture {
         let (observed, observations) = mpsc::unbounded_channel();
         let (_allow, allowed) = watch::channel(true);
         let (allow_edges, edges_allowed) = watch::channel(true);
+        let (allow_media, media_allowed) = watch::channel(true);
         let device = Arc::new(OutputDevice::default());
         let playback = playback.unwrap_or_else(|| {
             let drain_device = device.clone();
@@ -201,7 +203,7 @@ impl Fixture {
                         commands: Arc::new(tokio::sync::Mutex::new(command_rx)),
                         playback_sink: Some(playback),
                         observed,
-                        allow_media: allowed.clone(),
+                        allow_media: media_allowed,
                         allow_edges: edges_allowed,
                         allow_packets: allowed.clone(),
                         allow_admission: allowed.clone(),
@@ -232,18 +234,24 @@ impl Fixture {
             listener,
             commands,
             allow_edges,
+            allow_media,
             observations,
             device,
             legacy,
         }
     }
 
-    async fn observe(&mut self, predicate: impl Fn(&Value) -> bool) {
+    async fn observe(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
         timeout(WAIT, async {
-            while !predicate(&self.observations.recv().await.unwrap()) {}
+            loop {
+                let value = self.observations.recv().await.unwrap();
+                if predicate(&value) {
+                    return value;
+                }
+            }
         })
         .await
-        .unwrap();
+        .unwrap()
     }
 
     async fn connect(&mut self, operation: Option<&str>, cursor: u32, mark: &str) -> Framed {
@@ -397,7 +405,11 @@ async fn complete_input(peer: &mut Framed, id: u32) {
 }
 
 async fn output(peer: &mut Framed, id: u32, value: i16, samples: usize) {
-    for (frame, pcm) in vec![value; samples].chunks(480).enumerate() {
+    output_pcm(peer, id, &vec![value; samples]).await;
+}
+
+async fn output_pcm(peer: &mut Framed, id: u32, pcm: &[i16]) {
+    for (frame, pcm) in pcm.chunks(480).enumerate() {
         send(
             peer,
             json!({"type":"output_audio","operation_id":A,"output_id":id,
@@ -405,6 +417,66 @@ async fn output(peer: &mut Framed, id: u32, value: i16, samples: usize) {
         )
         .await;
     }
+}
+
+fn timed_playback(handle: &Arc<crate::audio::MixerHandle>) -> DirectTestPlayback {
+    let observer = handle.clone();
+    DirectTestPlayback {
+        sink: handle.estimated_sink(),
+        qualified_drain: Some(Arc::new(move |owner, route| {
+            observer.take_estimated_completion(owner, route)
+        })),
+    }
+}
+
+fn callback_at(
+    time: cpal::StreamInstant,
+    playback: cpal::StreamInstant,
+) -> cpal::OutputStreamTimestamp {
+    cpal::OutputStreamTimestamp {
+        callback: time,
+        playback,
+    }
+}
+
+async fn render_last_frame(
+    callbacks: &mut crate::audio::mixer::TimedTestOutput,
+    handle: &crate::audio::MixerHandle,
+    rate: u32,
+    frames: u64,
+    mut clock: cpal::StreamInstant,
+) -> cpal::StreamInstant {
+    const BUFFER: usize = 257;
+    let starting_progress = handle.progress();
+    let buffer_period = Duration::from_nanos((BUFFER as u64 * 1_000_000_000).div_ceil(rate.into()));
+    assert_eq!(handle.pending(), frames + 1, "valid device frames plus End");
+    let mut last_signal = None;
+    timeout(WAIT, async {
+        while handle.pending() > 0 {
+            let playback = clock.add(Duration::from_secs(2)).unwrap();
+            let mut rendered = [0.0; BUFFER * 2];
+            (callbacks.samples)(&mut rendered, Some(callback_at(clock, playback)));
+            if let Some(index) = rendered
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .rposition(|stereo| stereo[0] != 0.0)
+            {
+                let end_offset = ((index as u64 + 1) * 1_000_000_000).div_ceil(rate.into());
+                last_signal = playback.add(Duration::from_nanos(end_offset));
+            }
+            clock = clock.add(buffer_period).unwrap();
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(handle.progress() - starting_progress, frames + 1);
+    last_signal.expect("the last source impulse must appear in the rendered tail")
+}
+
+fn render_at(callbacks: &mut crate::audio::mixer::TimedTestOutput, time: cpal::StreamInstant) {
+    (callbacks.samples)(&mut [0.0; 2], Some(callback_at(time, time)));
 }
 
 async fn output_done(peer: &mut Framed, id: u32, samples: usize) {
@@ -623,6 +695,173 @@ async fn guarded_integration_mixer_end_without_device_observation_stays_busy() {
             .await;
         quiet(&mut peer).await;
         drop(wiring);
+        fixture.finish().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_completes_after_last_estimated_device_frame() {
+    for (rate, source, device) in [(24_000, 3_119, 3_119), (48_000, 480, 1_215)] {
+        let (_mixer, writer, mut callbacks) =
+            crate::audio::AudioMixer::new_with_timed_test_output(rate);
+        let handle = Arc::new(crate::audio::MixerHandle::new(writer));
+        let mut fixture = Fixture::start_at(
+            Box::new(IntentReturningBackend::new(
+                kiki_speech::RecognitionOutcome::Unknown {
+                    raw_text: "[unk]".into(),
+                },
+            )),
+            None,
+            Some(timed_playback(&handle)),
+        )
+        .await;
+        let mut peer = fixture.connect(Some(A), 1, "expected_playback").await;
+        let mut pcm = vec![0; source];
+        *pcm.last_mut().unwrap() = 16_000;
+        output_pcm(&mut peer, 1, &pcm).await;
+        output_done(&mut peer, 1, source).await;
+        fixture
+            .observe(|value| value["type"] == "output_done")
+            .await;
+        let deadline = render_last_frame(
+            &mut callbacks,
+            &handle,
+            rate,
+            device,
+            cpal::StreamInstant::new(1, 0),
+        )
+        .await;
+
+        render_at(
+            &mut callbacks,
+            deadline.sub(Duration::from_nanos(1)).unwrap(),
+        );
+        quiet(&mut peer).await;
+        render_at(&mut callbacks, deadline);
+        quiet(&mut peer).await;
+        fixture.allow_media.send_replace(false);
+        render_at(
+            &mut callbacks,
+            deadline.add(Duration::from_nanos(1)).unwrap(),
+        );
+        fixture
+            .observe(|value| value["test_playback_waiting"] == 1)
+            .await;
+        if rate == 48_000 {
+            let (_replacement, replacement_writer) = crate::audio::AudioMixer::new_test(rate);
+            handle.swap_state(replacement_writer);
+        }
+        fixture.allow_media.send_replace(true);
+        assert_eq!(
+            next(&mut peer).await,
+            json!({"type":"playback","operation_id":A,
+            "output_id":1,"played_samples":source,"state":"complete"})
+        );
+        quiet(&mut peer).await;
+
+        let wiring = fixture.app.wiring().unwrap();
+        let mut samples = wiring
+            .audio_capture
+            .start_with_direct_test_callback()
+            .unwrap();
+        let handler = &wiring.ptt_handler;
+        let button = bind_direct_tx4(handler);
+        handler.on_joystick_button_down(&button).unwrap();
+        let start = next(&mut peer).await;
+        assert_eq!(start["interruption"], json!({"kind":"none"}));
+        grant(&mut peer, A, &start).await;
+        samples(&[0.25; 480]);
+        handler.on_joystick_button_up(&button);
+        samples(&[]);
+        complete_input(&mut peer, 1).await;
+        drop(wiring);
+        fixture.finish().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_invalid_device_observation_revokes_estimated_playback() {
+    #[derive(Clone, Copy)]
+    enum Invalidate {
+        Fault,
+        Replace,
+        MissingTime,
+    }
+    for invalidate in [
+        Invalidate::Fault,
+        Invalidate::Replace,
+        Invalidate::MissingTime,
+    ] {
+        let (_mixer, writer, mut callbacks) =
+            crate::audio::AudioMixer::new_with_timed_test_output(24_000);
+        let handle = Arc::new(crate::audio::MixerHandle::new(writer));
+        let mut fixture = Fixture::start_at(
+            Box::new(IntentReturningBackend::new(
+                kiki_speech::RecognitionOutcome::Unknown {
+                    raw_text: "[unk]".into(),
+                },
+            )),
+            None,
+            Some(timed_playback(&handle)),
+        )
+        .await;
+        let mut peer = fixture.connect(Some(A), 1, "uncertain_playback").await;
+        output(&mut peer, 1, 8191, 480).await;
+        output_done(&mut peer, 1, 480).await;
+        fixture
+            .observe(|value| value["type"] == "output_done")
+            .await;
+        let deadline = render_last_frame(
+            &mut callbacks,
+            &handle,
+            24_000,
+            480,
+            cpal::StreamInstant::new(1, 0),
+        )
+        .await;
+        let (_fresh, replacement, mut next_callbacks) =
+            crate::audio::AudioMixer::new_with_timed_test_output(24_000);
+        match invalidate {
+            Invalidate::Fault => (callbacks.fault)(cpal::StreamError::DeviceNotAvailable),
+            Invalidate::Replace => handle.swap_state(replacement),
+            Invalidate::MissingTime => (callbacks.samples)(&mut [0.0; 2], None),
+        }
+        render_at(
+            &mut callbacks,
+            deadline.add(Duration::from_nanos(1)).unwrap(),
+        );
+        quiet(&mut peer).await;
+        if matches!(invalidate, Invalidate::Replace) {
+            send(
+                &mut peer,
+                json!({"type":"output_abort","operation_id":A,"output_id":1,"reason":"cancelled"}),
+            )
+            .await;
+            fixture
+                .observe(|value| value["type"] == "output_abort")
+                .await;
+            output(&mut peer, 2, 8191, 480).await;
+            output_done(&mut peer, 2, 480).await;
+            fixture
+                .observe(|value| value["type"] == "output_done")
+                .await;
+            let fresh = render_last_frame(
+                &mut next_callbacks,
+                &handle,
+                24_000,
+                480,
+                cpal::StreamInstant::new(1, 0),
+            )
+            .await;
+            render_at(
+                &mut next_callbacks,
+                fresh.add(Duration::from_nanos(1)).unwrap(),
+            );
+            let complete = next(&mut peer).await;
+            assert_eq!(complete["type"], "playback");
+            assert_eq!(complete["output_id"], 2);
+            quiet(&mut peer).await;
+        }
         fixture.finish().await;
     }
 }
@@ -888,6 +1127,72 @@ async fn guarded_integration_radio_miss_round_trips_through_keyless_rio() {
     fixture
         .observe(|value| value["type"] == "output_done")
         .await;
+    drop(wiring);
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_estimated_playback_allows_next_keyless_rio_turn() {
+    let Some((_rio, endpoint)) = start_keyless_peer() else {
+        return;
+    };
+    let (_mixer, writer, mut callbacks) =
+        crate::audio::AudioMixer::new_with_timed_test_output(24_000);
+    let handle = Arc::new(crate::audio::MixerHandle::new(writer));
+    let mut fixture = Fixture::start_at(
+        Box::new(IntentReturningBackend::new(
+            kiki_speech::RecognitionOutcome::Unknown {
+                raw_text: "[unk]".into(),
+            },
+        )),
+        Some(endpoint),
+        Some(timed_playback(&handle)),
+    )
+    .await;
+    fixture
+        .observe(|value| value["test_peer_ready"] == true)
+        .await;
+    fixture
+        .commands
+        .send(DirectTestCommand::Start)
+        .await
+        .unwrap();
+    let opened = fixture
+        .observe(|value| value["type"] == "status" && value["operation_id"].is_string())
+        .await;
+    let operation = &opened["operation_id"];
+    let wiring = fixture.app.wiring().unwrap();
+    let mut pcm = wiring
+        .audio_capture
+        .start_with_direct_test_callback()
+        .unwrap();
+    let handler = &wiring.ptt_handler;
+    let tx4 = bind_direct_tx4(handler);
+    let mut clock = cpal::StreamInstant::new(1, 0);
+    for id in [1, 2] {
+        handler.on_joystick_button_down(&tx4).unwrap();
+        pcm(&[0.25; 480]);
+        handler.on_joystick_button_up(&tx4);
+        pcm(&[]);
+        let output = fixture
+            .observe(|value| value["type"] == "output_done")
+            .await;
+        assert_eq!(&output["operation_id"], operation);
+        assert_eq!(output["output_id"], id);
+        let source = output["final_samples"].as_u64().unwrap();
+        let deadline = render_last_frame(&mut callbacks, &handle, 24_000, source, clock).await;
+        clock = deadline.add(Duration::from_millis(1)).unwrap();
+        render_at(&mut callbacks, clock);
+        fixture
+            .observe(|value| {
+                value["type"] == "status"
+                    && value["reason"] == "playback_progress"
+                    && &value["operation_id"] == operation
+                    && value["output_active"] == false
+            })
+            .await;
+        clock = clock.add(Duration::from_millis(1)).unwrap();
+    }
     drop(wiring);
     fixture.finish().await;
 }

@@ -1197,7 +1197,9 @@ struct Output {
     operation: String,
     id: u32,
     owner: u64,
+    #[cfg(all(windows, feature = "audio-hardware"))]
     route: Option<u64>,
+    interruption_route: Option<u64>,
     next_sample: usize,
     done: bool,
     retiring: bool,
@@ -1233,7 +1235,12 @@ impl Attachment {
                 operation: operation.into(),
                 id,
                 owner,
-                route: trusted_output_route(sink),
+                #[cfg(all(windows, feature = "audio-hardware"))]
+                route: sink
+                    .route()
+                    .filter(|route| route.healthy)
+                    .map(|route| route.id),
+                interruption_route: trusted_output_route(sink),
                 next_sample: 0,
                 done: false,
                 retiring: false,
@@ -1344,8 +1351,8 @@ impl Attachment {
             Some(match terminal.checkpoint {
                 Some(n)
                     if n <= output.next_sample as u64
-                        && output.route.is_some()
-                        && output.route == trusted_output_route(sink) =>
+                        && output.interruption_route.is_some()
+                        && output.interruption_route == trusted_output_route(sink) =>
                 {
                     json!({"kind":"position_estimated","output_id":output.id,"played_samples":n})
                 }

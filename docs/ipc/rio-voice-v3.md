@@ -44,9 +44,22 @@ live at the next offset until release. A different PTT, channel or recipient is 
 while the first request is pending. Discard a delayed fallback without appending or
 queuing it.
 
-The playback guard lasts through device drain, including the interval after
-`output_done` and before `playback.complete`. Integration discards a fallback rejected
+The playback guard remains active after `output_done` until the client reports
+`playback.complete` or retires the output. Integration discards a fallback rejected
 as `busy` and never retries it on playback completion.
+
+Windows Integration reports normal `playback.complete` once after CPAL's estimated
+playback time for the end of the last valid device frame has passed. It adds the
+frame's offset at the device sample rate to the buffer's first-frame playback
+estimate and checks the result on the same stream clock. The same output owner
+and route must carry all original PCM to the callback, including the resampler
+tail. Padding does not increase the original sample count or extend the valid
+device frames. An observed output error, loss, interruption, owner or route
+replacement, or unavailable timing invalidates a pending completion. The client
+resolves completion while the matching owner and route are current. A later
+route change does not revoke that result, and the existing operation and
+connection checks still govern its delivery. This is an estimate of playback on
+the selected device. The interrupted-playback position rules still apply.
 
 A press after the client has sent `utterance_end` starts a new utterance with a fresh
 ID. End, rejection and connection loss discard the pending audio. End invalidates a

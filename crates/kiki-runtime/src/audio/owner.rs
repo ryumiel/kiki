@@ -50,6 +50,8 @@ pub(super) enum OwnerState {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(super) struct OwnerTable {
     words: [AtomicU64; OWNER_CAPACITY],
+    #[cfg(windows)]
+    estimated_complete: [AtomicU64; OWNER_CAPACITY],
     progress: AtomicU64,
     queued: AtomicU64,
     route_healthy: AtomicBool,
@@ -104,6 +106,8 @@ impl OwnerTable {
     pub fn new() -> Self {
         Self {
             words: std::array::from_fn(|_| AtomicU64::new(0)),
+            #[cfg(windows)]
+            estimated_complete: std::array::from_fn(|_| AtomicU64::new(0)),
             progress: AtomicU64::new(0),
             queued: AtomicU64::new(0),
             route_healthy: AtomicBool::new(true),
@@ -238,6 +242,27 @@ impl OwnerTable {
     /// Callback End and non-real-time Abort compete on the same word.
     pub fn drain(&self, owner: Owner) -> bool {
         self.transition(owner, SEALED, DRAINED, true)
+    }
+
+    #[cfg(windows)]
+    pub fn publish_estimated_completion(&self, owner: Owner) {
+        if self.state(owner) == Some(OwnerState::Drained) && self.route_healthy() {
+            self.estimated_complete[owner.slot].store(owner.epoch, Ordering::Release);
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn invalidate_estimated_completions(&self) {
+        for completion in &self.estimated_complete {
+            completion.store(0, Ordering::Release);
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn has_estimated_completion(&self, owner: Owner) -> bool {
+        self.estimated_complete[owner.slot].load(Ordering::Acquire) == owner.epoch
+            && self.state(owner) == Some(OwnerState::Drained)
+            && self.route_healthy()
     }
 
     pub fn consumed(&self) {
