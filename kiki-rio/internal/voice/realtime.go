@@ -590,7 +590,7 @@ type realtimeHeader struct {
 	ResponseID string `json:"response_id"`
 	Response   struct {
 		ID       string          `json:"id"`
-		Status   string          `json:"status"`
+		Status   json.RawMessage `json:"status"`
 		Metadata json.RawMessage `json:"metadata"`
 	} `json:"response"`
 	Error struct {
@@ -951,7 +951,13 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			if lateAudio {
 				break
 			}
-			if h.Type == "response.done" && create.dcsFirst && h.Response.Status != "cancelled" {
+			dcsTerminal := dcs && h.Type == "response.done"
+			var terminalStatus string
+			if dcsTerminal && h.Response.Status != nil && json.Unmarshal(h.Response.Status, &terminalStatus) != nil {
+				fact.kind = factInvalid
+				break
+			}
+			if dcsTerminal && create.dcsFirst && terminalStatus != "cancelled" {
 				call, err := dcsResponseCall(raw)
 				if err != nil {
 					fact.kind = factInvalid
@@ -979,7 +985,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				fact.kind = factInvalid
 			}
 			if dcs {
-				if h.Type == "response.done" && (fact.kind == factTerminal || h.Response.Status == "cancelled") {
+				if dcsTerminal && (fact.kind == factTerminal || terminalStatus == "cancelled") {
 					ids, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items)
 					if err != nil {
 						fact.kind = factInvalid

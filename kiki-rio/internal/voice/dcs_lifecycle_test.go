@@ -909,6 +909,7 @@ func TestDCSCompletedTerminalAllowsExactLateAudioClosure(t *testing.T) {
 		"content": []object{{"type": "output_audio", "transcript": "Completed audio"}},
 	}}}})
 	f.provider(object{"type": "error", "error": object{"event_id": "rio-" + create["metadata"].(object)["turn"].(string)}})
+	f.provider(object{"type": "response.done", "response": object{"id": response, "status": object{"unexpected": true}}})
 	wrongPart := responsePartDone(response)
 	wrongPart["item_id"] = "unrelated-audio"
 	f.provider(wrongPart)
@@ -1728,6 +1729,7 @@ func TestDCSMissionResponseNewerSeatRevokesContinuation(t *testing.T) {
 	}{{"initial_query", 1}, {"writer_requery", 2}} {
 		t.Run(mode.name, func(t *testing.T) {
 			core := newLifecycleFixture(t)
+			core.useFixtureStream.Store(true)
 			core.querySeatMode.Store(mode.value)
 			retired := make(chan struct{}, 1)
 			f, p, op := lifecycleVoice(t, core.route, func(c *serviceConfig) {
@@ -1748,13 +1750,12 @@ func TestDCSMissionResponseNewerSeatRevokesContinuation(t *testing.T) {
 			if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
 				t.Fatalf("query reply did not retire only the old turn: %v", status)
 			}
-			select {
-			case disconnect := <-core.streams:
-				core.seat.Store(true)
-				disconnect()
-			case <-f.ctx.Done():
-				t.Fatal("Core stream unavailable")
+			core.seat.Store(true)
+			var snapshot object
+			if err := core.route.readJSON(f.ctx, "/v1/context/snapshot", nil, maxLine, &snapshot); err != nil {
+				t.Fatal(err)
 			}
+			core.fixtureSnapshots <- snapshot
 			if status := p.read("status"); status["operation_id"] != op || status["core"] != "ready" {
 				t.Fatalf("confirmed seat did not recover: %v", status)
 			}
