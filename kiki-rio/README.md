@@ -53,14 +53,16 @@ service process's `XAI_API_KEY` environment. An account with Realtime Voice
 access is required for the live endpoint. See the
 [xAI Voice API reference](https://docs.x.ai/developers/rest-api-reference/inference/voice#realtime).
 
-Wait for Start to report readiness before sending audio. A client reconnect
-keeps the same provider conversation while its session is usable. Provider
-session loss returns Rio to idle and requires a new Start.
+Wait for Start to report readiness before sending audio. Grok sends its
+response after the input commit. Rio binds one reply to the acknowledged
+commit and fences retired output. A client reconnect keeps the same provider
+conversation while its session is usable. Provider session loss returns Rio
+to idle and requires a new Start.
 
 The local Grok tests use a loopback WebSocket peer and the v3 test client.
-They exercise audio, heard-prefix truncation, item deletion, a late
-acknowledgment, reconnect, and provider session loss. Live xAI acceptance
-remains pending.
+They exercise setup notices, commit and response ordering, heard-prefix
+truncation, item deletion, late acknowledgments, reconnect, and provider
+session loss. Live xAI acceptance of the product build remains pending.
 
 ## Verify the first conversation
 

@@ -14,7 +14,7 @@ import (
 	"github.com/coder/websocket"
 )
 
-func newGrokFixture(t *testing.T, configure func(*serviceConfig), changeSession func(object)) *realtimeFixture {
+func newGrokFixture(t *testing.T, configure func(*serviceConfig), changeSession func(object), prelude ...string) *realtimeFixture {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	t.Cleanup(cancel)
@@ -63,8 +63,16 @@ func newGrokFixture(t *testing.T, configure func(*serviceConfig), changeSession 
 		if changeSession != nil {
 			changeSession(update.Session)
 		}
+		for _, kind := range prelude {
+			if err := writeRealtime(ctx, ws, object{"type": kind}); err != nil {
+				// A rejected prelude can close the peer before a later write.
+				return
+			}
+		}
 		if err := writeRealtime(ctx, ws, object{"type": "session.updated", "session": update.Session}); err != nil {
-			t.Error(err)
+			if len(prelude) == 0 {
+				t.Error(err)
+			}
 			return
 		}
 		peers <- ws
@@ -91,10 +99,6 @@ func grokRequest(f *realtimeFixture, pcm []byte, user string) {
 	f.t.Helper()
 	f.commit(pcm)
 	f.provider(object{"type": "input_audio_buffer.committed", "item_id": user})
-	create := f.wsCommand("response.create")
-	if _, present := create["response"]; present {
-		f.t.Fatal("Grok create included provider-specific metadata")
-	}
 }
 
 func grokAudio(f *realtimeFixture, response string, index int) []byte {
@@ -264,4 +268,102 @@ func TestGrokV3ReconnectAndProviderLoss(t *testing.T) {
 		t.Fatal("provider loss automatically opened a new Grok session")
 	default:
 	}
+}
+
+func TestGrokV3BoundedSetupPrelude(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prelude []string
+		ready   bool
+	}{
+		{name: "optional_notices", prelude: []string{"rate_limits.updated", "provider.notice"}, ready: true},
+		{name: "too_many", prelude: []string{"provider.notice", "provider.notice", "provider.notice",
+			"provider.notice", "provider.notice", "provider.notice", "provider.notice", "provider.notice", "provider.notice"}},
+		{name: "explicit_error", prelude: []string{"error"}},
+		{name: "untyped", prelude: []string{""}},
+		{name: "pre_ack_media", prelude: []string{"response.output_audio.delta"}},
+		{name: "pre_ack_item", prelude: []string{"conversation.item.created"}},
+		{name: "pre_ack_conversation_activity", prelude: []string{"conversation.updated"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGrokFixture(t, nil, nil, tc.prelude...)
+			p := realPeer(t, f.ln)
+			readyPeer(p, nil)
+			p.send(object{"type": "start", "request_id": 3})
+			if tc.ready {
+				op := p.reply(3)["operation_id"]
+				p.status(op, false, false)
+				f.watch(f.peers)
+				return
+			}
+			if got := p.read("reply"); got["result"] != "not_ready" || got["reason"] != "provider_unavailable" {
+				t.Fatal(got)
+			}
+			p.status(nil, false, false)
+		})
+	}
+}
+
+func TestGrokV3RejectsUnownedResponse(t *testing.T) {
+	t.Run("before_commit_ack", func(t *testing.T) {
+		f := newGrokFixture(t, nil, nil)
+		p := realPeer(t, f.ln)
+		op := beginOperation(p)
+		f.watch(f.peers)
+		pcm := testPCM(17, 3)
+		sendTurn(p, op, 4, 1, pcm)
+		f.commit(pcm)
+		f.provider(object{"type": "response.created", "response": object{"id": "unowned"}})
+		expectInputReply(p, 5, "not_ready")
+		p.status(nil, false, false)
+		f.expectClosed()
+	})
+	t.Run("second_response_for_one_commit", func(t *testing.T) {
+		f := newGrokFixture(t, nil, nil)
+		p := realPeer(t, f.ln)
+		op := beginOperation(p)
+		f.watch(f.peers)
+		pcm := testPCM(17, 3)
+		sendTurn(p, op, 4, 1, pcm)
+		grokRequest(f, pcm, "pilot")
+		f.provider(object{"type": "response.created", "response": object{"id": "owned"}})
+		p.reply(5)
+		f.provider(object{"type": "response.created", "response": object{"id": "competing"}})
+		p.status(nil, false, false)
+		f.expectClosed()
+	})
+}
+
+func TestGrokV3CancelsCommitAcknowledgedAfterDetach(t *testing.T) {
+	writerSettled := make(chan net.Conn, 2)
+	f := newGrokFixture(t, func(cfg *serviceConfig) {
+		cfg.writerSettled = func(conn net.Conn) { writerSettled <- conn }
+	}, nil)
+	old := realPeer(t, f.ln)
+	op := beginOperation(old)
+	f.watch(f.peers)
+	pcm := testPCM(17, 3)
+	sendTurn(old, op, 4, 1, pcm)
+	f.commit(pcm)
+	old.c.Close()
+	awaitTestValue(t, f.ctx, writerSettled)
+	f.provider(object{"type": "input_audio_buffer.committed", "item_id": "detached-pilot"})
+	f.provider(object{"type": "response.created", "response": object{"id": "detached-reply"}})
+	if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != "detached-reply" {
+		t.Fatal(cancel)
+	}
+	grokAudio(f, "detached-reply", 0)
+	grokTerminal(f, "detached-reply", "cancelled")
+	f.wsBarrier()
+	next := realPeer(t, f.ln)
+	readyPeer(next, op)
+	heartbeat(next)
+	f.noCreate()
+	sendTurn(next, op, 6, 2, pcm)
+	grokRequest(f, pcm, "next-pilot")
+	f.provider(object{"type": "response.created", "response": object{"id": "next-reply"}})
+	next.reply(7)
+	grokPlayback(next, op, grokAudio(f, "next-reply", 0))
+	f.wsBarrier()
+	f.noCreate()
 }

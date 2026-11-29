@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	grokModel = "grok-voice-3.0"
-	grokVoice = "Sal"
-	grokURL   = "wss://api.x.ai/v1/realtime?model=" + grokModel
+	grokModel        = "grok-voice-3.0"
+	grokVoice        = "Sal"
+	grokURL          = "wss://api.x.ai/v1/realtime?model=" + grokModel
+	grokPreludeLimit = 8
 )
 
 var errGrokSetup = errors.New("grok realtime setup failed")
@@ -76,6 +77,7 @@ func configureGrokSession(ctx context.Context, conn *websocket.Conn, instruction
 	if err != nil || setupExpiredAt(ctx, time.Now()) || conn.Write(ctx, websocket.MessageText, update) != nil {
 		return false
 	}
+	notices := 0
 	for !setupExpiredAt(ctx, time.Now()) {
 		kind, raw, err := conn.Read(ctx)
 		var event struct {
@@ -91,10 +93,25 @@ func configureGrokSession(ctx context.Context, conn *websocket.Conn, instruction
 		case "session.updated":
 			return matchesGrokSession(event.Session, instructions) && !setupExpiredAt(ctx, time.Now())
 		default:
-			return false
+			if notices == grokPreludeLimit || !grokSetupNotice(event.Type) {
+				return false
+			}
+			notices++
 		}
 	}
 	return false
+}
+
+func grokSetupNotice(kind string) bool {
+	if kind == "" || kind == "error" || len(kind) > 96 || strings.ContainsAny(kind, " \r\n\t") {
+		return false
+	}
+	for _, prefix := range []string{"response.", "conversation.", "input_audio_buffer.", "output_audio_buffer.", "audio."} {
+		if strings.HasPrefix(kind, prefix) {
+			return false
+		}
+	}
+	return true
 }
 
 func matchesGrokSession(session object, instructions string) bool {

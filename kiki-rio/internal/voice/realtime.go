@@ -44,9 +44,10 @@ func grokServiceConfig(connect realtimeConnect, deadline func() (<-chan time.Tim
 
 func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func()), grok bool) serviceConfig {
 	return serviceConfig{
-		truncateAnyPart: grok,
-		deadline:        deadline,
-		setupTimeout:    realtimeSetupTimeout,
+		truncateAnyPart:  grok,
+		respondsOnCommit: grok,
+		deadline:         deadline,
+		setupTimeout:     realtimeSetupTimeout,
 		setup: func(ctx context.Context, prompts object) (streamingProvider, error) {
 			conn, err := connect(ctx, prompts)
 			if err != nil {
@@ -104,11 +105,12 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	case providerClear:
 		m["type"] = "input_audio_buffer.clear"
 	case providerCreate:
-		id := strconv.FormatUint(a.turn, 10)
-		m = object{"type": "response.create", "event_id": "rio-" + id}
-		if !p.grok {
-			m["response"] = object{"metadata": object{"turn": id}}
+		if p.grok {
+			return errRealtime
 		}
+		id := strconv.FormatUint(a.turn, 10)
+		m = object{"type": "response.create", "event_id": "rio-" + id,
+			"response": object{"metadata": object{"turn": id}}}
 	default:
 		return errRealtime
 	}
@@ -511,6 +513,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	var token uint64
 	var response string
 	var grokReply grokResponse
+	var grokCommittedTurn uint64
 	seenResponses := make(map[string]struct{})
 	var grokItems map[string]string
 	if p.grok {
@@ -532,6 +535,9 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			return errRealtime
 		}
 		expected := p.expected.Load()
+		if p.grok {
+			expected = grokCommittedTurn
+		}
 		var fact providerFact
 		switch h.Type {
 		case "conversation.item.truncated":
@@ -547,13 +553,20 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			if err != nil {
 				return err
 			}
-			if p.grok && fact.kind == factCommitted && grokItems[fact.item] != "" {
-				return errRealtime
-			}
 			// Success ACKs have no client request ID. Freeze the wire slot
 			// observed at receipt before forwarding to the service owner.
 			if dispatched != nil {
 				fact.action = *dispatched
+			}
+			if p.grok && fact.kind == factCommitted {
+				if grokItems[fact.item] != "" {
+					return errRealtime
+				}
+				// Forward this receipt before reading response.created. The
+				// service can establish the generation in the same order.
+				if fact.action.kind == providerCommit && fact.action.turn > grokCommittedTurn {
+					grokCommittedTurn = fact.action.turn
+				}
 			}
 		case "conversation.item.input_audio_transcription.completed":
 			fact = realtimePilotTranscript(raw, p.grok)
@@ -564,7 +577,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				if err != nil {
 					return err
 				}
-				// An old ID cannot acquire a later metadata-free request.
+				// An old ID cannot acquire a later commit.
 				if _, seen := seenResponses[id]; seen {
 					continue
 				}

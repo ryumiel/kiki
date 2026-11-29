@@ -25,6 +25,7 @@ const (
 
 type serviceConfig struct {
 	truncateAnyPart          bool
+	respondsOnCommit         bool
 	immediate                *responderProvider
 	setup                    func(context.Context, object) (streamingProvider, error)
 	setupTimeout             time.Duration
@@ -757,7 +758,7 @@ func (s *voiceService) deadline(duration time.Duration) (<-chan time.Time, func(
 func (s *voiceService) reserveGeneration(token uint64, p *voiceAttachment) *generation {
 	done, stop := s.deadline(generationTimeout)
 	g := &generation{token: token, origin: p, epoch: p.epoch, deadline: done, stop: stop}
-	if s.config.immediate == nil {
+	if s.config.immediate == nil && !s.config.respondsOnCommit {
 		g.createDispatch = &providerDispatch{}
 	}
 	s.generation = g
@@ -1055,19 +1056,31 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	}
 	s.finishInput()
 	p := in.origin
+	var g *generation
+	if s.config.respondsOnCommit {
+		// This commit can generate a reply even if the client has detached.
+		// Retain the original delivery epoch so the reply can be cancelled.
+		g = s.reserveGeneration(in.token, p)
+		g.epoch = in.epoch
+	}
 	if s.current != p || p.epoch != in.epoch || !p.ready || in.reply == nil {
+		if g != nil {
+			g.retired = true
+		}
 		return
 	}
 	if err := p.reply(*in.reply, "ok", "output_active"); err != nil {
 		s.detach(p)
 		return
 	}
-	g := s.reserveGeneration(in.token, p)
+	if g == nil {
+		g = s.reserveGeneration(in.token, p)
+	}
 	s.pilot = &pilotTurn{origin: p, epoch: in.epoch, delivery: &deliveryEpoch{}, item: f.item}
 	if text, ok := in.provisional[f.item]; ok {
 		s.receivePilotFinal(providerFact{item: f.item, text: text})
 	}
-	if s.generation == g {
+	if s.generation == g && g.createDispatch != nil {
 		s.operation.writes <- providerAction{providerActionID: providerActionID{kind: providerCreate, turn: in.token}, dispatch: g.createDispatch}
 	}
 }
