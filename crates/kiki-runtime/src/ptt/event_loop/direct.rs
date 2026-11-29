@@ -18,7 +18,7 @@ use crate::runtime::rio_v3_attachment::{
 };
 use crate::runtime::AudioPlaybackSink;
 use crate::SessionOwner;
-use kiki_speech::actor::SessionCancellation;
+use kiki_speech::actor::{SessionCancellation, SessionTerminalCause};
 use kiki_speech::resampler::{resample_24k_to_16k_stateful, ResamplerState};
 use kiki_speech::{FallbackRequest, RecipientClass, RecognitionResult};
 
@@ -138,6 +138,7 @@ async fn run_selected(
     let mut opening = true;
     let mut peer = None::<Peer>;
     let events = ctx.ptt_handler.get_event_rx();
+    let speech_terminal = ctx.speech_handle.subscribe_session_terminal_events();
     let mut local = None;
     let mut local_capture_allowed = true;
     let mut idle_capture = None::<LocalCapture>;
@@ -209,6 +210,8 @@ async fn run_selected(
         }
         if radio.is_none() && local_capture_allowed {
             if let Some(held) = held_radio.take() {
+                let released_at = held.released;
+                let (epoch, slot) = (held.press.id, held.press.slot);
                 let route = peer
                     .as_ref()
                     .and_then(|peer| peer.radio_route(held.press.id));
@@ -216,7 +219,7 @@ async fn run_selected(
                     begin_tagged_radio(ctx, dispatcher, state, &input.epochs, route, held.press)
                         .await;
                 if let Some(active) = &mut radio {
-                    active.capture.tagged.released = held.released;
+                    active.capture.tagged.released = released_at;
                     for packet in held.packets {
                         active.consume(
                             packet,
@@ -226,6 +229,10 @@ async fn run_selected(
                             ctx.speech_handle.is_session_active(),
                         );
                     }
+                } else if released_at.is_some() {
+                    dispatch_event(ctx, dispatcher, PttEvent::Released(slot), state, None).await;
+                } else {
+                    local = Some((epoch, slot));
                 }
             }
         }
@@ -253,15 +260,11 @@ async fn run_selected(
                 }
             }
         }
-        if let Some((epoch, slot)) = local.filter(|(epoch, _)| input.epochs.faulted(*epoch)) {
+        if local.is_some_and(|(epoch, _)| input.epochs.faulted(epoch)) {
             local = None;
-            if slot != PttTxSlot::TX4 {
-                local_capture_allowed = retire_local_radio(ctx, state, &input, epoch).await;
-            } else {
-                state.stop_local_capture().await;
-                let _ = ctx.audio_capture.on_ptt_release();
-                ctx.active_tx_tx.send_replace(ActiveTx::None);
-            }
+            state.stop_local_capture().await;
+            let _ = ctx.audio_capture.on_ptt_release();
+            ctx.active_tx_tx.send_replace(ActiveTx::None);
         }
         if let Some(peer) = &mut peer {
             #[cfg(test)]
@@ -452,8 +455,12 @@ async fn run_selected(
                 } else if local_capture_allowed && !input.epochs.faulted(edge.id) {
                     if edge.slot != PttTxSlot::TX4 {
                         if radio.is_none() {
+                            let (epoch, slot) = (edge.id, edge.slot);
                             let route = peer.as_ref().and_then(|peer| peer.radio_route(edge.id));
                             radio = begin_tagged_radio(ctx, dispatcher, state, &input.epochs, route, edge).await;
+                            if radio.is_none() {
+                                local = Some((epoch, slot));
+                            }
                         } else if held_radio.is_none() {
                             held_radio = Some(HeldRadio {
                                 press: edge,
@@ -547,12 +554,21 @@ async fn run_selected(
             result = async { radio_release.as_mut().expect("radio release").await }, if radio_release.is_some() => {
                 radio_release = None;
                 let mut released = radio.take().expect("releasing radio capture");
+                let timed_out = speech_terminal.borrow().as_ref().is_some_and(|terminal| {
+                    terminal.session_id == released.session &&
+                        terminal.terminal_cause == SessionTerminalCause::Timeout
+                });
+                if timed_out {
+                    if let Some(session) = &state.active_session {
+                        let _ = try_mark_timeout(&session.terminal_state);
+                    }
+                }
                 if let Some(requests) = &mut input.fallback {
                     while let Ok(request) = requests.try_recv() {
                         associate_fallback(Some(&mut released), request, #[cfg(test)] input.controls.as_deref());
                     }
                 }
-                if matches!(result, RecognitionResult::Fallback) {
+                if !timed_out && matches!(result, RecognitionResult::Fallback) {
                     if let (Some(route), Some(class)) = (released.route, released.fallback_class) {
                         let (generation, operation) = route;
                         let press = Press {

@@ -1085,6 +1085,7 @@ pub(crate) mod windows_tests {
 
         const WAIT: Duration = Duration::from_secs(12);
         const QUIET: Duration = Duration::from_millis(100);
+        const RECOGNITION_TIMEOUT: Duration = Duration::from_millis(750);
         const OPERATION: &str = "0123456789abcdef0123456789abcdef";
 
         async fn observe(
@@ -1163,8 +1164,8 @@ pub(crate) mod windows_tests {
                         bridge_url: Some(format!("ws://{}/", legacy_bridge.local_addr().unwrap())),
                         local_cancel: Some(Arc::new(LocalCancelTestControls {
                             backend: parking_lot::Mutex::new(Some(Box::new(backend))),
-                            session_timeout: WAIT,
-                            allow_timeout_watcher: allowed,
+                            session_timeout: RECOGNITION_TIMEOUT,
+                            allow_timeout_watcher: watch::channel(false).1,
                             before_edge: parking_lot::Mutex::new(None),
                             before_partial: parking_lot::Mutex::new(None),
                             cutoff_outcome: parking_lot::Mutex::new(None),
@@ -1454,13 +1455,45 @@ pub(crate) mod windows_tests {
         setup_jester_world(&wiring.world_model).await;
         *outcome.lock().unwrap() = unknown.clone();
         samples(&[0.25; 4_800]);
+        allow_edges.send_replace(true);
+        observe(&mut observations, |message| {
+            message["test_edge_epoch"] == retuned_epoch && message["test_edge_released"] == false
+        })
+        .await;
+        timeout(WAIT, async {
+            while wiring
+                .world_model
+                .read()
+                .await
+                .validation_context()
+                .active_tx
+                != kiki_api::world_model::ActiveTx::Radio(0)
+            {
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
         handler.on_joystick_button_up(&tx1);
         samples(&[]);
-        allow_edges.send_replace(true);
         observe(&mut observations, |message| {
             message["test_edge_epoch"] == retuned_epoch && message["test_edge_released"] == true
         })
         .await;
+        timeout(WAIT, async {
+            while wiring
+                .world_model
+                .read()
+                .await
+                .validation_context()
+                .active_tx
+                != kiki_api::world_model::ActiveTx::None
+            {
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
         assert!(timeout(QUIET, peer.read()).await.is_err());
         assert_eq!(
             sink.events()
@@ -1560,6 +1593,74 @@ pub(crate) mod windows_tests {
                 "fallback retried or duplicated"
             );
         }
+
+        // The producer can complete after normal up and after the actor's
+        // deadline. The matching timeout is authoritative even with its UI
+        // watcher deliberately held.
+        while heard_rx.try_recv().is_ok() {}
+        let mut terminals = wiring.speech_handle.subscribe_session_terminal_events();
+        handler.on_joystick_button_down(&tx1).unwrap();
+        let pending_finish = handler.latest_direct_epoch();
+        observe(&mut observations, |message| {
+            message["test_edge_epoch"] == pending_finish && message["test_edge_released"] == false
+        })
+        .await;
+        let session = sink
+            .events()
+            .iter()
+            .rev()
+            .find(|(_, value)| value["kind"] == "ptt_session_begin")
+            .unwrap()
+            .1["session_id"]
+            .clone();
+        samples(&[0.25; 4_800]);
+        timeout(WAIT, heard_rx.recv()).await.unwrap().unwrap();
+        handler.on_joystick_button_up(&tx1);
+        observe(&mut observations, |message| {
+            message["test_edge_epoch"] == pending_finish && message["test_edge_released"] == true
+        })
+        .await;
+        timeout(
+            WAIT,
+            terminals.wait_for(|event| {
+                event
+                    .as_ref()
+                    .is_some_and(|event| json!(event.session_id) == session)
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            !sink
+                .events()
+                .iter()
+                .any(|(_, value)| value["kind"] == "ptt_session_end"
+                    && value["session_id"] == session)
+        );
+        samples(&[]);
+        let ended = timeout(WAIT, async {
+            loop {
+                if let Some((_, end)) = sink.events().into_iter().find(|(_, value)| {
+                    value["kind"] == "ptt_session_end" && value["session_id"] == session
+                }) {
+                    break end;
+                }
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(ended["timed_out"], true);
+        assert!(timeout(QUIET, peer.read()).await.is_err());
+        assert_eq!(
+            sink.events()
+                .iter()
+                .filter(|(_, value)| value["kind"] == "ptt_session_end"
+                    && value["session_id"] == session)
+                .count(),
+            1
+        );
 
         let (bridge, fallback) = tokio::join!(
             timeout(QUIET, legacy_bridge.accept()),
