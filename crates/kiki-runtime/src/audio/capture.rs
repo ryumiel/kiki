@@ -612,6 +612,11 @@ impl TaggedDrain {
 
 #[cfg(test)]
 impl TaggedProducer {
+    #[cfg(feature = "audio-hardware")]
+    pub(crate) fn test_write_fence<T>(&self, epochs: &[u64], write: impl FnOnce(bool) -> T) -> T {
+        let _state = self.state.lock();
+        write(epochs.iter().any(|epoch| self.invalid(*epoch)))
+    }
     pub(crate) fn invalid(&self, epoch: u64) -> bool {
         epoch != 0 && self.invalid_epochs[epoch as usize % 64].load(Ordering::Acquire) >= epoch
     }

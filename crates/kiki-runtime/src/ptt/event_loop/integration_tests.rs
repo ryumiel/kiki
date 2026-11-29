@@ -49,6 +49,7 @@ async fn delayed_start_result_is_retired_by_a_later_physical_press() {
             resolved_edge: 0,
             producer: producer.clone(),
             batches: Arc::new(TokioMutex::new(batches)),
+            batch_backlog: Default::default(),
             backend: Arc::new(backend),
             attachment: Attachment::new(1),
             sink: Arc::new(super::fixture_input::Sink::default()),
@@ -180,6 +181,7 @@ async fn physical_tx4_start_is_accepted_by_keyless_v3_peer() {
             resolved_edge: 0,
             producer: producer.clone(),
             batches: Arc::new(TokioMutex::new(batches)),
+            batch_backlog: Default::default(),
             backend: Arc::new(backend),
             attachment: Attachment::after_handshake(1),
             sink: Arc::new(super::fixture_input::Sink::default()),
@@ -359,6 +361,7 @@ async fn physical_radio_miss_completes_on_keyless_v3_peer() {
             resolved_edge: 0,
             producer: producer.clone(),
             batches: Arc::new(TokioMutex::new(batches)),
+            batch_backlog: Default::default(),
             backend: Arc::new(backend),
             attachment: Attachment::after_handshake(1),
             sink: Arc::new(super::fixture_input::Sink::default()),
@@ -530,6 +533,7 @@ async fn idle_radio_command_dispatches_locally_without_v3_media() {
             resolved_edge: 0,
             producer: producer.clone(),
             batches: Arc::new(TokioMutex::new(batches)),
+            batch_backlog: Default::default(),
             backend: Arc::new(backend),
             attachment: Attachment::new(1),
             sink: Arc::new(super::fixture_input::Sink::default()),
@@ -666,6 +670,7 @@ async fn private_overflow_orphan_does_not_route_valid_radio_as_tx4() {
             resolved_edge: 0,
             producer: producer.clone(),
             batches: Arc::new(TokioMutex::new(batches)),
+            batch_backlog: Default::default(),
             backend: Arc::new(backend),
             attachment: Attachment::new(1),
             sink: Arc::new(super::fixture_input::Sink::default()),
@@ -895,6 +900,7 @@ async fn open_physical_tx4_sends_only_new_epoch_pcm() {
             resolved_edge: 0,
             producer: producer.clone(),
             batches: Arc::new(TokioMutex::new(batches)),
+            batch_backlog: Default::default(),
             backend: Arc::new(backend),
             attachment: Attachment::new(1),
             sink: Arc::new(super::fixture_input::Sink::default()),
@@ -2891,4 +2897,450 @@ async fn check_legacy_mission_start_radio_packets() {
     ctx.speech_handle.shutdown().await;
     shutdown.send(()).unwrap();
     manager.await.unwrap();
+}
+
+#[cfg(feature = "audio-hardware")]
+#[allow(unused_mut, unused_variables)]
+async fn cockpit_red_diagnostic(case: &str) {
+    use crate::audio::capture::TaggedProducer;
+    use crate::ptt::{JoystickButton, PttBinding};
+    use crate::runtime::rio_v3_attachment::{decode_pcm, Attachment};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (client_reader, client_writer) = client.into_split();
+    let (server, _) = listener.accept().await.unwrap();
+    let (server_reader, mut server_writer) = server.into_split();
+    let mut server_reader = BufReader::new(server_reader);
+    let local_backend = IntentReturningBackend::new(RecognitionOutcome::Unknown {
+        raw_text: "unrecognised".into(),
+    });
+    let local_outcome = local_backend.outcome_handle();
+    let (mut ctx, mut handles) = make_test_context_with_config(TestContextConfig {
+        backend: Box::new(local_backend),
+        ..Default::default()
+    });
+    setup_comms_for_jester(&ctx).await;
+    let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fallback_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    ctx.bridge_client
+        .lock()
+        .await
+        .set_test_connect_url(format!("ws://{}", bridge_listener.local_addr().unwrap()));
+    crate::bridge::stream::BridgeClient::connect_in_background(&ctx.bridge_client).await;
+    let (bridge_socket, _) = tokio::time::timeout(Duration::from_secs(2), bridge_listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut bridge_socket = tokio_tungstenite::accept_async(bridge_socket)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if ctx.bridge_client.lock().await.is_connected_and_alive() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let handler = ctx.ptt_handler.clone();
+    let edges = handler.test_edge_receiver();
+    let button = JoystickButton {
+        device_uuid: Some("test-device".into()),
+        device_name: "test".into(),
+        button_code: 4,
+    };
+    handler.set_binding(
+        PttTxSlot::TX4,
+        Some(PttBinding {
+            button: button.clone(),
+            display_name: "test".into(),
+        }),
+    );
+    let radio_button = JoystickButton {
+        device_uuid: Some("test-device".into()),
+        device_name: "test".into(),
+        button_code: 1,
+    };
+    handler.set_binding(
+        PttTxSlot::TX1,
+        Some(PttBinding {
+            button: radio_button.clone(),
+            display_name: "radio".into(),
+        }),
+    );
+    let (producer, mut source_batches) = TaggedProducer::new(16);
+    let (relay, batches) = tokio::sync::mpsc::channel(16);
+    let relay_copy = relay.clone();
+    // Model an old callback tail outside the acknowledged Start prefix. It is
+    // never fed to phrase recognition and retains its original epoch/sequence.
+    let held_old = crate::audio::capture::TaggedBatch::Samples(2, 1, vec![0.2; 480]);
+    let hold_epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let hold_epoch_peer = hold_epoch.clone();
+    let (holding, mut held) = tokio::sync::mpsc::channel(2);
+    let relay_resume = Arc::new(tokio::sync::Notify::new());
+    let relay_resume_peer = relay_resume.clone();
+    let relay_task = tokio::spawn(async move {
+        while let Some(batch) = source_batches.recv().await {
+            if matches!(&batch, crate::audio::capture::TaggedBatch::Finished(id, _, _)
+                if *id == hold_epoch_peer.load(std::sync::atomic::Ordering::Acquire))
+            {
+                if holding.send(()).await.is_err() {
+                    break;
+                }
+                relay_resume_peer.notified().await;
+            }
+            if relay_copy.send(batch).await.is_err() {
+                break;
+            }
+        }
+    });
+    let producer = Arc::new(producer);
+    let (progress, mut phases) = tokio::sync::mpsc::channel(4);
+    let (opened, open) = tokio::sync::oneshot::channel();
+    let backend = super::test_support::ExactStartBackend(RecognitionOutcome::Intent {
+        id: "start conversation".into(),
+        raw_text: "start conversation".into(),
+        confidence: 0.9,
+    });
+    let (drained, mut drained_rx) = tokio::sync::mpsc::channel(4);
+    let (playback_tx, playback_rx) = tokio::sync::mpsc::channel(1);
+    let (output_notice, mut output_events) = tokio::sync::mpsc::channel(2);
+    let (end_tx, end_rx) = tokio::sync::mpsc::channel(1);
+    let (idle_tx, mut idle) = tokio::sync::oneshot::channel();
+    let (reconnect_tx, reconnect_rx) = tokio::sync::mpsc::channel(1);
+    let (reconnect_notice, mut reconnected) = tokio::sync::mpsc::channel(2);
+    let (disconnect_notice, mut disconnected) = tokio::sync::mpsc::channel(2);
+    ctx.fixture_input = Some(Arc::new(TokioMutex::new(
+        super::fixture_input::InputFixture {
+            edges,
+            ready_edge: None,
+            resolved_edge: 0,
+            producer: producer.clone(),
+            batches: Arc::new(TokioMutex::new(batches)),
+            batch_backlog: Default::default(),
+            backend: Arc::new(backend),
+            attachment: Attachment::new(1),
+            sink: Arc::new(super::fixture_input::Sink::default()),
+            writer: client_writer,
+            write_hold: None,
+            peer: Some(super::fixture_input::PeerInput::new(BufReader::new(
+                client_reader,
+            ))),
+            end_rx: Some(Arc::new(TokioMutex::new(end_rx))),
+            drain_rx: Some(Arc::new(TokioMutex::new(playback_rx))),
+            output_notice: Some(output_notice),
+            playback_done: None,
+            reconnect_rx: Some(Arc::new(TokioMutex::new(reconnect_rx))),
+            reconnect_notice: Some(reconnect_notice),
+            disconnect_notice: Some(disconnect_notice),
+            idle: Some(idle_tx),
+            opened: Some(opened),
+            operation: None,
+            accepted_operation: Arc::new(parking_lot::Mutex::new(Some((None, 1)))),
+            owner_handler: None,
+            active_v3: None,
+            wire_presses: Vec::new(),
+            direct_drain: None,
+            direct_released: false,
+            deferred_press: None,
+            deferred_release: None,
+            deferred_peer: Default::default(),
+            pending_direct_edge: None,
+            finish_deadline: None,
+            drained: Some(drained),
+            radio_context: None,
+            pending_fallback: None,
+            fallback_rx: super::test_support::install_fixture_fallback(
+                &mut handles,
+                format!("ws://{}", fallback_listener.local_addr().unwrap()),
+            ),
+            local_stop: None,
+            local_task: None,
+            direct_done: None,
+            fallback_done: None,
+            last_request: None,
+            request_kinds: Default::default(),
+            fallback_ids: Default::default(),
+            progress,
+            press: None,
+            start_mailbox: super::fixture_input::StartMailbox::new(),
+            start_authority: None,
+            lifecycle: 0,
+            recognition_task: None,
+            confidence: crate::settings::resolve_speech_confidence_threshold(
+                &crate::settings::Settings {
+                    speech_recognition_confidence_threshold: 0.7,
+                    ..Default::default()
+                },
+            ),
+        },
+    )));
+    super::fixture_input::install_acceptance(&ctx).await;
+    let fixture_gate = ctx.fixture_input.as_ref().unwrap().clone();
+    let task = tokio::spawn(run_ptt_event_loop(ctx));
+    handler.on_joystick_button_down(&button).unwrap();
+    assert_eq!(phases.recv().await, Some(true));
+    producer.callback(&[0.0]);
+    producer.callback(&vec![0.1; 480]);
+    assert!(tokio::time::timeout(
+        Duration::from_millis(50),
+        server_reader.read_line(&mut String::new())
+    )
+    .await
+    .is_err());
+    handler.on_joystick_button_up(&button);
+    assert_eq!(phases.recv().await, Some(false));
+    producer.callback(&[0.0]);
+    let mut line = String::new();
+    server_reader.read_line(&mut line).await.unwrap();
+    let start: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(start["type"], "start");
+    let op = "0123456789abcdef0123456789abcdef";
+    let reply = serde_json::json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":op,"reason":"accepted"});
+    let status = serde_json::json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":op,"next_utterance_id":1,"input_active":false,"output_active":false,"reason":"connected","mode":"general"});
+    for frame in [reply, status] {
+        let mut bytes = serde_json::to_vec(&frame).unwrap();
+        bytes.push(b'\n');
+        server_writer.write_all(&bytes).await.unwrap();
+    }
+    assert_eq!(open.await.unwrap(), op);
+    async fn frame(
+        reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+        ms: u64,
+    ) -> serde_json::Value {
+        let mut line = String::new();
+        let n = tokio::time::timeout(Duration::from_millis(ms), reader.read_line(&mut line))
+            .await
+            .expect("timed out before expected wire frame")
+            .unwrap();
+        assert!(n > 0, "unexpected TCP EOF");
+        serde_json::from_str(&line).unwrap()
+    }
+    async fn send(writer: &mut (impl tokio::io::AsyncWrite + Unpin), value: serde_json::Value) {
+        let mut bytes = serde_json::to_vec(&value).unwrap();
+        bytes.push(b'\n');
+        writer.write_all(&bytes).await.unwrap();
+    }
+    async fn phase(rx: &mut tokio::sync::mpsc::Receiver<bool>, expected: bool) {
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                .await
+                .unwrap(),
+            Some(expected)
+        );
+    }
+    if case == "reconnect" || case == "reconnect_end" {
+        if case == "reconnect_end" {
+            end_tx.send(()).await.unwrap();
+            assert_eq!(frame(&mut server_reader, 1500).await["type"], "end");
+        }
+        let address = listener.local_addr().unwrap();
+        reconnect_tx.send(address).await.unwrap();
+        let (replacement, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let (reader, mut writer) = replacement.into_split();
+        let mut reader = BufReader::new(reader);
+        let hello = frame(&mut reader, 1500).await;
+        assert_eq!(hello["type"], "hello");
+        // The mailbox is inside reconnect and the old peer is still live.
+        // Freeze it at handshake while a complete old-epoch press is accepted.
+        if case == "reconnect" {
+            handler.on_joystick_button_down(&button).unwrap();
+            producer.callback(&[0.0]);
+            producer.callback(&[0.4; 480]);
+            handler.on_joystick_button_up(&button);
+            producer.callback(&[0.0]);
+        }
+        send(&mut writer, serde_json::json!({"type":"hello_reply","request_id":hello["request_id"],"version":3,"result":"ok","mode":"general","reason":"accepted"})).await;
+        send(&mut writer, serde_json::json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":op,"next_utterance_id":3,"input_active":false,"output_active":false,"reason":"connected","mode":"general"})).await;
+        let ready = frame(&mut reader, 1500).await;
+        assert_eq!(ready["type"], "media_ready");
+        let state = tokio::time::timeout(Duration::from_secs(2), reconnected.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            state.as_deref(),
+            if case == "reconnect_end" {
+                None
+            } else {
+                Some(op)
+            }
+        );
+        if case == "reconnect_end" {
+            let end = frame(&mut reader, 1500).await;
+            assert_eq!(end["type"], "end");
+            assert_eq!(end["operation_id"], op);
+            server_writer.shutdown().await.unwrap();
+        } else {
+            phase(&mut phases, true).await;
+            phase(&mut phases, false).await;
+        }
+        let mut unexpected = String::new();
+        let result = tokio::time::timeout(
+            Duration::from_millis(400),
+            reader.read_line(&mut unexpected),
+        )
+        .await;
+        if let Ok(Ok(n)) = &result {
+            assert!(*n > 0, "replacement disconnected before observation");
+            let stale: serde_json::Value = serde_json::from_str(&unexpected).unwrap();
+            assert_eq!(stale["type"], "utterance_start");
+            send(&mut writer, serde_json::json!({"type":"reply","request_id":stale["request_id"],"result":"ok","operation_id":op,"reason":"accepted"})).await;
+            let audio = frame(&mut reader, 1500).await;
+            let end = frame(&mut reader, 1500).await;
+            assert_eq!(audio["type"], "input_audio");
+            assert_eq!(
+                decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
+                vec![(0.4_f32 * 32767.0) as i16; 480]
+            );
+            assert_eq!(end["type"], "utterance_end");
+            assert_eq!(end["final_samples"], 480);
+            panic!("RED reconnect with old EOF undelivered: replacement emitted stale utterance_start, 480 old PCM samples, and utterance_end");
+        }
+        assert!(
+            result.is_err(),
+            "replacement read failed rather than suppressing old input"
+        );
+    } else {
+        handler.on_joystick_button_down(&button).unwrap();
+        let a = frame(&mut server_reader, 1500).await;
+        assert_eq!(a["type"], "utterance_start");
+        phase(&mut phases, true).await;
+        send(&mut server_writer, serde_json::json!({"type":"reply","request_id":a["request_id"],"result":"ok","operation_id":op,"reason":"accepted"})).await;
+        if case == "first_byte" {
+            let hold = Arc::new(super::fixture_input::WriteHold::default());
+            hold.armed.store(true, std::sync::atomic::Ordering::Release);
+            fixture_gate.lock().await.write_hold = Some(hold.clone());
+            producer.callback(&[0.0]);
+            producer.callback(&vec![0.3; 480]);
+            tokio::time::timeout(Duration::from_secs(2), hold.entered.notified())
+                .await
+                .unwrap();
+            handler.release_all();
+            hold.release.notify_one();
+            let actual = frame(&mut server_reader, 1700).await;
+            assert_eq!(
+                actual["type"], "input_abort",
+                "RED first byte: exact accepted physical retirement after final validity read"
+            );
+        } else {
+            producer.callback(&[0.0]);
+            producer.callback(&vec![0.5; 480]);
+            let audio = frame(&mut server_reader, 1500).await;
+            assert_eq!(audio["type"], "input_audio");
+            let a_edge = fixture_gate.lock().await.active_v3.as_ref().unwrap().edge;
+            if case == "consume" || case == "control" {
+                hold_epoch.store(a_edge, std::sync::atomic::Ordering::Release);
+                handler.on_joystick_button_up(&button);
+                phase(&mut phases, false).await;
+                producer.callback(&[0.0]);
+                tokio::time::timeout(Duration::from_secs(2), held.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if case == "consume" {
+                    handler.on_joystick_button_down(&radio_button).unwrap();
+                    phase(&mut phases, true).await;
+                    producer.callback(&[0.0]);
+                    producer.callback(&vec![0.6; 480]);
+                    handler.on_joystick_button_up(&radio_button);
+                    phase(&mut phases, false).await;
+                }
+                relay_resume.notify_one();
+                if case == "consume" {
+                    producer.callback(&[0.0]);
+                }
+                let actual = frame(&mut server_reader, 2500).await;
+                assert_eq!(
+                    actual["type"], "utterance_end",
+                    "RED TX1 release consumes TX4 Finished; TX4 should commit normally"
+                );
+                assert_eq!(actual["final_samples"], 480);
+            } else {
+                assert!(case == "timeout" || case == "timeout_invalid");
+                handler.on_joystick_button_up(&button);
+                phase(&mut phases, false).await;
+                handler.on_joystick_button_down(&button).unwrap();
+                phase(&mut phases, true).await;
+                if case == "timeout_invalid" {
+                    handler.release_all();
+                    phase(&mut phases, false).await;
+                }
+                let abort = frame(&mut server_reader, 2500).await;
+                assert_eq!(
+                    abort["type"], "input_abort",
+                    "A producer Finished is intentionally withheld"
+                );
+                if case == "timeout_invalid" {
+                    assert!(tokio::time::timeout(
+                        Duration::from_millis(150),
+                        server_reader.read_line(&mut String::new())
+                    )
+                    .await
+                    .is_err());
+                    handler.on_joystick_button_down(&button).unwrap();
+                    phase(&mut phases, true).await;
+                }
+                producer.callback(&[0.0]);
+                producer.callback(&vec![0.7; 480]);
+                let mut line = String::new();
+                let result = tokio::time::timeout(
+                    Duration::from_millis(400),
+                    server_reader.read_line(&mut line),
+                )
+                .await;
+                assert!(result.is_ok(), "RED A timeout leaves valid matching physical B deferred without a new utterance_start");
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(&line).unwrap()["type"],
+                    "utterance_start"
+                );
+            }
+        }
+    }
+    task.abort();
+    relay_task.abort();
+}
+#[cfg(feature = "audio-hardware")]
+#[tokio::test]
+async fn cockpit_red_control_normal_finish() {
+    cockpit_red_diagnostic("control").await;
+}
+#[cfg(feature = "audio-hardware")]
+#[tokio::test]
+async fn cockpit_red_radio_consumes_direct_finish() {
+    cockpit_red_diagnostic("consume").await;
+}
+#[cfg(feature = "audio-hardware")]
+#[tokio::test]
+async fn cockpit_red_timeout_strands_accepted_press() {
+    cockpit_red_diagnostic("timeout").await;
+}
+#[cfg(feature = "audio-hardware")]
+#[tokio::test]
+async fn cockpit_red_final_check_then_forced_retire() {
+    cockpit_red_diagnostic("first_byte").await;
+}
+#[cfg(feature = "audio-hardware")]
+#[tokio::test]
+async fn cockpit_red_mailbox_reattaches_before_old_eof() {
+    cockpit_red_diagnostic("reconnect").await;
+}
+
+#[cfg(feature = "audio-hardware")]
+#[tokio::test]
+async fn cockpit_retired_deferred_press_allows_fresh_press() {
+    cockpit_red_diagnostic("timeout_invalid").await;
+}
+#[cfg(feature = "audio-hardware")]
+#[tokio::test]
+async fn cockpit_pending_end_survives_mailbox_reconnect_and_old_eof() {
+    cockpit_red_diagnostic("reconnect_end").await;
 }

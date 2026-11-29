@@ -145,7 +145,17 @@ impl PttHandler {
 
     #[cfg(all(test, feature = "audio-hardware"))]
     pub(crate) fn test_retire_edge(&self, edge: u64) {
+        let _state = self.state.lock();
         self.test_invalidate_edge(edge);
+    }
+    #[cfg(all(test, feature = "audio-hardware"))]
+    pub(crate) fn test_write_fence<T>(&self, edges: &[u64], write: impl FnOnce(bool) -> T) -> T {
+        let _state = self.state.lock();
+        write(
+            edges
+                .iter()
+                .any(|edge| self.test_edge_invalid_locked(*edge)),
+        )
     }
 
     #[cfg(all(test, feature = "audio-hardware"))]

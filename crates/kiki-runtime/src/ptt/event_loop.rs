@@ -129,6 +129,7 @@ async fn run_loop(
                         _ = tokio::time::sleep(std::time::Duration::from_millis(1)) => {
                             let mut fixture = fixture.lock().await;
                             fixture.flush().await;
+                            fixture.drain_owned_backlog().await;
                             fixture.replay_peer().await;
                         }
                         _ = async { ptt_events.lock().await.recv().await } => {}

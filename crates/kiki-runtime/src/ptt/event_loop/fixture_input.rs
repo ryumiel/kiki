@@ -134,6 +134,7 @@ pub(crate) struct InputFixture {
     pub(crate) resolved_edge: u64,
     pub(crate) producer: Arc<TaggedProducer>,
     pub(crate) batches: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<TaggedBatch>>>,
+    pub(crate) batch_backlog: std::collections::VecDeque<TaggedBatch>,
     pub(crate) backend: Arc<dyn RecognizerBackend>,
     pub(crate) attachment: Attachment,
     pub(crate) sink: Arc<Sink>,
@@ -257,9 +258,11 @@ impl InputFixture {
         self.deferred_press = None;
         self.deferred_release = None;
         self.deferred_peer.clear();
+        self.batch_backlog.clear();
         self.pending_direct_edge = None;
         self.peer = None;
-        self.attachment.detach(self.sink.as_ref());
+        self.attachment
+            .prepare_fixture_reconnect(self.sink.as_ref());
         self.operation = None;
         *self.accepted_operation.lock() = None;
         self.lifecycle = self.lifecycle.wrapping_add(1);
@@ -329,6 +332,9 @@ impl InputFixture {
                 }
                 self.attachment.retire_queued(&operation, id);
                 if self.active_v3.as_ref().is_some_and(|p| presses.contains(p)) {
+                    self.batch_backlog.retain(|batch| {
+                        !presses.iter().any(|p| Self::batch_epoch(batch) == p.edge)
+                    });
                     self.active_v3 = None;
                     self.direct_drain = None;
                     self.finish_deadline = None;
@@ -437,7 +443,51 @@ impl InputFixture {
                 if ready.is_none() {
                     continue;
                 }
-                match self.writer.try_write(&line[sent..]) {
+                let media = matches!(
+                    frame["type"].as_str(),
+                    Some("utterance_start" | "input_audio" | "utterance_end")
+                );
+                let edges = self
+                    .wire_presses
+                    .iter()
+                    .find(|(op, id, _)| {
+                        frame["operation_id"] == *op && frame["utterance_id"] == *id
+                    })
+                    .map(|(_, _, presses)| {
+                        presses.iter().map(|press| press.edge).collect::<Vec<_>>()
+                    });
+                if media && (self.owner_handler.is_none() || edges.is_none()) {
+                    self.retire_peer().await;
+                    return false;
+                }
+                let write = if media {
+                    match (&self.owner_handler, edges) {
+                        (Some(handler), Some(edges)) => {
+                            handler.test_write_fence(&edges, |invalid_edge| {
+                                self.producer.test_write_fence(&edges, |invalid_pcm| {
+                                    if invalid_edge || invalid_pcm {
+                                        None
+                                    } else {
+                                        Some(self.writer.try_write(&line[sent..]))
+                                    }
+                                })
+                            })
+                        }
+                        _ => None,
+                    }
+                } else {
+                    Some(self.writer.try_write(&line[sent..]))
+                };
+                let Some(write) = write else {
+                    if sent != 0 {
+                        self.retire_peer().await;
+                        return false;
+                    }
+                    self.attachment.restore_outgoing(frame.clone());
+                    self.fence_invalid();
+                    break;
+                };
+                match write {
                     Ok(0) => {
                         self.retire_peer().await;
                         return false;
@@ -508,6 +558,7 @@ impl InputFixture {
         self.deferred_press = None;
         self.deferred_release = None;
         self.deferred_peer.clear();
+        self.batch_backlog.clear();
         self.pending_direct_edge = None;
         self.lifecycle = self.lifecycle.wrapping_add(1);
         self.start_authority = None;
@@ -540,6 +591,9 @@ impl InputFixture {
         }
     }
     pub(crate) async fn reconnect(&mut self, address: std::net::SocketAddr) {
+        if self.peer.is_some() {
+            self.retire_peer().await;
+        }
         let reconnect = async {
             let mut framed = Framed::connect(address).await?;
             framed
@@ -576,36 +630,153 @@ impl InputFixture {
             let _ = notice.try_send(self.operation.clone());
         }
     }
+    fn batch_epoch(batch: &TaggedBatch) -> u64 {
+        match batch {
+            TaggedBatch::Boundary(id)
+            | TaggedBatch::Samples(id, _, _)
+            | TaggedBatch::Finished(id, _, _) => *id,
+        }
+    }
+    fn stash_batch(&mut self, batch: TaggedBatch) {
+        let id = Self::batch_epoch(&batch);
+        let owned = self.active_v3.as_ref().is_some_and(|p| p.edge == id)
+            || self.deferred_press.as_ref().is_some_and(|p| p.id == id)
+            || self.press.as_ref().is_some_and(|p| p.id == id);
+        if id == 0 || !owned {
+            return;
+        }
+        if self
+            .owner_handler
+            .as_ref()
+            .is_some_and(|handler| handler.test_edge_invalid(id))
+        {
+            self.purge_epoch(id);
+            return;
+        }
+        if self.batch_backlog.len() >= 64 {
+            if let Some(handler) = &self.owner_handler {
+                handler.test_retire_edge(id);
+            }
+            self.purge_epoch(id);
+        } else {
+            self.batch_backlog.push_back(batch);
+        }
+    }
+    fn purge_epoch(&mut self, id: u64) {
+        self.batch_backlog
+            .retain(|batch| Self::batch_epoch(batch) != id);
+    }
+    fn take_batch(&mut self, id: u64) -> Option<TaggedBatch> {
+        let index = self
+            .batch_backlog
+            .iter()
+            .position(|batch| Self::batch_epoch(batch) == id)?;
+        self.batch_backlog.remove(index)
+    }
+    pub(super) async fn drain_owned_backlog(&mut self) {
+        if self.active_v3.is_none() && self.deferred_press.is_some() {
+            self.reconsider_deferred().await;
+        }
+        while let Some(id) = self.active_v3.as_ref().map(|press| press.edge) {
+            let Some(batch) = self.take_batch(id) else {
+                break;
+            };
+            self.on_batch(Some(batch)).await;
+        }
+    }
+    async fn reconsider_deferred(&mut self) {
+        let Some(next) = self.deferred_press.take() else {
+            return;
+        };
+        let release = self.deferred_release.take();
+        self.begin_direct(next).await;
+        if let Some(release) = release {
+            let matched = self.press.as_ref().is_some_and(|down| {
+                down.id == release.id
+                    && down.button == release.button
+                    && !self
+                        .owner_handler
+                        .as_ref()
+                        .is_some_and(|h| h.test_edge_invalid(down.id))
+            }) && release.release
+                && !release.forced;
+            self.press = None;
+            if matched && self.direct_drain.is_some() {
+                self.direct_released = true;
+                self.finish_deadline =
+                    Some(tokio::time::Instant::now() + std::time::Duration::from_secs(1));
+            } else if let Some(active) = self.active_v3.take() {
+                self.attachment.cancel(&active);
+                self.direct_drain = None;
+            }
+        }
+    }
     pub(crate) async fn on_finish_timeout(&mut self) {
         self.finish_deadline = None;
         self.direct_drain = None;
         if let Some(press) = self.active_v3.take() {
             self.attachment.cancel(&press);
+            self.purge_epoch(press.edge);
             self.flush().await;
         }
+        self.reconsider_deferred().await;
     }
     pub(crate) async fn on_batch(&mut self, batch: Option<TaggedBatch>) {
         let Some(press) = self.active_v3.clone() else {
             return;
         };
-        let Some(drain) = &mut self.direct_drain else {
+        if self.direct_drain.is_none() {
             return;
-        };
+        }
         let Some(batch) = batch else {
             self.attachment.cancel(&press);
             self.direct_drain = None;
             self.active_v3 = None;
             self.finish_deadline = None;
+            self.purge_epoch(press.edge);
+            if let Some(next) = self.deferred_press.take() {
+                if let Some(handler) = &self.owner_handler {
+                    handler.test_retire_edge(next.id);
+                }
+                self.purge_epoch(next.id);
+            }
+            self.deferred_release = None;
             self.flush().await;
             return;
         };
+        if Self::batch_epoch(&batch) != press.edge {
+            self.stash_batch(batch);
+            return;
+        }
+        let batch = if self
+            .batch_backlog
+            .iter()
+            .any(|queued| Self::batch_epoch(queued) == press.edge)
+        {
+            self.stash_batch(batch);
+            let Some(queued) = self.take_batch(press.edge) else {
+                self.attachment.cancel(&press);
+                self.direct_drain = None;
+                self.active_v3 = None;
+                self.finish_deadline = None;
+                self.flush().await;
+                self.reconsider_deferred().await;
+                return;
+            };
+            queued
+        } else {
+            batch
+        };
         let finished = matches!(batch, TaggedBatch::Finished(id, _, _) if id == press.edge);
+        let drain = self.direct_drain.as_mut().unwrap();
         let tail = drain.push(batch);
         if !drain.valid() {
             self.attachment.cancel(&press);
             self.direct_drain = None;
             self.active_v3 = None;
             self.finish_deadline = None;
+            self.purge_epoch(press.edge);
+            self.reconsider_deferred().await;
         } else {
             let ready = drain.take_ready();
             if !ready.is_empty() {
@@ -632,28 +803,11 @@ impl InputFixture {
                 self.direct_drain = None;
                 self.active_v3 = None;
                 self.finish_deadline = None;
+                self.purge_epoch(press.edge);
                 if let Some(drained) = &self.drained {
                     let _ = drained.send(press.edge).await;
                 }
-                if let Some(next) = self.deferred_press.take() {
-                    self.begin_direct(next).await;
-                    if let Some(release) = self.deferred_release.take() {
-                        let matched = self.press.as_ref().is_some_and(|down| {
-                            down.id == release.id && down.button == release.button
-                        }) && release.release
-                            && !release.forced;
-                        self.press = None;
-                        if matched && self.direct_drain.is_some() {
-                            self.direct_released = true;
-                            self.finish_deadline = Some(
-                                tokio::time::Instant::now() + std::time::Duration::from_secs(1),
-                            );
-                        } else if let Some(active) = self.active_v3.take() {
-                            self.attachment.cancel(&active);
-                            self.direct_drain = None;
-                        }
-                    }
-                }
+                self.reconsider_deferred().await;
             }
         }
         self.flush().await;
@@ -883,7 +1037,12 @@ impl InputFixture {
             }
             PttEvent::Released(_) => {
                 let _ = self.progress.send(false).await;
-                if !radio && self.deferred_press.is_some() {
+                if !radio
+                    && self
+                        .deferred_press
+                        .as_ref()
+                        .is_some_and(|down| down.id == edge.id && down.button == edge.button)
+                {
                     if self.deferred_release.is_none() {
                         self.deferred_release = Some(edge);
                     } else {
@@ -920,8 +1079,26 @@ impl InputFixture {
                 let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
                 let mut batches = Vec::new();
                 loop {
-                    match self.batches.lock().await.try_recv() {
+                    let queued = self.take_batch(press.id);
+                    let incoming = match queued {
+                        Some(batch) => Ok(batch),
+                        None => self.batches.lock().await.try_recv(),
+                    };
+                    match incoming {
                         Ok(batch) => {
+                            let id = Self::batch_epoch(&batch);
+                            if id != press.id {
+                                if self
+                                    .active_v3
+                                    .as_ref()
+                                    .is_some_and(|active| active.edge == id)
+                                {
+                                    self.on_batch(Some(batch)).await;
+                                } else {
+                                    self.stash_batch(batch);
+                                }
+                                continue;
+                            }
                             let done =
                                 matches!(batch, TaggedBatch::Finished(id, _, _) if id == press.id);
                             batches.push(batch);

@@ -455,6 +455,13 @@ impl Attachment {
             EndTarget::Idle
         }
     }
+    #[cfg(all(test, feature = "audio-hardware"))]
+    pub(crate) fn prepare_fixture_reconnect(&mut self, sink: &dyn super::AudioPlaybackSink) {
+        if self.end_target.is_some() && self.ending {
+            self.end_after_reconnect = true;
+        }
+        self.detach(sink);
+    }
     pub(crate) fn detach(&mut self, sink: &dyn super::AudioPlaybackSink) {
         self.ending = true;
         if let Some(o) = &mut self.output {
