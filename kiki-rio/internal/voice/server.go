@@ -208,6 +208,7 @@ type generation struct {
 	dcs                          *dcsTurn
 	dcsToolUsed                  bool
 	dcsInputItem                 string
+	dcsUnanswered                bool
 	reply                        *command
 	token                        uint64
 	origin                       *voiceAttachment
@@ -623,19 +624,22 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 	if g == nil || g.epoch != epoch {
 		return
 	}
+	if g.dcs != nil {
+		g.dcs.retire()
+		// A provider create write alone does not make an acknowledged
+		// utterance part of completed discussion. A sent Core action does.
+		if g.part.item == "" && !g.dcs.dispatch.started() {
+			s.rememberRetiredDCSItem(g.dcsInputItem)
+			g.dcsUnanswered = true
+		}
+	}
 	unsent := g.createDispatch != nil && g.createDispatch.cancel()
 	if g.terminal || unsent {
-		if unsent && g.dcs != nil && !g.dcsToolUsed {
-			s.rememberRetiredDCSInput(g.dcsInputItem)
-		}
 		// A completed response or one fenced before dispatch has no further
 		// provider evidence to await. The writer retires independently.
 		s.finishGeneration()
 	} else {
 		g.retired = true
-		if g.dcs != nil {
-			g.dcs.retire()
-		}
 		s.cancelRetiredGeneration(g)
 	}
 }
@@ -1176,7 +1180,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	if s.current != p || p.epoch != in.epoch || !p.ready || in.reply == nil || dcs != nil && dcs.ctx.Err() != nil {
 		if dcs != nil {
 			dcs.retire()
-			s.rememberRetiredDCSInput(f.item)
+			s.rememberRetiredDCSItem(f.item)
 		}
 		return
 	}
@@ -1201,7 +1205,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	}
 }
 
-func (s *voiceService) rememberRetiredDCSInput(item string) {
+func (s *voiceService) rememberRetiredDCSItem(item string) {
 	if item != "" && s.operation != nil {
 		if provider, ok := s.operation.provider.(interface{ rememberDCSHistory(string) }); ok {
 			provider.rememberDCSHistory(item)
@@ -1341,6 +1345,9 @@ func (s *voiceService) onProvider(f providerFact) {
 			if g.part.item != "" && g.part != f.part && (!f.cancelled || f.part.item != "") {
 				s.lose()
 			} else {
+				if g.dcsUnanswered {
+					s.rememberRetiredDCSItem(f.part.item)
+				}
 				s.completeRetiredHistory(g, f.part)
 				s.finishGeneration()
 			}

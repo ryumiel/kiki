@@ -231,7 +231,7 @@ func TestDCSStaleReadAtContinuationWriter(t *testing.T) {
 		t.Fatalf("seat change did not retire only the turn: %v", status)
 	}
 	f.noCreate()
-	create = dcsTestTurn(f, p, op, 6, 2, nil, "call-item-seat-stale")
+	create = dcsTestTurn(f, p, op, 6, 2, nil, "call-item-seat-stale", "pilot-1")
 	if instructions := create["instructions"].(string); !strings.Contains(instructions, `"player_revision":2`) {
 		t.Fatalf("fresh turn lacked the replacement seat binding: %s", instructions)
 	}
@@ -652,5 +652,36 @@ func TestDCSRetiredSeatAfterAckRemovesUnansweredInput(t *testing.T) {
 		t.Fatalf("seat change did not retire only the unanswered request: %v", status)
 	}
 	replacement := dcsTestTurn(f, p, op, 8, 3, nil, "unanswered-seat-item")
+	finishDCSNoTool(f, p, op, replacement, "same-discussion")
+}
+
+func TestDCSRetiredSeatAfterCreateRemovesUnansweredInput(t *testing.T) {
+	core := newLifecycleFixture(t)
+	f, p, op := lifecycleVoice(t, core.route, nil)
+	first := dcsTestTurn(f, p, op, 4, 1, nil)
+	finishDCSNoTool(f, p, op, first, "completed-discussion")
+
+	next := dcsTestTurn(f, p, op, 6, 2, nil)
+	f.provider(responseCreated("unanswered-response", next["metadata"].(object)["turn"].(string)))
+	f.wsBarrier()
+	select {
+	case disconnect := <-core.streams:
+		core.seat.Store(true)
+		disconnect()
+	case <-f.ctx.Done():
+		t.Fatal("context stream unavailable")
+	}
+	if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
+		t.Fatalf("seat change did not retire only the unanswered response: %v", status)
+	}
+	if stop := f.wsCommand("response.cancel"); stop["response_id"] != "unanswered-response" {
+		t.Fatalf("unexpected provider cancellation: %v", stop)
+	}
+	f.provider(object{"type": "response.done", "response": object{"id": "unanswered-response", "status": "cancelled", "output": []object{}}})
+	f.wsBarrier()
+	if status := p.read("status"); status["operation_id"] != op || status["reason"] != "core_health_changed" || status["core"] != "ready" {
+		t.Fatalf("seat did not resynchronize: %v", status)
+	}
+	replacement := dcsTestTurn(f, p, op, 8, 3, nil, "pilot-2")
 	finishDCSNoTool(f, p, op, replacement, "same-discussion")
 }
