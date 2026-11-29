@@ -124,6 +124,18 @@ func (p peer) status(op any, input, output bool) {
 }
 
 func TestGeneralRoundTrip(t *testing.T) {
+	t.Run("without PTT context", func(t *testing.T) {
+		testGeneralRoundTrip(t, nil)
+	})
+	t.Run("direct TX4", func(t *testing.T) {
+		testGeneralRoundTrip(t, object{"ptt_channel": object{
+			"channel": "TX4", "recipient_type": "SystemAgent",
+			"radio_name": nil, "frequency_mhz": nil, "recipient": nil, "recipient_category": nil,
+		}})
+	})
+}
+
+func testGeneralRoundTrip(t *testing.T, routing object) {
 	// Distinct input chunks catch buffer reuse. The reply also spans a frame boundary.
 	wantInput := []byte{1, 0, 2, 0, 3, 0, 4, 0}
 	wantReply := append(bytes.Repeat([]byte{0x34, 0x12}, maxFrame), 0xfe, 0xff)
@@ -172,9 +184,17 @@ func TestGeneralRoundTrip(t *testing.T) {
 		t.Fatal(op)
 	}
 	p.status(op, false, false)
-	p.send(object{"type": "utterance_start", "request_id": 4, "operation_id": op, "utterance_id": 1, "interruption": object{"kind": "none"}})
+	input := object{"type": "utterance_start", "request_id": 4, "operation_id": op, "utterance_id": 1, "interruption": object{"kind": "none"}}
+	if routing != nil {
+		input["context"] = routing
+	}
+	p.send(input)
 	p.reply(4)
-	p.status(op, true, false)
+	status := p.read("status")
+	if status["operation_id"] != op || status["input_active"] != true || status["output_active"] != false ||
+		status["mode"] != "general" || status["core"] != "not_applicable" {
+		t.Fatalf("unexpected status after General admission: %v", status)
+	}
 	for i := 0; i < len(wantInput); i += 4 {
 		p.send(object{"type": "input_audio", "operation_id": op, "utterance_id": 1, "start_sample": i / 2, "pcm_base64": base64.StdEncoding.EncodeToString(wantInput[i : i+4])})
 	}
@@ -242,6 +262,14 @@ func TestGeneralRoundTrip(t *testing.T) {
 		reply := p.read("reply")
 		if reply["request_id"] != float64(11) || reply["result"] != "stale" || reply["operation_id"] != fresh {
 			t.Fatalf("stale End changed current operation: %v", reply)
+		}
+		if routing != nil {
+			p.send(object{"type": "utterance_start", "request_id": 12, "operation_id": fresh, "utterance_id": 1,
+				"interruption": object{"kind": "none"}, "context": object{"recipient_class": "Tanker"}})
+			reply := p.read("reply")
+			if reply["request_id"] != float64(12) || reply["result"] != "not_ready" || reply["reason"] != "unsupported_turn" {
+				t.Fatalf("non-direct context was admitted in General: %v", reply)
+			}
 		}
 	})
 	cancel()
