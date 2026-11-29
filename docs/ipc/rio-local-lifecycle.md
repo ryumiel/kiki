@@ -48,6 +48,21 @@ receipt. On Windows the already-connected requesting instance retains the
 pipe name until it closes. A clean subsequent start can acquire the first pipe
 instance. An admitted Stop continues when its requester disconnects.
 
+## Example Stop exchange
+
+The client requests status and Rio replies with a ready instance and an empty
+roster. This service was started with an ephemeral IPv6 loopback port.
+After confirmation, the client echoes the instance and revision from
+that reply. Rio sends its retirement receipt after it finishes cleanup. Each
+line is a separate frame on the same connection.
+
+```ndjson
+{"type":"status","version":1}
+{"type":"status","version":1,"instance":"123456789abcdeffedcba98765432100","state":"ready","address":"[::1]:52147","listen":"[::1]:0","provider":"deterministic","roster":"standalone","revision":"0","clients":[],"impact":"Stopping Rio ends the conversation for everyone."}
+{"type":"stop","version":1,"instance":"123456789abcdeffedcba98765432100","revision":"0"}
+{"type":"retired","version":1,"instance":"123456789abcdeffedcba98765432100"}
+```
+
 ## Current application scope
 
 The standalone roster lists admitted, unpaired voice attachments. It can
