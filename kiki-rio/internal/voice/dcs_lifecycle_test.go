@@ -26,6 +26,7 @@ type lifecycleFixture struct {
 	selected         atomic.Int32
 	seat             atomic.Bool
 	laterObservation atomic.Bool
+	radioStale       atomic.Bool
 	streams          chan context.CancelFunc
 	first            coreBinding
 	replacement      coreBinding
@@ -124,7 +125,7 @@ func bridgeFixtureDCSControl(w http.ResponseWriter, r *http.Request, endpoint st
 
 func (f *lifecycleFixture) shiftSeat(response *http.Response) error {
 	path := response.Request.URL.Path
-	if (!f.seat.Load() && !f.laterObservation.Load()) || response.StatusCode != 200 || path != "/v1/state" && path != "/v1/context/snapshot" {
+	if (!f.seat.Load() && !f.laterObservation.Load() && !f.radioStale.Load()) || response.StatusCode != 200 || path != "/v1/state" && path != "/v1/context/snapshot" {
 		return nil
 	}
 	var wire object
@@ -142,6 +143,14 @@ func (f *lifecycleFixture) shiftSeat(response *http.Response) error {
 	}
 	if f.laterObservation.Load() {
 		owner["observation_id"] = "writer-observation-after-release"
+	}
+	if f.radioStale.Load() {
+		for _, entry := range owner["sources"].([]any) {
+			source := entry.(object)
+			if source["source_id"] == "vaicom_state" {
+				source["stale"] = true
+			}
+		}
 	}
 	raw, err := json.Marshal(wire)
 	if err != nil {
@@ -1544,5 +1553,91 @@ func TestDCSRejectedUnsentToolHistoryAtSeatRetirement(t *testing.T) {
 				t.Fatalf("rejected tool unexpectedly dispatched to Core: %d requests", toolRequests.Load())
 			}
 		})
+	}
+}
+
+func TestDCSReadObservationWithdrawsBeforeLateAudioClosure(t *testing.T) {
+	core := newLifecycleFixture(t)
+	terminalHandled := make(chan struct{}, 1)
+	f, p, op := lifecycleVoice(t, core.route, func(c *serviceConfig) {
+		c.afterProviderFact = func(fact providerFact) {
+			if fact.kind == factTerminal && fact.response == "formerly-current" {
+				terminalHandled <- struct{}{}
+			}
+		}
+	})
+	create := dcsTestTurn(f, p, op, 4, 1, nil)
+	proposeDCSTool(f, create["metadata"].(object)["turn"].(string), "radio-at-closure", "query_flight_state", `{}`)
+	item := f.wsCommand("conversation.item.create")["item"].(object)
+	if !strings.Contains(item["output"].(string), "265") {
+		t.Fatalf("native fixture did not supply an initially current observation: %v", item)
+	}
+	followup := f.wsCommand("response.create")["response"].(object)
+	const response = "formerly-current"
+	f.provider(object{"type": "response.created", "response": object{"id": response, "metadata": followup["metadata"]}})
+	f.provider(responsePCM(response, testPCM(48, 3)))
+	p.status(op, false, true)
+	output := p.read("output_audio")
+	f.provider(assistantTerminalText(response, "The tuned radio is 265 MHz."))
+	waitSignal(t, f.ctx, terminalHandled)
+	core.radioStale.Store(true)
+	f.provider(responsePartDone(response))
+	if abort := p.read("output_abort"); abort["operation_id"] != op || abort["output_id"] != output["output_id"] ||
+		abort["reason"] != "context_changed" {
+		t.Fatalf("stale final observation was not withdrawn: %v", abort)
+	}
+	if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
+		t.Fatalf("the stale reading should retire only its turn: %v", status)
+	}
+}
+func TestDCSResultHistoryRetirementBeforeFollowupCreate(t *testing.T) {
+	var toolRequests atomic.Int32
+	core := newLifecycleFixture(t, &toolRequests)
+	entered, release := make(chan struct{}), make(chan struct{})
+	retired := make(chan struct{}, 1)
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	f, p, op := lifecycleVoice(t, core.route, func(c *serviceConfig) {
+		c.afterDCSRetirement = func() { retired <- struct{}{} }
+		setup := c.setup
+		c.setup = func(ctx context.Context, prompts object) (streamingProvider, error) {
+			provider, err := setup(ctx, prompts)
+			if err == nil {
+				provider.(*realtimeProvider).beforeResultHistory = func() {
+					close(entered)
+					<-release
+				}
+			}
+			return provider, err
+		}
+	})
+	first := dcsTestTurn(f, p, op, 4, 1, nil)
+	finishDCSNoTool(f, p, op, first, "prior-discussion")
+	next := dcsTestTurn(f, p, op, 6, 2, nil)
+	proposeDCSTool(f, next["metadata"].(object)["turn"].(string), "racing", "execute_comm",
+		`{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":42}`)
+	resultID := f.wsCommand("conversation.item.create")["item"].(object)["id"].(string)
+	waitSignal(t, f.ctx, entered)
+	select {
+	case disconnect := <-core.streams:
+		core.seat.Store(true)
+		disconnect()
+	case <-f.ctx.Done():
+		t.Fatal("Core context stream unavailable")
+	}
+	waitSignal(t, f.ctx, retired)
+	free()
+	if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
+		t.Fatalf("seat retirement ended discussion: %v", status)
+	}
+	if status := p.read("status"); status["operation_id"] != op || status["core"] != "ready" {
+		t.Fatalf("seat did not resynchronize: %v", status)
+	}
+	assertDCSHistoryBeforeCommit(f, p, op,
+		historyEdit{kind: providerDelete, part: assistantPart{item: "pilot-2"}},
+		historyEdit{kind: providerDelete, part: assistantPart{item: "call-item-racing"}},
+		historyEdit{kind: providerDelete, part: assistantPart{item: resultID}})
+	if toolRequests.Load() != 0 {
+		t.Fatalf("rejected tool unexpectedly dispatched %d Core requests", toolRequests.Load())
 	}
 }

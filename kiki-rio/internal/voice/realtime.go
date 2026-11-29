@@ -59,7 +59,8 @@ func realtimeServiceConfig(connect realtimeConnect, deadline func() (<-chan time
 // The caller supplies the connected transport. Authentication and endpoint
 // selection are intentionally outside this internal serving boundary.
 type realtimeProvider struct {
-	conn *websocket.Conn
+	conn                *websocket.Conn
+	beforeResultHistory func()
 
 	expected      atomic.Pointer[realtimeCreate]
 	dcsHistoryMu  sync.Mutex
@@ -230,11 +231,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				p.close()
 				return err
 			}
-			if a.tool.readOnly() || a.dcs.ctx.Err() != nil {
-				p.rememberDCSHistory(outputID)
-			} else {
-				p.forgetDCSHistory(a.tool.ItemID)
+			if p.beforeResultHistory != nil {
+				p.beforeResultHistory()
 			}
+			p.settleDCSResultHistory(a.dcs.ctx, *a.tool, outputID)
 		}
 		if a.dcs.ctx.Err() != nil {
 			return nil
@@ -259,15 +259,25 @@ func (p *realtimeProvider) rememberDCSHistory(item string) {
 func (p *realtimeProvider) rememberDCSHistoryEdit(edit historyEdit) {
 	p.dcsHistoryMu.Lock()
 	defer p.dcsHistoryMu.Unlock()
+	p.rememberDCSHistoryLocked(edit)
+}
+
+func (p *realtimeProvider) rememberDCSHistoryLocked(edit historyEdit) {
 	if !slices.Contains(p.dcsHistory, edit) {
 		p.dcsHistory = append(p.dcsHistory, edit)
 	}
 }
 
-func (p *realtimeProvider) forgetDCSHistory(item string) {
+func (p *realtimeProvider) settleDCSResultHistory(ctx context.Context, tool dcsToolCall, outputID string) {
 	p.dcsHistoryMu.Lock()
 	defer p.dcsHistoryMu.Unlock()
-	p.dcsHistory = slices.DeleteFunc(p.dcsHistory, func(edit historyEdit) bool { return edit.part.item == item })
+	// Retirement cancels the turn before it queues exact edits. Keep that
+	// decision and this update atomic so those edits cannot be forgotten.
+	if tool.readOnly() || ctx.Err() != nil {
+		p.rememberDCSHistoryLocked(historyEdit{kind: providerDelete, part: assistantPart{item: outputID}})
+		return
+	}
+	p.dcsHistory = slices.DeleteFunc(p.dcsHistory, func(edit historyEdit) bool { return edit.part.item == tool.ItemID })
 }
 
 func (p *realtimeProvider) clearDCSHistory(ctx context.Context) error {
@@ -791,21 +801,24 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				continue
 			}
 			fact = providerFact{token: token, response: response}
-			if dcs && settlement.terminal {
+			lateAudio := dcs && settlement.terminal
+			if lateAudio {
 				if h.Type != "response.output_audio.done" || settlement.lateAudio.item == "" ||
 					decodeRealtimeMedia(raw, &fact) != nil || fact.part != settlement.lateAudio {
 					continue
 				}
 				settlement.lateAudio = assistantPart{}
-				break
 			}
 			if isFollowup && create.dcs != nil && create.dcs.ctx.Err() == nil &&
-				(h.Type == "response.done" || h.Type == "response.output_audio.delta") {
+				(lateAudio || h.Type == "response.done" || h.Type == "response.output_audio.delta") {
 				if !create.dcs.observationCurrent() {
 					if !emit(providerFact{kind: factDCSObservationWithdrawn, token: token, response: response}) {
 						return ctx.Err()
 					}
 				}
+			}
+			if lateAudio {
+				break
 			}
 			if h.Type == "response.done" && create.dcsFirst && h.Response.Status != "cancelled" {
 				call, err := dcsResponseCall(raw)
