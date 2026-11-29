@@ -39,6 +39,8 @@ type attachment struct {
 	submit                        func(command, []byte) error
 	admit                         func(command)
 	dcs                           *DCSRoute
+	coreStatus                    func() string
+	reportedCore                  string
 	outcomes                      func(command) object
 	mode                          string
 	stage                         func([]byte)
@@ -71,7 +73,8 @@ func (a *attachment) status(reason string) error {
 	}
 	m := object{"type": "status", "mode": a.mode, "core": "not_applicable", "provider": "unavailable", "operation_id": a.id(), "input_active": a.input != 0, "output_active": a.output != 0, "reason": reason}
 	if a.dcs != nil {
-		m["core"] = a.dcs.coreStatus()
+		a.reportedCore = a.coreStatus()
+		m["core"] = a.reportedCore
 	}
 	if a.session.id != "" {
 		m["provider"] = "ready"

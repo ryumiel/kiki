@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -71,9 +72,19 @@ func dcsTestTurn(f *realtimeFixture, p peer, op any, request, utterance int, rou
 	pcm := testPCM(8, 13)
 	sendInputFrame(p, op, utterance, 0, pcm)
 	endInput(p, op, request+1, utterance, len(pcm)/2)
-	f.commit(pcm)
+	installed := dcsCommit(f, pcm, deleted...)
 	f.provider(f.committed("pilot-" + string(rune('0'+utterance))))
 	p.reply(request + 1)
+	response := f.wsCommand("response.create")["response"].(object)
+	if instructions := response["instructions"]; instructions != nil && installed != instructions {
+		f.t.Fatalf("provider commit did not observe the same instructions first: %v / %v", installed, instructions)
+	}
+	return response
+}
+
+func dcsCommit(f *realtimeFixture, pcm []byte, deleted ...string) any {
+	f.t.Helper()
+	f.wsCommand("input_audio_buffer.append")
 	for _, item := range deleted {
 		deletion := f.wsCommand("conversation.item.delete")
 		if deletion["item_id"] != item {
@@ -81,7 +92,20 @@ func dcsTestTurn(f *realtimeFixture, p peer, op any, request, utterance int, rou
 		}
 		f.provider(object{"type": "conversation.item.deleted", "item_id": item})
 	}
-	return f.wsCommand("response.create")["response"].(object)
+	var installed any
+	select {
+	case next := <-f.commands:
+		if next["type"] == "session.update" {
+			installed = next["session"].(object)["instructions"]
+			next = f.wsCommand("input_audio_buffer.commit")
+		}
+		if next["type"] != "input_audio_buffer.commit" || !bytes.Equal(next["captured_pcm"].([]byte), pcm) {
+			f.t.Fatalf("unexpected provider commit: %v", next)
+		}
+	case <-f.ctx.Done():
+		f.t.Fatal("provider did not commit")
+	}
+	return installed
 }
 
 func proposeDCSTool(f *realtimeFixture, token, id, tool, args string) {
@@ -313,11 +337,13 @@ func TestDCSWithdrawnObservationSuppressesSpeech(t *testing.T) {
 			}})
 		case "/v1/context/snapshot":
 			json.NewEncoder(w).Encode(baseline)
+		case "/v1/stream":
+			testContextStream(w, r, baseline)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
-	defer coreHTTP.Close()
+	t.Cleanup(coreHTTP.Close)
 	core, err := NewDCSRoute("ws"+strings.TrimPrefix(coreHTTP.URL, "http"), coreHTTP.URL, fixtureToken)
 	if err != nil {
 		t.Fatal(err)
@@ -428,4 +454,20 @@ func TestDCSAlreadySentSettlesAfterTurnRetirement(t *testing.T) {
 	case <-session.Done():
 		t.Fatal("already-sent command did not settle after retirement")
 	}
+}
+
+func testContextStream(w http.ResponseWriter, r *http.Request, snapshot object) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	writeTestContextEvent(w, snapshot, 0)
+	<-r.Context().Done()
+}
+
+func writeTestContextEvent(w http.ResponseWriter, snapshot object, sequence int) {
+	raw, _ := json.Marshal(object{"type": "event", "payload": object{
+		"kind": "context_event", "version": 1,
+		"core_instance_id": snapshot["binding"].(object)["core_instance_id"],
+		"event_sequence":   sequence, "event": object{"kind": "snapshot", "snapshot": snapshot},
+	}})
+	io.WriteString(w, "data: "+string(raw)+"\n\n")
+	w.(http.Flusher).Flush()
 }

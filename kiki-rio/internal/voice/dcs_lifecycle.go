@@ -1,0 +1,254 @@
+package voice
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Context snapshots and events share the Core-owned observation. A gap or
+// lost stream is an availability change; only a verified snapshot can prove
+// a new mission identity.
+type dcsContextUpdate struct {
+	operation     *voiceOperation
+	current       *coreContext
+	onlyIfMissing bool
+}
+
+func (c coreContext) usable() bool {
+	return c.Lifecycle.Status == "active" && c.Binding.matches(c.Binding)
+}
+
+func (a coreBinding) sameMission(b coreBinding) bool {
+	if a.Instance != b.Instance || a.Sequence != b.Sequence {
+		return false
+	}
+	if a.Mission == nil || b.Mission == nil {
+		return a.Mission == nil && b.Mission == nil
+	}
+	return *a.Mission == *b.Mission
+}
+
+func validDCSContext(c coreContext) bool {
+	return c.Binding.Instance != "" && c.Observation != "" && c.Lifecycle.Status != ""
+}
+
+func (d *DCSRoute) watchContext(ctx context.Context, initialized chan<- struct{}, emit func(*coreContext) bool) {
+	first := true
+	for ctx.Err() == nil {
+		initial, stop := context.WithTimeout(ctx, time.Second)
+		snapshot, err := d.readContext(initial)
+		stop()
+		ok := true
+		if err == nil && validDCSContext(snapshot) {
+			ok = emit(&snapshot)
+		}
+		if first {
+			close(initialized)
+			first = false
+		}
+		if !ok || ctx.Err() != nil {
+			break
+		}
+		d.contextEvents(ctx, emit)
+		if ctx.Err() != nil || !emit(nil) {
+			break
+		}
+		retry := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-retry.C:
+		case <-ctx.Done():
+			retry.Stop()
+		}
+	}
+	if first {
+		close(initialized)
+	}
+}
+
+func (d *DCSRoute) contextEvents(ctx context.Context, emit func(*coreContext) bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.state+"/v1/stream", nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+d.token)
+	req.Header.Set("Accept", "text/event-stream")
+	response, err := d.streamClient.Do(req)
+	if err != nil {
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK || !strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
+		return
+	}
+	reader := bufio.NewScanner(response.Body)
+	reader.Buffer(make([]byte, 4096), 4<<20)
+	var sequence uint64
+	var instance string
+	for reader.Scan() {
+		data, found := strings.CutPrefix(reader.Text(), "data:")
+		if !found {
+			continue
+		}
+		var frame struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Kind     string `json:"kind"`
+				Version  int    `json:"version"`
+				Instance string `json:"core_instance_id"`
+				Sequence uint64 `json:"event_sequence"`
+				Event    struct {
+					Kind     string      `json:"kind"`
+					Snapshot coreContext `json:"snapshot"`
+				} `json:"event"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal([]byte(data), &frame) != nil {
+			return
+		}
+		event := frame.Payload
+		if frame.Type != "event" || event.Kind != "context_event" {
+			continue
+		}
+		if event.Version != 1 || event.Instance == "" {
+			return
+		}
+		if instance == "" {
+			if event.Event.Kind != "snapshot" {
+				return
+			}
+		} else if instance != event.Instance || event.Sequence > sequence+1 {
+			return
+		} else if event.Sequence <= sequence {
+			continue
+		}
+		instance, sequence = event.Instance, event.Sequence
+		if event.Event.Kind == "snapshot" {
+			snapshot := event.Event.Snapshot
+			if !validDCSContext(snapshot) || snapshot.Binding.Instance != instance || !emit(&snapshot) {
+				return
+			}
+		}
+	}
+}
+
+var errDCSContextChanged = errors.New("DCS turn context changed")
+
+// Validate the captured authority without adopting a replacement at the
+// provider writer boundary.
+func (t *dcsTurn) verifyBinding() (*coreContext, error) {
+	baseline := t.baseline.Load()
+	if baseline == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(t.ctx, time.Second)
+	defer cancel()
+	current, err := t.route.readContext(ctx)
+	if err != nil || !validDCSContext(current) {
+		return nil, nil
+	}
+	if !current.usable() || !baseline.Binding.matches(current.Binding) {
+		return &current, errDCSContextChanged
+	}
+	return &current, nil
+}
+
+type dcsWriterContextChange struct{ current *coreContext }
+
+func (d dcsWriterContextChange) Error() string { return errDCSContextChanged.Error() }
+
+func (s *voiceService) updateDCSContext(op *voiceOperation, current *coreContext) {
+	if s.operation != op {
+		return
+	}
+	previous := op.dcsCurrent
+	if current != nil {
+		if last := op.dcsLast; last != nil && current.Binding.Instance == last.Binding.Instance &&
+			(current.Binding.Sequence < last.Binding.Sequence ||
+				current.Binding.sameMission(last.Binding) && current.Binding.Revision < last.Binding.Revision) {
+			return
+		}
+		if op.dcsLast != nil && !op.dcsLast.Binding.sameMission(current.Binding) {
+			s.loseWithReason("context_changed")
+			return
+		}
+		op.dcsLast = current
+		if op.dcsFenced != nil {
+			if op.dcsFenced.matches(current.Binding) {
+				return
+			}
+			op.dcsFenced = nil
+		}
+	}
+	op.dcsCurrent = current
+	if previous != nil && previous.usable() && (current == nil || !current.usable() || !previous.Binding.matches(current.Binding)) {
+		if p := s.current; p != nil {
+			s.invalidateDCSInput(p)
+			if s.current == p {
+				s.withdrawDCSOutput(p)
+			}
+		}
+	}
+	s.publishDCSHealth()
+}
+
+func (s *voiceService) invalidateDCSInput(p *voiceAttachment) {
+	if in := s.input; in != nil && in.origin == p {
+		if in.dcs != nil {
+			in.dcs.retire()
+		}
+		s.abortCapture(in)
+		if s.current == p {
+			s.retireInput(p, true)
+		}
+	}
+}
+func (s *voiceService) retireDCSWriterTurn(event dcsWriterWithdrawal) {
+	op := event.operation
+	if s.operation != op {
+		return
+	}
+	input := s.input != nil && s.input.token == event.turn && s.input.dcs != nil && s.input.dcs.ctx.Err() == nil
+	generation := s.generation != nil && s.generation.token == event.turn && !s.generation.retired
+	if !input && !generation {
+		return
+	}
+	if event.current == nil && op.dcsCurrent != nil && op.dcsCurrent.usable() {
+		old := op.dcsCurrent.Binding
+		op.dcsFenced = &old
+	}
+	s.updateDCSContext(op, event.current)
+	if s.operation != op || event.current != nil {
+		return
+	}
+	// An early rejection retires the old authority before the stream sees
+	// it. Request a fresh snapshot for later explicit input.
+	s.launch(func() {
+		ctx, cancel := context.WithTimeout(op.ctx, time.Second)
+		defer cancel()
+		if current, err := s.config.dcs.readContext(ctx); err == nil && validDCSContext(current) {
+			s.post(op.ctx, dcsContextUpdate{operation: op, current: &current, onlyIfMissing: true})
+		}
+	})
+}
+
+type dcsHealthUpdate struct{ operation *voiceOperation }
+
+func (s *voiceService) dcsHealth() string {
+	if s.operation == nil || s.operation.dcsCurrent == nil || !s.operation.dcsCurrent.usable() {
+		return "unavailable"
+	}
+	return s.config.dcs.coreStatus()
+}
+
+func (s *voiceService) publishDCSHealth() {
+	if p := s.current; p != nil && p.hello && p.reportedCore != s.dcsHealth() {
+		if err := p.status("core_health_changed"); err != nil {
+			s.detach(p)
+		}
+	}
+}

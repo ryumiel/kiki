@@ -23,7 +23,9 @@ const coreVersion = "0.1.0"
 type DCSRoute struct {
 	control, state, token string
 	client                *http.Client
+	streamClient          *http.Client
 	readyAt               atomic.Int64
+	controlGate           chan struct{}
 }
 
 // NewDCSRoute pins the existing Core IPC endpoints to a loopback IP. Both
@@ -40,7 +42,12 @@ func NewDCSRoute(control, state, token string) (*DCSRoute, error) {
 			return http.ErrUseLastResponse
 		},
 	}
-	return &DCSRoute{control: ws.String(), state: strings.TrimSuffix(httpURL.String(), "/"), token: token, client: client}, nil
+	stream := *client
+	stream.Timeout = 0
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = providerIOTimeout
+	stream.Transport = transport
+	return &DCSRoute{control: ws.String(), state: strings.TrimSuffix(httpURL.String(), "/"), token: token, client: client, streamClient: &stream, controlGate: make(chan struct{}, 1)}, nil
 }
 
 func coreEndpoint(raw, scheme string) (*url.URL, error) {
@@ -143,7 +150,7 @@ func (d *DCSRoute) readJSON(ctx context.Context, path string, request object, li
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return errors.New("Core state unavailable")
+		return coreHTTPStatus(response.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil || int64(len(data)) > limit || json.Unmarshal(data, result) != nil {
@@ -151,6 +158,10 @@ func (d *DCSRoute) readJSON(ctx context.Context, path string, request object, li
 	}
 	return nil
 }
+
+type coreHTTPStatus int
+
+func (s coreHTTPStatus) Error() string { return fmt.Sprintf("Core returned HTTP %d", int(s)) }
 
 func (d *DCSRoute) queryMission(ctx context.Context, state coreContext, callID string) object {
 	if !state.fresh("vaicom_state") {
@@ -167,8 +178,11 @@ func (d *DCSRoute) queryMission(ctx context.Context, state coreContext, callID s
 		Status      string      `json:"status"`
 		Data        object      `json:"data"`
 	}
-	if err := d.readJSON(ctx, "/v1/context/query", request, 8192, &result); err != nil ||
-		result.Version != 1 || result.CallID != callID || result.Observation == "" ||
+	err := d.readJSON(ctx, "/v1/context/query", request, 8192, &result)
+	if errors.Is(err, coreHTTPStatus(http.StatusConflict)) {
+		return dcsOutcome("unavailable", "context_changed")
+	}
+	if err != nil || result.Version != 1 || result.CallID != callID || result.Observation == "" ||
 		!state.Binding.matches(result.Binding) || result.Status != "ok" || result.Data["kind"] != "mission" ||
 		result.Data["mission_id"] != *state.Binding.Mission || result.Data["reference_revision"] != float64(state.ReferenceRevision) {
 		return dcsOutcome("unavailable", "mission_reference_unavailable")
@@ -195,9 +209,16 @@ func (d *DCSRoute) probeControl(ctx context.Context) {
 }
 
 func (d *DCSRoute) probe(ctx context.Context) {
+	select {
+	case d.controlGate <- struct{}{}:
+		defer func() { <-d.controlGate }()
+	default:
+		// An action already owns the only control peer.
+		return
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	if _, err := d.readState(ctx); err == nil {
+	if state, err := d.readContext(ctx); err == nil && state.usable() {
 		d.probeControl(ctx)
 	} else {
 		d.readyAt.Store(0)
@@ -259,6 +280,12 @@ func dcsOutcome(outcome, reason string) object {
 }
 
 func (d *DCSRoute) execute(ctx, settlement context.Context, baseline coreBinding, intent string, args object, dispatch *providerDispatch) object {
+	select {
+	case d.controlGate <- struct{}{}:
+		defer func() { <-d.controlGate }()
+	case <-ctx.Done():
+		return dcsOutcome("rejected", "request_not_sent")
+	}
 	conn, err := d.connect(ctx)
 	if err != nil {
 		d.readyAt.Store(0)
@@ -266,7 +293,10 @@ func (d *DCSRoute) execute(ctx, settlement context.Context, baseline coreBinding
 	}
 	defer conn.CloseNow()
 	current, err := d.readState(ctx)
-	if err != nil || current.Context.Lifecycle.Status != "active" || !baseline.matches(current.Context.Binding) {
+	if err != nil {
+		return dcsOutcome("unavailable", "core_context_unavailable")
+	}
+	if !current.Context.usable() || !baseline.matches(current.Context.Binding) {
 		return dcsOutcome("rejected", "context_changed")
 	}
 	d.readyAt.Store(time.Now().UnixNano())

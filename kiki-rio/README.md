@@ -82,7 +82,9 @@ go test -count=1 -v ./internal/voice -run '^TestDCS'
 The tests launch the native Core fixture with temporary loopback ports and use a
 local simulated voice provider. They cover current, stale and unavailable
 observations, Core execution and rejection, trace retention after End, and
-General and Training command isolation. This exercises the service and
+General and Training command isolation. Lifecycle checks exercise mission
+replacement while idle and during input commit, plus stale response retirement
+within a mission. This exercises the service and
 simulated Core IPC without DCS, audio devices or an external voice account.
 
 ## Verify the first conversation

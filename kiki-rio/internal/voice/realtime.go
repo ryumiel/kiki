@@ -121,13 +121,21 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		metadata := object{"turn": id}
 		response := object{"metadata": metadata}
 		if a.dcs != nil {
+			current, err := a.dcs.verifyBinding()
+			if err != nil {
+				return dcsWriterContextChange{current: current}
+			}
+			if current == nil {
+				a.dcs.baseline.Store(nil)
+			}
 			response["instructions"] = a.dcs.instructions()
-			if a.tool == nil {
-				a.dcs.prepare()
+			if a.tool == nil && a.dcs.baseline.Load() != nil {
 				response["tools"] = dcsTools
 				response["tool_choice"] = "auto"
 			} else {
-				metadata["dcs_tool_result"] = "true"
+				if a.tool != nil {
+					metadata["dcs_tool_result"] = "true"
+				}
 				response["tools"] = []object{}
 				response["tool_choice"] = "none"
 			}
@@ -154,37 +162,65 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	var toolResult object
+	if a.dcs != nil {
+		if a.dcs.ctx.Err() != nil {
+			return nil
+		}
+		if a.kind == providerCommit {
+			if err := p.clearDCSHistory(ctx); err != nil {
+				p.close()
+				return err
+			}
+			current, err := a.dcs.verifyBinding()
+			if err != nil {
+				return dcsWriterContextChange{current: current}
+			}
+			a.dcs.baseline.Store(current)
+			if a.dcs.ctx.Err() != nil {
+				return nil
+			}
+			update := object{"type": "session.update", "event_id": "rio-dcs-context-" + strconv.FormatUint(a.turn, 10),
+				"session": object{"type": "realtime", "instructions": a.dcs.instructions()}}
+			if err := writeJSONMessage(ctx, p.conn, update); err != nil {
+				p.close()
+				return err
+			}
+		} else if a.tool != nil {
+			toolResult = a.dcs.currentResult(*a.tool, a.toolResult)
+			if toolResult["reason"] == "context_changed" {
+				return dcsWriterContextChange{}
+			}
+			if a.dcs.ctx.Err() != nil || !a.dcs.resultDispatch.start() {
+				return nil
+			}
+			result, err := json.Marshal(toolResult)
+			if err != nil {
+				return err
+			}
+			outputID := "rio_dcs_" + strconv.FormatUint(a.turn, 10)
+			if err := writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.create", "item": object{
+				"type": "function_call_output", "id": outputID, "call_id": a.tool.CallID, "output": string(result),
+			}}); err != nil {
+				p.close()
+				return err
+			}
+			if a.tool.readOnly() || a.dcs.ctx.Err() != nil {
+				p.rememberDCSHistory(outputID)
+			} else {
+				p.forgetDCSHistory(a.tool.ItemID)
+			}
+		}
+		if a.dcs.ctx.Err() != nil {
+			return nil
+		}
+	}
 	if started, err := a.dispatch.claimBefore(a.cutoff); !started {
 		return err
 	}
 	switch a.kind {
 	case providerCreate:
-		if a.dcs != nil && a.tool == nil {
-			if err := p.clearDCSHistory(ctx); err != nil {
-				return err
-			}
-		}
 		p.expected.Store(&create)
-		if a.tool != nil {
-			result, err := json.Marshal(a.dcs.currentResult(*a.tool, a.toolResult))
-			if err != nil {
-				return err
-			}
-			if a.dcs.ctx.Err() != nil {
-				return a.dcs.ctx.Err()
-			}
-			itemID := "rio_dcs_" + strconv.FormatUint(a.turn, 10)
-			if err := writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.create", "item": object{
-				"type": "function_call_output", "id": itemID, "call_id": a.tool.CallID, "output": string(result),
-			}}); err != nil {
-				return err
-			}
-			if a.tool.readOnly() {
-				p.rememberDCSHistory(itemID)
-			} else {
-				p.forgetDCSHistory(a.tool.ItemID)
-			}
-		}
 	case providerCommit, providerClear:
 		id := a.providerActionID
 		p.inputDispatch.Store(&id)

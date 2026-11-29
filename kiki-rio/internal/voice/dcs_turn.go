@@ -10,14 +10,15 @@ import (
 )
 
 type dcsTurn struct {
-	route     *DCSRoute
-	ctx       context.Context
-	cancelCtx context.CancelFunc
-	dispatch  providerDispatch
-	prompts   object
-	routing   object
-	baseline  atomic.Pointer[coreFlightState]
-	observed  atomic.Pointer[dcsObservation]
+	route          *DCSRoute
+	ctx            context.Context
+	cancelCtx      context.CancelFunc
+	dispatch       providerDispatch
+	resultDispatch providerDispatch
+	prompts        object
+	routing        object
+	baseline       atomic.Pointer[coreContext]
+	observed       atomic.Pointer[dcsObservation]
 }
 
 type dcsToolCall struct {
@@ -79,6 +80,7 @@ var dcsTools = []object{
 
 func (t *dcsTurn) retire() {
 	t.dispatch.cancel()
+	t.resultDispatch.cancel()
 	t.cancelCtx()
 }
 
@@ -89,22 +91,17 @@ func (t *dcsTurn) instructions() string {
 			policy += "\n" + preference.title + ":\n" + value
 		}
 	}
+	if baseline := t.baseline.Load(); baseline != nil {
+		raw, _ := json.Marshal(object{"binding": baseline.Binding, "observation_id": baseline.Observation})
+		policy += "\nCurrent cockpit context identity: " + string(raw)
+	} else {
+		policy += "\nCurrent cockpit context is unavailable."
+	}
 	if t.routing == nil {
 		return policy
 	}
 	raw, _ := json.Marshal(t.routing)
 	return policy + "\nRouting for this utterance: " + string(raw)
-}
-
-func (t *dcsTurn) prepare() {
-	ctx, cancel := context.WithTimeout(t.ctx, providerIOTimeout)
-	defer cancel()
-	state, err := t.route.readState(ctx)
-	if err != nil {
-		t.route.readyAt.Store(0)
-		return
-	}
-	t.baseline.Store(&state)
 }
 
 func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
@@ -113,7 +110,7 @@ func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
 		return dcsOutcome("rejected", "invalid_arguments")
 	}
 	baseline := t.baseline.Load()
-	if baseline == nil || baseline.Context.Lifecycle.Status != "active" {
+	if baseline == nil || !baseline.usable() {
 		return dcsOutcome("unavailable", "core_context_unavailable")
 	}
 	ctx, cancel := context.WithTimeout(t.ctx, providerIOTimeout)
@@ -124,7 +121,10 @@ func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
 			return dcsOutcome("rejected", "invalid_arguments")
 		}
 		state, err := t.route.readState(ctx)
-		if err != nil || state.Context.Lifecycle.Status != "active" || !baseline.Context.Binding.matches(state.Context.Binding) {
+		if err != nil {
+			return dcsOutcome("unavailable", "core_context_unavailable")
+		}
+		if !state.Context.usable() || !baseline.Binding.matches(state.Context.Binding) {
 			return dcsOutcome("unavailable", "context_changed")
 		}
 		if call.Name == "query_mission" {
@@ -136,7 +136,7 @@ func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
 		if payload == nil {
 			return dcsOutcome("rejected", "invalid_arguments")
 		}
-		return t.route.execute(ctx, settlement, baseline.Context.Binding, intent, payload, &t.dispatch)
+		return t.route.execute(ctx, settlement, baseline.Binding, intent, payload, &t.dispatch)
 	}
 	return dcsOutcome("rejected", "unsupported_tool")
 }
@@ -149,8 +149,10 @@ func (t *dcsTurn) currentResult(call dcsToolCall, result object) object {
 	defer cancel()
 	current, err := t.route.readState(ctx)
 	baseline := t.baseline.Load()
-	if err != nil || baseline == nil || current.Context.Lifecycle.Status != "active" ||
-		!baseline.Context.Binding.matches(current.Context.Binding) {
+	if err != nil || baseline == nil {
+		return dcsOutcome("unavailable", "core_context_unavailable")
+	}
+	if !current.Context.usable() || !baseline.Binding.matches(current.Context.Binding) {
 		return dcsOutcome("unavailable", "context_changed")
 	}
 	observation := &dcsObservation{ctx: current.Context}

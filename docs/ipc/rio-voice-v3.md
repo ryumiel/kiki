@@ -59,10 +59,16 @@ fallback without interrupting either one.
 
 Rio keeps the admitted routing context with the input and its corresponding
 provider response. The configured DCS route uses authenticated state and
-control endpoints described in [Core–Rio IPC](core-rio.md). Core supplies
-qualified observations and validates action requests. Rio correlates each sent
-request to its Core trace and originating operation. After End, request
-`outcomes` for the original operation ID to inspect a retained result.
+control endpoints described in [Core–Rio IPC](core-rio.md). Rio installs the
+verified Core context before committing input to the provider. If Core state
+is unavailable, the voice turn can proceed without DCS authority. An observed
+mission or generation change ends the operation and resets provider history.
+A seat change retires obsolete work and preserves discussion for the mission.
+
+Core supplies qualified observations and validates action requests. Rio
+correlates each sent request to its Core trace and originating operation.
+After End, request `outcomes` for the original operation ID to inspect a
+retained result.
 
 A lost response after dispatch yields an unknown result. A queued result
 confirms admission to the owner's queue. The Go service keeps up to 128

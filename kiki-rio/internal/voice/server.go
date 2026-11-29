@@ -127,6 +127,11 @@ type providerUpdate struct {
 	operation *voiceOperation
 	fact      providerFact
 }
+type dcsWriterWithdrawal struct {
+	operation *voiceOperation
+	turn      uint64
+	current   *coreContext
+}
 type dcsToolResult struct {
 	reserved   bool
 	operation  *voiceOperation
@@ -168,6 +173,7 @@ type inputLease struct {
 	provisional        map[string]string
 	reportInactive     bool
 	routing            object
+	dcs                *dcsTurn
 	cutoff             inputCutoff
 }
 
@@ -180,16 +186,18 @@ type pilotTurn struct {
 }
 
 type voiceOperation struct {
-	state     conversation
-	origin    *voiceAttachment
-	start     command
-	ctx       context.Context
-	cancel    context.CancelFunc
-	setupCtx  context.Context
-	stopSetup context.CancelFunc
-	provider  voiceProvider
-	writes    chan providerAction
-	interrupt interruptionState
+	dcsLast, dcsCurrent *coreContext
+	dcsFenced           *coreBinding
+	state               conversation
+	origin              *voiceAttachment
+	start               command
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	setupCtx            context.Context
+	stopSetup           context.CancelFunc
+	provider            voiceProvider
+	writes              chan providerAction
+	interrupt           interruptionState
 }
 
 type generation struct {
@@ -348,13 +356,23 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 				}
 			case setupResult:
 				s.setupFinished(e)
+			case dcsHealthUpdate:
+				if s.operation == e.operation {
+					s.publishDCSHealth()
+				}
+			case dcsContextUpdate:
+				if !e.onlyIfMissing || e.operation.dcsCurrent == nil {
+					s.updateDCSContext(e.operation, e.current)
+				}
+			case dcsWriterWithdrawal:
+				s.retireDCSWriterTurn(e)
 			case dcsToolResult:
 				s.settleDCSOutcome(e)
 				g := e.generation
 				if s.operation == e.operation && s.generation == g && !g.retired &&
 					s.current == g.origin && g.origin.epoch == g.epoch && g.origin.ready {
-					if reason, _ := e.result["reason"].(string); reason == "context_changed" && !e.call.readOnly() {
-						s.withdrawDCSOutput(g.origin)
+					if reason, _ := e.result["reason"].(string); reason == "context_changed" {
+						s.retireDCSWriterTurn(dcsWriterWithdrawal{operation: e.operation, turn: g.token})
 						continue
 					}
 					s.operation.writes <- providerAction{
@@ -437,6 +455,7 @@ func (s *voiceService) attach(conn net.Conn) {
 	p.attachment = &attachment{
 		session:    &s.state,
 		dcs:        s.config.dcs,
+		coreStatus: s.dcsHealth,
 		outcomes:   s.outcomeSnapshot,
 		mode:       s.config.mode,
 		send:       func(m object) error { return p.enqueue(deliveryItem{message: m}) },
@@ -662,12 +681,31 @@ func (s *voiceService) start(p *voiceAttachment, c command, state conversation) 
 	}
 	setupCtx, stopSetup := context.WithTimeout(ctx, s.config.setupTimeout)
 	op.setupCtx, op.stopSetup = setupCtx, stopSetup
-	var probeDone chan struct{}
+	var probeDone, contextDone chan struct{}
 	if s.config.dcs != nil {
+		contextDone = make(chan struct{})
+		s.launch(func() {
+			s.config.dcs.watchContext(op.ctx, contextDone, func(snapshot *coreContext) bool {
+				return s.post(op.ctx, dcsContextUpdate{operation: op, current: snapshot})
+			})
+		})
 		probeDone = make(chan struct{})
 		s.launch(func() {
-			defer close(probeDone)
 			s.config.dcs.probe(setupCtx)
+			close(probeDone)
+			ticker := time.NewTicker(2 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-op.ctx.Done():
+					return
+				case <-ticker.C:
+					s.config.dcs.probe(op.ctx)
+					if !s.post(op.ctx, dcsHealthUpdate{operation: op}) {
+						return
+					}
+				}
+			}
 		})
 	}
 	s.launch(func() {
@@ -675,6 +713,10 @@ func (s *voiceService) start(p *voiceAttachment, c command, state conversation) 
 		if err == nil && probeDone != nil {
 			select {
 			case <-probeDone:
+			case <-setupCtx.Done():
+			}
+			select {
+			case <-contextDone:
 			case <-setupCtx.Done():
 			}
 		}
@@ -852,11 +894,23 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	in.cutoff = inputCutoff{at: now().Add(inputTimeout), now: now}
 	in.deadline, in.stop = s.deadline(time.Until(in.cutoff.at))
 	id := providerActionID{kind: kind, turn: in.token}
-	s.operation.writes <- providerAction{providerActionID: id, dispatch: in.transitionDispatch, cutoff: in.cutoff}
+	var dcs *dcsTurn
+	if kind == providerCommit && s.config.dcs != nil {
+		ctx, cancel := context.WithCancel(s.operation.ctx)
+		dcs = &dcsTurn{route: s.config.dcs, ctx: ctx, cancelCtx: cancel, routing: in.routing, prompts: s.state.prompts}
+		if current := s.operation.dcsCurrent; current != nil && current.usable() {
+			dcs.baseline.Store(current)
+		}
+		in.dcs = dcs
+	}
+	s.operation.writes <- providerAction{providerActionID: id, dispatch: in.transitionDispatch, cutoff: in.cutoff, dcs: dcs}
 }
 
 func (s *voiceService) finishInput() {
 	if in := s.input; in != nil {
+		if in.dcs != nil {
+			in.dcs.retire()
+		}
 		if in.appendDispatch != nil {
 			in.appendDispatch.cancel()
 		}
@@ -990,6 +1044,11 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				continue
 			}
 			err := stream.writeAction(op.ctx, action)
+			var withdrawal dcsWriterContextChange
+			if errors.As(err, &withdrawal) {
+				s.post(op.ctx, dcsWriterWithdrawal{operation: op, turn: id.turn, current: withdrawal.current})
+				continue
+			}
 			if action.isInterruption() {
 				result := interruptionWriteResult{op: op, action: action, err: err}
 				if observe := s.config.beforeInterruptionResult; observe != nil {
@@ -1107,20 +1166,25 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		s.finishDiscard(in)
 		return
 	}
+	dcs := in.dcs
+	in.dcs = nil
 	s.finishInput()
 	p := in.origin
-	if s.current != p || p.epoch != in.epoch || !p.ready || in.reply == nil {
+	if s.current != p || p.epoch != in.epoch || !p.ready || in.reply == nil || dcs != nil && dcs.ctx.Err() != nil {
+		if dcs != nil {
+			dcs.retire()
+		}
 		return
 	}
 	if err := p.reply(*in.reply, "ok", "output_active"); err != nil {
+		if dcs != nil {
+			dcs.retire()
+		}
 		s.detach(p)
 		return
 	}
 	g := s.reserveGeneration(in.token, p)
-	if s.config.dcs != nil {
-		ctx, cancel := context.WithCancel(s.operation.ctx)
-		g.dcs = &dcsTurn{route: s.config.dcs, ctx: ctx, cancelCtx: cancel, routing: in.routing, prompts: s.state.prompts}
-	}
+	g.dcs = dcs
 	s.pilot = &pilotTurn{origin: p, epoch: in.epoch, delivery: &deliveryEpoch{}, item: f.item}
 	if text, ok := in.provisional[f.item]; ok {
 		s.receivePilotFinal(providerFact{item: f.item, text: text})
@@ -1177,16 +1241,26 @@ func (s *voiceService) finishGeneration() {
 }
 
 func (s *voiceService) lose() {
+	s.loseWithReason("provider_lost")
+}
+
+func (s *voiceService) loseWithReason(reason string) {
+	if op := s.operation; op != nil && op.provider == nil {
+		p := s.current
+		s.end()
+		s.setupStatus(op, p, "not_ready", reason)
+		return
+	}
 	if in := s.input; in != nil {
 		if in.transition == 0 {
 			s.abortCapture(in)
 		}
-		s.settleInputReply("not_ready", "provider_lost")
+		s.settleInputReply("not_ready", reason)
 		s.finishInput()
 	}
 	p := s.current
 	if p != nil {
-		s.dropInterruption(p, "provider_lost")
+		s.dropInterruption(p, reason)
 		if s.current != p {
 			p = nil
 		} else if err := s.revokeDelivery(p); err != nil {
@@ -1195,7 +1269,7 @@ func (s *voiceService) lose() {
 		}
 	}
 	if p != nil && p.output != 0 && p.delivery != nil {
-		abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": "provider_lost"}
+		abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": reason}
 		if p.enqueue(deliveryItem{message: abort, abort: p.delivery}) != nil {
 			s.detach(p)
 			p = nil
@@ -1204,7 +1278,7 @@ func (s *voiceService) lose() {
 	s.end()
 	if p != nil {
 		p.resetMedia()
-		if p.hello && p.status("provider_lost") != nil {
+		if p.hello && p.status(reason) != nil {
 			s.detach(p)
 		}
 	}
