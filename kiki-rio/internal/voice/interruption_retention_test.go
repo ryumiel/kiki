@@ -245,14 +245,27 @@ func TestRealtimeInterruptionRejectedHistoryIsNotReclaimed(t *testing.T) {
 func TestRealtimeInterruptionKeepsUnacknowledgedHistoryBound(t *testing.T) {
 	clock := newInterruptionClock()
 	writes := make(chan historyLookupCounts, 1)
+	timers := make(chan chan time.Time, 1)
 	fixture := newRealtimeTransportFixture(t, nil, nil, func(cfg *serviceConfig) {
-		clock.configure(cfg)
+		cfg.correctionNow = clock.now
+		cfg.correctionTimer = func(time.Duration) (<-chan time.Time, func()) {
+			// Match the real timer's ownership. A queued notification from
+			// an expired correction must never reach the next correction.
+			tick := make(chan time.Time, 1)
+			timers <- tick
+			return tick, func() {}
+		}
 		cfg.afterInterruptionResult = func(result interruptionWriteResult, current bool) {
 			if current && result.action.kind == providerTruncate {
 				writes <- historyLookups(result.op)
 			}
 		}
 	}, realtimeTestTransport{timeout: 10 * time.Second})
+	expire := func() {
+		tick := awaitTestValue(t, fixture.ctx, timers)
+		clock.expire(false)
+		tick <- clock.now()
+	}
 	p := realPeer(t, fixture.ln)
 	p.c.SetDeadline(time.Now().Add(10 * time.Second))
 	op := beginOperation(p)
@@ -268,7 +281,7 @@ func TestRealtimeInterruptionKeepsUnacknowledgedHistoryBound(t *testing.T) {
 		if got := awaitTestValue(t, fixture.ctx, writes); got != (historyLookupCounts{active: turn, wire: turn}) {
 			t.Fatalf("turn %d lost unacknowledged evidence: %+v", turn, got)
 		}
-		clock.expire(true)
+		expire()
 		p.reply(endRequest + 1)
 		p.status(op, true, false)
 	}
@@ -280,7 +293,7 @@ func TestRealtimeInterruptionKeepsUnacknowledgedHistoryBound(t *testing.T) {
 	fixture.wsBarrier()
 	heartbeat(p)
 	fixture.noCreate()
-	clock.expire(true)
+	expire()
 	assertSuccessor(fixture, p, op, endRequest+1, turn+1)
 }
 
