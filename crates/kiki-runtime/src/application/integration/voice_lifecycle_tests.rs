@@ -924,6 +924,135 @@ async fn guarded_integration_invalid_device_observation_revokes_estimated_playba
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_unmute_allows_completion_for_a_fresh_owner() {
+    let (mixer, writer, mut callbacks) =
+        crate::audio::AudioMixer::new_with_timed_test_output(24_000);
+    let handle = Arc::new(crate::audio::MixerHandle::new(writer));
+    let mut fixture = Fixture::start_at(
+        Box::new(IntentReturningBackend::new(
+            kiki_speech::RecognitionOutcome::Unknown {
+                raw_text: "[unk]".into(),
+            },
+        )),
+        None,
+        Some(timed_playback(&handle)),
+    )
+    .await;
+    let mut peer = fixture.connect(Some(A), 1, "muted_old_owner").await;
+    output(&mut peer, 1, 8191, 480).await;
+    output_done(&mut peer, 1, 480).await;
+    fixture
+        .observe(|value| value["type"] == "output_done")
+        .await;
+    let deadline = render_last_frame(
+        &mut callbacks,
+        &handle,
+        24_000,
+        480,
+        cpal::StreamInstant::new(1, 0),
+    )
+    .await;
+    mixer.set_volume(crate::audio::AudioLane::Rio, 0.0);
+    mixer.set_volume(crate::audio::AudioLane::Rio, 1.0);
+    let after_mute = deadline.add(Duration::from_millis(1)).unwrap();
+    render_at(&mut callbacks, after_mute);
+    quiet(&mut peer).await;
+
+    send(
+        &mut peer,
+        json!({"type":"output_abort","operation_id":A,"output_id":1,"reason":"cancelled"}),
+    )
+    .await;
+    fixture
+        .observe(|value| value["type"] == "output_abort")
+        .await;
+    output(&mut peer, 2, 8191, 480).await;
+    output_done(&mut peer, 2, 480).await;
+    fixture
+        .observe(|value| value["type"] == "output_done")
+        .await;
+    let fresh = render_last_frame(
+        &mut callbacks,
+        &handle,
+        24_000,
+        480,
+        after_mute.add(Duration::from_millis(1)).unwrap(),
+    )
+    .await;
+    render_at(&mut callbacks, fresh.add(Duration::from_nanos(1)).unwrap());
+    assert_eq!(
+        next(&mut peer).await,
+        json!({"type":"playback","operation_id":A,
+        "output_id":2,"played_samples":480,"state":"complete"})
+    );
+    quiet(&mut peer).await;
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_interruption_cannot_follow_another_operation() {
+    for change_operation in [false, true] {
+        let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+        let handle = Arc::new(crate::audio::MixerHandle::new(writer));
+        let mut fixture = Fixture::start_at(
+            Box::new(IntentReturningBackend::new(
+                kiki_speech::RecognitionOutcome::Unknown {
+                    raw_text: "[unk]".into(),
+                },
+            )),
+            None,
+            Some(timed_playback(&handle)),
+        )
+        .await;
+        let mut peer = fixture
+            .connect(Some(A), 1, "interrupted_first_operation")
+            .await;
+        output(&mut peer, 1, 8191, 480).await;
+        fixture
+            .observe(|value| value["type"] == "output_audio")
+            .await;
+        let (_replacement, writer) = crate::audio::AudioMixer::new_test(24_000);
+        handle.swap_state(writer);
+        send(
+            &mut peer,
+            json!({"type":"output_audio","operation_id":A,"output_id":1,
+            "start_sample":480,"pcm_base64":encode_pcm(&[8191; 480])}),
+        )
+        .await;
+        fixture
+            .observe(|value| value["type"] == "output_audio" && value["start_sample"] == 480)
+            .await;
+        let operation = if change_operation {
+            fixture
+                .status(&mut peer, None, 1, "first_operation_ended")
+                .await;
+            B
+        } else {
+            A
+        };
+        fixture
+            .status(&mut peer, Some(operation), 1, "playback_owner_ready")
+            .await;
+
+        let wiring = fixture.app.wiring().unwrap();
+        let handler = &wiring.ptt_handler;
+        let tx4 = bind_direct_tx4(handler);
+        handler.on_joystick_button_down(&tx4).unwrap();
+        let request = next(&mut peer).await;
+        assert_eq!(request["operation_id"], operation);
+        let expected = if change_operation {
+            json!({"kind":"none"})
+        } else {
+            json!({"kind":"position_unavailable","output_id":1})
+        };
+        assert_eq!(request["interruption"], expected);
+        handler.on_joystick_button_up(&tx4);
+        drop(wiring);
+        fixture.finish().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guarded_integration_settles_end_and_replaces_the_peer() {
     let mut fixture = Fixture::start().await;
     let mut first = fixture.connect(Some(A), 1, "initial_operation").await;

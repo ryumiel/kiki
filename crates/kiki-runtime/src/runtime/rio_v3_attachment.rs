@@ -258,6 +258,7 @@ impl Attachment {
         if !same_operation {
             self.pending = None;
             self.outgoing.clear();
+            self.interruption = None;
         }
         self.operation = operation;
         let authoritative_cursor = cursor.unwrap_or(1);
@@ -462,6 +463,7 @@ impl Attachment {
             )
         });
         self.pending = None;
+        self.interruption = None;
         let request = self.request();
         let target = match &self.end_target {
             Some(EndTarget::Operation(op)) => Some(op.clone()),

@@ -24,6 +24,8 @@ struct Record {
     drops_at_begin: u64,
     #[cfg(windows)]
     finished_source_samples: Option<u64>,
+    #[cfg(windows)]
+    playback_epoch: Option<u64>,
 }
 struct State {
     writer: RioWriteState,
@@ -67,6 +69,8 @@ impl MixerHandle {
         if record.table.route_id() != route
             || !Arc::ptr_eq(&record.table, &current)
             || !record.table.has_estimated_completion(record.owner)
+            || record.playback_epoch.is_none()
+            || record.playback_epoch != record.table.eligible_playback_epoch()
         {
             return None;
         }
@@ -127,6 +131,8 @@ impl MixerHandle {
         state.writer.begin(owner)?;
         #[cfg(windows)]
         let drops_at_begin = state.writer.drops.load(Ordering::Relaxed);
+        #[cfg(windows)]
+        let playback_epoch = estimated.then(|| table.eligible_playback_epoch()).flatten();
         state.records.insert(
             epoch,
             Record {
@@ -137,6 +143,8 @@ impl MixerHandle {
                 drops_at_begin,
                 #[cfg(windows)]
                 finished_source_samples: None,
+                #[cfg(windows)]
+                playback_epoch,
             },
         );
         Ok(epoch)
@@ -310,7 +318,12 @@ struct EstimatedMixerSink(Arc<MixerHandle>);
 #[cfg(windows)]
 impl AudioPlaybackSink for EstimatedMixerSink {
     fn route(&self) -> Option<AudioRoute> {
-        self.0.route()
+        let table = self.0.state.lock().writer.owner_table();
+        Some(AudioRoute {
+            id: table.route_id(),
+            healthy: table.estimated_route_healthy(),
+            trusted: table.route_trusted(),
+        })
     }
     fn begin(&self) -> Result<u64, PlaybackError> {
         self.0.begin_owner(true)

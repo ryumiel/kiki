@@ -205,6 +205,9 @@ impl CheckpointMaturity {
                     .is_none_or(|gap| gap > profile.max_gap)
             })
         {
+            #[cfg(windows)]
+            owners.invalidate_checkpoint_route();
+            #[cfg(not(windows))]
             owners.revoke_route();
             self.profile = None;
             self.entries.fill(None);
@@ -244,6 +247,9 @@ impl CheckpointMaturity {
             .and_then(|n| Duration::from_nanos(n).checked_mul(2))
             .and_then(|duration| now.checked_add(duration));
         if duration.is_none() {
+            #[cfg(windows)]
+            owners.invalidate_checkpoint_route();
+            #[cfg(not(windows))]
             owners.revoke_route();
             self.profile = None;
         }
@@ -1649,11 +1655,15 @@ impl AudioMixer {
 
         #[cfg(windows)]
         if matches!(lane, AudioLane::Rio) && clamped == 0.0 {
-            self.route.revoke_route();
+            self.route.set_playback_muted(true);
         }
         self.lane(lane)
             .volume
             .store(clamped.to_bits(), Ordering::Relaxed);
+        #[cfg(windows)]
+        if matches!(lane, AudioLane::Rio) && clamped > 0.0 {
+            self.route.set_playback_muted(false);
+        }
     }
 
     pub fn device_sample_rate(&self) -> u32 {

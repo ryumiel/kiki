@@ -55,6 +55,10 @@ pub(super) struct OwnerTable {
     progress: AtomicU64,
     queued: AtomicU64,
     route_healthy: AtomicBool,
+    #[cfg(windows)]
+    checkpoint_route_invalid: AtomicBool,
+    #[cfg(windows)]
+    playback_volume_epoch: AtomicU64,
     route_id: u64,
     route_origin: Instant,
     last_callback_ns: AtomicU64,
@@ -97,10 +101,43 @@ impl OwnerTable {
         self.route_id
     }
     pub fn route_healthy(&self) -> bool {
-        self.check_route_at(self.elapsed_ns())
+        let healthy = self.check_route_at(self.elapsed_ns());
+        #[cfg(windows)]
+        let healthy = healthy && !self.checkpoint_route_invalid.load(Ordering::Acquire);
+        healthy
     }
     pub fn revoke_route(&self) {
         self.route_healthy.store(false, Ordering::Release);
+    }
+
+    #[cfg(windows)]
+    pub fn invalidate_checkpoint_route(&self) {
+        self.checkpoint_route_invalid.store(true, Ordering::Release);
+    }
+
+    #[cfg(windows)]
+    pub fn estimated_route_healthy(&self) -> bool {
+        self.check_route_at(self.elapsed_ns())
+    }
+
+    #[cfg(windows)]
+    pub fn set_playback_muted(&self, muted: bool) {
+        if muted {
+            self.invalidate_checkpoint_route();
+        }
+        let _ =
+            self.playback_volume_epoch
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |epoch| {
+                    ((epoch & 1 != 0) != muted)
+                        .then(|| epoch.checked_add(1))
+                        .flatten()
+                });
+    }
+
+    #[cfg(windows)]
+    pub fn eligible_playback_epoch(&self) -> Option<u64> {
+        let epoch = self.playback_volume_epoch.load(Ordering::Acquire);
+        (epoch & 1 == 0).then_some(epoch)
     }
 
     pub fn new() -> Self {
@@ -111,6 +148,10 @@ impl OwnerTable {
             progress: AtomicU64::new(0),
             queued: AtomicU64::new(0),
             route_healthy: AtomicBool::new(true),
+            #[cfg(windows)]
+            checkpoint_route_invalid: AtomicBool::new(false),
+            #[cfg(windows)]
+            playback_volume_epoch: AtomicU64::new(0),
             route_origin: Instant::now(),
             last_callback_ns: AtomicU64::new(0),
             max_gap_ns: AtomicU64::new(10_000_000_000),
@@ -246,7 +287,7 @@ impl OwnerTable {
 
     #[cfg(windows)]
     pub fn publish_estimated_completion(&self, owner: Owner) {
-        if self.state(owner) == Some(OwnerState::Drained) && self.route_healthy() {
+        if self.state(owner) == Some(OwnerState::Drained) && self.estimated_route_healthy() {
             self.estimated_complete[owner.slot].store(owner.epoch, Ordering::Release);
         }
     }
@@ -262,7 +303,7 @@ impl OwnerTable {
     pub fn has_estimated_completion(&self, owner: Owner) -> bool {
         self.estimated_complete[owner.slot].load(Ordering::Acquire) == owner.epoch
             && self.state(owner) == Some(OwnerState::Drained)
-            && self.route_healthy()
+            && self.estimated_route_healthy()
     }
 
     pub fn consumed(&self) {
