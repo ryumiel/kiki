@@ -118,6 +118,30 @@ replacement while idle and during input commit, plus stale response retirement
 within a mission. This exercises the service and
 simulated Core IPC without DCS, audio devices or an external voice account.
 
+## Private pairing persistence
+
+The internal pairing store writes a single bbolt snapshot. Redeeming a code
+consumes it and records the installation in the same transaction. A confirmed
+rollback retains the previous snapshot.
+
+If a commit outcome is uncertain, the store blocks writes. The host owner closes
+the old handle, opens the same authoritative database with a new handle, and
+asks the store to compare the recovered snapshot with the previous and proposed
+states. Writes resume only after a complete match. An invalid or unexpected
+snapshot keeps writes blocked. The host owns the database path, access
+permissions, initialization and handle lifetime. This store has no host or
+client wiring yet.
+
+From `kiki-rio/`, run the pairing tests against temporary bbolt files:
+
+```sh
+go test -count=1 ./internal/pairing
+```
+
+The five shared transition scenarios close and reopen the same file at each
+restart and after the final step. Separate tests cover concurrent redemption,
+confirmed rollback, and recovery from injected uncertain outcomes.
+
 ## Verify the first conversation
 
 ```sh
