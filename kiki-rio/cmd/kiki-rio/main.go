@@ -34,6 +34,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	flags := flag.NewFlagSet("kiki-rio", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	dcs := flags.Bool("dcs", false, "enable the explicitly configured DCS route")
+	isolated := flags.Bool("isolated", false, "run a separate deterministic foreground Rio")
 	address := flags.String("listen", "127.0.0.1:0", "loopback TCP address")
 	mode := flags.String("mode", "general", "voice mode (general or training)")
 	pairingProfile := flags.String("pairing-profile", "", "private profile for protected deterministic Rio")
@@ -67,6 +68,12 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	if !net.ParseIP(host).IsLoopback() {
 		return errors.New("listen address must use a loopback IP")
+	}
+	if *isolated {
+		if command != "" || flags.NArg() != 0 || *provider != "deterministic" || *dcs || *pairingProfile != "" {
+			return errors.New("isolated mode requires the deterministic foreground command without DCS or pairing")
+		}
+		return serveIsolated(ctx, *address, stdout)
 	}
 	var route *voice.DCSRoute
 	if *dcs && *provider != "openai" {
@@ -109,6 +116,19 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return voice.ServeDCSOpenAI(ctx, ln, credential, route)
 	}
 	return serve(ctx, ln, credential)
+}
+
+func serveIsolated(ctx context.Context, address string, output io.Writer) error {
+	var config net.ListenConfig
+	listener, err := config.Listen(ctx, "tcp", address)
+	if err != nil {
+		return fmt.Errorf("bind isolated Rio: %w", err)
+	}
+	defer listener.Close()
+	if _, err := fmt.Fprintf(output, "Kiki Rio v3 listening on %s\n", listener.Addr()); err != nil {
+		return fmt.Errorf("announce isolated Rio: %w", err)
+	}
+	return voice.Serve(ctx, listener, voice.DeterministicReply)
 }
 
 func launchStandalone(ctx context.Context, config lifecycle.Config, command string, onReady func(string)) error {
