@@ -128,11 +128,15 @@ func TestGeneralRoundTrip(t *testing.T) {
 		testGeneralRoundTrip(t, nil)
 	})
 	t.Run("direct TX4", func(t *testing.T) {
-		testGeneralRoundTrip(t, object{"ptt_channel": object{
-			"channel": "TX4", "recipient_type": "SystemAgent",
-			"radio_name": nil, "frequency_mhz": nil, "recipient": nil, "recipient_category": nil,
-		}})
+		testGeneralRoundTrip(t, turnPTTContext("TX4", "SystemAgent"))
 	})
+}
+
+func turnPTTContext(channel, recipientType string) object {
+	return object{"ptt_channel": object{
+		"channel": channel, "recipient_type": recipientType,
+		"radio_name": nil, "frequency_mhz": nil, "recipient": nil, "recipient_category": nil,
+	}}
 }
 
 func testGeneralRoundTrip(t *testing.T, routing object) {
@@ -264,11 +268,18 @@ func testGeneralRoundTrip(t *testing.T, routing object) {
 			t.Fatalf("stale End changed current operation: %v", reply)
 		}
 		if routing != nil {
-			p.send(object{"type": "utterance_start", "request_id": 12, "operation_id": fresh, "utterance_id": 1,
-				"interruption": object{"kind": "none"}, "context": object{"recipient_class": "Tanker"}})
-			reply := p.read("reply")
-			if reply["request_id"] != float64(12) || reply["result"] != "not_ready" || reply["reason"] != "unsupported_turn" {
-				t.Fatalf("non-direct context was admitted in General: %v", reply)
+			for i, rejected := range []object{
+				{"recipient_class": "Tanker"},
+				turnPTTContext("TX1", "SystemAgent"),
+				turnPTTContext("TX4", "Radio"),
+			} {
+				requestID := 12 + i
+				p.send(object{"type": "utterance_start", "request_id": requestID, "operation_id": fresh, "utterance_id": 1,
+					"interruption": object{"kind": "none"}, "context": rejected})
+				reply := p.read("reply")
+				if reply["request_id"] != float64(requestID) || reply["result"] != "not_ready" || reply["reason"] != "unsupported_turn" {
+					t.Fatalf("unsupported General context %v: %v", rejected, reply)
+				}
 			}
 		}
 	})
