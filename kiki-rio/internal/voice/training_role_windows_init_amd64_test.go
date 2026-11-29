@@ -1,4 +1,4 @@
-//go:build training_cuda && cgo
+//go:build windows && training_cuda && cgo
 
 package voice
 
