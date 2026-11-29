@@ -17,6 +17,7 @@ import (
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup func(string) string, openAI func(context.Context, net.Listener, string) error) error {
 	flags := flag.NewFlagSet("kiki-rio", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	dcs := flags.Bool("dcs", false, "enable the explicitly configured DCS route")
 	address := flags.String("listen", "127.0.0.1:0", "loopback TCP address")
 	provider := flags.String("provider", "deterministic", "voice provider (deterministic or openai)")
 	if err := flags.Parse(args); err != nil {
@@ -32,6 +33,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup fu
 	if !net.ParseIP(host).IsLoopback() {
 		return errors.New("listen address must use a loopback IP")
 	}
+	var route *voice.DCSRoute
+	if *dcs {
+		if *provider != "openai" {
+			return errors.New("DCS mode requires an explicitly selected voice provider")
+		}
+		route, err = voice.NewDCSRoute(lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"), lookup("KIKI_IPC_TOKEN"))
+		if err != nil {
+			return err
+		}
+	}
 	var authPath string
 	if *provider == "openai" {
 		authPath = lookup("RIO_CODEX_AUTH_PATH")
@@ -42,6 +53,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup fu
 	}
 	defer ln.Close()
 	fmt.Fprintf(stdout, "Kiki Rio v3 listening on %s\n", ln.Addr())
+	if route != nil {
+		return voice.ServeDCSOpenAI(ctx, ln, authPath, route)
+	}
 	if *provider == "openai" {
 		return openAI(ctx, ln, authPath)
 	}

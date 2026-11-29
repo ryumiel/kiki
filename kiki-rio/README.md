@@ -3,8 +3,9 @@
 The standalone Go v3 service listens on a loopback IP and accepts one active
 client. Omit `-provider` to use the CLI's deterministic development and
 verification provider. It needs no credentials and returns fixed PCM for each
-completed General Conversation input. For live General Conversation, select
-`-provider openai` explicitly. TypeScript v2 in `../rio/` remains the default
+completed General Conversation input. Select `-provider openai` for live voice.
+Use the configured DCS route for Core flight observations and actions.
+TypeScript v2 in `../rio/` remains the default
 product service. See the [TypeScript provider setup](../rio/README.md) for its
 defaults.
 
@@ -45,6 +46,44 @@ a client reconnect to the same operation, and End. It received both pilot
 transcripts and the final Rio transcript for the second turn. The test drained
 output into a software sink. Device playback is a separate client
 qualification item.
+
+## Configured DCS route
+
+Start Core or Integration with its normal control and state IPC. On the same
+host, set `CORE_WS_URL`, `CORE_HTTP_URL` and `KIKI_IPC_TOKEN` to that Integration's
+loopback endpoints and private IPC token. Use the existing [OpenAI personal
+configuration](#openai-personal-route), then start Rio with:
+
+```sh
+go run ./cmd/kiki-rio -provider openai -dcs
+```
+
+The DCS route uses a single tool proposal per utterance. It can query qualified
+flight readings and mission summaries and send the supported communication,
+checklist and Jester proposals through Core. See the [tool allowlists and
+argument checks](internal/voice/dcs_turn.go) and the [v3 protocol
+lifecycle](../docs/ipc/rio-voice-v3.md).
+
+### Verify with the native Core fixture
+
+Build the fixture from the repository root:
+
+```sh
+cargo build --locked -p kiki-headless --no-default-features
+```
+
+Set `KIKI_RIO_TEST_CORE` to the absolute path of the built `kiki-headless`
+executable, including `.exe` on Windows. Run from `kiki-rio/`:
+
+```sh
+go test -count=1 -v ./internal/voice -run '^TestDCS'
+```
+
+The tests launch the native Core fixture with temporary loopback ports and use a
+local simulated voice provider. They cover current, stale and unavailable
+observations, Core execution and rejection, trace retention after End, and
+General and Training command isolation. This exercises the service and
+simulated Core IPC without DCS, audio devices or an external voice account.
 
 ## Verify the first conversation
 

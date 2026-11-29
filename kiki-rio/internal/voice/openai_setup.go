@@ -32,12 +32,29 @@ var errPersonalSetup = errors.New("openai personal setup failed")
 // ServeOpenAI reads the selected source only for a new operation that the
 // common standalone service owner admits.
 func ServeOpenAI(ctx context.Context, ln net.Listener, authPath string) error {
+	return serveOpenAI(ctx, ln, authPath, nil)
+}
+
+// ServeDCSOpenAI serves the explicitly configured DCS mode on the same provider.
+func ServeDCSOpenAI(ctx context.Context, ln net.Listener, authPath string, route *DCSRoute) error {
+	if route == nil {
+		return errors.New("missing DCS route")
+	}
+	return serveOpenAI(ctx, ln, authPath, route)
+}
+
+func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, route *DCSRoute) error {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.DisableKeepAlives = true
 	defer transport.CloseIdleConnections()
 	setup := newPersonalSetup(authPath, readPlatformPersonalSource, transport, time.Now)
-	return serveRealtime(ctx, ln, setup.connect, nil)
+	config := realtimeServiceConfig(setup.connect, nil)
+	if route != nil {
+		config.mode = "dcs"
+		config.dcs = route
+	}
+	return serveVoice(ctx, ln, config)
 }
 
 type personalSetup struct {

@@ -123,8 +123,13 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 			// The waiting request owns its single reply until it settles.
 			return true, nil
 		}
-		if c.data["context"] != nil {
-			return true, p.reply(c, "not_ready", "unsupported_turn")
+		if routing, _ := c.data["context"].(map[string]any); routing != nil {
+			if p.dcs == nil {
+				return true, p.reply(c, "not_ready", "unsupported_turn")
+			}
+			if routing["recipient_class"] != nil {
+				return true, p.reply(c, "busy", "media_active")
+			}
 		}
 		id := c.num("utterance_id")
 		if id < s.state.nextInput {

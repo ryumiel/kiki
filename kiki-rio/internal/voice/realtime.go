@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,11 +60,34 @@ func realtimeServiceConfig(connect realtimeConnect, deadline func() (<-chan time
 type realtimeProvider struct {
 	conn *websocket.Conn
 
-	expected      atomic.Uint64
+	expected      atomic.Pointer[realtimeCreate]
+	dcsHistoryMu  sync.Mutex
+	dcsHistory    []string
+	dcsDeleting   atomic.Pointer[realtimeDCSDelete]
 	inputDispatch atomic.Pointer[providerActionID]
 	editMu        sync.Mutex // Serializes receipt snapshot changes by the writer and owner.
 	edits         atomic.Pointer[map[historyEdit]realtimeEdit]
 	editEvents    map[string]struct{} // owned by the single reader
+}
+
+type realtimeCreate struct {
+	dcs      *dcsTurn
+	token    uint64
+	dcsFirst bool
+	followup bool
+}
+
+func (c realtimeCreate) eventID() string {
+	prefix := "rio-"
+	if c.followup {
+		prefix = "rio-tool-"
+	}
+	return prefix + strconv.FormatUint(c.token, 10)
+}
+
+type realtimeDCSDelete struct {
+	item string
+	ack  chan struct{}
 }
 
 type realtimeEdit struct {
@@ -83,6 +107,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		return p.writeInterruption(ctx, a)
 	}
 	m := object{"event_id": inputEventID(a.providerActionID)}
+	create := realtimeCreate{dcs: a.dcs, token: a.turn, dcsFirst: a.dcs != nil && a.tool == nil, followup: a.tool != nil}
 	switch a.kind {
 	case providerAppend:
 		m["type"] = "input_audio_buffer.append"
@@ -93,7 +118,21 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		m["type"] = "input_audio_buffer.clear"
 	case providerCreate:
 		id := strconv.FormatUint(a.turn, 10)
-		m = object{"type": "response.create", "event_id": "rio-" + id, "response": object{"metadata": object{"turn": id}}}
+		metadata := object{"turn": id}
+		response := object{"metadata": metadata}
+		if a.dcs != nil {
+			response["instructions"] = a.dcs.instructions()
+			if a.tool == nil {
+				a.dcs.prepare()
+				response["tools"] = dcsTools
+				response["tool_choice"] = "auto"
+			} else {
+				metadata["dcs_tool_result"] = "true"
+				response["tools"] = []object{}
+				response["tool_choice"] = "none"
+			}
+		}
+		m = object{"type": "response.create", "event_id": create.eventID(), "response": response}
 	default:
 		return errRealtime
 	}
@@ -120,12 +159,73 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	}
 	switch a.kind {
 	case providerCreate:
-		p.expected.Store(a.turn)
+		if a.dcs != nil && a.tool == nil {
+			if err := p.clearDCSHistory(ctx); err != nil {
+				return err
+			}
+		}
+		p.expected.Store(&create)
+		if a.tool != nil {
+			result, err := json.Marshal(a.dcs.currentResult(*a.tool, a.toolResult))
+			if err != nil {
+				return err
+			}
+			if a.dcs.ctx.Err() != nil {
+				return a.dcs.ctx.Err()
+			}
+			itemID := "rio_dcs_" + strconv.FormatUint(a.turn, 10)
+			if err := writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.create", "item": object{
+				"type": "function_call_output", "id": itemID, "call_id": a.tool.CallID, "output": string(result),
+			}}); err != nil {
+				return err
+			}
+			if a.tool.readOnly() {
+				p.rememberDCSHistory(itemID)
+			} else {
+				p.forgetDCSHistory(a.tool.ItemID)
+			}
+		}
 	case providerCommit, providerClear:
 		id := a.providerActionID
 		p.inputDispatch.Store(&id)
 	}
 	return p.conn.Write(ctx, websocket.MessageText, raw)
+}
+
+func (p *realtimeProvider) rememberDCSHistory(item string) {
+	p.dcsHistoryMu.Lock()
+	defer p.dcsHistoryMu.Unlock()
+	p.dcsHistory = append(p.dcsHistory, item)
+}
+
+func (p *realtimeProvider) forgetDCSHistory(item string) {
+	p.dcsHistoryMu.Lock()
+	defer p.dcsHistoryMu.Unlock()
+	p.dcsHistory = slices.DeleteFunc(p.dcsHistory, func(id string) bool { return id == item })
+}
+
+func (p *realtimeProvider) clearDCSHistory(ctx context.Context) error {
+	p.dcsHistoryMu.Lock()
+	history := p.dcsHistory
+	p.dcsHistory = nil
+	p.dcsHistoryMu.Unlock()
+	for _, item := range history {
+		deletion := &realtimeDCSDelete{item: item, ack: make(chan struct{}, 1)}
+		p.dcsDeleting.Store(deletion)
+		err := writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.delete", "item_id": item})
+		if err == nil {
+			select {
+			case <-ctx.Done():
+				err = ctx.Err()
+			case <-deletion.ack:
+			}
+		}
+		p.dcsDeleting.Store(nil)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (p *realtimeProvider) writeInterruption(ctx context.Context, a providerAction) error {
@@ -347,7 +447,10 @@ type realtimeHeader struct {
 }
 
 func createEventToken(eventID string) uint64 {
-	raw, ok := strings.CutPrefix(eventID, "rio-")
+	raw, ok := strings.CutPrefix(eventID, "rio-tool-")
+	if !ok {
+		raw, ok = strings.CutPrefix(eventID, "rio-")
+	}
 	if !ok {
 		return 0
 	}
@@ -483,6 +586,9 @@ func (m realtimeEnvelope) terminalAudio() (assistantPart, string, error) {
 func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool) error {
 	var token uint64
 	var response string
+	var isFollowup bool
+	var settledResponse, settledEvent string
+	seenCalls := make(map[string]struct{})
 	seenResponses := make(map[string]struct{})
 	inputHistory := realtimeInputHistory{acks: make(map[string]struct{}), items: make(map[string]struct{})}
 	for {
@@ -499,12 +605,28 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 		if kind != websocket.MessageText || json.Unmarshal(raw, &h) != nil {
 			return errRealtime
 		}
-		expected := p.expected.Load()
+		var create realtimeCreate
+		if pending := p.expected.Load(); pending != nil {
+			create = *pending
+		}
+		expected := create.token
 		var fact providerFact
 		switch h.Type {
 		case "conversation.item.truncated":
 			fact = p.historyAcknowledgment(raw, providerTruncate, receipts)
 		case "conversation.item.deleted":
+			if clearing := p.dcsDeleting.Load(); clearing != nil {
+				var receipt struct {
+					ID string `json:"item_id"`
+				}
+				if json.Unmarshal(raw, &receipt) == nil && receipt.ID == clearing.item {
+					select {
+					case clearing.ack <- struct{}{}:
+					default:
+					}
+					break
+				}
+			}
 			fact = p.historyAcknowledgment(raw, providerDelete, receipts)
 		case "input_audio_buffer.committed", "input_audio_buffer.cleared":
 			ackKind := factCommitted
@@ -523,11 +645,12 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 		case "conversation.item.input_audio_transcription.completed":
 			fact = realtimePilotFinal(raw)
 		case "response.created":
-			if expected <= token {
+			wantsFollowup := create.followup
+			if expected < token || (expected == token && (!wantsFollowup || isFollowup)) {
 				continue
 			}
 			var metadata map[string]string
-			if json.Unmarshal(h.Response.Metadata, &metadata) != nil || metadata["turn"] != strconv.FormatUint(expected, 10) {
+			if json.Unmarshal(h.Response.Metadata, &metadata) != nil || metadata["turn"] != strconv.FormatUint(expected, 10) || (metadata["dcs_tool_result"] == "true") != wantsFollowup {
 				continue
 			}
 			_, reused := seenResponses[h.Response.ID]
@@ -535,10 +658,10 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				return errRealtime
 			}
 			seenResponses[h.Response.ID] = struct{}{}
-			token, response = expected, h.Response.ID
+			token, response, isFollowup = expected, h.Response.ID, wantsFollowup
 			fact = providerFact{kind: factCreated, token: token, response: response}
 		case "response.output_item.added", "response.output_item.done":
-			if response == "" || h.ResponseID != response || token != expected {
+			if response == "" || h.ResponseID != response || response == settledResponse || token != expected {
 				continue
 			}
 			var output struct {
@@ -557,16 +680,46 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			if h.Type == "response.done" {
 				id = h.Response.ID
 			}
-			if response == "" || id != response || token != expected {
+			if response == "" || id != response || response == settledResponse || token != expected {
 				continue
 			}
 			fact = providerFact{token: token, response: response}
+			if isFollowup && create.dcs != nil && create.dcs.ctx.Err() == nil &&
+				(h.Type == "response.done" || h.Type == "response.output_audio.delta") {
+				if !create.dcs.observationCurrent() {
+					if !emit(providerFact{kind: factDCSObservationWithdrawn, token: token, response: response}) {
+						return ctx.Err()
+					}
+				}
+			}
+			if h.Type == "response.done" && create.dcsFirst {
+				call, err := dcsResponseCall(raw)
+				if err != nil {
+					fact.kind = factInvalid
+					break
+				}
+				if call != nil {
+					_, duplicate := seenCalls[call.CallID]
+					if duplicate || len(seenCalls) >= maxRealtimeResponses {
+						fact.kind = factInvalid
+					} else {
+						seenCalls[call.CallID] = struct{}{}
+						settledResponse, settledEvent = response, create.eventID()
+						p.rememberDCSHistory(call.ItemID)
+						fact.kind, fact.tool = factDCSTool, call
+					}
+					break
+				}
+			}
 			if err := decodeRealtimeMedia(raw, &fact); err != nil {
 				// Settlement and acceptance of another turn may race this decode.
 				// Preserve the originating token even for invalid payloads.
 				fact.kind = factInvalid
 			}
 		case "error":
+			if settledEvent != "" && h.Error.EventID == settledEvent {
+				continue
+			}
 			if strings.HasPrefix(h.Error.EventID, "stop-") {
 				fact = historyRejection(h.Error.EventID, receipts)
 				break
@@ -579,7 +732,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			if origin == 0 || origin > expected {
 				return errRealtime
 			}
-			if origin != expected {
+			if h.Error.EventID != create.eventID() {
 				continue
 			}
 			fact = providerFact{kind: factInvalid, token: origin}
@@ -590,6 +743,34 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			return ctx.Err()
 		}
 	}
+}
+
+// Only a completed tool-only response can propose a Core operation.
+func dcsResponseCall(raw []byte) (*dcsToolCall, error) {
+	var event struct {
+		Response struct {
+			Status string `json:"status"`
+			Output []struct {
+				Type   string `json:"type"`
+				Status string `json:"status"`
+				dcsToolCall
+			} `json:"output"`
+		} `json:"response"`
+	}
+	if json.Unmarshal(raw, &event) != nil {
+		return nil, errRealtime
+	}
+	for _, item := range event.Response.Output {
+		if item.Type != "function_call" {
+			continue
+		}
+		if len(event.Response.Output) != 1 || event.Response.Status != "completed" || item.Status != "completed" ||
+			!validRealtimeID(item.ItemID) || !validRealtimeID(item.CallID) || !validRealtimeID(item.Name) || len(item.Arguments) > 2048 {
+			return nil, errRealtime
+		}
+		return &item.dcsToolCall, nil
+	}
+	return nil, nil
 }
 
 func decodeRealtimeMedia(raw []byte, f *providerFact) error {

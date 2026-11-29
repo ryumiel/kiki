@@ -37,7 +37,10 @@ type attachment struct {
 	deferDrain                    func() bool
 	revoke                        func(bool) error
 	submit                        func(command, []byte) error
-	admit                         func(int)
+	admit                         func(command)
+	dcs                           *DCSRoute
+	outcomes                      func(command) object
+	mode                          string
 	stage                         func([]byte)
 	discard                       func()
 	interrupt                     func(command) (bool, error)
@@ -66,7 +69,10 @@ func (a *attachment) status(reason string) error {
 	if a.statusHeld != nil && a.statusHeld() {
 		return nil
 	}
-	m := object{"type": "status", "mode": "general", "core": "not_applicable", "provider": "unavailable", "operation_id": a.id(), "input_active": a.input != 0, "output_active": a.output != 0, "reason": reason}
+	m := object{"type": "status", "mode": a.mode, "core": "not_applicable", "provider": "unavailable", "operation_id": a.id(), "input_active": a.input != 0, "output_active": a.output != 0, "reason": reason}
+	if a.dcs != nil {
+		m["core"] = a.dcs.coreStatus()
+	}
 	if a.session.id != "" {
 		m["provider"] = "ready"
 		m["next_utterance_id"] = a.session.nextInput
@@ -103,7 +109,7 @@ func (a *attachment) handle(c command) error {
 			return errWire
 		}
 		a.hello = true
-		if err := a.send(object{"type": "hello_reply", "request_id": m["request_id"], "version": wireVersion, "result": "ok", "mode": "general", "reason": "version_accepted"}); err != nil {
+		if err := a.send(object{"type": "hello_reply", "request_id": m["request_id"], "version": wireVersion, "result": "ok", "mode": a.mode, "reason": "version_accepted"}); err != nil {
 			return err
 		}
 		return a.status("connected")
@@ -112,7 +118,7 @@ func (a *attachment) handle(c command) error {
 		return errWire
 	}
 	// The decoder permits a null operation ID only for End before Start is acknowledged.
-	if id := m["operation_id"]; id != nil && id != a.session.id {
+	if id := m["operation_id"]; id != nil && id != a.session.id && !(a.dcs != nil && c.kind == "outcomes") {
 		if _, req := m["request_id"]; req {
 			return a.reply(c, "stale", "operation_stale")
 		}
@@ -181,7 +187,7 @@ func (a *attachment) handle(c command) error {
 		if a.input != 0 || a.output != 0 || (a.busy != nil && a.busy()) {
 			return a.reply(c, "busy", "media_active")
 		}
-		if m["interruption"].(map[string]any)["kind"] != "none" || m["context"] != nil {
+		if m["interruption"].(map[string]any)["kind"] != "none" || (m["context"] != nil && a.dcs == nil) {
 			return a.reply(c, "not_ready", "unsupported_turn")
 		}
 		n := c.num("utterance_id")
@@ -248,6 +254,9 @@ func (a *attachment) handle(c command) error {
 		}
 		return a.status("playback_progress")
 	case "outcomes":
+		if a.dcs != nil {
+			return a.send(a.outcomes(c))
+		}
 		return a.send(object{"type": "outcomes_snapshot", "request_id": m["request_id"], "operation_id": a.id(), "retention": "not_retained", "records": []object{}})
 	}
 	return errWire
@@ -264,7 +273,7 @@ func (a *attachment) grantInput(c command) error {
 	a.input = id
 	a.session.nextInput = id + 1
 	if a.admit != nil {
-		a.admit(id)
+		a.admit(c)
 	}
 	return a.replyAndStatus(c, "ok", "input_admitted")
 }

@@ -5,10 +5,9 @@
 [Shared test vectors](../../contracts/fixtures/rio-voice-v3.json)
 
 This contract governs both clients as they migrate. The standalone service
-accepts ordinary General Conversation input on loopback. Standalone
-verification of turns with optional context remains pending. See the
-[Kiki Rio README](../../kiki-rio/README.md#openai-personal-route) for provider
-setup and the scope of local and live verification.
+accepts General Conversation and explicitly configured DCS on loopback.
+See the [Kiki Rio README](../../kiki-rio/README.md#configured-dcs-route) for
+configuration and the scope of offline verification.
 
 Validate NDJSON messages by direction. Apply the profile limits to the encoded
 line including its newline, to decoded PCM frames, and to the complete
@@ -55,6 +54,21 @@ Either client may include optional channel or recipient context in
 the input is aborted. Integration labels buffered fallback with its recipient
 class. When direct input or a provider reply is active, Rio rejects the
 fallback without interrupting either one.
+
+## Configured DCS turns
+
+Rio keeps the admitted routing context with the input and its corresponding
+provider response. The configured DCS route uses authenticated state and
+control endpoints described in [Core–Rio IPC](core-rio.md). Core supplies
+qualified observations and validates action requests. Rio correlates each sent
+request to its Core trace and originating operation. After End, request
+`outcomes` for the original operation ID to inspect a retained result.
+
+A lost response after dispatch yields an unknown result. A queued result
+confirms admission to the owner's queue. The Go service keeps up to 128
+in-flight and settled records in memory and expires settled records after
+60 seconds. General and Training have no Core action route. Integration
+continues to own local recognition and cockpit fast-path handling.
 
 ## Provider and client migration requirements
 
