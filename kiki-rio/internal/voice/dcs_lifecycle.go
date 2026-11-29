@@ -188,8 +188,8 @@ func (s *voiceService) updateDCSContext(op *voiceOperation, current *coreContext
 		}
 	}
 	op.dcsCurrent = current
-	if previous != nil && previous.usable() && (current == nil || !current.usable() || !previous.Binding.matches(current.Binding)) {
-		if p := s.current; p != nil {
+	if p := s.current; p != nil && previous != nil && previous.usable() {
+		if current == nil || !current.usable() || !previous.Binding.matches(current.Binding) || s.dcsObservationWithdrawn(p, *current) {
 			s.invalidateDCSInput(p)
 			if s.current == p {
 				s.withdrawDCSOutput(p)
@@ -197,6 +197,17 @@ func (s *voiceService) updateDCSContext(op *voiceOperation, current *coreContext
 		}
 	}
 	s.publishDCSHealth()
+}
+
+func (s *voiceService) dcsObservationWithdrawn(p *voiceAttachment, current coreContext) bool {
+	var observation *dcsObservation
+	if g := s.generation; g != nil && g.dcs != nil && g.origin == p && g.epoch == p.epoch {
+		observation = g.dcs.observed.Load()
+	} else if d := p.delivery; d != nil && !d.complete.Load() && d.dcsHistory != nil &&
+		d.dcsHistory.owner == (dcsOutputOwner{operation: s.operation, peer: p, epoch: p.epoch}) {
+		observation = d.dcsHistory.observation
+	}
+	return observation != nil && !observation.matches(current)
 }
 
 func (s *voiceService) invalidateDCSInput(p *voiceAttachment) {

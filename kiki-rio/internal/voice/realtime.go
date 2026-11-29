@@ -234,7 +234,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			if p.beforeResultHistory != nil {
 				p.beforeResultHistory()
 			}
-			p.settleDCSResultHistory(a.dcs.ctx, *a.tool, outputID)
+			p.settleDCSResultHistory(a.dcs.ctx, *a.tool, outputID, a.dcs.dispatch.started())
 		}
 		if a.dcs.ctx.Err() != nil {
 			return nil
@@ -268,12 +268,12 @@ func (p *realtimeProvider) rememberDCSHistoryLocked(edit historyEdit) {
 	}
 }
 
-func (p *realtimeProvider) settleDCSResultHistory(ctx context.Context, tool dcsToolCall, outputID string) {
+func (p *realtimeProvider) settleDCSResultHistory(ctx context.Context, tool dcsToolCall, outputID string, actionSent bool) {
 	p.dcsHistoryMu.Lock()
 	defer p.dcsHistoryMu.Unlock()
 	// Retirement cancels the turn before it queues exact edits. Keep that
 	// decision and this update atomic so those edits cannot be forgotten.
-	if tool.readOnly() || ctx.Err() != nil {
+	if tool.readOnly() || !actionSent && ctx.Err() != nil {
 		p.rememberDCSHistoryLocked(historyEdit{kind: providerDelete, part: assistantPart{item: outputID}})
 		return
 	}

@@ -47,6 +47,7 @@ type serviceConfig struct {
 	afterVoiceCommand        func(command)
 	observeOutputCompletion  func(*deliveryState)
 	afterDCSRetirement       func()
+	afterDCSContextUpdate    func(*coreContext)
 	beforeInterruptionResult func(context.Context, interruptionWriteResult)
 	afterInterruptionResult  func(interruptionWriteResult, bool)
 }
@@ -88,11 +89,12 @@ type deliveryState struct {
 }
 
 type dcsOutputHistory struct {
-	owner      dcsOutputOwner
-	pilotItem  string
-	items      []string
-	part       assistantPart
-	actionSent bool
+	owner       dcsOutputOwner
+	pilotItem   string
+	items       []string
+	part        assistantPart
+	observation *dcsObservation
+	actionSent  bool
 }
 
 type dcsOutputOwner struct {
@@ -400,6 +402,9 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 			case dcsContextUpdate:
 				if !e.onlyIfMissing || e.operation.dcsCurrent == nil {
 					s.updateDCSContext(e.operation, e.current)
+					if s.config.afterDCSContextUpdate != nil {
+						s.config.afterDCSContextUpdate(e.current)
+					}
 				}
 			case dcsWriterWithdrawal:
 				s.retireDCSWriterTurn(e)
@@ -1259,7 +1264,8 @@ func (g *generation) outputHistory(op *voiceOperation, items []string) *dcsOutpu
 		// Core send. Retire that pair if the follow-up is abandoned.
 		items = slices.Concat(items, []string{g.dcsActionItem, dcsResultItemID(g.token)})
 	}
-	return &dcsOutputHistory{owner: owner, pilotItem: g.dcsInputItem, items: items, part: g.part, actionSent: actionSent}
+	return &dcsOutputHistory{owner: owner, pilotItem: g.dcsInputItem, items: items, part: g.part,
+		observation: g.dcs.observed.Load(), actionSent: actionSent}
 }
 
 func (s *voiceService) finishDCSRetirement(g *generation, items []string) {
@@ -1576,6 +1582,7 @@ func (s *voiceService) withdrawDCSOutput(p *voiceAttachment) {
 		defer s.config.afterDCSRetirement()
 	}
 	s.prepareDCSOutputRetirement(p)
+	p.epoch.revoked.Store(true)
 	if p.output != 0 && p.delivery != nil {
 		abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": "context_changed"}
 		if p.enqueue(deliveryItem{message: abort, abort: p.delivery}) != nil {

@@ -183,7 +183,13 @@ func (d *DCSRoute) queryMission(ctx context.Context, state coreContext, callID s
 		return dcsOutcome("unavailable", "context_changed")
 	}
 	if err != nil || result.Version != 1 || result.CallID != callID || result.Observation == "" ||
-		!state.Binding.matches(result.Binding) || result.Status != "ok" || result.Data["kind"] != "mission" ||
+		result.Binding.Instance == "" || result.Binding.Mission == nil || *result.Binding.Mission == "" {
+		return dcsOutcome("unavailable", "mission_reference_unavailable")
+	}
+	if !state.Binding.matches(result.Binding) {
+		return dcsOutcome("unavailable", "context_changed")
+	}
+	if result.Status != "ok" || result.Data["kind"] != "mission" ||
 		result.Data["mission_id"] != *state.Binding.Mission || result.Data["reference_revision"] != float64(state.ReferenceRevision) {
 		return dcsOutcome("unavailable", "mission_reference_unavailable")
 	}

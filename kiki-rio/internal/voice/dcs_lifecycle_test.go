@@ -22,14 +22,19 @@ import (
 )
 
 type lifecycleFixture struct {
-	route            *DCSRoute
-	selected         atomic.Int32
-	seat             atomic.Bool
-	laterObservation atomic.Bool
-	radioStale       atomic.Bool
-	streams          chan context.CancelFunc
-	first            coreBinding
-	replacement      coreBinding
+	useFixtureStream  atomic.Bool
+	fixtureSnapshots  chan object
+	querySeatMode     atomic.Int32
+	queryCount        atomic.Int32
+	referenceRevision uint64
+	route             *DCSRoute
+	selected          atomic.Int32
+	seat              atomic.Bool
+	laterObservation  atomic.Bool
+	radioStale        atomic.Bool
+	streams           chan context.CancelFunc
+	first             coreBinding
+	replacement       coreBinding
 }
 
 func newLifecycleFixture(t *testing.T, counters ...*atomic.Int32) *lifecycleFixture {
@@ -48,7 +53,7 @@ func newLifecycleFixture(t *testing.T, counters ...*atomic.Int32) *lifecycleFixt
 	if err != nil || first.Binding.sameMission(second.Binding) {
 		t.Fatalf("expected distinct native Core instances: %v", err)
 	}
-	fixture := &lifecycleFixture{first: first.Binding, replacement: second.Binding, streams: make(chan context.CancelFunc, 4)}
+	fixture := &lifecycleFixture{first: first.Binding, replacement: second.Binding, streams: make(chan context.CancelFunc, 4), fixtureSnapshots: make(chan object, 1), referenceRevision: first.ReferenceRevision}
 	var state, control [2]*httputil.ReverseProxy
 	routes := [2]*DCSRoute{a, b}
 	for i, route := range routes {
@@ -69,6 +74,27 @@ func newLifecycleFixture(t *testing.T, counters ...*atomic.Int32) *lifecycleFixt
 			return
 		}
 		if r.URL.Path == "/v1/stream" {
+			if fixture.useFixtureStream.Load() {
+				if r.Header.Get("Authorization") != "Bearer "+fixtureToken {
+					http.Error(w, "fixture authentication required", http.StatusUnauthorized)
+					return
+				}
+				var snapshot object
+				if a.readJSON(r.Context(), "/v1/context/snapshot", nil, maxLine, &snapshot) != nil {
+					http.Error(w, "native snapshot unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				writeTestContextEvent(w, snapshot, 0)
+				for sequence := 1; ; sequence++ {
+					select {
+					case next := <-fixture.fixtureSnapshots:
+						writeTestContextEvent(w, next, sequence)
+					case <-r.Context().Done():
+						return
+					}
+				}
+			}
 			ctx, cancel := context.WithCancel(r.Context())
 			defer cancel()
 			select {
@@ -125,6 +151,9 @@ func bridgeFixtureDCSControl(w http.ResponseWriter, r *http.Request, endpoint st
 
 func (f *lifecycleFixture) shiftSeat(response *http.Response) error {
 	path := response.Request.URL.Path
+	if path == "/v1/context/query" && f.querySeatMode.Load() != 0 && response.StatusCode == http.StatusOK {
+		return f.shiftMissionQuery(response)
+	}
 	if (!f.seat.Load() && !f.laterObservation.Load() && !f.radioStale.Load()) || response.StatusCode != 200 || path != "/v1/state" && path != "/v1/context/snapshot" {
 		return nil
 	}
@@ -1591,6 +1620,12 @@ func TestDCSReadObservationWithdrawsBeforeLateAudioClosure(t *testing.T) {
 	}
 }
 func TestDCSResultHistoryRetirementBeforeFollowupCreate(t *testing.T) {
+	t.Run("rejected_unsent", func(t *testing.T) { exerciseDCSResultRetirement(t, false) })
+	t.Run("sent_action", func(t *testing.T) { exerciseDCSResultRetirement(t, true) })
+}
+
+func exerciseDCSResultRetirement(t *testing.T, sent bool) {
+	t.Helper()
 	var toolRequests atomic.Int32
 	core := newLifecycleFixture(t, &toolRequests)
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -1614,8 +1649,17 @@ func TestDCSResultHistoryRetirementBeforeFollowupCreate(t *testing.T) {
 	first := dcsTestTurn(f, p, op, 4, 1, nil)
 	finishDCSNoTool(f, p, op, first, "prior-discussion")
 	next := dcsTestTurn(f, p, op, 6, 2, nil)
-	proposeDCSTool(f, next["metadata"].(object)["turn"].(string), "racing", "execute_comm",
-		`{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":42}`)
+	arguments := `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":42}`
+	if sent {
+		arguments = `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`
+	}
+	proposeDCSTool(f, next["metadata"].(object)["turn"].(string), "racing", "execute_comm", arguments)
+	if sent {
+		outcome := p.read("outcome")["record"].(object)
+		if outcome["operation_id"] != op || outcome["trace_id"] == "" || outcome["result"] != "executed" {
+			t.Fatalf("native fixture did not confirm the sent action: %v", outcome)
+		}
+	}
 	resultID := f.wsCommand("conversation.item.create")["item"].(object)["id"].(string)
 	waitSignal(t, f.ctx, entered)
 	select {
@@ -1633,6 +1677,13 @@ func TestDCSResultHistoryRetirementBeforeFollowupCreate(t *testing.T) {
 	if status := p.read("status"); status["operation_id"] != op || status["core"] != "ready" {
 		t.Fatalf("seat did not resynchronize: %v", status)
 	}
+	if sent {
+		assertDCSHistoryBeforeCommit(f, p, op)
+		if toolRequests.Load() != 1 {
+			t.Fatalf("sent action dispatched %d Core requests, want one", toolRequests.Load())
+		}
+		return
+	}
 	assertDCSHistoryBeforeCommit(f, p, op,
 		historyEdit{kind: providerDelete, part: assistantPart{item: "pilot-2"}},
 		historyEdit{kind: providerDelete, part: assistantPart{item: "call-item-racing"}},
@@ -1640,4 +1691,141 @@ func TestDCSResultHistoryRetirementBeforeFollowupCreate(t *testing.T) {
 	if toolRequests.Load() != 0 {
 		t.Fatalf("rejected tool unexpectedly dispatched %d Core requests", toolRequests.Load())
 	}
+}
+
+func (f *lifecycleFixture) shiftMissionQuery(response *http.Response) error {
+	var wire object
+	if err := json.NewDecoder(response.Body).Decode(&wire); err != nil {
+		return err
+	}
+	response.Body.Close()
+	binding := wire["binding"].(object)
+	query := f.queryCount.Add(1)
+	if f.querySeatMode.Load() == 2 && query == 1 {
+		wire["status"] = "ok"
+		wire["data"] = object{"kind": "mission", "mission_id": binding["mission_id"],
+			"reference_revision": f.referenceRevision, "summary": "Fixture mission"}
+	} else {
+		binding["player_revision"] = binding["player_revision"].(float64) + 1
+	}
+	raw, err := json.Marshal(wire)
+	if err != nil {
+		return err
+	}
+	response.Body = io.NopCloser(bytes.NewReader(raw))
+	response.ContentLength = int64(len(raw))
+	response.Header.Set("Content-Length", strconv.Itoa(len(raw)))
+	return nil
+}
+
+func TestDCSMissionResponseNewerSeatRevokesContinuation(t *testing.T) {
+	for _, mode := range []struct {
+		name  string
+		value int32
+	}{{"initial_query", 1}, {"writer_requery", 2}} {
+		t.Run(mode.name, func(t *testing.T) {
+			core := newLifecycleFixture(t)
+			core.querySeatMode.Store(mode.value)
+			retired := make(chan struct{}, 1)
+			f, p, op := lifecycleVoice(t, core.route, func(c *serviceConfig) {
+				c.afterDCSRetirement = func() { retired <- struct{}{} }
+			})
+			create := dcsTestTurn(f, p, op, 4, 1, nil)
+			proposeDCSTool(f, create["metadata"].(object)["turn"].(string), "mission-crossing", "query_mission", `{}`)
+			select {
+			case write := <-f.commands:
+				t.Fatalf("new player revision allowed stale provider continuation: %v", write)
+			case <-retired:
+			case <-f.ctx.Done():
+				t.Fatal("Core mission response did not retire old turn")
+			}
+			if count := core.queryCount.Load(); count != mode.value {
+				t.Fatalf("validated %d different query calls, want %d", count, mode.value)
+			}
+			if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
+				t.Fatalf("query reply did not retire only the old turn: %v", status)
+			}
+			select {
+			case disconnect := <-core.streams:
+				core.seat.Store(true)
+				disconnect()
+			case <-f.ctx.Done():
+				t.Fatal("Core stream unavailable")
+			}
+			if status := p.read("status"); status["operation_id"] != op || status["core"] != "ready" {
+				t.Fatalf("confirmed seat did not recover: %v", status)
+			}
+			// The read call and its obsolete input are deleted before any successor commit.
+			p.send(object{"type": "utterance_start", "request_id": 6, "operation_id": op, "utterance_id": 2, "interruption": object{"kind": "none"}})
+			p.reply(6)
+			p.status(op, true, false)
+			pcm := testPCM(8, 13)
+			sendInputFrame(p, op, 2, 0, pcm)
+			endInput(p, op, 7, 2, len(pcm)/2)
+			dcsCommit(f, pcm, "call-item-mission-crossing", "pilot-1")
+			f.provider(f.committed("pilot-2"))
+			p.reply(7)
+			finishDCSNoTool(f, p, op, f.wsCommand("response.create")["response"].(object), "replacement")
+		})
+	}
+}
+
+func TestDCSStaleSnapshotRevokesQueuedNativeFinal(t *testing.T) {
+	core := newLifecycleFixture(t)
+	core.useFixtureStream.Store(true)
+	entered, release := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	staleApplied := make(chan struct{}, 1)
+	completions := make(chan *deliveryState, 1)
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &interruptionTCPListener{Listener: ln, entered: entered, release: release}
+	}, nil, func(c *serviceConfig) {
+		c.mode, c.dcs = "dcs", core.route
+		permitFixtureDCSActions(c)
+		c.observeOutputCompletion = func(state *deliveryState) { completions <- state }
+		c.afterDCSContextUpdate = func(snapshot *coreContext) {
+			if snapshot != nil && !snapshot.fresh("vaicom_state") {
+				staleApplied <- struct{}{}
+			}
+		}
+	})
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	create := dcsTestTurn(f, p, op, 4, 1, nil)
+	proposeDCSTool(f, create["metadata"].(object)["turn"].(string), "queued-reading", "query_flight_state", `{}`)
+	item := f.wsCommand("conversation.item.create")["item"].(object)
+	if !strings.Contains(item["output"].(string), "265") {
+		t.Fatalf("fixture did not provide current reading: %v", item)
+	}
+	followup := f.wsCommand("response.create")["response"].(object)
+	const response = "queued-core-read"
+	f.provider(object{"type": "response.created", "response": object{"id": response, "metadata": followup["metadata"]}})
+	f.provider(responsePCM(response, testPCM(48, 3)))
+	p.status(op, false, true)
+	p.read("output_audio")
+	f.provider(responsePCM(response, testPCM(48, 7)))
+	waitSignal(t, f.ctx, entered)
+	f.provider(responsePartDone(response))
+	f.provider(assistantTerminalText(response, "The tuned radio is 265 MHz."))
+	awaitTestValue(t, f.ctx, completions)
+	var snapshot object
+	if err := core.route.readJSON(f.ctx, "/v1/context/snapshot", nil, maxLine, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range snapshot["sources"].([]any) {
+		source := entry.(object)
+		if source["source_id"] == "vaicom_state" {
+			source["stale"] = true
+		}
+	}
+	core.fixtureSnapshots <- snapshot
+	waitSignal(t, f.ctx, staleApplied)
+	free()
+	p.read("output_audio")
+	if abort := p.read("output_abort"); abort["operation_id"] != op || abort["reason"] != "context_changed" {
+		t.Fatalf("stale queued reading reached native output: %v", abort)
+	}
+	p.status(op, false, false)
 }

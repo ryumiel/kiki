@@ -202,9 +202,13 @@ func (t *dcsTurn) observationCurrent() bool {
 	ctx, cancel := context.WithTimeout(t.ctx, time.Second)
 	defer cancel()
 	fresh, err := t.route.readContext(ctx)
-	return err == nil && fresh.Lifecycle.Status == "active" && observation.ctx.Binding.matches(fresh.Binding) &&
-		(!observation.radio || fresh.fresh("vaicom_state")) && (!observation.lua || fresh.fresh("dcs_lua")) &&
-		(!observation.mission || (fresh.fresh("vaicom_state") && fresh.ReferenceRevision == observation.ctx.ReferenceRevision))
+	return err == nil && observation.matches(fresh)
+}
+
+func (o *dcsObservation) matches(fresh coreContext) bool {
+	return fresh.Lifecycle.Status == "active" && o.ctx.Binding.matches(fresh.Binding) &&
+		(!o.radio || fresh.fresh("vaicom_state")) && (!o.lua || fresh.fresh("dcs_lua")) &&
+		(!o.mission || (fresh.fresh("vaicom_state") && fresh.ReferenceRevision == o.ctx.ReferenceRevision))
 }
 
 func (s coreFlightState) observation() object {
