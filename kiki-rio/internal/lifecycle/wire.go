@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/pairing"
 )
 
 const wireVersion = 1
@@ -31,17 +33,18 @@ type Client struct {
 }
 
 type Status struct {
-	Type     string    `json:"type"`
-	Version  int       `json:"version"`
-	Instance string    `json:"instance"`
-	State    string    `json:"state"`
-	Address  string    `json:"address,omitempty"`
-	Listen   string    `json:"listen,omitempty"`
-	Provider string    `json:"provider,omitempty"`
-	Roster   string    `json:"roster"`
-	Revision string    `json:"revision,omitempty"`
-	Clients  *[]Client `json:"clients,omitempty"`
-	Impact   string    `json:"impact"`
+	Type           string    `json:"type"`
+	Version        int       `json:"version"`
+	Instance       string    `json:"instance"`
+	State          string    `json:"state"`
+	Address        string    `json:"address,omitempty"`
+	Listen         string    `json:"listen,omitempty"`
+	Provider       string    `json:"provider,omitempty"`
+	PairingProfile string    `json:"profile,omitempty"`
+	Roster         string    `json:"roster"`
+	Revision       string    `json:"revision,omitempty"`
+	Clients        *[]Client `json:"clients,omitempty"`
+	Impact         string    `json:"impact"`
 }
 
 type receipt struct {
@@ -137,7 +140,14 @@ func readStatus(r *bufio.Reader) (Status, error) {
 	}
 	switch s.State {
 	case "ready":
-		if len(fields) != 11 || !validTextLength(s.Address, maxAddressLength) ||
+		count := 11
+		if _, present := fields["profile"]; present {
+			count++
+			if !pairing.ValidProfile(s.PairingProfile) {
+				return Status{}, errors.New("invalid protected Rio profile")
+			}
+		}
+		if len(fields) != count || !validTextLength(s.Address, maxAddressLength) ||
 			!validTextLength(s.Listen, maxAddressLength) || s.Provider != "deterministic" {
 			return Status{}, errors.New("Rio ready status has no verified configuration")
 		}

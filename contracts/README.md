@@ -163,6 +163,10 @@ host-local management messages in each direction. The [IPC guide](../docs/ipc/ri
 owns transport admission, ordering and process observation. The existing Rio
 contract validator checks its examples. There are no generated mirrors.
 
+[Rio protected pairing schema](rio-protected-pairing.schema.json) owns the TCP
+enrollment and reconnect messages exchanged before [Rio voice v3](../docs/ipc/rio-voice-v3.md#protected-entry).
+The Rio contract validator checks both directions. There are no generated mirrors.
+
 `native-client.schema.json` owns the implemented shared v2 desktop–Rio JSON messages,
 including DCS, General and Training mode reporting and optional Training
 transcript display roles. Role-bearing transcripts require updated peers; strict

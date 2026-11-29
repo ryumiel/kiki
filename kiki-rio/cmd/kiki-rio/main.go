@@ -25,7 +25,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	command := ""
 	if len(args) != 0 {
 		switch args[0] {
-		case "status", "stop":
+		case "status", "stop", "pair-code":
 			return runManagement(ctx, args, stdin, stdout)
 		case "start", "_serve":
 			command, args = args[0], args[1:]
@@ -36,6 +36,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	dcs := flags.Bool("dcs", false, "enable the explicitly configured DCS route")
 	address := flags.String("listen", "127.0.0.1:0", "loopback TCP address")
 	mode := flags.String("mode", "general", "voice mode (general or training)")
+	pairingProfile := flags.String("pairing-profile", "", "private profile for protected deterministic Rio")
 	provider := flags.String("provider", "deterministic", "voice provider (deterministic, openai, or grok)")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -71,6 +72,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if *dcs && *provider != "openai" {
 		return errors.New("DCS mode requires -provider openai")
 	}
+	if *pairingProfile != "" && *provider != "deterministic" {
+		return errors.New("protected pairing requires managed deterministic Rio")
+	}
 	if command != "" && *provider != "deterministic" {
 		return errors.New("managed Rio lifecycle supports the deterministic provider")
 	}
@@ -83,7 +87,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if *provider == "deterministic" {
 		listenExplicit := false
 		flags.Visit(func(f *flag.Flag) { listenExplicit = listenExplicit || f.Name == "listen" })
-		config := lifecycle.Config{Listen: *address, Provider: *provider, ListenExplicit: listenExplicit}
+		config := lifecycle.Config{Listen: *address, Provider: *provider, ListenExplicit: listenExplicit, PairingProfile: *pairingProfile}
 		return standalone(ctx, config, command, func(addr string) {
 			fmt.Fprintf(stdout, "Kiki Rio v3 listening on %s\n", addr)
 		})
@@ -118,6 +122,13 @@ func launchStandalone(ctx context.Context, config lifecycle.Config, command stri
 func runManagement(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) != 1 {
 		return fmt.Errorf("%s takes no arguments", args[0])
+	}
+	if args[0] == "pair-code" {
+		invite, err := lifecycle.PairCode(ctx)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(invite)
 	}
 	if args[0] == "status" {
 		status, err := lifecycle.Inspect(ctx)
