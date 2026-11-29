@@ -201,7 +201,7 @@ func (a *attachment) handle(c command) error {
 		if a.input != 0 || a.output != 0 || (a.busy != nil && a.busy()) {
 			return a.reply(c, "busy", "media_active")
 		}
-		if m["interruption"].(map[string]any)["kind"] != "none" || (m["context"] != nil && a.dcs == nil) {
+		if m["interruption"].(map[string]any)["kind"] != "none" || !a.acceptsTurnContext(m["context"]) {
 			return a.reply(c, "not_ready", "unsupported_turn")
 		}
 		n := c.num("utterance_id")
@@ -286,6 +286,18 @@ func (a *attachment) completePlayback() error {
 	a.outputSamples = 0
 	a.played = 0
 	return a.status("playback_progress")
+}
+
+func (a *attachment) acceptsTurnContext(value any) bool {
+	if value == nil || a.dcs != nil {
+		return true
+	}
+	if a.mode != "general" {
+		return false
+	}
+	routing, _ := value.(object)
+	ptt, _ := routing["ptt_channel"].(object)
+	return ptt["channel"] == "TX4" && ptt["recipient_type"] == "SystemAgent"
 }
 
 func (a *attachment) grantInput(c command) error {

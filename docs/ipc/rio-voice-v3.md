@@ -87,6 +87,10 @@ the input is aborted. Integration labels buffered fallback with its recipient
 class. When direct input or a provider reply is active, Rio rejects the
 fallback without interrupting either one.
 
+When an open General conversation can admit a new utterance, it also accepts
+direct TX4 input with the `SystemAgent` recipient type. The context remains
+local to that utterance and conveys no Core or DCS action authority.
+
 ## Configured DCS turns
 
 Rio keeps the admitted routing context with the input and its corresponding
