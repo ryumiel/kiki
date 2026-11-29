@@ -13,6 +13,14 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 - Shared runtime services for desktop and headless live under `crates/kiki-runtime/`.
 - Desktop-to-Rio audio transport is documented in [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md).
 
+## Local Rio in Windows Integration
+
+Use the window's **Integration** menu or the Integration tray icon menu. Select
+**Start or reuse local Rio** or **Stop local Rio**. Put the [Rio CLI](../kiki-rio/README.md)
+beside Integration or build it in the `kiki-rio/` directory of the same
+development checkout. The menu manages the standalone deterministic service.
+Cockpit voice attachment follows its own connection flow.
+
 ## Integration audio devices on Windows
 
 Open Kiki Integration's **Audio & speech** settings and find **Integration
