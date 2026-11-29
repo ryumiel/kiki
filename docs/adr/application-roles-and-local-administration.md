@@ -21,7 +21,8 @@ settings. The pilot can open Integration settings on the DCS PC with Frontend
 closed. The cockpit UI also provides conversation Start and End during migration.
 
 Rio remains a separate service and retains native
-provider credentials and conversation policy.
+provider credentials and conversation policy. Rio owns its process lifecycle
+through a same-user [local management endpoint](../ipc/rio-local-lifecycle.md).
 
 The [application behavior](../specs/application-roles-and-lifecycle.md) owns roles,
 settings, lifecycle and support requirements. The
@@ -44,7 +45,9 @@ Explicit entrypoints prevent missing or migrated preferences from starting fligh
 resources in Frontend. One runtime/configuration owner preserves flight lifetime
 when a settings window closes and gives Integration and CLI writers the same
 validation and conflict behavior. Separating credential purposes prevents a Core
-token or voice attachment from becoming administrative authority.
+token or voice attachment from becoming administrative authority. Rio owns
+process control so it can confirm the currently observed instance and retire
+that instance even when Integration and its runtime are absent.
 
 Owner revisions and subscription-before-snapshot handoff prevent delayed queries,
 events and command returns from rolling projections back. Bounded resynchronizing

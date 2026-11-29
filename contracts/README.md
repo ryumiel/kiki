@@ -158,6 +158,11 @@ lifecycle remain runtime responsibilities.
 
 [Rio voice v3 schema](rio-voice-v3.schema.json) and [profile](rio-voice-v3.json) define the proposed Kiki Rio v3 wire contract. The [IPC guide](../docs/ipc/rio-voice-v3.md) describes admission and reconnect ordering.
 
+[Rio local lifecycle schema](rio-local-lifecycle.schema.json) owns the versioned
+host-local management messages in each direction. The [IPC guide](../docs/ipc/rio-local-lifecycle.md)
+owns transport admission, ordering and process observation. The existing Rio
+contract validator checks its examples. There are no generated mirrors.
+
 `native-client.schema.json` owns the implemented shared v2 desktop–Rio JSON messages,
 including DCS, General and Training mode reporting and optional Training
 transcript display roles. Role-bearing transcripts require updated peers; strict

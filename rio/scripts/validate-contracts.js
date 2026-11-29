@@ -1,6 +1,9 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { validateRioVoiceV3Contract } = require("./validate-rio-voice-v3.cjs");
+const {
+  validateRioLocalLifecycleContract,
+} = require("./validate-rio-local-lifecycle.cjs");
 const Ajv2020 = require("ajv/dist/2020");
 const addFormats = require("ajv-formats");
 const {
@@ -233,6 +236,7 @@ const run = () => {
   }
   validateNativeClientContract();
   validateRioVoiceV3Contract();
+  validateRioLocalLifecycleContract(ajv);
   validateIntegrationAdminContract();
   validateFrontendActivationContract();
   validateRemoteClientContract();

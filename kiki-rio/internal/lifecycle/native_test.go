@@ -1,0 +1,276 @@
+//go:build windows || (darwin && cgo)
+
+package lifecycle
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+const childNamespace = "KIKI_RIO_TEST_CHILD_NAMESPACE"
+
+func TestNativeServiceChild(t *testing.T) {
+	name := os.Getenv(childNamespace)
+	if name == "" {
+		return
+	}
+	n, err := newNative()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.name = name
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	err = run(ctx, n, Config{Listen: "127.0.0.1:0", Provider: "deterministic"}, false, true, "", nil, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("KIKI_RIO_TEST_ABNORMAL_EXIT") == "1" {
+		os.Exit(9)
+	}
+}
+
+func isolatedNative(t *testing.T) native {
+	t.Helper()
+	n, err := newNative()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		n.name += fmt.Sprintf("-test-%d-%d", os.Getpid(), time.Now().UnixNano())
+	} else {
+		dir, err := os.MkdirTemp(n.name, "test-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(dir) })
+		n.name = dir
+	}
+	return n
+}
+
+func assertStops(t *testing.T, ctx context.Context, n native, id string) {
+	t.Helper()
+	if err := stop(ctx, n, func(_ context.Context, s Status) (bool, error) {
+		if s.Instance != id {
+			return false, errors.New("refusing to stop an unexpected instance")
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNativeStartReuseAndStop(t *testing.T) {
+	n := isolatedNative(t)
+	t.Setenv(childNamespace, n.name)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
+	defer cancel()
+	config := Config{Listen: "127.0.0.1:0", Provider: "deterministic"}
+	type result struct {
+		address string
+		err     error
+	}
+	gate := make(chan struct{})
+	results := make(chan result, 2)
+	for range 2 {
+		go func() {
+			<-gate
+			var got result
+			got.err = run(ctx, n, config, true, false, executable, []string{"-test.run=^TestNativeServiceChild$"}, func(address string) { got.address = address })
+			results <- got
+		}()
+	}
+	close(gate)
+	a, b := <-results, <-results
+	status, err := inspect(ctx, n)
+	if err == nil && status.State == "ready" {
+		defer func() {
+			stop(ctx, n, func(_ context.Context, s Status) (bool, error) { return s.Instance == status.Instance, nil })
+		}()
+	}
+	if a.err != nil || b.err != nil || a.address == "" || a.address != b.address || err != nil || status.Address != a.address {
+		t.Fatalf("concurrent launches returned %#v, %#v; status %#v, %v", a, b, status, err)
+	}
+	previewErr := errors.New("failed to present Stop preview")
+	if err := stop(ctx, n, func(context.Context, Status) (bool, error) {
+		return false, previewErr
+	}); !errors.Is(err, previewErr) {
+		t.Fatalf("Stop after failed preview returned %v", err)
+	}
+	if current, err := inspect(ctx, n); err != nil || current.Instance != status.Instance || current.State != "ready" {
+		t.Fatalf("failed preview changed service: %#v, %v", current, err)
+	}
+	conflict := config
+	conflict.Listen = "127.0.0.1:1"
+	conflict.ListenExplicit = true
+	if err := run(ctx, n, conflict, true, false, executable, nil, func(string) {}); err == nil {
+		t.Fatal("conflicting launch reused Rio")
+	}
+
+	var voice net.Conn
+	err = stop(ctx, n, func(_ context.Context, s Status) (bool, error) {
+		if s.Clients == nil || len(*s.Clients) != 0 {
+			return false, errors.New("expected complete empty roster")
+		}
+		var err error
+		voice, err = (&net.Dialer{}).DialContext(ctx, "tcp", s.Address)
+		if err != nil {
+			return false, err
+		}
+		voice.SetDeadline(controlDeadline(ctx, messageTimeout))
+		if err := json.NewEncoder(voice).Encode(map[string]any{"type": "hello", "request_id": 1, "version": 3}); err != nil {
+			return false, err
+		}
+		reply, err := bufio.NewReader(voice).ReadString('\n')
+		if err != nil || !strings.Contains(reply, "hello_reply") {
+			return false, fmt.Errorf("voice hello was not admitted: %q %v", reply, err)
+		}
+		return true, nil
+	})
+	if voice != nil {
+		defer voice.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "unconfirmed") {
+		t.Fatalf("stale Stop must be unconfirmed, got %v", err)
+	}
+	current, err := inspect(ctx, n)
+	if err != nil || current.Instance != status.Instance || current.Clients == nil ||
+		len(*current.Clients) != 1 || current.Revision == status.Revision {
+		t.Fatalf("stale Stop changed service or lost membership: %#v, %v", current, err)
+	}
+	voice.Close()
+	current, err = waitDetached(ctx, n, status.Instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Replace the instance while the first connection is awaiting confirmation.
+	err = stop(ctx, n, func(_ context.Context, s Status) (bool, error) {
+		assertStops(t, ctx, n, s.Instance)
+		if err := run(ctx, n, config, true, false, executable, []string{"-test.run=^TestNativeServiceChild$"}, func(string) {}); err != nil {
+			t.Fatal(err)
+		}
+		return true, nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "unconfirmed") {
+		t.Fatalf("replacement must invalidate Stop, got %v", err)
+	}
+	successor, err := inspect(ctx, n)
+	if err != nil || successor.Instance == current.Instance || successor.State != "ready" {
+		t.Fatalf("replacement did not remain ready: %#v, %v", successor, err)
+	}
+	assertStops(t, ctx, n, successor.Instance)
+	if _, err := inspect(ctx, n); !errors.Is(err, errAbsent) {
+		t.Fatalf("namespace did not retire: %v", err)
+	}
+}
+
+func TestNativeHostCommandChild(t *testing.T) {
+	action := os.Getenv("KIKI_RIO_TEST_HOST_ACTION")
+	if action == "" {
+		return
+	}
+	n, err := newNative()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.name = os.Getenv(childNamespace)
+	if n.name == "" {
+		t.Fatal("missing isolated service namespace")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if action == "start" {
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := Config{Listen: "127.0.0.1:0", Provider: "deterministic"}
+		if err := run(ctx, n, config, true, false, executable, []string{"-test.run=^TestNativeServiceChild$"}, func(string) {}); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	err = stop(ctx, n, func(context.Context, Status) (bool, error) { return true, nil })
+	switch action {
+	case "stop":
+		if err != nil {
+			t.Fatal(err)
+		}
+	case "stop-abnormal":
+		if err == nil || !strings.Contains(err.Error(), "original process exited unsuccessfully") {
+			t.Fatalf("receipt followed by an abnormal exit was not distinguished: %v", err)
+		}
+	default:
+		t.Fatalf("unexpected host fixture action %q", action)
+	}
+}
+
+func TestNativeStopFromSeparateProcess(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"stop", "stop-abnormal"} {
+		t.Run(action, func(t *testing.T) {
+			n := isolatedNative(t)
+			t.Setenv(childNamespace, n.name)
+			exitMode := "0"
+			if action == "stop-abnormal" {
+				exitMode = "1"
+			}
+			t.Setenv("KIKI_RIO_TEST_ABNORMAL_EXIT", exitMode)
+			ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
+			defer cancel()
+			invoke := func(command string) {
+				t.Helper()
+				cmd := exec.CommandContext(ctx, executable, "-test.run=^TestNativeHostCommandChild$")
+				cmd.Env = append(os.Environ(), "KIKI_RIO_TEST_HOST_ACTION="+command)
+				if output, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%s invocation: %v\n%s", command, err, output)
+				}
+			}
+			invoke("start")
+			if _, err := inspect(ctx, n); err != nil {
+				t.Fatalf("service did not survive its launcher: %v", err)
+			}
+			invoke(action)
+			if _, err := inspect(ctx, n); !errors.Is(err, errAbsent) {
+				t.Fatalf("original process did not retire: %v", err)
+			}
+		})
+	}
+}
+
+func waitDetached(ctx context.Context, n native, instance string) (Status, error) {
+	for {
+		s, err := inspect(ctx, n)
+		if err != nil {
+			return Status{}, err
+		}
+		if s.Instance != instance {
+			return Status{}, errors.New("Rio instance changed after detach")
+		}
+		if s.Clients != nil && len(*s.Clients) == 0 {
+			return s, nil
+		}
+		if err := waitProbe(ctx); err != nil {
+			return Status{}, err
+		}
+	}
+}

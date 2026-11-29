@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,14 +11,26 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/lifecycle"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
 type providerServer func(context.Context, net.Listener, string) error
+type standaloneLauncher func(context.Context, lifecycle.Config, string, func(string)) error
 
-func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup func(string) string, openAI, grok providerServer) error {
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, lookup func(string) string, openAI, grok providerServer, standalone standaloneLauncher) error {
+	command := ""
+	if len(args) != 0 {
+		switch args[0] {
+		case "status", "stop":
+			return runManagement(ctx, args, stdin, stdout)
+		case "start", "_serve":
+			command, args = args[0], args[1:]
+		}
+	}
 	flags := flag.NewFlagSet("kiki-rio", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	dcs := flags.Bool("dcs", false, "enable the explicitly configured DCS route")
@@ -24,6 +38,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup fu
 	provider := flags.String("provider", "deterministic", "voice provider (deterministic, openai, or grok)")
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	if command != "" && flags.NArg() != 0 {
+		return errors.New("unexpected arguments")
 	}
 	var serve providerServer
 	var setting string
@@ -44,14 +61,25 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup fu
 		return errors.New("listen address must use a loopback IP")
 	}
 	var route *voice.DCSRoute
+	if *dcs && *provider != "openai" {
+		return errors.New("DCS mode requires -provider openai")
+	}
+	if command != "" && *provider != "deterministic" {
+		return errors.New("managed Rio lifecycle supports the deterministic provider")
+	}
 	if *dcs {
-		if *provider != "openai" {
-			return errors.New("DCS mode requires -provider openai")
-		}
 		route, err = voice.NewDCSRoute(lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"), lookup("KIKI_IPC_TOKEN"))
 		if err != nil {
 			return err
 		}
+	}
+	if *provider == "deterministic" {
+		listenExplicit := false
+		flags.Visit(func(f *flag.Flag) { listenExplicit = listenExplicit || f.Name == "listen" })
+		config := lifecycle.Config{Listen: *address, Provider: *provider, ListenExplicit: listenExplicit}
+		return standalone(ctx, config, command, func(addr string) {
+			fmt.Fprintf(stdout, "Kiki Rio v3 listening on %s\n", addr)
+		})
 	}
 	var credential string
 	if setting != "" {
@@ -66,20 +94,93 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup fu
 	if route != nil {
 		return voice.ServeDCSOpenAI(ctx, ln, credential, route)
 	}
-	if serve != nil {
-		return serve(ctx, ln, credential)
+	return serve(ctx, ln, credential)
+}
+
+func launchStandalone(ctx context.Context, config lifecycle.Config, command string, onReady func(string)) error {
+	executable, err := os.Executable()
+	if err != nil {
+		return err
 	}
-	return voice.Serve(ctx, ln, voice.DeterministicReply)
+	childArgs := []string{"_serve", "-listen", config.Listen, "-provider", config.Provider}
+	return lifecycle.Run(ctx, config, command == "start", command == "_serve", executable, childArgs, onReady)
+}
+
+func runManagement(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+	if len(args) != 1 {
+		return fmt.Errorf("%s takes no arguments", args[0])
+	}
+	if args[0] == "status" {
+		status, err := lifecycle.Inspect(ctx)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(status)
+	}
+	confirmed := false
+	err := lifecycle.Stop(ctx, func(confirmation context.Context, status lifecycle.Status) (bool, error) {
+		var err error
+		confirmed, err = confirmStop(confirmation, status, stdin, stdout)
+		return confirmed, err
+	})
+	if err == nil && confirmed {
+		fmt.Fprintln(stdout, "Rio stopped.")
+	}
+	return err
+}
+
+func confirmStop(ctx context.Context, status lifecycle.Status, stdin io.Reader, stdout io.Writer) (bool, error) {
+	var preview strings.Builder
+	fmt.Fprintln(&preview, status.Impact)
+	if len(*status.Clients) == 0 {
+		fmt.Fprintln(&preview, "Connected clients: none")
+	} else {
+		fmt.Fprintln(&preview, "Connected clients:")
+		for _, client := range *status.Clients {
+			fmt.Fprintf(&preview, "  %s (%s)\n", client.Label, client.ID)
+		}
+	}
+	preview.WriteString("Stop this Rio instance? [y/N] ")
+	written, err := io.WriteString(stdout, preview.String())
+	if err != nil {
+		return false, fmt.Errorf("show Rio Stop confirmation: %w", err)
+	}
+	if written != preview.Len() {
+		return false, fmt.Errorf("show Rio Stop confirmation: %w", io.ErrShortWrite)
+	}
+	return readConfirmation(ctx, stdin)
+}
+
+func readConfirmation(ctx context.Context, input io.Reader) (bool, error) {
+	type result struct {
+		answer string
+		err    error
+	}
+	read := make(chan result, 1)
+	// The CLI exits on cancellation, including when its terminal read is blocked.
+	go func() {
+		answer, err := bufio.NewReaderSize(input, 64).ReadSlice('\n')
+		read <- result{string(answer), err}
+	}()
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case got := <-read:
+		return got.err == nil && strings.EqualFold(strings.TrimSpace(got.answer), "y"), got.err
+	}
 }
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr, os.Getenv, voice.ServeOpenAI, voice.ServeGrok); err != nil {
+	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv, voice.ServeOpenAI, voice.ServeGrok, launchStandalone); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return
 		}
 		fmt.Fprintln(os.Stderr, err)
+		if errors.Is(err, lifecycle.ErrEnclosingJob) {
+			os.Exit(lifecycle.EnclosingJobExitCode)
+		}
 		os.Exit(1)
 	}
 }
