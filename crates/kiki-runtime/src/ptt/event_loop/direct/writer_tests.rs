@@ -1,0 +1,249 @@
+use super::*;
+use crate::ptt::{JoystickButton, PttBinding};
+use crate::runtime::rio_v3_attachment::decode_pcm;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+
+const OPERATION: &str = "0123456789abcdef0123456789abcdef";
+const WAIT: Duration = Duration::from_secs(3);
+
+struct WriterFixture {
+    peer: Peer,
+    receiver: BufReader<TcpStream>,
+    handler: PttHandler,
+    epochs: Arc<Epochs>,
+    edges: mpsc::Receiver<DirectEdge>,
+    button: JoystickButton,
+    admission: DesktopAdmission,
+}
+
+impl WriterFixture {
+    async fn connect() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socket = Framed::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (receiver, _) = listener.accept().await.unwrap();
+        let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+        let mut attachment = Attachment::after_handshake(1);
+        attachment.status(Some(OPERATION.into()), Some(1));
+
+        let handler = PttHandler::new();
+        let epochs = Arc::new(Epochs::default());
+        let edges = handler.install_direct_admission(epochs.clone()).unwrap();
+        let button = JoystickButton {
+            device_uuid: Some("writer-tx4".into()),
+            device_name: "Writer test TX4".into(),
+            button_code: 14,
+        };
+        handler.set_binding(
+            PttTxSlot::TX4,
+            Some(PttBinding {
+                button: button.clone(),
+                display_name: button.device_name.clone(),
+            }),
+        );
+        Self {
+            peer: Peer {
+                socket,
+                attachment,
+                lease: None,
+                capture: None,
+                partial: None,
+                test_write_limit: None,
+                closed: false,
+                sink: Arc::new(crate::audio::MixerHandle::new(writer)),
+                operation_floor: 0,
+                held_grant: None,
+            },
+            receiver: BufReader::new(receiver),
+            handler,
+            epochs,
+            edges,
+            button,
+            admission: DesktopAdmission::default(),
+        }
+    }
+
+    async fn queue_press(&mut self) -> Press {
+        self.handler.on_joystick_button_down(&self.button).unwrap();
+        let edge = timeout(WAIT, self.edges.recv()).await.unwrap().unwrap();
+        assert!(!edge.release && !edge.forced);
+        assert_eq!(edge.slot, PttTxSlot::TX4);
+        let press = Press {
+            control: format!("{:?}", edge.button),
+            edge: edge.id,
+            generation: 1,
+            operation: OPERATION.into(),
+            context: json!({"ptt_channel":{"channel":"TX4","radio_name":null,"frequency_mhz":null,
+                "recipient":null,"recipient_type":"SystemAgent","recipient_category":null}}),
+        };
+        assert!(self.peer.attachment.press(press.clone()));
+        let (operation, utterance) = self.peer.attachment.pending_identity().unwrap();
+        self.peer.lease = Some(Lease {
+            operation,
+            utterance,
+            epochs: vec![press.edge],
+            last_press: press.clone(),
+        });
+        press
+    }
+
+    async fn force_release(&mut self, press: &Press) {
+        self.handler.release_all();
+        let edge = timeout(WAIT, self.edges.recv()).await.unwrap().unwrap();
+        assert!(edge.forced);
+        assert_eq!(edge.id, press.edge);
+        assert!(self.epochs.faulted(press.edge));
+    }
+
+    async fn flush(&mut self) {
+        timeout(WAIT, async {
+            while self.peer.attachment.outgoing_front().is_some() {
+                self.peer.socket.writable().await.unwrap();
+                self.peer.write_one(&self.handler, &self.admission).unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(self.peer.partial.is_none());
+    }
+
+    async fn read_frame(&mut self) -> Value {
+        let mut bytes = Vec::new();
+        timeout(WAIT, self.receiver.read_until(b'\n', &mut bytes))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn admit(&mut self, id: u32) {
+        self.flush().await;
+        let start = self.read_frame().await;
+        assert_eq!(start["type"], "utterance_start");
+        assert_eq!(start["utterance_id"], id);
+        let reply = json!({"type":"reply","request_id":start["request_id"],"result":"ok",
+            "operation_id":OPERATION,"reason":"input_admitted"});
+        self.receiver
+            .get_mut()
+            .write_all(&Framed::encode_line(&reply).unwrap())
+            .await
+            .unwrap();
+        let reply = timeout(WAIT, self.peer.socket.read())
+            .await
+            .unwrap()
+            .unwrap();
+        self.peer
+            .attachment
+            .receive(self.peer.sink.as_ref(), 1, &reply)
+            .unwrap();
+    }
+
+    async fn send_prefix(&mut self, kind: &str, id: u32) -> Vec<u8> {
+        let frame = self.peer.attachment.outgoing_front().unwrap().clone();
+        assert_eq!(frame["type"], kind);
+        assert_eq!(frame["utterance_id"], id);
+        let bytes = Framed::encode_line(&frame).unwrap();
+        // Force a real short write through the production writer.
+        self.peer.test_write_limit = Some(17);
+        timeout(WAIT, async {
+            while self.peer.partial.is_none() {
+                self.peer.socket.writable().await.unwrap();
+                self.peer.write_one(&self.handler, &self.admission).unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        self.peer.test_write_limit = None;
+        let offset = self.peer.partial.as_ref().unwrap().offset;
+        let mut prefix = vec![0; offset];
+        timeout(WAIT, self.receiver.read_exact(&mut prefix))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(prefix, bytes[..offset]);
+        assert!(!prefix.contains(&b'\n'));
+        prefix
+    }
+}
+
+#[tokio::test]
+async fn writer_completes_prior_abort_when_a_different_press_is_retired() {
+    let mut fixture = WriterFixture::connect().await;
+    let a = fixture.queue_press().await;
+    fixture.admit(1).await;
+    fixture.force_release(&a).await;
+    fixture.peer.reap(&fixture.epochs).unwrap();
+
+    let b = fixture.queue_press().await;
+    assert_eq!(fixture.peer.attachment.pending_identity().unwrap().1, 2);
+    let mut complete_abort = fixture.send_prefix("input_abort", 1).await;
+    let expected_abort = fixture.peer.attachment.outgoing_front().unwrap().clone();
+    fixture.force_release(&b).await;
+    fixture.peer.reap(&fixture.epochs).unwrap();
+    fixture.flush().await;
+    timeout(
+        WAIT,
+        fixture.receiver.read_until(b'\n', &mut complete_abort),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        complete_abort,
+        Framed::encode_line(&expected_abort).unwrap()
+    );
+
+    // The next complete frame must belong to C on this same TCP connection.
+    let c = fixture.queue_press().await;
+    fixture.admit(3).await;
+    fixture.peer.attachment.capture(&c, &[401, 402, 403]);
+    fixture.handler.on_joystick_button_up(&fixture.button);
+    let release = timeout(WAIT, fixture.edges.recv()).await.unwrap().unwrap();
+    assert!(release.release && !release.forced);
+    assert_eq!(release.id, c.edge);
+    fixture.peer.attachment.release(&c);
+    fixture.flush().await;
+
+    let audio = fixture.read_frame().await;
+    assert_eq!(audio["type"], "input_audio");
+    assert_eq!(audio["utterance_id"], 3);
+    assert_eq!(audio["start_sample"], 0);
+    assert_eq!(
+        decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
+        [401, 402, 403]
+    );
+    let end = fixture.read_frame().await;
+    assert_eq!(end["type"], "utterance_end");
+    assert_eq!(end["utterance_id"], 3);
+    assert_eq!(end["final_samples"], 3);
+}
+
+#[tokio::test]
+async fn writer_closes_before_more_bytes_of_its_retired_partial_media() {
+    let mut fixture = WriterFixture::connect().await;
+    let b = fixture.queue_press().await;
+    fixture.admit(1).await;
+    fixture.peer.attachment.capture(&b, &[301, 302, 303]);
+    fixture.peer.attachment.release(&b);
+    let _prefix = fixture.send_prefix("input_audio", 1).await;
+    fixture.force_release(&b).await;
+    let error = fixture
+        .peer
+        .write_one(&fixture.handler, &fixture.admission)
+        .unwrap_err();
+    assert_eq!(error.to_string(), "retired partial v3 frame");
+    let error = fixture.peer.reap(&fixture.epochs).unwrap_err();
+    assert_eq!(error.to_string(), "retired partial v3 frame");
+    // The event loop closes and drops the peer on this reaping error.
+    fixture.peer.close();
+    drop(fixture.peer);
+    let bytes = timeout(WAIT, fixture.receiver.read(&mut [0u8; 1]))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes, 0, "the retired frame must send no suffix before EOF");
+}

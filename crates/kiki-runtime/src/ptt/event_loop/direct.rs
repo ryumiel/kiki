@@ -16,7 +16,7 @@ use crate::runtime::AudioPlaybackSink;
 use crate::SessionOwner;
 use kiki_speech::actor::SessionCancellation;
 
-use super::super::handler::DirectEdge;
+use super::super::handler::{DirectEdge, PttHandler};
 use super::release::emit_session_end;
 use super::session::{abort_all_session_tasks, mark_released, try_mark_timeout};
 use super::{
@@ -204,7 +204,7 @@ async fn run_selected(
             while let Ok(command) = controls.commands.lock().await.try_recv() {
                 match command {
                     DirectTestCommand::Start => peer.attachment.start(),
-                    DirectTestCommand::End if peer.written == 0 => {
+                    DirectTestCommand::End if peer.partial.is_none() => {
                         peer.attachment.end(input.sink.as_ref());
                     }
                     DirectTestCommand::End => peer.close(),
@@ -445,6 +445,24 @@ struct Lease {
     last_press: Press,
 }
 
+impl Lease {
+    fn owns_frame(&self, frame: &Value) -> bool {
+        frame["operation_id"] == self.operation && frame["utterance_id"] == self.utterance
+    }
+}
+
+fn guarded_input(frame: &Value) -> bool {
+    matches!(
+        frame["type"].as_str(),
+        Some("utterance_start" | "input_audio" | "utterance_end")
+    )
+}
+
+struct PartialWrite {
+    frame: Value,
+    offset: usize,
+}
+
 struct Capture {
     press: Press,
     producer: u64,
@@ -466,7 +484,9 @@ struct Peer {
     attachment: Attachment,
     lease: Option<Lease>,
     capture: Option<Capture>,
-    written: usize,
+    partial: Option<PartialWrite>,
+    #[cfg(test)]
+    test_write_limit: Option<usize>,
     closed: bool,
     sink: Arc<dyn AudioPlaybackSink>,
     operation_floor: u64,
@@ -532,7 +552,9 @@ impl Peer {
             attachment: Attachment::after_handshake(1),
             lease: None,
             capture: None,
-            written: 0,
+            partial: None,
+            #[cfg(test)]
+            test_write_limit: None,
             closed: false,
             sink,
             operation_floor: 0,
@@ -711,12 +733,14 @@ impl Peer {
                 epochs.publish_retirement(capture.press.edge);
             }
         }
-        if self
+        if let Some(lease) = self
             .lease
             .as_ref()
-            .is_some_and(|lease| lease.epochs.iter().any(|id| epochs.faulted(*id)))
+            .filter(|lease| lease.epochs.iter().any(|id| epochs.faulted(*id)))
         {
-            if self.written != 0 {
+            if self.partial.as_ref().is_some_and(|partial| {
+                guarded_input(&partial.frame) && lease.owns_frame(&partial.frame)
+            }) {
                 return Err(io::Error::other("retired partial v3 frame"));
             }
             self.retire();
@@ -737,7 +761,7 @@ impl Peer {
         let Some(peer) = peer else {
             return std::future::pending().await;
         };
-        if peer.written != 0 {
+        if peer.partial.is_some() {
             SocketStep::Write(peer.socket.writable().await)
         } else if peer.attachment.outgoing_front().is_none() {
             SocketStep::Read(peer.socket.read().await)
@@ -780,61 +804,69 @@ impl Peer {
             }
             SocketStep::Write(ready) => {
                 ready?;
-                self.write_one(ctx, admission)
+                self.write_one(&ctx.ptt_handler, admission)
             }
         }
     }
 
-    fn write_one(
-        &mut self,
-        ctx: &PttEventLoopContext,
-        admission: &DesktopAdmission,
-    ) -> io::Result<()> {
-        let Some(frame) = self.attachment.outgoing_front() else {
+    fn write_one(&mut self, handler: &PttHandler, admission: &DesktopAdmission) -> io::Result<()> {
+        let front = self.attachment.outgoing_front();
+        let offset = match &self.partial {
+            Some(partial) if front == Some(&partial.frame) => partial.offset,
+            Some(_) => return Err(io::Error::other("partial v3 frame changed")),
+            None => 0,
+        };
+        let Some(frame) = front else {
             return Ok(());
         };
-        let kind = frame["type"].as_str();
-        let lease = if matches!(
-            kind,
-            Some("utterance_start" | "input_audio" | "utterance_end")
-        ) {
+        let lease = if guarded_input(frame) {
             Some(
                 self.lease
                     .as_ref()
-                    .filter(|lease| {
-                        frame["operation_id"] == lease.operation
-                            && frame["utterance_id"] == lease.utterance
-                    })
+                    .filter(|lease| lease.owns_frame(frame))
                     .ok_or_else(|| io::Error::other("v3 frame lost its input lease"))?,
             )
         } else {
             None
         };
         let bytes = Framed::encode_line(frame)?;
-        let write = || self.socket.try_write(&bytes[self.written..]);
+        let remaining = &bytes[offset..];
+        #[cfg(test)]
+        let remaining = match self.test_write_limit {
+            Some(limit) => &remaining[..limit.min(remaining.len())],
+            None => remaining,
+        };
+        let write = || self.socket.try_write(remaining);
         let result = admission
             .publish(|| match lease {
-                Some(lease) => ctx
-                    .ptt_handler
-                    .direct_write_fence(&lease.epochs, |retired| (!retired).then(write)),
+                Some(lease) => {
+                    handler.direct_write_fence(&lease.epochs, |retired| (!retired).then(write))
+                }
                 None => Some(write()),
             })
             .ok_or_else(|| io::Error::other("desktop audio retired"))?;
-        match result {
+        let offset = match result {
             Some(Ok(0)) => return Err(io::ErrorKind::WriteZero.into()),
-            Some(Ok(written)) => self.written += written,
+            Some(Ok(written)) => offset + written,
             Some(Err(error)) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
             Some(Err(error)) => return Err(error),
-            None if self.written != 0 => return Err(io::Error::other("retired partial v3 frame")),
+            None if offset != 0 => return Err(io::Error::other("retired partial v3 frame")),
             None => {
                 self.retire();
                 return Ok(());
             }
-        }
-        if self.written == bytes.len() {
+        };
+        if offset == bytes.len() {
             self.attachment.acknowledge_write();
-            self.written = 0;
+            self.partial = None;
             self.clear_settled_lease();
+        } else if let Some(partial) = &mut self.partial {
+            partial.offset = offset;
+        } else {
+            self.partial = Some(PartialWrite {
+                frame: frame.clone(),
+                offset,
+            });
         }
         Ok(())
     }
@@ -861,3 +893,6 @@ impl Drop for Peer {
         self.close();
     }
 }
+
+#[cfg(test)]
+mod writer_tests;
