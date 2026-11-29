@@ -5,40 +5,17 @@ import "encoding/json"
 // Grok can place the response ID on the envelope or on the response object.
 // Conflicting identities cannot be attributed to either turn.
 func grokResponseID(h realtimeHeader) (string, error) {
-	id := h.Response.ID.value
-	if h.ResponseID.value != "" {
-		if id != "" && h.ResponseID.value != id {
+	id := h.Response.ID
+	if h.ResponseID != "" {
+		if id != "" && h.ResponseID != id {
 			return "", errRealtime
 		}
-		id = h.ResponseID.value
+		id = h.ResponseID
 	}
 	if !validRealtimeID(id) {
 		return "", errRealtime
 	}
 	return id, nil
-}
-
-// A malformed ID in one placement must not hide the valid ID in the other.
-// Recover only the addressing fields of a Grok media header, never its payload.
-func malformedGrokMediaHeader(raw []byte) (realtimeHeader, bool) {
-	var event struct {
-		Type       string          `json:"type"`
-		ResponseID json.RawMessage `json:"response_id"`
-		Response   json.RawMessage `json:"response"`
-	}
-	if json.Unmarshal(raw, &event) != nil {
-		return realtimeHeader{}, false
-	}
-	switch event.Type {
-	case "response.output_audio.delta", "response.output_audio.done", "response.audio.delta", "response.audio.done",
-		"response.output_audio_transcript.done", "response.audio_transcript.done", "response.done":
-	default:
-		return realtimeHeader{}, false
-	}
-	h := realtimeHeader{Type: event.Type}
-	badTop := len(event.ResponseID) != 0 && json.Unmarshal(event.ResponseID, &h.ResponseID) != nil
-	badNested := len(event.Response) != 0 && json.Unmarshal(event.Response, &h.Response) != nil
-	return h, badTop || badNested
 }
 
 type grokResponse struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -158,6 +159,7 @@ func TestGrokV3InterruptionAndLateReceipt(t *testing.T) {
 	retiring := responsePCM("r1", testPCM(48, 9))
 	retiring["response"] = object{"id": "unrelated"}
 	f.provider(retiring)
+	sendRawGrokDelta(f, `"response_id":"r1","response_id":"unrelated"`, "assistant-r1", testPCM(48, 9))
 	f.provider(object{"type": "response.audio.done", "response_id": "r1"})
 	grokAudio(f, "r1", 1) // A late chunk during cancellation must stay fenced.
 	grokTerminal(f, "r1", "cancelled")
@@ -550,6 +552,84 @@ func TestGrokV3ScopesConflictingMediaIDs(t *testing.T) {
 			if tc.play {
 				audio := p.read("output_audio")
 				if audio["output_id"] != output || audio["start_sample"] != float64(72) ||
+					audio["pcm_base64"] != base64.StdEncoding.EncodeToString(second) {
+					t.Fatal(audio)
+				}
+				finalSamples += 48
+			}
+			f.provider(responsePartDone("active"))
+			grokTerminal(f, "active", "completed")
+			if done := p.read("output_done"); done["output_id"] != output || done["final_samples"] != finalSamples {
+				t.Fatal(done)
+			}
+			heartbeat(p)
+		})
+	}
+}
+
+func sendRawGrokDelta(f *realtimeFixture, addressing, item string, pcm []byte) {
+	f.t.Helper()
+	raw := fmt.Sprintf(`{"type":"response.audio.delta",%s,"item_id":%q,"content_index":0,"delta":%q}`,
+		addressing, item, base64.StdEncoding.EncodeToString(pcm))
+	if err := f.wire.Write(f.ctx, websocket.MessageText, []byte(raw)); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestGrokV3ScopesRepeatedRawMediaIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name, addressing     string
+		fail, play, terminal bool
+	}{
+		{name: "envelope_active_first", addressing: `"response_id":"active","response_id":"other","response":{"id":"different"}`, fail: true},
+		{name: "envelope_active_last", addressing: `"response_id":"other","response_id":"active","response":{"id":"active"}`, fail: true},
+		{name: "nested_active_first", addressing: `"response_id":"different","response":{"id":"active","id":"other"}`, fail: true},
+		{name: "nested_active_last", addressing: `"response_id":"active","response":{"id":"other","id":"active"}`, fail: true},
+		{name: "repeated_wrapper", addressing: `"response":{"id":"active"},"response":{"id":"different"}`, fail: true},
+		{name: "last_wrapper_contains_active", addressing: `"response":{"id":"other"},"response":{"id":"active"}`, fail: true},
+		{name: "escaped_and_folded_keys", addressing: `"respon\u0073e_id":"active","RESPONſE_ID":"other","\u0052esponse":{"id":"different"}`, fail: true},
+		{name: "escaped_wrapper_and_nested_id", addressing: `"response":{"\u0069d":"active","ID":"other"},"\u0072esponse":null`, fail: true},
+		{name: "equal_repeated_member", addressing: `"response_id":"active","response_id":"active"`, fail: true},
+		{name: "repeated_wrappers_without_ids", addressing: `"response_id":"active","response":{},"response":null`, fail: true},
+		{name: "terminal_repeated_wrapper", addressing: `"response":{"id":"active","status":"completed"},"response":{"id":"other"}`, fail: true, terminal: true},
+		{name: "unrelated_repeats_ignore_payload_ids", addressing: `"response_id":"other","response_id":"different","payload":{"response_id":"active","response":{"id":"active"}}`},
+		{name: "normal_dual_ids_ignore_payload_ids", addressing: `"Response_ID":"active","response":{"\u0069d":"active"},"payload":{"id":"other","response_id":"different"}`, play: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGrokFixture(t, nil, nil)
+			p := realPeer(t, f.ln)
+			op := beginOperation(p)
+			f.watch(f.peers)
+			input := testPCM(17, 3)
+			sendTurn(p, op, 4, 1, input)
+			grokRequest(f, input, "pilot")
+			f.provider(object{"type": "response.created", "response": object{"id": "active"}})
+			p.reply(5)
+			output := grokPlayback(p, op, grokAudio(f, "active", 0))
+			second := testPCM(48, 17)
+			if tc.terminal {
+				f.provider(responsePartDone("active"))
+				raw := `{"type":"response.done",` + tc.addressing + `}`
+				if err := f.wire.Write(f.ctx, websocket.MessageText, []byte(raw)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				sendRawGrokDelta(f, tc.addressing, "assistant-active", second)
+			}
+			if tc.fail {
+				_ = writeRealtime(f.ctx, f.wire, responsePartDone("active"))
+				_ = writeRealtime(f.ctx, f.wire, object{"type": "response.done", "response": object{"id": "active", "status": "completed"}})
+				if abort := p.read("output_abort"); abort["output_id"] != output || abort["reason"] != "provider_lost" {
+					t.Fatal(abort)
+				}
+				p.status(nil, false, false)
+				f.expectClosed()
+				heartbeat(p)
+				return
+			}
+			finalSamples := float64(72)
+			if tc.play {
+				if audio := p.read("output_audio"); audio["output_id"] != output || audio["start_sample"] != float64(72) ||
 					audio["pcm_base64"] != base64.StdEncoding.EncodeToString(second) {
 					t.Fatal(audio)
 				}
