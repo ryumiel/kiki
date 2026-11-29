@@ -923,6 +923,162 @@ func TestRealtimeInterruptionProbeResultAtDeadlineIsUnusable(t *testing.T) {
 	}
 }
 
+type observedProviderClose struct {
+	streamingProvider
+	observe func()
+}
+
+func (p observedProviderClose) close() {
+	p.streamingProvider.close()
+	p.observe()
+}
+
+func TestRealtimeInterruptionCapsRejectedHealthRequests(t *testing.T) {
+	for _, mode := range []string{"reattach", "failed-write", "end", "loss"} {
+		t.Run(mode, func(t *testing.T) {
+			const first = 6
+			const last = first + maxRejectedHealthRequests - 1
+			const extra = 91
+			clock := newInterruptionClock()
+			entered, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			seen := make(chan string, 4)
+			ended := make(chan string, 2)
+			providerClosed := make(chan struct{})
+			signalClose := sync.OnceFunc(func() { close(providerClosed) })
+			var allowHealth atomic.Bool
+			var pings atomic.Int32
+			f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
+				var failure error
+				if mode == "failed-write" {
+					failure = io.ErrUnexpectedEOF
+				}
+				return &firstWriteListener{
+					Listener: ln, entered: entered, release: release, failure: failure,
+					match: func(frame []byte) bool {
+						return bytes.Contains(frame, []byte(`"type":"reply"`)) &&
+							bytes.Contains(frame, []byte(`"result":"busy"`)) &&
+							bytes.Contains(frame, []byte(`"request_id":`+strconv.Itoa(last)+","))
+					},
+				}
+			}, nil, func(s *serviceConfig) {
+				clock.configure(s)
+				setup := s.setup
+				s.setup = func(ctx context.Context, prompts object) (streamingProvider, error) {
+					provider, err := setup(ctx, prompts)
+					if err != nil {
+						return nil, err
+					}
+					return observedProviderClose{streamingProvider: provider, observe: signalClose}, nil
+				}
+				s.probeNow = func() time.Time {
+					if allowHealth.Load() {
+						return time.Now()
+					}
+					return time.Now().Add(2 * providerIOTimeout)
+				}
+				s.afterVoiceCommand = func(c command) {
+					if c.kind == "end" || (c.kind == "utterance_start" && c.num("request_id") == extra) {
+						seen <- c.kind
+					}
+				}
+				s.writerSettled = func(conn net.Conn) { ended <- conn.RemoteAddr().String() }
+			}, realtimeTestTransport{onPing: func(_ context.Context, _ []byte) bool {
+				pings.Add(1)
+				return true
+			}})
+			t.Cleanup(resume)
+			p := realPeer(t, f.ln)
+			op := beginOperation(p)
+			f.watch(f.peers)
+			startAnswer(f, p, op)
+			out := sendAnswer(f, p, op, 48, true)
+			stopAndStart(p, op, first, 2, estimatedStop(out, 48))
+			p.status(op, false, false)
+			assertEdit(f, "conversation.item.truncate", "assistant-r1", 2)
+			clock.expire(true)
+			expectInputReply(p, first, "busy")
+			stopAndStart(p, op, first, 2, noStopReport())
+			heartbeat(p)
+			for req := first + 1; req < last; req++ {
+				stopAndStart(p, op, req, 2, noStopReport())
+				expectInputReply(p, req, "busy")
+			}
+			stopAndStart(p, op, last, 2, noStopReport())
+			waitSignal(t, f.ctx, entered)
+			stopAndStart(p, op, first, 2, noStopReport())
+			stopAndStart(p, op, last, 2, noStopReport())
+			sendInputFrame(p, op, 2, 0, testPCM(19, 14))
+			stopAndStart(p, op, extra, 2, noStopReport())
+			if awaitTestValue(t, f.ctx, seen) != "utterance_start" {
+				t.Fatal("late requests were not handled before the write was released")
+			}
+			f.noCreate()
+			if mode == "end" {
+				p.send(object{"type": "end", "request_id": 92, "operation_id": op})
+				if awaitTestValue(t, f.ctx, seen) != "end" {
+					t.Fatal("End was not accepted while the last busy was held")
+				}
+			}
+			if mode == "loss" {
+				f.wire.CloseNow()
+				waitSignal(t, f.ctx, providerClosed)
+			}
+			resume()
+			if mode != "failed-write" {
+				reply := p.read("reply")
+				if reply["request_id"] != float64(last) || reply["operation_id"] != op || reply["result"] != "busy" {
+					t.Fatal("the last busy did not belong to the original operation and request")
+				}
+			}
+			switch mode {
+			case "end", "loss":
+				reason := "provider_lost"
+				if mode == "end" {
+					p.reply(92)
+					reason = "operation_ended"
+				}
+				if status := p.read("status"); status["operation_id"] != nil || status["reason"] != reason {
+					t.Fatal("last busy completion interfered with the accepted operation outcome")
+				}
+				heartbeat(p)
+				p.send(object{"type": "start", "request_id": 93})
+				newWS := awaitTestValue(t, f.ctx, f.peers)
+				t.Cleanup(func() { newWS.CloseNow() })
+				newOp := p.reply(93)["operation_id"]
+				if newOp == nil || newOp == op {
+					t.Fatal("recovered attachment could not open a new operation")
+				}
+				p.status(newOp, false, false)
+			default:
+				if _, err := readLine(p.r); mode == "reattach" && err != io.EOF || mode == "failed-write" && err == nil {
+					t.Fatalf("expected the attachment to close without extra frames: %v", err)
+				}
+				observeWriter(t, f, ended, p)
+				next := replacementPeer(t, f.ln, f.ctx)
+				status := next.read("status")
+				if status["operation_id"] != op || status["next_utterance_id"] != float64(2) {
+					t.Fatal("attachment retirement changed the operation or cursor")
+				}
+				next.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+				next.reply(2)
+				next.status(op, false, false)
+				allowHealth.Store(true)
+				const nextRequest = 94
+				stopAndStart(next, op, nextRequest, 2, noStopReport())
+				assertSuccessor(f, next, op, nextRequest, 2)
+			}
+			wantPings := int32(maxRejectedHealthRequests)
+			if mode == "reattach" || mode == "failed-write" {
+				wantPings++
+			}
+			if pings.Load() != wantPings {
+				t.Fatalf("got %d probes, want %d", pings.Load(), wantPings)
+			}
+		})
+	}
+}
+
 type observeSocketClose struct {
 	net.Conn
 	done func()

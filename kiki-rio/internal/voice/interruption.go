@@ -10,6 +10,7 @@ import (
 const correctionTimeout = time.Second
 const maxHistoryEdits = 64
 const maxRetiredPlayback = 64
+const maxRejectedHealthRequests = 8
 
 // The service owns these records. Only dispatch arbitration is shared with the
 // provider writer. A healthy socket, a settled generation and a fenced device
@@ -88,6 +89,11 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	}
 	state := &op.interrupt
 	start := c.kind == "utterance_start"
+	if start && p.retireAfterBusy == op {
+		// The final busy is already queued. Admit no other voice request
+		// while its write settles, but let End and provider loss run normally.
+		return true, nil
+	}
 	if !start && c.data["state"] != "aborted" {
 		output := c.num("output_id")
 		if slices.Contains(state.retiredPlayback, output) {
@@ -488,7 +494,8 @@ func (s *voiceService) settleHistoryReceipt(c *outputCorrection) {
 }
 
 func (s *voiceService) finishHealthProbe(dispatch *providerDispatch, err error) {
-	state := &s.operation.interrupt
+	op := s.operation
+	state := &op.interrupt
 	if state.probe != dispatch {
 		return
 	}
@@ -505,15 +512,21 @@ func (s *voiceService) finishHealthProbe(dispatch *providerDispatch, err error) 
 		if w.correction != nil {
 			w.correction.consumed = true
 		}
-		w.origin.retiredInput = w.command.num("utterance_id")
+		p := w.origin
+		p.retiredInput = w.command.num("utterance_id")
 		// A reconnect has its own request IDs. Within this attachment,
 		// retain only completed probes for the current unadmitted turn.
-		if w.origin.rejectedHealthRequests == nil {
-			w.origin.rejectedHealthRequests = make(map[int]struct{})
+		if p.rejectedHealthRequests == nil {
+			p.rejectedHealthRequests = make(map[int]struct{})
 		}
-		w.origin.rejectedHealthRequests[w.command.num("request_id")] = struct{}{}
-		if w.origin.reply(w.command, "busy", "media_active") != nil {
-			s.detach(w.origin)
+		p.rejectedHealthRequests[w.command.num("request_id")] = struct{}{}
+		item := deliveryItem{message: p.replyMessage(w.command, "busy", "media_active")}
+		if len(p.rejectedHealthRequests) == maxRejectedHealthRequests {
+			p.retireAfterBusy = op
+			item.retireAfterBusy = op
+		}
+		if p.enqueue(item) != nil {
+			s.detach(p)
 		}
 	}
 }

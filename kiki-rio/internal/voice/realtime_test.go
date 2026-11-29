@@ -445,6 +445,7 @@ type gatedWrite struct {
 	entered    chan struct{}
 	release    chan struct{}
 	afterWrite bool
+	failure    error
 }
 
 func (c *gatedWrite) Write(b []byte) (int, error) {
@@ -461,6 +462,9 @@ func (c *gatedWrite) Write(b []byte) (int, error) {
 	}
 	close(c.entered)
 	<-c.release
+	if c.failure != nil {
+		return 0, c.failure
+	}
 	return c.Conn.Write(b)
 }
 
@@ -469,6 +473,7 @@ type firstWriteListener struct {
 	net.Listener
 	first            bool
 	afterWrite       bool
+	failure          error
 	entered, release chan struct{}
 }
 
@@ -482,7 +487,8 @@ func (l *firstWriteListener) Accept() (net.Conn, error) {
 				return bytes.Contains(b, []byte(`"request_id":5`)) && bytes.Contains(b, []byte(`"type":"reply"`))
 			}
 		}
-		return &gatedWrite{Conn: c, entered: l.entered, release: l.release, match: match, afterWrite: l.afterWrite}, nil
+		return &gatedWrite{Conn: c, entered: l.entered, release: l.release, match: match,
+			afterWrite: l.afterWrite, failure: l.failure}, nil
 	}
 	return c, err
 }

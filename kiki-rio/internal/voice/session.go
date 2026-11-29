@@ -57,7 +57,10 @@ func (a *attachment) id() any {
 	return a.session.id
 }
 func (a *attachment) reply(c command, result, reason string) error {
-	return a.send(object{"type": "reply", "request_id": c.data["request_id"], "operation_id": a.id(), "result": result, "reason": reason})
+	return a.send(a.replyMessage(c, result, reason))
+}
+func (a *attachment) replyMessage(c command, result, reason string) object {
+	return object{"type": "reply", "request_id": c.data["request_id"], "operation_id": a.id(), "result": result, "reason": reason}
 }
 func (a *attachment) status(reason string) error {
 	if a.statusHeld != nil && a.statusHeld() {

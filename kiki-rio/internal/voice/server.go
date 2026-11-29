@@ -56,14 +56,15 @@ type deliveryEpoch struct {
 }
 
 type deliveryItem struct {
-	message    object
-	transcript object
-	epoch      *deliveryEpoch
-	turn       *deliveryEpoch
-	pcm        *deliveryPCM
-	completed  *deliveryState
-	abort      *deliveryState
-	fence      *deliveryEpoch
+	message         object
+	transcript      object
+	epoch           *deliveryEpoch
+	turn            *deliveryEpoch
+	pcm             *deliveryPCM
+	completed       *deliveryState
+	abort           *deliveryState
+	fence           *deliveryEpoch
+	retireAfterBusy *voiceOperation
 }
 
 type deliveryState struct {
@@ -90,6 +91,7 @@ type voiceAttachment struct {
 	epoch                  *deliveryEpoch
 	delivery               *deliveryState
 	rejectedHealthRequests map[int]struct{}
+	retireAfterBusy        *voiceOperation
 }
 
 type acceptedPeer struct{ net.Conn }
@@ -104,6 +106,10 @@ type readEnd struct {
 }
 type writerEnd struct {
 	peer *voiceAttachment
+}
+type writerBusySent struct {
+	peer *voiceAttachment
+	op   *voiceOperation
 }
 type writerFence struct{ epoch *deliveryEpoch }
 type writerFinal struct {
@@ -310,6 +316,10 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 				delete(s.fences, e.epoch)
 				s.settlePlaybackPublication(peer, e.epoch)
 				s.interruptionFenced(e.epoch)
+			case writerBusySent:
+				if s.current == e.peer && s.operation == e.op && e.peer.retireAfterBusy == e.op {
+					s.detach(e.peer)
+				}
 			case writerFinal:
 				if p := s.current; p == e.peer && p.delivery == e.state && p.output != 0 && e.state.drainPending {
 					if p.completePlayback() != nil {
@@ -492,6 +502,11 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 		} else if err := writeMessage(p.conn, item.message, voiceWriteTimeout); err != nil {
 			return err
 		}
+		if item.retireAfterBusy != nil {
+			if !s.post(s.ctx, writerBusySent{peer: p, op: item.retireAfterBusy}) {
+				return s.ctx.Err()
+			}
+		}
 		if item.completed != nil {
 			item.completed.complete.Store(true)
 			if !s.post(s.ctx, writerFinal{p, item.completed}) {
@@ -512,6 +527,7 @@ func (s *voiceService) detach(p *voiceAttachment) {
 		s.operation.interrupt.retiredPlayback = nil
 	}
 	p.rejectedHealthRequests = nil
+	p.retireAfterBusy = nil
 	s.retireEpoch(p.epoch)
 	s.retireInput(p, false)
 	s.retiring[p] = struct{}{}
@@ -682,6 +698,10 @@ func (s *voiceService) end() {
 	s.finishGeneration()
 	s.finishInput()
 	s.retirePilot()
+	if p := s.current; p != nil {
+		p.rejectedHealthRequests = nil
+		p.retireAfterBusy = nil
+	}
 	op := s.operation
 	s.operation = nil
 	s.state = conversation{}
