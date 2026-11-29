@@ -574,25 +574,32 @@ func (s *voiceService) advanceInterruption() {
 		}
 	}
 	w := state.waiting
-	if w == nil || len(state.writes) != 0 || s.admissionBlocked() {
+	if w == nil {
 		return
 	}
-	if s.current != w.origin || !w.origin.ready {
-		state.waiting = nil
-		return
-	}
-	if w.origin.epoch != w.epoch {
-		state.waiting = nil
-		if s.config.dcs != nil {
-			// The seat change retired the waiting input. The correction
-			// still owns its original output and any pending receipt.
-			if w.correction != nil {
-				w.correction.consumed = true
-			}
-			if err := w.origin.reply(w.command, "not_ready", "context_changed"); err != nil {
-				s.detach(w.origin)
-			}
+	if s.config.dcs != nil && s.current == w.origin && w.origin.ready && w.origin.epoch != w.epoch {
+		// Settle the original correction before retiring its waiting input.
+		// A probe already in flight cannot reply for that retired request.
+		if c := w.correction; c != nil && !c.resolved {
+			return
 		}
+		state.waiting = nil
+		if w.correction != nil {
+			w.correction.consumed = true
+		}
+		if state.probingRequest == w {
+			state.probe.cancel()
+		}
+		if err := w.origin.reply(w.command, "not_ready", "context_changed"); err != nil {
+			s.detach(w.origin)
+		}
+		return
+	}
+	if len(state.writes) != 0 || s.admissionBlocked() {
+		return
+	}
+	if s.current != w.origin || w.origin.epoch != w.epoch || !w.origin.ready {
+		state.waiting = nil
 		return
 	}
 	if c := w.correction; c != nil && !c.resolved {

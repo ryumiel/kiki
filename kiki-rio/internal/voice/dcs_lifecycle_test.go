@@ -1831,12 +1831,24 @@ func TestDCSStaleSnapshotRevokesQueuedNativeFinal(t *testing.T) {
 }
 
 func TestDCSSeatChangeSettlesWaitingInterruptionRequest(t *testing.T) {
+	t.Run("hold_history_ack", func(t *testing.T) { exerciseDCSSeatChangeWaitingInterruption(t, false) })
+	t.Run("probe_times_out_after_seat_change", func(t *testing.T) { exerciseDCSSeatChangeWaitingInterruption(t, true) })
+}
+
+func exerciseDCSSeatChangeWaitingInterruption(t *testing.T, probe bool) {
+	t.Helper()
 	core := newLifecycleFixture(t)
 	entered, release := make(chan struct{}), make(chan struct{})
 	free := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(free)
 	waiting, seatRetired := make(chan struct{}, 1), make(chan struct{}, 1)
 	completions := make(chan *deliveryState, 1)
+	truncateWritten, probeEntered, probeRelease := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
+	finishProbe := sync.OnceFunc(func() { close(probeRelease) })
+	t.Cleanup(finishProbe)
+	deadline := make(chan time.Time, 1)
+	fixedClock := time.Now()
+	var expire, firstProbe, failProbe atomic.Bool
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &interruptionTCPListener{Listener: ln, entered: entered, release: release}
 	}, nil, func(c *serviceConfig) {
@@ -1844,6 +1856,33 @@ func TestDCSSeatChangeSettlesWaitingInterruptionRequest(t *testing.T) {
 		permitFixtureDCSActions(c)
 		c.observeOutputCompletion = func(state *deliveryState) { completions <- state }
 		c.afterDCSRetirement = func() { seatRetired <- struct{}{} }
+		c.correctionNow = func() time.Time {
+			if expire.Load() {
+				return fixedClock.Add(2 * correctionTimeout)
+			}
+			return fixedClock
+		}
+		c.correctionTimer = func(time.Duration) (<-chan time.Time, func()) { return deadline, func() {} }
+		c.afterInterruptionResult = func(result interruptionWriteResult, _ bool) {
+			if result.action.kind == providerTruncate {
+				truncateWritten <- struct{}{}
+			}
+		}
+		c.beforeInterruptionResult = func(ctx context.Context, result interruptionWriteResult) {
+			if probe && result.action.kind == providerProbe && firstProbe.CompareAndSwap(false, true) {
+				probeEntered <- struct{}{}
+				select {
+				case <-probeRelease:
+				case <-ctx.Done():
+				}
+			}
+		}
+		c.probeNow = func() time.Time {
+			if failProbe.CompareAndSwap(true, false) {
+				return time.Now().Add(time.Hour)
+			}
+			return time.Now()
+		}
 		c.afterVoiceCommand = func(cmd command) {
 			if cmd.kind == "utterance_start" && cmd.num("request_id") == 6 {
 				waiting <- struct{}{}
@@ -1866,17 +1905,66 @@ func TestDCSSeatChangeSettlesWaitingInterruptionRequest(t *testing.T) {
 	awaitTestValue(t, f.ctx, completions)
 	stopAndStart(p, op, 6, 2, estimatedStop(output, 24))
 	waitSignal(t, f.ctx, waiting)
-	select {
-	case disconnect := <-core.streams:
-		core.seat.Store(true)
-		disconnect()
-	case <-f.ctx.Done():
-		t.Fatal("Core context stream unavailable")
+	seatChange := func() {
+		select {
+		case disconnect := <-core.streams:
+			core.seat.Store(true)
+			disconnect()
+		case <-f.ctx.Done():
+			t.Fatal("Core context stream unavailable")
+		}
+		waitSignal(t, f.ctx, seatRetired)
 	}
-	waitSignal(t, f.ctx, seatRetired)
+	if !probe {
+		seatChange()
+	}
 	free()
 	edit := assertEdit(f, "conversation.item.truncate", "assistant-"+response, 1)
-	f.provider(editACK(edit, "keep-heard-prefix"))
+	waitSignal(t, f.ctx, truncateWritten)
+	if probe {
+		failProbe.Store(true)
+		expire.Store(true)
+		deadline <- fixedClock.Add(correctionTimeout)
+		waitSignal(t, f.ctx, probeEntered)
+		seatChange()
+		finishProbe()
+	} else {
+		// A wrong receipt and a subsequent heartbeat cannot settle the cut.
+		wrongEdit := object{}
+		for key, value := range edit {
+			wrongEdit[key] = value
+		}
+		wrongEdit["audio_end_ms"] = 2
+		f.provider(editACK(wrongEdit, "wrong-prefix"))
+		f.wsBarrier()
+		p.send(object{"type": "utterance_start", "request_id": 7, "operation_id": op,
+			"utterance_id": 2, "interruption": object{"kind": "none"}})
+		p.send(object{"type": "heartbeat"})
+		busyReplies := 0
+		for {
+			raw, err := readLine(p.r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var message object
+			if err := json.Unmarshal(raw, &message); err != nil {
+				t.Fatal(err)
+			}
+			if message["type"] == "heartbeat" {
+				break
+			}
+			if message["type"] == "reply" {
+				if message["request_id"] != float64(7) || message["result"] != "busy" {
+					t.Fatalf("correction released before its matching ACK or bound: %v", message)
+				}
+				busyReplies++
+			}
+		}
+		if busyReplies != 1 {
+			t.Fatalf("successor received %d busy replies before the correction settled", busyReplies)
+		}
+		f.provider(editACK(edit, "keep-heard-prefix"))
+	}
 	exactReplies := 0
 	receivedHeartbeat := false
 	for !receivedHeartbeat {
