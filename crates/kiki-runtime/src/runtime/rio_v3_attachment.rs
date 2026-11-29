@@ -490,6 +490,10 @@ impl Attachment {
             Some(self.outgoing.remove(0))
         }
     }
+    #[cfg(all(test, feature = "audio-hardware"))]
+    pub(crate) fn restore_outgoing(&mut self, frame: Value) {
+        self.outgoing.insert(0, frame);
+    }
     #[cfg(test)]
     pub(crate) fn retire_queued(&mut self, operation: &str, id: u32) {
         let end = self.outgoing.iter().any(|m| {
@@ -1211,6 +1215,12 @@ impl Attachment {
         }
         o.done = true;
         true
+    }
+    #[cfg(all(test, feature = "audio-hardware"))]
+    pub(crate) fn settle_retiring_output(&mut self, sink: &dyn super::AudioPlaybackSink) {
+        if self.output.as_ref().is_some_and(|output| output.retiring) {
+            self.retire_output(sink);
+        }
     }
     pub(super) fn retire_output(&mut self, sink: &dyn super::AudioPlaybackSink) -> bool {
         let Some(o) = self.output.as_mut() else {

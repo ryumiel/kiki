@@ -32,6 +32,7 @@ type TestObserver = Box<dyn Fn(&mut TestEdge) + Send + Sync>;
 #[derive(Clone)]
 pub(crate) struct TestPressSnapshot {
     pub(crate) operation: Option<String>,
+    pub(crate) generation: u64,
     pub(crate) context: super::event_loop::context::PttPressContext,
 }
 

@@ -115,8 +115,23 @@ async fn run_loop(
                         reconnect,
                         recognition,
                     } = fixture.lock().await.sources();
+                    let accepted_edge = { fixture.lock().await.edges.try_recv() };
+                    if let Ok(edge) = accepted_edge {
+                        let event = if edge.release || edge.forced {
+                            PttEvent::Released(edge.slot)
+                        } else {
+                            PttEvent::Pressed(edge.slot)
+                        };
+                        fixture.lock().await.ready_edge = Some(edge);
+                        return Some((event, 0, std::time::Duration::ZERO));
+                    }
                     tokio::select! {
-                        event = &mut next => return event,
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(1)) => {
+                            let mut fixture = fixture.lock().await;
+                            fixture.flush().await;
+                            fixture.replay_peer().await;
+                        }
+                        _ = async { ptt_events.lock().await.recv().await } => {}
                         message = async { match peer { Some(rx) => rx.lock().await.recv().await, None => std::future::pending().await } } => {
                             fixture.lock().await.on_peer(message).await;
                         }
@@ -192,6 +207,10 @@ async fn run_loop(
             }
         } else {
             dispatch.await;
+        }
+        #[cfg(all(test, feature = "audio-hardware"))]
+        if let Some(fixture) = &ctx.fixture_input {
+            fixture.lock().await.replay_peer().await;
         }
     }
 
