@@ -14,17 +14,22 @@ mod tasks;
 #[cfg(all(windows, feature = "audio-hardware"))]
 pub(crate) use context::resolve_press_context_from_model;
 #[cfg(all(windows, feature = "audio-hardware"))]
+pub(crate) use direct::QualifiedDrain;
+#[cfg(all(windows, feature = "audio-hardware"))]
 pub(crate) use direct::{run_selected_desktop_ptt_event_loop, DirectDesktopInput};
 #[cfg(all(test, windows, feature = "audio-hardware"))]
 pub(crate) use direct::{
-    DirectLifecycleCommand as DirectTestCommand, DirectTestControls, LocalCancelTestControls,
+    DirectLifecycleCommand as DirectTestCommand, DirectTestControls, DirectTestPlayback,
+    LocalCancelTestControls,
 };
 #[cfg(all(windows, feature = "audio-hardware"))]
 pub(crate) use local_start::LocalStartRecognizer;
 #[cfg(all(test, windows, feature = "audio-hardware"))]
 pub(crate) use tasks::PartialBarrier;
 #[cfg(all(test, windows, feature = "audio-hardware"))]
-pub(crate) use test_support::{setup_jester_world, start_keyless_peer, IntentReturningBackend};
+pub(crate) use test_support::{
+    setup_jester_world, start_keyless_peer, DelayedStartBackend, IntentReturningBackend,
+};
 
 use crate::application::HeadlessAdmission;
 use crate::audio::{AudioMixer, AudioSource, SfxBank};

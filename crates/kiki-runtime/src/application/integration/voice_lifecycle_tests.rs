@@ -2,8 +2,8 @@ use super::windows_tests::{bind_direct_tx4, direct_runtime_host};
 use super::{DesktopApplication, IntegrationHost};
 use crate::application::{DirectInputs, HeadlessRetirement, HeadlessStartup};
 use crate::ptt::event_loop::{
-    setup_jester_world, DirectTestCommand, DirectTestControls, IntentReturningBackend,
-    LocalCancelTestControls,
+    setup_jester_world, DelayedStartBackend, DirectTestCommand, DirectTestControls,
+    DirectTestPlayback, IntentReturningBackend, LocalCancelTestControls,
 };
 use crate::ptt::{JoystickButton, PttBinding, PttTxSlot};
 use crate::runtime::rio_v3_attachment::{decode_pcm, encode_pcm, Framed};
@@ -30,19 +30,41 @@ struct Owner {
     pcm: Vec<u8>,
     done: bool,
     terminal: Option<AudioTerminalSnapshot>,
+    drained_source_samples: Option<u64>,
+    abort_requested: Option<AudioAbortReason>,
 }
 
 #[derive(Default)]
 struct OutputDevice {
     owners: Mutex<BTreeMap<u64, Owner>>,
     next: std::sync::atomic::AtomicU64,
+    hold_abort: std::sync::atomic::AtomicBool,
 }
 
 impl OutputDevice {
     fn signal_drained(&self, owner: u64, samples: u64) {
-        self.owners.lock().get_mut(&owner).unwrap().terminal = Some(AudioTerminalSnapshot {
+        let mut owners = self.owners.lock();
+        let owner = owners.get_mut(&owner).unwrap();
+        owner.terminal = Some(AudioTerminalSnapshot {
             outcome: AudioTerminal::Drained,
-            checkpoint: Some(samples),
+            checkpoint: Some(samples / 240 * 240),
+        });
+        owner.drained_source_samples = Some(samples);
+    }
+
+    fn qualified_drain(&self, owner: u64, route: u64) -> Option<u64> {
+        if route != self.route()?.id {
+            return None;
+        }
+        self.owners.lock().get(&owner)?.drained_source_samples
+    }
+
+    fn finish_abort(&self, owner: u64) {
+        let mut owners = self.owners.lock();
+        let record = owners.get_mut(&owner).unwrap();
+        record.terminal = Some(AudioTerminalSnapshot {
+            outcome: AudioTerminal::Aborted(record.abort_requested.unwrap()),
+            checkpoint: None,
         });
     }
 }
@@ -79,10 +101,14 @@ impl AudioPlaybackSink for OutputDevice {
 
     fn abort(&self, owner: u64, reason: AudioAbortReason) {
         if let Some(record) = self.owners.lock().get_mut(&owner) {
-            record.terminal = Some(AudioTerminalSnapshot {
-                outcome: AudioTerminal::Aborted(reason),
-                checkpoint: None,
-            });
+            record.abort_requested = Some(reason);
+            if !self.hold_abort.load(std::sync::atomic::Ordering::Relaxed) {
+                record.terminal = Some(AudioTerminalSnapshot {
+                    outcome: AudioTerminal::Aborted(reason),
+                    checkpoint: None,
+                });
+            }
+            record.drained_source_samples = None;
         }
     }
 
@@ -123,6 +149,15 @@ struct Fixture {
 
 impl Fixture {
     async fn start() -> Self {
+        Self::start_with_backend(Box::new(IntentReturningBackend::new(
+            kiki_speech::RecognitionOutcome::Unknown {
+                raw_text: "[unk]".into(),
+            },
+        )))
+        .await
+    }
+
+    async fn start_with_backend(backend: Box<dyn kiki_speech::RecognizerBackend>) -> Self {
         let (_temp, host) = direct_runtime_host().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let legacy = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -131,6 +166,7 @@ impl Fixture {
         let (observed, observations) = mpsc::unbounded_channel();
         let (_allow, allowed) = watch::channel(true);
         let device = Arc::new(OutputDevice::default());
+        let drain_device = device.clone();
         let local_events = Arc::new(CollectingEventSink::new());
         let app = host
             .start_inner(
@@ -140,7 +176,12 @@ impl Fixture {
                     endpoint: Some(listener.local_addr().unwrap()),
                     controls: Some(Arc::new(DirectTestControls {
                         commands: Arc::new(tokio::sync::Mutex::new(command_rx)),
-                        playback_sink: Some(device.clone()),
+                        playback_sink: Some(DirectTestPlayback {
+                            sink: device.clone(),
+                            qualified_drain: Arc::new(move |owner, route| {
+                                drain_device.qualified_drain(owner, route)
+                            }),
+                        }),
                         observed,
                         allow_media: allowed.clone(),
                         allow_edges: allowed.clone(),
@@ -150,11 +191,7 @@ impl Fixture {
                         fallback_url: legacy_url.clone(),
                         bridge_url: Some(legacy_url),
                         local_cancel: Some(Arc::new(LocalCancelTestControls {
-                            backend: Mutex::new(Some(Box::new(IntentReturningBackend::new(
-                                kiki_speech::RecognitionOutcome::Unknown {
-                                    raw_text: "[unk]".into(),
-                                },
-                            )))),
+                            backend: Mutex::new(Some(backend)),
                             session_timeout: WAIT,
                             allow_timeout_watcher: allowed,
                             before_edge: Mutex::new(None),
@@ -191,6 +228,12 @@ impl Fixture {
     }
 
     async fn connect(&mut self, operation: Option<&str>, cursor: u32, mark: &str) -> Framed {
+        let mut peer = self.connect_with_handshake_statuses(&[]).await;
+        self.status(&mut peer, operation, cursor, mark).await;
+        peer
+    }
+
+    async fn connect_with_handshake_statuses(&mut self, operations: &[Option<&str>]) -> Framed {
         let (socket, _) = timeout(WAIT, self.listener.accept())
             .await
             .unwrap()
@@ -205,6 +248,9 @@ impl Fixture {
         .await;
         let ready = next(&mut peer).await;
         assert_eq!(ready["type"], "media_ready");
+        for &operation in operations {
+            send(&mut peer, status_frame(operation, 1, "handshaking")).await;
+        }
         send(
             &mut peer,
             json!({"type":"reply","request_id":ready["request_id"],"result":"ok",
@@ -213,7 +259,6 @@ impl Fixture {
         .await;
         self.observe(|message| message["test_peer_ready"] == true)
             .await;
-        self.status(&mut peer, operation, cursor, mark).await;
         peer
     }
 
@@ -224,13 +269,7 @@ impl Fixture {
         cursor: u32,
         mark: &str,
     ) {
-        let mut status = json!({"type":"status","provider":"ready","core":"not_applicable",
-            "operation_id":operation,"input_active":false,"output_active":false,
-            "mode":"general","reason":mark});
-        if operation.is_some() {
-            status["next_utterance_id"] = json!(cursor);
-        }
-        send(peer, status).await;
+        send(peer, status_frame(operation, cursor, mark)).await;
         self.observe(|message| message["reason"] == mark).await;
     }
 
@@ -248,6 +287,16 @@ impl Fixture {
         assert_eq!(self.app.quit().wait().await, HeadlessRetirement::Complete);
         assert!(self.host.retire().await);
     }
+}
+
+fn status_frame(operation: Option<&str>, cursor: u32, mark: &str) -> Value {
+    let mut status = json!({"type":"status","provider":"ready","core":"not_applicable",
+        "operation_id":operation,"input_active":false,"output_active":false,
+        "mode":"general","reason":mark});
+    if operation.is_some() {
+        status["next_utterance_id"] = json!(cursor);
+    }
+    status
 }
 
 async fn next(peer: &mut Framed) -> Value {
@@ -297,19 +346,21 @@ async fn complete_input(peer: &mut Framed, id: u32) {
     assert_eq!(end["final_samples"], 480);
 }
 
-async fn output(peer: &mut Framed, id: u32, value: i16) {
-    send(
-        peer,
-        json!({"type":"output_audio","operation_id":A,"output_id":id,
-        "start_sample":0,"pcm_base64":encode_pcm(&[value;480])}),
-    )
-    .await;
+async fn output(peer: &mut Framed, id: u32, value: i16, samples: usize) {
+    for (frame, pcm) in vec![value; samples].chunks(480).enumerate() {
+        send(
+            peer,
+            json!({"type":"output_audio","operation_id":A,"output_id":id,
+            "start_sample":frame * 480,"pcm_base64":encode_pcm(pcm)}),
+        )
+        .await;
+    }
 }
 
-async fn output_done(peer: &mut Framed, id: u32) {
+async fn output_done(peer: &mut Framed, id: u32, samples: usize) {
     send(
         peer,
-        json!({"type":"output_done","operation_id":A,"output_id":id,"final_samples":480}),
+        json!({"type":"output_done","operation_id":A,"output_id":id,"final_samples":samples}),
     )
     .await;
 }
@@ -346,7 +397,7 @@ async fn guarded_integration_owns_qualified_playback_and_interruption() {
     handler.on_joystick_button_up(&tx4);
     pcm(&[]);
     complete_input(&mut peer, 1).await;
-    output(&mut peer, 1, 73).await;
+    output(&mut peer, 1, 73, 480).await;
     until(|| {
         fixture
             .device
@@ -363,7 +414,7 @@ async fn guarded_integration_owns_qualified_playback_and_interruption() {
     fixture.device.signal_drained(1, 480);
     quiet(&mut peer).await;
     fixture.device.signal_drained(1, 479);
-    output_done(&mut peer, 1).await;
+    output_done(&mut peer, 1, 480).await;
     until(|| fixture.device.owners.lock()[&1].done).await;
     quiet(&mut peer).await;
 
@@ -402,9 +453,9 @@ async fn guarded_integration_owns_qualified_playback_and_interruption() {
     handler.on_joystick_button_up(&tx4);
     pcm(&[]);
     complete_input(&mut peer, 2).await;
-    output(&mut peer, 2, 91).await;
+    output(&mut peer, 2, 91, 480).await;
     until(|| fixture.device.has_output(2)).await;
-    output_done(&mut peer, 2).await;
+    output_done(&mut peer, 2, 480).await;
     until(|| fixture.device.owners.lock()[&2].done).await;
 
     handler.on_joystick_button_down(&tx4).unwrap();
@@ -423,7 +474,7 @@ async fn guarded_integration_owns_qualified_playback_and_interruption() {
     pcm(&[]);
     complete_input(&mut peer, 3).await;
 
-    output(&mut peer, 3, 103).await;
+    output(&mut peer, 3, 103, 480).await;
     until(|| fixture.device.has_output(3)).await;
     send(
         &mut peer,
@@ -432,8 +483,8 @@ async fn guarded_integration_owns_qualified_playback_and_interruption() {
     .await;
     until(|| !fixture.device.has_output(3)).await;
     quiet(&mut peer).await;
-    output(&mut peer, 4, 107).await;
-    output_done(&mut peer, 4).await;
+    output(&mut peer, 4, 107, 3_119).await;
+    output_done(&mut peer, 4, 3_119).await;
     until(|| {
         fixture
             .device
@@ -443,12 +494,13 @@ async fn guarded_integration_owns_qualified_playback_and_interruption() {
             .is_some_and(|owner| owner.done)
     })
     .await;
-    fixture.device.signal_drained(4, 480);
+    fixture.device.signal_drained(4, 3_119);
     assert_eq!(
         next(&mut peer).await,
         json!({"type":"playback","operation_id":A,
-        "output_id":4,"played_samples":480,"state":"complete"})
+        "output_id":4,"played_samples":3_119,"state":"complete"})
     );
+    quiet(&mut peer).await;
     drop(wiring);
     fixture.finish().await;
 }
@@ -457,12 +509,22 @@ async fn guarded_integration_owns_qualified_playback_and_interruption() {
 async fn guarded_integration_settles_end_and_replaces_the_peer() {
     let mut fixture = Fixture::start().await;
     let mut first = fixture.connect(Some(A), 1, "initial_operation").await;
+    output(&mut first, 1, 19, 480).await;
+    until(|| fixture.device.has_output(1)).await;
+    fixture
+        .device
+        .hold_abort
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     fixture.reopen().await;
     assert!(
         timeout(WAIT, first.read()).await.unwrap().is_err(),
         "old socket must retire before replacement"
     );
+    until(|| fixture.device.owners.lock()[&1].abort_requested.is_some()).await;
+    assert!(timeout(QUIET, fixture.listener.accept()).await.is_err());
+    fixture.device.finish_abort(1);
     let mut peer = fixture.connect(Some(A), 7, "same_operation").await;
+    assert!(!fixture.device.has_output(1));
     drop(first);
     quiet(&mut peer).await;
     let wiring = fixture.app.wiring().unwrap();
@@ -486,18 +548,32 @@ async fn guarded_integration_settles_end_and_replaces_the_peer() {
     assert_eq!(end["type"], "end");
     assert_eq!(end["operation_id"], A);
     fixture.reopen().await;
-    let mut recovered = fixture.connect(Some(A), 8, "end_same_operation").await;
+    let mut recovered = fixture.connect_with_handshake_statuses(&[Some(A)]).await;
     let end = next(&mut recovered).await;
     assert_eq!(end["type"], "end");
     assert_eq!(end["operation_id"], A);
     quiet(&mut recovered).await;
     fixture.reopen().await;
-    let mut replacement = fixture.connect(Some(B), 1, "unrelated_replacement").await;
+    let mut replacement = fixture
+        .connect_with_handshake_statuses(&[Some(B), Some(A)])
+        .await;
     quiet(&mut replacement).await;
     drop((peer, recovered));
+
+    fixture.commands.send(DirectTestCommand::End).await.unwrap();
+    let end_before_idle = next(&mut replacement).await;
+    assert_eq!(end_before_idle["type"], "end");
+    assert_eq!(end_before_idle["operation_id"], A);
+    fixture.reopen().await;
+    let mut idle_then_open = fixture
+        .connect_with_handshake_statuses(&[None, Some(A)])
+        .await;
+    quiet(&mut idle_then_open).await;
+    drop(replacement);
+
     fixture.reopen().await;
     let mut idle = fixture.connect(None, 1, "idle_replacement").await;
-    drop(replacement);
+    drop(idle_then_open);
     handler.on_joystick_button_down(&tx4).unwrap();
     pcm(&[]);
     handler.on_joystick_button_up(&tx4);
@@ -539,4 +615,44 @@ async fn guarded_integration_settles_end_and_replaces_the_peer() {
         timeout(WAIT, promoted.read()).await.unwrap().is_err(),
         "ordinary quit must detach without another End"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_end_discards_previous_local_start_result() {
+    let (backend, entered, resume) = DelayedStartBackend::new();
+    let mut fixture = Fixture::start_with_backend(Box::new(backend)).await;
+    let mut peer = fixture.connect(None, 1, "recognition_idle").await;
+    let wiring = fixture.app.wiring().unwrap();
+    let mut pcm = wiring
+        .audio_capture
+        .start_with_direct_test_callback()
+        .unwrap();
+    let handler = &wiring.ptt_handler;
+    let tx4 = bind_direct_tx4(handler);
+
+    handler.on_joystick_button_down(&tx4).unwrap();
+    pcm(&[0.25; 4_800]);
+    handler.on_joystick_button_up(&tx4);
+    pcm(&[]);
+    timeout(WAIT, entered).await.unwrap().unwrap();
+    fixture.commands.send(DirectTestCommand::End).await.unwrap();
+    let end = next(&mut peer).await;
+    assert_eq!(end["type"], "end");
+    assert!(end["operation_id"].is_null());
+    fixture
+        .status(&mut peer, None, 1, "local_end_settled")
+        .await;
+    resume.send(()).unwrap();
+    fixture
+        .observe(|value| value["test_local_start_matched"] == true)
+        .await;
+    quiet(&mut peer).await;
+
+    handler.on_joystick_button_down(&tx4).unwrap();
+    pcm(&[0.25; 4_800]);
+    handler.on_joystick_button_up(&tx4);
+    pcm(&[]);
+    assert_eq!(next(&mut peer).await["type"], "start");
+    drop(wiring);
+    fixture.finish().await;
 }

@@ -36,6 +36,7 @@ pub(crate) struct DirectDesktopInput {
     pub(crate) packets: mpsc::Receiver<Packet>,
     pub(crate) edges: mpsc::Receiver<DirectEdge>,
     pub(crate) sink: Arc<dyn AudioPlaybackSink>,
+    pub(crate) qualified_drain: Arc<QualifiedDrain>,
     pub(crate) admission: Arc<DesktopAdmission>,
     pub(crate) capture: Arc<AudioCapture>,
     pub(crate) local_start: Option<LocalStartRecognizer>,
@@ -44,6 +45,8 @@ pub(crate) struct DirectDesktopInput {
     #[cfg(test)]
     pub(crate) controls: Option<Arc<DirectTestControls>>,
 }
+
+pub(crate) type QualifiedDrain = dyn Fn(u64, u64) -> Option<u64> + Send + Sync;
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum DirectLifecycleCommand {
@@ -58,7 +61,7 @@ pub(crate) type LifecycleInbox = Arc<tokio::sync::Mutex<mpsc::Receiver<DirectLif
 #[cfg(test)]
 pub(crate) struct DirectTestControls {
     pub(crate) commands: LifecycleInbox,
-    pub(crate) playback_sink: Option<Arc<dyn AudioPlaybackSink>>,
+    pub(crate) playback_sink: Option<DirectTestPlayback>,
     pub(crate) observed: mpsc::UnboundedSender<Value>,
     pub(crate) allow_media: watch::Receiver<bool>,
     pub(crate) allow_edges: watch::Receiver<bool>,
@@ -69,6 +72,12 @@ pub(crate) struct DirectTestControls {
     pub(crate) fallback_url: String,
     pub(crate) bridge_url: Option<String>,
     pub(crate) local_cancel: Option<Arc<LocalCancelTestControls>>,
+}
+
+#[cfg(test)]
+pub(crate) struct DirectTestPlayback {
+    pub(crate) sink: Arc<dyn AudioPlaybackSink>,
+    pub(crate) qualified_drain: Arc<QualifiedDrain>,
 }
 
 #[cfg(test)]
@@ -146,6 +155,7 @@ async fn run_selected(
     let mut radio_release = None::<PendingRadioRelease>;
     let mut ready_fallback = None::<(Press, Vec<i16>)>;
     let mut start_recognition = None::<PendingStartRecognition>;
+    let mut discard_start_result = false;
     let mut format = None;
     let mut deferred = None::<Deferred>;
     let mut last_input_edge = 0;
@@ -271,22 +281,16 @@ async fn run_selected(
                 retired_output = None;
             }
         }
-        if retired_output.is_none() && opening.is_none() {
-            if let Some(endpoint) = reconnect.take() {
-                generation += 1;
-                opening = Some(dial_peer(endpoint, input.sink.clone(), generation));
-            }
-        }
         if let Some(peer) = peer.as_mut().filter(|peer| !peer.closed) {
-            if peer.saw_status {
+            if let Some(first_operation) = &peer.first_status_operation {
                 if let Some(operation) = unsettled_end.take() {
-                    peer.attachment
-                        .settle_reconnected_end(peer.sink.as_ref(), &operation);
+                    if first_operation.as_deref() == Some(operation.as_str()) {
+                        peer.attachment
+                            .settle_reconnected_end(peer.sink.as_ref(), &operation);
+                    }
                 }
             }
-            if !peer.closed {
-                peer.observe_playback();
-            }
+            peer.observe_playback(input.qualified_drain.as_ref());
             #[cfg(test)]
             let active_epoch = peer.capture.as_ref().map(|capture| capture.press.edge);
             if peer.reap(&input.epochs).is_err() {
@@ -347,6 +351,12 @@ async fn run_selected(
                 let _ = controls.observed.send(json!({"test_disconnected":true}));
             }
         }
+        if retired_output.is_none() && opening.is_none() {
+            if let Some(endpoint) = reconnect.take() {
+                generation += 1;
+                opening = Some(dial_peer(endpoint, input.sink.clone(), generation));
+            }
+        }
         #[cfg(test)]
         let (edges_ready, packets_ready) =
             input.controls.as_ref().map_or((true, true), |controls| {
@@ -391,6 +401,7 @@ async fn run_selected(
                         deferred = None;
                         ready_fallback = None;
                         idle_capture = None;
+                        discard_start_result |= start_recognition.is_some();
                     }
                     Some(DirectLifecycleCommand::Reconnect(endpoint))
                         if endpoint.ip().is_loopback() && endpoint.port() != 0 =>
@@ -642,7 +653,8 @@ async fn run_selected(
                 start_recognition.as_mut().expect("pending local recognition").await
             }, if start_recognition.is_some() => {
                 start_recognition = None;
-                if matched {
+                let discarded = std::mem::take(&mut discard_start_result);
+                if matched && !discarded {
                     if let Some(peer) = peer.as_mut().filter(|peer| {
                         peer.attachment.generation() == generation && peer.accepts_idle_epoch(epoch)
                     }) {
@@ -1043,7 +1055,7 @@ struct Peer {
     sink: Arc<dyn AudioPlaybackSink>,
     operation_floor: u64,
     held_grant: Option<Value>,
-    saw_status: bool,
+    first_status_operation: Option<Option<String>>,
     unsettled_end: Option<String>,
 }
 
@@ -1067,6 +1079,12 @@ enum SocketStep {
 }
 
 impl Peer {
+    fn remember_first_status(&mut self, message: &Value) {
+        if self.first_status_operation.is_none() && message["type"] == "status" {
+            self.first_status_operation = Some(self.attachment.operation().map(str::to_owned));
+        }
+    }
+
     fn accepts_epoch(&self, epoch: u64) -> bool {
         self.attachment.operation().is_some() && epoch > self.operation_floor
     }
@@ -1172,7 +1190,7 @@ impl Peer {
             sink,
             operation_floor: 0,
             held_grant: None,
-            saw_status: false,
+            first_status_operation: None,
             unsettled_end: None,
         };
         loop {
@@ -1180,7 +1198,7 @@ impl Peer {
             peer.attachment
                 .receive(peer.sink.as_ref(), peer.attachment.generation(), &message)
                 .map_err(io::Error::other)?;
-            peer.saw_status |= message["type"] == "status";
+            peer.remember_first_status(&message);
             if message["type"] == "reply" && message["request_id"] == 2 {
                 return if message["result"] == "ok" {
                     Ok(peer)
@@ -1345,7 +1363,7 @@ impl Peer {
                 self.attachment
                     .receive(self.sink.as_ref(), self.attachment.generation(), &message)
                     .map_err(io::Error::other)?;
-                self.saw_status |= message["type"] == "status";
+                self.remember_first_status(&message);
                 if previous.as_deref() != self.attachment.operation() {
                     // Presses already accepted by the physical handler remain
                     // attached to the previous gate, even if still queued.
@@ -1439,24 +1457,14 @@ impl Peer {
         }
     }
 
-    fn observe_playback(&mut self) {
+    fn observe_playback(&mut self, qualified_drain: &dyn Fn(u64, u64) -> Option<u64>) {
         self.attachment.settle_retiring_output(self.sink.as_ref());
-        let Some((fact, route_id, expected)) = self.attachment.drain_ticket() else {
+        let Some((fact, route_id)) = self.attachment.drain_ticket() else {
             return;
         };
-        if self
-            .sink
-            .route()
-            .is_some_and(|route| route.healthy && route.trusted && route.id == route_id)
-            && self
-                .sink
-                .terminal_snapshot(fact.owner)
-                .is_some_and(|snapshot| {
-                    snapshot.outcome == crate::runtime::AudioTerminal::Drained
-                        && snapshot.checkpoint == Some(expected)
-                })
-        {
-            self.attachment.observe_drain(self.sink.as_ref(), &fact);
+        if let Some(drained) = qualified_drain(fact.owner, route_id) {
+            self.attachment
+                .complete_drain(self.sink.as_ref(), &fact, drained);
         }
     }
 

@@ -1331,14 +1331,10 @@ impl Attachment {
     }
 
     #[cfg(all(windows, feature = "audio-hardware"))]
-    pub(crate) fn drain_ticket(&self) -> Option<(DeviceDrain, u64, u64)> {
+    pub(crate) fn drain_ticket(&self) -> Option<(DeviceDrain, u64)> {
         let output = self.output.as_ref()?;
         if output.done && !output.retiring {
-            Some((
-                self.output_drain_fact()?,
-                output.route?,
-                output.next_sample as u64,
-            ))
+            Some((self.output_drain_fact()?, output.route?))
         } else {
             None
         }
@@ -1390,11 +1386,32 @@ impl Attachment {
         }
         true
     }
-    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+    #[cfg(test)]
     pub(crate) fn observe_drain(
         &mut self,
         sink: &dyn super::AudioPlaybackSink,
         fact: &DeviceDrain,
+    ) -> bool {
+        let Some(output) = self.output.as_ref() else {
+            return false;
+        };
+        let Some(snapshot) = sink.terminal_snapshot(output.owner) else {
+            return false;
+        };
+        snapshot.outcome == super::AudioTerminal::Drained
+            && self.complete_drain(
+                sink,
+                fact,
+                snapshot.checkpoint.unwrap_or(output.next_sample as u64),
+            )
+    }
+
+    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+    pub(crate) fn complete_drain(
+        &mut self,
+        sink: &dyn super::AudioPlaybackSink,
+        fact: &DeviceDrain,
+        source_samples: u64,
     ) -> bool {
         let Some(o) = self.output.as_ref() else {
             return false;
@@ -1404,18 +1421,12 @@ impl Attachment {
             || fact.operation != o.operation
             || fact.output_id != o.id
             || fact.owner != o.owner
+            || source_samples != o.next_sample as u64
         {
             return false;
         }
-        let Some(snapshot) = sink.terminal_snapshot(o.owner) else {
-            return false;
-        };
-        if snapshot.outcome != super::AudioTerminal::Drained {
-            return false;
-        }
-        let checkpoint = o.next_sample as u64;
-        if snapshot.checkpoint.is_some_and(|n| n != checkpoint) {
-            return false;
+        if o.retiring {
+            return self.retire_output(sink);
         }
         let o = self.output.take().unwrap();
         sink.release(o.owner);
@@ -1424,7 +1435,7 @@ impl Attachment {
             && self.operation.as_deref() == Some(o.operation.as_str())
             && !self.ending
         {
-            self.outgoing.push(json!({"type":"playback","operation_id":o.operation,"output_id":o.id,"played_samples":checkpoint,"state":"complete"}));
+            self.outgoing.push(json!({"type":"playback","operation_id":o.operation,"output_id":o.id,"played_samples":source_samples,"state":"complete"}));
         }
         if !self.ending {
             self.send_pending_start();

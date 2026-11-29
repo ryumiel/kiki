@@ -20,6 +20,9 @@ struct Record {
     owner: Owner,
     table: Arc<OwnerTable>,
     produced: bool,
+    source_samples: Option<u64>,
+    drops_at_begin: u64,
+    finished_losslessly: bool,
 }
 struct State {
     writer: RioWriteState,
@@ -47,6 +50,22 @@ impl MixerHandle {
                 writer: state,
                 records: HashMap::new(),
             }),
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn qualified_drain(&self, id: u64, route_id: u64) -> Option<u64> {
+        let state = self.state.lock();
+        let record = state.records.get(&id)?;
+        if record.finished_losslessly
+            && Arc::ptr_eq(&record.table, &state.writer.owner_table())
+            && record.table.route_id() == route_id
+            && record.table.route_trusted()
+            && record.table.state(record.owner) == Some(OwnerState::Drained)
+        {
+            record.source_samples
+        } else {
+            None
         }
     }
 
@@ -137,12 +156,16 @@ impl AudioPlaybackSink for MixerHandle {
             .map_err(|_| PlaybackError::EpochExhausted)?;
         let owner = Owner { slot, epoch };
         state.writer.begin(owner)?;
+        let drops_at_begin = state.writer.drops.load(Ordering::Relaxed);
         state.records.insert(
             epoch,
             Record {
                 owner,
                 table,
                 produced: false,
+                source_samples: Some(0),
+                drops_at_begin,
+                finished_losslessly: false,
             },
         );
         Ok(epoch)
@@ -159,11 +182,18 @@ impl AudioPlaybackSink for MixerHandle {
         }
         let result = state.writer.write_samples(pcm);
         let produced = state.writer.has_produced();
-        state
+        let record = state
             .records
             .get_mut(&id)
-            .expect("record retained while locked")
-            .produced = produced;
+            .expect("record retained while locked");
+        record.produced = produced;
+        record.source_samples = if result.is_ok() && pcm.as_chunks::<2>().1.is_empty() {
+            record
+                .source_samples
+                .and_then(|total| total.checked_add((pcm.len() / 2) as u64))
+        } else {
+            None
+        };
         result
     }
     fn finish(&self, id: u64) -> Result<(), PlaybackError> {
@@ -176,13 +206,19 @@ impl AudioPlaybackSink for MixerHandle {
         if !state.writer.is_current(owner) {
             return Err(PlaybackError::OwnerNotOpen { owner: id });
         }
-        state.writer.finish()?;
-        state
+        let result = state.writer.finish();
+        let drops = state.writer.drops.load(Ordering::Relaxed);
+        let record = state
             .records
             .get_mut(&id)
-            .expect("record retained while locked")
-            .produced = true;
-        Ok(())
+            .expect("record retained while locked");
+        if result.is_ok() {
+            record.produced = true;
+            record.finished_losslessly = drops == record.drops_at_begin;
+        } else {
+            record.source_samples = None;
+        }
+        result
     }
     fn abort(&self, id: u64, why: AudioAbortReason) {
         let mut state = self.state.lock();

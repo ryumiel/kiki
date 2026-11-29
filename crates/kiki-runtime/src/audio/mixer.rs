@@ -2332,6 +2332,49 @@ mod tests {
     }
 
     #[test]
+    fn qualified_drain_counts_lossless_pcm_on_the_current_owner_route() {
+        use crate::runtime::{AudioPlaybackSink, AudioTerminal};
+        use std::time::Duration;
+
+        let (mixer, mut writer) = AudioMixer::new_test(24_000);
+        writer.enable_checkpoint_candidate();
+        let table = writer.owner_table();
+        table.monitor_callbacks(Duration::from_secs(30), true);
+        let route = table.route_id();
+        let handle = crate::audio::MixerHandle::new(writer);
+        let owner = handle.begin().unwrap();
+        handle
+            .write_samples(owner, &pcm16_bytes(&[73; 3_119]))
+            .unwrap();
+        handle.finish(owner).unwrap();
+        assert_eq!(handle.qualified_drain(owner, route), None);
+        mixer.mix_for_test(3_120);
+        assert_eq!(handle.terminal(owner), Some(AudioTerminal::Drained));
+        assert_ne!(
+            handle.terminal_snapshot(owner).unwrap().checkpoint,
+            Some(3_119)
+        );
+        assert_eq!(handle.qualified_drain(owner, route), Some(3_119));
+
+        let lossy = handle.begin().unwrap();
+        handle
+            .write_samples(lossy, &pcm16_bytes(&vec![73; 48_001]))
+            .unwrap();
+        // Make room for End after the actual ring loss, then let the callback drain it.
+        mixer.mix_for_test(1_000);
+        handle.finish(lossy).unwrap();
+        mixer.mix_for_test(48_001);
+        assert_eq!(handle.terminal(lossy), Some(AudioTerminal::Drained));
+        assert_eq!(handle.qualified_drain(lossy, route), None);
+
+        let (_replacement, writer) = AudioMixer::new_test(24_000);
+        let replacement_route = writer.owner_table().route_id();
+        handle.swap_state(writer);
+        assert_eq!(handle.qualified_drain(owner, route), None);
+        assert_eq!(handle.qualified_drain(owner, replacement_route), None);
+    }
+
+    #[test]
     fn released_slot_reuse_rejects_stale_ring_samples_and_end() {
         use crate::runtime::{AudioAbortReason, AudioPlaybackSink, AudioTerminal};
         let (mixer, writer) = AudioMixer::new_test(24_000);
