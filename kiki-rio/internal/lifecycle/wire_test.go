@@ -75,10 +75,17 @@ func TestStopWithholdsReceiptOnCleanupFailure(t *testing.T) {
 }
 
 func TestControlRequestFraming(t *testing.T) {
+	valid := `{"type":"status","version":1}` + "\n"
+	var status request
+	if _, err := readFrame(bufio.NewReaderSize(strings.NewReader(valid), maxFrame), &status); err != nil || status.Version != wireVersion {
+		t.Fatalf("canonical version token returned %#v and %v", status, err)
+	}
 	for _, input := range []string{
 		`{"type":"stop","ver\u017fion":1,"instance":"123456789abcdeffedcba98765432100","revision":"1"}` + "\n",
 		"{\"type\":\"status\",\"Version\":1}\n",
 		"{\"type\":\"status\",\"version\":2,\"version\":1}\n",
+		"{\"type\":\"status\",\"version\":1.0}\n",
+		"{\"type\":\"status\",\"version\":1e0}\n",
 		"{\"type\":\"status\",\"version\":1,\"revision\":null}\n",
 		"{\"type\":\"status\",\"version\":1} {}\n",
 		"{\"type\":\"status\",\"version\":1,\"extra\":true}\n",

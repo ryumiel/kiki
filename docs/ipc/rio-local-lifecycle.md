@@ -14,6 +14,9 @@ launch and discovery. The management channel exchanges one UTF-8 JSON object
 per LF-terminated frame, with a 64 KiB cap including LF. Reads, writes,
 discovery waits and idle control connections are bounded.
 
+The schema validates parsed message values. In an encoded frame, field names
+are lowercase and unique, and the version is the JSON integer token `1`.
+
 ## Transport and authority
 
 On Windows, Rio publishes a local named pipe with a protected same-user DACL
