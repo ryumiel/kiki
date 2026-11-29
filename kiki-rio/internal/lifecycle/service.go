@@ -186,6 +186,11 @@ func (s *service) handle(c stream) bool {
 				_ = writeFrame(c, invite)
 			}
 			return false
+		case "pairlist", "pairrevoke":
+			if preview.State == "ready" && req.Instance == preview.Instance && time.Now().Before(expires) {
+				s.managePairings(c, req, len(fields))
+			}
+			return false
 		default:
 			return false
 		}

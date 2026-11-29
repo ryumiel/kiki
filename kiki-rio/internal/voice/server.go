@@ -744,6 +744,10 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				return e.error
 			case readCommand:
 				if s.current == e.peer {
+					if pairingRevoked(e.peer.conn) {
+						s.detach(e.peer)
+						break
+					}
 					if e.peer.consumeTimedOutInstructor(e.cmd) {
 						if observe := s.config.afterVoiceCommand; observe != nil {
 							observe(e.cmd)
@@ -924,8 +928,26 @@ func (s *voiceService) admissionBlocked() bool {
 	return settlingInput || s.generation != nil || len(s.retiring) > 0 || len(s.fences) > 0 || (s.operation != nil && s.operation.directorRecovering)
 }
 
+type protectedAttachment interface {
+	PairingRevoked() bool
+	ClaimPairingAttachment() bool
+	PairingAttachmentRetired()
+}
+
+func pairingRevoked(conn net.Conn) bool {
+	protected, ok := conn.(protectedAttachment)
+	return ok && protected.PairingRevoked()
+}
+
 func (s *voiceService) attach(conn net.Conn) {
+	if s.current != nil && pairingRevoked(s.current.conn) {
+		s.detach(s.current)
+	}
 	if s.current != nil || len(s.retiring) >= maxRetiringWriters {
+		s.closeConnection(conn)
+		return
+	}
+	if protected, ok := conn.(protectedAttachment); ok && !protected.ClaimPairingAttachment() {
 		s.closeConnection(conn)
 		return
 	}
@@ -1160,6 +1182,9 @@ func (s *voiceService) detach(p *voiceAttachment) {
 			lifecycle.Detach()
 		}
 		p.managedMu.Unlock()
+	}
+	if protected, ok := p.conn.(protectedAttachment); ok {
+		protected.PairingAttachmentRetired()
 	}
 }
 

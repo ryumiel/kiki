@@ -108,8 +108,8 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 		t.Fatal("test profile entropy unavailable")
 	}
 	prefix := "fixture-" + hex.EncodeToString(nonce[:])
-	hostA, hostB, clientA, clientB := prefix+"-a", prefix+"-b", prefix+"-c", prefix+"-d"
-	t.Cleanup(func() { removeFixtureProfiles(t, []string{hostA, hostB, clientA, clientB}) })
+	hostA, hostB, clientA, clientB, clientC := prefix+"-a", prefix+"-b", prefix+"-c", prefix+"-d", prefix+"-e"
+	t.Cleanup(func() { removeFixtureProfiles(t, []string{hostA, hostB, clientA, clientB, clientC}) })
 
 	var process *exec.Cmd
 	start := func(name, address string) lifecycle.Status {
@@ -181,14 +181,43 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 			t.Fatalf("test client %s yielded status %d, want %d", mode, code, want)
 		}
 	}
+	list := func(want int) []pairing.Installation {
+		t.Helper()
+		body, err := command("rio", "pair-list").Output()
+		var reply lifecycle.PairingList
+		if err != nil || json.Unmarshal(body, &reply) != nil || reply.Result != "listed" ||
+			reply.Installations == nil || len(*reply.Installations) != want {
+			t.Fatalf("pair-list did not return %d installations", want)
+		}
+		return *reply.Installations
+	}
+	enrollFresh := func(client string) {
+		t.Helper()
+		invite, err := command("rio", "pair-code").Output()
+		if err != nil {
+			t.Fatal("issue-code CLI failed")
+		}
+		defer clear(invite)
+		checkClient("enroll", client, invite, 0)
+	}
+	revoke := func(id string) {
+		t.Helper()
+		raw, err := command("rio", "pair-revoke", id).Output()
+		var reply lifecycle.PairingRevocation
+		if err != nil || json.Unmarshal(raw, &reply) != nil || reply.Result != "revoked" || reply.ID != id {
+			t.Fatal("same-user pair-revoke did not confirm the selected installation")
+		}
+	}
 
 	original := start(hostA, "127.0.0.1:0")
+	list(0)
 	invite, err := command("rio", "pair-code").Output()
 	if err != nil {
 		t.Fatal("same-user issue-code CLI failed")
 	}
 	defer clear(invite)
 	checkClient("enroll", clientA, invite, 0)
+	firstID := list(1)[0].ID
 	checkClient("enroll", clientB, invite, 22)
 	checkClient("connect", clientA, nil, 0)
 	stop(original)
@@ -210,7 +239,95 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	assertNoPairingBytes(t, original.Address, func() { checkClient("connect", clientA, nil, 24) })
 	restored := start(hostA, original.Address)
 	checkClient("connect", clientA, nil, 0)
+	enrollFresh(clientB)
+	var secondID string
+	for _, installation := range list(2) {
+		if installation.Device != "Fixture device" || installation.App != "Fixture client" {
+			t.Fatal("pair-list returned incorrect installation labels")
+		}
+		if installation.ID != firstID {
+			secondID = installation.ID
+		}
+	}
+	if secondID == "" {
+		t.Fatal("pair-list did not distinguish identically labeled installations")
+	}
+	enrollFresh(clientC)
+	var thirdID string
+	for _, installation := range list(3) {
+		if installation.ID != firstID && installation.ID != secondID {
+			thirdID = installation.ID
+		}
+	}
+	if thirdID == "" {
+		t.Fatal("third installation ID is missing")
+	}
+
+	profile, err := pairing.OpenProfile(clientA)
+	if err != nil {
+		t.Fatal("open enrolled profile")
+	}
+	conn, err := profile.Connect(ctx)
+	if err != nil {
+		t.Fatal("connect selected installation")
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal("set fixture peer deadline")
+	}
+	if _, err := io.WriteString(conn, "{\"type\":\"hello\",\"request_id\":1,\"version\":3}\n"); err != nil {
+		t.Fatal("send fixture hello")
+	}
+	reader := bufio.NewReaderSize(conn, 4096)
+	readType := func(want string) {
+		t.Helper()
+		for {
+			var message struct{ Type string }
+			line, err := reader.ReadSlice('\n')
+			if err != nil || json.Unmarshal(line, &message) != nil {
+				t.Fatalf("fixture peer did not receive %s", want)
+			}
+			if message.Type == want {
+				return
+			}
+		}
+	}
+	readType("hello_reply")
+	revoke(secondID)
+	if _, err := io.WriteString(conn, "{\"type\":\"heartbeat\"}\n"); err != nil {
+		t.Fatal("revoking the inactive installation closed the fixture peer")
+	}
+	readType("heartbeat")
+	revoke(firstID)
+	statusBody, err := command("rio", "status").Output()
+	var afterReceipt lifecycle.Status
+	if err != nil || json.Unmarshal(statusBody, &afterReceipt) != nil ||
+		afterReceipt.Instance != restored.Instance || afterReceipt.Clients == nil || len(*afterReceipt.Clients) != 0 {
+		t.Fatal("successful revocation preceded voice attachment retirement")
+	}
+	if _, err := io.Copy(io.Discard, reader); err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("selected attachment did not disconnect cleanly on revoke: %v", err)
+	}
+	if raw, err := command("rio", "pair-revoke", firstID).Output(); err == nil || len(raw) != 0 {
+		t.Fatal("already absent installation returned a success receipt")
+	}
+	if record := list(1)[0]; record.ID != thirdID {
+		t.Fatal("pair-revoke removed the wrong installation")
+	}
+	checkClient("connect", clientC, nil, 0)
 	stop(restored)
+	afterRevoke := start(hostA, original.Address)
+	if record := list(1)[0]; record.ID != thirdID {
+		t.Fatal("final installation list changed after restart")
+	}
+	if stale, err := profile.Connect(ctx); !errors.Is(err, pairing.ErrCredentialRejected) {
+		if stale != nil {
+			_ = stale.Close()
+		}
+		t.Fatal("revoked credential was not rejected after restart")
+	}
+	checkClient("connect", clientC, nil, 0)
+	stop(afterRevoke)
 }
 
 // Real Rio above covers a different persisted identity. This peer observes

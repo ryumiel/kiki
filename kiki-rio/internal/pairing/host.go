@@ -26,12 +26,13 @@ const (
 
 // Host owns the pairing DB and identity for one managed Rio profile.
 type Host struct {
-	mu    sync.Mutex
-	store *store
-	db    *bolt.DB
-	path  string
-	pin   [32]byte
-	tls   *tls.Config
+	mu          sync.Mutex
+	store       *store
+	db          *bolt.DB
+	path        string
+	pin         [32]byte
+	tls         *tls.Config
+	connections map[string]map[*installationConn]struct{}
 }
 
 func OpenHost(profile Profile) (*Host, error) {
@@ -185,6 +186,9 @@ func (h *Host) available() bool {
 func (h *Host) Close() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	for id := range h.connections {
+		h.disconnect(id)
+	}
 	if h.db == nil {
 		return nil
 	}
@@ -193,10 +197,9 @@ func (h *Host) Close() error {
 	return err
 }
 
-func (h *Host) admit(req request) string {
-	_, validID := decodeSized(req.ID, 16)
+func (h *Host) admit(req request, conn *installationConn) string {
 	credential, validCredential := decodeSized(req.Credential, 32)
-	if !validID || !validCredential {
+	if !ValidInstallationID(req.ID) || !validCredential {
 		return "rejected"
 	}
 	verifier := proof("installation", credential)
@@ -232,6 +235,7 @@ func (h *Host) admit(req request) string {
 	default:
 		return "rejected"
 	}
+	h.track(req.ID, conn)
 	return "ok"
 }
 
@@ -272,7 +276,11 @@ func (l *protectedListener) Accept() (net.Conn, error) {
 		if admitted != nil && !closed {
 			return admitted, nil
 		}
-		conn.Close()
+		if admitted != nil {
+			_ = admitted.Close()
+		} else {
+			_ = conn.Close()
+		}
 	}
 }
 
@@ -316,12 +324,21 @@ func (l *protectedListener) authenticate(conn net.Conn) net.Conn {
 	default:
 		return nil
 	}
-	status := l.ready(func() string { return l.host.admit(req) })
-	if writePairFrame(protected, result{Type: req.Type, Status: status}) != nil || status != "ok" || req.Type != "reconnect" {
+	client := &installationConn{
+		bufferedConn: bufferedConn{Conn: protected, reader: reader, transport: conn},
+		host:         l.host,
+		id:           req.ID,
+	}
+	status := l.ready(func() string { return l.host.admit(req, client) })
+	if writePairFrame(client, result{Type: req.Type, Status: status}) != nil || status != "ok" || req.Type != "reconnect" {
+		if status == "ok" {
+			_ = client.Close()
+		}
 		return nil
 	}
 	if protected.SetDeadline(time.Time{}) != nil {
+		_ = client.Close()
 		return nil
 	}
-	return bufferedConn{Conn: protected, reader: reader, transport: conn}
+	return client
 }

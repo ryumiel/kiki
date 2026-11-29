@@ -77,6 +77,70 @@
         }
       }
     },
+    "installation-id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{21}[AQgw]$"
+    },
+    "pair-list-request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "instance"],
+      "properties": {
+        "type": { "const": "pairlist" },
+        "version": { "const": 1 },
+        "instance": { "$ref": "#/$defs/instance" }
+      }
+    },
+    "pair-list-reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "instance", "result"],
+      "if": { "properties": { "result": { "const": "listed" } } },
+      "then": { "required": ["installations"] },
+      "else": { "not": { "required": ["installations"] } },
+      "properties": {
+        "type": { "const": "pairlist" },
+        "version": { "const": 1 },
+        "instance": { "$ref": "#/$defs/instance" },
+        "result": { "enum": ["listed", "unavailable"] },
+        "installations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "device", "app"],
+            "properties": {
+              "id": { "$ref": "#/$defs/installation-id" },
+              "device": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "app": { "type": "string", "minLength": 1, "maxLength": 128 }
+            }
+          }
+        }
+      }
+    },
+    "pair-revoke-request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "instance", "id"],
+      "properties": {
+        "type": { "const": "pairrevoke" },
+        "version": { "const": 1 },
+        "instance": { "$ref": "#/$defs/instance" },
+        "id": { "$ref": "#/$defs/installation-id" }
+      }
+    },
+    "pair-revoke-reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "instance", "id", "result"],
+      "properties": {
+        "type": { "const": "pairrevoke" },
+        "version": { "const": 1 },
+        "instance": { "$ref": "#/$defs/instance" },
+        "id": { "$ref": "#/$defs/installation-id" },
+        "result": { "enum": ["revoked", "not-found", "unavailable"] }
+      }
+    },
     "ready-status": {
       "type": "object",
       "additionalProperties": false,
@@ -206,7 +270,9 @@
         },
         {
           "$ref": "#/$defs/pair-code-request"
-        }
+        },
+        { "$ref": "#/$defs/pair-list-request" },
+        { "$ref": "#/$defs/pair-revoke-request" }
       ]
     },
     "rio-to-client": {
@@ -222,7 +288,9 @@
         },
         {
           "$ref": "#/$defs/pair-code-reply"
-        }
+        },
+        { "$ref": "#/$defs/pair-list-reply" },
+        { "$ref": "#/$defs/pair-revoke-reply" }
       ]
     }
   }
