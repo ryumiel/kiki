@@ -1998,3 +1998,78 @@ func exerciseDCSSeatChangeWaitingInterruption(t *testing.T, probe bool) {
 	next := dcsTestTurn(f, p, op, 8, 2, nil)
 	finishDCSNoTool(f, p, op, next, "same-discussion-after-interruption")
 }
+
+func TestDCSSeatChangeKeepsStopCorrectionAndDeletesOtherOutput(t *testing.T) {
+	core := newLifecycleFixture(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	waiting, seatRetired := make(chan struct{}, 1), make(chan struct{}, 1)
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &interruptionTCPListener{Listener: ln, entered: entered, release: release}
+	}, nil, func(c *serviceConfig) {
+		c.mode, c.dcs = "dcs", core.route
+		permitFixtureDCSActions(c)
+		c.afterDCSRetirement = func() { seatRetired <- struct{}{} }
+		c.afterVoiceCommand = func(cmd command) {
+			if cmd.kind == "utterance_start" && cmd.num("request_id") == 6 {
+				waiting <- struct{}{}
+			}
+		}
+	})
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	create := dcsTestTurn(f, p, op, 4, 1, nil)
+	const response = "still-open-at-stop"
+	assistant := "assistant-" + response
+	f.provider(responseCreated(response, create["metadata"].(object)["turn"].(string)))
+	f.provider(object{"type": "response.output_item.done", "response_id": response,
+		"item": object{"id": assistant, "type": "message", "role": "assistant"}})
+	f.provider(responsePCM(response, testPCM(48, 3)))
+	p.status(op, false, true)
+	output := p.read("output_audio")["output_id"]
+	f.provider(responsePCM(response, testPCM(48, 7)))
+	waitSignal(t, f.ctx, entered)
+	stopAndStart(p, op, 6, 2, estimatedStop(output, 24))
+	waitSignal(t, f.ctx, waiting)
+	select {
+	case disconnect := <-core.streams:
+		core.seat.Store(true)
+		disconnect()
+	case <-f.ctx.Done():
+		t.Fatal("Core context stream unavailable")
+	}
+	waitSignal(t, f.ctx, seatRetired)
+	free()
+	if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != response {
+		t.Fatalf("unexpected old response cancellation: %v", cancel)
+	}
+	f.provider(object{"type": "response.done", "response": object{"id": response, "status": "cancelled", "output": []object{
+		{"id": assistant, "type": "message", "role": "assistant", "status": "incomplete",
+			"content": []object{{"type": "output_audio", "transcript": "Preserve only the heard prefix"}}},
+		{"id": "extra-unheard-text", "type": "message", "role": "assistant", "status": "incomplete",
+			"content": []object{{"type": "output_text", "text": "Retired old-seat content"}}},
+	}}})
+	edit := assertEdit(f, "conversation.item.truncate", assistant, 1)
+	f.provider(editACK(edit, "keep-heard-prefix"))
+	for {
+		raw, err := readLine(p.r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var message object
+		if err := json.Unmarshal(raw, &message); err != nil {
+			t.Fatal(err)
+		}
+		if message["type"] == "reply" {
+			if message["request_id"] != float64(6) || message["operation_id"] != op ||
+				message["result"] != "not_ready" || message["reason"] != "context_changed" {
+				t.Fatalf("unexpected interruption disposition: %v", message)
+			}
+			break
+		}
+	}
+	assertDCSHistoryBeforeCommit(f, p, op, historyEdit{kind: providerDelete,
+		part: assistantPart{item: "extra-unheard-text"}})
+}
