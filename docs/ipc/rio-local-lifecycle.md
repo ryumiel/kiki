@@ -68,10 +68,21 @@ line is a separate frame on the same connection.
 
 ## Current application scope
 
-The standalone roster lists admitted, unpaired voice attachments. It can
-represent an empty roster or a single attachment on this base. The existing
-voice path is still loopback-only. The migrated Frontend and Integration
-entry points, paired roster and LAN attach and detach require the
-[shared-service delivery sequence](../roadmap/kiki-rio.md).
+The standalone roster can represent an empty roster or one admitted voice
+attachment. The voice path is loopback-only. A protected deterministic instance
+includes its pairing profile in the ready status and labels its admitted voice
+attachment as paired. The migrated app entry points, shared roster and LAN
+attach and detach follow the [shared-service delivery sequence](../roadmap/kiki-rio.md).
+
+## Issue a pairing code
+
+On the verified same-user connection, query status and send the schema's
+pair-code request with the ready instance observed on that connection. A ready
+protected Rio returns its bound address and a newly issued code. Rio closes the
+management exchange after the reply. An absent profile, stale instance or
+unavailable store closes the exchange without a code. Treat the reply as secret.
+
+The code starts a [protected entry](rio-voice-v3.md#protected-entry) on the
+voice address. Stop still requires the local authority and sequence above.
 
 See the [standalone run guide](../../kiki-rio/README.md) for the host commands.

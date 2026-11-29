@@ -16,13 +16,18 @@ running after the last client closes. The host and local clients offer **Stop Ri
 Before stopping, they show which clients are connected and explain that stopping Rio
 ends the shared conversation for everyone. Remote clients can connect and disconnect.
 
-Rio supports same-machine and same-LAN connections. Users can find a host by
-name in Frontend or enter its address. On first connection, the user confirms
-a one-time pairing code. Pairing grants access to the conversation, available commands, and remote viewing
-and editing of shareable Rio settings. No separate management permission is required.
+Rio supports same-machine and same-LAN connections. On first connection, the
+user enters the host address and a one-time code issued on that host. Each
+installation remembers its successfully paired address. If a different Rio
+answers at that address, the client reports the identity change and requires a
+new pairing before sending any credentials, settings or voice. Host discovery
+is a follow-up. Pairing grants access to the conversation, available commands,
+and remote viewing and editing of shareable Rio settings. No separate
+management permission is required.
 Rio validates and applies requested changes and reports the effective settings.
-Credential values stay on the host. Revoking a pairing on the host ends that device’s
-access. Frontend and Integration each edit their own device settings.
+Provider credential values stay on the host. Revoking an installation on the
+host ends that installation's access. Frontend and Integration each edit
+their own device settings.
 
 Users can upgrade Rio and their clients one device at a time. Each connection
 exposes the capabilities both peers support. Voice handoff requires support

@@ -52,6 +52,31 @@
         }
       }
     },
+    "pair-code-request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "instance"],
+      "properties": {
+        "type": { "const": "paircode" },
+        "version": { "const": 1 },
+        "instance": { "$ref": "#/$defs/instance" }
+      }
+    },
+    "pair-code-reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "instance", "address", "code"],
+      "properties": {
+        "type": { "const": "paircode" },
+        "version": { "const": 1 },
+        "instance": { "$ref": "#/$defs/instance" },
+        "address": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "code": {
+          "type": "string",
+          "pattern": "^kiki1\\.[A-Za-z0-9_-]{74}[AEIMQUYcgkosw048]$"
+        }
+      }
+    },
     "ready-status": {
       "type": "object",
       "additionalProperties": false,
@@ -93,6 +118,10 @@
         },
         "provider": {
           "const": "deterministic"
+        },
+        "profile": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
         },
         "roster": {
           "const": "standalone"
@@ -174,6 +203,9 @@
         },
         {
           "$ref": "#/$defs/stop-request"
+        },
+        {
+          "$ref": "#/$defs/pair-code-request"
         }
       ]
     },
@@ -187,6 +219,9 @@
         },
         {
           "$ref": "#/$defs/retired"
+        },
+        {
+          "$ref": "#/$defs/pair-code-reply"
         }
       ]
     }

@@ -46,13 +46,13 @@ Load the guidance relevant to the work you are doing; these links are not a mand
 - Fix typos, formatting, and lint violations
 - Add or update tests for code you changed
 - Update docs that your change makes stale
+- Add a suitable dependency for in-scope work under the [implementation and verification policy](CONTRIBUTING.md#implementation-and-verification)
 - Create or update tech-debt entries in `docs/tech-debt/`
 - Create follow-up issues from review or implementation findings
 - Run the full local validation suite before pushing
 
 ### Ask first
 - Change a contract schema or cross-module interface
-- Add a new dependency (crate or npm package)
 - Move, rename, or delete existing files
 - Modify CI pipeline or hook behavior
 - Create a new roadmap item or decision record

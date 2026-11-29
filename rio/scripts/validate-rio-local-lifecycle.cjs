@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const schema = require("../../contracts/rio-local-lifecycle.schema.json");
+const pairing = require("../../contracts/rio-protected-pairing.schema.json");
 
 function validateRioLocalLifecycleContract(ajv) {
   ajv.addSchema(schema);
@@ -68,6 +69,36 @@ function validateRioLocalLifecycleContract(ajv) {
   ]) {
     assert.ok(!service(invalid), JSON.stringify(invalid));
   }
+
+  const issue = { type: "paircode", version: 1, instance };
+  const invitation = {
+    ...issue,
+    address: preview.address,
+    code: `kiki1.${Buffer.alloc(56, 1).toString("base64url")}`,
+  };
+  assert.ok(client(issue) && service(invitation));
+  assert.ok(service({ ...preview, profile: "example-rio" }));
+  assert.ok(!client(invitation) && !service(issue));
+
+  ajv.addSchema(pairing);
+  const request = ajv.getSchema(`${pairing.$id}#/$defs/client-to-rio`);
+  const result = ajv.getSchema(`${pairing.$id}#/$defs/rio-to-client`);
+  const reconnect = {
+    type: "reconnect",
+    installation: Buffer.alloc(16, 1).toString("base64url"),
+    credential: Buffer.alloc(32, 2).toString("base64url"),
+  };
+  const enroll = {
+    ...reconnect,
+    type: "enroll",
+    sequence: "1",
+    secret: Buffer.alloc(16, 3).toString("base64url"),
+    app: "Example app",
+    device: "Example device",
+  };
+  assert.ok(request(enroll) && request(reconnect));
+  assert.ok(result({ type: "reconnect", status: "ok" }));
+  assert.ok(!request({ ...reconnect, secret: enroll.secret }));
 }
 
 module.exports = { validateRioLocalLifecycleContract };

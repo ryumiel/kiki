@@ -13,6 +13,34 @@ The provider setup and verification scope are documented for
 See the [configured DCS route](../../kiki-rio/README.md#configured-dcs-route)
 for its offline verification scope.
 
+## Protected entry
+
+The opt-in deterministic service accepts TLS 1.3 with ALPN `kiki-rio-pair/1`.
+Every connection performs a full handshake and proves possession of the pinned
+host key. The client checks the SHA-256 hash of the certificate's DER
+SubjectPublicKeyInfo before it sends a pairing message. The pin comes from the
+manually entered host code or the saved installation profile. If the host key
+changes at the saved address, the client reports an identity change before
+transmitting credentials, settings or voice, and keeps the saved pin.
+
+The host code is `kiki1.` followed by unpadded base64url encoding of an 8-byte
+big-endian sequence, a 32-byte SPKI hash and a 16-byte independent random secret.
+The code expires five minutes after issue. Issuing a replacement invalidates
+the current code. The first successful enrollment consumes the code and
+records the installation in one write.
+
+After TLS, exchange one UTF-8 JSON object per LF-terminated frame, up to 4,096
+bytes including LF. Use unique lowercase keys and the
+[protected pairing schema](../../contracts/rio-protected-pairing.schema.json).
+Installation IDs, credentials and code secrets use unpadded base64url.
+Rio closes an enrollment stream after its result. A successful reconnect
+continues on the same TLS stream with the regular v3 `hello`. A rejected or
+unavailable reconnect ends the stream.
+The [Rio run guide](../../kiki-rio/README.md#protected-deterministic-rio)
+describes private profile storage and recovery.
+
+## Voice stream
+
 Validate NDJSON messages by direction. Apply the profile limits to the encoded
 line including its newline, to decoded PCM frames, and to the complete
 utterance. Count decoded UTF-8 bytes for each prompt field.

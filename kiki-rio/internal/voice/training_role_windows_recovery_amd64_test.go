@@ -1,0 +1,96 @@
+//go:build windows && training_cuda && cgo
+
+package voice
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/trainingcuda"
+)
+
+type closeGateTestBackend struct{ close func() }
+
+func (b closeGateTestBackend) Synthesize(context.Context, string, bool) ([]int16, error) {
+	return []int16{1}, nil
+}
+func (b closeGateTestBackend) Close() { b.close() }
+
+func TestWindowsTrainingStartWaitsForRetiredVoice(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	root := t.TempDir()
+	closing, release, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	var active atomic.Bool
+	var calls atomic.Int32
+	open := func(trainingcuda.Config) (cudaRoleSynthesis, error) {
+		calls.Add(1)
+		if !active.CompareAndSwap(false, true) {
+			return nil, errors.New("CUDA resources are still owned by previous operation")
+		}
+		if calls.Load() == 1 {
+			return closeGateTestBackend{func() {
+				close(closing)
+				<-release
+				active.Store(false)
+			}}, nil
+		}
+		return closeGateTestBackend{func() { active.Store(false) }}, nil
+	}
+	first, err := newCUDARoleVoice(ctx, root, open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		first.Close()
+		close(closed)
+	}()
+	select {
+	case <-closing:
+	case <-ctx.Done():
+		t.Fatal("old backend did not enter teardown")
+	}
+
+	// Setup may be cancelled while native teardown still owns the lease.
+	bounded, stop := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer stop()
+	if voice, err := newCUDARoleVoice(bounded, root, open); voice != nil || !errors.Is(err, context.DeadlineExceeded) || calls.Load() != 1 {
+		t.Fatalf("waiting setup should cancel without opening backend: voice=%v error=%v opens=%d", voice, err, calls.Load())
+	}
+
+	type result struct {
+		voice trainingRoleVoice
+		err   error
+	}
+	pending := make(chan result, 1)
+	go func() {
+		role, err := newCUDARoleVoice(ctx, root, open)
+		pending <- result{role, err}
+	}()
+	select {
+	case got := <-pending:
+		t.Fatalf("successor returned before old teardown ended: %+v", got)
+	case <-time.After(30 * time.Millisecond):
+	}
+	unblock()
+	select {
+	case <-closed:
+	case <-ctx.Done():
+		t.Fatal("old backend did not release")
+	}
+	select {
+	case got := <-pending:
+		if got.err != nil || got.voice == nil || calls.Load() != 2 {
+			t.Fatalf("waiting successor did not take the lease: %+v opens=%d", got, calls.Load())
+		}
+		got.voice.Close()
+	case <-ctx.Done():
+		t.Fatal("successor did not return")
+	}
+}

@@ -13,6 +13,8 @@ mod env_config;
 mod error;
 mod events;
 mod frontend_lifecycle;
+#[cfg(any(windows, target_os = "macos"))]
+mod frontend_rio;
 mod frontend_preferences;
 #[cfg(windows)]
 mod integration_cli;

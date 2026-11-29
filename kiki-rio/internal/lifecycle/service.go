@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/pairing"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
@@ -53,6 +54,7 @@ type Config struct {
 	Listen         string
 	Provider       string
 	ListenExplicit bool
+	PairingProfile string
 }
 
 type service struct {
@@ -65,6 +67,7 @@ type service struct {
 	revision  uint64
 	client    *Client
 	requester stream
+	host      *pairing.Host
 }
 
 func (s *service) snapshot() Status {
@@ -81,6 +84,7 @@ func (s *service) snapshot() Status {
 		status.Revision = strconv.FormatUint(s.revision, 10)
 		status.Clients = &clients
 		status.Address, status.Listen, status.Provider = s.address, s.config.Listen, s.config.Provider
+		status.PairingProfile = s.config.PairingProfile
 	}
 	return status
 }
@@ -109,7 +113,11 @@ func (s *service) join(reply func() error) error {
 		return errNotReady
 	}
 	s.revision++
-	s.client = &Client{ID: strconv.FormatUint(s.revision, 10), Label: "Unpaired voice attachment"}
+	label := "Unpaired voice attachment"
+	if s.host != nil {
+		label = "Paired voice attachment"
+	}
+	s.client = &Client{ID: strconv.FormatUint(s.revision, 10), Label: label}
 	if err := reply(); err != nil {
 		s.client = nil
 		s.revision++
@@ -169,6 +177,15 @@ func (s *service) handle(c stream) bool {
 			expires = time.Now().Add(confirmationTimeout)
 		case "stop":
 			return len(fields) == 4 && s.acceptStop(c, preview, expires, req)
+		case "paircode":
+			if len(fields) != 3 || preview.State != "ready" || req.Instance != preview.Instance || time.Now().After(expires) {
+				return false
+			}
+			invite, err := s.issueCode(req.Instance)
+			if err == nil && c.SetDeadline(time.Now().Add(messageTimeout)) == nil {
+				_ = writeFrame(c, invite)
+			}
+			return false
 		default:
 			return false
 		}
@@ -257,6 +274,18 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 	}
 	defer func() { result = errors.Join(result, lease.Close()) }()
 
+	var host *pairing.Host
+	if config.PairingProfile != "" {
+		profile, err := pairing.OpenProfile(config.PairingProfile)
+		if err != nil {
+			return err
+		}
+		host, err = pairing.OpenHost(profile)
+		if err != nil {
+			return err
+		}
+		defer host.Close()
+	}
 	control, err := n.listen()
 	if err != nil {
 		return err
@@ -267,7 +296,7 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 	if _, err := rand.Read(random); err != nil {
 		return errors.Join(err, control.Close())
 	}
-	s := &service{instance: hex.EncodeToString(random), state: "starting", config: config, cancel: cancel}
+	s := &service{instance: hex.EncodeToString(random), state: "starting", config: config, cancel: cancel, host: host}
 	m := startManagement(control, s)
 	watchDone := make(chan struct{})
 	stopWatch := make(chan struct{})
@@ -286,6 +315,9 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 	if err != nil {
 		s.withdraw()
 		return errors.Join(err, m.close(false, nil))
+	}
+	if host != nil {
+		listener = host.Protect(listener, s.withPairing)
 	}
 	if !s.publishReady(listener.Addr().String()) {
 		return errors.Join(listener.Close(), m.close(false, nil))
@@ -313,6 +345,9 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 	requester := s.requester
 	s.mu.Unlock()
 	err = errors.Join(err, m.close(acceptEnded, requester))
+	if host != nil {
+		err = errors.Join(err, host.Close())
+	}
 	if requester != nil {
 		err = finishStop(requester, s.instance, err)
 	}

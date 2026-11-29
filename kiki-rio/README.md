@@ -49,6 +49,35 @@ modules across builds and worktrees on the same machine. The Go toolchain uses
 these directories directly, so local development requires no access to the
 GitHub Actions cache.
 
+### Protected deterministic Rio
+
+On Windows or macOS, start Rio with `kiki-rio start -pairing-profile home-rio`.
+Choose a fixed loopback address with `-listen` if clients will reconnect after
+Rio restarts. Run `kiki-rio pair-code` from the same OS account. The command
+prints the bound address and one-time code as JSON for private transfer to the
+client. Keep the code out of shell history, shared output and logs. A new code
+invalidates the previous one.
+
+Rio uses the named profile's persistent key on restart. Windows protects keys
+and client credentials with current-user DPAPI. macOS uses the current user's
+local login Keychain and requires the item to be accessible to the executable
+with dialogs disabled. An established profile with missing or inaccessible
+state fails closed. An interrupted first host setup can resume with the
+original key while the profile is still initializing.
+Use a fresh client profile to pair with a different Rio. After a rejected
+code, request a new code and retry on the same client profile. If the
+enrollment reply is lost, reconnect once with the staged profile to recover
+an enrollment that committed. A definitive rejection from the pinned Rio
+releases the staged profile for a fresh code. See [protected entry](../docs/ipc/rio-voice-v3.md#protected-entry).
+
+Run the subprocess acceptance on the target OS from `kiki-rio/`, under a user
+with no managed Rio running. On macOS, use a login session with access to its
+local login Keychain.
+
+```sh
+go test -count=1 -v ./cmd/kiki-rio -run '^TestProtectedPairingThroughCLI$'
+```
+
 ### OpenAI personal route
 
 Select `-provider openai` and set `RIO_CODEX_AUTH_PATH` to the absolute path
@@ -203,8 +232,10 @@ the old handle, opens the same authoritative database with a new handle, and
 asks the store to compare the recovered snapshot with the previous and proposed
 states. Writes resume only after a complete match. An invalid or unexpected
 snapshot keeps writes blocked. The host owns the database path, access
-permissions, initialization and handle lifetime. This store has no host or
-client wiring yet.
+permissions, initialization and handle lifetime. The protected service stores
+opaque verifiers, installation IDs, expiry and installation labels in bbolt.
+Its identity key and the client credential use the platform secret storage
+described above.
 
 From `kiki-rio/`, run the pairing tests against temporary bbolt files:
 
@@ -276,3 +307,40 @@ if (-not [IO.Path]::IsPathFullyQualified($syncLibrary) -or
 }
 go test -race -count=1 ./...
 ```
+
+## Qualify Windows Training synthesis
+
+The Windows amd64 Training provider can be built with local CUDA synthesis.
+Run it on an NVIDIA host with the `training_cuda`
+build tag, `CGO_ENABLED=1`, and a Windows-compatible C compiler such as LLVM
+MinGW. The normal Go build and the macOS build do not require these tools.
+
+Set `RIO_TRAINING_CUDA_DIR` to the absolute provisioning directory described
+below. Build with `go build -tags training_cuda ./cmd/kiki-rio` and start
+`kiki-rio.exe -provider openai -mode training` with the normal Training provider
+configuration.
+
+Create a local qualification directory with the following layout.
+
+| Path | Required contents |
+| --- | --- |
+| `runtime/` | AMD64 Microsoft Windows GPU ONNX Runtime 1.26.0 core, shared provider and CUDA provider DLLs. Put the CUDA 12.8 and cuDNN 9 runtime DLLs and their dependencies in this directory. Install a compatible NVIDIA driver and x64 Visual C++ runtime. |
+| `english/` | The eSpeak NG DLL and its matching `espeak-ng-data` directory. Qualification used the Windows files from `espeakng-loader` 0.2.4. |
+| `assets/` | The pinned b96 ONNX file, `tokenizer.json`, and the `am_adam.bin` float32 style matrix. |
+| `fallon-clearance.txt` | Actual Fallon clearance text for both normal and slow synthesis. |
+
+The model and voice are from [msgflux b96 revision 31b4170](https://huggingface.co/msgflux/Kokoro-82M-streaming-onnx/tree/31b41705192e128512e27276ee0dc1bb197a2cc1).
+Provision the unmodified `kokoro-82m-streaming-b96-fp16.onnx` and extract the
+`am_adam` entry of `voices.npz` as 510 by 256 little-endian float32 values in
+row-major order. The tokenizer is the Kokoro v1.0
+[tokenizer at revision 1939ad2](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/blob/1939ad2a8e416c0acfeecc08a694d14ef25f2231/tokenizer.json).
+The backend checks the SHA-256 of all three files at startup.
+
+Set `KIKI_TRAINING_CUDA_QUALIFY` to the absolute qualification directory and run
+`go test -count=1 -tags training_cuda -v ./internal/trainingcuda -run TestFallonOnCUDA`.
+The probe emits separate normal and slow PCM WAVs and the ORT node execution
+profile. Verify audible speech and the last words at both speeds. Check
+that all executed model nodes belong to CUDA, with zero CPU or unlabelled
+model nodes. The [Sonic sources and license](internal/trainingcuda/sonic/README.md)
+apply only to the slow repeat. Playback interruption and Training status
+use the v3 Training provider and the client's normal PTT input path.
