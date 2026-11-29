@@ -459,7 +459,50 @@ pub struct RioWriteState {
 #[derive(Default)]
 struct EstimatedWrite {
     source_frames: usize,
-    device_frames: usize,
+    phase: ResamplePhase,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+struct ResamplePhase {
+    index: f64,
+    block_start: usize,
+}
+
+#[cfg(windows)]
+impl Default for ResamplePhase {
+    fn default() -> Self {
+        Self {
+            index: -((RIO_SINC_LENGTH / 2) as f64),
+            block_start: 0,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl ResamplePhase {
+    fn record_block(&mut self, frames: usize, block: usize, step: f64) {
+        // Mirror the fixed-rate SincFixedIn index from the pinned Rubato version.
+        // Multiplying the frame count by step changes rounding at the input end.
+        for _ in 0..frames {
+            self.index += step;
+        }
+        self.next_block(block);
+    }
+
+    fn next_block(&mut self, block: usize) {
+        self.index -= block as f64;
+        self.block_start += block;
+    }
+
+    fn source_end(&self, source_frames: usize) -> f64 {
+        source_frames as f64 - self.block_start as f64
+    }
+}
+
+#[cfg(windows)]
+fn resampler_step(rate: u32) -> f64 {
+    1.0 / (f64::from(rate) / f64::from(DEFAULT_SOURCE_RATE))
 }
 
 #[cfg(windows)]
@@ -479,19 +522,15 @@ fn flush_estimated_tail(
     if write.source_frames == 0 {
         return Ok(Vec::new());
     }
-    // Rubato starts its fixed-rate linear interpolation index at -sinc_len/2.
-    // At an index at or beyond source_frames its window contains padding only.
-    let extent = ((write.source_frames as u128 + (RIO_SINC_LENGTH / 2) as u128) * u128::from(rate))
-        .div_ceil(u128::from(DEFAULT_SOURCE_RATE));
-    let remaining = usize::try_from(extent.saturating_sub(1))
-        .ok()
-        .and_then(|frames| frames.checked_sub(write.device_frames))
-        .ok_or_else(invalid_tail)?;
-    let mut tail = Vec::with_capacity(remaining);
+    let mut phase = write.phase;
+    let step = resampler_step(rate);
+    let block = resampler.input_frames_next();
+    let mut tail = Vec::new();
     let mut input = (!leftover.is_empty()).then_some([leftover]);
     let chunks = 1 + usize::from(input.is_some());
     for _ in 0..chunks {
-        if tail.len() == remaining {
+        let source_end = phase.source_end(write.source_frames);
+        if phase.index + step >= source_end {
             break;
         }
         let output = resampler
@@ -500,13 +539,19 @@ fn flush_estimated_tail(
                 source: Box::new(source),
             })?;
         let samples = output.first().ok_or_else(invalid_tail)?;
-        let keep = samples.len().min(remaining - tail.len());
-        if samples[keep..].iter().any(|&sample| sample != 0.0) {
-            return Err(invalid_tail());
+        // The first linear interpolation window starts at floor(index).
+        // When both windows start beyond the source, this frame is padding.
+        for &sample in samples {
+            phase.index += step;
+            if phase.index < source_end {
+                tail.push(sample as f32);
+            } else if sample != 0.0 {
+                return Err(invalid_tail());
+            }
         }
-        tail.extend(samples[..keep].iter().map(|&sample| sample as f32));
+        phase.next_block(block);
     }
-    if tail.len() == remaining {
+    if phase.index + step >= phase.source_end(write.source_frames) {
         Ok(tail)
     } else {
         Err(invalid_tail())
@@ -613,8 +658,6 @@ impl RioWriteState {
             .collect();
 
         let mut processed = 0usize;
-        #[cfg(windows)]
-        let device_frames;
         if let Some(resampler) = self.resampler.as_mut() {
             let samples_f64: Vec<f64> = samples_i16.iter().map(|&s| s as f64 / 32768.0).collect();
             self.leftover.extend_from_slice(&samples_f64);
@@ -628,6 +671,14 @@ impl RioWriteState {
                     .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })?;
                 processed += chunk_size;
                 if let Some(channel) = resampled.first() {
+                    #[cfg(windows)]
+                    if let Some(write) = &mut self.estimated {
+                        write.phase.record_block(
+                            channel.len(),
+                            chunk_size,
+                            resampler_step(self.device_sample_rate),
+                        );
+                    }
                     resampled_f32.extend(channel.iter().map(|&s| s as f32));
                 }
             }
@@ -635,18 +686,10 @@ impl RioWriteState {
                 self.push_f32(&resampled_f32);
             }
             self.account_checkpoint(processed, resampled_f32.len());
-            #[cfg(windows)]
-            {
-                device_frames = resampled_f32.len();
-            }
         } else {
             let f32_samples: Vec<f32> = samples_i16.iter().map(|&s| s as f32 / 32768.0).collect();
             self.push_f32(&f32_samples);
             self.account_checkpoint(f32_samples.len(), f32_samples.len());
-            #[cfg(windows)]
-            {
-                device_frames = f32_samples.len();
-            }
         }
         #[cfg(windows)]
         if let Some(write) = &mut self.estimated {
@@ -654,10 +697,6 @@ impl RioWriteState {
                 .source_frames
                 .checked_add(samples_i16.len())
                 .ok_or("too many source samples")?;
-            write.device_frames = write
-                .device_frames
-                .checked_add(device_frames)
-                .ok_or("too many output frames")?;
         }
 
         self.diagnostics
@@ -2662,6 +2701,18 @@ mod tests {
             handle.take_estimated_completion(epoch, table.route_id()),
             None
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resampled_silence_keeps_the_source_dependent_tail() {
+        let (_mixer, writer) = AudioMixer::new_test(44_100);
+        let handle = Arc::new(crate::audio::MixerHandle::new(writer));
+        let sink = handle.estimated_sink();
+        let owner = sink.begin().unwrap();
+        sink.write_samples(owner, &pcm16_bytes(&[0; 512])).unwrap();
+        sink.finish(owner).unwrap();
+        assert_eq!(sink.pending(), 1_176 + 1);
     }
 
     #[cfg(windows)]

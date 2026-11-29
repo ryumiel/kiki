@@ -458,7 +458,7 @@ impl Attachment {
         self.outgoing.retain(|m| {
             !matches!(
                 m["type"].as_str(),
-                Some("utterance_start" | "input_audio" | "utterance_end")
+                Some("utterance_start" | "input_audio" | "utterance_end" | "playback")
             )
         });
         self.pending = None;

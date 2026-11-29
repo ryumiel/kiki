@@ -701,7 +701,13 @@ async fn guarded_integration_mixer_end_without_device_observation_stays_busy() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guarded_integration_completes_after_last_estimated_device_frame() {
-    for (rate, source, device) in [(24_000, 3_119, 3_119), (48_000, 480, 1_215)] {
+    for (rate, source, device) in [
+        (24_000, 3_119, 3_119),
+        (48_000, 480, 1_215),
+        (48_000, 3_119, 6_493),
+        (44_100, 192, 588),
+        (44_100, 512, 1_176),
+    ] {
         let (_mixer, writer, mut callbacks) =
             crate::audio::AudioMixer::new_with_timed_test_output(rate);
         let handle = Arc::new(crate::audio::MixerHandle::new(writer));
@@ -747,7 +753,7 @@ async fn guarded_integration_completes_after_last_estimated_device_frame() {
         fixture
             .observe(|value| value["test_playback_waiting"] == 1)
             .await;
-        if rate == 48_000 {
+        if (rate, source) == (48_000, 480) {
             let (_replacement, replacement_writer) = crate::audio::AudioMixer::new_test(rate);
             handle.swap_state(replacement_writer);
         }
@@ -777,6 +783,57 @@ async fn guarded_integration_completes_after_last_estimated_device_frame() {
         drop(wiring);
         fixture.finish().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_end_discards_unwritten_playback_completion() {
+    let (_mixer, writer, mut callbacks) =
+        crate::audio::AudioMixer::new_with_timed_test_output(24_000);
+    let handle = Arc::new(crate::audio::MixerHandle::new(writer));
+    let mut fixture = Fixture::start_at(
+        Box::new(IntentReturningBackend::new(
+            kiki_speech::RecognitionOutcome::Unknown {
+                raw_text: "[unk]".into(),
+            },
+        )),
+        None,
+        Some(timed_playback(&handle)),
+    )
+    .await;
+    let mut peer = fixture
+        .connect(Some(A), 1, "end_before_playback_write")
+        .await;
+    output(&mut peer, 1, 8191, 480).await;
+    output_done(&mut peer, 1, 480).await;
+    fixture
+        .observe(|value| value["type"] == "output_done")
+        .await;
+    let deadline = render_last_frame(
+        &mut callbacks,
+        &handle,
+        24_000,
+        480,
+        cpal::StreamInstant::new(1, 0),
+    )
+    .await;
+    fixture.allow_media.send_replace(false);
+    render_at(
+        &mut callbacks,
+        deadline.add(Duration::from_nanos(1)).unwrap(),
+    );
+    fixture
+        .observe(|value| value["test_playback_waiting"] == 1)
+        .await;
+    fixture.commands.send(DirectTestCommand::End).await.unwrap();
+    let end = timeout(Duration::from_secs(2), peer.read())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(end["type"], "end");
+    assert_eq!(end["operation_id"], A);
+    fixture.allow_media.send_replace(true);
+    quiet(&mut peer).await;
+    fixture.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

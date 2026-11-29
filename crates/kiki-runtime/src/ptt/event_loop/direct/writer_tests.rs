@@ -1,6 +1,6 @@
 use super::*;
 use crate::ptt::{JoystickButton, PttBinding};
-use crate::runtime::rio_v3_attachment::decode_pcm;
+use crate::runtime::rio_v3_attachment::{decode_pcm, encode_pcm};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
@@ -9,6 +9,7 @@ const OPERATION: &str = "0123456789abcdef0123456789abcdef";
 const WAIT: Duration = Duration::from_secs(3);
 
 struct WriterFixture {
+    _mixer: crate::audio::AudioMixer,
     peer: Peer,
     receiver: BufReader<TcpStream>,
     handler: PttHandler,
@@ -25,7 +26,7 @@ impl WriterFixture {
             .await
             .unwrap();
         let (receiver, _) = listener.accept().await.unwrap();
-        let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+        let (mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
         let mut attachment = Attachment::after_handshake(1);
         attachment.status(Some(OPERATION.into()), Some(1));
 
@@ -47,6 +48,7 @@ impl WriterFixture {
             }),
         );
         Self {
+            _mixer: mixer,
             peer: Peer {
                 socket,
                 attachment,
@@ -149,7 +151,12 @@ impl WriterFixture {
     async fn send_prefix(&mut self, kind: &str, id: u32) -> Vec<u8> {
         let frame = self.peer.attachment.outgoing_front().unwrap().clone();
         assert_eq!(frame["type"], kind);
-        assert_eq!(frame["utterance_id"], id);
+        let identity = if kind == "playback" {
+            "output_id"
+        } else {
+            "utterance_id"
+        };
+        assert_eq!(frame[identity], id);
         let bytes = Framed::encode_line(&frame).unwrap();
         // Force a real short write through the production writer.
         self.peer.test_write_limit = Some(17);
@@ -250,4 +257,34 @@ async fn writer_closes_before_more_bytes_of_its_retired_partial_media() {
         .unwrap()
         .unwrap();
     assert_eq!(bytes, 0, "the retired frame must send no suffix before EOF");
+}
+
+#[tokio::test]
+async fn end_closes_a_partial_playback_report_and_retains_the_exact_target() {
+    let mut fixture = WriterFixture::connect().await;
+    let peer = &mut fixture.peer;
+    for frame in [
+        json!({"type":"output_audio","operation_id":OPERATION,"output_id":1,
+            "start_sample":0,"pcm_base64":encode_pcm(&[321])}),
+        json!({"type":"output_done","operation_id":OPERATION,"output_id":1,"final_samples":1}),
+    ] {
+        peer.attachment
+            .receive(peer.sink.as_ref(), 1, &frame)
+            .unwrap();
+    }
+    let (fact, _) = peer.attachment.drain_ticket().unwrap();
+    assert!(peer.attachment.complete_drain(peer.sink.as_ref(), &fact, 1));
+    fixture.send_prefix("playback", 1).await;
+
+    fixture.peer.end();
+    assert!(fixture.peer.closed);
+    assert_eq!(fixture.peer.unsettled_end.as_deref(), Some(OPERATION));
+    drop(fixture.peer);
+    assert_eq!(
+        timeout(WAIT, fixture.receiver.read(&mut [0u8; 1]))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
 }
