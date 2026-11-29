@@ -978,6 +978,9 @@ func assertDCSHistoryBeforeCommit(f *realtimeFixture, p peer, op any, edits ...h
 					}
 					ack = object{"type": "conversation.item.truncated", "item_id": item, "content_index": edit.part.index, "audio_end_ms": edit.endMS}
 					wrong = object{"type": "conversation.item.truncated", "item_id": item, "content_index": edit.part.index, "audio_end_ms": edit.endMS + 1}
+					f.provider(object{"type": "conversation.item.deleted", "item_id": item})
+					f.wsBarrier()
+					f.noCreate()
 				} else if next["type"] != "conversation.item.delete" {
 					f.t.Fatalf("unexpected deletion: %v", next)
 				}
@@ -2148,11 +2151,15 @@ func exerciseDCSStopWithExtraOutput(t *testing.T, seatFirst, function bool, comp
 }
 
 func TestDCSExplicitStopPreservesHeardPrefixAfterReaderDetach(t *testing.T) {
-	for _, name := range []string{"terminal_pending", "final_queued", "already_claimed_edit", "published_before_stop"} {
+	for _, name := range []string{"terminal_pending", "final_queued", "already_claimed_edit", "published_before_stop",
+		"published_zero_estimate", "published_position_unavailable", "published_unsupported_index"} {
 		t.Run(name, func(t *testing.T) {
 			complete := name != "terminal_pending"
 			claimed := name == "already_claimed_edit"
-			published := name == "published_before_stop"
+			unsupported := name == "published_unsupported_index"
+			zero := name == "published_zero_estimate"
+			positionUnavailable := name == "published_position_unavailable"
+			published := name == "published_before_stop" || unsupported || zero || positionUnavailable
 			core := newLifecycleFixture(t)
 			entered, release := make(chan struct{}), make(chan struct{})
 			free := sync.OnceFunc(func() { close(release) })
@@ -2186,10 +2193,18 @@ func TestDCSExplicitStopPreservesHeardPrefixAfterReaderDetach(t *testing.T) {
 			f.provider(responseCreated(response, create["metadata"].(object)["turn"].(string)))
 			f.provider(object{"type": "response.output_item.done", "response_id": response,
 				"item": object{"id": assistant, "type": "message", "role": "assistant"}})
-			f.provider(responsePCM(response, testPCM(48, 3)))
+			firstAudio := responsePCM(response, testPCM(48, 3))
+			if unsupported {
+				firstAudio["content_index"] = 1
+			}
+			f.provider(firstAudio)
 			p.status(op, false, true)
 			output := p.read("output_audio")["output_id"]
-			f.provider(responsePCM(response, testPCM(48, 7)))
+			secondAudio := responsePCM(response, testPCM(48, 7))
+			if unsupported {
+				secondAudio["content_index"] = 1
+			}
+			f.provider(secondAudio)
 			if !published {
 				waitSignal(t, f.ctx, entered)
 			}
@@ -2202,7 +2217,12 @@ func TestDCSExplicitStopPreservesHeardPrefixAfterReaderDetach(t *testing.T) {
 			}
 			if complete {
 				items[0]["status"], items[1]["status"] = "completed", "completed"
-				f.provider(responsePartDone(response))
+				partDone := responsePartDone(response)
+				if unsupported {
+					partDone["content_index"] = 1
+					items[0]["content"] = []object{{"type": "output_text", "text": "Lead in"}, {"type": "output_audio", "transcript": "Existing read"}}
+				}
+				f.provider(partDone)
 				f.provider(object{"type": "response.done", "response": object{"id": response, "status": "completed", "output": items}})
 				awaitTestValue(t, f.ctx, completions)
 				if published {
@@ -2213,7 +2233,15 @@ func TestDCSExplicitStopPreservesHeardPrefixAfterReaderDetach(t *testing.T) {
 					waitSignal(t, f.ctx, entered)
 				}
 			}
-			stopAndStart(p, op, 6, 2, estimatedStop(output, 24))
+			played := 24
+			if zero {
+				played = 0
+			}
+			report := estimatedStop(output, played)
+			if positionUnavailable {
+				report = object{"kind": "position_unavailable", "output_id": output}
+			}
+			stopAndStart(p, op, 6, 2, report)
 			waitSignal(t, f.ctx, waiting)
 			select {
 			case disconnect := <-core.streams:
@@ -2246,9 +2274,18 @@ func TestDCSExplicitStopPreservesHeardPrefixAfterReaderDetach(t *testing.T) {
 				assertDCSHistoryBeforeCommit(f, replacement, op, historyEdit{kind: providerDelete, part: assistantPart{item: extra}})
 				return
 			}
+			if unsupported {
+				assertDCSHistoryBeforeCommit(f, replacement, op)
+				return
+			}
+			if positionUnavailable {
+				assertDCSHistoryBeforeCommit(f, replacement, op,
+					historyEdit{kind: providerDelete, part: assistantPart{item: assistant}})
+				return
+			}
 			if published {
 				assertDCSHistoryBeforeCommit(f, replacement, op,
-					historyEdit{kind: providerTruncate, part: assistantPart{item: assistant}, endMS: 1})
+					historyEdit{kind: providerTruncate, part: assistantPart{item: assistant}, endMS: played / 24})
 				return
 			}
 			assertDCSHistoryBeforeCommit(f, replacement, op,

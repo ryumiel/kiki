@@ -1326,19 +1326,20 @@ func (s *voiceService) correctRetiredDCSCorrection(r *dcsOutputRetirement) {
 		return
 	}
 	r.recoverAudio = false
+	report := correction.report
 	r.delivery.frames.Lock()
-	played := min(correction.report.samples, r.delivery.sent)
+	report.samples = min(report.samples, r.delivery.sent)
 	r.delivery.frames.Unlock()
-	if correction.report.delete || played == 0 {
-		s.rememberRetiredDCSItem(history.part.item)
-		return
-	}
-	s.rememberDCSHeardPrefix(history.part, played)
+	s.rememberDCSStopEdit(history.part, report)
 }
 
-func (s *voiceService) rememberDCSHeardPrefix(part assistantPart, played int) {
+func (s *voiceService) rememberDCSStopEdit(part assistantPart, report stopReport) {
+	edit, supported := report.historyEdit(part)
+	if !supported {
+		return
+	}
 	if provider, ok := s.operation.provider.(interface{ rememberDCSHistoryEdit(historyEdit) }); ok {
-		provider.rememberDCSHistoryEdit(historyEdit{kind: providerTruncate, part: part, endMS: played / 24})
+		provider.rememberDCSHistoryEdit(edit)
 	}
 }
 
@@ -1368,7 +1369,7 @@ func (s *voiceService) correctRetiredDCSHistory(r *dcsOutputRetirement) {
 	}
 	for _, item := range history.items {
 		if item == history.part.item && played > 0 {
-			s.rememberDCSHeardPrefix(history.part, played)
+			s.rememberDCSStopEdit(history.part, stopReport{samples: played})
 			continue
 		}
 		s.rememberRetiredDCSItem(item)
