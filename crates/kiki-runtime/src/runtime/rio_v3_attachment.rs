@@ -306,6 +306,19 @@ impl Attachment {
             self.finish();
         }
     }
+    fn promote_end_target_from_reply(&mut self, message: &Value) {
+        let Some(EndTarget::PendingStart(request)) = self.end_target else {
+            return;
+        };
+        if message["type"] == "reply"
+            && message["request_id"].as_u64() == Some(request as u64)
+            && message["result"] == "ok"
+        {
+            if let Some(operation) = message["operation_id"].as_str() {
+                self.end_target = Some(EndTarget::Operation(operation.to_string()));
+            }
+        }
+    }
     pub(super) fn reply(&mut self, request: u32, ok: bool) {
         if self.start_request == Some(request) {
             self.start_request = None;
@@ -1244,6 +1257,7 @@ impl Attachment {
         };
         match kind {
             "reply" => {
+                self.promote_end_target_from_reply(message);
                 let request = number("request_id")?;
                 let ok = message["result"].as_str().ok_or("missing result")? == "ok";
                 if self.start_request == Some(request) {
@@ -1412,7 +1426,6 @@ impl Framed {
         attachment: &mut Attachment,
         sink: &dyn super::AudioPlaybackSink,
     ) -> std::io::Result<()> {
-        let mut start_operation = None;
         loop {
             let message = match self.read().await {
                 Ok(m) => m,
@@ -1426,13 +1439,7 @@ impl Framed {
                 return Err(std::io::Error::other("invalid server frame"));
             }
             if message["type"] == "reply" {
-                if let Some(EndTarget::PendingStart(request)) = attachment.end_target {
-                    if message["request_id"].as_u64() == Some(request as u64)
-                        && message["result"] == "ok"
-                    {
-                        start_operation = message["operation_id"].as_str().map(str::to_string);
-                    }
-                }
+                attachment.promote_end_target_from_reply(&message);
                 continue;
             }
             if message["type"] != "status" {
@@ -1463,9 +1470,6 @@ impl Framed {
             attachment.recover(operation.clone(), cursor);
             let matches = match target {
                 Some(EndTarget::Operation(op)) => operation.as_deref() == Some(&op),
-                Some(EndTarget::PendingStart(_)) => {
-                    operation.is_some() && operation == start_operation
-                }
                 _ => false,
             };
             if pending_end && matches {
@@ -2114,5 +2118,240 @@ mod second_review {
             a.outgoing[0]["operation_id"],
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         );
+    }
+}
+
+#[cfg(test)]
+mod review_queued_end_orders {
+    use super::*;
+    use std::time::Duration;
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    async fn pair(listener: &tokio::net::TcpListener) -> (Framed, Framed) {
+        let client = Framed::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (accepted, _) = listener.accept().await.unwrap();
+        (client, Framed::from_stream(accepted))
+    }
+
+    async fn recover_after_end_before_start_reply(operation: &str) -> (Attachment, Framed, Framed) {
+        let sink = super::output_tests::Sink::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (mut old_client, mut old_peer) = pair(&listener).await;
+        let mut attachment = Attachment::new(1);
+        assert!(attachment.start_with_prompts(None));
+        old_client.flush(&mut attachment, &sink).await.unwrap();
+        let start = old_peer.read().await.unwrap();
+        assert_eq!(start["type"], "start");
+
+        attachment.end(&sink);
+        assert!(attachment.outgoing[0]["operation_id"].is_null());
+        assert_eq!(attachment.outgoing[0]["type"], "end");
+
+        old_peer
+            .send(&json!({
+                "type":"reply", "request_id":start["request_id"], "result":"ok",
+                "operation_id":A, "reason":"operation_started"
+            }))
+            .await
+            .unwrap();
+        old_client.read_owned(&mut attachment, &sink).await.unwrap();
+        assert_eq!(attachment.assigned_start_operation.as_deref(), Some(A));
+        assert!(
+            attachment.operation.is_none(),
+            "reply does not admit audio without status"
+        );
+        drop((old_client, old_peer));
+
+        let (mut failed_writer, failed_reader) = tokio::io::duplex(1);
+        drop(failed_reader);
+        let (_sender, mut end_receiver) = tokio::sync::mpsc::channel(1);
+        let failure = owner_write_next(
+            &mut failed_writer,
+            &mut attachment,
+            &sink,
+            &mut end_receiver,
+        )
+        .await;
+        assert!(
+            failure.is_err(),
+            "injected old write must fail deterministically"
+        );
+        assert_eq!(attachment.generation, 2);
+        assert!(attachment.end_after_reconnect);
+
+        let (mut new_client, mut new_peer) = pair(&listener).await;
+        new_client
+            .send(&json!({"type":"hello","request_id":1,"version":3}))
+            .await
+            .unwrap();
+        assert_eq!(new_peer.read().await.unwrap()["type"], "hello");
+        new_peer
+            .send(&json!({"type":"hello_reply","request_id":1,"version":3,
+            "result":"ok","mode":"general","reason":"version_accepted"}))
+            .await
+            .unwrap();
+        new_peer
+            .send(
+                &json!({"type":"status","provider":"ready","core":"not_applicable",
+            "operation_id":operation,"next_utterance_id":1,"input_active":false,
+            "output_active":false,"reason":"connected","mode":"general"}),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            new_client.settle_reconnect(&mut attachment, &sink),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        (attachment, new_client, new_peer)
+    }
+
+    #[tokio::test]
+    async fn queued_end_survives_assign_a_then_write_failure_and_authoritative_a() {
+        let (mut attachment, mut client, mut peer) = recover_after_end_before_start_reply(A).await;
+        let emitted: Vec<_> = attachment
+            .outgoing
+            .iter()
+            .map(|frame| (frame["type"].clone(), frame["operation_id"].clone()))
+            .collect();
+        assert_eq!(
+            emitted,
+            vec![(json!("end"), json!(A))],
+            "End was lost after reconnecting to A; recovered operation={:?}, ending={}",
+            attachment.operation,
+            attachment.ending
+        );
+        let sink = super::output_tests::Sink::default();
+        client.flush(&mut attachment, &sink).await.unwrap();
+        let frame = tokio::time::timeout(Duration::from_secs(2), peer.read())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame["type"], "end");
+        assert_eq!(frame["operation_id"], A);
+        assert!(attachment.outgoing.is_empty());
+    }
+
+    #[tokio::test]
+    async fn control_queued_end_for_a_does_not_end_replacement_b() {
+        let (mut attachment, mut new_client, mut new_peer) =
+            recover_after_end_before_start_reply(B).await;
+        assert_eq!(attachment.operation.as_deref(), Some(B));
+        assert!(!attachment.ending);
+        assert!(attachment.outgoing.is_empty());
+        let sink = super::output_tests::Sink::default();
+        new_client.flush(&mut attachment, &sink).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(25), new_peer.read())
+                .await
+                .is_err()
+        );
+    }
+}
+#[cfg(test)]
+mod immutable_end_target_tests {
+    use super::*;
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    fn reply(id: u32, result: &str, op: Value) -> Value {
+        json!({"type":"reply","request_id":id,"result":result,"operation_id":op,"reason":"operation_started"})
+    }
+    fn status(op: Value) -> Value {
+        let mut m = json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":op,"input_active":false,"output_active":false,"reason":"connected","mode":"general"});
+        if !m["operation_id"].is_null() {
+            m["next_utterance_id"] = json!(1);
+        }
+        m
+    }
+    #[test]
+    fn only_matching_success_with_operation_promotes_and_known_target_is_immutable() {
+        let sink = super::output_tests::Sink::default();
+        let mut a = Attachment::new(1);
+        a.start();
+        let request = a.outgoing[0]["request_id"].as_u64().unwrap() as u32;
+        a.take_outgoing();
+        a.end(&sink);
+        a.take_outgoing();
+        a.receive(&sink, 1, &reply(request + 1, "ok", json!(B)))
+            .unwrap();
+        assert_eq!(a.end_target, Some(EndTarget::PendingStart(request)));
+        a.receive(&sink, 1, &reply(request, "busy", Value::Null))
+            .unwrap();
+        assert_eq!(a.end_target, Some(EndTarget::PendingStart(request)));
+        a.receive(&sink, 1, &reply(request, "ok", Value::Null))
+            .unwrap();
+        assert_eq!(a.end_target, Some(EndTarget::PendingStart(request)));
+        a.receive(&sink, 1, &reply(request, "ok", json!(A)))
+            .unwrap();
+        assert_eq!(a.end_target, Some(EndTarget::Operation(A.into())));
+        a.receive(&sink, 1, &reply(request, "ok", json!(B)))
+            .unwrap();
+        assert_eq!(a.end_target, Some(EndTarget::Operation(A.into())));
+        assert!(a.operation.is_none());
+        assert!(a.take_outgoing().is_empty());
+    }
+    #[tokio::test]
+    async fn reply_before_reconnect_status_survives_another_read_error_and_duplicate() {
+        let sink = super::output_tests::Sink::default();
+        let mut a = Attachment::new(1);
+        a.start();
+        let request = a.outgoing[0]["request_id"].as_u64().unwrap() as u32;
+        a.take_outgoing();
+        a.end(&sink);
+        a.take_outgoing();
+        a.end_after_reconnect = true;
+        a.detach(&sink);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut first = Framed::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut peer = Framed::from_stream(stream);
+        peer.send(&reply(request, "ok", json!(A))).await.unwrap();
+        drop(peer);
+        assert!(first.settle_reconnect(&mut a, &sink).await.is_err());
+        assert_eq!(a.end_target, Some(EndTarget::Operation(A.into())));
+        assert!(a.end_after_reconnect);
+        let mut next = Framed::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut peer = Framed::from_stream(stream);
+        peer.send(&reply(request, "ok", json!(B))).await.unwrap();
+        peer.send(&status(json!(A))).await.unwrap();
+        next.settle_reconnect(&mut a, &sink).await.unwrap();
+        assert_eq!(a.outgoing.len(), 1);
+        assert_eq!(a.outgoing[0]["type"], "end");
+        assert_eq!(a.outgoing[0]["operation_id"], A);
+        next.flush(&mut a, &sink).await.unwrap();
+        assert_eq!(peer.read().await.unwrap()["operation_id"], A);
+        assert!(a.take_outgoing().is_empty());
+    }
+    #[tokio::test]
+    async fn idle_or_unknown_target_does_not_send_end() {
+        for (target, state) in [
+            (EndTarget::Operation(A.into()), Value::Null),
+            (EndTarget::PendingStart(12), json!(A)),
+        ] {
+            let sink = super::output_tests::Sink::default();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut client = Framed::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut peer = Framed::from_stream(stream);
+            let mut a = Attachment::new(1);
+            a.end_target = Some(target);
+            a.end_after_reconnect = true;
+            peer.send(&status(state)).await.unwrap();
+            client.settle_reconnect(&mut a, &sink).await.unwrap();
+            assert!(a.take_outgoing().is_empty());
+        }
     }
 }
