@@ -559,14 +559,12 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				fact.action = *dispatched
 			}
 			if p.grok && fact.kind == factCommitted {
-				if grokItems[fact.item] != "" {
+				if grokItems[fact.item] != "" || fact.action.kind != providerCommit || fact.action.turn <= grokCommittedTurn {
 					return errRealtime
 				}
 				// Forward this receipt before reading response.created. The
 				// service can establish the generation in the same order.
-				if fact.action.kind == providerCommit && fact.action.turn > grokCommittedTurn {
-					grokCommittedTurn = fact.action.turn
-				}
+				grokCommittedTurn = fact.action.turn
 			}
 		case "conversation.item.input_audio_transcription.completed":
 			fact = realtimePilotTranscript(raw, p.grok)
