@@ -24,6 +24,7 @@ const maxRealtimeResponses = 4096
 const maxRealtimeInputIDs = 8192
 const maxTranscriptRunes = 4096
 const realtimeSetupTimeout = 9 * time.Second
+const dcsResultItemPrefix = "rio_dcs_"
 
 var errRealtime = errors.New("invalid realtime provider event")
 
@@ -64,7 +65,7 @@ type realtimeProvider struct {
 	dcsHistoryMu  sync.Mutex
 	dcsHistory    []string
 	dcsDeleting   atomic.Pointer[realtimeDCSDelete]
-	inputDispatch atomic.Pointer[providerActionID]
+	inputDispatch atomic.Pointer[realtimeInputWrite]
 	editMu        sync.Mutex // Serializes receipt snapshot changes by the writer and owner.
 	edits         atomic.Pointer[map[historyEdit]realtimeEdit]
 	editEvents    map[string]struct{} // owned by the single reader
@@ -88,6 +89,11 @@ func (c realtimeCreate) eventID() string {
 type realtimeDCSDelete struct {
 	item string
 	ack  chan struct{}
+}
+
+type realtimeInputWrite struct {
+	providerActionID
+	dcs bool
 }
 
 type realtimeEdit struct {
@@ -202,7 +208,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			if err != nil {
 				return err
 			}
-			outputID := "rio_dcs_" + strconv.FormatUint(a.turn, 10)
+			outputID := dcsResultItemPrefix + strconv.FormatUint(a.turn, 10)
 			if err := writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.create", "item": object{
 				"type": "function_call_output", "id": outputID, "call_id": a.tool.CallID, "output": string(result),
 			}}); err != nil {
@@ -226,8 +232,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	case providerCreate:
 		p.expected.Store(&create)
 	case providerCommit, providerClear:
-		id := a.providerActionID
-		p.inputDispatch.Store(&id)
+		p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID, dcs: a.dcs != nil})
 	}
 	return p.conn.Write(ctx, websocket.MessageText, raw)
 }
@@ -629,6 +634,8 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	var response string
 	var isFollowup bool
 	var settledResponse, settledEvent string
+	var completedResponse string
+	var completedPart assistantPart
 	seenCalls := make(map[string]struct{})
 	seenResponses := make(map[string]struct{})
 	inputHistory := realtimeInputHistory{acks: make(map[string]struct{}), items: make(map[string]struct{})}
@@ -685,7 +692,10 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			// Success ACKs have no client request ID. Freeze the wire slot
 			// observed at receipt before forwarding to the service owner.
 			if dispatched != nil {
-				fact.action = *dispatched
+				if dispatched.dcs && strings.HasPrefix(fact.item, dcsResultItemPrefix) {
+					return errRealtime
+				}
+				fact.action = dispatched.providerActionID
 			}
 		case "conversation.item.input_audio_transcription.completed":
 			fact = realtimePilotFinal(raw)
@@ -706,7 +716,8 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			token, response, isFollowup = expected, h.Response.ID, wantsFollowup
 			fact = providerFact{kind: factCreated, token: token, response: response}
 		case "response.output_item.added", "response.output_item.done":
-			if response == "" || h.ResponseID != response || response == settledResponse || token != expected {
+			if response == "" || h.ResponseID != response || response == settledResponse ||
+				response == completedResponse || token != expected {
 				continue
 			}
 			var output struct {
@@ -735,6 +746,15 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				continue
 			}
 			fact = providerFact{token: token, response: response}
+			if response == completedResponse {
+				// The exact audio closure may follow response.done. No later
+				// event can add items or revise the completed terminal.
+				if h.Type != "response.output_audio.done" || completedPart.item == "" ||
+					decodeRealtimeMedia(raw, &fact) != nil || fact.part != completedPart {
+					continue
+				}
+				break
+			}
 			if isFollowup && create.dcs != nil && create.dcs.ctx.Err() == nil &&
 				(h.Type == "response.done" || h.Type == "response.output_audio.delta") {
 				if !create.dcs.observationCurrent() {
@@ -780,6 +800,8 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				if h.Type == "response.done" && h.Response.Status == "completed" {
 					if _, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items); err != nil {
 						fact.kind = factInvalid
+					} else {
+						completedResponse, completedPart = response, fact.part
 					}
 				} else if fact.part.item != "" &&
 					!rememberRealtimeDCSItem(dcsItems, inputHistory.items, fact.part.item, response, "message") {
@@ -820,7 +842,7 @@ type realtimeDCSItemOwner struct{ response, kind string }
 func rememberRealtimeDCSItem(items map[string]realtimeDCSItemOwner, inputs map[string]struct{}, id, response, kind string) bool {
 	_, input := inputs[id]
 	// Rio owns the function result namespace.
-	if !validRealtimeID(id) || input || strings.HasPrefix(id, "rio_dcs_") {
+	if !validRealtimeID(id) || input || strings.HasPrefix(id, dcsResultItemPrefix) {
 		return false
 	}
 	owner := realtimeDCSItemOwner{response: response, kind: kind}

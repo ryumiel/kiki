@@ -696,14 +696,17 @@ func TestDCSRetiredSeatAfterAckRemovesUnansweredInput(t *testing.T) {
 
 func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 	scenarios := []struct {
-		name      string
-		output    []object
-		retired   string
-		live      bool
-		reject    bool
-		announced string
+		name             string
+		output           []object
+		retired          string
+		live             bool
+		reject           bool
+		announced        string
+		completedReplay  bool
+		conflictingPilot bool
 	}{
 		{name: "empty_retired_output", output: []object{}},
+		{name: "completed_response_replay", completedReplay: true, output: []object{}},
 		{name: "incomplete_function", retired: "abandoned-call", output: []object{{
 			"id": "abandoned-call", "type": "function_call", "status": "incomplete",
 			"call_id": "abandoned-call-id", "name": "execute_comm",
@@ -719,6 +722,7 @@ func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 		}}},
 		{name: "omitted_announced_item", reject: true, announced: "omitted-text", output: []object{}},
 		{name: "live_current_action", live: true},
+		{name: "prior_action_result_as_pilot", live: true, conflictingPilot: true},
 	}
 	for _, scenario := range scenarios {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -738,6 +742,13 @@ func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 			f, p, op := lifecycleVoice(t, core.route, nil)
 			first := dcsTestTurn(f, p, op, 4, 1, nil)
 			finishDCSNoTool(f, p, op, first, "completed-discussion")
+			if scenario.completedReplay {
+				f.provider(object{"type": "response.done", "response": object{
+					"id": "completed-discussion", "status": "cancelled",
+					"output": []object{{"id": "pilot-2", "type": "message", "role": "assistant"}},
+				}})
+				f.wsBarrier()
+			}
 			next := dcsTestTurn(f, p, op, 6, 2, nil)
 			token := next["metadata"].(object)["turn"].(string)
 			if scenario.live {
@@ -746,6 +757,9 @@ func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 				result := settleDCSTool(f, p, op, "live", "Core confirmed the request.")
 				if outcome["operation_id"] != op || outcome["result"] != "executed" || outcome["trace_id"] == "" || result["trace_id"] != outcome["trace_id"] {
 					t.Fatalf("live outcome was not linked to Core: %v %v", result, outcome)
+				}
+				if scenario.conflictingPilot {
+					assertDCSRejectsPriorActionResultAsInput(f, p, op, token)
 				}
 				return
 			}
@@ -802,6 +816,46 @@ func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 			}
 		})
 	}
+}
+
+func assertDCSRejectsPriorActionResultAsInput(f *realtimeFixture, p peer, op any, token string) {
+	f.t.Helper()
+	p.send(object{"type": "utterance_start", "request_id": 8, "operation_id": op, "utterance_id": 3, "interruption": object{"kind": "none"}})
+	p.reply(8)
+	p.status(op, true, false)
+	pcm := testPCM(8, 13)
+	sendInputFrame(p, op, 3, 0, pcm)
+	endInput(p, op, 9, 3, len(pcm)/2)
+	dcsCommit(f, pcm)
+	f.provider(f.committed("rio_dcs_" + token))
+	if reply := p.read("reply"); reply["request_id"] != float64(9) || reply["result"] != "not_ready" || reply["reason"] != "provider_lost" {
+		f.t.Fatalf("prior action result was admitted as a new pilot item: %v", reply)
+	}
+	f.noCreate()
+}
+
+func TestDCSCompletedTerminalAllowsExactLateAudioClosure(t *testing.T) {
+	core := newLifecycleFixture(t)
+	f, p, op := lifecycleVoice(t, core.route, nil)
+	create := dcsTestTurn(f, p, op, 4, 1, nil)
+	const response = "completed-before-audio-done"
+	f.provider(responseCreated(response, create["metadata"].(object)["turn"].(string)))
+	f.provider(responsePCM(response, testPCM(4, 3)))
+	p.status(op, false, true)
+	output := p.read("output_audio")
+	f.provider(object{"type": "response.done", "response": object{"id": response, "status": "completed", "output": []object{{
+		"id": "assistant-" + response, "type": "message", "role": "assistant", "status": "completed",
+		"content": []object{{"type": "output_audio", "transcript": "Completed audio"}},
+	}}}})
+	f.provider(responsePartDone(response))
+	if transcript := p.read("transcript"); transcript["text"] != "Completed audio" {
+		t.Fatalf("completed response lost exact late audio closure: %v", transcript)
+	}
+	p.read("output_done")
+	p.send(object{"type": "playback", "state": "complete", "operation_id": op, "output_id": output["output_id"], "played_samples": 4})
+	p.status(op, false, false)
+	next := dcsTestTurn(f, p, op, 6, 2, nil)
+	finishDCSNoTool(f, p, op, next, "same-discussion")
 }
 
 func assertCancelledItemsBeforeCommit(f *realtimeFixture, p peer, op any, pilotItem, assistantItem string) {
