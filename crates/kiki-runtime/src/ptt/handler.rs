@@ -15,6 +15,7 @@ pub enum PttEvent {
 }
 
 #[cfg(test)]
+#[derive(Clone)]
 pub(crate) struct TestEdge {
     pub(crate) button: JoystickButton,
     pub(crate) slot: PttTxSlot,
@@ -76,6 +77,8 @@ pub struct PttHandler {
     captured_notify_tx: broadcast::Sender<CapturedBinding>,
     #[cfg(test)]
     test_edges: Mutex<Option<std::sync::mpsc::SyncSender<TestEdge>>>,
+    #[cfg(all(test, feature = "audio-hardware"))]
+    test_accepted: Mutex<std::collections::VecDeque<TestEdge>>,
     #[cfg(test)]
     test_observer: Mutex<Option<TestObserver>>,
     #[cfg(test)]
@@ -110,6 +113,25 @@ impl PttHandler {
     #[cfg(all(test, feature = "audio-hardware"))]
     pub(crate) fn test_latest_edge(&self) -> u64 {
         self.state.lock().next_edge
+    }
+
+    #[cfg(all(test, feature = "audio-hardware"))]
+    pub(crate) fn test_accepted_tx4(
+        &self,
+        id: u64,
+        generation: u64,
+        operation: Option<&str>,
+    ) -> bool {
+        let _state = self.state.lock();
+        !self.test_edge_invalid_locked(id)
+            && self.test_accepted.lock().iter().any(|edge| {
+                edge.id == id
+                    && edge.slot == PttTxSlot::TX4
+                    && edge.snapshot.as_ref().is_some_and(|snapshot| {
+                        snapshot.generation == generation
+                            && snapshot.operation.as_deref() == operation
+                    })
+            })
     }
 
     #[cfg(all(test, feature = "audio-hardware"))]
@@ -180,11 +202,22 @@ impl PttHandler {
             observer(&mut edge);
         }
         let id = edge.id;
+        #[cfg(feature = "audio-hardware")]
+        let accepted = (!edge.release && !edge.forced).then(|| edge.clone());
         if let Some(sender) = self.test_edges.lock().as_ref() {
             if sender.try_send(edge).is_err() {
                 self.test_invalidate_edge(id);
                 self.test_edges_lost
                     .store(true, std::sync::atomic::Ordering::Release);
+            } else {
+                #[cfg(feature = "audio-hardware")]
+                if let Some(edge) = accepted {
+                    let mut accepted = self.test_accepted.lock();
+                    if accepted.len() == 64 {
+                        accepted.pop_front();
+                    }
+                    accepted.push_back(edge);
+                }
             }
         }
     }
@@ -212,6 +245,8 @@ impl PttHandler {
             captured_notify_tx,
             #[cfg(test)]
             test_edges: Mutex::new(None),
+            #[cfg(all(test, feature = "audio-hardware"))]
+            test_accepted: Mutex::new(std::collections::VecDeque::new()),
             #[cfg(test)]
             test_observer: Mutex::new(None),
             #[cfg(test)]

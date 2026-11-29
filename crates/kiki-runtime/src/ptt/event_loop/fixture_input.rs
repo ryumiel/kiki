@@ -135,6 +135,7 @@ pub(crate) struct InputFixture {
     pub(crate) producer: Arc<TaggedProducer>,
     pub(crate) batches: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<TaggedBatch>>>,
     pub(crate) batch_backlog: std::collections::VecDeque<TaggedBatch>,
+    pub(crate) collected_notice: Option<tokio::sync::mpsc::Sender<(u64, Vec<i16>)>>,
     pub(crate) backend: Arc<dyn RecognizerBackend>,
     pub(crate) attachment: Attachment,
     pub(crate) sink: Arc<Sink>,
@@ -641,7 +642,15 @@ impl InputFixture {
         let id = Self::batch_epoch(&batch);
         let owned = self.active_v3.as_ref().is_some_and(|p| p.edge == id)
             || self.deferred_press.as_ref().is_some_and(|p| p.id == id)
-            || self.press.as_ref().is_some_and(|p| p.id == id);
+            || self.press.as_ref().is_some_and(|p| p.id == id)
+            || (id > self.resolved_edge
+                && self.owner_handler.as_ref().is_some_and(|handler| {
+                    handler.test_accepted_tx4(
+                        id,
+                        self.attachment.generation(),
+                        self.operation.as_deref(),
+                    )
+                }));
         if id == 0 || !owned {
             return;
         }
@@ -681,7 +690,7 @@ impl InputFixture {
             let Some(batch) = self.take_batch(id) else {
                 break;
             };
-            self.on_batch(Some(batch)).await;
+            self.on_batch_inner(Some(batch), true).await;
         }
     }
     async fn reconsider_deferred(&mut self) {
@@ -722,6 +731,9 @@ impl InputFixture {
         self.reconsider_deferred().await;
     }
     pub(crate) async fn on_batch(&mut self, batch: Option<TaggedBatch>) {
+        self.on_batch_inner(batch, false).await;
+    }
+    async fn on_batch_inner(&mut self, batch: Option<TaggedBatch>, dequeued: bool) {
         let Some(press) = self.active_v3.clone() else {
             return;
         };
@@ -748,10 +760,11 @@ impl InputFixture {
             self.stash_batch(batch);
             return;
         }
-        let batch = if self
-            .batch_backlog
-            .iter()
-            .any(|queued| Self::batch_epoch(queued) == press.edge)
+        let batch = if !dequeued
+            && self
+                .batch_backlog
+                .iter()
+                .any(|queued| Self::batch_epoch(queued) == press.edge)
         {
             self.stash_batch(batch);
             let Some(queued) = self.take_batch(press.edge) else {
@@ -1002,6 +1015,22 @@ impl InputFixture {
         }
         match event {
             PttEvent::Pressed(_) if !edge.release && !edge.forced => {
+                if let Some(id) = self
+                    .deferred_press
+                    .as_ref()
+                    .map(|p| p.id)
+                    .filter(|id| handler.test_edge_invalid(*id))
+                {
+                    self.deferred_press = None;
+                    if self
+                        .deferred_release
+                        .as_ref()
+                        .is_some_and(|release| release.id == id)
+                    {
+                        self.deferred_release = None;
+                    }
+                    self.purge_epoch(id);
+                }
                 self.lifecycle = self.lifecycle.wrapping_add(1);
                 self.start_authority = None;
                 if !radio && self.direct_released && self.direct_drain.is_some() {
@@ -1122,6 +1151,9 @@ impl InputFixture {
                         if let Some(pcm) = drain.push(batch) {
                             samples = Some(pcm);
                         }
+                    }
+                    if let (Some(notice), Some(samples)) = (&self.collected_notice, &samples) {
+                        let _ = notice.try_send((press.id, samples.clone()));
                     }
                     if !handler.test_edge_invalid(press.id)
                         && !edge.forced

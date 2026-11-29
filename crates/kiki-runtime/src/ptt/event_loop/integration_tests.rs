@@ -50,6 +50,7 @@ async fn delayed_start_result_is_retired_by_a_later_physical_press() {
             producer: producer.clone(),
             batches: Arc::new(TokioMutex::new(batches)),
             batch_backlog: Default::default(),
+            collected_notice: None,
             backend: Arc::new(backend),
             attachment: Attachment::new(1),
             sink: Arc::new(super::fixture_input::Sink::default()),
@@ -182,6 +183,7 @@ async fn physical_tx4_start_is_accepted_by_keyless_v3_peer() {
             producer: producer.clone(),
             batches: Arc::new(TokioMutex::new(batches)),
             batch_backlog: Default::default(),
+            collected_notice: None,
             backend: Arc::new(backend),
             attachment: Attachment::after_handshake(1),
             sink: Arc::new(super::fixture_input::Sink::default()),
@@ -362,6 +364,7 @@ async fn physical_radio_miss_completes_on_keyless_v3_peer() {
             producer: producer.clone(),
             batches: Arc::new(TokioMutex::new(batches)),
             batch_backlog: Default::default(),
+            collected_notice: None,
             backend: Arc::new(backend),
             attachment: Attachment::after_handshake(1),
             sink: Arc::new(super::fixture_input::Sink::default()),
@@ -534,6 +537,7 @@ async fn idle_radio_command_dispatches_locally_without_v3_media() {
             producer: producer.clone(),
             batches: Arc::new(TokioMutex::new(batches)),
             batch_backlog: Default::default(),
+            collected_notice: None,
             backend: Arc::new(backend),
             attachment: Attachment::new(1),
             sink: Arc::new(super::fixture_input::Sink::default()),
@@ -671,6 +675,7 @@ async fn private_overflow_orphan_does_not_route_valid_radio_as_tx4() {
             producer: producer.clone(),
             batches: Arc::new(TokioMutex::new(batches)),
             batch_backlog: Default::default(),
+            collected_notice: None,
             backend: Arc::new(backend),
             attachment: Attachment::new(1),
             sink: Arc::new(super::fixture_input::Sink::default()),
@@ -901,6 +906,7 @@ async fn open_physical_tx4_sends_only_new_epoch_pcm() {
             producer: producer.clone(),
             batches: Arc::new(TokioMutex::new(batches)),
             batch_backlog: Default::default(),
+            collected_notice: None,
             backend: Arc::new(backend),
             attachment: Attachment::new(1),
             sink: Arc::new(super::fixture_input::Sink::default()),
@@ -2984,6 +2990,11 @@ async fn cockpit_red_diagnostic(case: &str) {
     let (holding, mut held) = tokio::sync::mpsc::channel(2);
     let relay_resume = Arc::new(tokio::sync::Notify::new());
     let relay_resume_peer = relay_resume.clone();
+    let pass_after_hold = case == "queued_b" || case == "living_b" || case == "collector";
+    let preserve_held = case == "collector";
+    let observed_epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let observed_peer = observed_epoch.clone();
+    let (forwarded_tx, mut forwarded_rx) = tokio::sync::mpsc::channel(1);
     let relay_task = tokio::spawn(async move {
         while let Some(batch) = source_batches.recv().await {
             if matches!(&batch, crate::audio::capture::TaggedBatch::Finished(id, _, _)
@@ -2992,10 +3003,25 @@ async fn cockpit_red_diagnostic(case: &str) {
                 if holding.send(()).await.is_err() {
                     break;
                 }
+                if pass_after_hold {
+                    if preserve_held {
+                        let relay = relay_copy.clone();
+                        let resume = relay_resume_peer.clone();
+                        tokio::spawn(async move {
+                            resume.notified().await;
+                            let _ = relay.send(batch).await;
+                        });
+                    }
+                    continue;
+                }
                 relay_resume_peer.notified().await;
             }
+            let finished_observed = matches!(&batch, crate::audio::capture::TaggedBatch::Finished(id, _, _) if *id == observed_peer.load(std::sync::atomic::Ordering::Acquire));
             if relay_copy.send(batch).await.is_err() {
                 break;
+            }
+            if finished_observed {
+                let _ = forwarded_tx.send(()).await;
             }
         }
     });
@@ -3008,6 +3034,7 @@ async fn cockpit_red_diagnostic(case: &str) {
         confidence: 0.9,
     });
     let (drained, mut drained_rx) = tokio::sync::mpsc::channel(4);
+    let (collected_tx, mut collected_rx) = tokio::sync::mpsc::channel(2);
     let (playback_tx, playback_rx) = tokio::sync::mpsc::channel(1);
     let (output_notice, mut output_events) = tokio::sync::mpsc::channel(2);
     let (end_tx, end_rx) = tokio::sync::mpsc::channel(1);
@@ -3023,6 +3050,7 @@ async fn cockpit_red_diagnostic(case: &str) {
             producer: producer.clone(),
             batches: Arc::new(TokioMutex::new(batches)),
             batch_backlog: Default::default(),
+            collected_notice: Some(collected_tx),
             backend: Arc::new(backend),
             attachment: Attachment::new(1),
             sink: Arc::new(super::fixture_input::Sink::default()),
@@ -3134,7 +3162,72 @@ async fn cockpit_red_diagnostic(case: &str) {
             Some(expected)
         );
     }
-    if case == "reconnect" || case == "reconnect_end" {
+    if case == "collector" {
+        handler.on_joystick_button_down(&radio_button).unwrap();
+        phase(&mut phases, true).await;
+        let radio_id = handler.test_latest_edge();
+        producer.callback(&[0.0]);
+        producer.callback(&vec![0.4; 480]);
+        hold_epoch.store(radio_id, std::sync::atomic::Ordering::Release);
+        handler.on_joystick_button_up(&radio_button);
+        phase(&mut phases, false).await;
+        producer.callback(&[0.0]);
+        tokio::time::timeout(Duration::from_secs(2), held.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        handler.on_joystick_button_down(&button).unwrap();
+        let tx_id = handler.test_latest_edge();
+        observed_epoch.store(tx_id, std::sync::atomic::Ordering::Release);
+        relay
+            .send(crate::audio::capture::TaggedBatch::Boundary(999999))
+            .await
+            .unwrap();
+        relay
+            .send(crate::audio::capture::TaggedBatch::Samples(
+                999999,
+                0,
+                vec![0.99; 480],
+            ))
+            .await
+            .unwrap();
+        producer.callback(&[0.0]);
+        producer.callback(&vec![0.7; 480]);
+        handler.on_joystick_button_up(&button);
+        producer.callback(&[0.0]);
+        tokio::time::timeout(Duration::from_secs(2), forwarded_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while relay.capacity() != 16 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        relay_resume.notify_one();
+        let (id, radio_pcm) = tokio::time::timeout(Duration::from_secs(2), collected_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(id, radio_id);
+        assert_eq!(radio_pcm, vec![(0.4_f32 * 32767.0) as i16; 480]);
+        phase(&mut phases, true).await;
+        phase(&mut phases, false).await;
+        let start = frame(&mut server_reader, 2000).await;
+        assert_eq!(start["type"], "utterance_start");
+        send(&mut server_writer, serde_json::json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":op,"reason":"accepted"})).await;
+        let audio = frame(&mut server_reader, 1500).await;
+        assert_eq!(audio["type"], "input_audio");
+        assert_eq!(
+            decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
+            vec![(0.7_f32 * 32767.0) as i16; 480]
+        );
+        let end = frame(&mut server_reader, 1500).await;
+        assert_eq!(end["type"], "utterance_end");
+        assert_eq!(end["final_samples"], 480);
+    } else if case == "reconnect" || case == "reconnect_end" {
         if case == "reconnect_end" {
             end_tx.send(()).await.unwrap();
             assert_eq!(frame(&mut server_reader, 1500).await["type"], "end");
@@ -3265,14 +3358,47 @@ async fn cockpit_red_diagnostic(case: &str) {
                 );
                 assert_eq!(actual["final_samples"], 480);
             } else {
-                assert!(case == "timeout" || case == "timeout_invalid");
+                assert!(matches!(
+                    case,
+                    "timeout" | "timeout_invalid" | "queued_b" | "replace_b" | "living_b"
+                ));
                 handler.on_joystick_button_up(&button);
                 phase(&mut phases, false).await;
                 handler.on_joystick_button_down(&button).unwrap();
                 phase(&mut phases, true).await;
-                if case == "timeout_invalid" {
+                if case == "timeout_invalid" || case == "replace_b" {
                     handler.release_all();
                     phase(&mut phases, false).await;
+                }
+                if case == "replace_b" {
+                    handler.on_joystick_button_down(&button).unwrap();
+                    phase(&mut phases, true).await;
+                }
+                if case == "queued_b" || case == "living_b" {
+                    hold_epoch.store(a_edge, std::sync::atomic::Ordering::Release);
+                    producer.callback(&[0.0]);
+                    producer.callback(&vec![0.7; 480]);
+                    handler.on_joystick_button_up(&button);
+                    phase(&mut phases, false).await;
+                    producer.callback(&[0.0]);
+                    if case == "living_b" {
+                        handler.on_joystick_button_down(&button).unwrap();
+                        phase(&mut phases, true).await;
+                        producer.callback(&[0.0]);
+                        producer.callback(&vec![0.2; 480]);
+                        handler.on_joystick_button_up(&button);
+                        producer.callback(&[0.0]);
+                    }
+                    tokio::time::timeout(Duration::from_secs(2), async {
+                        loop {
+                            if fixture_gate.lock().await.batch_backlog.len() >= 3 {
+                                break;
+                            }
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .unwrap();
                 }
                 let abort = frame(&mut server_reader, 2500).await;
                 assert_eq!(
@@ -3289,8 +3415,10 @@ async fn cockpit_red_diagnostic(case: &str) {
                     handler.on_joystick_button_down(&button).unwrap();
                     phase(&mut phases, true).await;
                 }
-                producer.callback(&[0.0]);
-                producer.callback(&vec![0.7; 480]);
+                if case != "queued_b" && case != "living_b" {
+                    producer.callback(&[0.0]);
+                    producer.callback(&vec![0.7; 480]);
+                }
                 let mut line = String::new();
                 let result = tokio::time::timeout(
                     Duration::from_millis(400),
@@ -3298,10 +3426,33 @@ async fn cockpit_red_diagnostic(case: &str) {
                 )
                 .await;
                 assert!(result.is_ok(), "RED A timeout leaves valid matching physical B deferred without a new utterance_start");
-                assert_eq!(
-                    serde_json::from_str::<serde_json::Value>(&line).unwrap()["type"],
-                    "utterance_start"
-                );
+                let start: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(start["type"], "utterance_start");
+                if case == "queued_b" || case == "replace_b" || case == "living_b" {
+                    send(&mut server_writer, serde_json::json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":op,"reason":"accepted"})).await;
+                    if case == "replace_b" {
+                        handler.on_joystick_button_up(&button);
+                        phase(&mut phases, false).await;
+                        producer.callback(&[0.0]);
+                    }
+                    let audio = frame(&mut server_reader, 1500).await;
+                    assert_eq!(audio["type"], "input_audio");
+                    assert_eq!(
+                        decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
+                        vec![(0.7_f32 * 32767.0) as i16; 480]
+                    );
+                    let end = frame(&mut server_reader, 1500).await;
+                    assert_eq!(end["type"], "utterance_end");
+                    assert_eq!(end["final_samples"], 480);
+                    if case == "living_b" {
+                        assert!(tokio::time::timeout(
+                            Duration::from_millis(100),
+                            server_reader.read_line(&mut String::new())
+                        )
+                        .await
+                        .is_err());
+                    }
+                }
             }
         }
     }
@@ -3343,4 +3494,27 @@ async fn cockpit_retired_deferred_press_allows_fresh_press() {
 #[tokio::test]
 async fn cockpit_pending_end_survives_mailbox_reconnect_and_old_eof() {
     cockpit_red_diagnostic("reconnect_end").await;
+}
+
+#[cfg(feature = "audio-hardware")]
+#[tokio::test]
+async fn deferred_press_drains_authentic_pre_timeout_fifo() {
+    cockpit_red_diagnostic("queued_b").await;
+}
+#[cfg(feature = "audio-hardware")]
+#[tokio::test]
+async fn invalid_deferred_press_yields_slot_before_timeout() {
+    cockpit_red_diagnostic("replace_b").await;
+}
+
+#[cfg(feature = "audio-hardware")]
+#[tokio::test]
+async fn collector_preserves_predispatch_physical_tx4_and_rejects_unknown_epoch() {
+    cockpit_red_diagnostic("collector").await;
+}
+
+#[cfg(feature = "audio-hardware")]
+#[tokio::test]
+async fn valid_deferred_press_keeps_single_slot() {
+    cockpit_red_diagnostic("living_b").await;
 }
