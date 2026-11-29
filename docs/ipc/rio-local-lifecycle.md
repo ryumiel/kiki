@@ -100,12 +100,13 @@ describes current attachments. A list that cannot be read or returned within
 the frame limit returns `unavailable` and omits `installations`. An empty array
 represents a verified empty list.
 
-Revoke targets one installation ID. `revoked` confirms the stored deletion and
-closure of its authenticated transports. The voice service retires its
-attachment through the normal disconnect path. The deleted credential is
-rejected on reconnect. `not-found` means the ID is absent. `unavailable` leaves
-the outcome unconfirmed. A confirmed storage rollback preserves the existing
-pairing and connection. An uncertain commit closes only the target's transports
+Revoke targets one installation ID. `revoked` confirms the stored deletion,
+closure of the selected installation's authenticated transports, and retirement
+of its voice attachment through the normal disconnect path. The deleted
+credential is rejected on reconnect. `not-found` means the ID is absent.
+`unavailable` or a missing reply leaves the outcome unconfirmed. A confirmed
+storage rollback preserves the existing pairing and connection. An uncertain
+commit closes only the target's transports
 and requires the store to reconcile the database before admitting further
 pairing work. Rio does not replay the revocation.
 

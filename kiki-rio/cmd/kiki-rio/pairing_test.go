@@ -299,6 +299,12 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	}
 	readType("heartbeat")
 	revoke(firstID)
+	statusBody, err := command("rio", "status").Output()
+	var afterReceipt lifecycle.Status
+	if err != nil || json.Unmarshal(statusBody, &afterReceipt) != nil ||
+		afterReceipt.Instance != restored.Instance || afterReceipt.Clients == nil || len(*afterReceipt.Clients) != 0 {
+		t.Fatal("successful revocation preceded voice attachment retirement")
+	}
 	if _, err := io.Copy(io.Discard, reader); err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("selected attachment did not disconnect cleanly on revoke: %v", err)
 	}
@@ -308,6 +314,7 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	if record := list(1)[0]; record.ID != thirdID {
 		t.Fatal("pair-revoke removed the wrong installation")
 	}
+	checkClient("connect", clientC, nil, 0)
 	stop(restored)
 	afterRevoke := start(hostA, original.Address)
 	if record := list(1)[0]; record.ID != thirdID {

@@ -70,7 +70,8 @@ func PairCode(ctx context.Context) (Invitation, error) {
 }
 
 func (s *service) managePairings(c stream, req request, fieldCount int) {
-	if c.SetDeadline(time.Now().Add(messageTimeout)) != nil {
+	deadline := time.Now().Add(messageTimeout)
+	if c.SetDeadline(deadline) != nil {
 		return
 	}
 	switch req.Type {
@@ -94,11 +95,13 @@ func (s *service) managePairings(c stream, req request, fieldCount int) {
 		if fieldCount != 4 || !pairing.ValidInstallationID(req.ID) {
 			return
 		}
+		var retirements []<-chan struct{}
 		result := s.withPairing(func() string {
 			if s.instance != req.Instance {
 				return "unavailable"
 			}
-			err := s.host.Revoke(req.ID)
+			var err error
+			retirements, err = s.host.Revoke(req.ID)
 			switch {
 			case err == nil:
 				return "revoked"
@@ -108,6 +111,18 @@ func (s *service) managePairings(c stream, req request, fieldCount int) {
 				return "unavailable"
 			}
 		})
+		if len(retirements) != 0 {
+			timer := time.NewTimer(time.Until(deadline))
+			defer timer.Stop()
+			for _, retired := range retirements {
+				select {
+				case <-retired:
+				case <-timer.C:
+					// The commit may have succeeded, but retirement is unconfirmed.
+					return
+				}
+			}
+		}
 		_ = writeFrame(c, PairingRevocation{Type: req.Type, Version: wireVersion, Instance: req.Instance, ID: req.ID, Result: result})
 	}
 }

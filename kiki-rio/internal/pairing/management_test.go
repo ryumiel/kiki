@@ -69,17 +69,42 @@ func TestRevokeFencesConcurrentAdmissionAndOnlyTargetConnections(t *testing.T) {
 			t.Fatal("fixture reconnect was rejected")
 		}
 	}
+	if !active.ClaimPairingAttachment() {
+		t.Fatal("could not claim the active attachment")
+	}
 	racing, _ := managementPeer(t, host, target.ID)
 	commit := pausedRevokeCommit{host.store.backend, make(chan struct{}), make(chan struct{})}
 	host.store.backend = commit
-	revoked := make(chan error, 1)
-	go func() { revoked <- host.Revoke(target.ID) }()
+	type revocation struct {
+		retirements []<-chan struct{}
+		err         error
+	}
+	revoked := make(chan revocation, 1)
+	go func() {
+		retirements, err := host.Revoke(target.ID)
+		revoked <- revocation{retirements, err}
+	}()
 	<-commit.started
 	admitted := make(chan string, 1)
 	go func() { admitted <- host.admit(target, racing) }()
 	close(commit.resume)
-	if err := <-revoked; err != nil {
-		t.Fatal(err)
+	result := <-revoked
+	if result.err != nil || len(result.retirements) != 1 {
+		t.Fatalf("expected one retirement acknowledgement for the active peer: %v", result.err)
+	}
+	if pending.ClaimPairingAttachment() {
+		t.Fatal("revoked pending connection claimed a voice attachment")
+	}
+	select {
+	case <-result.retirements[0]:
+		t.Fatal("closing the transport signaled retirement before the voice owner retired it")
+	default:
+	}
+	active.PairingAttachmentRetired()
+	select {
+	case <-result.retirements[0]:
+	default:
+		t.Fatal("retirement acknowledgement stayed open")
 	}
 	if status := <-admitted; status != "rejected" {
 		t.Fatalf("target admitted across a completed revocation: %s", status)
@@ -114,7 +139,11 @@ func TestRevokeStorageFailureFencesOnlyUncertainTarget(t *testing.T) {
 				t.Fatal("fixture reconnect was rejected")
 			}
 			host.store.backend = trial.backend(host.store.backend)
-			requireError(t, host.Revoke(target.ID), ErrUnavailable)
+			retirements, err := host.Revoke(target.ID)
+			requireError(t, err, ErrUnavailable)
+			if len(retirements) != 0 {
+				t.Fatal("failed revocation returned retirement acknowledgements")
+			}
 			if selected.PairingRevoked() != trial.fenced || unaffected.PairingRevoked() {
 				t.Fatal("incorrect transport fence after storage failure")
 			}
