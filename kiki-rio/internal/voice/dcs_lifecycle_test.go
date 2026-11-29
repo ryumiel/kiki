@@ -20,17 +20,16 @@ import (
 )
 
 type lifecycleFixture struct {
-	route              *DCSRoute
-	selected           atomic.Int32
-	controlConnections atomic.Int32
-	seat               atomic.Bool
-	laterObservation   atomic.Bool
-	streams            chan context.CancelFunc
-	first              coreBinding
-	replacement        coreBinding
+	route            *DCSRoute
+	selected         atomic.Int32
+	seat             atomic.Bool
+	laterObservation atomic.Bool
+	streams          chan context.CancelFunc
+	first            coreBinding
+	replacement      coreBinding
 }
 
-func newLifecycleFixture(t *testing.T) *lifecycleFixture {
+func newLifecycleFixture(t *testing.T, counters ...*atomic.Int32) *lifecycleFixture {
 	t.Helper()
 	binary := os.Getenv("KIKI_RIO_TEST_CORE")
 	if binary == "" {
@@ -48,7 +47,8 @@ func newLifecycleFixture(t *testing.T) *lifecycleFixture {
 	}
 	fixture := &lifecycleFixture{first: first.Binding, replacement: second.Binding, streams: make(chan context.CancelFunc, 4)}
 	var state, control [2]*httputil.ReverseProxy
-	for i, route := range []*DCSRoute{a, b} {
+	routes := [2]*DCSRoute{a, b}
+	for i, route := range routes {
 		httpURL, _ := url.Parse(route.state)
 		wsURL, _ := url.Parse("http" + strings.TrimPrefix(route.control, "ws"))
 		state[i] = httputil.NewSingleHostReverseProxy(httpURL)
@@ -58,7 +58,10 @@ func newLifecycleFixture(t *testing.T) *lifecycleFixture {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		i := fixture.selected.Load()
 		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-			fixture.controlConnections.Add(1)
+			if len(counters) != 0 {
+				bridgeFixtureDCSControl(w, r, routes[i].control, counters[0])
+				return
+			}
 			control[i].ServeHTTP(w, r)
 			return
 		}
@@ -81,6 +84,40 @@ func newLifecycleFixture(t *testing.T) *lifecycleFixture {
 		t.Fatal(err)
 	}
 	return fixture
+}
+
+func bridgeFixtureDCSControl(w http.ResponseWriter, r *http.Request, endpoint string, toolRequests *atomic.Int32) {
+	rio, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer rio.CloseNow()
+	core, _, err := websocket.Dial(r.Context(), endpoint, nil)
+	if err != nil {
+		return
+	}
+	defer core.CloseNow()
+	go func() {
+		defer rio.CloseNow()
+		for {
+			kind, raw, err := core.Read(r.Context())
+			if err != nil || rio.Write(r.Context(), kind, raw) != nil {
+				return
+			}
+		}
+	}()
+	for {
+		kind, raw, err := rio.Read(r.Context())
+		if err != nil || core.Write(r.Context(), kind, raw) != nil {
+			return
+		}
+		var message struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(raw, &message) == nil && message.Type == "tool_request" {
+			toolRequests.Add(1)
+		}
+	}
 }
 
 func (f *lifecycleFixture) shiftSeat(response *http.Response) error {
@@ -659,11 +696,12 @@ func TestDCSRetiredSeatAfterAckRemovesUnansweredInput(t *testing.T) {
 
 func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 	scenarios := []struct {
-		name    string
-		output  []object
-		retired string
-		live    bool
-		reject  bool
+		name      string
+		output    []object
+		retired   string
+		live      bool
+		reject    bool
+		announced string
 	}{
 		{name: "empty_retired_output", output: []object{}},
 		{name: "incomplete_function", retired: "abandoned-call", output: []object{{
@@ -671,7 +709,7 @@ func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 			"call_id": "abandoned-call-id", "name": "execute_comm",
 			"arguments": "{\"intent\":\"COMMS.TANKER_REQUEST_REFUEL\",\"recipient\":",
 		}}},
-		{name: "partial_assistant_text", retired: "abandoned-text", output: []object{{
+		{name: "partial_assistant_text", retired: "abandoned-text", announced: "abandoned-text", output: []object{{
 			"id": "abandoned-text", "type": "message", "role": "assistant", "status": "incomplete",
 			"content": []object{{"type": "output_text", "text": "The abandoned request"}},
 		}}},
@@ -679,26 +717,27 @@ func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 			"id": "pilot-1", "type": "message", "role": "assistant", "status": "incomplete",
 			"content": []object{{"type": "output_text", "text": "Conflicting item"}},
 		}}},
+		{name: "omitted_announced_item", reject: true, announced: "omitted-text", output: []object{}},
 		{name: "live_current_action", live: true},
 	}
 	for _, scenario := range scenarios {
 		t.Run(scenario.name, func(t *testing.T) {
-			core := newLifecycleFixture(t)
-			var beforeAction, wantDispatches int32
+			var toolRequests atomic.Int32
+			core := newLifecycleFixture(t, &toolRequests)
+			var wantDispatches int32
 			if scenario.live {
 				wantDispatches = 1
 			}
 			defer func() {
-				if got := core.controlConnections.Load() - beforeAction; got != wantDispatches {
-					t.Errorf("Core action control connections = %d, want %d", got, wantDispatches)
+				if got := toolRequests.Load(); got != wantDispatches {
+					t.Errorf("Core tool requests = %d, want %d", got, wantDispatches)
 				} else {
-					t.Logf("Core action control connections = %d", got)
+					t.Logf("Core tool requests = %d", got)
 				}
 			}()
 			f, p, op := lifecycleVoice(t, core.route, nil)
 			first := dcsTestTurn(f, p, op, 4, 1, nil)
 			finishDCSNoTool(f, p, op, first, "completed-discussion")
-			beforeAction = core.controlConnections.Load()
 			next := dcsTestTurn(f, p, op, 6, 2, nil)
 			token := next["metadata"].(object)["turn"].(string)
 			if scenario.live {
@@ -711,6 +750,10 @@ func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 				return
 			}
 			f.provider(responseCreated("unanswered-response", token))
+			if scenario.announced != "" {
+				f.provider(object{"type": "response.output_item.done", "response_id": "unanswered-response",
+					"item": object{"id": scenario.announced, "type": "message", "role": "assistant"}})
+			}
 			f.wsBarrier()
 			select {
 			case disconnect := <-core.streams:
@@ -727,6 +770,14 @@ func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 			}
 			f.provider(object{"type": "response.done", "response": object{"id": "unrelated-response", "status": "cancelled", "output": []object{{"id": "unrelated-item", "type": "message", "role": "assistant"}}}})
 			f.provider(object{"type": "response.done", "response": object{"id": "unanswered-response", "status": "cancelled", "output": scenario.output}})
+			if scenario.name == "partial_assistant_text" {
+				// The terminal response is already settled. Its replay cannot
+				// acquire ownership of the successor's actual pilot item.
+				f.provider(object{"type": "response.done", "response": object{
+					"id": "unanswered-response", "status": "cancelled",
+					"output": []object{{"id": "pilot-3", "type": "message", "role": "assistant"}},
+				}})
+			}
 			if scenario.reject {
 				status := p.read("status")
 				if status["operation_id"] == op && status["reason"] == "core_health_changed" {

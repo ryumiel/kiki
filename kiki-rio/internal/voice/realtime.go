@@ -749,6 +749,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					fact.kind = factInvalid
 					break
 				}
+				settledResponse, settledEvent = response, create.eventID()
 				fact.retiredIDs = ids
 			}
 			if h.Type == "response.done" && create.dcsFirst && h.Response.Status != "cancelled" {
@@ -839,6 +840,7 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 	var event struct {
 		Response struct {
 			Metadata map[string]string `json:"metadata"`
+			Status   string            `json:"status"`
 			Output   []struct {
 				ID   string `json:"id"`
 				Type string `json:"type"`
@@ -860,6 +862,13 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 			return nil, errRealtime
 		}
 		ids = append(ids, item.ID)
+	}
+	if event.Response.Status == "cancelled" {
+		for id, owner := range items {
+			if owner.response == response && !slices.Contains(ids, id) {
+				return nil, errRealtime
+			}
+		}
 	}
 	return ids, nil
 }
