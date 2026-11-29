@@ -86,6 +86,10 @@ func (c realtimeCreate) eventID() string {
 	return prefix + strconv.FormatUint(c.token, 10)
 }
 
+func dcsResultItemID(token uint64) string {
+	return dcsResultItemPrefix + strconv.FormatUint(token, 10)
+}
+
 type realtimeDCSHistoryEdit struct {
 	edit historyEdit
 	ack  chan struct{}
@@ -219,7 +223,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			if err != nil {
 				return err
 			}
-			outputID := dcsResultItemPrefix + strconv.FormatUint(a.turn, 10)
+			outputID := dcsResultItemID(a.turn)
 			if err := writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.create", "item": object{
 				"type": "function_call_output", "id": outputID, "call_id": a.tool.CallID, "output": string(result),
 			}}); err != nil {

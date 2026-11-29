@@ -1460,3 +1460,89 @@ func TestDCSEndReleasesAttachmentDeliveryReference(t *testing.T) {
 		t.Fatal("attachment still retains ended DCS delivery and operation")
 	}
 }
+
+func TestDCSRejectedUnsentToolHistoryAtSeatRetirement(t *testing.T) {
+	for _, published := range []bool{false, true} {
+		name := "abandoned_followup"
+		if published {
+			name = "published_followup"
+		}
+		t.Run(name, func(t *testing.T) {
+			var toolRequests atomic.Int32
+			core := newLifecycleFixture(t, &toolRequests)
+			terminalHandled := make(chan struct{}, 1)
+			f, p, op := lifecycleVoice(t, core.route, func(c *serviceConfig) {
+
+				c.afterProviderFact = func(fact providerFact) {
+					if fact.kind == factTerminal && fact.response == "unsent-followup" {
+						terminalHandled <- struct{}{}
+					}
+				}
+			})
+			first := dcsTestTurn(f, p, op, 4, 1, nil)
+			finishDCSNoTool(f, p, op, first, "prior-discussion")
+			next := dcsTestTurn(f, p, op, 6, 2, nil)
+			const call = "unsent"
+			proposeDCSTool(f, next["metadata"].(object)["turn"].(string), call, "execute_comm",
+				`{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":42}`)
+			item := f.wsCommand("conversation.item.create")["item"].(object)
+			resultID := item["id"].(string)
+			var result object
+			if err := json.Unmarshal([]byte(item["output"].(string)), &result); err != nil ||
+				result["reason"] != "invalid_arguments" || result["trace_id"] != nil {
+				t.Fatalf("fixture did not reject the action before dispatch: %v (%v)", result, err)
+			}
+			followup := f.wsCommand("response.create")["response"].(object)
+			const response = "unsent-followup"
+			f.provider(object{"type": "response.created", "response": object{"id": response, "metadata": followup["metadata"]}})
+			if published {
+				f.provider(responsePCM(response, testPCM(48, 3)))
+				p.status(op, false, true)
+				output := p.read("output_audio")
+				f.provider(responsePartDone(response))
+				f.provider(assistantTerminalText(response, "Request was rejected."))
+				p.read("transcript")
+				p.read("output_done")
+				p.send(object{"type": "playback", "operation_id": op, "output_id": output["output_id"],
+					"state": "complete", "played_samples": 48})
+				p.status(op, false, false)
+			}
+			f.wsBarrier()
+			select {
+			case disconnect := <-core.streams:
+				core.seat.Store(true)
+				disconnect()
+			case <-f.ctx.Done():
+				t.Fatal("Core context stream unavailable")
+			}
+			status := p.read("status")
+			if status["operation_id"] != op || status["reason"] != "context_changed" {
+				t.Fatalf("seat retirement ended the discussion: %v", status)
+			}
+			if !published {
+				if stop := f.wsCommand("response.cancel"); stop["response_id"] != response {
+					t.Fatalf("unexpected follow-up cancellation: %v", stop)
+				}
+				f.provider(object{"type": "response.done", "response": object{"id": response, "status": "cancelled", "output": []object{}}})
+				waitSignal(t, f.ctx, terminalHandled)
+			}
+			if status["core"] != "ready" {
+				status = p.read("status")
+			}
+			if status["operation_id"] != op || status["core"] != "ready" {
+				t.Fatalf("seat did not resynchronize: %v", status)
+			}
+			if published {
+				assertDCSHistoryBeforeCommit(f, p, op)
+			} else {
+				assertDCSHistoryBeforeCommit(f, p, op,
+					historyEdit{kind: providerDelete, part: assistantPart{item: "pilot-2"}},
+					historyEdit{kind: providerDelete, part: assistantPart{item: "call-item-" + call}},
+					historyEdit{kind: providerDelete, part: assistantPart{item: resultID}})
+			}
+			if toolRequests.Load() != 0 {
+				t.Fatalf("rejected tool unexpectedly dispatched to Core: %d requests", toolRequests.Load())
+			}
+		})
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -232,6 +233,7 @@ type voiceOperation struct {
 type generation struct {
 	dcs                          *dcsTurn
 	dcsToolUsed                  bool
+	dcsActionItem                string
 	dcsInputItem                 string
 	dcsUnanswered                bool
 	dcsRetirement                *dcsOutputRetirement
@@ -1251,7 +1253,13 @@ func (s *voiceService) rememberRetiredDCSItem(item string) {
 
 func (g *generation) outputHistory(op *voiceOperation, items []string) *dcsOutputHistory {
 	owner := dcsOutputOwner{operation: op, peer: g.origin, epoch: g.epoch}
-	return &dcsOutputHistory{owner: owner, pilotItem: g.dcsInputItem, items: items, part: g.part, actionSent: g.dcs.dispatch.started()}
+	actionSent := g.dcs.dispatch.started()
+	if !actionSent && g.dcsActionItem != "" && g.dcs.resultDispatch.started() {
+		// A rejected action may have a written provider result without any
+		// Core send. Retire that pair if the follow-up is abandoned.
+		items = slices.Concat(items, []string{g.dcsActionItem, dcsResultItemID(g.token)})
+	}
+	return &dcsOutputHistory{owner: owner, pilotItem: g.dcsInputItem, items: items, part: g.part, actionSent: actionSent}
 }
 
 func (s *voiceService) finishDCSRetirement(g *generation, items []string) {
@@ -1457,6 +1465,9 @@ func (s *voiceService) onProvider(f providerFact) {
 			return
 		}
 		g.dcsToolUsed = true
+		if !f.tool.readOnly() {
+			g.dcsActionItem = f.tool.ItemID
+		}
 		g.response = ""
 		g.createDispatch = &providerDispatch{}
 		op := s.operation
