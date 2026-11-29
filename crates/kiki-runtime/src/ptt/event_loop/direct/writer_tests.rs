@@ -260,6 +260,68 @@ async fn writer_closes_before_more_bytes_of_its_retired_partial_media() {
 }
 
 #[tokio::test]
+async fn writer_finishes_committed_interruption_line_before_reading_output_abort() {
+    for aborted_output in [1, 9] {
+        let mut fixture = WriterFixture::connect().await;
+        let peer = &mut fixture.peer;
+        let audio = json!({"type":"output_audio","operation_id":OPERATION,"output_id":1,
+        "start_sample":0,"pcm_base64":encode_pcm(&[321])});
+        peer.attachment
+            .receive(peer.sink.as_ref(), 1, &audio)
+            .unwrap();
+        let press = fixture.queue_press().await;
+        let peer = &mut fixture.peer;
+        peer.attachment.interrupt_output(peer.sink.as_ref());
+        let start = peer.attachment.outgoing_front().unwrap().clone();
+        assert_eq!(start["interruption"]["output_id"], 1);
+        let expected = Framed::encode_line(&start).unwrap();
+        let mut submitted = fixture.send_prefix("utterance_start", 1).await;
+
+        let abort = json!({"type":"output_abort","operation_id":OPERATION,
+        "output_id":aborted_output,"reason":"cancelled"});
+        fixture
+            .receiver
+            .get_mut()
+            .write_all(&Framed::encode_line(&abort).unwrap())
+            .await
+            .unwrap();
+        assert!(matches!(
+            timeout(WAIT, Peer::next(Some(&mut fixture.peer)))
+                .await
+                .unwrap(),
+            SocketStep::Write(Ok(()))
+        ));
+        fixture.flush().await;
+        timeout(WAIT, fixture.receiver.read_until(b'\n', &mut submitted))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(submitted, expected);
+
+        let peer = &mut fixture.peer;
+        let abort = timeout(WAIT, peer.socket.read()).await.unwrap().unwrap();
+        peer.attachment
+            .receive(peer.sink.as_ref(), 1, &abort)
+            .unwrap();
+        assert_eq!(peer.attachment.pending_identity().unwrap().1, 1);
+        fixture.force_release(&press).await;
+        fixture.peer.reap(&fixture.epochs).unwrap();
+        let busy = json!({"type":"reply","request_id":start["request_id"],"result":"busy",
+        "operation_id":OPERATION,"reason":"media_active"});
+        fixture
+            .peer
+            .attachment
+            .receive(fixture.peer.sink.as_ref(), 1, &busy)
+            .unwrap();
+        fixture.queue_press().await;
+        fixture.flush().await;
+        let next = fixture.read_frame().await;
+        assert_eq!(next["utterance_id"], 2);
+        assert_eq!(next["interruption"], json!({"kind":"none"}));
+    }
+}
+
+#[tokio::test]
 async fn end_closes_a_partial_playback_report_and_retains_the_exact_target() {
     let mut fixture = WriterFixture::connect().await;
     let peer = &mut fixture.peer;

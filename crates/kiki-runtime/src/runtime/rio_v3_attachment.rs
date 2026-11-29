@@ -120,6 +120,19 @@ struct Capture {
     discarded: bool,
 }
 
+struct Interruption {
+    operation: String,
+    output: u32,
+    played_samples: Option<u64>,
+    request: Option<(u32, u32)>,
+}
+
+impl Interruption {
+    fn belongs_to(&self, capture: &Capture) -> bool {
+        self.operation == capture.operation && self.request == Some((capture.id, capture.request))
+    }
+}
+
 #[cfg(any(test, all(windows, feature = "audio-hardware")))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum EndTarget {
@@ -142,7 +155,7 @@ pub(crate) struct Attachment {
     ending: bool,
     outgoing: Vec<Value>,
     output: Option<Output>,
-    interruption: Option<Value>,
+    interruption: Option<Interruption>,
     retired: std::collections::HashSet<(String, u32)>,
     #[cfg(test)]
     end_after_reconnect: bool,
@@ -325,7 +338,29 @@ impl Attachment {
         let request = self.request();
         let p = self.pending.as_mut().unwrap();
         p.request = request;
-        self.outgoing.push(json!({"type":"utterance_start","request_id":request,"operation_id":p.operation,"utterance_id":p.id,"interruption":self.interruption.take().unwrap_or_else(|| json!({"kind":"none"})),"context":p.press.context}));
+        let interruption = self
+            .interruption
+            .as_mut()
+            .filter(|report| {
+                report.operation == p.operation
+                    && report.request.is_none()
+                    && p.press.context.get("recipient_class").is_none()
+            })
+            .map(|report| {
+                report.request = Some((p.id, request));
+                match report.played_samples {
+                    Some(samples) => json!({"kind":"position_estimated", "output_id":report.output, "played_samples":samples}),
+                    None => json!({"kind":"position_unavailable", "output_id":report.output}),
+                }
+            })
+            .unwrap_or_else(|| json!({"kind":"none"}));
+        self.outgoing.push(json!({"type":"utterance_start","request_id":request,"operation_id":p.operation,"utterance_id":p.id,"interruption":interruption,"context":p.press.context}));
+    }
+
+    fn start_is_queued(&self, request: u32) -> bool {
+        self.outgoing
+            .iter()
+            .any(|m| m["type"] == "utterance_start" && m["request_id"] == request)
     }
     pub(crate) fn capture(&mut self, press: &Press, samples: &[i16]) {
         let Some(p) = &mut self.pending else {
@@ -364,10 +399,16 @@ impl Attachment {
             return;
         };
         let (operation, id, request, admitted) = (p.operation.clone(), p.id, p.request, p.admitted);
-        let unsent = self
-            .outgoing
-            .iter()
-            .any(|m| m["type"] == "utterance_start" && m["request_id"] == request);
+        let unsent = self.start_is_queued(request);
+        if unsent {
+            if let Some(report) = self
+                .interruption
+                .as_mut()
+                .filter(|report| report.belongs_to(p))
+            {
+                report.request = None;
+            }
+        }
         self.outgoing.retain(|m| {
             !(m["operation_id"] == operation
                 && m["utterance_id"] == id
@@ -413,6 +454,15 @@ impl Attachment {
         };
         if p.request != request {
             return;
+        }
+        if self
+            .interruption
+            .as_ref()
+            .is_some_and(|report| report.belongs_to(p))
+        {
+            // Once Rio receives a report, even a rejection can follow correction.
+            // Do not attach that report to another request.
+            self.interruption = None;
         }
         if !ok {
             self.pending = None;
@@ -1347,20 +1397,19 @@ impl Attachment {
         let output = self.output.take().unwrap();
         sink.release(output.owner);
         self.retired.insert((output.operation.clone(), output.id));
-        self.interruption = if self.ending || !output.report_interruption {
-            None
-        } else {
-            Some(match terminal.checkpoint {
-                Some(n)
-                    if n <= output.next_sample as u64
-                        && output.interruption_route.is_some()
-                        && output.interruption_route == trusted_output_route(sink) =>
-                {
-                    json!({"kind":"position_estimated","output_id":output.id,"played_samples":n})
-                }
-                _ => json!({"kind":"position_unavailable","output_id":output.id}),
-            })
-        };
+        if !self.ending && output.report_interruption {
+            let played_samples = terminal.checkpoint.filter(|n| {
+                *n <= output.next_sample as u64
+                    && output.interruption_route.is_some()
+                    && output.interruption_route == trusted_output_route(sink)
+            });
+            self.interruption = Some(Interruption {
+                operation: output.operation,
+                output: output.id,
+                played_samples,
+                request: None,
+            });
+        }
         if !self.ending {
             if self
                 .pending
@@ -1373,6 +1422,32 @@ impl Attachment {
             }
         }
         true
+    }
+
+    fn abort_output(&mut self, sink: &dyn super::AudioPlaybackSink, operation: &str, id: u32) {
+        if let Some(report) = self
+            .interruption
+            .take_if(|report| report.operation == operation && report.output == id)
+        {
+            if let Some(pending) = self.pending.as_ref().filter(|pending| {
+                report.belongs_to(pending) && self.start_is_queued(pending.request)
+            }) {
+                // The ordered reader does not deliver an abort while a line is partial.
+                let press = pending.press.clone();
+                self.cancel(&press);
+            }
+        }
+        if let Some(output) = self
+            .output
+            .as_mut()
+            .filter(|output| output.operation == operation && output.id == id)
+        {
+            output.report_interruption = false;
+            if !output.retiring {
+                output.retiring = true;
+                sink.abort(output.owner, super::AudioAbortReason::Incomplete);
+            }
+        }
     }
     #[cfg(test)]
     pub(crate) fn observe_drain(
@@ -1617,9 +1692,7 @@ impl Attachment {
                 let request = number("request_id")?;
                 let ok = message["result"].as_str().ok_or("missing result")? == "ok";
                 if let Some(pending) = self.pending.as_ref().filter(|p| p.request == request) {
-                    let unsent = self.outgoing.iter().any(|frame| {
-                        frame["type"] == "utterance_start" && frame["request_id"] == request
-                    });
+                    let unsent = self.start_is_queued(request);
                     if unsent
                         || (ok && message["operation_id"].as_str() != Some(&pending.operation))
                     {
@@ -1686,14 +1759,7 @@ impl Attachment {
                 let operation = message["operation_id"]
                     .as_str()
                     .ok_or("invalid operation")?;
-                let id = number("output_id")?;
-                if let Some(o) = &mut self.output {
-                    if o.operation == operation && o.id == id && !o.retiring {
-                        o.report_interruption = false;
-                        o.retiring = true;
-                        sink.abort(o.owner, super::AudioAbortReason::Incomplete);
-                    }
-                }
+                self.abort_output(sink, operation, number("output_id")?);
             }
             "input_aborted" => {
                 let op = message["operation_id"].as_str().unwrap();

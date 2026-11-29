@@ -1366,6 +1366,8 @@ impl Peer {
             SocketStep::Read(message) => {
                 let message = message?;
                 let previous = self.attachment.operation().map(str::to_owned);
+                let pending_at_output_abort = message["type"] == "output_abort"
+                    && self.attachment.pending_identity().is_some();
                 self.attachment
                     .receive(self.sink.as_ref(), self.attachment.generation(), &message)
                     .map_err(io::Error::other)?;
@@ -1376,9 +1378,11 @@ impl Peer {
                     self.operation_floor = ctx.ptt_handler.latest_direct_epoch();
                     self.held_grant = None;
                 }
-                if self.lease.as_ref().is_some_and(|lease| {
-                    self.attachment.operation() != Some(lease.operation.as_str())
-                }) {
+                if (pending_at_output_abort && self.attachment.pending_identity().is_none())
+                    || self.lease.as_ref().is_some_and(|lease| {
+                        self.attachment.operation() != Some(lease.operation.as_str())
+                    })
+                {
                     self.capture = None;
                     self.lease = None;
                 }

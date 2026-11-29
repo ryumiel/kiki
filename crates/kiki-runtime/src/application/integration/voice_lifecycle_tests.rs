@@ -149,6 +149,7 @@ struct Fixture {
     commands: mpsc::Sender<DirectTestCommand>,
     allow_edges: watch::Sender<bool>,
     allow_media: watch::Sender<bool>,
+    allow_admission: watch::Sender<bool>,
     observations: mpsc::UnboundedReceiver<Value>,
     device: Arc<OutputDevice>,
     legacy: TcpListener,
@@ -182,6 +183,7 @@ impl Fixture {
         let (_allow, allowed) = watch::channel(true);
         let (allow_edges, edges_allowed) = watch::channel(true);
         let (allow_media, media_allowed) = watch::channel(true);
+        let (allow_admission, admission_allowed) = watch::channel(true);
         let device = Arc::new(OutputDevice::default());
         let playback = playback.unwrap_or_else(|| {
             let drain_device = device.clone();
@@ -206,7 +208,7 @@ impl Fixture {
                         allow_media: media_allowed,
                         allow_edges: edges_allowed,
                         allow_packets: allowed.clone(),
-                        allow_admission: allowed.clone(),
+                        allow_admission: admission_allowed,
                         fallback_requests: Mutex::new(None),
                         fallback_url: legacy_url.clone(),
                         bridge_url: Some(legacy_url),
@@ -235,6 +237,7 @@ impl Fixture {
             commands,
             allow_edges,
             allow_media,
+            allow_admission,
             observations,
             device,
             legacy,
@@ -1050,6 +1053,160 @@ async fn guarded_integration_interruption_cannot_follow_another_operation() {
         drop(wiring);
         fixture.finish().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_preserves_interruption_until_direct_admission() {
+    let mut fixture = Fixture::start().await;
+    let mut peer = fixture.connect(Some(A), 1, "interruption_open").await;
+    let wiring = fixture.app.wiring().unwrap();
+    setup_jester_world(&wiring.world_model).await;
+    let mut pcm = wiring
+        .audio_capture
+        .start_with_direct_test_callback()
+        .unwrap();
+    let handler = &wiring.ptt_handler;
+    let tx4 = bind_direct_tx4(handler);
+    let tx1 = bind_radio(handler);
+
+    output(&mut peer, 1, 321, 480).await;
+    output_done(&mut peer, 1, 480).await;
+    until(|| {
+        fixture
+            .device
+            .owners
+            .lock()
+            .get(&1)
+            .is_some_and(|owner| owner.done)
+    })
+    .await;
+    fixture.allow_admission.send_replace(false);
+    handler.on_joystick_button_down(&tx4).unwrap();
+    let skipped_request = fixture
+        .observe(|value| value["test_admission_request"].is_number())
+        .await["test_admission_request"]
+        .clone();
+    assert!(!fixture.device.has_output(1));
+    handler.release_all();
+    fixture.allow_admission.send_replace(true);
+    quiet(&mut peer).await;
+
+    let snapshot = wiring.world_model.read().await;
+    handler.on_joystick_button_down(&tx1).unwrap();
+    drop(snapshot);
+    let epoch = handler.latest_direct_epoch();
+    fixture
+        .observe(|value| value["test_edge_epoch"] == epoch)
+        .await;
+    assert!(fixture.local_events.events().iter().any(|(_, value)| {
+        value["kind"] == "ptt_session_begin" && value["session_id"].is_string()
+    }));
+    pcm(&[0.25; 4_800]);
+    handler.on_joystick_button_up(&tx1);
+    pcm(&[]);
+    let fallback = next(&mut peer).await;
+    assert_ne!(fallback["request_id"], skipped_request);
+    assert_eq!(fallback["context"], json!({"recipient_class":"Jester"}));
+    assert_eq!(fallback["interruption"], json!({"kind":"none"}));
+    send(
+        &mut peer,
+        json!({"type":"reply","request_id":fallback["request_id"],
+        "result":"busy","operation_id":A,"reason":"media_active"}),
+    )
+    .await;
+    fixture
+        .observe(|value| value["reason"] == "media_active")
+        .await;
+    quiet(&mut peer).await;
+
+    fixture.allow_admission.send_replace(false);
+    handler.on_joystick_button_down(&tx4).unwrap();
+    fixture
+        .observe(|value| {
+            value["test_admission_request"].is_number()
+                && value["test_admission_request"] != skipped_request
+        })
+        .await;
+    send(
+        &mut peer,
+        json!({"type":"output_abort","operation_id":A,"output_id":9,"reason":"cancelled"}),
+    )
+    .await;
+    fixture
+        .observe(|value| value["type"] == "output_abort" && value["output_id"] == 9)
+        .await;
+    fixture.allow_admission.send_replace(true);
+    let direct = next(&mut peer).await;
+    assert_eq!(
+        direct["interruption"],
+        json!({"kind":"position_unavailable","output_id":1})
+    );
+    handler.release_all();
+    grant(&mut peer, A, &direct).await;
+    let abort = next(&mut peer).await;
+    assert_eq!(abort["type"], "input_abort");
+    assert_eq!(abort["utterance_id"], direct["utterance_id"]);
+    quiet(&mut peer).await;
+    drop(wiring);
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_output_abort_cancels_unwritten_interruption() {
+    let mut fixture = Fixture::start().await;
+    let mut peer = fixture.connect(Some(A), 1, "output_abort_open").await;
+    let wiring = fixture.app.wiring().unwrap();
+    let mut pcm = wiring
+        .audio_capture
+        .start_with_direct_test_callback()
+        .unwrap();
+    let handler = &wiring.ptt_handler;
+    let tx4 = bind_direct_tx4(handler);
+
+    output(&mut peer, 1, 322, 480).await;
+    output_done(&mut peer, 1, 480).await;
+    until(|| {
+        fixture
+            .device
+            .owners
+            .lock()
+            .get(&1)
+            .is_some_and(|owner| owner.done)
+    })
+    .await;
+    fixture.allow_admission.send_replace(false);
+    handler.on_joystick_button_down(&tx4).unwrap();
+    fixture
+        .observe(|value| value["test_admission_request"].is_number())
+        .await;
+    assert!(!fixture.device.has_output(1));
+    send(
+        &mut peer,
+        json!({"type":"output_abort","operation_id":A,"output_id":1,"reason":"cancelled"}),
+    )
+    .await;
+    fixture
+        .observe(|value| value["type"] == "output_abort" && value["output_id"] == 1)
+        .await;
+    fixture.allow_admission.send_replace(true);
+    quiet(&mut peer).await;
+    handler.on_joystick_button_up(&tx4);
+    pcm(&[]);
+    handler.on_joystick_button_down(&tx4).unwrap();
+    let next_direct = next(&mut peer).await;
+    assert_eq!(next_direct["interruption"], json!({"kind":"none"}));
+    grant(&mut peer, A, &next_direct).await;
+    pcm(&[0.25; 480]);
+    handler.on_joystick_button_up(&tx4);
+    pcm(&[]);
+    complete_input(
+        &mut peer,
+        next_direct["utterance_id"].as_u64().unwrap() as u32,
+    )
+    .await;
+    quiet(&mut peer).await;
+    drop(wiring);
+    fixture.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
