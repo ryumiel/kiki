@@ -924,22 +924,13 @@ struct LocalCapture {
 
 impl LocalCapture {
     fn consume(&mut self, packet: Packet, format: Option<(u64, u32, u16)>) -> bool {
-        self.consume_audio(packet, format, |_| true)
-    }
-
-    fn consume_audio(
-        &mut self,
-        packet: Packet,
-        format: Option<(u64, u32, u16)>,
-        mut emit: impl FnMut(&[i16]) -> bool,
-    ) -> bool {
         let pcm = &mut self.pcm;
         self.tagged.consume(packet, format, |samples| {
             if pcm.len().saturating_add(samples.len()) > MAX_UTTERANCE_SAMPLES {
                 return false;
             }
             pcm.extend_from_slice(samples);
-            emit(samples)
+            true
         })
     }
 }
@@ -947,6 +938,7 @@ impl LocalCapture {
 struct RadioCapture {
     capture: LocalCapture,
     resampler_16k: ResamplerState,
+    recognition_offset_24k: usize,
     session: String,
     route: Option<(u64, String)>,
     slot: PttTxSlot,
@@ -969,12 +961,31 @@ impl RadioCapture {
         if epochs.faulted(epoch) || self.release_requested {
             return;
         }
-        let resampler = &mut self.resampler_16k;
-        if !self.capture.consume_audio(packet, format, |pcm| {
-            !speech_active
-                || pcm.is_empty()
-                || sink.offer_tagged_local_audio(&resample_24k_to_16k_stateful(resampler, pcm))
-        }) {
+        if !self.capture.consume(packet, format) {
+            epochs.publish_retirement(epoch);
+            return;
+        }
+        let pcm = &self.capture.pcm;
+        if !speech_active {
+            self.recognition_offset_24k = pcm.len();
+            self.resampler_16k.reset();
+            return;
+        }
+        let waiting = &pcm[self.recognition_offset_24k..];
+        // The 3:2 converter retains filter history but starts at phase zero
+        // on every call. Hold an incomplete group for the next batch or Finish.
+        let ready = if self.capture.tagged.finished {
+            waiting.len()
+        } else {
+            waiting.len() / 3 * 3
+        };
+        if ready == 0 {
+            return;
+        }
+        let converted = resample_24k_to_16k_stateful(&mut self.resampler_16k, &waiting[..ready]);
+        if sink.offer_tagged_local_audio(&converted) {
+            self.recognition_offset_24k += ready;
+        } else {
             epochs.publish_retirement(epoch);
         }
     }
@@ -1026,6 +1037,7 @@ async fn begin_tagged_radio(
             pcm: Vec::new(),
         },
         resampler_16k: ResamplerState::new(),
+        recognition_offset_24k: 0,
         session: session.session_state.session_id.clone(),
         route,
         slot: edge.slot,

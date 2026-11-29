@@ -437,6 +437,16 @@ fn tagged_48k_reference(mono: &[f32]) -> Vec<i16> {
         .collect()
 }
 
+fn tagged_48k_marker_input(frames: usize) -> (Vec<f32>, Vec<i16>) {
+    let mut signal = vec![0.0; frames];
+    signal[0] = 0.75;
+    signal[frames / 2] = -0.625;
+    signal[frames - 1] = 0.875;
+    let stereo = signal.iter().flat_map(|&sample| [sample, 0.0]).collect();
+    let mono: Vec<_> = signal.iter().map(|sample| sample * 0.5).collect();
+    (stereo, tagged_48k_reference(&mono))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guarded_integration_tagged_48k_capture_preserves_resampler_tail() {
     let mut fixture = Fixture::start().await;
@@ -454,13 +464,7 @@ async fn guarded_integration_tagged_48k_capture_preserves_resampler_tail() {
         .enumerate()
     {
         let id = (index + 1) as u32;
-        let mut signal = vec![0.0; frames];
-        signal[0] = 0.75;
-        signal[frames / 2] = -0.625;
-        signal[frames - 1] = 0.875;
-        let stereo: Vec<_> = signal.iter().flat_map(|&sample| [sample, 0.0]).collect();
-        let mono: Vec<_> = signal.iter().map(|sample| sample * 0.5).collect();
-        let expected = tagged_48k_reference(&mono);
+        let (stereo, expected) = tagged_48k_marker_input(frames);
         let output_mid = frames / 4;
         for region in [
             &expected[..8],
@@ -502,6 +506,64 @@ async fn guarded_integration_tagged_48k_capture_preserves_resampler_tail() {
             .status(&mut peer, Some(A), id + 1, "capture_turn_idle")
             .await;
     }
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_tagged_48k_radio_keeps_recognition_phase() {
+    let (heard, mut audio) = mpsc::unbounded_channel();
+    let backend = IntentReturningBackend::new(kiki_speech::RecognitionOutcome::Intent {
+        id: "JESTER.RADAR_TWS".into(),
+        confidence: 1.0,
+        raw_text: "track while scan".into(),
+    })
+    .observe_audio(heard);
+    let mut fixture = Fixture::start_with_backend(Box::new(backend)).await;
+    let mut peer = fixture.connect(Some(A), 1, "radio_capture_connected").await;
+    let wiring = fixture.app.wiring().unwrap();
+    setup_jester_world(&wiring.world_model).await;
+    let (mut capture, _) = wiring
+        .audio_capture
+        .start_with_direct_test_format(48_000, 2)
+        .unwrap();
+    let handler = &wiring.ptt_handler;
+    let tx1 = bind_radio(handler);
+
+    for (index, frames) in [480, 639].into_iter().enumerate() {
+        let (stereo, source) = tagged_48k_marker_input(frames);
+        let expected = kiki_speech::resampler::resample_24k_to_16k(&source);
+        handler.on_joystick_button_down(&tx1).unwrap();
+        let epoch = handler.latest_direct_epoch();
+        fixture
+            .observe(|value| value["test_edge_epoch"] == epoch)
+            .await;
+        assert!(wiring.speech_handle.is_session_active());
+        for callback in stereo.chunks(202) {
+            capture(callback);
+        }
+        handler.on_joystick_button_up(&tx1);
+        capture(&[]);
+
+        until(|| {
+            fixture
+                .local_events
+                .events()
+                .iter()
+                .filter(|(_, event)| {
+                    event["kind"] == "ptt_session_end" && event["timed_out"] == false
+                })
+                .count()
+                > index
+        })
+        .await;
+        let mut received = Vec::new();
+        while let Ok(chunk) = audio.try_recv() {
+            received.extend(chunk);
+        }
+        assert_eq!(received.len(), expected.len(), "{frames} source frames");
+        assert_eq!(received, expected, "{frames} source frames");
+    }
+    quiet(&mut peer).await;
     fixture.finish().await;
 }
 
