@@ -686,6 +686,9 @@ func (s *voiceService) revoke(p *voiceAttachment, ending bool) error {
 	if s.current != p {
 		return net.ErrClosed
 	}
+	if !ending {
+		s.prepareDCSOutputRetirement(p)
+	}
 	return s.revokeDelivery(p)
 }
 

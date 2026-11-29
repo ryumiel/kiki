@@ -1157,12 +1157,11 @@ func TestDCSSeatCrossesAttachmentWriter(t *testing.T) {
 }
 
 func TestDCSRetiredHistoryStaysWithAttachmentOperation(t *testing.T) {
-	for _, saturated := range []bool{false, true} {
-		name := "replacement_operation"
-		if saturated {
-			name = "saturated_writer_reconnect"
-		}
+	for _, name := range []string{"replacement_operation", "old_registered_fence", "saturated_writer_reconnect", "media_not_ready_before_seat_change"} {
 		t.Run(name, func(t *testing.T) {
+			saturated := name == "saturated_writer_reconnect"
+			priorRetirement := name == "old_registered_fence"
+			mediaLost := name == "media_not_ready_before_seat_change"
 			core := newLifecycleFixture(t)
 			entered, release := make(chan struct{}), make(chan struct{})
 			free := sync.OnceFunc(func() { close(release) })
@@ -1178,7 +1177,9 @@ func TestDCSRetiredHistoryStaysWithAttachmentOperation(t *testing.T) {
 				c.observeOutputCompletion = func(state *deliveryState) { completions <- state }
 				c.afterDCSRetirement = func() { retired <- struct{}{} }
 				c.afterVoiceCommand = func(cmd command) {
-					if cmd.kind == "end" || cmd.kind == "playback" || cmd.kind == "start" && cmd.num("request_id") == 9 {
+					if cmd.kind == "end" || cmd.kind == "playback" ||
+						cmd.kind == "start" && cmd.num("request_id") == 9 ||
+						cmd.kind == "media_ready" && cmd.num("request_id") == 22 {
 						commands <- cmd
 					}
 				}
@@ -1207,7 +1208,8 @@ func TestDCSRetiredHistoryStaysWithAttachmentOperation(t *testing.T) {
 			case <-f.ctx.Done():
 				t.Fatal("initial Core context stream unavailable")
 			}
-			if saturated {
+			switch {
+			case saturated:
 				for i := 0; i < deliveryQueueSize-1; i++ {
 					p.send(object{"type": "playback", "operation_id": op, "output_id": output["output_id"],
 						"state": "playing", "played_samples": 0})
@@ -1216,7 +1218,17 @@ func TestDCSRetiredHistoryStaysWithAttachmentOperation(t *testing.T) {
 				core.seat.Store(true)
 				// Interrupt the stream observed at Start, before a future reconnect.
 				disconnectActive()
-			} else {
+			case mediaLost:
+				p.send(object{"type": "media_ready", "request_id": 22, "ready": false})
+				awaitTestValue(t, f.ctx, commands)
+				core.seat.Store(true)
+				disconnectActive()
+			default:
+				if priorRetirement {
+					core.seat.Store(true)
+					disconnectActive()
+					waitSignal(t, f.ctx, retired)
+				}
 				p.send(object{"type": "end", "request_id": 8, "operation_id": op})
 				awaitTestValue(t, f.ctx, commands)
 				oldOp, oldCommands := op, f.commands
@@ -1224,6 +1236,12 @@ func TestDCSRetiredHistoryStaysWithAttachmentOperation(t *testing.T) {
 				awaitTestValue(t, f.ctx, commands)
 				free()
 				p.read("output_audio")
+				if priorRetirement {
+					p.read("output_abort")
+					if status := p.read("status"); status["operation_id"] != oldOp || status["reason"] != "context_changed" {
+						t.Fatalf("old operation never entered DCS retirement: %v", status)
+					}
+				}
 				p.reply(8)
 				p.status(nil, false, false)
 				op = p.reply(9)["operation_id"]
@@ -1244,8 +1262,13 @@ func TestDCSRetiredHistoryStaysWithAttachmentOperation(t *testing.T) {
 				// The new provider independently issues the same pilot ID.
 				current := dcsTestTurn(f, p, op, 10, 2, nil)
 				finishDCSNoTool(f, p, op, current, "overlapping-pilot-id")
+				if priorRetirement {
+					current := dcsTestTurn(f, p, op, 12, 3, nil)
+					finishDCSNoTool(f, p, op, current, "clean-following-turn")
+					return
+				}
 			}
-			if !saturated {
+			if !saturated && !mediaLost {
 				select {
 				case disconnect := <-core.streams:
 					core.seat.Store(true)
@@ -1263,11 +1286,24 @@ func TestDCSRetiredHistoryStaysWithAttachmentOperation(t *testing.T) {
 				assertCancelledItemsBeforeCommit(f, p, op, "pilot-2", "assistant-"+response)
 				return
 			}
+			if mediaLost {
+				free()
+				p.read("output_audio")
+				p.reply(22)
+				p.status(op, false, false)
+			}
 			if changed := p.read("status"); changed["operation_id"] != op || changed["reason"] != "context_changed" {
 				t.Fatalf("replacement operation ended at seat change: %v", changed)
 			}
 			if ready := p.read("status"); ready["operation_id"] != op || ready["core"] != "ready" {
 				t.Fatalf("replacement operation did not recover Core: %v", ready)
+			}
+			if mediaLost {
+				p.send(object{"type": "media_ready", "request_id": 23, "ready": true})
+				p.reply(23)
+				p.status(op, false, false)
+				assertCancelledItemsBeforeCommit(f, p, op, "pilot-2", "assistant-"+response)
+				return
 			}
 			current := dcsTestTurn(f, p, op, 12, 3, nil)
 			finishDCSNoTool(f, p, op, current, "new-operation")
