@@ -5,7 +5,7 @@ pub(super) mod context;
 #[cfg(all(windows, feature = "audio-hardware"))]
 mod direct;
 mod feedback;
-#[cfg(all(feature = "audio-hardware", any(windows, test)))]
+#[cfg(all(feature = "audio-hardware", windows))]
 mod local_start;
 mod press;
 mod release;
@@ -55,8 +55,6 @@ use super::feedback_event::PttFeedbackEvent;
 use super::{PttEvent, PttHandler, PttTxSlot};
 
 pub struct PttEventLoopContext {
-    #[cfg(all(test, feature = "audio-hardware"))]
-    pub(crate) fixture_input: Option<Arc<TokioMutex<fixture_input::InputFixture>>>,
     pub ptt_handler: Arc<PttHandler>,
     pub bridge_client: Arc<TokioMutex<BridgeClient>>,
     pub audio_capture: Arc<dyn AudioSource>,
@@ -112,79 +110,11 @@ async fn run_loop(
             let mut event = rx.recv().await?;
             let recv_wait = recv_started_at.elapsed();
             let mut drained = 0u32;
-            #[cfg(all(test, feature = "audio-hardware"))]
-            let fixture_enabled = ctx.fixture_input.is_some();
-            #[cfg(not(all(test, feature = "audio-hardware")))]
-            let fixture_enabled = false;
-            if !fixture_enabled {
-                while let Ok(next) = rx.try_recv() {
-                    event = next;
-                    drained = drained.saturating_add(1);
-                }
+            while let Ok(next) = rx.try_recv() {
+                event = next;
+                drained = drained.saturating_add(1);
             }
             Some((event, drained, recv_wait))
-        };
-        #[cfg(all(test, feature = "audio-hardware"))]
-        let next = async {
-            tokio::pin!(next);
-            loop {
-                if let Some(fixture) = &ctx.fixture_input {
-                    let fixture_input::SelectSources {
-                        peer,
-                        batches,
-                        deadline,
-                        end,
-                        drain,
-                        reconnect,
-                        recognition,
-                    } = fixture.lock().await.sources();
-                    let accepted_edge = { fixture.lock().await.edges.try_recv() };
-                    if let Ok(edge) = accepted_edge {
-                        let event = if edge.release || edge.forced {
-                            PttEvent::Released(edge.slot)
-                        } else {
-                            PttEvent::Pressed(edge.slot)
-                        };
-                        fixture.lock().await.ready_edge = Some(edge);
-                        return Some((event, 0, std::time::Duration::ZERO));
-                    }
-                    tokio::select! {
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(1)) => {
-                            let mut fixture = fixture.lock().await;
-                            fixture.flush().await;
-                            fixture.drain_owned_backlog().await;
-                            fixture.replay_peer().await;
-                        }
-                        _ = async { ptt_events.lock().await.recv().await } => {}
-                        message = async { match peer { Some(rx) => rx.lock().await.recv().await, None => std::future::pending().await } } => {
-                            fixture.lock().await.on_peer(message).await;
-                        }
-                        batch = async { match batches { Some(rx) => rx.lock().await.recv().await, None => std::future::pending().await } } => {
-                            fixture.lock().await.on_batch(batch).await;
-                        }
-                        _ = async { match deadline { Some(deadline) => tokio::time::sleep_until(deadline).await, None => std::future::pending().await } } => {
-                            fixture.lock().await.on_finish_timeout().await;
-                        }
-                        command = async { match end { Some(rx) => rx.lock().await.recv().await, None => std::future::pending().await } } => {
-                            if command.is_some() { fixture.lock().await.end().await; }
-                            else { fixture.lock().await.end_rx = None; }
-                        }
-                        command = async { match drain { Some(rx) => rx.lock().await.recv().await, None => std::future::pending().await } } => {
-                            if command.is_some() { fixture.lock().await.observe_device_drain().await; }
-                            else { fixture.lock().await.drain_rx = None; }
-                        }
-                        address = async { match reconnect { Some(rx) => rx.lock().await.recv().await, None => std::future::pending().await } } => {
-                            if let Some(address) = address { fixture.lock().await.reconnect(address).await; }
-                            else { fixture.lock().await.reconnect_rx = None; }
-                        }
-                        result = async { recognition.lock().await.recv().await } => {
-                            fixture.lock().await.on_start_result(ctx.ptt_handler.as_ref(), result).await;
-                        }
-                    }
-                } else {
-                    return next.await;
-                }
-            }
         };
         let next = if let Some((_, shutdown)) = &mut headless {
             tokio::select! {
@@ -232,10 +162,6 @@ async fn run_loop(
         } else {
             dispatch.await;
         }
-        #[cfg(all(test, feature = "audio-hardware"))]
-        if let Some(fixture) = &ctx.fixture_input {
-            fixture.lock().await.replay_peer().await;
-        }
     }
 
     if headless.is_none() && desktop.is_none() {
@@ -261,12 +187,6 @@ async fn dispatch_event(
     state: &mut PttMutableState,
     admission: Option<&HeadlessAdmission>,
 ) {
-    #[cfg(all(test, feature = "audio-hardware"))]
-    if let Some(fixture) = &ctx.fixture_input {
-        if fixture.lock().await.handle(ctx, &event).await {
-            return;
-        }
-    }
     match event {
         PttEvent::Pressed(channel) => {
             if let Some(gate) = admission {
@@ -299,6 +219,3 @@ mod integration_tests;
 
 #[cfg(test)]
 mod test_support;
-
-#[cfg(all(test, feature = "audio-hardware"))]
-mod fixture_input;

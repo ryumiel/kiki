@@ -113,16 +113,7 @@ pub(crate) async fn handle_released(
     }
 
     let remaining_samples = {
-        #[cfg(all(test, feature = "audio-hardware"))]
-        if let Some(fixture) = &ctx.fixture_input {
-            fixture.lock().await.stop_local_capture().await;
-        }
-        #[cfg(all(test, feature = "audio-hardware"))]
-        let fixture_local = ctx.fixture_input.is_some();
-        #[cfg(not(all(test, feature = "audio-hardware")))]
-        let fixture_local = false;
-
-        if state.local_only || fixture_local {
+        if state.local_only {
             state.stop_local_capture().await;
             ctx.audio_capture.on_ptt_release()
         } else {
@@ -204,18 +195,6 @@ pub(crate) async fn handle_released(
             Some(result) => result,
             None => ctx.speech_handle.release().await,
         };
-        #[cfg(all(test, feature = "audio-hardware"))]
-        if let Some(fixture) = &ctx.fixture_input {
-            fixture
-                .lock()
-                .await
-                .local_result(
-                    ctx.ptt_handler.as_ref(),
-                    &result,
-                    active_session_id.as_deref(),
-                )
-                .await;
-        }
         release_had_error = matches!(result, RecognitionResult::Error(_));
         let t1 = release_start.elapsed();
 

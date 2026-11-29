@@ -1279,7 +1279,15 @@ pub(crate) mod windows_tests {
         assert!(timeout(QUIET, peer.read()).await.is_err());
 
         for (pcm, value, accepted) in [
-            (0.0, unknown.clone(), false),
+            (
+                0.0,
+                RecognitionOutcome::Intent {
+                    id: "start conversation".into(),
+                    confidence: 1.0,
+                    raw_text: "start conversation".into(),
+                },
+                false,
+            ),
             (0.25, unknown.clone(), false),
             (
                 0.25,
@@ -2258,6 +2266,54 @@ pub(crate) mod windows_tests {
             assert_eq!(end["final_samples"], 480);
             assert!(timeout(QUIET, peer.read()).await.is_err());
         }
+
+        handler.on_joystick_button_down(&button).unwrap();
+        let prior = next(&mut peer).await;
+        let prior_epoch = handler.latest_direct_epoch();
+        handler.on_joystick_button_up(&button);
+        handler.on_joystick_button_down(&button).unwrap();
+        samples(&[0.75; 480]);
+        handler.release_all();
+        samples(&[]);
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_retired_epoch"] != prior_epoch {}
+        })
+        .await
+        .unwrap();
+        peer.send(
+            &json!({"type":"reply","request_id":prior["request_id"],"result":"ok",
+            "operation_id":OPERATION,"reason":"grant_after_timeout_without_successor"}),
+        )
+        .await
+        .unwrap();
+        let abort = next(&mut peer).await;
+        assert_eq!(abort["type"], "input_abort");
+        assert_eq!(abort["utterance_id"], prior["utterance_id"]);
+        assert!(timeout(QUIET, peer.read()).await.is_err());
+
+        handler.on_joystick_button_down(&button).unwrap();
+        let fresh = next(&mut peer).await;
+        peer.send(
+            &json!({"type":"reply","request_id":fresh["request_id"],"result":"ok",
+            "operation_id":OPERATION,"reason":"fresh_after_timeout"}),
+        )
+        .await
+        .unwrap();
+        samples(&[0.125; 480]);
+        handler.on_joystick_button_up(&button);
+        samples(&[]);
+        let audio = next(&mut peer).await;
+        assert_eq!(audio["type"], "input_audio");
+        assert_eq!(audio["utterance_id"], fresh["utterance_id"]);
+        assert_eq!(audio["start_sample"], 0);
+        assert_eq!(
+            decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
+            [4095; 480]
+        );
+        let end = next(&mut peer).await;
+        assert_eq!(end["type"], "utterance_end");
+        assert_eq!(end["utterance_id"], fresh["utterance_id"]);
+        assert_eq!(end["final_samples"], 480);
 
         allow_media.send_replace(false);
         handler.on_joystick_button_down(&button).unwrap();

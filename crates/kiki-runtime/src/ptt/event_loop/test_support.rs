@@ -213,10 +213,10 @@ impl AudioSource for MockAudioSource {
 
 pub(crate) struct StubRecognizerBackend;
 
-#[cfg(feature = "audio-hardware")]
+#[cfg(all(windows, feature = "audio-hardware"))]
 pub(crate) struct KeylessPeer(std::process::Child);
 
-#[cfg(feature = "audio-hardware")]
+#[cfg(all(windows, feature = "audio-hardware"))]
 impl Drop for KeylessPeer {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -224,7 +224,7 @@ impl Drop for KeylessPeer {
     }
 }
 
-#[cfg(feature = "audio-hardware")]
+#[cfg(all(windows, feature = "audio-hardware"))]
 pub(crate) fn start_keyless_peer() -> Option<(KeylessPeer, std::net::SocketAddr)> {
     use std::io::BufRead;
     use std::process::{Command, Stdio};
@@ -281,54 +281,6 @@ pub(crate) fn start_keyless_peer() -> Option<(KeylessPeer, std::net::SocketAddr)
     Some((child, address))
 }
 
-#[cfg(feature = "audio-hardware")]
-pub(crate) async fn keyless_peer() -> Option<(
-    KeylessPeer,
-    tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>,
-    tokio::net::tcp::OwnedWriteHalf,
-)> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let (child, address) = start_keyless_peer()?;
-    let stream = tokio::net::TcpStream::connect(address).await.unwrap();
-    let (reader, mut writer) = stream.into_split();
-    let mut reader = BufReader::new(reader);
-    writer
-        .write_all(b"{\"type\":\"hello\",\"request_id\":1,\"version\":3}\n")
-        .await
-        .unwrap();
-    let mut line = String::new();
-    reader.read_line(&mut line).await.unwrap();
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&line).unwrap()["type"],
-        "hello_reply"
-    );
-    line.clear();
-    reader.read_line(&mut line).await.unwrap();
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&line).unwrap()["type"],
-        "status"
-    );
-    writer
-        .write_all(b"{\"type\":\"media_ready\",\"request_id\":2,\"ready\":true}\n")
-        .await
-        .unwrap();
-    line.clear();
-    reader.read_line(&mut line).await.unwrap();
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&line).unwrap()["result"],
-        "ok"
-    );
-    line.clear();
-    reader.read_line(&mut line).await.unwrap();
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&line).unwrap()["type"],
-        "status"
-    );
-    Some((child, reader, writer))
-}
-
-pub(crate) struct ExactStartBackend(pub(crate) RecognitionOutcome);
-
 pub(crate) struct DelayedStartBackend {
     entered: TokioMutex<Option<oneshot::Sender<()>>>,
     release: TokioMutex<Option<oneshot::Receiver<()>>>,
@@ -374,27 +326,6 @@ impl RecognizerBackend for DelayedStartBackend {
             raw_text: "start conversation".into(),
             confidence: 1.0,
         })
-    }
-}
-
-#[async_trait]
-impl RecognizerBackend for ExactStartBackend {
-    async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, SpeechError> {
-        assert_eq!(config.grammar_json, r#"["start conversation","[unk]"]"#);
-        Ok(SessionHandle::new(1))
-    }
-    fn push_audio(&self, _: &SessionHandle, audio: &AudioChunk) -> Result<(), SpeechError> {
-        assert!(!audio.samples.is_empty());
-        Ok(())
-    }
-    async fn swap_grammar(&self, _: &SessionHandle, _: &str) -> Result<(), SpeechError> {
-        Ok(())
-    }
-    async fn partial_result(&self, _: &SessionHandle) -> Result<String, SpeechError> {
-        Ok(String::new())
-    }
-    async fn end_session(&self, _: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
-        Ok(self.0.clone())
     }
 }
 
@@ -670,22 +601,6 @@ pub(crate) struct TestContextConfig {
     pub(crate) session_timeout: Duration,
 }
 
-#[cfg(feature = "audio-hardware")]
-pub(crate) fn install_fixture_fallback(
-    handles: &mut TestHandles,
-    url: String,
-) -> mpsc::Receiver<FallbackRequest> {
-    let (redirect, receiver) = mpsc::channel(8);
-    let sender = crate::rio_audio_sender::RioAudioSender::new(url, None);
-    tokio::spawn(crate::wiring::run_fallback_requests_gated(
-        handles.fallback_rx.take().unwrap(),
-        sender,
-        true,
-        Some(redirect),
-    ));
-    receiver
-}
-
 impl Default for TestContextConfig {
     fn default() -> Self {
         Self {
@@ -766,8 +681,6 @@ pub(crate) fn make_test_context_with_config(
     let session_owner = Arc::new(ParkingMutex::new(SessionOwner::Idle));
 
     let ctx = PttEventLoopContext {
-        #[cfg(feature = "audio-hardware")]
-        fixture_input: None,
         ptt_handler,
         bridge_client,
         audio_capture,

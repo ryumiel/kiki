@@ -150,15 +150,7 @@ pub(crate) async fn handle_pressed(
         );
     }
 
-    let resolve = async {
-        #[cfg(all(test, feature = "audio-hardware"))]
-        if let Some(fixture) = &ctx.fixture_input {
-            if let Some(snapshot) = fixture.lock().await.accepted_context() {
-                return snapshot;
-            }
-        }
-        resolve_press_context(channel, ctx.world_model.as_ref()).await
-    };
+    let resolve = resolve_press_context(channel, ctx.world_model.as_ref());
     #[cfg(all(windows, feature = "audio-hardware"))]
     let press_context = match &state.tagged_radio {
         Some(snapshot) => snapshot.clone(),
@@ -290,15 +282,6 @@ pub(crate) async fn handle_pressed(
                 );
             }
         }
-    }
-
-    #[cfg(all(test, feature = "audio-hardware"))]
-    if let Some(fixture) = &ctx.fixture_input {
-        if radio_ctx.is_some() && !preroll_samples.is_empty() {
-            let _ = ctx.speech_handle.push_audio_chunk_24k(&preroll_samples);
-        }
-        fixture.lock().await.start_local_capture(ctx);
-        return;
     }
 
     if tagged_radio {

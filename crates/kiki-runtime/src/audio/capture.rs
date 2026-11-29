@@ -630,9 +630,6 @@ impl TaggedDrain {
     pub(crate) fn take_ready(&mut self) -> Vec<i16> {
         std::mem::take(&mut self.samples)
     }
-    pub(crate) fn valid(&self) -> bool {
-        self.valid
-    }
     pub(crate) fn new(epoch: u64, rate: u32, channels: u16) -> Self {
         Self {
             epoch,
@@ -707,11 +704,6 @@ impl TaggedDrain {
 
 #[cfg(test)]
 impl TaggedProducer {
-    #[cfg(feature = "audio-hardware")]
-    pub(crate) fn test_write_fence<T>(&self, epochs: &[u64], write: impl FnOnce(bool) -> T) -> T {
-        let _state = self.state.lock();
-        write(epochs.iter().any(|epoch| self.invalid(*epoch)))
-    }
     pub(crate) fn invalid(&self, epoch: u64) -> bool {
         epoch != 0 && self.invalid_epochs[epoch as usize % 64].load(Ordering::Acquire) >= epoch
     }

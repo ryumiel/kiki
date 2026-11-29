@@ -2,8 +2,8 @@ use super::windows_tests::{bind_direct_tx4, direct_runtime_host};
 use super::{DesktopApplication, IntegrationHost};
 use crate::application::{DirectInputs, HeadlessRetirement, HeadlessStartup};
 use crate::ptt::event_loop::{
-    setup_jester_world, DelayedStartBackend, DirectTestCommand, DirectTestControls,
-    DirectTestPlayback, IntentReturningBackend, LocalCancelTestControls,
+    setup_jester_world, start_keyless_peer, DelayedStartBackend, DirectTestCommand,
+    DirectTestControls, DirectTestPlayback, IntentReturningBackend, LocalCancelTestControls,
 };
 use crate::ptt::{JoystickButton, PttBinding, PttTxSlot};
 use crate::runtime::rio_v3_attachment::{decode_pcm, encode_pcm, Framed};
@@ -142,6 +142,7 @@ struct Fixture {
     local_events: Arc<CollectingEventSink>,
     listener: TcpListener,
     commands: mpsc::Sender<DirectTestCommand>,
+    allow_edges: watch::Sender<bool>,
     observations: mpsc::UnboundedReceiver<Value>,
     device: Arc<OutputDevice>,
     legacy: TcpListener,
@@ -158,6 +159,13 @@ impl Fixture {
     }
 
     async fn start_with_backend(backend: Box<dyn kiki_speech::RecognizerBackend>) -> Self {
+        Self::start_at(backend, None).await
+    }
+
+    async fn start_at(
+        backend: Box<dyn kiki_speech::RecognizerBackend>,
+        endpoint: Option<std::net::SocketAddr>,
+    ) -> Self {
         let (_temp, host) = direct_runtime_host().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let legacy = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -165,6 +173,7 @@ impl Fixture {
         let (commands, command_rx) = mpsc::channel(8);
         let (observed, observations) = mpsc::unbounded_channel();
         let (_allow, allowed) = watch::channel(true);
+        let (allow_edges, edges_allowed) = watch::channel(true);
         let device = Arc::new(OutputDevice::default());
         let drain_device = device.clone();
         let local_events = Arc::new(CollectingEventSink::new());
@@ -173,7 +182,7 @@ impl Fixture {
                 local_events.clone(),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
-                    endpoint: Some(listener.local_addr().unwrap()),
+                    endpoint: Some(endpoint.unwrap_or_else(|| listener.local_addr().unwrap())),
                     controls: Some(Arc::new(DirectTestControls {
                         commands: Arc::new(tokio::sync::Mutex::new(command_rx)),
                         playback_sink: Some(DirectTestPlayback {
@@ -184,7 +193,7 @@ impl Fixture {
                         }),
                         observed,
                         allow_media: allowed.clone(),
-                        allow_edges: allowed.clone(),
+                        allow_edges: edges_allowed,
                         allow_packets: allowed.clone(),
                         allow_admission: allowed.clone(),
                         fallback_requests: Mutex::new(None),
@@ -213,6 +222,7 @@ impl Fixture {
             local_events,
             listener,
             commands,
+            allow_edges,
             observations,
             device,
             legacy,
@@ -234,6 +244,13 @@ impl Fixture {
     }
 
     async fn connect_with_handshake_statuses(&mut self, operations: &[Option<&str>]) -> Framed {
+        let (mut peer, request_id) = self.read_media_ready().await;
+        self.ack_media_ready(&mut peer, request_id, operations)
+            .await;
+        peer
+    }
+
+    async fn read_media_ready(&self) -> (Framed, Value) {
         let (socket, _) = timeout(WAIT, self.listener.accept())
             .await
             .unwrap()
@@ -248,18 +265,26 @@ impl Fixture {
         .await;
         let ready = next(&mut peer).await;
         assert_eq!(ready["type"], "media_ready");
+        (peer, ready["request_id"].clone())
+    }
+
+    async fn ack_media_ready(
+        &mut self,
+        peer: &mut Framed,
+        request_id: Value,
+        operations: &[Option<&str>],
+    ) {
         for &operation in operations {
-            send(&mut peer, status_frame(operation, 1, "handshaking")).await;
+            send(peer, status_frame(operation, 1, "handshaking")).await;
         }
         send(
-            &mut peer,
-            json!({"type":"reply","request_id":ready["request_id"],"result":"ok",
+            peer,
+            json!({"type":"reply","request_id":request_id,"result":"ok",
             "operation_id":null,"reason":"media_updated"}),
         )
         .await;
         self.observe(|message| message["test_peer_ready"] == true)
             .await;
-        peer
     }
 
     async fn status(
@@ -321,6 +346,22 @@ async fn quiet(peer: &mut Framed) {
     assert!(timeout(QUIET, peer.read()).await.is_err());
 }
 
+fn bind_radio(handler: &crate::ptt::PttHandler) -> JoystickButton {
+    let button = JoystickButton {
+        device_uuid: None,
+        device_name: "fixture radio".into(),
+        button_code: 1,
+    };
+    handler.set_binding(
+        PttTxSlot::TX1,
+        Some(PttBinding {
+            button: button.clone(),
+            display_name: button.device_name.clone(),
+        }),
+    );
+    button
+}
+
 async fn grant(peer: &mut Framed, operation: &str, start: &Value) {
     assert_eq!(start["type"], "utterance_start");
     assert_eq!(start["operation_id"], operation);
@@ -377,18 +418,7 @@ async fn guarded_integration_owns_qualified_playback_and_interruption() {
         .unwrap();
     let handler = &wiring.ptt_handler;
     let tx4 = bind_direct_tx4(handler);
-    let tx1 = JoystickButton {
-        device_uuid: None,
-        device_name: "playback radio".into(),
-        button_code: 3,
-    };
-    handler.set_binding(
-        PttTxSlot::TX1,
-        Some(PttBinding {
-            button: tx1.clone(),
-            display_name: tx1.device_name.clone(),
-        }),
-    );
+    let tx1 = bind_radio(handler);
 
     handler.on_joystick_button_down(&tx4).unwrap();
     let start = next(&mut peer).await;
@@ -509,6 +539,13 @@ async fn guarded_integration_owns_qualified_playback_and_interruption() {
 async fn guarded_integration_settles_end_and_replaces_the_peer() {
     let mut fixture = Fixture::start().await;
     let mut first = fixture.connect(Some(A), 1, "initial_operation").await;
+    let wiring = fixture.app.wiring().unwrap();
+    let mut pcm = wiring
+        .audio_capture
+        .start_with_direct_test_callback()
+        .unwrap();
+    let handler = &wiring.ptt_handler;
+    let tx4 = bind_direct_tx4(handler);
     output(&mut first, 1, 19, 480).await;
     until(|| fixture.device.has_output(1)).await;
     fixture
@@ -523,17 +560,18 @@ async fn guarded_integration_settles_end_and_replaces_the_peer() {
     until(|| fixture.device.owners.lock()[&1].abort_requested.is_some()).await;
     assert!(timeout(QUIET, fixture.listener.accept()).await.is_err());
     fixture.device.finish_abort(1);
-    let mut peer = fixture.connect(Some(A), 7, "same_operation").await;
+    let (mut peer, ready) = fixture.read_media_ready().await;
     assert!(!fixture.device.has_output(1));
+    handler.on_joystick_button_down(&tx4).unwrap();
+    pcm(&[0.4; 480]);
+    handler.on_joystick_button_up(&tx4);
+    pcm(&[]);
+    fixture.ack_media_ready(&mut peer, ready, &[]).await;
+    fixture
+        .status(&mut peer, Some(A), 7, "same_operation")
+        .await;
     drop(first);
     quiet(&mut peer).await;
-    let wiring = fixture.app.wiring().unwrap();
-    let mut pcm = wiring
-        .audio_capture
-        .start_with_direct_test_callback()
-        .unwrap();
-    let handler = &wiring.ptt_handler;
-    let tx4 = bind_direct_tx4(handler);
     handler.on_joystick_button_down(&tx4).unwrap();
     let start = next(&mut peer).await;
     assert_eq!(start["utterance_id"], 7);
@@ -547,6 +585,14 @@ async fn guarded_integration_settles_end_and_replaces_the_peer() {
     let end = next(&mut peer).await;
     assert_eq!(end["type"], "end");
     assert_eq!(end["operation_id"], A);
+    fixture
+        .status(&mut peer, Some(A), 99, "stale_active_after_end")
+        .await;
+    handler.on_joystick_button_down(&tx4).unwrap();
+    pcm(&[0.25; 480]);
+    handler.on_joystick_button_up(&tx4);
+    pcm(&[]);
+    quiet(&mut peer).await;
     fixture.reopen().await;
     let mut recovered = fixture.connect_with_handshake_statuses(&[Some(A)]).await;
     let end = next(&mut recovered).await;
@@ -653,6 +699,235 @@ async fn guarded_integration_end_discards_previous_local_start_result() {
     handler.on_joystick_button_up(&tx4);
     pcm(&[]);
     assert_eq!(next(&mut peer).await["type"], "start");
+    drop(wiring);
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_new_press_retires_older_local_start_result() {
+    let (backend, entered, resume) = DelayedStartBackend::new();
+    let mut fixture = Fixture::start_with_backend(Box::new(backend)).await;
+    let mut peer = fixture.connect(None, 1, "local_recognition_idle").await;
+    let wiring = fixture.app.wiring().unwrap();
+    let mut pcm = wiring
+        .audio_capture
+        .start_with_direct_test_callback()
+        .unwrap();
+    let handler = &wiring.ptt_handler;
+    let tx4 = bind_direct_tx4(handler);
+
+    handler.on_joystick_button_down(&tx4).unwrap();
+    pcm(&[0.25; 4_800]);
+    handler.on_joystick_button_up(&tx4);
+    pcm(&[]);
+    timeout(WAIT, entered).await.unwrap().unwrap();
+    handler.on_joystick_button_down(&tx4).unwrap();
+    let newer = handler.latest_direct_epoch();
+    fixture
+        .observe(|value| value["test_edge_epoch"] == newer)
+        .await;
+    resume.send(()).unwrap();
+    fixture
+        .observe(|value| value["test_local_start_matched"] == true)
+        .await;
+    quiet(&mut peer).await;
+    pcm(&[0.0; 4_800]);
+    handler.on_joystick_button_up(&tx4);
+    pcm(&[]);
+    fixture
+        .observe(|value| value["test_local_start_epoch"] == newer)
+        .await;
+    quiet(&mut peer).await;
+    drop(wiring);
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_radio_miss_round_trips_through_keyless_rio() {
+    let Some((_rio, endpoint)) = start_keyless_peer() else {
+        return;
+    };
+    let mut fixture = Fixture::start_at(
+        Box::new(IntentReturningBackend::new(
+            kiki_speech::RecognitionOutcome::Unknown {
+                raw_text: "[unk]".into(),
+            },
+        )),
+        Some(endpoint),
+    )
+    .await;
+    fixture
+        .observe(|value| value["test_peer_ready"] == true)
+        .await;
+    fixture
+        .commands
+        .send(DirectTestCommand::Start)
+        .await
+        .unwrap();
+    fixture
+        .observe(|value| value["type"] == "status" && value["operation_id"].is_string())
+        .await;
+
+    let wiring = fixture.app.wiring().unwrap();
+    setup_jester_world(&wiring.world_model).await;
+    let mut pcm = wiring
+        .audio_capture
+        .start_with_direct_test_callback()
+        .unwrap();
+    let handler = &wiring.ptt_handler;
+    let tx1 = bind_radio(handler);
+    let snapshot = wiring.world_model.read().await;
+    handler.on_joystick_button_down(&tx1).unwrap();
+    drop(snapshot);
+    let epoch = handler.latest_direct_epoch();
+    fixture
+        .observe(|value| value["test_edge_epoch"] == epoch)
+        .await;
+    assert!(fixture.local_events.events().iter().any(|(_, value)| {
+        value["kind"] == "ptt_session_begin" && value["session_id"].is_string()
+    }));
+    pcm(&[0.25; 4_800]);
+    handler.on_joystick_button_up(&tx1);
+    pcm(&[]);
+    fixture
+        .observe(|value| value["type"] == "output_audio")
+        .await;
+    fixture
+        .observe(|value| value["type"] == "output_done")
+        .await;
+    drop(wiring);
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_radio_release_cannot_consume_direct_capture_terminal() {
+    let mut fixture = Fixture::start().await;
+    let mut peer = fixture.connect(Some(A), 1, "shared_capture_order").await;
+    let wiring = fixture.app.wiring().unwrap();
+    setup_jester_world(&wiring.world_model).await;
+    let mut pcm = wiring
+        .audio_capture
+        .start_with_direct_test_callback()
+        .unwrap();
+    let handler = &wiring.ptt_handler;
+    let tx4 = bind_direct_tx4(handler);
+    let tx1 = bind_radio(handler);
+
+    for (utterance, with_radio_release) in [(1, false), (2, true)] {
+        handler.on_joystick_button_down(&tx4).unwrap();
+        let start = next(&mut peer).await;
+        assert_eq!(start["utterance_id"], utterance);
+        grant(&mut peer, A, &start).await;
+        pcm(&[0.25; 480]);
+        let audio = next(&mut peer).await;
+        assert_eq!(audio["type"], "input_audio");
+        assert_eq!(audio["utterance_id"], utterance);
+        assert_eq!(
+            decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
+            [8191; 480]
+        );
+        handler.on_joystick_button_up(&tx4);
+        if with_radio_release {
+            let snapshot = wiring.world_model.read().await;
+            handler.on_joystick_button_down(&tx1).unwrap();
+            drop(snapshot);
+            let epoch = handler.latest_direct_epoch();
+            handler.on_joystick_button_up(&tx1);
+            fixture
+                .observe(|value| {
+                    value["test_edge_epoch"] == epoch && value["test_edge_released"] == true
+                })
+                .await;
+        }
+        pcm(&[]);
+        let end = next(&mut peer).await;
+        assert_eq!(end["type"], "utterance_end");
+        assert_eq!(end["utterance_id"], utterance);
+        assert_eq!(end["final_samples"], 480);
+        quiet(&mut peer).await;
+    }
+    drop(wiring);
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_keeps_physical_routes_after_edge_overflow() {
+    let mut fixture = Fixture::start_with_backend(Box::new(IntentReturningBackend::new(
+        kiki_speech::RecognitionOutcome::Intent {
+            id: "JESTER.RADAR_TWS".into(),
+            confidence: 1.0,
+            raw_text: "track while scan".into(),
+        },
+    )))
+    .await;
+    let mut peer = fixture.connect(None, 1, "overflow_idle").await;
+    let wiring = fixture.app.wiring().unwrap();
+    setup_jester_world(&wiring.world_model).await;
+    let mut pcm = wiring
+        .audio_capture
+        .start_with_direct_test_callback()
+        .unwrap();
+    let handler = &wiring.ptt_handler;
+    let tx4 = bind_direct_tx4(handler);
+    let tx1 = bind_radio(handler);
+
+    fixture.allow_edges.send_replace(false);
+    fixture
+        .observe(|value| value["test_edges_paused"] == true)
+        .await;
+    let first = handler.latest_direct_epoch();
+    // Each forced press uses two entries in the 64-edge production queue.
+    for _ in 0..34 {
+        handler.on_joystick_button_down(&tx4).unwrap();
+        handler.release_all();
+    }
+    fixture.allow_edges.send_replace(true);
+    fixture
+        .observe(|value| {
+            value["test_edge_epoch"] == first + 32 && value["test_edge_released"] == true
+        })
+        .await;
+
+    let snapshot = wiring.world_model.read().await;
+    handler.on_joystick_button_down(&tx1).unwrap();
+    drop(snapshot);
+    let epoch = handler.latest_direct_epoch();
+    fixture
+        .observe(|value| value["test_edge_epoch"] == epoch)
+        .await;
+    pcm(&[0.25; 4_800]);
+    handler.on_joystick_button_up(&tx1);
+    pcm(&[]);
+    until(|| {
+        fixture.local_events.events().iter().any(|(_, value)| {
+            value["kind"] == "tool_dispatched" && value["intent_id"] == "JESTER.RADAR_TWS"
+        })
+    })
+    .await;
+    quiet(&mut peer).await;
+
+    fixture.status(&mut peer, Some(A), 1, "overflow_open").await;
+    handler.on_joystick_button_down(&tx4).unwrap();
+    let pending = next(&mut peer).await;
+    let direct = handler.latest_direct_epoch();
+    pcm(&[0.25; 480]);
+    handler.on_joystick_button_up(&tx4);
+    pcm(&[]);
+    fixture
+        .observe(|value| value["test_finished_epoch"] == direct)
+        .await;
+    fixture.allow_edges.send_replace(false);
+    fixture
+        .observe(|value| value["test_edges_paused"] == true)
+        .await;
+    for _ in 0..34 {
+        handler.on_joystick_button_down(&tx1).unwrap();
+        handler.release_all();
+    }
+    grant(&mut peer, A, &pending).await;
+    fixture.allow_edges.send_replace(true);
+    complete_input(&mut peer, 1).await;
+    quiet(&mut peer).await;
     drop(wiring);
     fixture.finish().await;
 }

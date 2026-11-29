@@ -2134,8 +2134,6 @@ impl RuntimeWiring {
         });
 
         let ptt_ctx = crate::ptt::event_loop::PttEventLoopContext {
-            #[cfg(all(test, feature = "audio-hardware"))]
-            fixture_input: None,
             ptt_handler: self.ptt_handler.clone(),
             bridge_client: self.bridge_client.clone(),
             audio_capture: self.audio_capture.clone() as Arc<dyn AudioSource>,

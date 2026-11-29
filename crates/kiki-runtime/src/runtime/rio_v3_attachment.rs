@@ -501,13 +501,6 @@ impl Attachment {
             self.end(sink);
         }
     }
-    #[cfg(all(test, feature = "audio-hardware"))]
-    pub(crate) fn prepare_fixture_reconnect(&mut self, sink: &dyn super::AudioPlaybackSink) {
-        if self.end_target.is_some() && self.ending {
-            self.end_after_reconnect = true;
-        }
-        self.detach(sink);
-    }
     pub(crate) fn detach(&mut self, sink: &dyn super::AudioPlaybackSink) {
         self.ending = true;
         if let Some(o) = &mut self.output {
@@ -532,7 +525,7 @@ impl Attachment {
         self.assigned_start_operation = None;
         self.ending = false;
     }
-    #[cfg(feature = "audio-hardware")]
+    #[cfg(all(windows, feature = "audio-hardware"))]
     pub(crate) fn pending_identity(&self) -> Option<(String, u32)> {
         self.pending.as_ref().map(|p| (p.operation.clone(), p.id))
     }
@@ -552,10 +545,6 @@ impl Attachment {
         } else {
             Some(self.outgoing.remove(0))
         }
-    }
-    #[cfg(all(test, feature = "audio-hardware"))]
-    pub(crate) fn restore_outgoing(&mut self, frame: Value) {
-        self.outgoing.insert(0, frame);
     }
     #[cfg(any(test, all(windows, feature = "audio-hardware")))]
     pub(crate) fn retire_queued(&mut self, operation: &str, id: u32) {
@@ -779,15 +768,6 @@ impl Framed {
             return Err(std::io::Error::other("line too large"));
         }
         Ok(bytes)
-    }
-    #[cfg(all(test, feature = "audio-hardware"))]
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>,
-        tokio::net::tcp::OwnedWriteHalf,
-    ) {
-        (self.reader, self.writer)
     }
     pub(crate) async fn read(&mut self) -> std::io::Result<Value> {
         Self::read_line(&mut self.reader, &mut self.incoming).await
@@ -1224,15 +1204,6 @@ struct Output {
     report_interruption: bool,
 }
 impl Attachment {
-    #[cfg(all(feature = "audio-hardware", any(test, windows)))]
-    pub(crate) fn output_drain_fact(&self) -> Option<DeviceDrain> {
-        self.output.as_ref().map(|output| DeviceDrain {
-            generation: output.generation,
-            operation: output.operation.clone(),
-            output_id: output.id,
-            owner: output.owner,
-        })
-    }
     pub(super) fn output_audio(
         &mut self,
         sink: &dyn super::AudioPlaybackSink,
@@ -1314,7 +1285,7 @@ impl Attachment {
         o.done = true;
         true
     }
-    #[cfg(all(feature = "audio-hardware", any(test, windows)))]
+    #[cfg(all(windows, feature = "audio-hardware"))]
     pub(crate) fn settle_retiring_output(&mut self, sink: &dyn super::AudioPlaybackSink) {
         if self.output.as_ref().is_some_and(|output| output.retiring) {
             self.retire_output(sink);
@@ -1334,7 +1305,15 @@ impl Attachment {
     pub(crate) fn drain_ticket(&self) -> Option<(DeviceDrain, u64)> {
         let output = self.output.as_ref()?;
         if output.done && !output.retiring {
-            Some((self.output_drain_fact()?, output.route?))
+            Some((
+                DeviceDrain {
+                    generation: output.generation,
+                    operation: output.operation.clone(),
+                    output_id: output.id,
+                    owner: output.owner,
+                },
+                output.route?,
+            ))
         } else {
             None
         }

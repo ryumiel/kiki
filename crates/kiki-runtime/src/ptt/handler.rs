@@ -44,20 +44,10 @@ pub(crate) struct TestEdge {
     pub(crate) id: u64,
     pub(crate) release: bool,
     pub(crate) forced: bool,
-    #[cfg(feature = "audio-hardware")]
-    pub(crate) snapshot: Option<TestPressSnapshot>,
 }
 
 #[cfg(test)]
 type TestObserver = Box<dyn Fn(&mut TestEdge) + Send + Sync>;
-
-#[cfg(all(test, feature = "audio-hardware"))]
-#[derive(Clone)]
-pub(crate) struct TestPressSnapshot {
-    pub(crate) operation: Option<String>,
-    pub(crate) generation: u64,
-    pub(crate) context: super::event_loop::context::PttPressContext,
-}
 
 /// Serializable snapshot of the PTT subsystem state.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -105,16 +95,12 @@ pub struct PttHandler {
     captured_notify_tx: broadcast::Sender<CapturedBinding>,
     #[cfg(test)]
     test_edges: Mutex<Option<std::sync::mpsc::SyncSender<TestEdge>>>,
-    #[cfg(all(test, feature = "audio-hardware"))]
-    test_accepted: Mutex<std::collections::VecDeque<TestEdge>>,
     #[cfg(test)]
     test_observer: Mutex<Option<TestObserver>>,
     #[cfg(test)]
     test_edges_lost: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     test_invalid_edges: [std::sync::atomic::AtomicU64; 64],
-    #[cfg(test)]
-    test_released_edges: [std::sync::atomic::AtomicU64; 64],
     #[cfg(test)]
     activation_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -257,39 +243,6 @@ impl PttHandler {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    #[cfg(all(test, feature = "audio-hardware"))]
-    pub(crate) fn test_latest_edge(&self) -> u64 {
-        self.state.lock().next_edge
-    }
-
-    #[cfg(all(test, feature = "audio-hardware"))]
-    pub(crate) fn test_accepted_tx4(
-        &self,
-        id: u64,
-        generation: u64,
-        operation: Option<&str>,
-    ) -> bool {
-        let _state = self.state.lock();
-        !self.test_edge_invalid_locked(id)
-            && self.test_accepted.lock().iter().any(|edge| {
-                edge.id == id
-                    && edge.slot == PttTxSlot::TX4
-                    && edge.snapshot.as_ref().is_some_and(|snapshot| {
-                        snapshot.generation == generation
-                            && snapshot.operation.as_deref() == operation
-                    })
-            })
-    }
-
-    #[cfg(all(test, feature = "audio-hardware"))]
-    pub(crate) fn test_edge_released(&self, edge: u64) -> bool {
-        let _state = self.state.lock();
-        edge != 0
-            && self.test_released_edges[edge as usize % 64]
-                .load(std::sync::atomic::Ordering::Acquire)
-                == edge
-    }
-
     #[cfg(test)]
     pub(crate) fn test_edge_invalid(&self, edge: u64) -> bool {
         let _state = self.state.lock();
@@ -312,34 +265,6 @@ impl PttHandler {
         }
     }
 
-    #[cfg(all(test, feature = "audio-hardware"))]
-    pub(crate) fn test_retire_edge(&self, edge: u64) {
-        let _state = self.state.lock();
-        self.test_invalidate_edge(edge);
-    }
-    #[cfg(all(test, feature = "audio-hardware"))]
-    pub(crate) fn test_write_fence<T>(&self, edges: &[u64], write: impl FnOnce(bool) -> T) -> T {
-        let _state = self.state.lock();
-        write(
-            edges
-                .iter()
-                .any(|edge| self.test_edge_invalid_locked(*edge)),
-        )
-    }
-
-    #[cfg(all(test, feature = "audio-hardware"))]
-    pub(crate) fn test_admit_idle_start(&self, edge: u64, start: impl FnOnce()) -> bool {
-        let state = self.state.lock();
-        if state.active_channel.is_some()
-            || state.next_edge != edge
-            || self.test_edge_invalid_locked(edge)
-        {
-            return false;
-        }
-        start();
-        true
-    }
-
     #[cfg(test)]
     fn test_send_edge(&self, mut edge: TestEdge) {
         if edge.forced {
@@ -349,22 +274,11 @@ impl PttHandler {
             observer(&mut edge);
         }
         let id = edge.id;
-        #[cfg(feature = "audio-hardware")]
-        let accepted = (!edge.release && !edge.forced).then(|| edge.clone());
         if let Some(sender) = self.test_edges.lock().as_ref() {
             if sender.try_send(edge).is_err() {
                 self.test_invalidate_edge(id);
                 self.test_edges_lost
                     .store(true, std::sync::atomic::Ordering::Release);
-            } else {
-                #[cfg(feature = "audio-hardware")]
-                if let Some(edge) = accepted {
-                    let mut accepted = self.test_accepted.lock();
-                    if accepted.len() == 64 {
-                        accepted.pop_front();
-                    }
-                    accepted.push_back(edge);
-                }
             }
         }
     }
@@ -398,16 +312,12 @@ impl PttHandler {
             captured_notify_tx,
             #[cfg(test)]
             test_edges: Mutex::new(None),
-            #[cfg(all(test, feature = "audio-hardware"))]
-            test_accepted: Mutex::new(std::collections::VecDeque::new()),
             #[cfg(test)]
             test_observer: Mutex::new(None),
             #[cfg(test)]
             test_edges_lost: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             test_invalid_edges: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
-            #[cfg(test)]
-            test_released_edges: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             #[cfg(test)]
             activation_hook: Mutex::new(None),
         }
@@ -600,8 +510,6 @@ impl PttHandler {
                 id: state.next_edge,
                 release: false,
                 forced: false,
-                #[cfg(feature = "audio-hardware")]
-                snapshot: None,
             });
         }
         #[cfg(test)]
@@ -650,16 +558,12 @@ impl PttHandler {
             let accepted_id = state.active_edge.unwrap_or(0);
             #[cfg(test)]
             if let Some(id) = state.active_edge.take() {
-                self.test_released_edges[id as usize % 64]
-                    .store(id, std::sync::atomic::Ordering::Release);
                 self.test_send_edge(TestEdge {
                     button: button.clone(),
                     slot: channel,
                     id,
                     release: true,
                     forced: false,
-                    #[cfg(feature = "audio-hardware")]
-                    snapshot: None,
                 });
             }
             state.active_channel = None;
@@ -737,8 +641,6 @@ impl PttHandler {
                 id,
                 release: false,
                 forced: true,
-                #[cfg(feature = "audio-hardware")]
-                snapshot: None,
             });
         }
         state.active_channel = None;
@@ -780,8 +682,6 @@ impl PttHandler {
                     id,
                     release: false,
                     forced: true,
-                    #[cfg(feature = "audio-hardware")]
-                    snapshot: None,
                 });
             }
             state.active_button = None;
