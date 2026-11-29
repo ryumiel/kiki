@@ -189,6 +189,11 @@ Check these Kiki-specific impact areas:
   family, this checklist still has an item of each family's name, and a
   failed requirement was not waved through because its method is manual
   (AFDS §7.4).
+- **Implementation and verification:** apply the [implementation and verification
+  policy](../../CONTRIBUTING.md#implementation-and-verification). Check the fit
+  of the chosen library or platform API, material dependency risks, and any
+  required approvals. Check that verification covers applicable gates and
+  concrete risks, and that added checks address gaps in the existing evidence.
 - **Merge verification:** review the affected rule in
   [CONTRIBUTING.md](../../CONTRIBUTING.md#merge-verification) and procedure in
   [WORKFLOW.md](../../WORKFLOW.md#verifying-a-merge). Check current-head

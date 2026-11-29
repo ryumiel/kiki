@@ -49,6 +49,21 @@ The contribution rules in this section are reviewed under the
 - If you add footers, separate them from the body with one blank line. Use footers for issue links, follow-ups, or breaking-change notes.
 - The shared [`commit-msg` hook](scripts/hooks/commit-msg) enforces the header format, the no-trailing-period rule, the 80-character subject cap, the blank line after the subject, and 80-character body wrapping. It does not require a body because triviality is a judgment call.
 
+## Implementation and Verification
+
+Use the simplest implementation that meets the agreed behavior. Prefer to
+reuse a suitable, maintained library or platform API. Ordinary dependencies
+within the approved issue scope go through normal review. Review their fit,
+maintenance, license, platform support, and relevant security and transitive
+dependency risks. Get separate approval before expanding the agreed scope or
+changing a public contract or trust boundary.
+
+Run the applicable required checks and use existing coverage first. Add
+focused regression coverage when changed behavior or a specific risk leaves a
+gap. Reuse evidence that already verifies the same claim. Run a broader suite
+or check additional platforms when a required gate or a distinct risk calls
+for it.
+
 ## Pull Request Policy
 
 The contribution rules in this section are reviewed under the
