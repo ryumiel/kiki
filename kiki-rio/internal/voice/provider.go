@@ -44,7 +44,7 @@ const (
 	factAssistantItem
 	factHistoryEdited
 	factHistoryRejected
-	factAmbiguousMedia
+	factScopedMediaInvalid
 )
 
 type voiceProvider interface {

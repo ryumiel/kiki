@@ -90,7 +90,12 @@ func (g *grokResponse) decode(raw []byte, h realtimeHeader, owners map[string]st
 		f.kind, f.part = factPartDone, g.part
 		return nil
 	default:
-		if (g.audioDone && g.part.item == "") || decodeRealtimeMedia(raw, f) != nil {
+		if g.audioDone && g.part.item == "" {
+			// The delivery owner decides whether this reply still needs PCM.
+			f.kind = factScopedMediaInvalid
+			return nil
+		}
+		if decodeRealtimeMedia(raw, f) != nil {
 			return errRealtime
 		}
 		if !g.observeItem(owners, pilotItems, f.response, f.part.item) || (g.part.item != "" && g.part != f.part) {

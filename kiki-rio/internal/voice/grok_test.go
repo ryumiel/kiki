@@ -459,6 +459,73 @@ func TestGrokV3CompletedResponseWithoutPCM(t *testing.T) {
 	}
 }
 
+func TestGrokV3LateDeltaAfterAudioDoneBeforePCM(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		retired  bool
+		terminal string
+	}{
+		{name: "active_loses_provider"},
+		{name: "retired_waits_for_matching_cancellation", retired: true, terminal: "cancelled"},
+		{name: "retired_malformed_matching_terminal_loses_provider", retired: true, terminal: "unexpected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writerSettled := make(chan net.Conn, 2)
+			f := newGrokFixture(t, func(cfg *serviceConfig) {
+				cfg.writerSettled = func(conn net.Conn) { writerSettled <- conn }
+			}, nil)
+			p := realPeer(t, f.ln)
+			op := beginOperation(p)
+			f.watch(f.peers)
+			input := testPCM(17, 3)
+			sendTurn(p, op, 4, 1, input)
+			grokRequest(f, input, "pilot")
+			f.provider(object{"type": "response.created", "response": object{"id": "first"}})
+			p.reply(5)
+			if tc.retired {
+				p.c.Close()
+				awaitTestValue(t, f.ctx, writerSettled)
+				if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != "first" {
+					t.Fatal(cancel)
+				}
+				p = realPeer(t, f.ln)
+				readyPeer(p, op)
+			}
+			f.provider(responsePartDone("first"))
+			grokAudio(f, "first", 0)
+			if tc.retired {
+				grokTerminal(f, "wrong-response", "cancelled")
+				f.wsBarrier()
+				requestTurn(p, op, 6, 2, true)
+				f.noCreate()
+				grokTerminal(f, "first", tc.terminal)
+			}
+			if tc.terminal != "cancelled" {
+				if status := p.read("status"); status["operation_id"] != nil || status["reason"] != "provider_lost" {
+					t.Fatal(status)
+				}
+				f.expectClosed()
+				heartbeat(p)
+				return
+			}
+			f.wsBarrier()
+			next := testPCM(19, 7)
+			sendTurn(p, op, 7, 2, next)
+			grokRequest(f, next, "next-pilot")
+			f.provider(object{"type": "response.created", "response": object{"id": "next"}})
+			p.reply(8)
+			output := grokPlayback(p, op, grokAudio(f, "next", 0))
+			f.provider(responsePartDone("next"))
+			grokTerminal(f, "next", "completed")
+			if done := p.read("output_done"); done["operation_id"] != op || done["output_id"] != output || done["final_samples"] != float64(72) {
+				t.Fatal(done)
+			}
+			f.wsBarrier()
+			f.noCreate()
+		})
+	}
+}
+
 func TestGrokV3BlocksSuccessorUntilPrimarySettles(t *testing.T) {
 	f := newGrokFixture(t, nil, nil)
 	p := realPeer(t, f.ln)

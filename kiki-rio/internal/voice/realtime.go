@@ -677,7 +677,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					// Stop a reply with a known ambiguous gap. An unrelated
 					// or already terminal response has no output to revoke.
 					if media.namesCurrent && token == expected && !grokReply.terminal {
-						fact = providerFact{kind: factAmbiguousMedia, token: token, response: response}
+						fact = providerFact{kind: factScopedMediaInvalid, token: token, response: response}
 						break
 					}
 					continue
