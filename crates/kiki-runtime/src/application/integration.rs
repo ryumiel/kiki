@@ -1137,6 +1137,7 @@ pub(crate) mod windows_tests {
         let (observed, mut observations) = mpsc::unbounded_channel();
         let (_allow, allowed) = watch::channel(true);
         let (allow_packets, packets_allowed) = watch::channel(true);
+        let (watcher_gate, watcher_allowed) = watch::channel(false);
         let (allow_edges, edges_allowed) = watch::channel(true);
         let (heard, mut heard_rx) = mpsc::unbounded_channel();
         let unknown = RecognitionOutcome::Unknown {
@@ -1165,7 +1166,7 @@ pub(crate) mod windows_tests {
                         local_cancel: Some(Arc::new(LocalCancelTestControls {
                             backend: parking_lot::Mutex::new(Some(Box::new(backend))),
                             session_timeout: RECOGNITION_TIMEOUT,
-                            allow_timeout_watcher: watch::channel(false).1,
+                            allow_timeout_watcher: watcher_allowed,
                             before_edge: parking_lot::Mutex::new(None),
                             before_partial: parking_lot::Mutex::new(None),
                             cutoff_outcome: parking_lot::Mutex::new(None),
@@ -1599,12 +1600,31 @@ pub(crate) mod windows_tests {
         // watcher deliberately held.
         while heard_rx.try_recv().is_ok() {}
         let mut terminals = wiring.speech_handle.subscribe_session_terminal_events();
+        let prior_sessions = sink
+            .events()
+            .iter()
+            .filter(|(_, value)| value["kind"] == "ptt_session_begin")
+            .count();
+        let radio_snapshot = wiring.world_model.read().await;
+        assert!(radio_snapshot
+            .comms
+            .as_ref()
+            .is_some_and(|comms| !comms.recipients.is_empty()));
         handler.on_joystick_button_down(&tx1).unwrap();
+        drop(radio_snapshot);
         let pending_finish = handler.latest_direct_epoch();
         observe(&mut observations, |message| {
             message["test_edge_epoch"] == pending_finish && message["test_edge_released"] == false
         })
         .await;
+        assert_eq!(
+            sink.events()
+                .iter()
+                .filter(|(_, value)| value["kind"] == "ptt_session_begin")
+                .count(),
+            prior_sessions + 1,
+            "timeout evidence must use the newly accepted radio session"
+        );
         let session = sink
             .events()
             .iter()
@@ -1620,6 +1640,13 @@ pub(crate) mod windows_tests {
             message["test_edge_epoch"] == pending_finish && message["test_edge_released"] == true
         })
         .await;
+        assert!(
+            !terminals
+                .borrow()
+                .as_ref()
+                .is_some_and(|event| json!(event.session_id) == session),
+            "the actor deadline must still be pending after normal up"
+        );
         timeout(
             WAIT,
             terminals.wait_for(|event| {
@@ -1652,6 +1679,11 @@ pub(crate) mod windows_tests {
         .await
         .unwrap();
         assert_eq!(ended["timed_out"], true);
+        assert!(
+            ended["release_to_completion_ms"].is_u64(),
+            "ordinary Finished release must win over forced producer cutoff"
+        );
+        assert!(!*watcher_gate.borrow());
         assert!(timeout(QUIET, peer.read()).await.is_err());
         assert_eq!(
             sink.events()
