@@ -19,7 +19,8 @@ use crate::runtime::rio_v3_attachment::{
 use crate::runtime::AudioPlaybackSink;
 use crate::SessionOwner;
 use kiki_speech::actor::SessionCancellation;
-use kiki_speech::{FallbackRequest, RecipientClass};
+use kiki_speech::resampler::{resample_24k_to_16k_stateful, ResamplerState};
+use kiki_speech::{FallbackRequest, RecipientClass, RecognitionResult};
 
 use super::super::handler::{DirectEdge, PttHandler};
 use super::local_start::LocalStartRecognizer;
@@ -140,46 +141,91 @@ async fn run_selected(
     let mut local = None;
     let mut local_capture_allowed = true;
     let mut idle_capture = None::<LocalCapture>;
-    let mut radio_captures = VecDeque::<RadioCapture>::new();
+    let mut radio = None::<RadioCapture>;
+    let mut held_radio = None::<HeldRadio>;
+    let mut radio_release = None::<PendingRadioRelease>;
+    let mut ready_fallback = None::<(Press, Vec<i16>)>;
     let mut start_recognition = None::<PendingStartRecognition>;
     let mut format = None;
     let mut deferred = None::<Deferred>;
+    let mut last_input_edge = 0;
+    let mut early_packets = VecDeque::<Packet>::new();
+    #[cfg(test)]
+    let mut edge_barrier = None::<oneshot::Receiver<()>>;
+    #[cfg(test)]
+    let mut receive_forced_edge_first = false;
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     loop {
+        #[cfg(test)]
+        let can_retire_radio =
+            edge_barrier.is_none() && !std::mem::take(&mut receive_forced_edge_first);
+        #[cfg(not(test))]
+        let can_retire_radio = true;
         if let Some(requests) = &mut input.fallback {
             while let Ok(request) = requests.try_recv() {
                 associate_fallback(
-                    &mut radio_captures,
+                    radio.as_mut(),
                     request,
                     #[cfg(test)]
                     input.controls.as_deref(),
                 );
             }
         }
-        radio_captures.retain(|radio| {
-            let epoch = radio.capture.tagged.epoch;
-            !input.epochs.faulted(epoch)
-                && !radio.capture.tagged.timed_out()
-                && peer.as_ref().is_some_and(|peer| {
-                    peer.attachment.operation() == Some(radio.operation.as_str())
-                        && peer.attachment.generation() == radio.generation
-                })
-        });
         if input.edges.is_empty() {
-            while let Some(index) = radio_captures
-                .iter()
-                .position(|radio| radio.capture.tagged.ready())
-            {
-                let radio = radio_captures.remove(index).expect("ready radio capture");
-                if let (Some(class), Some(peer)) = (radio.fallback_class, &mut peer) {
-                    let press = Press {
-                        control: radio.control,
-                        edge: radio.capture.tagged.epoch,
-                        generation: radio.generation,
-                        operation: radio.operation,
-                        context: json!({"recipient_class":class.to_string()}),
-                    };
-                    peer.offer_fallback(&input.epochs, press, &radio.capture.pcm);
+            if let (Some((press, pcm)), Some(peer)) = (ready_fallback.take(), &mut peer) {
+                peer.offer_fallback(&input.epochs, press, &pcm);
+            }
+        }
+        if held_radio
+            .as_ref()
+            .is_some_and(|held| input.epochs.faulted(held.press.id))
+        {
+            held_radio = None;
+        }
+        if let Some(active) = &mut radio {
+            let epoch = active.capture.tagged.epoch;
+            if radio_release.is_none() {
+                let drained = input.capture.local_audio_queue_is_empty();
+                if active.capture.tagged.timed_out()
+                    || (!drained
+                        && active
+                            .capture
+                            .tagged
+                            .released
+                            .is_some_and(|released| released.elapsed() >= Duration::from_secs(2)))
+                {
+                    input.epochs.publish_retirement(epoch);
+                }
+                if input.epochs.faulted(epoch) && can_retire_radio {
+                    radio = None;
+                    local_capture_allowed = retire_local_radio(ctx, state, &input, epoch).await;
+                    state.tagged_radio = None;
+                } else if active.capture.tagged.ready() && drained {
+                    active.release_requested = true;
+                    let speech = ctx.speech_handle.clone();
+                    radio_release = Some(Box::pin(async move { speech.release().await }));
+                }
+            }
+        }
+        if radio.is_none() && local_capture_allowed {
+            if let Some(held) = held_radio.take() {
+                let route = peer
+                    .as_ref()
+                    .and_then(|peer| peer.radio_route(held.press.id));
+                radio =
+                    begin_tagged_radio(ctx, dispatcher, state, &input.epochs, route, held.press)
+                        .await;
+                if let Some(active) = &mut radio {
+                    active.capture.tagged.released = held.released;
+                    for packet in held.packets {
+                        active.consume(
+                            packet,
+                            format,
+                            &input.capture,
+                            &input.epochs,
+                            ctx.speech_handle.is_session_active(),
+                        );
+                    }
                 }
             }
         }
@@ -211,7 +257,6 @@ async fn run_selected(
             local = None;
             if slot != PttTxSlot::TX4 {
                 local_capture_allowed = retire_local_radio(ctx, state, &input, epoch).await;
-                input.capture.select_local_radio_epoch(None);
             } else {
                 state.stop_local_capture().await;
                 let _ = ctx.audio_capture.on_ptt_release();
@@ -300,18 +345,34 @@ async fn run_selected(
         #[cfg(not(test))]
         let (edges_ready, packets_ready) = (true, true);
         #[cfg(test)]
-        if local.is_some_and(|(_, slot)| slot != PttTxSlot::TX4) {
+        if radio.is_some() && edge_barrier.is_none() {
             let barrier = input
                 .controls
                 .as_ref()
                 .and_then(|controls| controls.local_cancel.as_ref()?.before_edge.lock().take());
             if let Some((entered, resume)) = barrier {
                 let _ = entered.send(());
-                let _ = resume.await;
+                edge_barrier = Some(resume);
             }
         }
+        #[cfg(test)]
+        let edges_ready = edges_ready && edge_barrier.is_none();
         tokio::select! {
             biased;
+            () = async {
+                #[cfg(test)]
+                if let Some(resume) = &mut edge_barrier {
+                    let _ = resume.await;
+                    return;
+                }
+                std::future::pending::<()>().await;
+            } => {
+                #[cfg(test)]
+                {
+                    edge_barrier = None;
+                    receive_forced_edge_first = true;
+                }
+            }
             ready = &mut open, if opening => {
                 opening = false;
                 peer = ready.map(|mut connection| {
@@ -325,6 +386,9 @@ async fn run_selected(
             }
             edge = input.edges.recv(), if edges_ready => {
                 let Some(edge) = edge else { break; };
+                if !edge.release && !edge.forced {
+                    last_input_edge = edge.id;
+                }
                 #[cfg(test)]
                 let edge_observed = json!({"test_edge_epoch":edge.id,"test_edge_released":edge.release || edge.forced});
                 if !edge.release && !edge.forced && edge.slot == PttTxSlot::TX4
@@ -350,17 +414,24 @@ async fn run_selected(
                     if let Some(pending) = deferred.as_mut().filter(|pending| pending.press.id == edge.id) {
                         pending.release = Some(edge.clone());
                     }
+                    if let Some(held) = held_radio.as_mut().filter(|held| held.press.id == edge.id) {
+                        held.released = Some(tokio::time::Instant::now());
+                    }
+                    if radio.as_ref().is_some_and(|radio| radio.capture.tagged.epoch == edge.id) {
+                        if radio_release.is_none() && (edge.forced || input.epochs.faulted(edge.id)) {
+                            radio = None;
+                            local_capture_allowed = retire_local_radio(ctx, state, &input, edge.id).await;
+                            state.tagged_radio = None;
+                        } else if let Some(active) = &mut radio {
+                            if let Some(session) = &state.active_session {
+                                abort_all_session_tasks(session);
+                            }
+                            active.capture.tagged.released = Some(tokio::time::Instant::now());
+                        }
+                    }
                     if local.is_some_and(|(epoch, _)| epoch == edge.id) {
                         local = None;
-                        if edge.slot != PttTxSlot::TX4 && (edge.forced || input.epochs.faulted(edge.id)) {
-                            local_capture_allowed = retire_local_radio(ctx, state, &input, edge.id).await;
-                        } else {
-                            if let Some(radio) = radio_captures.iter_mut().find(|radio| radio.capture.tagged.epoch == edge.id) {
-                                radio.capture.tagged.released = Some(tokio::time::Instant::now());
-                            }
-                            dispatch_event(ctx, dispatcher, PttEvent::Released(edge.slot), state, None).await;
-                        }
-                        input.capture.select_local_radio_epoch(None);
+                        dispatch_event(ctx, dispatcher, PttEvent::Released(edge.slot), state, None).await;
                     }
                 } else if edge.slot == PttTxSlot::TX4 && peer.is_some() {
                     if local_capture_allowed
@@ -380,38 +451,21 @@ async fn run_selected(
                     }
                 } else if local_capture_allowed && !input.epochs.faulted(edge.id) {
                     if edge.slot != PttTxSlot::TX4 {
-                        input.capture.select_local_radio_epoch(Some(edge.id));
-                        if let Some(cutoff) = input.capture.request_local_cutoff() {
-                            if !matches!(tokio::time::timeout(Duration::from_secs(1), cutoff).await, Ok(Ok(()))) {
-                                local_capture_allowed = false;
-                                continue;
-                            }
+                        if radio.is_none() {
+                            let route = peer.as_ref().and_then(|peer| peer.radio_route(edge.id));
+                            radio = begin_tagged_radio(ctx, dispatcher, state, &input.epochs, route, edge).await;
+                        } else if held_radio.is_none() {
+                            held_radio = Some(HeldRadio {
+                                press: edge,
+                                released: None,
+                                packets: VecDeque::new(),
+                            });
                         }
-                    }
-                    local = Some((edge.id, edge.slot));
-                    state.partial_epoch = Some((input.epochs.clone(), edge.id));
-                    dispatch_event(ctx, dispatcher, PttEvent::Pressed(edge.slot), state, None).await;
-                    state.partial_epoch = None;
-                    if edge.slot != PttTxSlot::TX4 && radio_captures.len() < 2 {
-                        if let (Some(session), Some(peer), Some(producer)) = (
-                            &state.active_session,
-                            peer.as_ref().filter(|peer| peer.accepts_epoch(edge.id)),
-                            input.epochs.current_producer(),
-                        ) {
-                            if let Some(operation) = peer.attachment.operation() {
-                                radio_captures.push_back(RadioCapture {
-                                    capture: LocalCapture {
-                                        tagged: TaggedCapture::new(edge.id, producer),
-                                        pcm: Vec::new(),
-                                    },
-                                    session: session.session_state.session_id.clone(),
-                                    operation: operation.to_owned(),
-                                    generation: peer.attachment.generation(),
-                                    control: format!("{:?}", edge.button),
-                                    fallback_class: None,
-                                });
-                            }
-                        }
+                    } else if radio.is_none() {
+                        local = Some((edge.id, edge.slot));
+                        state.partial_epoch = Some((input.epochs.clone(), edge.id));
+                        dispatch_event(ctx, dispatcher, PttEvent::Pressed(edge.slot), state, None).await;
+                        state.partial_epoch = None;
                     }
                 }
                 #[cfg(test)]
@@ -421,26 +475,47 @@ async fn run_selected(
             }
             event = async { events.lock().await.recv().await } => {
                 let Some(event) = event else { break; };
-                if local_capture_allowed {
+                if local_capture_allowed && radio.is_none() {
                     dispatch_event(ctx, dispatcher, event, state, None).await;
                 }
             }
-            packet = input.packets.recv(), if packets_ready => {
+            packet = async {
+                if early_packets.front().and_then(Packet::epoch).is_some_and(|epoch| epoch <= last_input_edge) {
+                    early_packets.pop_front()
+                } else {
+                    input.packets.recv().await
+                }
+            }, if packets_ready => {
                 let Some(packet) = packet else { break; };
+                let future_epoch = packet.epoch().filter(|epoch| {
+                    *epoch > last_input_edge
+                        && *epoch <= input.epochs.latest.load(std::sync::atomic::Ordering::Acquire)
+                        && !input.epochs.faulted(*epoch)
+                });
                 #[cfg(test)]
                 let finished_epoch = match &packet {
-                    Packet::Finished { epoch, .. } => Some(*epoch),
+                    Packet::Finished { epoch, .. } if future_epoch.is_none() => Some(*epoch),
                     _ => None,
                 };
                 if let Packet::Format { producer, rate, channels } = packet {
                     format = (rate != 0 && channels != 0).then_some((producer, rate, channels));
+                } else if let Some(epoch) = future_epoch {
+                    if early_packets.len() == 128 {
+                        input.epochs.publish_retirement(epoch);
+                    } else {
+                        early_packets.push_back(packet);
+                    }
                 } else if let Some(capture) = idle_capture.as_mut().filter(|capture| packet.epoch() == Some(capture.tagged.epoch)) {
                     if !capture.consume(packet, format) {
                         input.epochs.publish_retirement(capture.tagged.epoch);
                     }
-                } else if let Some(index) = radio_captures.iter().position(|radio| packet.epoch() == Some(radio.capture.tagged.epoch)) {
-                    if !radio_captures[index].capture.consume(packet, format) {
-                        radio_captures.remove(index);
+                } else if let Some(active) = radio.as_mut().filter(|radio| packet.epoch() == Some(radio.capture.tagged.epoch)) {
+                    active.consume(packet, format, &input.capture, &input.epochs, ctx.speech_handle.is_session_active());
+                } else if let Some(held) = held_radio.as_mut().filter(|held| packet.epoch() == Some(held.press.id)) {
+                    if held.packets.len() == 128 {
+                        input.epochs.publish_retirement(held.press.id);
+                    } else {
+                        held.packets.push_back(packet);
                     }
                 } else if let Some(pending) = deferred.as_mut().filter(|pending| packet.epoch() == Some(pending.press.id)) {
                     if pending.packets.len() == 128 {
@@ -464,10 +539,34 @@ async fn run_selected(
                 }
             } => {
                 if let Some(request) = request {
-                    associate_fallback(&mut radio_captures, request, #[cfg(test)] input.controls.as_deref());
+                    associate_fallback(radio.as_mut(), request, #[cfg(test)] input.controls.as_deref());
                 } else {
                     input.fallback = None;
                 }
+            }
+            result = async { radio_release.as_mut().expect("radio release").await }, if radio_release.is_some() => {
+                radio_release = None;
+                let mut released = radio.take().expect("releasing radio capture");
+                if let Some(requests) = &mut input.fallback {
+                    while let Ok(request) = requests.try_recv() {
+                        associate_fallback(Some(&mut released), request, #[cfg(test)] input.controls.as_deref());
+                    }
+                }
+                if matches!(result, RecognitionResult::Fallback) {
+                    if let (Some(route), Some(class)) = (released.route, released.fallback_class) {
+                        let (generation, operation) = route;
+                        let press = Press {
+                            control: released.control,
+                            edge: released.capture.tagged.epoch,
+                            generation,
+                            operation,
+                            context: json!({"recipient_class":class.to_string()}),
+                        };
+                        ready_fallback = Some((press, released.capture.pcm));
+                    }
+                }
+                state.tagged_release = Some(result);
+                dispatch_event(ctx, dispatcher, PttEvent::Released(released.slot), state, None).await;
             }
             (epoch, generation, matched) = async {
                 start_recognition.as_mut().expect("pending local recognition").await
@@ -732,34 +831,113 @@ struct LocalCapture {
 
 impl LocalCapture {
     fn consume(&mut self, packet: Packet, format: Option<(u64, u32, u16)>) -> bool {
+        self.consume_audio(packet, format, |_| true)
+    }
+
+    fn consume_audio(
+        &mut self,
+        packet: Packet,
+        format: Option<(u64, u32, u16)>,
+        mut emit: impl FnMut(&[i16]) -> bool,
+    ) -> bool {
         let pcm = &mut self.pcm;
         self.tagged.consume(packet, format, |samples| {
             if pcm.len().saturating_add(samples.len()) > MAX_UTTERANCE_SAMPLES {
                 return false;
             }
             pcm.extend_from_slice(samples);
-            true
+            emit(samples)
         })
     }
 }
 
 struct RadioCapture {
     capture: LocalCapture,
+    resampler_16k: ResamplerState,
     session: String,
-    generation: u64,
-    operation: String,
+    route: Option<(u64, String)>,
+    slot: PttTxSlot,
     control: String,
     fallback_class: Option<RecipientClass>,
+    release_requested: bool,
+}
+
+impl RadioCapture {
+    fn consume(
+        &mut self,
+        packet: Packet,
+        format: Option<(u64, u32, u16)>,
+        sink: &AudioCapture,
+        epochs: &Epochs,
+        speech_active: bool,
+    ) {
+        let epoch = self.capture.tagged.epoch;
+        if epochs.faulted(epoch) || self.release_requested {
+            return;
+        }
+        let resampler = &mut self.resampler_16k;
+        if !self.capture.consume_audio(packet, format, |pcm| {
+            !speech_active
+                || pcm.is_empty()
+                || sink.offer_tagged_local_audio(&resample_24k_to_16k_stateful(resampler, pcm))
+        }) {
+            epochs.publish_retirement(epoch);
+        }
+    }
+}
+
+struct HeldRadio {
+    press: DirectEdge,
+    released: Option<tokio::time::Instant>,
+    packets: VecDeque<Packet>,
+}
+
+async fn begin_tagged_radio(
+    ctx: &PttEventLoopContext,
+    dispatcher: &PttDispatcher,
+    state: &mut PttMutableState,
+    epochs: &Arc<Epochs>,
+    route: Option<(u64, String)>,
+    edge: DirectEdge,
+) -> Option<RadioCapture> {
+    if epochs.faulted(edge.id) {
+        return None;
+    }
+    state.tagged_radio = Some(edge.radio?);
+    state.partial_epoch = Some((epochs.clone(), edge.id));
+    dispatch_event(ctx, dispatcher, PttEvent::Pressed(edge.slot), state, None).await;
+    state.partial_epoch = None;
+    let Some(session) = &state.active_session else {
+        state.tagged_radio = None;
+        return None;
+    };
+    let producer = epochs.current_producer().unwrap_or_else(|| {
+        epochs.publish_retirement(edge.id);
+        0
+    });
+    Some(RadioCapture {
+        capture: LocalCapture {
+            tagged: TaggedCapture::new(edge.id, producer),
+            pcm: Vec::new(),
+        },
+        resampler_16k: ResamplerState::new(),
+        session: session.session_state.session_id.clone(),
+        route,
+        slot: edge.slot,
+        control: format!("{:?}", edge.button),
+        fallback_class: None,
+        release_requested: false,
+    })
 }
 
 fn associate_fallback(
-    radios: &mut VecDeque<RadioCapture>,
+    radio: Option<&mut RadioCapture>,
     request: FallbackRequest,
     #[cfg(test)] controls: Option<&DirectTestControls>,
 ) {
-    if let Some(radio) = radios.iter_mut().find(|radio| {
+    if let Some(radio) = radio.filter(|radio| {
         radio.session == request.context.session_id
-            && radio.capture.tagged.released.is_some()
+            && radio.release_requested
             && radio.fallback_class.is_none()
     }) {
         radio.fallback_class = Some(request.context.recipient_class);
@@ -774,6 +952,7 @@ fn associate_fallback(
 }
 
 type PendingStartRecognition = Pin<Box<dyn Future<Output = (u64, u64, bool)> + Send>>;
+type PendingRadioRelease = Pin<Box<dyn Future<Output = RecognitionResult> + Send>>;
 struct Pcm {
     channels: usize,
     sequence: u64,
@@ -804,6 +983,16 @@ enum SocketStep {
 impl Peer {
     fn accepts_epoch(&self, epoch: u64) -> bool {
         self.attachment.operation().is_some() && epoch > self.operation_floor
+    }
+
+    fn radio_route(&self, epoch: u64) -> Option<(u64, String)> {
+        if !self.accepts_epoch(epoch) {
+            return None;
+        }
+        Some((
+            self.attachment.generation(),
+            self.attachment.operation()?.to_owned(),
+        ))
     }
 
     fn accepts_idle_epoch(&self, epoch: u64) -> bool {

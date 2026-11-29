@@ -31,7 +31,9 @@ impl WriterFixture {
 
         let handler = PttHandler::new();
         let epochs = Arc::new(Epochs::default());
-        let edges = handler.install_direct_admission(epochs.clone()).unwrap();
+        let edges = handler
+            .install_direct_admission(epochs.clone(), None)
+            .unwrap();
         let button = JoystickButton {
             device_uuid: Some("writer-tx4".into()),
             device_name: "Writer test TX4".into(),

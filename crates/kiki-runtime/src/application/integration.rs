@@ -845,6 +845,7 @@ pub(crate) mod windows_tests {
         );
 
         handler.on_joystick_button_down(&button).unwrap();
+        let first_epoch = handler.latest_direct_epoch();
         timeout(WAIT, before_edge).await.unwrap().unwrap();
         assert!(wiring.speech_handle.is_session_active());
         let first = events(&sink, "ptt_session_begin")[0]["session_id"].clone();
@@ -894,8 +895,7 @@ pub(crate) mod windows_tests {
         until(|| wiring.speech_handle.is_session_active()).await;
         wiring
             .audio_capture
-            .stamp_next_callback_with_retired_generation();
-        samples(&[-0.75; 4_800]);
+            .inject_tagged_pcm_for_test(first_epoch, -0.75);
         samples(&PCM);
         assert_eq!(
             timeout(WAIT, heard_rx.recv()).await.unwrap().unwrap(),
@@ -920,6 +920,7 @@ pub(crate) mod windows_tests {
         .unwrap();
         assert!(!events(&sink, "recognition_partial").is_empty());
         handler.on_joystick_button_up(&button);
+        samples(&[]);
         until(|| events(&sink, "ptt_session_end").len() == 2).await;
         assert_eq!(events(&sink, "recognition_final").len(), 1);
         assert_eq!(events(&sink, "tool_dispatched").len(), 1);
@@ -1135,6 +1136,7 @@ pub(crate) mod windows_tests {
         let (observed, mut observations) = mpsc::unbounded_channel();
         let (_allow, allowed) = watch::channel(true);
         let (allow_packets, packets_allowed) = watch::channel(true);
+        let (allow_edges, edges_allowed) = watch::channel(true);
         let (heard, mut heard_rx) = mpsc::unbounded_channel();
         let unknown = RecognitionOutcome::Unknown {
             raw_text: "[unk]".into(),
@@ -1152,7 +1154,7 @@ pub(crate) mod windows_tests {
                     controls: Some(Arc::new(DirectTestControls {
                         commands: tokio::sync::Mutex::new(commands),
                         observed,
-                        allow_edges: allowed.clone(),
+                        allow_edges: edges_allowed,
                         allow_packets: packets_allowed,
                         allow_admission: allowed.clone(),
                         allow_media: allowed.clone(),
@@ -1220,6 +1222,23 @@ pub(crate) mod windows_tests {
                 display_name: tx1.device_name.clone(),
             }),
         );
+        let tx2 = JoystickButton {
+            device_name: "local-routing-radio".into(),
+            button_code: 3,
+            device_uuid: None,
+        };
+        handler.set_binding(
+            PttTxSlot::TX2,
+            Some(PttBinding {
+                button: tx2.clone(),
+                display_name: tx2.device_name.clone(),
+            }),
+        );
+        {
+            let mut model = wiring.world_model.write().await;
+            let radios = &mut model.comms.as_mut().unwrap().radios;
+            radios.push(radios[0].clone());
+        }
 
         let local_command = RecognitionOutcome::Intent {
             id: "JESTER.RADAR_TWS".into(),
@@ -1331,26 +1350,37 @@ pub(crate) mod windows_tests {
         allow_packets.send_replace(true);
 
         while heard_rx.try_recv().is_ok() {}
-        *outcome.lock().unwrap() = local_command;
+        *outcome.lock().unwrap() = local_command.clone();
         let (entered, release_entered) = oneshot::channel();
         let (resume, release_resume) = oneshot::channel();
         *end_gate.lock() = Some((entered, release_resume));
+        allow_edges.send_replace(false);
+        observe(&mut observations, |message| {
+            message["test_edges_paused"] == true
+        })
+        .await;
         handler.on_joystick_button_down(&tx1).unwrap();
         let radio_epoch = handler.latest_direct_epoch();
+        samples(&[0.125; 960]);
+        allow_edges.send_replace(true);
         observe(&mut observations, |message| {
             message["test_edge_epoch"] == radio_epoch
         })
         .await;
         samples(&[0.25; 4_800]);
         let first_local = timeout(WAIT, heard_rx.recv()).await.unwrap().unwrap();
-        assert!(first_local.iter().any(|sample| *sample > 6_000));
+        assert!(first_local.iter().any(|sample| *sample > 3_000));
+        assert!(first_local.iter().all(|sample| *sample < 6_000));
         handler.on_joystick_button_up(&tx1);
+        samples(&[]);
         timeout(WAIT, release_entered).await.unwrap().unwrap();
         handler.on_joystick_button_down(&tx4).unwrap();
+        wiring
+            .audio_capture
+            .inject_tagged_pcm_for_test(u64::MAX, -0.75);
         samples(&[0.625; 960]);
         handler.on_joystick_button_up(&tx4);
         samples(&[]);
-        resume.send(()).unwrap();
         let direct = next(&mut peer).await;
         assert_eq!(direct["type"], "utterance_start");
         assert_eq!(direct["context"]["ptt_channel"]["channel"], "TX4");
@@ -1362,24 +1392,124 @@ pub(crate) mod windows_tests {
         .await
         .unwrap();
         direct_result(&mut peer, 1, &[20479; 960]).await;
-        for sample in std::iter::from_fn(|| heard_rx.try_recv().ok())
+        let pcm = std::iter::from_fn(|| heard_rx.try_recv().ok())
             .flatten()
-            .chain(first_local)
-        {
-            assert!(
-                sample.abs() < 12_000,
-                "TX4 sample leaked to the TX1 recognizer"
-            );
-        }
+            .fold(first_local, |mut samples, sample| {
+                samples.push(sample);
+                samples
+            });
+        let mut resampler = kiki_speech::resampler::ResamplerState::new();
+        let expected: Vec<_> = [[4095; 480], [4095; 480]]
+            .into_iter()
+            .chain(std::iter::repeat_n([8191; 480], 10))
+            .flat_map(|chunk| {
+                kiki_speech::resampler::resample_24k_to_16k_stateful(&mut resampler, &chunk)
+            })
+            .collect();
+        assert_eq!(
+            pcm, expected,
+            "only complete, ordered TX1 PCM belongs to its recognizer"
+        );
+
+        handler.on_joystick_button_down(&tx2).unwrap();
+        samples(&[0.375; 960]);
+        handler.on_joystick_button_up(&tx2);
+        samples(&[]);
+        resume.send(()).unwrap();
+        let tx2_audio = timeout(WAIT, heard_rx.recv()).await.unwrap().unwrap();
+        assert!(tx2_audio.iter().any(|sample| *sample > 10_000));
+        timeout(WAIT, async {
+            while sink
+                .events()
+                .iter()
+                .filter(|(_, value)| value["kind"] == "tool_dispatched")
+                .count()
+                < 3
+            {
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(timeout(QUIET, peer.read()).await.is_err());
+
+        // At physical down there is no listener. Tuning one before dispatch
+        // cannot make those samples eligible for recognition or fallback.
+        allow_edges.send_replace(false);
+        observe(&mut observations, |message| {
+            message["test_edges_paused"] == true
+        })
+        .await;
+        wiring
+            .world_model
+            .write()
+            .await
+            .comms
+            .as_mut()
+            .unwrap()
+            .recipients
+            .clear();
+        handler.on_joystick_button_down(&tx1).unwrap();
+        let retuned_epoch = handler.latest_direct_epoch();
+        setup_jester_world(&wiring.world_model).await;
+        *outcome.lock().unwrap() = unknown.clone();
+        samples(&[0.25; 4_800]);
+        handler.on_joystick_button_up(&tx1);
+        samples(&[]);
+        allow_edges.send_replace(true);
+        observe(&mut observations, |message| {
+            message["test_edge_epoch"] == retuned_epoch && message["test_edge_released"] == true
+        })
+        .await;
+        assert!(timeout(QUIET, peer.read()).await.is_err());
         assert_eq!(
             sink.events()
                 .iter()
-                .filter(|(_, value)| value["kind"] == "tool_dispatched")
+                .filter(|(_, value)| value["kind"] == "ptt_session_begin")
                 .count(),
-            2
+            3
         );
+        while heard_rx.try_recv().is_ok() {}
+
+        *outcome.lock().unwrap() = RecognitionOutcome::Error("scripted backend failure".into());
+        handler.on_joystick_button_down(&tx1).unwrap();
+        let error_epoch = handler.latest_direct_epoch();
+        observe(&mut observations, |message| {
+            message["test_edge_epoch"] == error_epoch
+        })
+        .await;
+        samples(&[0.25; 4_800]);
+        timeout(WAIT, heard_rx.recv()).await.unwrap().unwrap();
+        handler.on_joystick_button_up(&tx1);
+        samples(&[]);
+        timeout(WAIT, async {
+            while sink
+                .events()
+                .iter()
+                .filter(|(_, value)| value["kind"] == "ptt_session_end")
+                .count()
+                < 4
+            {
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            timeout(QUIET, peer.read()).await.is_err(),
+            "recognizer error sent fallback"
+        );
+        while heard_rx.try_recv().is_ok() {}
 
         for (id, busy) in [(2, false), (3, true)] {
+            let slow_release = if busy {
+                None
+            } else {
+                let (entered, entered_rx) = oneshot::channel();
+                let (resume, resume_rx) = oneshot::channel();
+                *end_gate.lock() = Some((entered, resume_rx));
+                Some((entered_rx, resume))
+            };
             *outcome.lock().unwrap() = unknown.clone();
             handler.on_joystick_button_down(&tx1).unwrap();
             let epoch = handler.latest_direct_epoch();
@@ -1396,6 +1526,11 @@ pub(crate) mod windows_tests {
             .unwrap();
             handler.on_joystick_button_up(&tx1);
             samples(&[]);
+            if let Some((entered, resume)) = slow_release {
+                timeout(WAIT, entered).await.unwrap().unwrap();
+                sleep(Duration::from_millis(1_100)).await;
+                resume.send(()).unwrap();
+            }
             let fallback = next(&mut peer).await;
             assert_eq!(fallback["type"], "utterance_start");
             assert_eq!(fallback["utterance_id"], id);
@@ -1841,10 +1976,28 @@ pub(crate) mod windows_tests {
         // The following valid physical press must survive that interval.
         handler.on_joystick_button_down(&button).unwrap();
         let timed_out = next(&mut peer).await;
-        samples(&[0.75; 480]);
         let timed_out_epoch = handler.latest_direct_epoch();
         handler.on_joystick_button_up(&button);
         handler.on_joystick_button_down(&button).unwrap();
+        let following_epoch = handler.latest_direct_epoch();
+        samples(&[0.125; 480]);
+        samples(&[0.25; 480]);
+        handler.on_joystick_button_up(&button);
+        samples(&[]);
+        timeout(WAIT, async {
+            loop {
+                let event = observations.recv().await.unwrap();
+                assert_ne!(
+                    event["test_retired_epoch"], timed_out_epoch,
+                    "B PCM must arrive before A times out"
+                );
+                if event["test_finished_epoch"] == following_epoch {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
         timeout(WAIT, async {
             while observations.recv().await.unwrap()["test_retired_epoch"] != timed_out_epoch {}
         })
@@ -1863,20 +2016,82 @@ pub(crate) mod windows_tests {
             "result":"ok","operation_id":OPERATION,"reason":"following_granted"}))
             .await
             .unwrap();
-        samples(&[0.125; 480]);
-        handler.on_joystick_button_up(&button);
-        samples(&[]);
-        let audio = next(&mut peer).await;
-        assert_eq!(audio["type"], "input_audio");
-        assert_eq!(audio["utterance_id"], handoff["utterance_id"]);
-        assert_eq!(
-            decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
-            vec![4_095; 480]
-        );
+        let mut samples_on_wire = Vec::new();
+        while samples_on_wire.len() < 960 {
+            let audio = next(&mut peer).await;
+            assert_eq!(audio["type"], "input_audio");
+            assert_eq!(audio["utterance_id"], handoff["utterance_id"]);
+            assert_eq!(audio["start_sample"], samples_on_wire.len());
+            samples_on_wire.extend(decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap());
+        }
+        let mut expected = vec![4_095; 480];
+        expected.extend([8_191; 480]);
+        assert_eq!(samples_on_wire, expected);
         let final_frame = next(&mut peer).await;
         assert_eq!(final_frame["type"], "utterance_end");
         assert_eq!(final_frame["utterance_id"], handoff["utterance_id"]);
-        assert_eq!(final_frame["final_samples"], 480);
+        assert_eq!(final_frame["final_samples"], 960);
+
+        // A deferred but still valid B owns the one slot. When B is forced
+        // out, C may use it without exposing any of B's buffered packets.
+        for retire_b in [false, true] {
+            handler.on_joystick_button_down(&button).unwrap();
+            let prior = next(&mut peer).await;
+            let prior_epoch = handler.latest_direct_epoch();
+            handler.on_joystick_button_up(&button);
+
+            handler.on_joystick_button_down(&button).unwrap();
+            let b = handler.latest_direct_epoch();
+            samples(&[0.25; 480]);
+            if retire_b {
+                handler.release_all();
+            } else {
+                handler.on_joystick_button_up(&button);
+            }
+            samples(&[]);
+            handler.on_joystick_button_down(&button).unwrap();
+            let c = handler.latest_direct_epoch();
+            samples(&[0.5; 480]);
+            handler.on_joystick_button_up(&button);
+            samples(&[]);
+
+            timeout(WAIT, async {
+                while observations.recv().await.unwrap()["test_retired_epoch"] != prior_epoch {}
+            })
+            .await
+            .unwrap();
+            peer.send(
+                &json!({"type":"reply","request_id":prior["request_id"],"result":"ok",
+                "operation_id":OPERATION,"reason":"grant_after_timeout"}),
+            )
+            .await
+            .unwrap();
+            let abort = next(&mut peer).await;
+            assert_eq!(abort["type"], "input_abort");
+            assert_eq!(abort["utterance_id"], prior["utterance_id"]);
+            let next_press = next(&mut peer).await;
+            assert_eq!(next_press["type"], "utterance_start");
+            peer.send(
+                &json!({"type":"reply","request_id":next_press["request_id"],"result":"ok",
+                "operation_id":OPERATION,"reason":"following_granted"}),
+            )
+            .await
+            .unwrap();
+            let audio = next(&mut peer).await;
+            assert_eq!(audio["type"], "input_audio");
+            assert_eq!(audio["utterance_id"], next_press["utterance_id"]);
+            let (chosen, expected) = if retire_b { (c, 16_383) } else { (b, 8_191) };
+            assert_eq!(
+                decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
+                vec![expected; 480],
+                "deferred physical epoch {chosen}"
+            );
+            let end = next(&mut peer).await;
+            assert_eq!(end["type"], "utterance_end");
+            assert_eq!(end["utterance_id"], next_press["utterance_id"]);
+            assert_eq!(end["final_samples"], 480);
+            assert!(timeout(QUIET, peer.read()).await.is_err());
+        }
 
         allow_media.send_replace(false);
         handler.on_joystick_button_down(&button).unwrap();

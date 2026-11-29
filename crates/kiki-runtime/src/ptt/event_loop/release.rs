@@ -165,6 +165,14 @@ pub(crate) async fn handle_released(
     }
 
     let release_ctx = resolve_release_radio_context(channel, ctx.world_model.as_ref()).await;
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    let release_ctx = match state.tagged_radio.take().and_then(|press| press.radio_ctx) {
+        Some(radio) => Some((
+            radio,
+            release_ctx.map(|(_, units)| units).unwrap_or_default(),
+        )),
+        None => release_ctx,
+    };
 
     if let Some((rctx, _)) = &release_ctx {
         log::info!(
@@ -188,7 +196,14 @@ pub(crate) async fn handle_released(
         ctx.speech_handle
             .set_capture_drops(capture_drops, capture_drops_16k);
 
-        let result = ctx.speech_handle.release().await;
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        let ready = state.tagged_release.take();
+        #[cfg(not(all(windows, feature = "audio-hardware")))]
+        let ready = None;
+        let result = match ready {
+            Some(result) => result,
+            None => ctx.speech_handle.release().await,
+        };
         #[cfg(all(test, feature = "audio-hardware"))]
         if let Some(fixture) = &ctx.fixture_input {
             fixture

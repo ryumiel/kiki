@@ -554,10 +554,7 @@ struct DirectInput {
 #[derive(Default)]
 struct LegacyCutoff {
     generation: AtomicU64,
-    local_epoch: AtomicU64,
     pending: Mutex<Option<oneshot::Sender<()>>>,
-    #[cfg(test)]
-    stamp_previous_generation: AtomicBool,
 }
 
 impl LegacyCutoff {
@@ -987,24 +984,31 @@ impl AudioCapture {
     }
 
     #[cfg(windows)]
-    pub(crate) fn select_local_radio_epoch(&self, epoch: Option<u64>) {
-        if let Some(direct) = self.direct_input.lock().as_ref() {
-            direct
-                .legacy_cutoff
-                .local_epoch
-                .store(epoch.unwrap_or(0), Ordering::Release);
-        }
+    pub(crate) fn offer_tagged_local_audio(&self, samples: &[i16]) -> bool {
+        samples
+            .chunks(CHUNK_SAMPLES_16K)
+            .all(|chunk| self.chunk_tx_16k.try_send(chunk.to_vec()).is_ok())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn local_audio_queue_is_empty(&self) -> bool {
+        self.chunk_tx_16k.capacity() == self.chunk_tx_16k.max_capacity()
     }
 
     #[cfg(all(test, windows))]
-    pub(crate) fn stamp_next_callback_with_retired_generation(&self) {
+    pub(crate) fn inject_tagged_pcm_for_test(&self, epoch: u64, sample: f32) {
         self.direct_input
             .lock()
             .as_ref()
             .expect("selected capture")
-            .legacy_cutoff
-            .stamp_previous_generation
-            .store(true, Ordering::Release);
+            .sender
+            .try_send(direct_input::Packet::Samples {
+                epoch,
+                sequence: 1,
+                count: direct_input::PACKET_SAMPLES,
+                samples: [sample; direct_input::PACKET_SAMPLES],
+            })
+            .expect("test late PCM");
     }
 
     #[cfg(test)]
@@ -1450,24 +1454,9 @@ impl AudioCapture {
         let mut direct_packetizer = direct_input::Packetizer::default();
         let stream = build(
             Box::new(move |data: &[f32]| {
-                let legacy_generation = callback_cutoff.as_ref().map_or(0, |cutoff| {
-                    let generation = cutoff.generation.load(Ordering::Acquire);
-                    #[cfg(test)]
-                    if cutoff
-                        .stamp_previous_generation
-                        .swap(false, Ordering::AcqRel)
-                    {
-                        return generation.saturating_sub(1);
-                    }
-                    generation
-                });
-                let accept_local = callback_cutoff
+                let legacy_generation = callback_cutoff
                     .as_ref()
-                    .zip(callback_epochs.as_ref())
-                    .is_none_or(|(cutoff, epochs)| {
-                        let local = cutoff.local_epoch.load(Ordering::Acquire);
-                        local == 0 || local == epochs.desired.load(Ordering::Acquire)
-                    });
+                    .map_or(0, |cutoff| cutoff.generation.load(Ordering::Acquire));
                 if !callback_active.load(Ordering::Acquire)
                     || desktop_gate
                         .as_ref()
@@ -1503,17 +1492,15 @@ impl AudioCapture {
                         }
                     }
 
-                    if accept_local {
-                        for &sample in data {
-                            if raw_producer
-                                .try_push(RawSample {
-                                    generation: legacy_generation,
-                                    value: sample,
-                                })
-                                .is_err()
-                            {
-                                spsc_drop_counter.fetch_add(1, Ordering::Relaxed);
-                            }
+                    for &sample in data {
+                        if raw_producer
+                            .try_push(RawSample {
+                                generation: legacy_generation,
+                                value: sample,
+                            })
+                            .is_err()
+                        {
+                            spsc_drop_counter.fetch_add(1, Ordering::Relaxed);
                         }
                     }
 

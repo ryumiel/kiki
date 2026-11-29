@@ -22,13 +22,19 @@ pub(crate) struct DirectEdge {
     pub(crate) id: u64,
     pub(crate) release: bool,
     pub(crate) forced: bool,
+    pub(crate) radio: Option<super::event_loop::context::PttPressContext>,
 }
 
 #[cfg(feature = "audio-hardware")]
 struct DirectAdmission {
     epochs: Arc<crate::audio::capture::direct_input::Epochs>,
     edges: mpsc::Sender<DirectEdge>,
+    snapshot_radio: Option<DirectRadioSnapshot>,
 }
+
+#[cfg(feature = "audio-hardware")]
+type DirectRadioSnapshot =
+    Box<dyn Fn(PttTxSlot) -> Option<super::event_loop::context::PttPressContext> + Send + Sync>;
 
 #[cfg(test)]
 #[derive(Clone)]
@@ -119,13 +125,18 @@ impl PttHandler {
     pub(crate) fn install_direct_admission(
         &self,
         epochs: Arc<crate::audio::capture::direct_input::Epochs>,
+        snapshot_radio: Option<DirectRadioSnapshot>,
     ) -> Option<mpsc::Receiver<DirectEdge>> {
         let mut state = self.state.lock();
         if state.direct.is_some() || state.active_channel.is_some() {
             return None;
         }
         let (edges, receiver) = mpsc::channel(64);
-        state.direct = Some(DirectAdmission { epochs, edges });
+        state.direct = Some(DirectAdmission {
+            epochs,
+            edges,
+            snapshot_radio,
+        });
         Some(receiver)
     }
 
@@ -200,6 +211,14 @@ impl PttHandler {
                 id,
                 release,
                 forced,
+                radio: if !release && !forced && slot != PttTxSlot::TX4 {
+                    direct
+                        .snapshot_radio
+                        .as_ref()
+                        .and_then(|snapshot| snapshot(slot))
+                } else {
+                    None
+                },
             })
             .is_ok();
         if !queued {
@@ -846,7 +865,9 @@ mod tests {
         use std::sync::atomic::Ordering;
         let handler = PttHandler::new();
         let epochs = Arc::new(crate::audio::capture::direct_input::Epochs::default());
-        let mut edges = handler.install_direct_admission(epochs.clone()).unwrap();
+        let mut edges = handler
+            .install_direct_admission(epochs.clone(), None)
+            .unwrap();
         let button = make_button("Original", 1);
         handler.set_binding(PttTxSlot::TX1, Some(make_binding("Original", 1)));
         handler.on_joystick_button_down(&button).unwrap();

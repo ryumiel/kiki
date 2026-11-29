@@ -103,7 +103,15 @@ pub(crate) async fn handle_pressed(
         utc_timestamp_ms()
     );
 
-    let preroll_samples = ctx.audio_capture.on_ptt_press();
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    let tagged_radio = state.tagged_radio.is_some();
+    #[cfg(not(all(windows, feature = "audio-hardware")))]
+    let tagged_radio = false;
+    let preroll_samples = if tagged_radio {
+        Vec::new()
+    } else {
+        ctx.audio_capture.on_ptt_press()
+    };
     if !ctx.audio_capture.allows_capture() {
         return;
     }
@@ -142,18 +150,22 @@ pub(crate) async fn handle_pressed(
         );
     }
 
-    #[cfg(all(test, feature = "audio-hardware"))]
-    let snapshot = match &ctx.fixture_input {
-        Some(fixture) => fixture.lock().await.accepted_context(),
-        None => None,
+    let resolve = async {
+        #[cfg(all(test, feature = "audio-hardware"))]
+        if let Some(fixture) = &ctx.fixture_input {
+            if let Some(snapshot) = fixture.lock().await.accepted_context() {
+                return snapshot;
+            }
+        }
+        resolve_press_context(channel, ctx.world_model.as_ref()).await
     };
-    #[cfg(all(test, feature = "audio-hardware"))]
-    let press_context = match snapshot {
-        Some(snapshot) => snapshot,
-        None => resolve_press_context(channel, ctx.world_model.as_ref()).await,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    let press_context = match &state.tagged_radio {
+        Some(snapshot) => snapshot.clone(),
+        None => resolve.await,
     };
-    #[cfg(not(all(test, feature = "audio-hardware")))]
-    let press_context = resolve_press_context(channel, ctx.world_model.as_ref()).await;
+    #[cfg(not(all(windows, feature = "audio-hardware")))]
+    let press_context = resolve.await;
     let bridge_context = press_context.bridge_context;
     let radio_ctx = press_context.radio_ctx;
     let has_listener = press_context.has_listener;
@@ -289,6 +301,9 @@ pub(crate) async fn handle_pressed(
         return;
     }
 
+    if tagged_radio {
+        return;
+    }
     if state.local_only {
         if radio_ctx.is_some() && !preroll_samples.is_empty() {
             let _ = ctx.speech_handle.push_audio_chunk_24k(&preroll_samples);

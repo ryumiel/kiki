@@ -12,6 +12,8 @@ mod release;
 mod session;
 mod tasks;
 #[cfg(all(windows, feature = "audio-hardware"))]
+pub(crate) use context::resolve_press_context_from_model;
+#[cfg(all(windows, feature = "audio-hardware"))]
 pub(crate) use direct::{run_selected_desktop_ptt_event_loop, DirectDesktopInput};
 #[cfg(all(test, windows, feature = "audio-hardware"))]
 pub(crate) use direct::{DirectTestCommand, DirectTestControls, LocalCancelTestControls};

@@ -19,6 +19,10 @@ pub(crate) struct PttMutableState {
     pub(super) local_capture: Option<(Option<tokio::sync::oneshot::Sender<()>>, JoinHandle<()>)>,
     #[cfg(all(windows, feature = "audio-hardware"))]
     pub(super) partial_epoch: Option<(Arc<crate::audio::capture::direct_input::Epochs>, u64)>,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(super) tagged_radio: Option<super::context::PttPressContext>,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(super) tagged_release: Option<kiki_speech::RecognitionResult>,
     #[cfg(all(test, windows, feature = "audio-hardware"))]
     pub(super) before_partial: Option<super::tasks::PartialBarrier>,
     #[cfg(test)]

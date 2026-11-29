@@ -3,7 +3,7 @@ use kiki_api::world_model::{ActiveTx, RadioContext, WorldModel};
 use super::super::channel::{PttChannelContext, RecipientType};
 use super::super::PttTxSlot;
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct PttPressContext {
     pub(crate) binding: Option<kiki_core::mission_context::Binding>,
     pub(crate) bridge_context: PttChannelContext,
@@ -41,7 +41,7 @@ pub(crate) async fn resolve_press_context(
     resolve_press_context_from_model(channel, Some(&model))
 }
 
-pub(super) fn resolve_press_context_from_model(
+pub(crate) fn resolve_press_context_from_model(
     channel: PttTxSlot,
     model: Option<&WorldModel>,
 ) -> PttPressContext {

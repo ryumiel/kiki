@@ -2042,8 +2042,17 @@ impl RuntimeWiring {
                     self.audio_capture
                         .install_direct_input()
                         .and_then(|(epochs, packets)| {
-                            let edges =
-                                self.ptt_handler.install_direct_admission(epochs.clone())?;
+                            let world_model = self.world_model.clone();
+                            let edges = self.ptt_handler.install_direct_admission(
+                                epochs.clone(),
+                                Some(Box::new(move |slot| {
+                                    let world = world_model.try_read().ok()?;
+                                    Some(crate::ptt::event_loop::resolve_press_context_from_model(
+                                        slot,
+                                        Some(&world),
+                                    ))
+                                })),
+                            )?;
                             Some(crate::ptt::event_loop::DirectDesktopInput {
                                 endpoint: inputs.loopback_endpoint(),
                                 epochs,
