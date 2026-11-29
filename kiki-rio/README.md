@@ -55,9 +55,10 @@ access is required for the live endpoint. See the
 
 Wait for Start to report readiness before sending audio. Grok sends its
 response after the input commit. Rio binds one reply to the acknowledged
-commit and fences retired output. A client reconnect keeps the same provider
-conversation while its session is usable. Provider session loss returns Rio
-to idle and requires a new Start.
+commit and fences retired output. Grok gives the commit and response separate
+identifiers. Rio relies on Grok to generate one reply per commit in order.
+A client reconnect keeps the same provider conversation while its session is
+usable. Provider session loss returns Rio to idle and requires a new Start.
 
 The local Grok tests use a loopback WebSocket peer and the v3 test client.
 They exercise setup notices, commit and response ordering, heard-prefix

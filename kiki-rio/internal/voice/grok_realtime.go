@@ -74,7 +74,12 @@ func (g *grokResponse) decode(raw []byte, h realtimeHeader, owners map[string]st
 		if json.Unmarshal(raw, &event) != nil {
 			return errRealtime
 		}
-		if g.part.item == "" || g.audioDone {
+		if g.audioDone {
+			return nil
+		}
+		if g.part.item == "" {
+			// The provider declared audio, but no PCM reached this turn.
+			g.audioDone = true
 			return nil
 		}
 		if (event.ItemID != "" && event.ItemID != g.part.item) ||
@@ -85,7 +90,7 @@ func (g *grokResponse) decode(raw []byte, h realtimeHeader, owners map[string]st
 		f.kind, f.part = factPartDone, g.part
 		return nil
 	default:
-		if decodeRealtimeMedia(raw, f) != nil {
+		if (g.audioDone && g.part.item == "") || decodeRealtimeMedia(raw, f) != nil {
 			return errRealtime
 		}
 		if !g.observeItem(owners, pilotItems, f.response, f.part.item) || (g.part.item != "" && g.part != f.part) {
@@ -113,13 +118,16 @@ func (g *grokResponse) finish(raw []byte, owners map[string]string, pilotItems m
 	var terminalPart assistantPart
 	for _, item := range event.Response.Output {
 		if item.Type != "message" || item.Role != "assistant" || !validRealtimeID(item.ID) ||
+			(!f.cancelled && item.Content == nil) ||
 			!g.observeItem(owners, pilotItems, f.response, item.ID) {
 			return errRealtime
 		}
 		for index, content := range item.Content {
 			switch content.Type {
 			case "text", "output_text":
-				continue
+				if !f.cancelled && content.Text == nil {
+					return errRealtime
+				}
 			case "audio", "output_audio":
 				if terminalPart.item != "" {
 					return errRealtime
@@ -138,7 +146,12 @@ func (g *grokResponse) finish(raw []byte, owners map[string]string, pilotItems m
 		if g.part.item != "" && terminalPart.item != "" && g.part != terminalPart {
 			return errRealtime
 		}
-	} else if (event.Response.Output != nil && terminalPart != g.part) || (g.part.item != "" && !g.audioDone) {
+	} else if g.part.item == "" {
+		// Completed turns without PCM need explicit non-audio output.
+		if g.audioDone || event.Response.Output == nil || terminalPart.item != "" {
+			return errRealtime
+		}
+	} else if !g.audioDone || (event.Response.Output != nil && terminalPart != g.part) {
 		return errRealtime
 	}
 	g.terminal = true

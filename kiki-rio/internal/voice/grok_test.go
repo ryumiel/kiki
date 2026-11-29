@@ -244,6 +244,7 @@ func TestGrokV3ReconnectAndProviderLoss(t *testing.T) {
 	if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != "r1" {
 		t.Fatal(cancel)
 	}
+	f.provider(responsePartDone("r1"))
 	f.provider(object{"type": "response.done", "response": object{"id": "r1", "status": "cancelled",
 		"output": []object{{"id": "assistant-r1", "type": "message", "role": "assistant",
 			"content": []object{{"type": "audio"}}}}}})
@@ -396,6 +397,92 @@ func TestGrokV3CancelsCommitAcknowledgedAfterDetach(t *testing.T) {
 	f.provider(object{"type": "response.created", "response": object{"id": "next-reply"}})
 	next.reply(7)
 	grokPlayback(next, op, grokAudio(f, "next-reply", 0))
+	f.wsBarrier()
+	f.noCreate()
+}
+
+func TestGrokV3CompletedResponseWithoutPCM(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		output      []object
+		audioDone   bool
+		wantSuccess bool
+	}{
+		{name: "audio_done_without_pcm", audioDone: true},
+		{name: "audio_done_with_empty_terminal", audioDone: true, output: []object{}},
+		{name: "implicit_empty_terminal"},
+		{name: "explicit_empty_terminal", output: []object{}, wantSuccess: true},
+		{name: "explicit_text_terminal", output: []object{
+			{"id": "assistant-reply", "type": "message", "role": "assistant",
+				"content": []object{{"type": "output_text", "text": "synthetic"}}},
+		}, wantSuccess: true},
+		{name: "text_without_content", output: []object{
+			{"id": "assistant-reply", "type": "message", "role": "assistant"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGrokFixture(t, nil, nil)
+			p := realPeer(t, f.ln)
+			op := beginOperation(p)
+			f.watch(f.peers)
+			pcm := testPCM(17, 3)
+			sendTurn(p, op, 4, 1, pcm)
+			grokRequest(f, pcm, "pilot")
+			f.provider(object{"type": "response.created", "response": object{"id": "reply"}})
+			p.reply(5)
+			if tc.audioDone {
+				f.provider(responsePartDone("reply"))
+			}
+			response := object{"id": "reply", "status": "completed"}
+			if tc.output != nil {
+				response["output"] = tc.output
+			}
+			f.provider(object{"type": "response.done", "response": response})
+			status := p.read("status")
+			if tc.wantSuccess {
+				if status["operation_id"] != op || status["reason"] != "response_completed" || status["output_active"] != false {
+					t.Fatal(status)
+				}
+				return
+			}
+			if status["operation_id"] != nil || status["reason"] != "provider_lost" {
+				t.Fatal(status)
+			}
+			f.expectClosed()
+			heartbeat(p)
+		})
+	}
+}
+
+func TestGrokV3BlocksSuccessorUntilPrimarySettles(t *testing.T) {
+	f := newGrokFixture(t, nil, nil)
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	pcm := testPCM(17, 3)
+	sendTurn(p, op, 4, 1, pcm)
+	grokRequest(f, pcm, "first-pilot")
+	p.reply(5)
+	requestTurn(p, op, 6, 2, true)
+	f.wsBarrier()
+	heartbeat(p)
+	f.noCreate()
+
+	f.provider(object{"type": "response.created", "response": object{"id": "first-reply"}})
+	first := grokPlayback(p, op, grokAudio(f, "first-reply", 0))
+	f.provider(responsePartDone("first-reply"))
+	grokTerminal(f, "first-reply", "completed")
+	done := p.read("output_done")
+	p.send(object{"type": "playback", "operation_id": op, "output_id": first,
+		"played_samples": done["final_samples"], "state": "complete"})
+	p.status(op, false, false)
+
+	sendTurn(p, op, 7, 2, pcm)
+	grokRequest(f, pcm, "second-pilot")
+	f.provider(object{"type": "response.created", "response": object{"id": "first-reply"}})
+	f.provider(object{"type": "response.created", "response": object{"id": "second-reply"}})
+	p.reply(8)
+	grokPlayback(p, op, grokAudio(f, "second-reply", 0))
 	f.wsBarrier()
 	f.noCreate()
 }
