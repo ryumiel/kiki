@@ -98,6 +98,11 @@ func testTrainingProductionJourney(t *testing.T, holdAssessor, reconnectAssessor
 		}
 		session := update["session"].(map[string]any)
 		write := func(v object) bool { b, _ := json.Marshal(v); return c.Write(ctx, websocket.MessageText, b) == nil }
+		if session["type"] == "transcription" {
+			// The live transcription ACK does not echo the requested delay.
+			input := session["audio"].(map[string]any)["input"].(map[string]any)
+			delete(input["transcription"].(map[string]any), "delay")
+		}
 		if !write(object{"type": "session.updated", "session": session}) {
 			return
 		}

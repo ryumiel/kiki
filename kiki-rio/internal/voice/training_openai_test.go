@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -202,8 +203,25 @@ func (tr trainingTestTransport) RoundTrip(r *http.Request) (*http.Response, erro
 }
 
 func TestTrainingRequiredSetupUsesOneSourceAndSeparateSockets(t *testing.T) {
+	for _, requested := range []string{"", "low", "minimal"} {
+		name := requested
+		wantDelay := requested
+		if name == "" {
+			name = "default"
+			wantDelay = "low"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("RIO_TRAINING_TRANSCRIPTION_DELAY", requested)
+			checkTrainingRequiredSetup(t, wantDelay)
+		})
+	}
+}
+
+func checkTrainingRequiredSetup(t *testing.T, delay string) {
+	t.Helper()
 	var reads, mints atomic.Int32
 	updates := make(chan object, 3)
+	transcriptionMint := make(chan object, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/realtime/client_secrets" {
 			n := mints.Add(1)
@@ -214,6 +232,9 @@ func TestTrainingRequiredSetupUsesOneSourceAndSeparateSockets(t *testing.T) {
 			session, ok := v["session"].(map[string]any)
 			if !ok || r.Header.Get("Authorization") != "Bearer synthetic-token" || (n == 1 && session["type"] != "transcription") || (n > 1 && (session["type"] != "realtime" || session["model"] != personalModel)) {
 				t.Error("unexpected role mint")
+			}
+			if n == 1 {
+				transcriptionMint <- session
 			}
 			fmt.Fprintf(w, `{"value":"synthetic-ephemeral","expires_at":%d}`, time.Now().Add(time.Minute).Unix())
 			return
@@ -263,6 +284,7 @@ func TestTrainingRequiredSetupUsesOneSourceAndSeparateSockets(t *testing.T) {
 	if reads.Load() != 1 || mints.Load() != 3 || len(sockets) != 3 {
 		t.Fatalf("reads=%d mints=%d sockets=%d", reads.Load(), mints.Load(), len(sockets))
 	}
+	minted := <-transcriptionMint
 	seen := map[string]bool{}
 	for i := 0; i < 3; i++ {
 		update := <-updates
@@ -273,8 +295,8 @@ func TestTrainingRequiredSetupUsesOneSourceAndSeparateSockets(t *testing.T) {
 			audio := session["audio"].(map[string]any)
 			input := audio["input"].(map[string]any)
 			tr := input["transcription"].(map[string]any)
-			if tr["model"] != "gpt-live-transcribe" {
-				t.Fatal("wrong transcription model")
+			if tr["model"] != "gpt-live-transcribe" || tr["delay"] != delay || !reflect.DeepEqual(minted, session) {
+				t.Fatalf("transcription delay or mint/update mismatch for %q", delay)
 			}
 		} else if session["output_modalities"] != nil {
 			seen["director"] = true
@@ -284,6 +306,74 @@ func TestTrainingRequiredSetupUsesOneSourceAndSeparateSockets(t *testing.T) {
 	}
 	if len(seen) != 3 {
 		t.Fatalf("missing roles: %v", seen)
+	}
+}
+
+func TestTrainingSessionAcknowledgmentDelay(t *testing.T) {
+	transcription := func(session object) object {
+		return session["audio"].(object)["input"].(object)["transcription"].(object)
+	}
+	for _, tc := range []struct {
+		name, role, delay string
+		change            func(object)
+		wantOK            bool
+	}{
+		{"omitted low", "transcription", "low", func(s object) { delete(transcription(s), "delay") }, true},
+		{"omitted minimal", "transcription", "minimal", func(s object) { delete(transcription(s), "delay") }, true},
+		{"matching echo", "transcription", "minimal", func(object) {}, true},
+		{"wrong echo", "transcription", "minimal", func(s object) { transcription(s)["delay"] = "low" }, false},
+		{"null echo", "transcription", "low", func(s object) { transcription(s)["delay"] = nil }, false},
+		{"omitted model and delay", "transcription", "low", func(s object) {
+			delete(transcription(s), "delay")
+			delete(transcription(s), "model")
+		}, false},
+		{"wrong model and omitted delay", "transcription", "low", func(s object) {
+			delete(transcription(s), "delay")
+			transcription(s)["model"] = "other-model"
+		}, false},
+		{"omitted director instructions", "director", "low", func(s object) { delete(s, "instructions") }, false},
+		{"omitted instructor instructions", "instructor", "low", func(s object) { delete(s, "instructions") }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trans, director, instructor, err := trainingSessionConfigs(tc.delay)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := map[string]object{"transcription": trans, "director": director, "instructor": instructor}[tc.role]
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ws, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer ws.CloseNow()
+				_, raw, err := ws.Read(ctx)
+				var update struct {
+					Type    string `json:"type"`
+					Session object `json:"session"`
+				}
+				if err != nil || json.Unmarshal(raw, &update) != nil || update.Type != "session.update" {
+					t.Error("invalid session.update")
+					return
+				}
+				tc.change(update.Session)
+				ack, _ := json.Marshal(object{"type": "session.updated", "session": update.Session})
+				if err := ws.Write(ctx, websocket.MessageText, ack); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			ws, _, err := websocket.Dial(ctx, server.URL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ws.CloseNow()
+			if err := configureTrainingSession(ctx, ws, expected); (err == nil) != tc.wantOK {
+				t.Fatalf("configureTrainingSession() = %v, want success %t", err, tc.wantOK)
+			}
+		})
 	}
 }
 

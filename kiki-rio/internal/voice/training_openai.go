@@ -202,10 +202,27 @@ func configureTrainingSession(ctx context.Context, conn *websocket.Conn, expecte
 		}
 		var actual, want object
 		encoded, _ := json.Marshal(expected)
-		if event.Type == "session.updated" && json.Unmarshal(event.Session, &actual) == nil && json.Unmarshal(encoded, &want) == nil && matchesSessionFields(actual, want) && !setupExpiredAt(ctx, time.Now()) {
+		if event.Type == "session.updated" && json.Unmarshal(event.Session, &actual) == nil && json.Unmarshal(encoded, &want) == nil && matchesTrainingSessionFields(actual, want) && !setupExpiredAt(ctx, time.Now()) {
 			return nil
 		}
 		return errPersonalSetup
 	}
 	return errPersonalSetup
+}
+
+func matchesTrainingSessionFields(actual, want object) bool {
+	if want["type"] == "transcription" && actual["type"] == "transcription" {
+		transcription := func(session object) object {
+			audio, _ := session["audio"].(object)
+			input, _ := audio["input"].(object)
+			fields, _ := input["transcription"].(object)
+			return fields
+		}
+		if _, echoed := transcription(actual)["delay"]; !echoed {
+			// The transcription ACK can omit the requested delay. Keep the
+			// comparison strict when it is present, including a null value.
+			delete(transcription(want), "delay")
+		}
+	}
+	return matchesSessionFields(actual, want)
 }
