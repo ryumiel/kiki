@@ -73,6 +73,7 @@ func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, 
 type realtimeProvider struct {
 	conn                *websocket.Conn
 	grok                bool
+	trainingInput       bool
 	beforeResultHistory func()
 
 	expected      atomic.Pointer[realtimeCreate]
@@ -158,6 +159,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		id := strconv.FormatUint(a.turn, 10)
 		metadata := object{"turn": id}
 		response := object{"metadata": metadata}
+		if a.instructions != "" {
+			response["instructions"] = a.instructions
+		}
 		if a.dcs != nil {
 			current, err := a.dcs.verifyBinding()
 			if err != nil {
@@ -262,6 +266,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	switch a.kind {
 	case providerCreate:
 		p.expected.Store(&create)
+	case providerAppend:
+		if p.trainingInput {
+			p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID})
+		}
 	case providerCommit, providerClear:
 		p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID, dcs: a.dcs != nil})
 	}
@@ -585,6 +593,22 @@ func realtimePilotTranscript(raw []byte, grok bool) providerFact {
 	return providerFact{kind: factPilotFinal, item: m.Item, text: text}
 }
 
+func realtimePilotPartial(raw []byte) providerFact {
+	var m struct {
+		Item  string             `json:"item_id"`
+		Index *int               `json:"content_index"`
+		Delta realtimeTranscript `json:"delta"`
+	}
+	if !utf8.Valid(raw) || json.Unmarshal(raw, &m) != nil || !validRealtimeID(m.Item) || m.Index == nil || *m.Index != 0 || m.Delta == nil {
+		return providerFact{}
+	}
+	text, valid := m.Delta.decodedText()
+	if !valid || text == "" {
+		return providerFact{}
+	}
+	return providerFact{kind: factPilotPartial, item: m.Item, text: text}
+}
+
 type realtimeHeader struct {
 	Type       string `json:"type"`
 	ResponseID string `json:"response_id"`
@@ -829,6 +853,13 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			}
 		case "conversation.item.input_audio_transcription.completed":
 			fact = realtimePilotTranscript(raw, p.grok)
+		case "conversation.item.input_audio_transcription.delta":
+			fact = realtimePilotPartial(raw)
+			if _, retired := inputHistory.items[fact.item]; retired {
+				fact = providerFact{}
+			} else if dispatched != nil {
+				fact.action = dispatched.providerActionID
+			}
 		case "response.created":
 			id := h.Response.ID
 			if p.grok {

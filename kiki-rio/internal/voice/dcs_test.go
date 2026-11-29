@@ -265,7 +265,14 @@ func TestDCSCallIsolation(t *testing.T) {
 	}
 	for _, mode := range []string{"general", "training"} {
 		t.Run(mode, func(t *testing.T) {
-			f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) { c.mode, c.dcs = mode, core })
+			f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) {
+				c.mode, c.dcs = mode, core
+				if mode == "training" {
+					c.openRole = func(context.Context) (trainingRoleVoice, error) {
+						return &closingTrainingRole{closed: make(chan struct{})}, nil
+					}
+				}
+			})
 			p := realPeer(t, f.ln)
 			op := beginOperation(p)
 			f.watch(f.peers)
