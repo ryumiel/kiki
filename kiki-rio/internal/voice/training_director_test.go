@@ -220,6 +220,9 @@ func TestTrainingDirectorIsolatedRequestAndStrictTerminal(t *testing.T) {
 		{"null slow", "request-7", "response-7", func(r object) {
 			r["output"].([]object)[0]["arguments"] = `{"action":"clarify","speaker":"tower","slow":null,"context":"","dialogue":"Repeat."}`
 		}},
+		{"repeated field", "request-7", "response-7", func(r object) {
+			r["output"].([]object)[0]["arguments"] = `{"action":"clarify","speaker":"tower","slow":false,"context":"","dialogue":"Repeat.","context":""}`
+		}},
 		{"unknown field", "request-7", "response-7", func(r object) {
 			r["output"].([]object)[0]["arguments"] = `{"action":"clarify","speaker":"tower","slow":false,"context":"","dialogue":"Repeat.","other":true}`
 		}},
