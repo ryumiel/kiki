@@ -485,9 +485,10 @@ pub(crate) mod windows_tests {
         use tokio::time::timeout;
 
         const WAIT: Duration = Duration::from_secs(12);
-        let Some((_rio, endpoint)) = start_keyless_peer() else {
+        let Some(mut rio) = start_keyless_peer() else {
             return;
         };
+        let endpoint = rio.endpoint();
         let (_temp, host) = direct_runtime_host().await;
         let (commands, command_rx) = mpsc::channel(2);
         let (observed, mut observations) = mpsc::unbounded_channel();
@@ -538,11 +539,9 @@ pub(crate) mod windows_tests {
             .unwrap();
         let handler = &wiring.ptt_handler;
         let button = bind_direct_tx4(handler);
-        timeout(WAIT, async {
-            while observations.recv().await.unwrap()["test_peer_ready"] != true {}
-        })
-        .await
-        .unwrap();
+        rio.wait_until_ready(&mut observations, WAIT)
+            .await
+            .unwrap_or_else(|failure| panic!("{failure}"));
         handler.on_joystick_button_down(&button).unwrap();
         samples(&[0.25; 4_800]);
         handler.on_joystick_button_up(&button);

@@ -9,6 +9,22 @@ cargo test -p kiki-runtime ptt::event_loop
 cargo check -p kiki-runtime --no-default-features
 ```
 
+## Windows Rio v3 Keyless Verification
+
+Use an explicit deterministic Rio executable for the three Windows Integration
+cases. An invalid configured path fails the run. Keep the ordinary two-thread
+test grouping when checking startup or connection readiness.
+
+```powershell
+$env:KIKI_TEST_KEYLESS_RIO = (Resolve-Path -LiteralPath 'C:\path\to\kiki-rio.exe' -ErrorAction Stop).Path
+cargo test -p kiki-runtime --features audio-hardware --lib keyless_rio -- --nocapture --test-threads=2
+```
+
+On readiness failure the harness reports the connection stage, error or
+deadline, endpoint, and the Rio child's PID and status before cleanup. General
+test runs without an explicit path can use the optional local fixture when it
+exists.
+
 ## Parked F-14B Taxi Command Bench
 
 Run from the repository root; DCS and VoiceAttack may remain running:

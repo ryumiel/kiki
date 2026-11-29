@@ -3,7 +3,8 @@ use super::{DesktopApplication, IntegrationHost};
 use crate::application::{DirectInputs, HeadlessRetirement, HeadlessStartup};
 use crate::ptt::event_loop::{
     setup_jester_world, start_keyless_peer, DelayedStartBackend, DirectTestCommand,
-    DirectTestControls, DirectTestPlayback, IntentReturningBackend, LocalCancelTestControls,
+    DirectTestControls, DirectTestPlayback, IntentReturningBackend, KeylessPeer,
+    LocalCancelTestControls,
 };
 use crate::ptt::{JoystickButton, PttBinding, PttTxSlot};
 use crate::runtime::rio_v3_attachment::{decode_pcm, encode_pcm, Framed};
@@ -1682,11 +1683,109 @@ async fn guarded_integration_discards_playback_busy_fallback_even_if_authority_w
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn guarded_integration_radio_miss_round_trips_through_keyless_rio() {
-    let Some((_rio, endpoint)) = start_keyless_peer() else {
+#[test]
+#[ignore = "subprocess for the keyless handshake diagnostic control"]
+fn keyless_handshake_failure_child() {
+    use std::io::{BufRead, Read};
+    let Some(endpoint_file) = std::env::var_os("KIKI_TEST_KEYLESS_HANDSHAKE_CHILD") else {
         return;
     };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    std::fs::write(endpoint_file, listener.local_addr().unwrap().to_string()).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    let mut hello = String::new();
+    std::io::BufReader::new(&stream)
+        .read_line(&mut hello)
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&hello).unwrap()["type"],
+        "hello"
+    );
+    if std::env::var("KIKI_TEST_KEYLESS_HANDSHAKE_CASE").unwrap() == "eof" {
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+    }
+    std::io::stdin().read_exact(&mut [0]).ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keyless_handshake_failure_reports_stage_and_child_status() {
+    use std::process::{Command, Stdio};
+    for failure in ["eof", "deadline"] {
+        let directory = tempfile::tempdir().unwrap();
+        let endpoint_file = directory.path().join("endpoint");
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                concat!(module_path!(), "::keyless_handshake_failure_child")
+                    .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+                    .unwrap(),
+            ])
+            .env("KIKI_TEST_KEYLESS_HANDSHAKE_CHILD", &endpoint_file)
+            .env("KIKI_TEST_KEYLESS_HANDSHAKE_CASE", failure)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let mut rio = KeylessPeer::new(child);
+        let endpoint = timeout(WAIT, async {
+            loop {
+                if let Ok(endpoint) = std::fs::read_to_string(&endpoint_file) {
+                    if let Ok(endpoint) = endpoint.parse() {
+                        break endpoint;
+                    }
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        rio.set_endpoint(endpoint);
+        let mut fixture = Fixture::start_at(
+            Box::new(IntentReturningBackend::new(
+                kiki_speech::RecognitionOutcome::Unknown {
+                    raw_text: "[unk]".into(),
+                },
+            )),
+            Some(endpoint),
+            None,
+        )
+        .await;
+        let failure_report = rio
+            .wait_until_ready(&mut fixture.observations, WAIT)
+            .await
+            .unwrap_err();
+        let evidence: Value = serde_json::from_str(
+            failure_report
+                .strip_prefix("keyless Rio readiness failed: ")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(evidence["endpoint"], endpoint.to_string());
+        assert_eq!(evidence["child_pid"], pid);
+        assert_eq!(evidence["child_before_cleanup"]["status"], "running");
+        assert_eq!(evidence["handshake"]["endpoint"], endpoint.to_string());
+        assert_eq!(evidence["handshake"]["stage"], "hello_response");
+        if failure == "eof" {
+            assert_eq!(evidence["handshake"]["error"]["kind"], "Other");
+            assert_eq!(evidence["handshake"]["error"]["message"], "truncated frame");
+        } else {
+            assert_eq!(evidence["handshake"]["error"]["kind"], "deadline");
+            assert_eq!(evidence["handshake"]["deadline_ms"], 1000);
+        }
+        eprintln!("{failure_report}");
+        fixture.finish().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_radio_miss_round_trips_through_keyless_rio() {
+    let Some(mut rio) = start_keyless_peer() else {
+        return;
+    };
+    let endpoint = rio.endpoint();
     let mut fixture = Fixture::start_at(
         Box::new(IntentReturningBackend::new(
             kiki_speech::RecognitionOutcome::Unknown {
@@ -1697,9 +1796,9 @@ async fn guarded_integration_radio_miss_round_trips_through_keyless_rio() {
         None,
     )
     .await;
-    fixture
-        .observe(|value| value["test_peer_ready"] == true)
-        .await;
+    rio.wait_until_ready(&mut fixture.observations, WAIT)
+        .await
+        .unwrap_or_else(|failure| panic!("{failure}"));
     fixture
         .commands
         .send(DirectTestCommand::Start)
@@ -1742,9 +1841,10 @@ async fn guarded_integration_radio_miss_round_trips_through_keyless_rio() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guarded_integration_estimated_playback_allows_next_keyless_rio_turn() {
-    let Some((_rio, endpoint)) = start_keyless_peer() else {
+    let Some(mut rio) = start_keyless_peer() else {
         return;
     };
+    let endpoint = rio.endpoint();
     let (_mixer, writer, mut callbacks) =
         crate::audio::AudioMixer::new_with_timed_test_output(24_000);
     let handle = Arc::new(crate::audio::MixerHandle::new(writer));
@@ -1758,9 +1858,9 @@ async fn guarded_integration_estimated_playback_allows_next_keyless_rio_turn() {
         Some(timed_playback(&handle)),
     )
     .await;
-    fixture
-        .observe(|value| value["test_peer_ready"] == true)
-        .await;
+    rio.wait_until_ready(&mut fixture.observations, WAIT)
+        .await
+        .unwrap_or_else(|failure| panic!("{failure}"));
     fixture
         .commands
         .send(DirectTestCommand::Start)

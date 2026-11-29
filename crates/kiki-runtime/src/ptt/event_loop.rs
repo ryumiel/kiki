@@ -29,7 +29,7 @@ pub(crate) use tasks::PartialBarrier;
 #[cfg(all(test, windows, feature = "audio-hardware"))]
 pub(crate) use test_support::{
     jester_radio_snapshot, setup_jester_radios, setup_jester_world, start_keyless_peer,
-    DelayedStartBackend, IntentReturningBackend,
+    DelayedStartBackend, IntentReturningBackend, KeylessPeer,
 };
 
 use crate::application::HeadlessAdmission;

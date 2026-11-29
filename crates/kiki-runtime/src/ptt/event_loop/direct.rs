@@ -453,13 +453,17 @@ async fn run_selected(
                 opening.as_mut().expect("dialing Rio").await
             }, if opening.is_some() => {
                 opening = None;
-                peer = ready.map(|mut connection| {
+                peer = ready.peer.map(|mut connection| {
                     connection.operation_floor = ctx.ptt_handler.latest_direct_epoch();
                     connection
                 });
                 #[cfg(test)]
                 if let Some(controls) = &input.controls {
-                    let _ = controls.observed.send(json!({"test_peer_ready":peer.is_some()}));
+                    let _ = controls.observed.send(json!({
+                        "test_peer_ready": peer.is_some(),
+                        "test_peer_endpoint": ready.endpoint.to_string(),
+                        "test_peer_failure": ready.failure,
+                    }));
                 }
             }
             edge = input.edges.recv(), if edges_ready => {
@@ -1092,17 +1096,74 @@ struct Peer {
     unsettled_end: Option<String>,
 }
 
-type DialPeer = Pin<Box<dyn Future<Output = Option<Peer>> + Send>>;
+type DialPeer = Pin<Box<dyn Future<Output = PeerDial> + Send>>;
+
+struct PeerDial {
+    peer: Option<Peer>,
+    #[cfg(test)]
+    endpoint: SocketAddr,
+    #[cfg(test)]
+    failure: Option<Value>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+enum HandshakeStage {
+    TcpConnect,
+    HelloWrite,
+    HelloResponse,
+    MediaReadyWrite,
+    MediaReadyResponse,
+}
+
+#[cfg(test)]
+impl HandshakeStage {
+    fn name(self) -> &'static str {
+        match self {
+            Self::TcpConnect => "tcp_connect",
+            Self::HelloWrite => "hello_write",
+            Self::HelloResponse => "hello_response",
+            Self::MediaReadyWrite => "media_ready_write",
+            Self::MediaReadyResponse => "media_ready_response",
+        }
+    }
+}
 
 fn dial_peer(endpoint: SocketAddr, sink: Arc<dyn AudioPlaybackSink>, generation: u64) -> DialPeer {
     Box::pin(async move {
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            Peer::open(endpoint, sink, generation),
+        let deadline = Duration::from_secs(1);
+        #[cfg(test)]
+        let mut stage = HandshakeStage::TcpConnect;
+        let result = tokio::time::timeout(
+            deadline,
+            Peer::open(
+                endpoint,
+                sink,
+                generation,
+                #[cfg(test)]
+                &mut stage,
+            ),
         )
-        .await
-        .ok()
-        .and_then(Result::ok)
+        .await;
+        #[cfg(test)]
+        let failure = match &result {
+            Ok(Ok(_)) => None,
+            Ok(Err(error)) => Some(
+                json!({"endpoint": endpoint.to_string(), "stage": stage.name(),
+                "error": {"kind": format!("{:?}", error.kind()), "message": error.to_string(), "os_error": error.raw_os_error()}}),
+            ),
+            Err(error) => Some(
+                json!({"endpoint": endpoint.to_string(), "stage": stage.name(),
+                "deadline_ms": deadline.as_millis(), "error": {"kind": "deadline", "message": error.to_string()}}),
+            ),
+        };
+        PeerDial {
+            peer: result.ok().and_then(Result::ok),
+            #[cfg(test)]
+            endpoint,
+            #[cfg(test)]
+            failure,
+        }
     })
 }
 
@@ -1206,11 +1267,20 @@ impl Peer {
         endpoint: SocketAddr,
         sink: Arc<dyn AudioPlaybackSink>,
         generation: u64,
+        #[cfg(test)] stage: &mut HandshakeStage,
     ) -> io::Result<Self> {
         let mut socket = Framed::connect(endpoint).await?;
+        #[cfg(test)]
+        {
+            *stage = HandshakeStage::HelloWrite;
+        }
         socket
             .send(&json!({"type":"hello","request_id":1,"version":3}))
             .await?;
+        #[cfg(test)]
+        {
+            *stage = HandshakeStage::HelloResponse;
+        }
         let reply = socket.read().await?;
         validate_server(&reply).map_err(io::Error::other)?;
         if reply["type"] != "hello_reply"
@@ -1220,9 +1290,17 @@ impl Peer {
         {
             return Err(io::Error::other("v3 handshake rejected"));
         }
+        #[cfg(test)]
+        {
+            *stage = HandshakeStage::MediaReadyWrite;
+        }
         socket
             .send(&json!({"type":"media_ready","request_id":2,"ready":true}))
             .await?;
+        #[cfg(test)]
+        {
+            *stage = HandshakeStage::MediaReadyResponse;
+        }
         let mut peer = Self {
             socket,
             attachment: Attachment::after_handshake(generation),

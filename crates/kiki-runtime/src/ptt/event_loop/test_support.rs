@@ -214,18 +214,93 @@ impl AudioSource for MockAudioSource {
 pub(crate) struct StubRecognizerBackend;
 
 #[cfg(all(windows, feature = "audio-hardware"))]
-pub(crate) struct KeylessPeer(std::process::Child);
+pub(crate) struct KeylessPeer {
+    child: std::process::Child,
+    endpoint: Option<std::net::SocketAddr>,
+}
 
 #[cfg(all(windows, feature = "audio-hardware"))]
-impl Drop for KeylessPeer {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+impl KeylessPeer {
+    pub(crate) fn new(child: std::process::Child) -> Self {
+        Self {
+            child,
+            endpoint: None,
+        }
+    }
+
+    pub(crate) fn set_endpoint(&mut self, endpoint: std::net::SocketAddr) {
+        self.endpoint = Some(endpoint);
+    }
+
+    pub(crate) fn endpoint(&self) -> std::net::SocketAddr {
+        self.endpoint.expect("announced keyless Rio endpoint")
+    }
+
+    fn readiness_failure(&mut self, detail: serde_json::Value) -> String {
+        let pid = self.child.id();
+        let process = match self.child.try_wait() {
+            Ok(None) => serde_json::json!({"status": "running"}),
+            Ok(Some(status)) => serde_json::json!({"status": "exited", "code": status.code()}),
+            Err(error) => {
+                serde_json::json!({"status": "query_failed", "kind": format!("{:?}", error.kind()),
+                "message": error.to_string(), "os_error": error.raw_os_error()})
+            }
+        };
+        format!(
+            "keyless Rio readiness failed: {}",
+            serde_json::json!({
+                "endpoint": self.endpoint.map(|endpoint| endpoint.to_string()),
+                "child_pid": pid, "child_before_cleanup": process, "handshake": detail,
+            })
+        )
+    }
+
+    pub(crate) async fn wait_until_ready(
+        &mut self,
+        observations: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+        wait: std::time::Duration,
+    ) -> Result<(), String> {
+        let endpoint = self.endpoint().to_string();
+        let outcome = tokio::time::timeout(wait, async {
+            while let Some(observation) = observations.recv().await {
+                if observation["test_peer_endpoint"] != endpoint {
+                    continue;
+                }
+                if let Some(ready) = observation["test_peer_ready"].as_bool() {
+                    return Some((ready, observation["test_peer_failure"].clone()));
+                }
+            }
+            None
+        })
+        .await;
+        let detail = match outcome {
+            Ok(Some((true, _))) => return Ok(()),
+            Ok(Some((false, detail))) if !detail.is_null() => detail,
+            Ok(Some((false, _))) => {
+                serde_json::json!({"stage": "unobserved", "error": {"kind":"unexpected_missing_failure"}})
+            }
+            Ok(None) => {
+                serde_json::json!({"stage": "unobserved", "error": {"kind":"observer_closed"}})
+            }
+            Err(error) => {
+                serde_json::json!({"stage": "unobserved", "deadline_ms": wait.as_millis(),
+                "error": {"kind": "observer_deadline", "message": error.to_string()}})
+            }
+        };
+        Err(self.readiness_failure(detail))
     }
 }
 
 #[cfg(all(windows, feature = "audio-hardware"))]
-pub(crate) fn start_keyless_peer() -> Option<(KeylessPeer, std::net::SocketAddr)> {
+impl Drop for KeylessPeer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(all(windows, feature = "audio-hardware"))]
+pub(crate) fn start_keyless_peer() -> Option<KeylessPeer> {
     use std::io::BufRead;
     use std::process::{Command, Stdio};
     let executable = match std::env::var_os("KIKI_TEST_KEYLESS_RIO") {
@@ -233,27 +308,30 @@ pub(crate) fn start_keyless_peer() -> Option<(KeylessPeer, std::net::SocketAddr)
             let path = std::path::PathBuf::from(path);
             assert!(
                 path.is_file(),
-                "configured keyless Rio is missing: {}",
+                "KIKI_TEST_KEYLESS_RIO must name an existing file for keyless verification: {}",
                 path.display()
             );
             path
         }
-        None => std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/debug/kiki-rio-820-fixture.exe"),
+        None => {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/debug/kiki-rio-820-fixture.exe");
+            if !path.is_file() {
+                eprintln!("SKIP: optional keyless Go fixture absent; required runs must set KIKI_TEST_KEYLESS_RIO");
+                return None;
+            }
+            path
+        }
     };
-    if !executable.exists() {
-        eprintln!("SKIP: keyless Go fixture executable absent");
-        return None;
-    }
     eprintln!("keyless Rio fixture: {}", executable.display());
-    let mut child = KeylessPeer(
+    let mut child = KeylessPeer::new(
         Command::new(&executable)
             .args(["-provider", "deterministic", "-listen", "127.0.0.1:0"])
             .stdout(Stdio::piped())
             .spawn()
             .unwrap(),
     );
-    let stdout = child.0.stdout.take().expect("keyless Rio stdout");
+    let stdout = child.child.stdout.take().expect("keyless Rio stdout");
     let (ready, announcement) = std::sync::mpsc::sync_channel(1);
     let reader = std::thread::spawn(move || {
         let mut line = String::new();
@@ -265,20 +343,48 @@ pub(crate) fn start_keyless_peer() -> Option<(KeylessPeer, std::net::SocketAddr)
     let line = match announcement.recv_timeout(std::time::Duration::from_secs(5)) {
         Ok(Ok(line)) => line,
         result => {
+            let detail = match result {
+                Ok(Err(error)) => {
+                    serde_json::json!({"stage":"announce", "error": {"kind":format!("{:?}",error.kind()), "message":error.to_string(), "os_error":error.raw_os_error()}})
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    serde_json::json!({"stage":"announce", "deadline_ms":5000, "error":{"kind":"deadline"}})
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    serde_json::json!({"stage":"announce", "error":{"kind":"observer_closed"}})
+                }
+                Ok(Ok(_)) => unreachable!(),
+            };
+            let failure = child.readiness_failure(detail);
             drop(child);
             let _ = reader.join();
-            panic!("keyless Rio failed before announcing readiness: {result:?}");
+            panic!("{failure}");
         }
     };
     reader.join().expect("keyless Rio readiness reader");
-    let address: std::net::SocketAddr = line
+    let address = line
         .trim()
         .strip_prefix("Kiki Rio v3 listening on ")
-        .unwrap_or_else(|| panic!("invalid keyless Rio readiness: {line:?}"))
-        .parse()
-        .expect("numeric keyless Rio address");
-    assert!(address.ip().is_loopback() && address.port() != 0);
-    Some((child, address))
+        .and_then(|value| value.parse::<std::net::SocketAddr>().ok())
+        .filter(|endpoint| endpoint.ip().is_loopback() && endpoint.port() != 0);
+    let Some(address) = address else {
+        let (kind, message) = if line.is_empty() {
+            (
+                "UnexpectedEof",
+                "child stdout closed before the listen announcement",
+            )
+        } else {
+            (
+                "invalid_announcement",
+                "expected a numeric loopback listen announcement",
+            )
+        };
+        let failure = child.readiness_failure(serde_json::json!({"stage":"announce",
+            "error":{"kind":kind,"message":message}}));
+        panic!("{failure}");
+    };
+    child.set_endpoint(address);
+    Some(child)
 }
 
 pub(crate) struct DelayedStartBackend {
