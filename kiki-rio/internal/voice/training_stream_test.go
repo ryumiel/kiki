@@ -94,7 +94,11 @@ func testTrainingStreamPreview(t *testing.T, releaseFinal, contradict, mismatch,
 			c.Read(ctx)
 			return
 		}
-		for _, event := range []object{{"type": "response.created", "response": object{"id": "stream-1", "metadata": object{"request": id}}}, {"type": "response.function_call_arguments.delta", "response_id": "stream-1", "item_id": "call-1", "delta": `{"action":"clearance","speaker":"tower","slow":false,"context":"","dialogue":"Gunfighter One One,`}} {
+		for _, event := range []object{
+			{"type": "response.created", "response": object{"id": "stream-1", "metadata": object{"request": id}}},
+			{"type": "response.output_item.added", "response_id": "stream-1", "item": object{"id": "call-1", "type": "function_call", "name": "radio_scene"}},
+			{"type": "response.function_call_arguments.delta", "response_id": "stream-1", "item_id": "call-1", "delta": `{"action":"clearance","speaker":"tower","slow":false,"context":"","dialogue":"Gunfighter One One,`},
+		} {
 			b, _ := json.Marshal(event)
 			if c.Write(ctx, websocket.MessageText, b) != nil {
 				return
@@ -349,12 +353,13 @@ type towerStreamExchange interface {
 
 func TestTrainingDirectorStreamHoldsTerminalAndCorrelatesItem(t *testing.T) {
 	for _, tc := range []struct {
-		name, tool string
-		mismatch   bool
+		name, tool        string
+		mismatch, delayed bool
 	}{
 		{name: "matching", tool: "radio_scene"},
 		{name: "wrong terminal item", tool: "radio_scene", mismatch: true},
 		{name: "wrong announced tool", tool: "other_tool"},
+		{name: "wrong tool announced after a delta", tool: "other_tool", delayed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			release := make(chan struct{})
@@ -370,11 +375,17 @@ func TestTrainingDirectorStreamHoldsTerminalAndCorrelatesItem(t *testing.T) {
 				if _, _, e = c.Read(ctx); e != nil {
 					return
 				}
-				for _, v := range []object{
+				added := object{"type": "response.output_item.added", "response_id": "response-1", "item": object{"id": "call-1", "type": "function_call", "name": tc.tool}}
+				events := []object{
 					{"type": "response.created", "response": object{"id": "response-1", "metadata": object{"request": "request-1"}}},
-					{"type": "response.output_item.added", "response_id": "response-1", "item": object{"id": "call-1", "type": "function_call", "name": tc.tool}},
 					{"type": "response.function_call_arguments.delta", "response_id": "response-1", "item_id": "call-1", "delta": `{"action":"clarify","speaker":"tower","slow":false,"context":"","dialogue":"Gunfighter One One,`},
-				} {
+				}
+				if tc.delayed {
+					events = append(events, added)
+				} else {
+					events = []object{events[0], added, events[1]}
+				}
+				for _, v := range events {
 					b, _ := json.Marshal(v)
 					if c.Write(ctx, websocket.MessageText, b) != nil {
 						return
@@ -419,6 +430,11 @@ func TestTrainingDirectorStreamHoldsTerminalAndCorrelatesItem(t *testing.T) {
 				case err := <-done:
 					if !errors.Is(err, errTrainingDirector) {
 						t.Fatalf("unexpected tool did not fail: %v", err)
+					}
+					select {
+					case <-headers:
+						t.Fatal("unrelated tool authorized a streamed phrase before failing")
+					default:
 					}
 				case <-headers:
 					t.Fatal("unrelated tool authorized a streamed phrase")

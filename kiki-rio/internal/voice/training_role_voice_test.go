@@ -141,7 +141,8 @@ func TestTrainingRoleMLXRejectsInvalidWAV(t *testing.T) {
 	badRate := bytes.Clone(good)
 	binary.LittleEndian.PutUint32(badRate[24:28], 16000)
 	binary.LittleEndian.PutUint32(badRate[28:32], 32000)
-	for _, wav := range [][]byte{nil, odd, badRate, good[:len(good)-1]} {
+	silent := roleWAV([]byte{0, 0, 0, 0})
+	for _, wav := range [][]byte{nil, odd, badRate, good[:len(good)-1], silent} {
 		if _, err := decodeTrainingRoleWAV(wav); err == nil {
 			t.Errorf("accepted invalid WAV %v", wav)
 		}

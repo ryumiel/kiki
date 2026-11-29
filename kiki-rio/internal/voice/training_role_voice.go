@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -171,7 +172,7 @@ func decodeTrainingRoleWAV(wav []byte) ([]byte, error) {
 			return nil, errTrainingVoice
 		}
 	}
-	if !format || pcm == nil {
+	if !format || !slices.ContainsFunc(pcm, func(b byte) bool { return b != 0 }) {
 		return nil, errTrainingVoice
 	}
 	return pcm, nil

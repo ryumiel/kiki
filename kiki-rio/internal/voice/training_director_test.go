@@ -37,6 +37,7 @@ func TestTrainingProviderEmitsAssociatedDirectorFact(t *testing.T) {
 		requestID := response["metadata"].(map[string]any)["request"]
 		for _, v := range []object{
 			{"type": "response.created", "response": object{"id": "response-1", "metadata": object{"request": requestID}}},
+			{"type": "response.output_item.added", "response_id": "response-1", "item": object{"id": "call-1", "type": "function_call", "name": "radio_scene"}},
 			{"type": "response.function_call_arguments.delta", "response_id": "response-1", "item_id": "call-1", "delta": `{"action":"clarify","speaker":"tower","slow":false,"context":"","dialogue":"Repeat the full call,`},
 			{"type": "response.done", "response": object{"id": "response-1", "status": "completed", "metadata": object{"request": requestID}, "output": []object{{"type": "function_call", "id": "call-1", "name": "radio_scene", "arguments": `{"action":"clarify","speaker":"tower","slow":false,"context":"","dialogue":"Repeat the full call, please."}`}}}},
 		} {

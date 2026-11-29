@@ -398,6 +398,7 @@ func (p *trainingProvider) exchangeDirectorRead(ctx context.Context, conn *webso
 	}
 	response := ""
 	item, arguments, emittedText := "", "", ""
+	announced := false
 	var emitted trainingDirection
 	for ctx.Err() == nil {
 		var kind websocket.MessageType
@@ -482,7 +483,10 @@ func (p *trainingProvider) exchangeDirectorRead(ctx context.Context, conn *webso
 			}
 			item = delta.Item
 			arguments += text
-			if direction, phrase, ok := p.streamedTowerPhrase(arguments); ok && onPhrase != nil {
+			if !announced || onPhrase == nil {
+				continue
+			}
+			if direction, phrase, ok := p.streamedTowerPhrase(arguments); ok {
 				if emittedText != "" && (direction.Action != emitted.Action || direction.Slow != emitted.Slow || !strings.HasPrefix(direction.Dialogue, emittedText)) {
 					return zero, errTrainingDirector
 				}
@@ -499,6 +503,9 @@ func (p *trainingProvider) exchangeDirectorRead(ctx context.Context, conn *webso
 				return zero, errTrainingDirector
 			}
 			item = id
+			if header.Type == "response.output_item.added" {
+				announced = true
+			}
 		case "response.function_call_arguments.done":
 			if response == "" || header.ResponseID != response {
 				return zero, errTrainingDirector
