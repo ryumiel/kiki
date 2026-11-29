@@ -136,6 +136,7 @@ pub(super) struct Attachment {
     pending: Option<Capture>,
     starting: bool,
     start_request: Option<u32>,
+    assigned_start_operation: Option<String>,
     ending: bool,
     outgoing: Vec<Value>,
     output: Option<Output>,
@@ -155,6 +156,7 @@ impl Attachment {
             pending: None,
             starting: false,
             start_request: None,
+            assigned_start_operation: None,
             ending: false,
             outgoing: Vec::new(),
             output: None,
@@ -218,6 +220,7 @@ impl Attachment {
         };
         self.starting = false;
         self.start_request = None;
+        self.assigned_start_operation = None;
         self.ending = false;
     }
     pub(super) fn press(&mut self, press: Press) -> bool {
@@ -358,24 +361,26 @@ impl Attachment {
             o.report_interruption = false;
         }
         self.retire_output(sink);
-        let unsent_start = self.outgoing.iter().any(|m| m["type"] == "utterance_start");
         self.outgoing.retain(|m| {
             !matches!(
                 m["type"].as_str(),
                 Some("utterance_start" | "input_audio" | "utterance_end")
             )
         });
-        if unsent_start {
-            self.pending = None;
-        }
         self.pending = None;
         let request = self.request();
+        let target = match &self.end_target {
+            Some(EndTarget::Operation(op)) => Some(op.clone()),
+            _ => None,
+        };
         self.outgoing
-            .push(json!({"type":"end","request_id":request,"operation_id":self.operation}));
+            .push(json!({"type":"end","request_id":request,"operation_id":target}));
         self.operation = None;
     }
     fn current_target(&self) -> EndTarget {
         if let Some(op) = &self.operation {
+            EndTarget::Operation(op.clone())
+        } else if let Some(op) = &self.assigned_start_operation {
             EndTarget::Operation(op.clone())
         } else if let Some(request) = self.start_request {
             EndTarget::PendingStart(request)
@@ -403,6 +408,7 @@ impl Attachment {
         self.cursor = cursor.unwrap_or(1);
         self.starting = false;
         self.start_request = None;
+        self.assigned_start_operation = None;
         self.ending = false;
     }
     pub(super) fn take_outgoing(&mut self) -> Vec<Value> {
@@ -997,7 +1003,10 @@ impl Attachment {
         let Some(terminal) = sink.terminal_snapshot(o.owner) else {
             return false;
         };
-        if !matches!(terminal.outcome, super::AudioTerminal::Aborted(_)) {
+        if !matches!(
+            terminal.outcome,
+            super::AudioTerminal::Aborted(_) | super::AudioTerminal::Drained
+        ) {
             return false;
         }
         let output = self.output.take().unwrap();
@@ -1055,7 +1064,10 @@ impl Attachment {
         let o = self.output.take().unwrap();
         sink.release(o.owner);
         self.retired.insert((o.operation.clone(), o.id));
-        if o.generation == self.generation && !self.ending {
+        if o.generation == self.generation
+            && self.operation.as_deref() == Some(o.operation.as_str())
+            && !self.ending
+        {
             self.outgoing.push(json!({"type":"playback","operation_id":o.operation,"output_id":o.id,"played_samples":checkpoint,"state":"complete"}));
         }
         if !self.ending {
@@ -1231,10 +1243,18 @@ impl Attachment {
                 .ok_or("invalid number")
         };
         match kind {
-            "reply" => self.reply(
-                number("request_id")?,
-                message["result"].as_str().ok_or("missing result")? == "ok",
-            ),
+            "reply" => {
+                let request = number("request_id")?;
+                let ok = message["result"].as_str().ok_or("missing result")? == "ok";
+                if self.start_request == Some(request) {
+                    self.assigned_start_operation = if ok {
+                        message["operation_id"].as_str().map(str::to_string)
+                    } else {
+                        None
+                    };
+                }
+                self.reply(request, ok);
+            }
             "status" => {
                 let operation = if message["operation_id"].is_null() {
                     None
@@ -1372,7 +1392,7 @@ pub(super) async fn owner_write_next<W: tokio::io::AsyncWrite + Unpin>(
                 let count = match result {
                     Ok(n) if n > 0 => n,
                     result => {
-                        if message["type"] == "end" { attachment.end_after_reconnect = true; }
+                        if attachment.ending || message["type"] == "end" || attachment.outgoing.iter().any(|m| m["type"] == "end") { attachment.end_after_reconnect = true; }
                         attachment.detach(sink);
                         let _ = writer.shutdown().await;
                         return Err(result.err().unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::WriteZero, "voice frame")));
@@ -1911,12 +1931,188 @@ fn validate_server(m: &Value) -> Result<(), &'static str> {
                 && number("utterance_id", 1)
                 && text("reason")
         }
-        "transcript" | "heartbeat" => true,
+        "transcript" => {
+            fields(
+                &["type", "operation_id", "speaker", "text", "final"],
+                &["role"],
+            ) && op("operation_id")
+                && matches!(m["speaker"].as_str(), Some("pilot" | "rio"))
+                && m["text"]
+                    .as_str()
+                    .is_some_and(|s| s.chars().count() <= 4096)
+                && m["final"].is_boolean()
+                && (!obj.contains_key("role")
+                    || (m["speaker"] == "rio"
+                        && matches!(m["role"].as_str(), Some("tower" | "instructor"))))
+        }
+        "heartbeat" => fields(&["type"], &[]),
         _ => false,
     };
     if valid {
         Ok(())
     } else {
         Err("invalid server frame")
+    }
+}
+#[cfg(test)]
+mod second_review {
+    use super::*;
+    use crate::runtime::{AudioTerminal, AudioTerminalSnapshot};
+    #[test]
+    fn transcript_and_heartbeat_validate_and_detach_on_isolated_faults() {
+        let sink = super::output_tests::Sink::default();
+        let base = json!({"type":"transcript","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","speaker":"rio","text":"🚀".repeat(4096),"final":true,"role":"tower"});
+        let mut valid = Attachment::new(1);
+        assert!(valid.receive(&sink, 1, &base).is_ok());
+        assert!(valid
+            .receive(&sink, 1, &json!({"type":"heartbeat"}))
+            .is_ok());
+        let mut pilot_valid = base.clone();
+        pilot_valid["speaker"] = json!("pilot");
+        pilot_valid.as_object_mut().unwrap().remove("role");
+        assert!(valid.receive(&sink, 1, &pilot_valid).is_ok());
+        assert_eq!(valid.generation, 1);
+        for (field, bad) in [
+            ("operation_id", json!("bad")),
+            ("speaker", json!("unknown")),
+            ("text", json!("🚀".repeat(4097))),
+            ("final", json!("yes")),
+            ("role", json!("other")),
+        ] {
+            let mut invalid = base.clone();
+            invalid[field] = bad;
+            let mut a = Attachment::new(1);
+            assert!(a.receive(&sink, 1, &invalid).is_err(), "{field}");
+            assert_eq!(a.generation, 2);
+        }
+        let mut missing = base.clone();
+        missing.as_object_mut().unwrap().remove("text");
+        let mut a = Attachment::new(1);
+        assert!(a.receive(&sink, 1, &missing).is_err());
+        assert_eq!(a.generation, 2);
+        let mut extra = base.clone();
+        extra["extra"] = json!(true);
+        let mut a = Attachment::new(1);
+        assert!(a.receive(&sink, 1, &extra).is_err());
+        assert_eq!(a.generation, 2);
+        let mut pilot = base.clone();
+        pilot["speaker"] = json!("pilot");
+        let mut a = Attachment::new(1);
+        assert!(a.receive(&sink, 1, &pilot).is_err());
+        let mut a = Attachment::new(1);
+        assert!(a
+            .receive(&sink, 1, &json!({"type":"heartbeat","extra":1}))
+            .is_err());
+    }
+    #[test]
+    fn already_drained_old_owner_is_released_without_stale_completion() {
+        let sink = super::output_tests::Sink::default();
+        let mut a = Attachment::new(1);
+        let old = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        a.status(Some(old.into()), Some(1));
+        assert!(a.output_audio(&sink, 1, old, 1, 0, &[1]));
+        assert!(a.output_done(&sink, 1, old, 1, 1));
+        *sink.terminal.lock().unwrap() = Some(AudioTerminalSnapshot {
+            outcome: AudioTerminal::Drained,
+            checkpoint: Some(1),
+        });
+        a.receive(&sink, 1, &json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","next_utterance_id":1,"input_active":false,"output_active":false,"reason":"connected","mode":"general"})).unwrap();
+        assert!(a.output.is_none());
+        assert!(!a.observe_drain(
+            &sink,
+            &DeviceDrain {
+                generation: 1,
+                operation: old.into(),
+                output_id: 1,
+                owner: 7
+            }
+        ));
+        assert!(a.take_outgoing().is_empty());
+    }
+    #[test]
+    fn delayed_old_device_drain_never_reports_for_replacement() {
+        let sink = super::output_tests::Sink::default();
+        let mut a = Attachment::new(1);
+        let old = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        a.status(Some(old.into()), Some(1));
+        assert!(a.output_audio(&sink, 1, old, 1, 0, &[1]));
+        assert!(a.output_done(&sink, 1, old, 1, 1));
+        a.receive(&sink, 1, &json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","next_utterance_id":1,"input_active":false,"output_active":false,"reason":"connected","mode":"general"})).unwrap();
+        *sink.terminal.lock().unwrap() = Some(AudioTerminalSnapshot {
+            outcome: AudioTerminal::Drained,
+            checkpoint: Some(1),
+        });
+        assert!(a.observe_drain(
+            &sink,
+            &DeviceDrain {
+                generation: 1,
+                operation: old.into(),
+                output_id: 1,
+                owner: 7
+            }
+        ));
+        assert!(a.take_outgoing().is_empty());
+    }
+    #[tokio::test]
+    async fn failed_prior_frame_preserves_existing_operation_end_target() {
+        let sink = super::output_tests::Sink::default();
+        let mut a = Attachment::new(1);
+        let op = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        a.status(Some(op.into()), Some(1));
+        a.outgoing.push(json!({"type":"heartbeat"}));
+        a.end(&sink);
+        let (mut writer, reader) = tokio::io::duplex(8);
+        drop(reader);
+        let (_tx, mut rx) = tokio::sync::mpsc::channel(1);
+        assert!(owner_write_next(&mut writer, &mut a, &sink, &mut rx)
+            .await
+            .is_err());
+        assert!(a.end_after_reconnect);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = Framed::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut server = Framed::from_stream(stream);
+        server.send(&json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":op,"next_utterance_id":1,"input_active":false,"output_active":false,"reason":"connected","mode":"general"})).await.unwrap();
+        client.settle_reconnect(&mut a, &sink).await.unwrap();
+        assert_eq!(a.outgoing.len(), 1);
+        assert_eq!(a.outgoing[0]["operation_id"], op);
+    }
+    #[tokio::test]
+    async fn assigned_start_reply_and_write_before_end_recover_exact_target() {
+        let sink = super::output_tests::Sink::default();
+        let mut a = Attachment::new(1);
+        assert!(a.start_with_prompts(None));
+        let start_request = a.outgoing[0]["request_id"].as_u64().unwrap();
+        a.receive(&sink, 1, &json!({"type":"reply","request_id":start_request,"result":"ok","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reason":"operation_started"})).unwrap();
+        assert!(a.operation.is_none());
+        a.end(&sink);
+        assert_eq!(
+            a.end_target,
+            Some(EndTarget::Operation(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()
+            ))
+        );
+        let (mut writer, reader) = tokio::io::duplex(8);
+        drop(reader);
+        let (_tx, mut rx) = tokio::sync::mpsc::channel(1);
+        assert!(owner_write_next(&mut writer, &mut a, &sink, &mut rx)
+            .await
+            .is_err());
+        assert!(a.end_after_reconnect);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = Framed::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut server = Framed::from_stream(stream);
+        server.send(&json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","next_utterance_id":1,"input_active":false,"output_active":false,"reason":"connected","mode":"general"})).await.unwrap();
+        client.settle_reconnect(&mut a, &sink).await.unwrap();
+        assert_eq!(a.outgoing.len(), 1);
+        assert_eq!(
+            a.outgoing[0]["operation_id"],
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
     }
 }
