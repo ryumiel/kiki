@@ -1,9 +1,11 @@
 mod bios_mapping;
+mod committed_radio;
 mod mission_reference;
 mod navigation;
 mod recipients;
 mod types;
 
+pub use committed_radio::{CommittedRadioContext, CommittedRadioReader, RadioTxSlot};
 pub use types::{RadioContext, ToolValidationContext};
 
 use std::collections::HashMap;
@@ -38,6 +40,7 @@ pub struct WorldModel {
     ownship_observation_id: Option<String>,
     pub snapshot_v2: ContextSnapshotV2,
     pub comms: Option<CommsState>,
+    committed_radio: committed_radio::CommittedRadio,
     pub(super) active_tx_rx: watch::Receiver<ActiveTx>,
     pub active_tx: ActiveTx,
     pub(super) latest_lua_has_finite_ias: bool,
@@ -83,6 +86,7 @@ impl Default for WorldModel {
             ownship_observation_id: None,
             snapshot_v2: ContextSnapshotV2::default(),
             comms: None,
+            committed_radio: Default::default(),
             active_tx_rx,
             active_tx: ActiveTx::None,
             latest_lua_has_finite_ias: false,
@@ -324,6 +328,15 @@ impl WorldModel {
     }
 
     fn apply_vaicom(&mut self, snapshot: &VaicomSnapshot) {
+        let same_aircraft = self.current_aircraft_id == snapshot.aircraft_id;
+        if !same_aircraft
+            || self.comms.as_ref().is_some_and(|old| {
+                old.player.unit_id != snapshot.player.unit_id
+                    || old.player.coalition != snapshot.player.coalition
+            })
+        {
+            self.withdraw_committed_radio();
+        }
         if self.producer_context_enabled {
             self.refresh_mission_reference(snapshot);
         }
@@ -355,6 +368,7 @@ impl WorldModel {
         self.touch_source(SOURCE_VAICOM_STATE);
         self.set_stale_threshold(SOURCE_VAICOM_STATE, VAICOM_STALE_AFTER_SECS);
         self.bump_revision();
+        self.publish_committed_radio();
     }
 
     pub fn update_from_transmission(&mut self, event: &TransmissionEvent) {
@@ -417,6 +431,7 @@ impl WorldModel {
     /// Called in the same write critical section as the reducer transition.
     /// Retain discussion/radio transcripts across player-only invalidation.
     pub fn withdraw_context(&mut self, mission_changed: bool) {
+        self.withdraw_committed_radio();
         self.withdraw_navigation(mission_changed);
         self.ownship_observation_id = None;
         self.snapshot_v2 = ContextSnapshotV2::default();
@@ -458,6 +473,7 @@ impl WorldModel {
         if self.producer_context_enabled {
             return false;
         }
+        self.withdraw_committed_radio();
         let Some(comms) = self.comms.as_mut().filter(|comms| comms.roster_observed) else {
             return false;
         };

@@ -1077,7 +1077,8 @@ pub(crate) mod windows_tests {
     async fn guarded_integration_routes_local_start_and_radio_on_the_selected_peer() {
         use crate::application::{DirectInputs, HeadlessRetirement, HeadlessStartup};
         use crate::ptt::event_loop::{
-            setup_jester_world, DirectTestControls, IntentReturningBackend, LocalCancelTestControls,
+            jester_radio_snapshot, setup_jester_radios, setup_jester_world, DirectTestControls,
+            IntentReturningBackend, LocalCancelTestControls,
         };
         use crate::ptt::{JoystickButton, PttBinding, PttTxSlot};
         use crate::runtime::rio_v3_attachment::{decode_pcm, Framed};
@@ -1212,7 +1213,7 @@ pub(crate) mod windows_tests {
         })
         .await;
         let wiring = app.wiring().unwrap();
-        setup_jester_world(&wiring.world_model).await;
+        setup_jester_radios(&wiring.world_model, 2).await;
         let mut samples = wiring
             .audio_capture
             .start_with_direct_test_callback()
@@ -1243,26 +1244,26 @@ pub(crate) mod windows_tests {
                 display_name: tx2.device_name.clone(),
             }),
         );
-        {
-            let mut model = wiring.world_model.write().await;
-            let radios = &mut model.comms.as_mut().unwrap().radios;
-            radios.push(radios[0].clone());
-        }
-
         let local_command = RecognitionOutcome::Intent {
             id: "JESTER.RADAR_TWS".into(),
             confidence: 1.0,
             raw_text: "track while scan".into(),
         };
         *outcome.lock().unwrap() = local_command.clone();
+        let telemetry_write = wiring.world_model.write().await;
         handler.on_joystick_button_down(&tx1).unwrap();
         let before_start = handler.latest_direct_epoch();
         observe(&mut observations, |message| {
             message["test_edge_epoch"] == before_start
         })
         .await;
+        assert!(sink
+            .events()
+            .iter()
+            .any(|(_, value)| value["kind"] == "ptt_session_begin"));
         samples(&[0.25; 4_800]);
         timeout(WAIT, heard_rx.recv()).await.unwrap().unwrap();
+        drop(telemetry_write);
         handler.on_joystick_button_up(&tx1);
         samples(&[]);
         timeout(WAIT, async {
@@ -1468,6 +1469,66 @@ pub(crate) mod windows_tests {
         .unwrap();
         assert!(timeout(QUIET, peer.read()).await.is_err());
 
+        // A queued, previously valid press cannot survive withdrawal, and a
+        // fresh press after withdrawal is unknown rather than a tuned radio.
+        allow_edges.send_replace(false);
+        observe(&mut observations, |message| {
+            message["test_edges_paused"] == true
+        })
+        .await;
+        handler.on_joystick_button_down(&tx1).unwrap();
+        let withdrawn = handler.latest_direct_epoch();
+        wiring.world_model.write().await.withdraw_context(false);
+        allow_edges.send_replace(true);
+        observe(&mut observations, |message| {
+            message["test_edge_epoch"] == withdrawn
+        })
+        .await;
+        handler.on_joystick_button_up(&tx1);
+        observe(&mut observations, |message| {
+            message["test_edge_epoch"] == withdrawn && message["test_edge_released"] == true
+        })
+        .await;
+        let no_listener_feedback = || {
+            sink.events()
+                .into_iter()
+                .filter(|(_, value)| value["message"] == "No listener on this frequency")
+                .count()
+        };
+        let previous_feedback = no_listener_feedback();
+        handler.on_joystick_button_down(&tx1).unwrap();
+        let unknown_epoch = handler.latest_direct_epoch();
+        observe(&mut observations, |message| {
+            message["test_edge_epoch"] == unknown_epoch
+        })
+        .await;
+        assert_eq!(no_listener_feedback(), previous_feedback);
+        handler.on_joystick_button_up(&tx1);
+        observe(&mut observations, |message| {
+            message["test_edge_epoch"] == unknown_epoch && message["test_edge_released"] == true
+        })
+        .await;
+
+        let mut no_listener = jester_radio_snapshot(2);
+        no_listener.recipients.clear();
+        wiring
+            .world_model
+            .write()
+            .await
+            .update_from_vaicom(&no_listener);
+        handler.on_joystick_button_down(&tx1).unwrap();
+        let no_listener_epoch = handler.latest_direct_epoch();
+        observe(&mut observations, |message| {
+            message["test_edge_epoch"] == no_listener_epoch
+        })
+        .await;
+        assert_eq!(no_listener_feedback(), previous_feedback + 1);
+        handler.on_joystick_button_up(&tx1);
+        observe(&mut observations, |message| {
+            message["test_edge_epoch"] == no_listener_epoch && message["test_edge_released"] == true
+        })
+        .await;
+
         // At physical down there is no listener. Tuning one before dispatch
         // cannot make those samples eligible for recognition or fallback.
         allow_edges.send_replace(false);
@@ -1475,15 +1536,6 @@ pub(crate) mod windows_tests {
             message["test_edges_paused"] == true
         })
         .await;
-        wiring
-            .world_model
-            .write()
-            .await
-            .comms
-            .as_mut()
-            .unwrap()
-            .recipients
-            .clear();
         handler.on_joystick_button_down(&tx1).unwrap();
         let retuned_epoch = handler.latest_direct_epoch();
         setup_jester_world(&wiring.world_model).await;
@@ -1494,20 +1546,15 @@ pub(crate) mod windows_tests {
             message["test_edge_epoch"] == retuned_epoch && message["test_edge_released"] == false
         })
         .await;
-        timeout(WAIT, async {
-            while wiring
+        assert_eq!(
+            wiring
                 .world_model
                 .read()
                 .await
                 .validation_context()
-                .active_tx
-                != kiki_api::world_model::ActiveTx::Radio(0)
-            {
-                sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .unwrap();
+                .active_tx,
+            kiki_api::world_model::ActiveTx::None
+        );
         handler.on_joystick_button_up(&tx1);
         samples(&[]);
         observe(&mut observations, |message| {

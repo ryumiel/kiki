@@ -92,6 +92,7 @@ impl WriterFixture {
             utterance,
             epochs: vec![press.edge],
             last_press: press.clone(),
+            radio: None,
         });
         press
     }

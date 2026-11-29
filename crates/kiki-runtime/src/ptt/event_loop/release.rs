@@ -155,9 +155,15 @@ pub(crate) async fn handle_released(
         return;
     }
 
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    let tagged_radio = state.tagged_radio.take();
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    let committed = tagged_radio
+        .as_ref()
+        .and_then(|press| press.committed.clone());
     let release_ctx = resolve_release_radio_context(channel, ctx.world_model.as_ref()).await;
     #[cfg(all(windows, feature = "audio-hardware"))]
-    let release_ctx = match state.tagged_radio.take().and_then(|press| press.radio_ctx) {
+    let release_ctx = match tagged_radio.and_then(|press| press.radio_ctx) {
         Some(radio) => Some((
             radio,
             release_ctx.map(|(_, units)| units).unwrap_or_default(),
@@ -199,18 +205,32 @@ pub(crate) async fn handle_released(
         let t1 = release_start.elapsed();
 
         let dispatch = dispatcher.dispatch_with_flight_units(&result, &radio_ctx, &flight_units);
-        let outcome = match state
-            .active_session
-            .as_ref()
-            .and_then(|s| s.press_binding.clone())
-        {
-            Some(binding) => {
-                crate::runtime::PTT_FLIGHT_BINDING
-                    .scope(binding, dispatch)
-                    .await
+        let dispatch = async {
+            match state
+                .active_session
+                .as_ref()
+                .and_then(|s| s.press_binding.clone())
+            {
+                Some(binding) => {
+                    crate::runtime::PTT_FLIGHT_BINDING
+                        .scope(binding, dispatch)
+                        .await
+                }
+                None => dispatch.await,
             }
-            None => dispatch.await,
         };
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        let dispatch = async {
+            match committed {
+                Some(radio) => {
+                    crate::runtime::PTT_COMMITTED_RADIO
+                        .scope(radio, dispatch)
+                        .await
+                }
+                None => dispatch.await,
+            }
+        };
+        let outcome = dispatch.await;
         let t2 = release_start.elapsed();
         log::info!(
             "[{}] PTT dispatch outcome: {:?}",

@@ -722,7 +722,21 @@ pub(crate) async fn setup_comms_for_jester(ctx: &PttEventLoopContext) {
 pub(crate) async fn setup_jester_world(
     world_model: &tokio::sync::RwLock<kiki_api::world_model::WorldModel>,
 ) {
-    use kiki_api::world_model::{CommsRadio, CommsState};
+    setup_jester_radios(world_model, 1).await;
+}
+
+pub(crate) async fn setup_jester_radios(
+    world_model: &tokio::sync::RwLock<kiki_api::world_model::WorldModel>,
+    radios: usize,
+) {
+    world_model
+        .write()
+        .await
+        .update_from_vaicom(&jester_radio_snapshot(radios));
+}
+
+pub(crate) fn jester_radio_snapshot(radios: usize) -> kiki_api::world_model::VaicomSnapshot {
+    use kiki_api::world_model::{CommsRadio, VaicomSnapshot};
     use kiki_core::comms::CommsRecipient;
     use std::collections::HashMap;
 
@@ -739,22 +753,22 @@ pub(crate) async fn setup_jester_world(
     );
     recipients_map.insert("Jester".to_string(), jester_map);
 
-    let comms = CommsState {
-        radios: vec![CommsRadio {
-            name: "UHF".to_string(),
-            frequency_mhz: 251.0,
-            modulation: None,
-            volume: None,
-            guard: None,
-            intercom: None,
-            device_id: None,
-        }],
+    VaicomSnapshot {
+        radios: vec![
+            CommsRadio {
+                name: "UHF".to_string(),
+                frequency_mhz: 251.0,
+                modulation: None,
+                volume: None,
+                guard: None,
+                intercom: None,
+                device_id: None,
+            };
+            radios
+        ],
         recipients: recipients_map,
         ..Default::default()
-    };
-
-    let mut model = world_model.write().await;
-    model.comms = Some(comms);
+    }
 }
 
 pub(crate) fn ux_events_by_kind(

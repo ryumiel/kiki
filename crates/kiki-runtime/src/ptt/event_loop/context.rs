@@ -1,4 +1,6 @@
-use kiki_api::world_model::{ActiveTx, RadioContext, WorldModel};
+use kiki_api::world_model::{ActiveTx, RadioContext, RadioTxSlot, WorldModel};
+#[cfg(all(windows, feature = "audio-hardware"))]
+use kiki_api::world_model::{CommittedRadioContext, CommittedRadioReader};
 
 use super::super::channel::{PttChannelContext, RecipientType};
 use super::super::PttTxSlot;
@@ -9,25 +11,58 @@ pub(crate) struct PttPressContext {
     pub(crate) bridge_context: PttChannelContext,
     pub(crate) radio_ctx: Option<RadioContext>,
     pub(crate) has_listener: bool,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) committed: Option<CommittedRadioContext>,
 }
 
-/// Resolve the radio context for a TX slot, using device-ID lookup when an
-/// aircraft definition is available, falling back to positional indexing.
-fn resolve_radio_ctx_for_slot(
-    slot_name: &str,
-    positional_index: usize,
-    model: &WorldModel,
-) -> RadioContext {
-    // Try device-ID lookup from aircraft definition.
-    if let Some(def) = model.aircraft_definition.as_ref() {
-        if let Some(device_id) = def.resolve_tx_device_id(slot_name) {
-            if let Some(rctx) = model.resolve_radio_context_by_device_id(device_id) {
-                return rctx;
-            }
-        }
+fn radio_slot(channel: PttTxSlot) -> Option<RadioTxSlot> {
+    match channel {
+        PttTxSlot::TX1 => Some(RadioTxSlot::Tx1),
+        PttTxSlot::TX2 => Some(RadioTxSlot::Tx2),
+        PttTxSlot::TX3 => Some(RadioTxSlot::Tx3),
+        PttTxSlot::TX4 => None,
     }
-    // Fall back to positional index (non-F-14 aircraft or missing device_id data).
-    model.resolve_radio_context(positional_index)
+}
+
+#[cfg(all(windows, feature = "audio-hardware"))]
+pub(crate) fn resolve_committed_press(
+    channel: PttTxSlot,
+    reader: &CommittedRadioReader,
+) -> Option<PttPressContext> {
+    let committed = reader.get(radio_slot(channel)?)?;
+    let mut press = radio_press(
+        channel,
+        committed.radio().clone(),
+        committed.binding().cloned(),
+    );
+    press.committed = Some(committed);
+    Some(press)
+}
+
+fn radio_press(
+    channel: PttTxSlot,
+    radio: RadioContext,
+    binding: Option<kiki_core::mission_context::Binding>,
+) -> PttPressContext {
+    PttPressContext {
+        bridge_context: PttChannelContext {
+            channel,
+            radio_name: radio.radio_name.clone(),
+            frequency_mhz: radio.frequency_mhz,
+            recipient: radio.recipient.clone(),
+            recipient_category: radio.recipient_category.clone(),
+            recipient_type: if radio.is_intercom {
+                RecipientType::Ics
+            } else {
+                RecipientType::Radio
+            },
+        },
+        binding,
+        has_listener: radio.has_listener(),
+        radio_ctx: Some(radio),
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        committed: None,
+    }
 }
 
 pub(crate) async fn resolve_press_context(
@@ -45,61 +80,34 @@ pub(crate) fn resolve_press_context_from_model(
     channel: PttTxSlot,
     model: Option<&WorldModel>,
 ) -> PttPressContext {
-    let (bridge_context, radio_ctx, binding) = match channel {
-        PttTxSlot::TX1 | PttTxSlot::TX2 | PttTxSlot::TX3 => {
-            let (slot_name, positional_index) = match channel {
-                PttTxSlot::TX1 => ("tx1", 0usize),
-                PttTxSlot::TX2 => ("tx2", 1),
-                PttTxSlot::TX3 => ("tx3", 2),
-                _ => unreachable!(),
-            };
-            let model = model.expect("radio context requires a world snapshot");
-            let (rctx, binding) = (
-                resolve_radio_ctx_for_slot(slot_name, positional_index, model),
-                model
-                    .context
-                    .player_available()
-                    .then(|| model.context.lifecycle.binding()),
-            );
-            let bridge_ctx = PttChannelContext {
-                channel,
-                radio_name: rctx.radio_name.clone(),
-                frequency_mhz: rctx.frequency_mhz,
-                recipient: rctx.recipient.clone(),
-                recipient_category: rctx.recipient_category.clone(),
-                recipient_type: if rctx.is_intercom {
-                    RecipientType::Ics
-                } else {
-                    RecipientType::Radio
-                },
-            };
-            (bridge_ctx, Some(rctx), binding)
-        }
-        PttTxSlot::TX4 => {
-            let sys_ctx = RadioContext {
-                radio_index: 0,
-                radio_name: None,
-                frequency_mhz: None,
-                player_callsign: None,
-                recipient: Some("Kiki".to_string()),
-                recipient_category: Some("System".to_string()),
-                recipients_on_frequency: vec![("Kiki".to_string(), "System".to_string())],
-                is_intercom: false,
-            };
-            (create_stub_channel_context(channel), Some(sys_ctx), None)
-        }
-    };
-
-    let has_listener = match (&bridge_context.recipient_type, &radio_ctx) {
-        (RecipientType::Radio | RecipientType::Ics, Some(rctx)) => rctx.has_listener(),
-        _ => has_listener_stub(&bridge_context),
-    };
-
+    if let Some(slot) = radio_slot(channel) {
+        let model = model.expect("radio context requires a world snapshot");
+        return radio_press(
+            channel,
+            model.radio_for_tx_slot(slot),
+            model
+                .context
+                .player_available()
+                .then(|| model.context.lifecycle.binding()),
+        );
+    }
+    let bridge_context = create_stub_channel_context(channel);
     PttPressContext {
-        binding,
+        has_listener: has_listener_stub(&bridge_context),
         bridge_context,
-        radio_ctx,
-        has_listener,
+        binding: None,
+        radio_ctx: Some(RadioContext {
+            radio_index: 0,
+            radio_name: None,
+            frequency_mhz: None,
+            player_callsign: None,
+            recipient: Some("Kiki".to_string()),
+            recipient_category: Some("System".to_string()),
+            recipients_on_frequency: vec![("Kiki".to_string(), "System".to_string())],
+            is_intercom: false,
+        }),
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        committed: None,
     }
 }
 
@@ -109,14 +117,8 @@ pub(crate) async fn resolve_release_radio_context(
 ) -> Option<(RadioContext, Vec<(String, u64)>)> {
     match channel {
         PttTxSlot::TX1 | PttTxSlot::TX2 | PttTxSlot::TX3 => {
-            let (slot_name, positional_index) = match channel {
-                PttTxSlot::TX1 => ("tx1", 0usize),
-                PttTxSlot::TX2 => ("tx2", 1),
-                PttTxSlot::TX3 => ("tx3", 2),
-                _ => unreachable!(),
-            };
             let model = world_model.read().await;
-            let radio = resolve_radio_ctx_for_slot(slot_name, positional_index, &model);
+            let radio = model.radio_for_tx_slot(radio_slot(channel).unwrap());
             let flight_units = model
                 .recipients_for_tx(ActiveTx::Radio(radio.radio_index))
                 .into_iter()

@@ -910,6 +910,8 @@ pub struct RuntimeWiring {
     #[cfg(all(windows, feature = "audio-hardware"))]
     direct_inputs: Option<crate::application::DirectInputs>,
     #[cfg(all(windows, feature = "audio-hardware"))]
+    committed_radio: kiki_api::world_model::CommittedRadioReader,
+    #[cfg(all(windows, feature = "audio-hardware"))]
     local_start: Mutex<Option<crate::ptt::event_loop::LocalStartRecognizer>>,
     #[cfg(all(windows, feature = "audio-hardware"))]
     direct_fallback: Mutex<Option<mpsc::Receiver<FallbackRequest>>>,
@@ -1189,9 +1191,14 @@ impl RuntimeWiring {
             ));
         }
 
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        let committed_radio =
+            rt.block_on(async { bootstrap.world_model.read().await.committed_radio_reader() });
         Ok(RuntimeWiring {
             #[cfg(all(windows, feature = "audio-hardware"))]
             direct_inputs: resources.direct_inputs.clone(),
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            committed_radio,
             runtime_instance_id: bootstrap.runtime_instance_id,
             #[cfg(any(target_os = "macos", windows))]
             observation: Arc::new(Default::default()),
@@ -2042,15 +2049,14 @@ impl RuntimeWiring {
                     self.audio_capture
                         .install_direct_input()
                         .and_then(|(epochs, packets)| {
-                            let world_model = self.world_model.clone();
+                            let committed_radio = self.committed_radio.clone();
                             let edges = self.ptt_handler.install_direct_admission(
                                 epochs.clone(),
                                 Some(Box::new(move |slot| {
-                                    let world = world_model.try_read().ok()?;
-                                    Some(crate::ptt::event_loop::resolve_press_context_from_model(
+                                    crate::ptt::event_loop::resolve_committed_press(
                                         slot,
-                                        Some(&world),
-                                    ))
+                                        &committed_radio,
+                                    )
                                 })),
                             )?;
                             let sink = self.mixer_handle.estimated_sink();
@@ -3869,9 +3875,13 @@ mod tests {
         let (world_state_tx, _world_state_rx) =
             broadcast::channel::<kiki_api::UnifiedStateResponse>(TEST_WORLD_STATE_CAPACITY);
 
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        let committed_radio = world_model.try_read().unwrap().committed_radio_reader();
         RuntimeWiring {
             #[cfg(all(windows, feature = "audio-hardware"))]
             direct_inputs: None,
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            committed_radio,
             #[cfg(all(windows, feature = "audio-hardware"))]
             local_start: Mutex::new(None),
             #[cfg(all(windows, feature = "audio-hardware"))]

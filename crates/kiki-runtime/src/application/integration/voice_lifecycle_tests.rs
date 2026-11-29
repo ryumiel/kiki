@@ -1445,6 +1445,65 @@ async fn guarded_integration_new_press_retires_older_local_start_result() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_radio_withdrawal_fences_captured_local_and_fallback_results() {
+    for outcome in [
+        kiki_speech::RecognitionOutcome::Intent {
+            id: "JESTER.RADAR_TWS".into(),
+            confidence: 1.0,
+            raw_text: "track while scan".into(),
+        },
+        kiki_speech::RecognitionOutcome::Unknown {
+            raw_text: "[unk]".into(),
+        },
+    ] {
+        let (heard, mut audio) = mpsc::unbounded_channel();
+        let backend = IntentReturningBackend::new(outcome).observe_audio(heard);
+        let mut fixture = Fixture::start_with_backend(Box::new(backend)).await;
+        let mut peer = fixture.connect(Some(A), 1, "radio_withdrawal_open").await;
+        let wiring = fixture.app.wiring().unwrap();
+        setup_jester_world(&wiring.world_model).await;
+        let mut pcm = wiring
+            .audio_capture
+            .start_with_direct_test_callback()
+            .unwrap();
+        let handler = &wiring.ptt_handler;
+        let tx1 = bind_radio(handler);
+        handler.on_joystick_button_down(&tx1).unwrap();
+        let epoch = handler.latest_direct_epoch();
+        fixture
+            .observe(|value| value["test_edge_epoch"] == epoch)
+            .await;
+        pcm(&[0.25; 4_800]);
+        assert!(timeout(WAIT, audio.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .iter()
+            .any(|sample| *sample > 0));
+        wiring.world_model.write().await.withdraw_context(false);
+        handler.on_joystick_button_up(&tx1);
+        pcm(&[]);
+        until(|| {
+            fixture
+                .local_events
+                .events()
+                .iter()
+                .any(|(_, value)| value["kind"] == "ptt_session_end")
+        })
+        .await;
+        assert!(!fixture
+            .local_events
+            .events()
+            .iter()
+            .any(|(_, value)| value["kind"] == "tool_dispatched"));
+        quiet(&mut peer).await;
+        timeout(QUIET, fixture.legacy.accept()).await.unwrap_err();
+        drop(wiring);
+        fixture.finish().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guarded_integration_radio_miss_round_trips_through_keyless_rio() {
     let Some((_rio, endpoint)) = start_keyless_peer() else {
         return;

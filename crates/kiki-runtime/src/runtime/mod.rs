@@ -897,22 +897,33 @@ impl CoreRuntime {
             },
             None => cmd,
         };
-        let admission = self
-            .context_fence
-            .as_ref()
-            .map(|fence| fence.lock().expect("context dispatch fence"));
-        if expected.is_some_and(|expected| {
-            admission
-                .as_ref()
-                .is_none_or(|current| !current.permits(expected))
-        }) {
+        let try_send = || self.command_tx.try_send(cmd);
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        let radio = PTT_COMMITTED_RADIO.try_with(Clone::clone).ok();
+        #[cfg(not(all(windows, feature = "audio-hardware")))]
+        let radio: Option<kiki_api::world_model::CommittedRadioContext> = None;
+        let queued = match radio {
+            Some(radio) if radio.binding() == expected => radio.with_current(try_send),
+            Some(_) => None,
+            None => {
+                let admission = self
+                    .context_fence
+                    .as_ref()
+                    .map(|fence| fence.lock().expect("context dispatch fence"));
+                let permitted = expected.is_none_or(|expected| {
+                    admission
+                        .as_ref()
+                        .is_some_and(|current| current.permits(expected))
+                });
+                permitted.then(try_send)
+            }
+        };
+        let Some(queued) = queued else {
             response.executed = false;
             response.outcome = Some(ToolOutcome::Blocked);
             response.blocked_reason = Some("context_changed".into());
             return;
-        }
-        let queued = self.command_tx.try_send(cmd);
-        drop(admission);
+        };
         match queued {
             Ok(()) => {
                 response.outcome = Some(ToolOutcome::Queued);
@@ -1666,6 +1677,10 @@ impl ApiRuntime for CoreRuntime {
 tokio::task_local! {
     pub(crate) static PTT_FLIGHT_BINDING: kiki_core::mission_context::Binding;
 }
+#[cfg(all(windows, feature = "audio-hardware"))]
+tokio::task_local! {
+    pub(crate) static PTT_COMMITTED_RADIO: kiki_api::world_model::CommittedRadioContext;
+}
 
 impl kiki_speech::dispatch::IntentExecutor for CoreRuntime {
     fn execute(
@@ -1675,6 +1690,23 @@ impl kiki_speech::dispatch::IntentExecutor for CoreRuntime {
         audience: Option<kiki_core::routing::CommAudience>,
     ) -> kiki_core::contracts::ToolResponse {
         let mut request = request;
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        if let Ok((current, binding)) =
+            PTT_COMMITTED_RADIO.try_with(|radio| (radio.is_current(), radio.binding().cloned()))
+        {
+            if !current {
+                return ToolResponse {
+                    outcome: Some(kiki_core::contracts::ToolOutcome::Blocked),
+                    version: request.version,
+                    executed: false,
+                    blocked_reason: Some("context_changed".into()),
+                    suggestions: None,
+                    trace_id: request.trace_id,
+                    timestamp: request.timestamp,
+                };
+            }
+            request.expected_context = binding;
+        }
         if audience == Some(kiki_core::routing::CommAudience::OwnFlight) {
             request.expected_context = PTT_FLIGHT_BINDING.try_with(Clone::clone).ok();
         }

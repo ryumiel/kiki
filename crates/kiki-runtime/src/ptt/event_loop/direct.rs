@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kiki_api::world_model::ActiveTx;
+use kiki_api::world_model::{ActiveTx, CommittedRadioContext};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -153,7 +153,7 @@ async fn run_selected(
     let mut radio = None::<RadioCapture>;
     let mut held_radio = None::<HeldRadio>;
     let mut radio_release = None::<PendingRadioRelease>;
-    let mut ready_fallback = None::<(Press, Vec<i16>)>;
+    let mut ready_fallback = None::<(Press, Vec<i16>, CommittedRadioContext)>;
     let mut start_recognition = None::<PendingStartRecognition>;
     let mut discard_start_result = false;
     let mut format = None;
@@ -182,8 +182,9 @@ async fn run_selected(
             }
         }
         if input.edges.is_empty() {
-            if let (Some((press, pcm)), Some(peer)) = (ready_fallback.take(), &mut peer) {
-                peer.offer_fallback(&input.epochs, press, &pcm);
+            if let (Some((press, pcm, committed)), Some(peer)) = (ready_fallback.take(), &mut peer)
+            {
+                peer.offer_fallback(&input.epochs, press, &pcm, committed);
             }
         }
         if held_radio
@@ -220,7 +221,6 @@ async fn run_selected(
         if radio.is_none() && local_capture_allowed {
             if let Some(held) = held_radio.take() {
                 let released_at = held.released;
-                let (epoch, slot) = (held.press.id, held.press.slot);
                 let route = peer
                     .as_ref()
                     .and_then(|peer| peer.radio_route(held.press.id));
@@ -238,10 +238,6 @@ async fn run_selected(
                             ctx.speech_handle.is_session_active(),
                         );
                     }
-                } else if released_at.is_some() {
-                    dispatch_event(ctx, dispatcher, PttEvent::Released(slot), state, None).await;
-                } else {
-                    local = Some((epoch, slot));
                 }
             }
         }
@@ -520,12 +516,8 @@ async fn run_selected(
                 } else if local_capture_allowed && !input.epochs.faulted(edge.id) {
                     if edge.slot != PttTxSlot::TX4 {
                         if radio.is_none() {
-                            let (epoch, slot) = (edge.id, edge.slot);
                             let route = peer.as_ref().and_then(|peer| peer.radio_route(edge.id));
                             radio = begin_tagged_radio(ctx, dispatcher, state, &input.epochs, route, edge).await;
-                            if radio.is_none() {
-                                local = Some((epoch, slot));
-                            }
                         } else if held_radio.is_none() {
                             held_radio = Some(HeldRadio {
                                 press: edge,
@@ -643,7 +635,7 @@ async fn run_selected(
                             operation,
                             context: json!({"recipient_class":class.to_string()}),
                         };
-                        ready_fallback = Some((press, released.capture.pcm));
+                        ready_fallback = Some((press, released.capture.pcm, released.committed));
                     }
                 }
                 state.tagged_release = Some(result);
@@ -798,6 +790,7 @@ struct Lease {
     utterance: u32,
     epochs: Vec<u64>,
     last_press: Press,
+    radio: Option<CommittedRadioContext>,
 }
 
 impl Lease {
@@ -948,6 +941,7 @@ struct RadioCapture {
     control: String,
     fallback_class: Option<RecipientClass>,
     release_requested: bool,
+    committed: CommittedRadioContext,
 }
 
 impl RadioCapture {
@@ -991,12 +985,21 @@ async fn begin_tagged_radio(
     if epochs.faulted(edge.id) {
         return None;
     }
-    state.tagged_radio = Some(edge.radio?);
+    let Some((radio, committed)) = edge.radio.and_then(|radio| {
+        let committed = radio.committed.clone()?;
+        committed.is_current().then_some((radio, committed))
+    }) else {
+        epochs.publish_retirement(edge.id);
+        return None;
+    };
+    state.tagged_radio = Some(radio);
     state.partial_epoch = Some((epochs.clone(), edge.id));
     dispatch_event(ctx, dispatcher, PttEvent::Pressed(edge.slot), state, None).await;
     state.partial_epoch = None;
     let Some(session) = &state.active_session else {
         state.tagged_radio = None;
+        epochs.publish_retirement(edge.id);
+        ctx.active_tx_tx.send_replace(ActiveTx::None);
         return None;
     };
     let producer = epochs.current_producer().unwrap_or_else(|| {
@@ -1015,6 +1018,7 @@ async fn begin_tagged_radio(
         control: format!("{:?}", edge.button),
         fallback_class: None,
         release_requested: false,
+        committed,
     })
 }
 
@@ -1109,12 +1113,19 @@ impl Peer {
         !self.closed && self.attachment.accepts_start() && epoch > self.operation_floor
     }
 
-    fn offer_fallback(&mut self, epochs: &Epochs, press: Press, pcm: &[i16]) {
+    fn offer_fallback(
+        &mut self,
+        epochs: &Epochs,
+        press: Press,
+        pcm: &[i16],
+        committed: CommittedRadioContext,
+    ) {
         if self.closed
             || self.lease.is_some()
             || self.capture.is_some()
             || self.attachment.has_output()
             || epochs.faulted(press.edge)
+            || !committed.is_current()
             || !self.attachment.press(press.clone())
         {
             return;
@@ -1133,6 +1144,7 @@ impl Peer {
             utterance,
             epochs: vec![press.edge],
             last_press: press,
+            radio: Some(committed),
         });
     }
 
@@ -1259,6 +1271,7 @@ impl Peer {
             utterance,
             epochs: Vec::new(),
             last_press: press.clone(),
+            radio: None,
         });
         if lease.operation != operation || lease.utterance != utterance {
             *lease = Lease {
@@ -1266,6 +1279,7 @@ impl Peer {
                 utterance,
                 epochs: Vec::new(),
                 last_press: press.clone(),
+                radio: None,
             };
         }
         lease.epochs.push(edge.id);
@@ -1315,11 +1329,13 @@ impl Peer {
                 epochs.publish_retirement(capture.press.edge);
             }
         }
-        if let Some(lease) = self
-            .lease
-            .as_ref()
-            .filter(|lease| lease.epochs.iter().any(|id| epochs.faulted(*id)))
-        {
+        if let Some(lease) = self.lease.as_ref().filter(|lease| {
+            lease.epochs.iter().any(|id| epochs.faulted(*id))
+                || lease
+                    .radio
+                    .as_ref()
+                    .is_some_and(|radio| !radio.is_current())
+        }) {
             if self.partial.as_ref().is_some_and(|partial| {
                 guarded_input(&partial.frame) && lease.owns_frame(&partial.frame)
             }) {
@@ -1426,9 +1442,15 @@ impl Peer {
         let write = || self.socket.try_write(remaining);
         let result = admission
             .publish(|| match lease {
-                Some(lease) => {
-                    handler.direct_write_fence(&lease.epochs, |retired| (!retired).then(write))
-                }
+                Some(lease) => handler.direct_write_fence(&lease.epochs, |retired| {
+                    if retired {
+                        return None;
+                    }
+                    match &lease.radio {
+                        Some(radio) => radio.with_current(write),
+                        None => Some(write()),
+                    }
+                }),
                 None => Some(write()),
             })
             .ok_or_else(|| io::Error::other("desktop audio retired"))?;
