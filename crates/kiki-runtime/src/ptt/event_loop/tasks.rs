@@ -27,7 +27,7 @@ enum BackpressureMonitorSignal {
 
 pub(crate) fn spawn_partials_task(
     speech_handle: Arc<SpeechHandle>,
-    _event_sink: Arc<dyn UxEventSink>,
+    partials_open: Option<Arc<Mutex<bool>>>,
     session_event_coordinator: Arc<SessionEventCoordinator>,
     overlay_tx: broadcast::Sender<OverlayPayload>,
     feedback_tx: broadcast::Sender<PttFeedbackEvent>,
@@ -38,6 +38,10 @@ pub(crate) fn spawn_partials_task(
         while let Ok(()) = partial_rx.changed().await {
             let text_opt = partial_rx.borrow().clone();
             if let Some(text) = text_opt {
+                let publication = partials_open.as_ref().map(|open| open.lock());
+                if publication.as_ref().is_some_and(|open| !**open) {
+                    break;
+                }
                 session_event_coordinator
                     .emit_voice_session_partial(session_id.clone(), text.clone());
                 let _ = overlay_tx.send(OverlayPayload::Subtitle {
@@ -84,6 +88,7 @@ pub(crate) fn spawn_timeout_feedback_task(
     feedback_tx: broadcast::Sender<PttFeedbackEvent>,
     session_id: String,
     terminal_state: Arc<Mutex<PttSessionTerminalState>>,
+    #[cfg(test)] mut allow_timeout_watcher: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut terminal_rx = speech_handle.subscribe_session_terminal_events();
@@ -96,6 +101,11 @@ pub(crate) fn spawn_timeout_feedback_task(
                 || event.terminal_cause != SessionTerminalCause::Timeout
             {
                 continue;
+            }
+
+            #[cfg(test)]
+            if let Some(allow) = &mut allow_timeout_watcher {
+                let _ = allow.wait_for(|allowed| *allowed).await;
             }
 
             let should_emit = matches!(
@@ -384,6 +394,7 @@ mod tests {
             ctx.feedback_tx.clone(),
             session_id,
             terminal_state,
+            None,
         );
 
         ctx.speech_handle.shutdown().await;

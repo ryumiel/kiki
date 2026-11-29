@@ -209,9 +209,12 @@ pub(crate) async fn handle_pressed(
                 let terminal_state =
                     std::sync::Arc::new(parking_lot::Mutex::new(PttSessionTerminalState::Active));
 
+                let partials_open = state
+                    .local_only
+                    .then(|| std::sync::Arc::new(parking_lot::Mutex::new(true)));
                 let partials_task = spawn_partials_task(
                     ctx.speech_handle.clone(),
-                    ctx.event_sink.clone(),
+                    partials_open.clone(),
                     ctx.session_event_coordinator.clone(),
                     ctx.overlay_tx.clone(),
                     ctx.feedback_tx.clone(),
@@ -234,6 +237,8 @@ pub(crate) async fn handle_pressed(
                     ctx.feedback_tx.clone(),
                     session_id,
                     terminal_state.clone(),
+                    #[cfg(test)]
+                    state.allow_timeout_watcher.clone(),
                 );
 
                 state.active_session = Some(PttSession {
@@ -242,6 +247,7 @@ pub(crate) async fn handle_pressed(
                     channel,
                     ptt_start_ms,
                     partials_task,
+                    partials_open,
                     backpressure_task,
                     timeout_feedback_task,
                     terminal_state,
@@ -586,6 +592,7 @@ mod tests {
                 channel: PttTxSlot::TX1,
                 ptt_start_ms: 0,
                 partials_task: stale_partials,
+                partials_open: None,
                 backpressure_task: stale_backpressure,
                 timeout_feedback_task: stale_timeout,
                 terminal_state: Arc::new(ParkingMutex::new(PttSessionTerminalState::Active)),

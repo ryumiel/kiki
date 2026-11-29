@@ -6,16 +6,19 @@ use std::time::Duration;
 
 use kiki_api::world_model::ActiveTx;
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::audio::capture::direct_input::{Epochs, Packet};
 use crate::audio::capture::AudioResampler;
-use crate::audio::DesktopAdmission;
+use crate::audio::{AudioCapture, DesktopAdmission};
 use crate::runtime::rio_v3_attachment::{validate_server, Attachment, Framed, Press};
 use crate::runtime::AudioPlaybackSink;
 use crate::SessionOwner;
+use kiki_speech::actor::SessionCancellation;
 
 use super::super::handler::DirectEdge;
+use super::release::emit_session_end;
+use super::session::{abort_all_session_tasks, mark_released, try_mark_timeout};
 use super::{
     dispatch_event, PttDispatcher, PttEvent, PttEventLoopContext, PttMutableState, PttTxSlot,
 };
@@ -27,6 +30,7 @@ pub(crate) struct DirectDesktopInput {
     pub(crate) edges: mpsc::Receiver<DirectEdge>,
     pub(crate) sink: Arc<dyn AudioPlaybackSink>,
     pub(crate) admission: Arc<DesktopAdmission>,
+    pub(crate) capture: Arc<AudioCapture>,
     #[cfg(test)]
     pub(crate) controls: Option<Arc<DirectTestControls>>,
 }
@@ -49,6 +53,17 @@ pub(crate) struct DirectTestControls {
         parking_lot::Mutex<Option<mpsc::Sender<kiki_speech::FallbackRequest>>>,
     pub(crate) fallback_url: String,
     pub(crate) bridge_url: Option<String>,
+    pub(crate) local_cancel: Option<Arc<LocalCancelTestControls>>,
+}
+
+#[cfg(test)]
+pub(crate) struct LocalCancelTestControls {
+    pub(crate) backend: parking_lot::Mutex<Option<Box<dyn kiki_speech::RecognizerBackend>>>,
+    pub(crate) session_timeout: Duration,
+    pub(crate) allow_timeout_watcher: watch::Receiver<bool>,
+    pub(crate) before_edge:
+        parking_lot::Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    pub(crate) cutoff_outcome: parking_lot::Mutex<Option<oneshot::Receiver<bool>>>,
 }
 
 pub(crate) async fn run_selected_desktop_ptt_event_loop(
@@ -88,6 +103,14 @@ async fn run_selected(
     state: &mut PttMutableState,
     mut input: DirectDesktopInput,
 ) {
+    #[cfg(test)]
+    if let Some(fixture) = input
+        .controls
+        .as_ref()
+        .and_then(|controls| controls.local_cancel.as_ref())
+    {
+        state.allow_timeout_watcher = Some(fixture.allow_timeout_watcher.clone());
+    }
     let sink = input.sink.clone();
     let open = async move {
         match input.endpoint {
@@ -105,19 +128,20 @@ async fn run_selected(
     let mut peer = None::<Peer>;
     let events = ctx.ptt_handler.get_event_rx();
     let mut local = None;
+    let mut local_capture_allowed = true;
     let mut format = None;
     let mut deferred = None::<Deferred>;
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     loop {
-        if local.is_some_and(|epoch| input.epochs.faulted(epoch)) {
+        if let Some((epoch, slot)) = local.filter(|(epoch, _)| input.epochs.faulted(*epoch)) {
             local = None;
-            state.stop_local_capture().await;
-            let _ = ctx.audio_capture.on_ptt_release();
-            if let Some(session) = state.active_session.take() {
-                let _ = ctx.speech_handle.release().await;
-                state.retire_session(session);
+            if slot != PttTxSlot::TX4 {
+                local_capture_allowed = retire_local_radio(ctx, state, &input, epoch).await;
+            } else {
+                state.stop_local_capture().await;
+                let _ = ctx.audio_capture.on_ptt_release();
+                ctx.active_tx_tx.send_replace(ActiveTx::None);
             }
-            ctx.active_tx_tx.send_replace(ActiveTx::None);
         }
         if let Some(peer) = &mut peer {
             #[cfg(test)]
@@ -200,6 +224,17 @@ async fn run_selected(
             });
         #[cfg(not(test))]
         let (edges_ready, packets_ready) = (true, true);
+        #[cfg(test)]
+        if local.is_some_and(|(_, slot)| slot != PttTxSlot::TX4) {
+            let barrier = input
+                .controls
+                .as_ref()
+                .and_then(|controls| controls.local_cancel.as_ref()?.before_edge.lock().take());
+            if let Some((entered, resume)) = barrier {
+                let _ = entered.send(());
+                let _ = resume.await;
+            }
+        }
         tokio::select! {
             biased;
             ready = &mut open, if opening => {
@@ -233,12 +268,16 @@ async fn run_selected(
                     if let Some(pending) = deferred.as_mut().filter(|pending| pending.press.id == edge.id) {
                         pending.release = Some(edge.clone());
                     }
-                    if local == Some(edge.id) {
+                    if local.is_some_and(|(epoch, _)| epoch == edge.id) {
                         local = None;
-                        dispatch_event(ctx, dispatcher, PttEvent::Released(edge.slot), state, None).await;
+                        if edge.slot != PttTxSlot::TX4 && (edge.forced || input.epochs.faulted(edge.id)) {
+                            local_capture_allowed = retire_local_radio(ctx, state, &input, edge.id).await;
+                        } else {
+                            dispatch_event(ctx, dispatcher, PttEvent::Released(edge.slot), state, None).await;
+                        }
                     }
-                } else if !input.epochs.faulted(edge.id) {
-                    local = Some(edge.id);
+                } else if !input.epochs.faulted(edge.id) && (local_capture_allowed || edge.slot == PttTxSlot::TX4) {
+                    local = Some((edge.id, edge.slot));
                     dispatch_event(ctx, dispatcher, PttEvent::Pressed(edge.slot), state, None).await;
                 }
                 #[cfg(test)]
@@ -248,7 +287,11 @@ async fn run_selected(
             }
             event = async { events.lock().await.recv().await } => {
                 let Some(event) = event else { break; };
-                dispatch_event(ctx, dispatcher, event, state, None).await;
+                if local_capture_allowed || matches!(
+                    event, PttEvent::Pressed(PttTxSlot::TX4) | PttEvent::Released(PttTxSlot::TX4)
+                ) {
+                    dispatch_event(ctx, dispatcher, event, state, None).await;
+                }
             }
             packet = input.packets.recv(), if packets_ready => {
                 let Some(packet) = packet else { break; };
@@ -324,6 +367,66 @@ async fn run_selected(
             _ = tick.tick() => {}
         }
     }
+}
+
+async fn retire_local_radio(
+    ctx: &PttEventLoopContext,
+    state: &mut PttMutableState,
+    input: &DirectDesktopInput,
+    epoch: u64,
+) -> bool {
+    let session = state.active_session.take();
+    if let Some(session) = &session {
+        abort_all_session_tasks(session);
+    }
+    input.epochs.publish_retirement(epoch);
+    let ptt_end_ms = super::utc_timestamp_epoch_ms();
+    let _ = ctx.audio_capture.on_ptt_release();
+    state.signal_local_capture_stop();
+    ctx.active_tx_tx.send_replace(ActiveTx::None);
+
+    let cutoff = input.capture.request_local_cutoff();
+
+    let (finish_cutoff, quiescence) = oneshot::channel();
+    let drain = async {
+        let confirmed = tokio::time::timeout(Duration::from_secs(2), async {
+            state.stop_local_capture().await;
+            let Some(cutoff) = cutoff else {
+                return false;
+            };
+            if cutoff.await.is_err() {
+                return false;
+            }
+            #[cfg(test)]
+            {
+                let gate = input.controls.as_ref().and_then(|controls| {
+                    controls.local_cancel.as_ref()?.cutoff_outcome.lock().take()
+                });
+                if let Some(gate) = gate {
+                    return gate.await.unwrap_or(false);
+                }
+            }
+            true
+        })
+        .await
+        .unwrap_or(false);
+        let _ = finish_cutoff.send(confirmed);
+        confirmed
+    };
+    let Some(session) = session else {
+        return drain.await;
+    };
+    let cancel = ctx
+        .speech_handle
+        .cancel_session(&session.session_state.session_id, quiescence);
+    let (decision, confirmed) = tokio::join!(biased; cancel, drain);
+    if decision == SessionCancellation::TimedOut {
+        let _ = try_mark_timeout(&session.terminal_state);
+    }
+    let _ = mark_released(&session.terminal_state, false);
+    emit_session_end(ctx, &session, ptt_end_ms, None);
+    state.retire_session(session);
+    confirmed && decision != SessionCancellation::NotCurrent
 }
 
 struct Deferred {

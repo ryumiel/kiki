@@ -502,6 +502,7 @@ pub(crate) mod windows_tests {
                         fallback_requests: parking_lot::Mutex::new(None),
                         fallback_url: format!("ws://{endpoint}/"),
                         bridge_url: None,
+                        local_cancel: None,
                     })),
                 }),
             )
@@ -579,6 +580,7 @@ pub(crate) mod windows_tests {
             fallback_requests: parking_lot::Mutex::new(None),
             fallback_url: format!("ws://{}/", legacy_fallback.local_addr().unwrap()),
             bridge_url: Some(format!("ws://{}/", legacy.local_addr().unwrap())),
+            local_cancel: None,
         });
         let app = host
             .start_inner(
@@ -654,6 +656,267 @@ pub(crate) mod windows_tests {
 
     #[cfg(feature = "audio-hardware")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guarded_integration_cancels_matching_radio_in_both_orders() {
+        use crate::application::{DirectInputs, HeadlessRetirement, HeadlessStartup};
+        use crate::ptt::event_loop::{
+            setup_jester_world, DirectTestControls, IntentReturningBackend, LocalCancelTestControls,
+        };
+        use crate::ptt::{JoystickButton, PttBinding, PttTxSlot};
+        use crate::runtime::rio_v3_attachment::Framed;
+        use crate::ux_events::CollectingEventSink;
+        use kiki_speech::RecognitionOutcome;
+        use serde_json::{json, Value};
+        use std::time::Duration;
+        use tokio::net::TcpListener;
+        use tokio::sync::{mpsc, oneshot, watch};
+        use tokio::time::{sleep, timeout};
+
+        const WAIT: Duration = Duration::from_secs(12);
+        const QUIET: Duration = Duration::from_millis(100);
+        const DEADLINE: Duration = Duration::from_millis(750);
+        static PCM: [f32; 4_800] = [0.25; 4_800];
+        async fn until(mut condition: impl FnMut() -> bool) {
+            timeout(WAIT, async {
+                while !condition() {
+                    sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+        fn events(sink: &CollectingEventSink, kind: &str) -> Vec<Value> {
+            sink.events()
+                .into_iter()
+                .filter_map(|(_, payload)| (payload["kind"] == kind).then_some(payload))
+                .collect()
+        }
+        async fn next(peer: &mut Framed) -> Value {
+            timeout(WAIT, peer.read()).await.unwrap().unwrap()
+        }
+
+        let (_temp, host) = direct_runtime_host().await;
+        let selected = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bridge = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fallback = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_commands, command_rx) = mpsc::channel(1);
+        let (observed, mut observations) = mpsc::unbounded_channel();
+        let (_allow, allowed) = watch::channel(true);
+        let (_watcher, watcher_allowed) = watch::channel(false);
+        let (heard, mut heard_rx) = mpsc::unbounded_channel();
+        let backend = IntentReturningBackend::new(RecognitionOutcome::Intent {
+            id: "JESTER.RADAR_TWS".into(),
+            confidence: 1.0,
+            raw_text: "track while scan".into(),
+        })
+        .observe_audio(heard);
+        let backend_outcome = backend.outcome_handle();
+        let (checking_edge, before_edge) = oneshot::channel();
+        let (deliver_edge, wait_for_edge) = oneshot::channel();
+        let (producer, cutoff_outcome) = oneshot::channel();
+        let fixture = Arc::new(LocalCancelTestControls {
+            backend: parking_lot::Mutex::new(Some(Box::new(backend))),
+            session_timeout: DEADLINE,
+            allow_timeout_watcher: watcher_allowed,
+            before_edge: parking_lot::Mutex::new(Some((checking_edge, wait_for_edge))),
+            cutoff_outcome: parking_lot::Mutex::new(Some(cutoff_outcome)),
+        });
+        let controls = Arc::new(DirectTestControls {
+            commands: tokio::sync::Mutex::new(command_rx),
+            observed,
+            allow_media: allowed.clone(),
+            allow_edges: allowed.clone(),
+            allow_packets: allowed.clone(),
+            allow_admission: allowed,
+            fallback_requests: parking_lot::Mutex::new(None),
+            fallback_url: format!("ws://{}/", fallback.local_addr().unwrap()),
+            bridge_url: Some(format!("ws://{}/", bridge.local_addr().unwrap())),
+            local_cancel: Some(fixture.clone()),
+        });
+        let sink = Arc::new(CollectingEventSink::new());
+        let app = host
+            .start_inner(
+                sink.clone(),
+                Arc::new(crate::event_bus::LoggingEventBus),
+                Some(DirectInputs {
+                    endpoint: Some(selected.local_addr().unwrap()),
+                    controls: Some(controls),
+                }),
+            )
+            .unwrap();
+        assert!(matches!(
+            timeout(WAIT, app.startup()).await.unwrap(),
+            HeadlessStartup::Ready
+        ));
+        let (socket, _) = timeout(WAIT, selected.accept()).await.unwrap().unwrap();
+        let mut peer = Framed::from_stream(socket);
+        let hello = next(&mut peer).await;
+        assert_eq!(hello["type"], "hello");
+        peer.send(
+            &json!({"type":"hello_reply","request_id":hello["request_id"],"version":3,
+            "result":"ok","mode":"general","reason":"version_accepted"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(next(&mut peer).await["type"], "media_ready");
+        peer.send(
+            &json!({"type":"status","provider":"ready","core":"not_applicable",
+            "operation_id":null,"input_active":false,"output_active":false,
+            "reason":"connected","mode":"general"}),
+        )
+        .await
+        .unwrap();
+        peer.send(
+            &json!({"type":"reply","request_id":2,"result":"ok","operation_id":null,
+            "reason":"media_updated"}),
+        )
+        .await
+        .unwrap();
+
+        peer.send(&json!({"type":"status","provider":"ready","core":"not_applicable",
+            "operation_id":"0123456789abcdef0123456789abcdef","next_utterance_id":1,
+            "input_active":false,"output_active":false,"reason":"local_cancel_test","mode":"general"}))
+            .await.unwrap();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["reason"] != "local_cancel_test" {}
+        })
+        .await
+        .unwrap();
+        let wiring = app.wiring().unwrap();
+        setup_jester_world(&wiring.world_model).await;
+        let mut samples = wiring
+            .audio_capture
+            .start_with_direct_test_callback()
+            .unwrap();
+        let handler = &wiring.ptt_handler;
+        let mut terminal = wiring.speech_handle.subscribe_session_terminal_events();
+        let button = JoystickButton {
+            device_name: "radio-test".into(),
+            button_code: 1,
+            device_uuid: None,
+        };
+        handler.set_binding(
+            PttTxSlot::TX1,
+            Some(PttBinding {
+                button: button.clone(),
+                display_name: "radio-test".into(),
+            }),
+        );
+
+        handler.on_joystick_button_down(&button).unwrap();
+        timeout(WAIT, before_edge).await.unwrap().unwrap();
+        assert!(wiring.speech_handle.is_session_active());
+        let first = events(&sink, "ptt_session_begin")[0]["session_id"].clone();
+        samples(&PCM);
+        let ordinary_pcm = timeout(WAIT, heard_rx.recv()).await.unwrap().unwrap();
+        handler.release_all();
+        deliver_edge.send(()).unwrap();
+        until(|| !wiring.speech_handle.is_session_active()).await;
+        sleep(DEADLINE + QUIET).await;
+        assert!(
+            events(&sink, "ptt_session_end").is_empty(),
+            "producer ACK is still held"
+        );
+        assert!(
+            terminal.borrow().is_none(),
+            "cancel-first left its deadline armed"
+        );
+        assert!(events(&sink, "recognition_partial").is_empty());
+        assert!(events(&sink, "recognition_final").is_empty());
+        assert!(events(&sink, "tool_dispatched").is_empty());
+        producer.send(true).unwrap();
+        until(|| events(&sink, "ptt_session_end").len() == 1).await;
+        let first_end = events(&sink, "ptt_session_end").remove(0);
+        assert_eq!(first_end["session_id"], first);
+        assert_eq!(first_end["timed_out"], false);
+        handler.on_joystick_button_up(&button);
+        while heard_rx.try_recv().is_ok() {}
+
+        handler.on_joystick_button_down(&button).unwrap();
+        until(|| wiring.speech_handle.is_session_active()).await;
+        wiring
+            .audio_capture
+            .stamp_next_callback_with_retired_generation();
+        samples(&[-0.75; 4_800]);
+        samples(&PCM);
+        assert_eq!(
+            timeout(WAIT, heard_rx.recv()).await.unwrap().unwrap(),
+            ordinary_pcm
+        );
+        while let Ok(chunk) = heard_rx.try_recv() {
+            assert!(chunk.iter().all(|sample| *sample >= -2_000));
+        }
+        handler.on_joystick_button_up(&button);
+        until(|| events(&sink, "ptt_session_end").len() == 2).await;
+        assert_eq!(events(&sink, "recognition_final").len(), 1);
+        assert_eq!(events(&sink, "tool_dispatched").len(), 1);
+
+        while let Ok(message) = observations.try_recv() {
+            assert_ne!(message["test_fallback_discarded"], true);
+        }
+        *backend_outcome.lock().unwrap() = RecognitionOutcome::Unknown {
+            raw_text: "unknown".into(),
+        };
+        handler.on_joystick_button_down(&button).unwrap();
+        until(|| events(&sink, "ptt_session_begin").len() == 3).await;
+        samples(&PCM);
+        let expired = events(&sink, "ptt_session_begin")[2]["session_id"].clone();
+        timeout(
+            WAIT,
+            terminal.wait_for(|event| {
+                event
+                    .as_ref()
+                    .is_some_and(|event| json!(event.session_id) == expired)
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let _ = wiring.speech_handle.health_check().await;
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_fallback_discarded"] != true {}
+        })
+        .await
+        .unwrap();
+        assert!(events(&sink, "ptt_session_end").len() == 2);
+        handler.release_all();
+        until(|| events(&sink, "ptt_session_end").len() == 3).await;
+        let timeout_end = events(&sink, "ptt_session_end").remove(2);
+        assert_eq!(timeout_end["session_id"], expired);
+        assert_eq!(timeout_end["timed_out"], true);
+        handler.on_joystick_button_up(&button);
+        assert_eq!(events(&sink, "recognition_final").len(), 1);
+        assert_eq!(events(&sink, "tool_dispatched").len(), 1);
+
+        let (producer_failed, failed_outcome) = oneshot::channel();
+        *fixture.cutoff_outcome.lock() = Some(failed_outcome);
+        handler.on_joystick_button_down(&button).unwrap();
+        until(|| wiring.speech_handle.is_session_active()).await;
+        samples(&PCM);
+        handler.release_all();
+        producer_failed.send(false).unwrap();
+        until(|| events(&sink, "ptt_session_end").len() == 4).await;
+        handler.on_joystick_button_down(&button).unwrap();
+        handler.on_joystick_button_up(&button);
+        let (bridge_result, fallback_result, rio_result) = tokio::join!(
+            timeout(QUIET, bridge.accept()),
+            timeout(QUIET, fallback.accept()),
+            timeout(QUIET, peer.read()),
+        );
+        assert!(bridge_result.is_err() && fallback_result.is_err() && rio_result.is_err());
+        assert!(!wiring.speech_handle.is_session_active());
+        assert_eq!(events(&sink, "ptt_session_begin").len(), 4);
+        assert_eq!(events(&sink, "ptt_session_end").len(), 4);
+        assert_eq!(events(&sink, "recognition_final").len(), 1);
+        assert_eq!(events(&sink, "tool_dispatched").len(), 1);
+        while let Ok(message) = observations.try_recv() {
+            assert_ne!(message["test_fallback_discarded"], true);
+        }
+        assert_eq!(app.quit().wait().await, HeadlessRetirement::Complete);
+        assert!(host.retire().await);
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn guarded_integration_omitted_direct_target_uses_legacy_bridge() {
         use crate::application::{DirectInputs, HeadlessRetirement, HeadlessStartup};
         use crate::ptt::event_loop::DirectTestControls;
@@ -685,6 +948,7 @@ pub(crate) mod windows_tests {
                         fallback_requests: parking_lot::Mutex::new(None),
                         fallback_url: legacy_url.clone(),
                         bridge_url: Some(legacy_url),
+                        local_cancel: None,
                     })),
                 }),
             )
@@ -759,6 +1023,7 @@ pub(crate) mod windows_tests {
             fallback_requests: parking_lot::Mutex::new(None),
             fallback_url: format!("ws://{}/", legacy_fallback.local_addr().unwrap()),
             bridge_url: Some(format!("ws://{}/", legacy_bridge.local_addr().unwrap())),
+            local_cancel: None,
         });
         let app = host
             .start_inner(

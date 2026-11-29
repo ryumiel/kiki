@@ -294,19 +294,7 @@ pub(crate) async fn handle_released(
     }
 
     if let Some(session) = state.active_session.take() {
-        let payload =
-            derive_end_event_payload(&session, ptt_end_ms, &ctx.audio_capture, total_release_ms);
-        ctx.session_event_coordinator
-            .emit_voice_session_end(VoiceSessionEndPayload::new(
-                payload.session_id.clone(),
-                payload.channel.clone(),
-                payload.ptt_end_ms,
-                payload.timed_out,
-                payload.dropped_chunks,
-                payload.dropped_16k_chunks,
-                payload.release_to_completion_ms,
-                payload.latency_budget_exceeded,
-            ));
+        emit_session_end(ctx, &session, ptt_end_ms, total_release_ms);
         state.retire_session(session);
     }
 
@@ -332,6 +320,27 @@ pub(crate) async fn handle_released(
         "[{}] BridgeClient: stop_capture + final_frame complete",
         utc_timestamp_ms()
     );
+}
+
+pub(super) fn emit_session_end(
+    ctx: &PttEventLoopContext,
+    session: &super::session::PttSession,
+    ptt_end_ms: u64,
+    total_release_ms: Option<u64>,
+) {
+    let payload =
+        derive_end_event_payload(session, ptt_end_ms, &ctx.audio_capture, total_release_ms);
+    ctx.session_event_coordinator
+        .emit_voice_session_end(VoiceSessionEndPayload::new(
+            payload.session_id,
+            payload.channel,
+            payload.ptt_end_ms,
+            payload.timed_out,
+            payload.dropped_chunks,
+            payload.dropped_16k_chunks,
+            payload.release_to_completion_ms,
+            payload.latency_budget_exceeded,
+        ));
 }
 
 #[cfg(test)]

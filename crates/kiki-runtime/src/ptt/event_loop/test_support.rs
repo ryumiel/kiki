@@ -459,6 +459,7 @@ impl RecognizerBackend for FailableStubBackend {
 pub(crate) struct IntentReturningBackend {
     next_handle: std::sync::atomic::AtomicU64,
     outcome: Arc<std::sync::Mutex<RecognitionOutcome>>,
+    observed_audio: Option<tokio::sync::mpsc::UnboundedSender<Vec<i16>>>,
 }
 
 impl IntentReturningBackend {
@@ -466,10 +467,20 @@ impl IntentReturningBackend {
         Self {
             next_handle: std::sync::atomic::AtomicU64::new(1),
             outcome: Arc::new(std::sync::Mutex::new(outcome)),
+            observed_audio: None,
         }
     }
     pub(crate) fn outcome_handle(&self) -> Arc<std::sync::Mutex<RecognitionOutcome>> {
         self.outcome.clone()
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn observe_audio(
+        mut self,
+        sender: tokio::sync::mpsc::UnboundedSender<Vec<i16>>,
+    ) -> Self {
+        self.observed_audio = Some(sender);
+        self
     }
 }
 
@@ -481,7 +492,10 @@ impl RecognizerBackend for IntentReturningBackend {
         ))
     }
 
-    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), SpeechError> {
+    fn push_audio(&self, _session: &SessionHandle, chunk: &AudioChunk) -> Result<(), SpeechError> {
+        if let Some(observed) = &self.observed_audio {
+            let _ = observed.send(chunk.samples.clone());
+        }
         Ok(())
     }
 
@@ -727,6 +741,12 @@ pub(crate) fn make_dispatcher(ctx: &PttEventLoopContext) -> PttDispatcher {
 }
 
 pub(crate) async fn setup_comms_for_jester(ctx: &PttEventLoopContext) {
+    setup_jester_world(ctx.world_model.as_ref()).await;
+}
+
+pub(crate) async fn setup_jester_world(
+    world_model: &tokio::sync::RwLock<kiki_api::world_model::WorldModel>,
+) {
     use kiki_api::world_model::{CommsRadio, CommsState};
     use kiki_core::comms::CommsRecipient;
     use std::collections::HashMap;
@@ -758,7 +778,7 @@ pub(crate) async fn setup_comms_for_jester(ctx: &PttEventLoopContext) {
         ..Default::default()
     };
 
-    let mut model = ctx.world_model.write().await;
+    let mut model = world_model.write().await;
     model.comms = Some(comms);
 }
 

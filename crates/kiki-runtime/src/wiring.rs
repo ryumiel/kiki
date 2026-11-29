@@ -1445,6 +1445,10 @@ impl RuntimeWiring {
             .as_ref()
             .and_then(|inputs| inputs.controls.clone());
         #[cfg(all(test, windows, feature = "audio-hardware"))]
+        let cancel_fixture = test_controls
+            .as_ref()
+            .and_then(|controls| controls.local_cancel.clone());
+        #[cfg(all(test, windows, feature = "audio-hardware"))]
         let fallback_url = if let Some(controls) = &test_controls {
             controls
                 .fallback_requests
@@ -1509,6 +1513,11 @@ impl RuntimeWiring {
                 model_path.to_owned(),
             )),
         };
+        #[cfg(all(test, windows, feature = "audio-hardware"))]
+        let backend = cancel_fixture
+            .as_ref()
+            .and_then(|fixture| fixture.backend.lock().take())
+            .unwrap_or(backend);
         let orchestrator = RecognitionOrchestrator::with_resolver(
             catalog,
             backend,
@@ -1533,6 +1542,10 @@ impl RuntimeWiring {
             rx
         });
         let timeout = Duration::from_secs(session_timeout_secs);
+        #[cfg(all(test, windows, feature = "audio-hardware"))]
+        let timeout = cancel_fixture
+            .as_ref()
+            .map_or(timeout, |fixture| fixture.session_timeout);
         let speech_handle = Arc::new(match speech_admission {
             Some(allows) => SpeechHandle::new_with_admission(
                 orchestrator,
@@ -2011,6 +2024,7 @@ impl RuntimeWiring {
                                 edges,
                                 sink: self.mixer_handle.clone(),
                                 admission: audio.admission(),
+                                capture: self.audio_capture.clone(),
                                 #[cfg(test)]
                                 controls: inputs.controls.clone(),
                             })

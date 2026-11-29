@@ -7,11 +7,11 @@ use rubato::{
 };
 use serde::{Deserialize, Serialize};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::AudioAdmission;
 use super::{release_native_stream, NativeStream};
@@ -289,6 +289,19 @@ impl DrainPipeline {
         &self.acc_16k
     }
 
+    fn clear_retired_audio(&mut self) {
+        self.leftover_24k.clear();
+        self.leftover_16k.clear();
+        self.acc_24k.clear();
+        self.acc_16k.clear();
+        if let Some(resampler) = &mut self.resampler_24k.resampler {
+            resampler.reset();
+        }
+        if let Some(resampler) = &mut self.resampler_16k.resampler {
+            resampler.reset();
+        }
+    }
+
     /// Test-only: inspect leftover carry-over buffer sizes.
     #[cfg(test)]
     pub(crate) fn leftover_lens(&self) -> (usize, usize) {
@@ -535,6 +548,56 @@ pub struct AudioCapture {
 struct DirectInput {
     epochs: Arc<direct_input::Epochs>,
     sender: mpsc::Sender<direct_input::Packet>,
+    legacy_cutoff: Arc<LegacyCutoff>,
+}
+
+#[derive(Default)]
+struct LegacyCutoff {
+    generation: AtomicU64,
+    pending: Mutex<Option<oneshot::Sender<()>>>,
+    #[cfg(test)]
+    stamp_previous_generation: AtomicBool,
+}
+
+impl LegacyCutoff {
+    #[cfg(windows)]
+    fn request(&self) -> oneshot::Receiver<()> {
+        let (done, receiver) = oneshot::channel();
+        let mut pending = self.pending.lock();
+        *pending = Some(done);
+        self.generation.fetch_add(1, Ordering::Release);
+        receiver
+    }
+
+    fn accept(&self, current: &mut u64, reset: impl FnOnce()) {
+        if self.generation.load(Ordering::Acquire) == *current {
+            return;
+        }
+        let mut pending = self.pending.lock();
+        *current = self.generation.load(Ordering::Acquire);
+        reset();
+        if let Some(done) = pending.take() {
+            let _ = done.send(());
+        }
+    }
+}
+
+struct RawSample {
+    generation: u64,
+    value: f32,
+}
+
+fn collect_current_raw(
+    consumer: &mut impl Consumer<Item = RawSample>,
+    generation: u64,
+    output: &mut Vec<f32>,
+) {
+    output.clear();
+    while let Some(sample) = consumer.try_pop() {
+        if sample.generation == generation {
+            output.push(sample.value);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -902,8 +965,35 @@ impl AudioCapture {
         *self.direct_input.lock() = Some(DirectInput {
             epochs: epochs.clone(),
             sender,
+            legacy_cutoff: Arc::new(LegacyCutoff::default()),
         });
         Some((epochs, receiver))
+    }
+
+    /// Request a selected local capture cutoff after lowering PTT. The drain
+    /// resolves it only after older sends finish and the generation switches.
+    #[cfg(windows)]
+    pub(crate) fn request_local_cutoff(&self) -> Option<oneshot::Receiver<()>> {
+        let direct = self.direct_input.lock();
+        if self.stream.lock().is_none() {
+            return None;
+        }
+        let result = direct.as_ref()?.legacy_cutoff.request();
+        if let Some(drain) = self.drain_thread.lock().as_ref() {
+            drain.thread().unpark();
+        }
+        Some(result)
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn stamp_next_callback_with_retired_generation(&self) {
+        self.direct_input
+            .lock()
+            .as_ref()
+            .expect("selected capture")
+            .legacy_cutoff
+            .stamp_previous_generation
+            .store(true, Ordering::Release);
     }
 
     #[cfg(test)]
@@ -1141,7 +1231,7 @@ impl AudioCapture {
 
         // Lock-free SPSC ring buffer between the cpal callback and the drain thread.
         // ~125 ms at 48 kHz stereo, ~250 ms mono.
-        let raw_rb = HeapRb::<f32>::new(12000);
+        let raw_rb = HeapRb::<RawSample>::new(12000);
         let (mut raw_producer, raw_consumer) = raw_rb.split();
         let direct_input = self.direct_input.lock().clone();
         let (mut direct_producer, mut direct_consumer) = if direct_input.is_some() {
@@ -1151,6 +1241,9 @@ impl AudioCapture {
             (None, None)
         };
         let callback_epochs = direct_input.as_ref().map(|input| input.epochs.clone());
+        let callback_cutoff = direct_input
+            .as_ref()
+            .map(|input| input.legacy_cutoff.clone());
         let direct_stream = callback_epochs
             .as_ref()
             .map(|epochs| epochs.open_producer());
@@ -1214,6 +1307,7 @@ impl AudioCapture {
 
                     let mut pipeline = DrainPipeline::new(resampler, resampler_16k, channels);
                     let mut raw_buf: Vec<f32> = Vec::with_capacity(4096);
+                    let mut legacy_generation = 0;
 
                     // Helper closure: flush internal accumulators into Arc<Mutex>
                     // on PTT release edge. Cost: one Acquire load per call (free
@@ -1240,6 +1334,16 @@ impl AudioCapture {
                             break;
                         }
 
+                        if let Some(input) = &drain_input {
+                            input.legacy_cutoff.accept(&mut legacy_generation, || {
+                                pipeline.clear_retired_audio();
+                                drain_rb.lock().clear();
+                                drain_acc.lock().clear();
+                                drain_acc_16k.lock().clear();
+                                drain_flush_flag.store(false, Ordering::Release);
+                            });
+                        }
+
                         if let (Some(consumer), Some(input)) = (&mut direct_consumer, &drain_input)
                         {
                             input.epochs.publish_callback_faults();
@@ -1254,10 +1358,7 @@ impl AudioCapture {
                             input.epochs.publish_callback_faults();
                         }
 
-                        raw_buf.clear();
-                        while let Some(sample) = consumer.try_pop() {
-                            raw_buf.push(sample);
-                        }
+                        collect_current_raw(&mut consumer, legacy_generation, &mut raw_buf);
 
                         if raw_buf.is_empty() {
                             // Check flush flag even when no new audio is available,
@@ -1338,6 +1439,17 @@ impl AudioCapture {
         let mut direct_packetizer = direct_input::Packetizer::default();
         let stream = build(
             Box::new(move |data: &[f32]| {
+                let legacy_generation = callback_cutoff.as_ref().map_or(0, |cutoff| {
+                    let generation = cutoff.generation.load(Ordering::Acquire);
+                    #[cfg(test)]
+                    if cutoff
+                        .stamp_previous_generation
+                        .swap(false, Ordering::AcqRel)
+                    {
+                        return generation.saturating_sub(1);
+                    }
+                    generation
+                });
                 if !callback_active.load(Ordering::Acquire)
                     || desktop_gate
                         .as_ref()
@@ -1374,7 +1486,13 @@ impl AudioCapture {
                     }
 
                     for &sample in data {
-                        if raw_producer.try_push(sample).is_err() {
+                        if raw_producer
+                            .try_push(RawSample {
+                                generation: legacy_generation,
+                                value: sample,
+                            })
+                            .is_err()
+                        {
                             spsc_drop_counter.fetch_add(1, Ordering::Relaxed);
                         }
                     }

@@ -12,9 +12,9 @@ mod tasks;
 #[cfg(all(windows, feature = "audio-hardware"))]
 pub(crate) use direct::{run_selected_desktop_ptt_event_loop, DirectDesktopInput};
 #[cfg(all(test, windows, feature = "audio-hardware"))]
-pub(crate) use direct::{DirectTestCommand, DirectTestControls};
+pub(crate) use direct::{DirectTestCommand, DirectTestControls, LocalCancelTestControls};
 #[cfg(all(test, windows, feature = "audio-hardware"))]
-pub(crate) use test_support::start_keyless_peer;
+pub(crate) use test_support::{setup_jester_world, start_keyless_peer, IntentReturningBackend};
 
 use crate::application::HeadlessAdmission;
 use crate::audio::{AudioMixer, AudioSource, SfxBank};

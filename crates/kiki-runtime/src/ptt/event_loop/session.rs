@@ -17,6 +17,8 @@ pub(crate) struct PttMutableState {
     pub(super) headless_press_admitted: bool,
     pub(super) local_only: bool,
     pub(super) local_capture: Option<(Option<tokio::sync::oneshot::Sender<()>>, JoinHandle<()>)>,
+    #[cfg(test)]
+    pub(super) allow_timeout_watcher: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl PttMutableState {
@@ -47,12 +49,18 @@ impl PttMutableState {
     }
 
     pub(super) async fn stop_local_capture(&mut self) {
-        if let Some((stop, task)) = &mut self.local_capture {
+        self.signal_local_capture_stop();
+        if let Some((_, task)) = &mut self.local_capture {
+            let _ = task.await;
+            self.local_capture = None;
+        }
+    }
+
+    pub(super) fn signal_local_capture_stop(&mut self) {
+        if let Some((stop, _)) = &mut self.local_capture {
             if let Some(stop) = stop.take() {
                 let _ = stop.send(());
             }
-            let _ = task.await;
-            self.local_capture = None;
         }
     }
 }
@@ -66,6 +74,7 @@ pub(crate) struct PttSession {
     #[allow(dead_code)]
     pub(crate) ptt_start_ms: u64,
     pub(crate) partials_task: JoinHandle<()>,
+    pub(super) partials_open: Option<Arc<Mutex<bool>>>,
     pub(crate) backpressure_task: JoinHandle<()>,
     pub(crate) timeout_feedback_task: JoinHandle<()>,
     pub(crate) terminal_state: Arc<Mutex<PttSessionTerminalState>>,
@@ -178,6 +187,9 @@ pub(super) fn is_timed_out(terminal_state: &Arc<Mutex<PttSessionTerminalState>>)
 }
 
 pub(super) fn abort_all_session_tasks(session: &PttSession) {
+    if let Some(open) = &session.partials_open {
+        *open.lock() = false;
+    }
     session.partials_task.abort();
     session.backpressure_task.abort();
     session.timeout_feedback_task.abort();
@@ -211,6 +223,7 @@ mod tests {
                 channel: PttTxSlot::TX1,
                 ptt_start_ms: 0,
                 partials_task: spawn(),
+                partials_open: None,
                 backpressure_task: spawn(),
                 timeout_feedback_task: spawn(),
                 terminal_state: Arc::new(Mutex::new(PttSessionTerminalState::Active)),
