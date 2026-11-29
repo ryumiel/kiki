@@ -11,7 +11,7 @@ package pairing
 #include <string.h>
 #include <sys/acl.h>
 
-static int rio_private_directory(const char *path) {
+static int rio_private_path_acl(const char *path) {
 	acl_t acl = acl_get_link_np(path, ACL_TYPE_EXTENDED);
 	if (!acl) return errno == ENOENT ? 0 : errno;
 	acl_entry_t entry;
@@ -119,9 +119,13 @@ func checkDirectory(path string, private bool) error {
 		(private && (stat.Uid != uid || info.Mode().Perm() != 0700)) {
 		return ErrInvalidProfile
 	}
+	return checkPathACL(path)
+}
+
+func checkPathACL(path string) error {
 	name := C.CString(path)
 	defer C.free(unsafe.Pointer(name))
-	if C.rio_private_directory(name) != 0 {
+	if C.rio_private_path_acl(name) != 0 {
 		return ErrInvalidProfile
 	}
 	return nil
@@ -155,12 +159,7 @@ func (p Profile) keychain(role string, data []byte, op int) ([]byte, error) {
 	if err := checkDirectory(filepath.Dir(path), false); err != nil {
 		return nil, ErrInvalidProfile
 	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, ErrInvalidProfile
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || stat.Uid != uint32(os.Geteuid()) || info.Mode().Perm()&0077 != 0 {
+	if err := checkLoginKeychainFile(path); err != nil {
 		return nil, ErrInvalidProfile
 	}
 	name := C.CString(path)
@@ -197,4 +196,17 @@ func (p Profile) keychain(role string, data []byte, op int) ([]byte, error) {
 		return nil, ErrInvalidProfile
 	}
 	return C.GoBytes(found, C.int(foundLen)), nil
+}
+
+func checkLoginKeychainFile(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return ErrInvalidProfile
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid != uint32(os.Geteuid()) || info.Mode().Perm()&0033 != 0 {
+		return ErrInvalidProfile
+	}
+	// Readable OS-encrypted data is acceptable; Security.framework governs credential access.
+	return checkPathACL(path)
 }
