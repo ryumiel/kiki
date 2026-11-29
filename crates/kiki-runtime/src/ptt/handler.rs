@@ -14,6 +14,15 @@ pub enum PttEvent {
     Released(PttTxSlot),
 }
 
+#[cfg(test)]
+pub(crate) struct TestEdge {
+    pub(crate) button: JoystickButton,
+    pub(crate) slot: PttTxSlot,
+    pub(crate) id: u64,
+    pub(crate) release: bool,
+    pub(crate) forced: bool,
+}
+
 /// Serializable snapshot of the PTT subsystem state.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PttState {
@@ -38,6 +47,10 @@ struct PttInnerState {
     active_button: Option<JoystickButton>,
     bindings: HashMap<PttTxSlot, PttBinding>,
     listening_channel: Option<PttTxSlot>,
+    #[cfg(test)]
+    next_edge: u64,
+    #[cfg(test)]
+    active_edge: Option<u64>,
 }
 
 pub struct PttHandler {
@@ -49,11 +62,47 @@ pub struct PttHandler {
     state_notify_tx: broadcast::Sender<PttState>,
     captured_notify_tx: broadcast::Sender<CapturedBinding>,
     #[cfg(test)]
+    test_edges: Mutex<Option<std::sync::mpsc::SyncSender<TestEdge>>>,
+    #[cfg(test)]
+    test_edges_lost: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
     activation_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[allow(clippy::new_without_default)]
 impl PttHandler {
+    #[cfg(test)]
+    pub(crate) fn test_edge_receiver(&self) -> std::sync::mpsc::Receiver<TestEdge> {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(8);
+        *self.test_edges.lock() = Some(sender);
+        receiver
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_edges_lost(&self) -> bool {
+        self.test_edges_lost
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_admit_idle_start(&self, edge: u64, start: impl FnOnce()) -> bool {
+        let state = self.state.lock();
+        if state.active_channel.is_some() || state.next_edge != edge || self.test_edges_lost() {
+            return false;
+        }
+        start();
+        true
+    }
+
+    #[cfg(test)]
+    fn test_send_edge(&self, edge: TestEdge) {
+        if let Some(sender) = self.test_edges.lock().as_ref() {
+            if sender.try_send(edge).is_err() {
+                self.test_edges_lost
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+    }
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel(32);
         let (cap_tx, cap_rx) = mpsc::channel(1);
@@ -65,6 +114,10 @@ impl PttHandler {
                 active_button: None,
                 bindings: HashMap::new(),
                 listening_channel: None,
+                #[cfg(test)]
+                next_edge: 0,
+                #[cfg(test)]
+                active_edge: None,
             })),
             event_tx: tx,
             event_rx: Arc::new(TokioMutex::new(rx)),
@@ -72,6 +125,10 @@ impl PttHandler {
             captured_binding_rx: Arc::new(Mutex::new(cap_rx)),
             state_notify_tx: state_tx,
             captured_notify_tx,
+            #[cfg(test)]
+            test_edges: Mutex::new(None),
+            #[cfg(test)]
+            test_edges_lost: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             activation_hook: Mutex::new(None),
         }
@@ -252,8 +309,23 @@ impl PttHandler {
 
         state.active_channel = Some(channel);
         state.active_button = Some(button.clone());
+        #[cfg(test)]
+        {
+            state.next_edge += 1;
+            state.active_edge = Some(state.next_edge);
+            self.test_send_edge(TestEdge {
+                button: button.clone(),
+                slot: channel,
+                id: state.next_edge,
+                release: false,
+                forced: false,
+            });
+        }
         drop(state);
         if let Err(e) = self.event_tx.try_send(PttEvent::Pressed(channel)) {
+            #[cfg(test)]
+            self.test_edges_lost
+                .store(true, std::sync::atomic::Ordering::Release);
             match e {
                 tokio::sync::mpsc::error::TrySendError::Full(_) => {
                     warn!("PTT event channel full; press event dropped");
@@ -276,10 +348,23 @@ impl PttHandler {
             return;
         }
         if let Some(channel) = state.active_channel.take() {
+            #[cfg(test)]
+            if let Some(id) = state.active_edge.take() {
+                self.test_send_edge(TestEdge {
+                    button: button.clone(),
+                    slot: channel,
+                    id,
+                    release: true,
+                    forced: false,
+                });
+            }
             state.active_channel = None;
             state.active_button = None;
             drop(state);
             if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
+                #[cfg(test)]
+                self.test_edges_lost
+                    .store(true, std::sync::atomic::Ordering::Release);
                 match e {
                     tokio::sync::mpsc::error::TrySendError::Full(_) => {
                         warn!("PTT event channel full; release event dropped");
@@ -320,6 +405,20 @@ impl PttHandler {
 
     pub fn simulate_release(&self, channel: PttTxSlot) {
         let mut state = self.state.lock();
+        #[cfg(test)]
+        if let (Some(id), Some(button), Some(slot)) = (
+            state.active_edge.take(),
+            state.active_button.clone(),
+            state.active_channel,
+        ) {
+            self.test_send_edge(TestEdge {
+                button,
+                slot,
+                id,
+                release: false,
+                forced: true,
+            });
+        }
         state.active_channel = None;
         state.active_button = None;
         drop(state);
@@ -340,9 +439,24 @@ impl PttHandler {
     pub fn release_all(&self) {
         let mut state = self.state.lock();
         if let Some(channel) = state.active_channel.take() {
+            #[cfg(test)]
+            if let (Some(id), Some(button)) =
+                (state.active_edge.take(), state.active_button.clone())
+            {
+                self.test_send_edge(TestEdge {
+                    button,
+                    slot: channel,
+                    id,
+                    release: false,
+                    forced: true,
+                });
+            }
             state.active_button = None;
             drop(state);
             if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
+                #[cfg(test)]
+                self.test_edges_lost
+                    .store(true, std::sync::atomic::Ordering::Release);
                 match e {
                     tokio::sync::mpsc::error::TrySendError::Full(_) => {
                         warn!("PTT event channel full; release_all event dropped");
@@ -406,6 +520,55 @@ mod tests {
             button: make_button(device, code),
             display_name: format!("{} Button {}", device, code),
         }
+    }
+
+    #[test]
+    fn accepted_edge_preserves_physical_identity_through_rebind() {
+        let handler = PttHandler::new();
+        let edges = handler.test_edge_receiver();
+        let original = make_button("Original", 1);
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Original", 1)));
+        handler.on_joystick_button_down(&original).unwrap();
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Replacement", 2)));
+        handler.on_joystick_button_up(&original);
+        let down = edges.try_recv().unwrap();
+        let up = edges.try_recv().unwrap();
+        assert_eq!(down.button, original);
+        assert_eq!(down.slot, PttTxSlot::TX1);
+        assert_eq!(up.id, down.id);
+        assert_eq!(up.button, original);
+        assert!(!down.release);
+        assert!(up.release);
+    }
+
+    #[test]
+    fn disconnect_is_not_a_matching_release() {
+        let handler = PttHandler::new();
+        let edges = handler.test_edge_receiver();
+        let button = make_button("Original", 1);
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Original", 1)));
+        handler.on_joystick_button_down(&button).unwrap();
+        handler.release_all();
+        let down = edges.try_recv().unwrap();
+        let retired = edges.try_recv().unwrap();
+        assert_eq!(down.id, retired.id);
+        assert!(retired.forced);
+    }
+
+    #[test]
+    fn dropped_legacy_edge_invalidates_fixture_queue() {
+        let handler = PttHandler::new();
+        let _edges = handler.test_edge_receiver();
+        for _ in 0..32 {
+            handler
+                .event_tx
+                .try_send(PttEvent::Released(PttTxSlot::TX1))
+                .unwrap();
+        }
+        let button = make_button("Original", 1);
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Original", 1)));
+        handler.on_joystick_button_down(&button).unwrap();
+        assert!(handler.test_edges_lost());
     }
 
     // ── PttTxSlot enum ──

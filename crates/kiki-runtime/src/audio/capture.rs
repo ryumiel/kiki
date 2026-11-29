@@ -462,6 +462,8 @@ impl ActiveCaptureStream {
 
 pub struct AudioCapture {
     operation: Mutex<()>,
+    #[cfg(test)]
+    tagged_producer: Mutex<Option<Arc<TaggedProducer>>>,
     admission: Option<AudioAdmission>,
     #[cfg(windows)]
     claim: Mutex<Option<super::AudioClaim>>,
@@ -501,13 +503,338 @@ pub struct AudioCapture {
     stream_release_failed: AtomicBool,
 }
 
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TaggedBatch {
+    Boundary(u64),
+    Samples(u64, u64, Vec<f32>),
+    Finished(u64, bool, u64),
+}
+
+#[cfg(test)]
+pub(crate) struct TaggedProducer {
+    sender: mpsc::Sender<TaggedBatch>,
+    desired: std::sync::atomic::AtomicU64,
+    state: Mutex<(u64, u64, bool)>,
+}
+
+#[cfg(test)]
+pub(crate) struct TaggedDrain {
+    epoch: u64,
+    next: u64,
+    active: bool,
+    valid: bool,
+    pipeline: DrainPipeline,
+    samples: Vec<i16>,
+    total_samples: usize,
+}
+
+#[cfg(test)]
+impl TaggedDrain {
+    pub(crate) fn take_ready(&mut self) -> Vec<i16> {
+        std::mem::take(&mut self.samples)
+    }
+    pub(crate) fn valid(&self) -> bool {
+        self.valid
+    }
+    pub(crate) fn new(epoch: u64, rate: u32, channels: u16) -> Self {
+        Self {
+            epoch,
+            next: 0,
+            active: false,
+            valid: true,
+            pipeline: DrainPipeline::new(
+                AudioResampler::new(rate, channels, 24_000).unwrap(),
+                AudioResampler::new(rate, channels, 16_000).unwrap(),
+                channels as usize,
+            ),
+            samples: Vec::new(),
+            total_samples: 0,
+        }
+    }
+    pub(crate) fn push(&mut self, batch: TaggedBatch) -> Option<Vec<i16>> {
+        if !self.active {
+            let epoch = match &batch {
+                TaggedBatch::Boundary(epoch)
+                | TaggedBatch::Samples(epoch, _, _)
+                | TaggedBatch::Finished(epoch, _, _) => *epoch,
+            };
+            if epoch != self.epoch {
+                return None;
+            }
+        }
+        match batch {
+            TaggedBatch::Boundary(epoch) if epoch == self.epoch && !self.active => {
+                self.active = true
+            }
+            TaggedBatch::Samples(epoch, sequence, raw)
+                if self.active && epoch == self.epoch && sequence == self.next && self.valid =>
+            {
+                self.next += 1;
+                let output = self.pipeline.process_raw(&raw, true);
+                for chunk in output.chunks_24k {
+                    self.total_samples = self.total_samples.saturating_add(chunk.len());
+                    self.samples.extend(chunk);
+                }
+                if self.total_samples > 480_000 {
+                    self.valid = false;
+                    self.samples.clear();
+                }
+            }
+            TaggedBatch::Finished(epoch, valid, total) if self.active && epoch == self.epoch => {
+                self.active = false;
+                if !valid
+                    || !self.valid
+                    || self.next != total
+                    || !self.pipeline.leftover_24k.is_empty()
+                {
+                    self.valid = false;
+                    return None;
+                }
+                self.samples
+                    .extend_from_slice(self.pipeline.acc_24k_snapshot());
+                if self
+                    .total_samples
+                    .saturating_add(self.pipeline.acc_24k_snapshot().len())
+                    > 480_000
+                {
+                    self.valid = false;
+                    return None;
+                }
+                return Some(std::mem::take(&mut self.samples));
+            }
+            _ => self.valid = false,
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+impl TaggedProducer {
+    pub(crate) fn new(capacity: usize) -> (Self, mpsc::Receiver<TaggedBatch>) {
+        let (sender, receiver) = mpsc::channel(capacity);
+        (
+            Self {
+                sender,
+                desired: std::sync::atomic::AtomicU64::new(0),
+                state: Mutex::new((0, 0, false)),
+            },
+            receiver,
+        )
+    }
+    pub(crate) fn set_epoch(&self, epoch: u64) {
+        self.desired.store(epoch, Ordering::Release);
+    }
+    pub(crate) fn valid(&self, epoch: u64) -> bool {
+        let state = self.state.lock();
+        state.0 == epoch && !state.2
+    }
+    pub(crate) fn callback(&self, data: &[f32]) {
+        let before = self.desired.load(Ordering::Acquire);
+        let mut state = self.state.lock();
+        if data.len() > 12_000 {
+            *state = (before, 0, true);
+            return;
+        }
+        let samples = data.to_vec();
+        let after = self.desired.load(Ordering::Acquire);
+        if before != after {
+            state.2 = true;
+            return;
+        }
+        if state.0 != after {
+            if state.0 != 0
+                && self
+                    .sender
+                    .try_send(TaggedBatch::Finished(state.0, !state.2, state.1))
+                    .is_err()
+            {
+                state.2 = true;
+            }
+            *state = (after, 0, false);
+            if self.sender.try_send(TaggedBatch::Boundary(after)).is_err() {
+                state.2 = true;
+            }
+            if self.desired.load(Ordering::Acquire) != after {
+                state.2 = true;
+            }
+            return;
+        }
+        if after != 0 && !state.2 {
+            if self
+                .sender
+                .try_send(TaggedBatch::Samples(after, state.1, samples))
+                .is_err()
+            {
+                state.2 = true;
+            }
+            state.1 += 1;
+        }
+        if self.desired.load(Ordering::Acquire) != after {
+            state.2 = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tagged_producer_tests {
+    use super::*;
+
+    #[test]
+    fn boundary_ack_precedes_new_epoch_samples() {
+        let (producer, mut receiver) = TaggedProducer::new(8);
+        producer.callback(&[0.1]);
+        producer.set_epoch(7);
+        producer.callback(&[0.2]);
+        producer.callback(&[0.3]);
+        assert_eq!(receiver.try_recv().unwrap(), TaggedBatch::Boundary(7));
+        assert_eq!(
+            receiver.try_recv().unwrap(),
+            TaggedBatch::Samples(7, 0, vec![0.3])
+        );
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn queue_overflow_invalidates_whole_epoch() {
+        let (producer, _receiver) = TaggedProducer::new(1);
+        producer.set_epoch(7);
+        producer.callback(&[0.2]);
+        producer.callback(&[0.3]);
+        assert!(!producer.valid(7));
+    }
+
+    #[test]
+    fn oversized_callback_invalidates_epoch_without_emitting_samples() {
+        let (producer, mut receiver) = TaggedProducer::new(4);
+        producer.set_epoch(7);
+        producer.callback(&[0.0]);
+        producer.callback(&vec![0.0; 12_001]);
+        assert!(!producer.valid(7));
+        assert_eq!(receiver.try_recv().unwrap(), TaggedBatch::Boundary(7));
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn release_ack_follows_all_epoch_samples() {
+        let (producer, mut receiver) = TaggedProducer::new(8);
+        producer.set_epoch(7);
+        producer.callback(&[0.0]);
+        producer.callback(&[0.4]);
+        producer.set_epoch(0);
+        producer.callback(&[0.5]);
+        assert_eq!(receiver.try_recv().unwrap(), TaggedBatch::Boundary(7));
+        assert_eq!(
+            receiver.try_recv().unwrap(),
+            TaggedBatch::Samples(7, 0, vec![0.4])
+        );
+        assert_eq!(
+            receiver.try_recv().unwrap(),
+            TaggedBatch::Finished(7, true, 1)
+        );
+        assert_eq!(receiver.try_recv().unwrap(), TaggedBatch::Boundary(0));
+    }
+
+    #[test]
+    fn drain_requires_boundary_contiguous_samples_and_valid_finish() {
+        let mut drain = TaggedDrain::new(7, 24_000, 1);
+        assert!(drain.push(TaggedBatch::Boundary(7)).is_none());
+        assert!(drain
+            .push(TaggedBatch::Samples(7, 0, vec![0.5; CHUNK_SAMPLES]))
+            .is_none());
+        let pcm = drain.push(TaggedBatch::Finished(7, true, 1)).unwrap();
+        assert_eq!(pcm.len(), CHUNK_SAMPLES);
+        assert!(pcm.iter().all(|sample| *sample > 0));
+    }
+
+    #[test]
+    fn drain_rejects_sequence_gaps_and_unfinished_raw_frames() {
+        let mut gap = TaggedDrain::new(7, 24_000, 1);
+        gap.push(TaggedBatch::Boundary(7));
+        gap.push(TaggedBatch::Samples(7, 1, vec![0.5; CHUNK_SAMPLES]));
+        assert!(gap.push(TaggedBatch::Finished(7, true, 1)).is_none());
+
+        let mut tail = TaggedDrain::new(8, 24_000, 1);
+        tail.push(TaggedBatch::Boundary(8));
+        tail.push(TaggedBatch::Samples(8, 0, vec![0.5; CHUNK_SAMPLES + 1]));
+        assert!(tail.push(TaggedBatch::Finished(8, true, 1)).is_none());
+    }
+
+    #[test]
+    fn drain_rejects_missing_final_batch() {
+        let mut drain = TaggedDrain::new(7, 24_000, 1);
+        drain.push(TaggedBatch::Boundary(7));
+        drain.push(TaggedBatch::Samples(7, 0, vec![0.5; CHUNK_SAMPLES]));
+        assert!(drain.push(TaggedBatch::Finished(7, true, 2)).is_none());
+    }
+
+    #[test]
+    fn direct_drain_exposes_contiguous_frames_before_release() {
+        let mut drain = TaggedDrain::new(7, 24_000, 1);
+        drain.push(TaggedBatch::Boundary(7));
+        drain.push(TaggedBatch::Samples(7, 0, vec![0.5; CHUNK_SAMPLES]));
+        assert_eq!(drain.take_ready().len(), CHUNK_SAMPLES);
+        assert!(drain
+            .push(TaggedBatch::Finished(7, true, 1))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn new_epoch_excludes_queued_old_samples() {
+        let (producer, mut receiver) = TaggedProducer::new(8);
+        producer.set_epoch(1);
+        producer.callback(&[0.0]);
+        producer.callback(&vec![0.1; CHUNK_SAMPLES]);
+        producer.set_epoch(2);
+        producer.callback(&[0.0]);
+        producer.callback(&vec![0.8; CHUNK_SAMPLES]);
+        producer.set_epoch(0);
+        producer.callback(&[0.0]);
+        let mut drain = TaggedDrain::new(2, 24_000, 1);
+        let mut result = None;
+        while let Ok(batch) = receiver.try_recv() {
+            match &batch {
+                TaggedBatch::Boundary(2)
+                | TaggedBatch::Samples(2, _, _)
+                | TaggedBatch::Finished(2, _, _) => result = drain.push(batch).or(result),
+                _ => {}
+            }
+        }
+        let samples = result.unwrap();
+        assert_eq!(samples.len(), CHUNK_SAMPLES);
+        assert!(samples.iter().all(|sample| *sample > 20_000));
+    }
+
+    #[test]
+    fn tagged_drain_converts_stereo_48khz_to_24khz() {
+        let mut drain = TaggedDrain::new(7, 48_000, 2);
+        drain.push(TaggedBatch::Boundary(7));
+        drain.push(TaggedBatch::Samples(7, 0, vec![0.5; 1_920]));
+        let samples = drain.push(TaggedBatch::Finished(7, true, 1)).unwrap();
+        assert_eq!(samples.len(), 480);
+    }
+}
+
 #[allow(clippy::new_without_default)]
 impl AudioCapture {
+    #[cfg(test)]
+    pub(crate) fn install_tagged_producer(&self, producer: Arc<TaggedProducer>) -> bool {
+        let _operation = self.operation.lock();
+        if self.stream.lock().is_some() {
+            return false;
+        }
+        *self.tagged_producer.lock() = Some(producer);
+        true
+    }
+
     pub fn new() -> Self {
         let (chunk_tx, chunk_rx) = mpsc::channel(100);
         let (chunk_tx_16k, chunk_rx_16k) = mpsc::channel(100);
         Self {
             operation: Mutex::new(()),
+            #[cfg(test)]
+            tagged_producer: Mutex::new(None),
             admission: None,
             #[cfg(windows)]
             claim: Mutex::new(None),
@@ -686,6 +1013,8 @@ impl AudioCapture {
         let cb_error_flag = self.error_flag.clone();
         let cb_last_error = self.last_error.clone();
         let spsc_drop_counter = self.dropped_spsc_samples.clone();
+        #[cfg(test)]
+        let tagged_producer = self.tagged_producer.lock().clone();
 
         // Lock-free SPSC ring buffer between the cpal callback and the drain thread.
         // ~125 ms at 48 kHz stereo, ~250 ms mono.
@@ -857,6 +1186,10 @@ impl AudioCapture {
                 // sole-owner SPSC producer — no shared mutable state can be observed
                 // in an inconsistent state after partial unwind.
                 let result = catch_unwind(AssertUnwindSafe(|| {
+                    #[cfg(test)]
+                    if let Some(producer) = &tagged_producer {
+                        producer.callback(data);
+                    }
                     // Zero mutex acquisitions on the hot audio thread.
                     if !data.is_empty() {
                         let rms = compute_rms(data);
@@ -1303,6 +1636,35 @@ mod tests {
         assert!(capture.stop_confirmed());
         assert!(released.load(Ordering::Acquire));
         assert!(capture.drain_thread.lock().is_none());
+    }
+
+    #[test]
+    fn tagged_observer_runs_on_acquired_stream_callback() {
+        let capture = AudioCapture::new();
+        let (producer, mut receiver) = TaggedProducer::new(8);
+        let producer = Arc::new(producer);
+        assert!(capture.install_tagged_producer(producer.clone()));
+        let mut callback = None;
+        capture
+            .acquire_stream(
+                24_000,
+                1,
+                |samples, _| {
+                    callback = Some(samples);
+                    Ok(TestStream(Arc::new(AtomicBool::new(false))))
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        producer.set_epoch(2);
+        callback.as_mut().unwrap()(&[0.1]);
+        callback.as_mut().unwrap()(&[0.2]);
+        assert_eq!(receiver.try_recv().unwrap(), TaggedBatch::Boundary(2));
+        assert_eq!(
+            receiver.try_recv().unwrap(),
+            TaggedBatch::Samples(2, 0, vec![0.2])
+        );
+        assert!(capture.stop_confirmed());
     }
 
     #[test]

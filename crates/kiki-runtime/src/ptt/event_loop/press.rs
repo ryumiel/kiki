@@ -255,6 +255,15 @@ pub(crate) async fn handle_pressed(
         }
     }
 
+    #[cfg(all(test, feature = "audio-hardware"))]
+    if let Some(fixture) = &ctx.fixture_input {
+        if radio_ctx.is_some() && !preroll_samples.is_empty() {
+            let _ = ctx.speech_handle.push_audio_chunk_24k(&preroll_samples);
+        }
+        fixture.lock().await.start_local_capture(ctx);
+        return;
+    }
+
     {
         let mut client = ctx.bridge_client.lock().await;
         if client

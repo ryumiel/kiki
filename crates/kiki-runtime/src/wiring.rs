@@ -1975,6 +1975,8 @@ impl RuntimeWiring {
         });
 
         let ptt_ctx = crate::ptt::event_loop::PttEventLoopContext {
+            #[cfg(all(test, feature = "audio-hardware"))]
+            fixture_input: None,
             ptt_handler: self.ptt_handler.clone(),
             bridge_client: self.bridge_client.clone(),
             audio_capture: self.audio_capture.clone() as Arc<dyn AudioSource>,
@@ -2302,10 +2304,25 @@ impl RuntimeWiring {
 }
 
 async fn run_fallback_requests(
-    mut requests: mpsc::Receiver<FallbackRequest>,
+    requests: mpsc::Receiver<FallbackRequest>,
     sender: RioAudioSender,
     headless: bool,
 ) {
+    run_fallback_requests_gated(requests, sender, headless, None).await;
+}
+
+pub(crate) async fn run_fallback_requests_gated(
+    mut requests: mpsc::Receiver<FallbackRequest>,
+    sender: RioAudioSender,
+    headless: bool,
+    redirect: Option<mpsc::Sender<FallbackRequest>>,
+) {
+    if let Some(redirect) = redirect {
+        while let Some(request) = requests.recv().await {
+            let _ = redirect.try_send(request);
+        }
+        return;
+    }
     if headless {
         return run_tracked_fallback_requests(requests, |request| {
             let sender = &sender;
@@ -3470,6 +3487,29 @@ mod tests {
         assert!(
             matches!(eof, Ok(Ok(0))),
             "socket outlived its tracked service: {eof:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn injected_fallback_lane_does_not_open_rio_audio_socket() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sender = RioAudioSender::new(format!("ws://{}", listener.local_addr().unwrap()), None);
+        let (requests, receiver) = mpsc::channel(1);
+        let (redirect, mut redirected) = mpsc::channel(1);
+        let service = tokio::spawn(run_fallback_requests_gated(
+            receiver,
+            sender,
+            true,
+            Some(redirect),
+        ));
+        requests.send(fallback_fixture("injected")).await.unwrap();
+        drop(requests);
+        service.await.unwrap();
+        assert!(redirected.try_recv().is_ok());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
         );
     }
 

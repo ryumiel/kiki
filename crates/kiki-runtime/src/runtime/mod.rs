@@ -2730,4 +2730,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod rio_v3_attachment;
+pub(crate) mod rio_v3_attachment;

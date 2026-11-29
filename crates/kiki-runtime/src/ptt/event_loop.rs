@@ -32,6 +32,8 @@ use super::feedback_event::PttFeedbackEvent;
 use super::{PttEvent, PttHandler, PttTxSlot};
 
 pub struct PttEventLoopContext {
+    #[cfg(all(test, feature = "audio-hardware"))]
+    pub(crate) fixture_input: Option<Arc<TokioMutex<fixture_input::InputFixture>>>,
     pub ptt_handler: Arc<PttHandler>,
     pub bridge_client: Arc<TokioMutex<BridgeClient>>,
     pub audio_capture: Arc<dyn AudioSource>,
@@ -87,11 +89,53 @@ async fn run_loop(
             let mut event = rx.recv().await?;
             let recv_wait = recv_started_at.elapsed();
             let mut drained = 0u32;
-            while let Ok(next) = rx.try_recv() {
-                event = next;
-                drained = drained.saturating_add(1);
+            #[cfg(all(test, feature = "audio-hardware"))]
+            let fixture_enabled = ctx.fixture_input.is_some();
+            #[cfg(not(all(test, feature = "audio-hardware")))]
+            let fixture_enabled = false;
+            if !fixture_enabled {
+                while let Ok(next) = rx.try_recv() {
+                    event = next;
+                    drained = drained.saturating_add(1);
+                }
             }
             Some((event, drained, recv_wait))
+        };
+        #[cfg(all(test, feature = "audio-hardware"))]
+        let next = async {
+            tokio::pin!(next);
+            loop {
+                if let Some(fixture) = &ctx.fixture_input {
+                    let fixture_input::SelectSources {
+                        peer,
+                        batches,
+                        deadline,
+                        end,
+                        recognition,
+                    } = fixture.lock().await.sources();
+                    tokio::select! {
+                        event = &mut next => return event,
+                        message = async { match peer { Some(rx) => rx.lock().await.recv().await, None => std::future::pending().await } } => {
+                            fixture.lock().await.on_peer(message).await;
+                        }
+                        batch = async { match batches { Some(rx) => rx.lock().await.recv().await, None => std::future::pending().await } } => {
+                            fixture.lock().await.on_batch(batch).await;
+                        }
+                        _ = async { match deadline { Some(deadline) => tokio::time::sleep_until(deadline).await, None => std::future::pending().await } } => {
+                            fixture.lock().await.on_finish_timeout().await;
+                        }
+                        command = async { match end { Some(rx) => rx.lock().await.recv().await, None => std::future::pending().await } } => {
+                            if command.is_some() { fixture.lock().await.end().await; }
+                            else { fixture.lock().await.end_rx = None; }
+                        }
+                        result = async { recognition.lock().await.recv().await } => {
+                            fixture.lock().await.on_start_result(ctx.ptt_handler.as_ref(), result).await;
+                        }
+                    }
+                } else {
+                    return next.await;
+                }
+            }
         };
         let next = if let Some((_, shutdown)) = &mut headless {
             tokio::select! {
@@ -164,6 +208,12 @@ async fn dispatch_event(
     state: &mut PttMutableState,
     admission: Option<&HeadlessAdmission>,
 ) {
+    #[cfg(all(test, feature = "audio-hardware"))]
+    if let Some(fixture) = &ctx.fixture_input {
+        if fixture.lock().await.handle(ctx, &event).await {
+            return;
+        }
+    }
     match event {
         PttEvent::Pressed(channel) => {
             if let Some(gate) = admission {
@@ -196,3 +246,6 @@ mod integration_tests;
 
 #[cfg(test)]
 mod test_support;
+
+#[cfg(all(test, feature = "audio-hardware"))]
+mod fixture_input;

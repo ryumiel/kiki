@@ -112,6 +112,17 @@ pub(crate) async fn handle_released(
         ctx.audio_mixer.lock().play_oneshot(AudioLane::Sfx, sfx);
     }
 
+    #[cfg(all(test, feature = "audio-hardware"))]
+    let remaining_samples = if let Some(fixture) = &ctx.fixture_input {
+        fixture.lock().await.stop_local_capture().await;
+        ctx.audio_capture.on_ptt_release()
+    } else {
+        let mut client = ctx.bridge_client.lock().await;
+        let samples = client.stop_capture();
+        client.send_final_frame(&samples);
+        samples
+    };
+    #[cfg(not(all(test, feature = "audio-hardware")))]
     let remaining_samples = {
         let mut client = ctx.bridge_client.lock().await;
         let samples = client.stop_capture();
@@ -175,6 +186,18 @@ pub(crate) async fn handle_released(
             .set_capture_drops(capture_drops, capture_drops_16k);
 
         let result = ctx.speech_handle.release().await;
+        #[cfg(all(test, feature = "audio-hardware"))]
+        if let Some(fixture) = &ctx.fixture_input {
+            fixture
+                .lock()
+                .await
+                .local_result(
+                    ctx.ptt_handler.as_ref(),
+                    &result,
+                    active_session_id.as_deref(),
+                )
+                .await;
+        }
         release_had_error = matches!(result, RecognitionResult::Error(_));
         let t1 = release_start.elapsed();
 

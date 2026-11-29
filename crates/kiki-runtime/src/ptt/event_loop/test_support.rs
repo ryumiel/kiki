@@ -213,6 +213,159 @@ impl AudioSource for MockAudioSource {
 
 pub(crate) struct StubRecognizerBackend;
 
+#[cfg(feature = "audio-hardware")]
+pub(crate) struct KeylessPeer(std::process::Child);
+
+#[cfg(feature = "audio-hardware")]
+impl Drop for KeylessPeer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(feature = "audio-hardware")]
+pub(crate) async fn keyless_peer() -> Option<(
+    KeylessPeer,
+    tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>,
+    tokio::net::tcp::OwnedWriteHalf,
+)> {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let executable = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug/kiki-rio-820-fixture.exe");
+    if !executable.exists() {
+        eprintln!("SKIP: keyless Go fixture executable absent");
+        return None;
+    }
+    let mut child = KeylessPeer(
+        Command::new(executable)
+            .args(["-provider", "deterministic", "-listen", "127.0.0.1:0"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut address = String::new();
+    std::io::BufReader::new(child.0.stdout.take().unwrap())
+        .read_line(&mut address)
+        .unwrap();
+    let stream = tokio::net::TcpStream::connect(
+        address
+            .trim()
+            .strip_prefix("Kiki Rio v3 listening on ")
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let (reader, mut writer) = stream.into_split();
+    let mut reader = BufReader::new(reader);
+    writer
+        .write_all(b"{\"type\":\"hello\",\"request_id\":1,\"version\":3}\n")
+        .await
+        .unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).await.unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&line).unwrap()["type"],
+        "hello_reply"
+    );
+    line.clear();
+    reader.read_line(&mut line).await.unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&line).unwrap()["type"],
+        "status"
+    );
+    writer
+        .write_all(b"{\"type\":\"media_ready\",\"request_id\":2,\"ready\":true}\n")
+        .await
+        .unwrap();
+    line.clear();
+    reader.read_line(&mut line).await.unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&line).unwrap()["result"],
+        "ok"
+    );
+    line.clear();
+    reader.read_line(&mut line).await.unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&line).unwrap()["type"],
+        "status"
+    );
+    Some((child, reader, writer))
+}
+
+pub(crate) struct ExactStartBackend(pub(crate) RecognitionOutcome);
+
+pub(crate) struct DelayedStartBackend {
+    entered: TokioMutex<Option<oneshot::Sender<()>>>,
+    release: TokioMutex<Option<oneshot::Receiver<()>>>,
+}
+impl DelayedStartBackend {
+    pub(crate) fn new() -> (Self, oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, wait) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        (
+            Self {
+                entered: TokioMutex::new(Some(entered)),
+                release: TokioMutex::new(Some(held)),
+            },
+            wait,
+            release,
+        )
+    }
+}
+#[async_trait]
+impl RecognizerBackend for DelayedStartBackend {
+    async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, SpeechError> {
+        assert_eq!(config.grammar_json, r#"["start conversation","[unk]"]"#);
+        Ok(SessionHandle::new(1))
+    }
+    fn push_audio(&self, _: &SessionHandle, _: &AudioChunk) -> Result<(), SpeechError> {
+        Ok(())
+    }
+    async fn swap_grammar(&self, _: &SessionHandle, _: &str) -> Result<(), SpeechError> {
+        Ok(())
+    }
+    async fn partial_result(&self, _: &SessionHandle) -> Result<String, SpeechError> {
+        Ok(String::new())
+    }
+    async fn end_session(&self, _: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
+        if let Some(entered) = self.entered.lock().await.take() {
+            let _ = entered.send(());
+        }
+        if let Some(release) = self.release.lock().await.take() {
+            let _ = release.await;
+        }
+        Ok(RecognitionOutcome::Intent {
+            id: "start conversation".into(),
+            raw_text: "start conversation".into(),
+            confidence: 1.0,
+        })
+    }
+}
+
+#[async_trait]
+impl RecognizerBackend for ExactStartBackend {
+    async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, SpeechError> {
+        assert_eq!(config.grammar_json, r#"["start conversation","[unk]"]"#);
+        Ok(SessionHandle::new(1))
+    }
+    fn push_audio(&self, _: &SessionHandle, audio: &AudioChunk) -> Result<(), SpeechError> {
+        assert!(!audio.samples.is_empty());
+        Ok(())
+    }
+    async fn swap_grammar(&self, _: &SessionHandle, _: &str) -> Result<(), SpeechError> {
+        Ok(())
+    }
+    async fn partial_result(&self, _: &SessionHandle) -> Result<String, SpeechError> {
+        Ok(String::new())
+    }
+    async fn end_session(&self, _: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
+        Ok(self.0.clone())
+    }
+}
+
 #[async_trait]
 impl RecognizerBackend for StubRecognizerBackend {
     async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, SpeechError> {
@@ -300,15 +453,18 @@ impl RecognizerBackend for FailableStubBackend {
 
 pub(crate) struct IntentReturningBackend {
     next_handle: std::sync::atomic::AtomicU64,
-    outcome: std::sync::Mutex<RecognitionOutcome>,
+    outcome: Arc<std::sync::Mutex<RecognitionOutcome>>,
 }
 
 impl IntentReturningBackend {
     pub(crate) fn new(outcome: RecognitionOutcome) -> Self {
         Self {
             next_handle: std::sync::atomic::AtomicU64::new(1),
-            outcome: std::sync::Mutex::new(outcome),
+            outcome: Arc::new(std::sync::Mutex::new(outcome)),
         }
+    }
+    pub(crate) fn outcome_handle(&self) -> Arc<std::sync::Mutex<RecognitionOutcome>> {
+        self.outcome.clone()
     }
 }
 
@@ -414,6 +570,7 @@ impl RecognizerBackend for PartialEmittingBackend {
 }
 
 pub(crate) struct TestHandles {
+    pub(crate) fallback_rx: Option<mpsc::Receiver<FallbackRequest>>,
     #[allow(dead_code)]
     pub(crate) audio_chunk_tx: mpsc::Sender<Vec<i16>>,
     #[allow(dead_code)]
@@ -430,6 +587,22 @@ pub(crate) struct TestHandles {
 pub(crate) struct TestContextConfig {
     pub(crate) backend: Box<dyn RecognizerBackend>,
     pub(crate) session_timeout: Duration,
+}
+
+#[cfg(feature = "audio-hardware")]
+pub(crate) fn install_fixture_fallback(
+    handles: &mut TestHandles,
+    url: String,
+) -> mpsc::Receiver<FallbackRequest> {
+    let (redirect, receiver) = mpsc::channel(8);
+    let sender = crate::rio_audio_sender::RioAudioSender::new(url, None);
+    tokio::spawn(crate::wiring::run_fallback_requests_gated(
+        handles.fallback_rx.take().unwrap(),
+        sender,
+        true,
+        Some(redirect),
+    ));
+    receiver
 }
 
 impl Default for TestContextConfig {
@@ -493,7 +666,7 @@ pub(crate) fn make_test_context_with_config(
         IntentCatalog::load_default().expect("IntentCatalog::load_default failed in test"),
     );
     let grammar_manager = Arc::new(GrammarManager::new(catalog.clone()));
-    let (fallback_tx, _fallback_rx) = mpsc::channel::<FallbackRequest>(8);
+    let (fallback_tx, fallback_rx) = mpsc::channel::<FallbackRequest>(8);
     let orchestrator = RecognitionOrchestrator::new(
         catalog,
         config.backend,
@@ -512,6 +685,8 @@ pub(crate) fn make_test_context_with_config(
     let session_owner = Arc::new(ParkingMutex::new(SessionOwner::Idle));
 
     let ctx = PttEventLoopContext {
+        #[cfg(feature = "audio-hardware")]
+        fixture_input: None,
         ptt_handler,
         bridge_client,
         audio_capture,
@@ -529,6 +704,7 @@ pub(crate) fn make_test_context_with_config(
     };
 
     let handles = TestHandles {
+        fallback_rx: Some(fallback_rx),
         audio_chunk_tx,
         audio_chunk_16k_tx: audio_tx_16k,
         audio_source,

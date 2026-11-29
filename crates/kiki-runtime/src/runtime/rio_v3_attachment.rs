@@ -32,7 +32,7 @@ fn encode_pcm(samples: &[i16]) -> String {
     )
 }
 
-fn decode_pcm(encoded: &str) -> Option<Vec<i16>> {
+pub(crate) fn decode_pcm(encoded: &str) -> Option<Vec<i16>> {
     if encoded.is_empty()
         || !encoded.len().is_multiple_of(4)
         || encoded.len() > 4 * (MAX_FRAME_SAMPLES * 2).div_ceil(3)
@@ -100,7 +100,7 @@ use serde_json::{json, Value};
 const MAX_UTTERANCE_SAMPLES: usize = 480_000;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Press {
+pub(crate) struct Press {
     pub control: String,
     pub context: Value,
     pub edge: u64,
@@ -118,6 +118,7 @@ struct Capture {
     down: bool,
     admitted: bool,
     discarded: bool,
+    cancelled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,7 +129,7 @@ enum EndTarget {
 }
 
 /// Fixture-only owner. Status, rather than a Start reply, enables capture.
-pub(super) struct Attachment {
+pub(crate) struct Attachment {
     generation: u64,
     operation: Option<String>,
     cursor: u32,
@@ -147,7 +148,12 @@ pub(super) struct Attachment {
 }
 
 impl Attachment {
-    pub(super) fn new(generation: u64) -> Self {
+    pub(crate) fn after_handshake(generation: u64) -> Self {
+        let mut attachment = Self::new(generation);
+        attachment.next_request = 3;
+        attachment
+    }
+    pub(crate) fn new(generation: u64) -> Self {
         Self {
             generation,
             operation: None,
@@ -171,7 +177,7 @@ impl Attachment {
         self.next_request += 1;
         id
     }
-    pub(super) fn start(&mut self) {
+    pub(crate) fn start(&mut self) {
         self.start_with_prompts(None);
     }
     pub(super) fn start_with_prompts(&mut self, prompts: Option<Value>) -> bool {
@@ -199,7 +205,7 @@ impl Attachment {
         self.outgoing.push(message);
         true
     }
-    pub(super) fn status(&mut self, operation: Option<String>, cursor: Option<u32>) {
+    pub(crate) fn status(&mut self, operation: Option<String>, cursor: Option<u32>) {
         if self.ending && operation.is_some() {
             return;
         }
@@ -223,7 +229,7 @@ impl Attachment {
         self.assigned_start_operation = None;
         self.ending = false;
     }
-    pub(super) fn press(&mut self, press: Press) -> bool {
+    pub(crate) fn press(&mut self, press: Press) -> bool {
         if self.ending
             || self.operation.as_deref() != Some(press.operation.as_str())
             || self.generation != press.generation
@@ -259,6 +265,7 @@ impl Attachment {
             down: true,
             admitted: false,
             discarded: discard,
+            cancelled: false,
         });
         if !waiting {
             self.send_pending_start();
@@ -274,7 +281,7 @@ impl Attachment {
         p.request = request;
         self.outgoing.push(json!({"type":"utterance_start","request_id":request,"operation_id":p.operation,"utterance_id":p.id,"interruption":self.interruption.take().unwrap_or_else(|| json!({"kind":"none"})),"context":p.press.context}));
     }
-    pub(super) fn capture(&mut self, press: &Press, samples: &[i16]) {
+    pub(crate) fn capture(&mut self, press: &Press, samples: &[i16]) {
         let Some(p) = &mut self.pending else {
             return;
         };
@@ -294,7 +301,7 @@ impl Attachment {
             self.flush();
         }
     }
-    pub(super) fn release(&mut self, press: &Press) {
+    pub(crate) fn release(&mut self, press: &Press) {
         let Some(p) = &mut self.pending else {
             return;
         };
@@ -304,6 +311,34 @@ impl Attachment {
         p.down = false;
         if p.admitted {
             self.finish();
+        }
+    }
+    pub(crate) fn cancel(&mut self, press: &Press) {
+        let Some(p) = self.pending.as_ref().filter(|p| &p.press == press) else {
+            return;
+        };
+        let (operation, id, request, admitted) = (p.operation.clone(), p.id, p.request, p.admitted);
+        let unsent = self
+            .outgoing
+            .iter()
+            .any(|m| m["type"] == "utterance_start" && m["request_id"] == request);
+        self.outgoing.retain(|m| {
+            !(m["operation_id"] == operation
+                && m["utterance_id"] == id
+                && matches!(
+                    m["type"].as_str(),
+                    Some("utterance_start" | "input_audio" | "utterance_end")
+                ))
+        });
+        if unsent || request == 0 {
+            self.pending = None;
+        } else if admitted {
+            self.abort();
+        } else if let Some(p) = &mut self.pending {
+            p.discarded = true;
+            p.cancelled = true;
+            p.samples.clear();
+            p.down = false;
         }
     }
     fn promote_end_target_from_reply(&mut self, message: &Value) {
@@ -319,7 +354,7 @@ impl Attachment {
             }
         }
     }
-    pub(super) fn reply(&mut self, request: u32, ok: bool) {
+    pub(crate) fn reply(&mut self, request: u32, ok: bool) {
         if self.start_request == Some(request) {
             self.start_request = None;
             if !ok {
@@ -364,7 +399,7 @@ impl Attachment {
         let request = self.request();
         self.outgoing.push(json!({"type":"input_abort","request_id":request,"operation_id":p.operation,"utterance_id":p.id}));
     }
-    pub(super) fn end(&mut self, sink: &dyn super::AudioPlaybackSink) {
+    pub(crate) fn end(&mut self, sink: &dyn super::AudioPlaybackSink) {
         if self.ending {
             return;
         }
@@ -401,7 +436,7 @@ impl Attachment {
             EndTarget::Idle
         }
     }
-    pub(super) fn detach(&mut self, sink: &dyn super::AudioPlaybackSink) {
+    pub(crate) fn detach(&mut self, sink: &dyn super::AudioPlaybackSink) {
         self.ending = true;
         if let Some(o) = &mut self.output {
             o.report_interruption = false;
@@ -424,7 +459,7 @@ impl Attachment {
         self.assigned_start_operation = None;
         self.ending = false;
     }
-    pub(super) fn take_outgoing(&mut self) -> Vec<Value> {
+    pub(crate) fn take_outgoing(&mut self) -> Vec<Value> {
         std::mem::take(&mut self.outgoing)
     }
 }
@@ -445,6 +480,93 @@ mod admission_tests {
         let mut a = Attachment::new(1);
         a.status(Some("0123456789abcdef0123456789abcdef".into()), Some(1));
         a
+    }
+    #[test]
+    fn cancelled_outstanding_start_aborts_only_the_matching_late_grant() {
+        let mut a = open();
+        let p = press("one");
+        assert!(a.press(p.clone()));
+        let start = a.take_outgoing();
+        let request = start[0]["request_id"].as_u64().unwrap() as u32;
+        a.capture(&p, &[1, 2]);
+        a.cancel(&p);
+        a.reply(request + 1, true);
+        assert!(a.take_outgoing().is_empty());
+        a.reply(request, true);
+        let result = a.take_outgoing();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0]["type"], "input_abort");
+        a.reply(request, true);
+        assert!(a.take_outgoing().is_empty());
+    }
+    #[tokio::test]
+    async fn cancelled_start_ignores_wrong_operation_on_framed_reply() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut peer = Framed::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        let sink = super::output_tests::Sink::default();
+        let mut a = open();
+        let p = press("one");
+        assert!(a.press(p.clone()));
+        let request = a.take_outgoing()[0]["request_id"].as_u64().unwrap();
+        a.cancel(&p);
+        for op in ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", p.operation.as_str()] {
+            let reply = json!({"type":"reply","request_id":request,"result":"ok","operation_id":op,"reason":"accepted"});
+            let mut bytes = serde_json::to_vec(&reply).unwrap();
+            bytes.push(b'\n');
+            server.write_all(&bytes).await.unwrap();
+            peer.read_owned(&mut a, &sink).await.unwrap();
+            let outgoing = a.take_outgoing();
+            if op != p.operation {
+                assert!(outgoing.is_empty());
+            } else {
+                assert_eq!(outgoing.len(), 1);
+                assert_eq!(outgoing[0]["type"], "input_abort");
+                assert_eq!(outgoing[0]["operation_id"], op);
+            }
+        }
+    }
+    #[test]
+    fn cancellation_fences_only_own_capture_and_allows_continuation() {
+        let mut a = open();
+        let p = press("one");
+        let other = press("other");
+        assert!(a.press(p.clone()));
+        a.cancel(&other);
+        assert_eq!(a.take_outgoing().len(), 1);
+        a.reply(1, true);
+        a.capture(&p, &[5]);
+        a.cancel(&p);
+        let aborted = a.take_outgoing();
+        assert_eq!(aborted.len(), 1);
+        assert_eq!(aborted[0]["type"], "input_abort");
+        assert!(a.press(other.clone()));
+        let next = a.take_outgoing();
+        let request = next[0]["request_id"].as_u64().unwrap() as u32;
+        a.reply(request, true);
+        a.capture(&other, &[6]);
+        a.release(&other);
+        let output = a.take_outgoing();
+        assert_eq!(
+            output
+                .iter()
+                .map(|m| m["type"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["input_audio", "utterance_end"]
+        );
+    }
+
+    #[test]
+    fn cancellation_of_unsent_start_does_not_abort() {
+        let mut a = open();
+        let p = press("one");
+        assert!(a.press(p.clone()));
+        a.cancel(&p);
+        assert!(a.take_outgoing().is_empty());
+        assert!(a.press(p));
     }
     #[test]
     fn matching_repress_flushes_once_after_grant_and_excludes_other_controls() {
@@ -1235,7 +1357,7 @@ mod output_tests {
     }
 }
 impl Attachment {
-    pub(super) fn receive(
+    pub(crate) fn receive(
         &mut self,
         sink: &dyn super::AudioPlaybackSink,
         generation: u64,
@@ -1260,6 +1382,15 @@ impl Attachment {
                 self.promote_end_target_from_reply(message);
                 let request = number("request_id")?;
                 let ok = message["result"].as_str().ok_or("missing result")? == "ok";
+                if ok
+                    && self.pending.as_ref().is_some_and(|p| {
+                        p.cancelled
+                            && p.request == request
+                            && message["operation_id"].as_str() != Some(p.operation.as_str())
+                    })
+                {
+                    return Ok(());
+                }
                 if self.start_request == Some(request) {
                     self.assigned_start_operation = if ok {
                         message["operation_id"].as_str().map(str::to_string)
