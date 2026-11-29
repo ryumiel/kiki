@@ -577,8 +577,22 @@ func (s *voiceService) advanceInterruption() {
 	if w == nil || len(state.writes) != 0 || s.admissionBlocked() {
 		return
 	}
-	if s.current != w.origin || w.origin.epoch != w.epoch || !w.origin.ready {
+	if s.current != w.origin || !w.origin.ready {
 		state.waiting = nil
+		return
+	}
+	if w.origin.epoch != w.epoch {
+		state.waiting = nil
+		if s.config.dcs != nil {
+			// The seat change retired the waiting input. The correction
+			// still owns its original output and any pending receipt.
+			if w.correction != nil {
+				w.correction.consumed = true
+			}
+			if err := w.origin.reply(w.command, "not_ready", "context_changed"); err != nil {
+				s.detach(w.origin)
+			}
+		}
 		return
 	}
 	if c := w.correction; c != nil && !c.resolved {

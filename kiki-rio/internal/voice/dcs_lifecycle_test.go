@@ -1829,3 +1829,84 @@ func TestDCSStaleSnapshotRevokesQueuedNativeFinal(t *testing.T) {
 	}
 	p.status(op, false, false)
 }
+
+func TestDCSSeatChangeSettlesWaitingInterruptionRequest(t *testing.T) {
+	core := newLifecycleFixture(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	waiting, seatRetired := make(chan struct{}, 1), make(chan struct{}, 1)
+	completions := make(chan *deliveryState, 1)
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &interruptionTCPListener{Listener: ln, entered: entered, release: release}
+	}, nil, func(c *serviceConfig) {
+		c.mode, c.dcs = "dcs", core.route
+		permitFixtureDCSActions(c)
+		c.observeOutputCompletion = func(state *deliveryState) { completions <- state }
+		c.afterDCSRetirement = func() { seatRetired <- struct{}{} }
+		c.afterVoiceCommand = func(cmd command) {
+			if cmd.kind == "utterance_start" && cmd.num("request_id") == 6 {
+				waiting <- struct{}{}
+			}
+		}
+	})
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	create := dcsTestTurn(f, p, op, 4, 1, nil)
+	const response = "stopped-before-seat-change"
+	f.provider(responseCreated(response, create["metadata"].(object)["turn"].(string)))
+	f.provider(responsePCM(response, testPCM(48, 3)))
+	p.status(op, false, true)
+	output := p.read("output_audio")["output_id"]
+	f.provider(responsePCM(response, testPCM(48, 7)))
+	waitSignal(t, f.ctx, entered)
+	f.provider(responsePartDone(response))
+	f.provider(assistantTerminalText(response, "The first part was heard."))
+	awaitTestValue(t, f.ctx, completions)
+	stopAndStart(p, op, 6, 2, estimatedStop(output, 24))
+	waitSignal(t, f.ctx, waiting)
+	select {
+	case disconnect := <-core.streams:
+		core.seat.Store(true)
+		disconnect()
+	case <-f.ctx.Done():
+		t.Fatal("Core context stream unavailable")
+	}
+	waitSignal(t, f.ctx, seatRetired)
+	free()
+	edit := assertEdit(f, "conversation.item.truncate", "assistant-"+response, 1)
+	f.provider(editACK(edit, "keep-heard-prefix"))
+	exactReplies := 0
+	receivedHeartbeat := false
+	for !receivedHeartbeat {
+		raw, err := readLine(p.r)
+		if err != nil {
+			t.Fatalf("waiting interruption request had %d correlated replies: %v", exactReplies, err)
+		}
+		var message object
+		if err := json.Unmarshal(raw, &message); err != nil {
+			t.Fatal(err)
+		}
+		switch message["type"] {
+		case "status":
+			if message["operation_id"] != op {
+				t.Fatalf("seat update ended the operation: %v", message)
+			}
+		case "reply":
+			if message["request_id"] != float64(6) || message["operation_id"] != op ||
+				message["result"] != "not_ready" || message["reason"] != "context_changed" {
+				t.Fatalf("unexpected interruption reply: %v", message)
+			}
+			exactReplies++
+			p.send(object{"type": "heartbeat"})
+		case "heartbeat":
+			receivedHeartbeat = true
+		}
+	}
+	if exactReplies != 1 {
+		t.Fatalf("waiting interruption was settled %d times, want one", exactReplies)
+	}
+	next := dcsTestTurn(f, p, op, 8, 2, nil)
+	finishDCSNoTool(f, p, op, next, "same-discussion-after-interruption")
+}
