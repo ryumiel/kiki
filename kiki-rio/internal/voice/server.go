@@ -64,12 +64,27 @@ type serviceConfig struct {
 	afterDCSContextUpdate    func(*coreContext)
 	beforeInterruptionResult func(context.Context, interruptionWriteResult)
 	afterInterruptionResult  func(interruptionWriteResult, bool)
+	lifecycle                *Lifecycle
+}
+
+// Lifecycle coordinates managed attachment admission with the host Stop fence.
+type Lifecycle struct {
+	Admit  func(reply func() error) error
+	Detach func()
+	Failed func()
 }
 
 // Serve keeps the deterministic entry point and uses the same attachment and
 // operation owners as an internally configured streaming provider.
 func Serve(ctx context.Context, ln net.Listener, respond Responder) error {
 	return serveVoice(ctx, ln, serviceConfig{immediate: &responderProvider{respond: respond, slot: make(chan struct{}, 1)}})
+}
+
+func ServeManaged(ctx context.Context, ln net.Listener, respond Responder, lifecycle Lifecycle) error {
+	return serveVoice(ctx, ln, serviceConfig{
+		immediate: &responderProvider{respond: respond, slot: make(chan struct{}, 1)},
+		lifecycle: &lifecycle,
+	})
 }
 
 type deliveryEpoch struct {
@@ -174,6 +189,10 @@ type voiceAttachment struct {
 	delivery               *deliveryState
 	rejectedHealthRequests map[int]struct{}
 	retireAfterBusy        *voiceOperation
+	managedMu              sync.Mutex
+	managedClosed          bool
+	managedAdmitted        bool
+	managedHello           chan struct{}
 	timedOutInstructor     *timedOutInstructorReceipt
 }
 
@@ -608,25 +627,27 @@ type generation struct {
 }
 
 type voiceService struct {
-	workers         sync.WaitGroup
-	ctx             context.Context
-	config          serviceConfig
-	events          chan any
-	state           conversation
-	current         *voiceAttachment
-	operation       *voiceOperation
-	generation      *generation
-	input           *inputLease
-	pilot           *pilotTurn
-	nextToken       uint64
-	outcomes        []dcsOutcomeRecord
-	pendingOutcomes int
+	workers            sync.WaitGroup
+	ctx                context.Context
+	config             serviceConfig
+	events             chan any
+	state              conversation
+	current            *voiceAttachment
+	operation          *voiceOperation
+	generation         *generation
+	input              *inputLease
+	pilot              *pilotTurn
+	nextToken          uint64
+	outcomes           []dcsOutcomeRecord
+	pendingOutcomes    int
+	closeMu            sync.Mutex
+	connectionCloseErr error
 	// Only actual writer completion removes a retired peer or epoch.
 	retiring map[*voiceAttachment]struct{}
 	fences   map[*deliveryEpoch]*voiceAttachment
 }
 
-func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
+func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result error) {
 	if cfg.mode == "" {
 		cfg.mode = "general"
 	}
@@ -637,22 +658,31 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 	s := &voiceService{ctx: ctx, config: cfg, events: make(chan any), retiring: make(map[*voiceAttachment]struct{}), fences: make(map[*deliveryEpoch]*voiceAttachment)}
 	defer func() {
 		cancel()
-		ln.Close()
+		listenerErr := ln.Close()
 		s.end()
 		if s.current != nil {
 			s.detach(s.current)
 		}
 		s.workers.Wait()
+		if cfg.lifecycle != nil {
+			if errors.Is(listenerErr, net.ErrClosed) {
+				listenerErr = nil
+			}
+			result = errors.Join(result, listenerErr, s.connectionCloseErr)
+		}
 	}()
 	s.launch(func() {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
+				if ctx.Err() == nil && cfg.lifecycle != nil && cfg.lifecycle.Failed != nil {
+					cfg.lifecycle.Failed()
+				}
 				s.post(ctx, listenerEnd{err})
 				return
 			}
 			if !s.post(ctx, acceptedPeer{conn}) {
-				conn.Close()
+				s.closeConnection(conn)
 				return
 			}
 		}
@@ -896,10 +926,13 @@ func (s *voiceService) admissionBlocked() bool {
 
 func (s *voiceService) attach(conn net.Conn) {
 	if s.current != nil || len(s.retiring) >= maxRetiringWriters {
-		conn.Close()
+		s.closeConnection(conn)
 		return
 	}
 	p := &voiceAttachment{conn: conn, out: make(chan deliveryItem, deliveryQueueSize), epoch: &deliveryEpoch{}}
+	if s.config.lifecycle != nil && s.config.lifecycle.Admit != nil {
+		p.managedHello = make(chan struct{}, 1)
+	}
 	p.attachment = &attachment{
 		session:    &s.state,
 		dcs:        s.config.dcs,
@@ -949,7 +982,22 @@ func (s *voiceService) attach(conn net.Conn) {
 		s.operation.dcsActions = false
 	}
 	s.launch(func() {
-		err := readVoiceCommands(conn, func(c command) bool { return s.post(s.ctx, readCommand{p, c}) })
+		err := readVoiceCommands(conn, func(c command) bool {
+			if !s.post(s.ctx, readCommand{p, c}) {
+				return false
+			}
+			if p.managedHello != nil && c.kind == "hello" {
+				// The managed writer owns admission. Park only the reader so
+				// queued commands cannot affect the conversation before it.
+				select {
+				case _, admitted := <-p.managedHello:
+					return admitted
+				case <-s.ctx.Done():
+					return false
+				}
+			}
+			return true
+		})
 		s.post(s.ctx, readEnd{p, err})
 	})
 	s.launch(func() {
@@ -1029,7 +1077,7 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 				d.terminalClaimed = true
 				d.frames.Unlock()
 			}
-			if err := writeMessage(p.conn, item.message, voiceWriteTimeout); err != nil {
+			if err := s.writeDeliveryMessage(p, item.message); err != nil {
 				return err
 			}
 		}
@@ -1046,6 +1094,38 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 		}
 	}
 	return nil
+}
+
+func (s *voiceService) writeDeliveryMessage(p *voiceAttachment, message object) error {
+	lifecycle := s.config.lifecycle
+	if lifecycle == nil || lifecycle.Admit == nil || message["type"] != "hello_reply" {
+		return writeMessage(p.conn, message, voiceWriteTimeout)
+	}
+	p.managedMu.Lock()
+	defer p.managedMu.Unlock()
+	if p.managedClosed {
+		return net.ErrClosed
+	}
+	if err := lifecycle.Admit(func() error {
+		return writeMessage(p.conn, message, voiceWriteTimeout)
+	}); err != nil {
+		return err
+	}
+	p.managedAdmitted = true
+	p.managedHello <- struct{}{}
+	return nil
+}
+
+func (s *voiceService) closeConnection(conn net.Conn) {
+	err := conn.Close()
+	if s.config.lifecycle == nil || err == nil || errors.Is(err, net.ErrClosed) {
+		return
+	}
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	if s.connectionCloseErr == nil {
+		s.connectionCloseErr = err
+	}
 }
 
 func (s *voiceService) detach(p *voiceAttachment) {
@@ -1068,7 +1148,19 @@ func (s *voiceService) detach(p *voiceAttachment) {
 	s.retireInput(p, false)
 	s.retiring[p] = struct{}{}
 	close(p.out)
-	p.conn.Close()
+	// Closing the connection first interrupts an in-flight managed hello.
+	s.closeConnection(p.conn)
+	if lifecycle := s.config.lifecycle; lifecycle != nil {
+		p.managedMu.Lock()
+		p.managedClosed = true
+		if p.managedHello != nil {
+			close(p.managedHello)
+		}
+		if p.managedAdmitted && lifecycle.Detach != nil {
+			lifecycle.Detach()
+		}
+		p.managedMu.Unlock()
+	}
 }
 
 func writeAudio(conn net.Conn, epoch *deliveryEpoch, audio *deliveryPCM) error {

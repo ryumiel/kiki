@@ -1,0 +1,120 @@
+package lifecycle
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestMalformedStatusCannotAuthorizeReuseOrStop(t *testing.T) {
+	valid := `{"type":"status","version":1,"instance":"123456789abcdeffedcba98765432100","state":"ready","address":"127.0.0.1:1","listen":"127.0.0.1:0","provider":"deterministic","roster":"standalone","revision":"1","clients":[{"id":"1","label":"Unpaired"}],"impact":"Stopping Rio ends the conversation for everyone."}` + "\n"
+	if _, err := readStatus(bufio.NewReaderSize(strings.NewReader(valid), maxFrame)); err != nil {
+		t.Fatal(err)
+	}
+	for _, revision := range []string{"0", "18446744073709551615"} {
+		input := strings.Replace(valid, `"revision":"1"`, `"revision":"`+revision+`"`, 1)
+		if _, err := readStatus(bufio.NewReaderSize(strings.NewReader(input), maxFrame)); err != nil {
+			t.Fatalf("rejected revision %s: %v", revision, err)
+		}
+	}
+	for _, field := range []struct {
+		name  string
+		value string
+		limit int
+	}{
+		{"address", "127.0.0.1:1", maxAddressLength},
+		{"listen", "127.0.0.1:0", maxAddressLength},
+		{"id", "1", 20},
+		{"label", "Unpaired", 128},
+	} {
+		for _, length := range []int{field.limit, field.limit + 1} {
+			key := `"` + field.name + `":"`
+			input := strings.Replace(valid, key+field.value+`"`, key+strings.Repeat("😀", length)+`"`, 1)
+			_, err := readStatus(bufio.NewReaderSize(strings.NewReader(input), maxFrame))
+			if (err == nil) != (length == field.limit) {
+				t.Fatalf("%s with %d Unicode code points returned %v", field.name, length, err)
+			}
+		}
+	}
+	for _, change := range [][2]string{
+		{`"version"`, `"ver\u017fion"`},
+		{"123456789abcdeffedcba98765432100", "unverified"},
+		{`"revision":"1"`, `"revision":"001"`},
+		{`"revision":"1"`, `"revision":"-1"`},
+		{`"revision":"1"`, `"revision":"18446744073709551616"`},
+		{`"standalone"`, `"unavailable"`},
+		{`"ready"`, `"stopping"`},
+		{`"id":"1"`, `"ID":"1"`},
+		{`"id":"1"`, `"id":"1","id":"2"`},
+		{`"label":"Unpaired"}`, `"label":"Unpaired"},{"id":"2","label":"Second"}`},
+	} {
+		input := strings.Replace(valid, change[0], change[1], 1)
+		if _, err := readStatus(bufio.NewReaderSize(strings.NewReader(input), maxFrame)); err == nil {
+			t.Fatalf("accepted malformed status: %s", input)
+		}
+	}
+}
+
+type failureStream struct {
+	bytes.Buffer
+}
+
+func (s *failureStream) SetDeadline(time.Time) error { return nil }
+func (s *failureStream) Close() error                { return nil }
+
+func TestStopWithholdsReceiptOnCleanupFailure(t *testing.T) {
+	stream := &failureStream{}
+	failure := errors.New("injected native cleanup failure")
+	if err := finishStop(stream, "instance", failure); !errors.Is(err, failure) || stream.Len() != 0 {
+		t.Fatalf("reported receipt despite cleanup failure: %q, %v", stream.String(), err)
+	}
+}
+
+func TestControlRequestFraming(t *testing.T) {
+	valid := `{"type":"status","version":1}` + "\n"
+	var status request
+	if _, err := readFrame(bufio.NewReaderSize(strings.NewReader(valid), maxFrame), &status); err != nil || status.Version != wireVersion {
+		t.Fatalf("canonical version token returned %#v and %v", status, err)
+	}
+	for _, input := range []string{
+		`{"type":"stop","ver\u017fion":1,"instance":"123456789abcdeffedcba98765432100","revision":"1"}` + "\n",
+		"{\"type\":\"status\",\"Version\":1}\n",
+		"{\"type\":\"status\",\"version\":2,\"version\":1}\n",
+		"{\"type\":\"status\",\"version\":1.0}\n",
+		"{\"type\":\"status\",\"version\":1e0}\n",
+		"{\"type\":\"status\",\"version\":1,\"revision\":null}\n",
+		"{\"type\":\"status\",\"version\":1} {}\n",
+		"{\"type\":\"status\",\"version\":1,\"extra\":true}\n",
+		strings.Repeat(" ", maxFrame) + "\n",
+	} {
+		var parsed request
+		reader := bufio.NewReaderSize(strings.NewReader(input), maxFrame)
+		if _, err := readFrame(reader, &parsed); err == nil {
+			t.Fatalf("accepted malformed control request of size %d", len(input))
+		}
+	}
+}
+
+func TestShutdownFenceStopsNewHello(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := service{state: "ready", instance: "current", cancel: cancel}
+	preview := s.snapshot()
+	req := request{Instance: preview.Instance, Revision: preview.Revision}
+	if s.acceptStop(nil, preview, time.Now().Add(-time.Second), req) {
+		t.Fatal("expired preview stopped Rio")
+	}
+	if !s.acceptStop(nil, preview, time.Now().Add(time.Second), req) || ctx.Err() == nil {
+		t.Fatal("valid preview did not fence service shutdown")
+	}
+	if err := s.join(func() error { t.Error("sent hello after Stop"); return nil }); !errors.Is(err, errNotReady) {
+		t.Fatalf("unexpected hello result after Stop: %v", err)
+	}
+	if got := s.snapshot(); got.State != "stopping" || got.Address != "" || got.Clients != nil {
+		t.Fatalf("retiring service returned readiness or an actionable roster: %#v", got)
+	}
+}

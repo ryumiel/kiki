@@ -3,13 +3,32 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/lifecycle"
+	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
+
+func runTest(ctx context.Context, args []string, stdout, stderr io.Writer, lookup func(string) string, openAI, grok providerServer) error {
+	return run(ctx, args, strings.NewReader(""), stdout, stderr, lookup, openAI, grok,
+		func(ctx context.Context, config lifecycle.Config, command string, onReady func(string)) error {
+			if command != "" {
+				return fmt.Errorf("unexpected managed test command %q", command)
+			}
+			ln, err := net.Listen("tcp", config.Listen)
+			if err != nil {
+				return err
+			}
+			onReady(ln.Addr().String())
+			return voice.ServeManaged(ctx, ln, voice.DeterministicReply, voice.Lifecycle{})
+		})
+}
 
 type launchAnnouncement chan string
 
@@ -41,7 +60,7 @@ func TestCommandDeterministicDefaultAndExplicit(t *testing.T) {
 			output := make(launchAnnouncement, 1)
 			done := make(chan error, 1)
 			go func() {
-				done <- run(ctx, args, output, io.Discard, func(string) string {
+				done <- runTest(ctx, args, output, io.Discard, func(string) string {
 					t.Error("deterministic command looked up personal configuration")
 					return ""
 				}, func(context.Context, net.Listener, string) error {
@@ -98,7 +117,7 @@ func TestCommandExplicitOpenAISelection(t *testing.T) {
 	lookups, calls := 0, 0
 	const fixturePath = "synthetic-selected-path"
 	output := make(launchAnnouncement, 1)
-	err := run(context.Background(), []string{"-provider", "openai"}, output, io.Discard, func(key string) string {
+	err := runTest(context.Background(), []string{"-provider", "openai"}, output, io.Discard, func(key string) string {
 		lookups++
 		if key != "RIO_CODEX_AUTH_PATH" {
 			t.Error("unexpected process setting lookup")
@@ -123,7 +142,7 @@ func TestCommandExplicitGrokSelection(t *testing.T) {
 	const fixtureKey = "synthetic-grok-key"
 	output := make(launchAnnouncement, 1)
 	calls := 0
-	err := run(context.Background(), []string{"-provider", "grok"}, output, io.Discard, func(key string) string {
+	err := runTest(context.Background(), []string{"-provider", "grok"}, output, io.Discard, func(key string) string {
 		if key != "XAI_API_KEY" {
 			t.Errorf("unexpected process setting lookup: %s", key)
 		}
@@ -148,7 +167,7 @@ func TestCommandExplicitGrokSelection(t *testing.T) {
 
 func TestCommandRejectsUnknownProviderAndNonLoopback(t *testing.T) {
 	for _, args := range [][]string{{"-provider", "unknown"}, {"-provider", "openai", "-listen", "0.0.0.0:0"}} {
-		err := run(context.Background(), args, io.Discard, io.Discard, func(string) string {
+		err := runTest(context.Background(), args, io.Discard, io.Discard, func(string) string {
 			t.Error("invalid launch looked up a sensitive setting")
 			return ""
 		}, func(context.Context, net.Listener, string) error {
@@ -162,7 +181,7 @@ func TestCommandRejectsUnknownProviderAndNonLoopback(t *testing.T) {
 }
 func TestCommandDCSRejectsUnsupportedProviderBeforeLookup(t *testing.T) {
 	for _, args := range [][]string{{"-dcs"}, {"-provider", "grok", "-dcs"}} {
-		if err := run(context.Background(), args, io.Discard, io.Discard, func(key string) string {
+		if err := runTest(context.Background(), args, io.Discard, io.Discard, func(key string) string {
 			t.Fatalf("unsupported DCS launch looked up %s", key)
 			return ""
 		}, nil, nil); err == nil || !strings.Contains(err.Error(), "-provider openai") {
@@ -170,9 +189,128 @@ func TestCommandDCSRejectsUnsupportedProviderBeforeLookup(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandConfiguredDCSKeepsItsVoiceMode(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	output := make(launchAnnouncement, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- runTest(ctx, []string{"-provider", "openai", "-dcs"}, output, io.Discard, func(key string) string {
+			return map[string]string{
+				"RIO_CODEX_AUTH_PATH": "synthetic-auth-path",
+				"CORE_WS_URL":         "ws://127.0.0.1:1",
+				"CORE_HTTP_URL":       "http://127.0.0.1:2",
+				"KIKI_IPC_TOKEN":      "synthetic-core-token",
+			}[key]
+		}, nil, nil)
+	}()
+	conn, err := net.DialTimeout("tcp", launchAddress(t, ctx, output), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintln(conn, `{"type":"hello","request_id":1,"version":3}`); err != nil {
+		t.Fatal(err)
+	}
+	hello, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil || !strings.Contains(hello, `"type":"hello_reply"`) || !strings.Contains(hello, `"mode":"dcs"`) {
+		t.Fatalf("configured DCS hello: %q, %v", hello, err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("configured DCS command did not retire")
+	}
+}
+
+func TestManagedStartDoesNotChangeProviderContract(t *testing.T) {
+	lookup := func(string) string { t.Fatal("managed start looked up a credential"); return "" }
+	launches := 0
+	launch := func(_ context.Context, config lifecycle.Config, command string, ready func(string)) error {
+		launches++
+		if command != "start" || config.Provider != "deterministic" || !config.ListenExplicit {
+			t.Fatalf("unexpected managed startup: %#v, %q", config, command)
+		}
+		ready("127.0.0.1:4000")
+		return nil
+	}
+	if err := run(t.Context(), []string{"start", "-listen", "127.0.0.1:0"}, strings.NewReader(""),
+		io.Discard, io.Discard, lookup, nil, nil, launch); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"start", "-provider", "openai"},
+		{"start", "-provider", "grok"},
+		{"start", "-provider", "openai", "-mode", "training"},
+		{"_serve", "-provider", "openai", "-dcs"},
+	} {
+		if err := run(t.Context(), args, strings.NewReader(""), io.Discard, io.Discard, lookup, nil, nil, launch); err == nil || !strings.Contains(err.Error(), "supports the deterministic provider") {
+			t.Fatalf("%v unexpectedly entered a managed live route: %v", args, err)
+		}
+	}
+	if launches != 1 {
+		t.Fatalf("managed launches = %d, want 1", launches)
+	}
+}
+
+func TestConfirmationExpiresWithIdleInput(t *testing.T) {
+	input, writer := io.Pipe()
+	defer input.Close()
+	defer writer.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if ok, err := readConfirmation(ctx, input); ok || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("idle prompt result: %v, %v", ok, err)
+	}
+}
+
+type partialPreviewWriter struct {
+	t   *testing.T
+	err error
+}
+
+func (w partialPreviewWriter) Write(p []byte) (int, error) {
+	w.t.Helper()
+	roster := strings.Index(string(p), "Unpaired")
+	if roster < 0 {
+		w.t.Fatalf("preview did not contain the client roster: %q", p)
+	}
+	return roster, w.err
+}
+
+func TestStopRequiresCompletePreviewBeforeReadingConfirmation(t *testing.T) {
+	clients := []lifecycle.Client{{ID: "1", Label: "Unpaired"}}
+	status := lifecycle.Status{Impact: "Stopping Rio ends the conversation for everyone.", Clients: &clients}
+	failure := errors.New("injected output failure")
+	for _, tc := range []struct {
+		name  string
+		cause error
+		want  error
+	}{
+		{name: "write error in roster", cause: failure, want: failure},
+		{name: "short write in roster", want: io.ErrShortWrite},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := strings.NewReader("y\n")
+			ok, err := confirmStop(t.Context(), status, answer, partialPreviewWriter{t: t, err: tc.cause})
+			if ok || !errors.Is(err, tc.want) || answer.Len() != 2 {
+				t.Fatalf("incomplete preview consumed confirmation or allowed Stop: confirmed=%v, error=%v, unread=%d", ok, err, answer.Len())
+			}
+		})
+	}
+}
+
 func TestCommandTrainingRequiresOpenAI(t *testing.T) {
 	for _, args := range [][]string{{"-mode", "training"}, {"-mode", "unknown"}, {"-mode", "training", "-provider", "openai", "-dcs"}} {
-		if err := run(context.Background(), args, io.Discard, io.Discard, func(string) string { return "" }, nil, nil); err == nil {
+		if err := runTest(t.Context(), args, io.Discard, io.Discard, func(string) string { return "" }, nil, nil); err == nil {
 			t.Fatalf("accepted %v", args)
 		}
 	}

@@ -13,6 +13,12 @@ for [Grok Realtime Voice](../../kiki-rio/README.md#grok-realtime-voice) and the
 The TypeScript service still provides the supported
 product routes and uses Grok as its default live provider.
 
+The deterministic standalone route owns its lifetime independently of its
+voice attachments. Its [local lifecycle channel](../ipc/rio-local-lifecycle.md)
+serves the host OS account. Live provider routes use their foreground
+launch paths. Normal Frontend and Integration launch and shared-session
+membership depend on the v3 migration and pairing.
+
 In the shared-service design, Frontend is the general client and Integration
 is the specialized Windows DCS/VR client. Each owns its UI, devices, prompt
 preferences and local settings. Integration supplies current DCS readings
