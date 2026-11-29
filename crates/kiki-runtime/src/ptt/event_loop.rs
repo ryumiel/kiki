@@ -1,7 +1,7 @@
 //! PTT event loop — receives PTT press/release events and orchestrates audio
 //! capture, speech recognition, bridge streaming, and intent dispatch.
 
-mod context;
+pub(super) mod context;
 mod feedback;
 mod press;
 mod release;
@@ -111,6 +111,8 @@ async fn run_loop(
                         batches,
                         deadline,
                         end,
+                        drain,
+                        reconnect,
                         recognition,
                     } = fixture.lock().await.sources();
                     tokio::select! {
@@ -127,6 +129,14 @@ async fn run_loop(
                         command = async { match end { Some(rx) => rx.lock().await.recv().await, None => std::future::pending().await } } => {
                             if command.is_some() { fixture.lock().await.end().await; }
                             else { fixture.lock().await.end_rx = None; }
+                        }
+                        command = async { match drain { Some(rx) => rx.lock().await.recv().await, None => std::future::pending().await } } => {
+                            if command.is_some() { fixture.lock().await.observe_device_drain().await; }
+                            else { fixture.lock().await.drain_rx = None; }
+                        }
+                        address = async { match reconnect { Some(rx) => rx.lock().await.recv().await, None => std::future::pending().await } } => {
+                            if let Some(address) = address { fixture.lock().await.reconnect(address).await; }
+                            else { fixture.lock().await.reconnect_rx = None; }
                         }
                         result = async { recognition.lock().await.recv().await } => {
                             fixture.lock().await.on_start_result(ctx.ptt_handler.as_ref(), result).await;

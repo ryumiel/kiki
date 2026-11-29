@@ -49,15 +49,29 @@ async fn delayed_start_result_is_retired_by_a_later_physical_press() {
             batches: Arc::new(TokioMutex::new(batches)),
             backend: Arc::new(backend),
             attachment: Attachment::new(1),
+            sink: Arc::new(super::fixture_input::Sink::default()),
             writer,
             peer: None,
             end_rx: None,
+            drain_rx: None,
+            output_notice: None,
+            playback_done: None,
+            reconnect_rx: None,
+            reconnect_notice: None,
+            disconnect_notice: None,
             idle: None,
             opened: None,
             operation: None,
+            accepted_operation: Arc::new(parking_lot::Mutex::new(Some(None))),
+            owner_handler: None,
             active_v3: None,
+            wire_presses: Vec::new(),
             direct_drain: None,
             direct_released: false,
+            deferred_press: None,
+            deferred_release: None,
+            deferred_peer: Default::default(),
+            pending_direct_edge: None,
             finish_deadline: None,
             drained: None,
             radio_context: None,
@@ -82,6 +96,7 @@ async fn delayed_start_result_is_retired_by_a_later_physical_press() {
             recognition_task: None,
         },
     )));
+    super::fixture_input::install_acceptance(&ctx).await;
     let task = tokio::spawn(run_ptt_event_loop(ctx));
     handler.on_joystick_button_down(&button).unwrap();
     assert_eq!(phases.recv().await, Some(true));
@@ -152,6 +167,9 @@ async fn physical_tx4_start_is_accepted_by_keyless_v3_peer() {
     let (opened, open) = tokio::sync::oneshot::channel();
     let (direct_done, direct) = tokio::sync::oneshot::channel();
     let (fallback_done, _fallback) = tokio::sync::oneshot::channel();
+    let (drain_tx, drain_rx) = tokio::sync::mpsc::channel(1);
+    let (output_notice, mut output_events) = tokio::sync::mpsc::channel(2);
+    let (playback_done, playback) = tokio::sync::oneshot::channel();
     ctx.fixture_input = Some(Arc::new(TokioMutex::new(
         super::fixture_input::InputFixture {
             edges,
@@ -159,15 +177,29 @@ async fn physical_tx4_start_is_accepted_by_keyless_v3_peer() {
             batches: Arc::new(TokioMutex::new(batches)),
             backend: Arc::new(backend),
             attachment: Attachment::after_handshake(1),
+            sink: Arc::new(super::fixture_input::Sink::default()),
             writer,
             peer: Some(super::fixture_input::PeerInput::new(reader)),
             end_rx: None,
+            drain_rx: Some(Arc::new(TokioMutex::new(drain_rx))),
+            output_notice: Some(output_notice),
+            playback_done: Some(playback_done),
+            reconnect_rx: None,
+            reconnect_notice: None,
+            disconnect_notice: None,
             idle: None,
             opened: Some(opened),
             operation: None,
+            accepted_operation: Arc::new(parking_lot::Mutex::new(Some(None))),
+            owner_handler: None,
             active_v3: None,
+            wire_presses: Vec::new(),
             direct_drain: None,
             direct_released: false,
+            deferred_press: None,
+            deferred_release: None,
+            deferred_peer: Default::default(),
+            pending_direct_edge: None,
             finish_deadline: None,
             drained: None,
             radio_context: None,
@@ -197,6 +229,8 @@ async fn physical_tx4_start_is_accepted_by_keyless_v3_peer() {
             ),
         },
     )));
+    super::fixture_input::install_acceptance(&ctx).await;
+    let fixture = ctx.fixture_input.as_ref().unwrap().clone();
     let task = tokio::spawn(run_ptt_event_loop(ctx));
     handler.on_joystick_button_down(&button).unwrap();
     assert_eq!(phases.recv().await, Some(true));
@@ -221,6 +255,41 @@ async fn physical_tx4_start_is_accepted_by_keyless_v3_peer() {
         .await
         .unwrap()
         .unwrap());
+    tokio::time::timeout(Duration::from_secs(2), output_events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        fixture
+            .lock()
+            .await
+            .attachment
+            .output_drain_fact()
+            .is_some(),
+        "output_done alone must not retire output"
+    );
+    drain_tx.send(()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), playback)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(fixture
+        .lock()
+        .await
+        .attachment
+        .output_drain_fact()
+        .is_none());
+    handler.on_joystick_button_down(&button).unwrap();
+    assert_eq!(phases.recv().await, Some(true));
+    producer.callback(&[0.0]);
+    producer.callback(&vec![0.8; 480]);
+    handler.on_joystick_button_up(&button);
+    assert_eq!(phases.recv().await, Some(false));
+    producer.callback(&[0.0]);
+    tokio::time::timeout(Duration::from_secs(2), output_events.recv())
+        .await
+        .unwrap()
+        .unwrap();
     task.abort();
 }
 
@@ -284,15 +353,29 @@ async fn physical_radio_miss_completes_on_keyless_v3_peer() {
             batches: Arc::new(TokioMutex::new(batches)),
             backend: Arc::new(backend),
             attachment: Attachment::after_handshake(1),
+            sink: Arc::new(super::fixture_input::Sink::default()),
             writer,
             peer: Some(super::fixture_input::PeerInput::new(reader)),
             end_rx: None,
+            drain_rx: None,
+            output_notice: None,
+            playback_done: None,
+            reconnect_rx: None,
+            reconnect_notice: None,
+            disconnect_notice: None,
             idle: None,
             opened: Some(opened),
             operation: None,
+            accepted_operation: Arc::new(parking_lot::Mutex::new(Some(None))),
+            owner_handler: None,
             active_v3: None,
+            wire_presses: Vec::new(),
             direct_drain: None,
             direct_released: false,
+            deferred_press: None,
+            deferred_release: None,
+            deferred_peer: Default::default(),
+            pending_direct_edge: None,
             finish_deadline: None,
             drained: None,
             radio_context: None,
@@ -322,6 +405,7 @@ async fn physical_radio_miss_completes_on_keyless_v3_peer() {
             ),
         },
     )));
+    super::fixture_input::install_acceptance(&ctx).await;
     let task = tokio::spawn(run_ptt_event_loop(ctx));
     handler.on_joystick_button_down(&tx4).unwrap();
     assert_eq!(phases.recv().await, Some(true));
@@ -437,15 +521,29 @@ async fn idle_radio_command_dispatches_locally_without_v3_media() {
             batches: Arc::new(TokioMutex::new(batches)),
             backend: Arc::new(backend),
             attachment: Attachment::new(1),
+            sink: Arc::new(super::fixture_input::Sink::default()),
             writer,
             peer: None,
             end_rx: None,
+            drain_rx: None,
+            output_notice: None,
+            playback_done: None,
+            reconnect_rx: None,
+            reconnect_notice: None,
+            disconnect_notice: None,
             idle: None,
             opened: None,
             operation: None,
+            accepted_operation: Arc::new(parking_lot::Mutex::new(Some(None))),
+            owner_handler: None,
             active_v3: None,
+            wire_presses: Vec::new(),
             direct_drain: None,
             direct_released: false,
+            deferred_press: None,
+            deferred_release: None,
+            deferred_peer: Default::default(),
+            pending_direct_edge: None,
             finish_deadline: None,
             drained: None,
             radio_context: None,
@@ -475,6 +573,7 @@ async fn idle_radio_command_dispatches_locally_without_v3_media() {
             ),
         },
     )));
+    super::fixture_input::install_acceptance(&ctx).await;
     let task = tokio::spawn(run_ptt_event_loop(ctx));
     handler.on_joystick_button_down(&button).unwrap();
     assert_eq!(phases.recv().await, Some(true));
@@ -601,8 +700,13 @@ async fn open_physical_tx4_sends_only_new_epoch_pcm() {
         confidence: 0.9,
     });
     let (drained, mut drained_rx) = tokio::sync::mpsc::channel(4);
+    let (playback_tx, playback_rx) = tokio::sync::mpsc::channel(1);
+    let (output_notice, mut output_events) = tokio::sync::mpsc::channel(2);
     let (end_tx, end_rx) = tokio::sync::mpsc::channel(1);
-    let (idle_tx, idle) = tokio::sync::oneshot::channel();
+    let (idle_tx, mut idle) = tokio::sync::oneshot::channel();
+    let (reconnect_tx, reconnect_rx) = tokio::sync::mpsc::channel(1);
+    let (reconnect_notice, mut reconnected) = tokio::sync::mpsc::channel(2);
+    let (disconnect_notice, mut disconnected) = tokio::sync::mpsc::channel(2);
     ctx.fixture_input = Some(Arc::new(TokioMutex::new(
         super::fixture_input::InputFixture {
             edges,
@@ -610,17 +714,31 @@ async fn open_physical_tx4_sends_only_new_epoch_pcm() {
             batches: Arc::new(TokioMutex::new(batches)),
             backend: Arc::new(backend),
             attachment: Attachment::new(1),
+            sink: Arc::new(super::fixture_input::Sink::default()),
             writer: client_writer,
             peer: Some(super::fixture_input::PeerInput::new(BufReader::new(
                 client_reader,
             ))),
             end_rx: Some(Arc::new(TokioMutex::new(end_rx))),
+            drain_rx: Some(Arc::new(TokioMutex::new(playback_rx))),
+            output_notice: Some(output_notice),
+            playback_done: None,
+            reconnect_rx: Some(Arc::new(TokioMutex::new(reconnect_rx))),
+            reconnect_notice: Some(reconnect_notice),
+            disconnect_notice: Some(disconnect_notice),
             idle: Some(idle_tx),
             opened: Some(opened),
             operation: None,
+            accepted_operation: Arc::new(parking_lot::Mutex::new(Some(None))),
+            owner_handler: None,
             active_v3: None,
+            wire_presses: Vec::new(),
             direct_drain: None,
             direct_released: false,
+            deferred_press: None,
+            deferred_release: None,
+            deferred_peer: Default::default(),
+            pending_direct_edge: None,
             finish_deadline: None,
             drained: Some(drained),
             radio_context: None,
@@ -650,6 +768,8 @@ async fn open_physical_tx4_sends_only_new_epoch_pcm() {
             ),
         },
     )));
+    super::fixture_input::install_acceptance(&ctx).await;
+    let fixture_gate = ctx.fixture_input.as_ref().unwrap().clone();
     let task = tokio::spawn(run_ptt_event_loop(ctx));
     handler.on_joystick_button_down(&radio_button).unwrap();
     assert_eq!(phases.recv().await, Some(true));
@@ -778,7 +898,7 @@ async fn open_physical_tx4_sends_only_new_epoch_pcm() {
     assert_eq!(phases.recv().await, Some(true));
     producer.callback(&[0.0]);
     producer.callback(&vec![0.3; 480]);
-    handler.on_joystick_button_up(&replacement);
+    handler.release_all();
     assert_eq!(phases.recv().await, Some(false));
     producer.callback(&[0.0]);
     assert!(tokio::time::timeout(
@@ -829,6 +949,108 @@ async fn open_physical_tx4_sends_only_new_epoch_pcm() {
     assert_eq!(end["final_samples"], 960);
     let end_reply = serde_json::json!({"type":"reply","request_id":end["request_id"],"result":"ok","operation_id":op,"reason":"accepted"});
     let mut bytes = serde_json::to_vec(&end_reply).unwrap();
+    bytes.push(b'\n');
+    server_writer.write_all(&bytes).await.unwrap();
+    handler.on_joystick_button_down(&button).unwrap();
+    line.clear();
+    tokio::time::timeout(Duration::from_secs(2), server_reader.read_line(&mut line))
+        .await
+        .unwrap()
+        .unwrap();
+    let early_start: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(early_start["type"], "utterance_start");
+    assert_eq!(phases.recv().await, Some(true));
+    producer.callback(&[0.0]);
+    producer.callback(&vec![0.4; 480]);
+    handler.on_joystick_button_up(&button);
+    assert_eq!(phases.recv().await, Some(false));
+    let held_dispatch = fixture_gate.lock().await;
+    handler.on_joystick_button_down(&button).unwrap();
+    // The old Finished and new callback bytes arrive before the second down is dispatched.
+    producer.callback(&[0.0]);
+    producer.callback(&vec![0.6; 480]);
+    let grant = serde_json::json!({"type":"reply","request_id":early_start["request_id"],"result":"ok","operation_id":op,"reason":"accepted"});
+    let mut bytes = serde_json::to_vec(&grant).unwrap();
+    bytes.push(b'\n');
+    server_writer.write_all(&bytes).await.unwrap();
+    drop(held_dispatch);
+    assert_eq!(phases.recv().await, Some(true));
+    for (offset, expected) in [(0, 0.4_f32), (480, 0.6_f32)] {
+        line.clear();
+        tokio::time::timeout(Duration::from_secs(2), server_reader.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        let audio: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(audio["type"], "input_audio");
+        assert_eq!(audio["start_sample"], offset);
+        assert_eq!(
+            decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
+            vec![(expected * 32_767.0) as i16; 480]
+        );
+    }
+    handler.on_joystick_button_up(&button);
+    assert_eq!(phases.recv().await, Some(false));
+    producer.callback(&[0.0]);
+    line.clear();
+    tokio::time::timeout(Duration::from_secs(2), server_reader.read_line(&mut line))
+        .await
+        .unwrap()
+        .unwrap();
+    let early_end: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(early_end["type"], "utterance_end");
+    assert_eq!(early_end["final_samples"], 960);
+    let reply = serde_json::json!({"type":"reply","request_id":early_end["request_id"],"result":"ok","operation_id":op,"reason":"accepted"});
+    let mut bytes = serde_json::to_vec(&reply).unwrap();
+    bytes.push(b'\n');
+    server_writer.write_all(&bytes).await.unwrap();
+    server_writer.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), disconnected.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    reconnect_tx
+        .send(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (replacement, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let (replacement_reader, replacement_writer) = replacement.into_split();
+    server_reader = BufReader::new(replacement_reader);
+    server_writer = replacement_writer;
+    line.clear();
+    server_reader.read_line(&mut line).await.unwrap();
+    let hello: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(hello["type"], "hello");
+    let hello_reply = serde_json::json!({"type":"hello_reply","request_id":hello["request_id"],"version":3,"result":"ok","mode":"general","reason":"accepted"});
+    let status = serde_json::json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":op,"next_utterance_id":3,"input_active":false,"output_active":false,"reason":"connected","mode":"general"});
+    for frame in [hello_reply, status] {
+        let mut bytes = serde_json::to_vec(&frame).unwrap();
+        bytes.push(b'\n');
+        server_writer.write_all(&bytes).await.unwrap();
+    }
+    line.clear();
+    server_reader.read_line(&mut line).await.unwrap();
+    let ready: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(ready["type"], "media_ready");
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), reconnected.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .as_deref(),
+        Some(op)
+    );
+    assert!(tokio::time::timeout(
+        Duration::from_millis(100),
+        server_reader.read_line(&mut String::new())
+    )
+    .await
+    .is_err());
+    let ready_reply = serde_json::json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":op,"reason":"accepted"});
+    let mut bytes = serde_json::to_vec(&ready_reply).unwrap();
     bytes.push(b'\n');
     server_writer.write_all(&bytes).await.unwrap();
     handler.on_joystick_button_down(&radio_button).unwrap();
@@ -907,6 +1129,18 @@ async fn open_physical_tx4_sends_only_new_epoch_pcm() {
     let mut bytes = serde_json::to_vec(&reply).unwrap();
     bytes.push(b'\n');
     server_writer.write_all(&bytes).await.unwrap();
+    let output = serde_json::json!({"type":"output_audio","operation_id":op,"output_id":1,"start_sample":0,"pcm_base64":"AQD+//9/"});
+    let done =
+        serde_json::json!({"type":"output_done","operation_id":op,"output_id":1,"final_samples":3});
+    for frame in [output, done] {
+        let mut bytes = serde_json::to_vec(&frame).unwrap();
+        bytes.push(b'\n');
+        server_writer.write_all(&bytes).await.unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(2), output_events.recv())
+        .await
+        .unwrap()
+        .unwrap();
     handler.on_joystick_button_down(&radio_button).unwrap();
     assert_eq!(phases.recv().await, Some(true));
     producer.callback(&[0.0]);
@@ -966,6 +1200,22 @@ async fn open_physical_tx4_sends_only_new_epoch_pcm() {
     let mut bytes = serde_json::to_vec(&busy).unwrap();
     bytes.push(b'\n');
     server_writer.write_all(&bytes).await.unwrap();
+    assert!(tokio::time::timeout(
+        Duration::from_millis(100),
+        server_reader.read_line(&mut String::new())
+    )
+    .await
+    .is_err());
+    playback_tx.send(()).await.unwrap();
+    line.clear();
+    tokio::time::timeout(Duration::from_secs(2), server_reader.read_line(&mut line))
+        .await
+        .unwrap()
+        .unwrap();
+    let playback: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(playback["type"], "playback");
+    assert_eq!(playback["state"], "complete");
+    assert_eq!(playback["played_samples"], 3);
     assert!(tokio::time::timeout(
         Duration::from_millis(100),
         server_reader.read_line(&mut String::new())
@@ -1054,8 +1304,8 @@ async fn open_physical_tx4_sends_only_new_epoch_pcm() {
     assert_eq!(phases.recv().await, Some(true));
     producer.callback(&[0.0]);
     producer.callback(&vec![0.7; 480]);
+    let held_dispatch = fixture_gate.lock().await;
     handler.release_all();
-    assert_eq!(phases.recv().await, Some(false));
     let wrong = serde_json::json!({"type":"reply","request_id":forced_start["request_id"],"result":"ok","operation_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reason":"accepted"});
     let mut bytes = serde_json::to_vec(&wrong).unwrap();
     bytes.push(b'\n');
@@ -1070,6 +1320,8 @@ async fn open_physical_tx4_sends_only_new_epoch_pcm() {
     let mut bytes = serde_json::to_vec(&grant).unwrap();
     bytes.push(b'\n');
     server_writer.write_all(&bytes).await.unwrap();
+    drop(held_dispatch);
+    assert_eq!(phases.recv().await, Some(false));
     line.clear();
     tokio::time::timeout(Duration::from_secs(2), server_reader.read_line(&mut line))
         .await
@@ -1130,6 +1382,14 @@ async fn open_physical_tx4_sends_only_new_epoch_pcm() {
     let end: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(end["type"], "end");
     assert_eq!(end["operation_id"], op);
+    let stale = serde_json::json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":op,"next_utterance_id":1,"input_active":false,"output_active":false,"reason":"connected","mode":"general"});
+    let mut bytes = serde_json::to_vec(&stale).unwrap();
+    bytes.push(b'\n');
+    server_writer.write_all(&bytes).await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_millis(100), &mut idle)
+        .await
+        .is_err());
+    assert!(fixture_gate.lock().await.operation.is_none());
     let reply = serde_json::json!({"type":"reply","request_id":end["request_id"],"result":"ok","operation_id":op,"reason":"accepted"});
     let idle_status = serde_json::json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":null,"input_active":false,"output_active":false,"reason":"connected","mode":"general"});
     for frame in [reply, idle_status] {
@@ -1141,6 +1401,53 @@ async fn open_physical_tx4_sends_only_new_epoch_pcm() {
         .await
         .unwrap()
         .unwrap();
+    server_writer.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), disconnected.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    reconnect_tx
+        .send(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (replacement, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let (replacement_reader, replacement_writer) = replacement.into_split();
+    server_reader = BufReader::new(replacement_reader);
+    server_writer = replacement_writer;
+    line.clear();
+    server_reader.read_line(&mut line).await.unwrap();
+    let hello: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let hello_reply = serde_json::json!({"type":"hello_reply","request_id":hello["request_id"],"version":3,"result":"ok","mode":"general","reason":"accepted"});
+    let idle_status = serde_json::json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":null,"input_active":false,"output_active":false,"reason":"connected","mode":"general"});
+    for frame in [hello_reply, idle_status] {
+        let mut bytes = serde_json::to_vec(&frame).unwrap();
+        bytes.push(b'\n');
+        server_writer.write_all(&bytes).await.unwrap();
+    }
+    line.clear();
+    server_reader.read_line(&mut line).await.unwrap();
+    let ready: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(ready["type"], "media_ready");
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), reconnected.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        None
+    );
+    assert!(tokio::time::timeout(
+        Duration::from_millis(100),
+        server_reader.read_line(&mut String::new())
+    )
+    .await
+    .is_err());
+    let ready_reply = serde_json::json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":null,"reason":"accepted"});
+    let mut bytes = serde_json::to_vec(&ready_reply).unwrap();
+    bytes.push(b'\n');
+    server_writer.write_all(&bytes).await.unwrap();
     handler.on_joystick_button_down(&button).unwrap();
     assert_eq!(phases.recv().await, Some(true));
     producer.callback(&[0.0]);

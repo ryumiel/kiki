@@ -1,9 +1,9 @@
 //! Private, keyless input fixture; it is never installed by RuntimeWiring.
 use super::PttEvent;
 use crate::audio::capture::{TaggedBatch, TaggedDrain, TaggedProducer};
-use crate::ptt::handler::TestEdge;
+use crate::ptt::handler::{TestEdge, TestPressSnapshot};
 use crate::ptt::{PttHandler, PttTxSlot};
-use crate::runtime::rio_v3_attachment::{Attachment, Press};
+use crate::runtime::rio_v3_attachment::{Attachment, Framed, Press};
 use kiki_speech::{
     AudioChunk, RecipientClass, RecognitionOutcome, RecognizerBackend, SessionConfig,
 };
@@ -72,30 +72,42 @@ impl PeerInput {
     }
 }
 
-struct Sink;
+#[derive(Default)]
+pub(crate) struct Sink {
+    terminal: parking_lot::Mutex<Option<crate::runtime::AudioTerminal>>,
+    samples: std::sync::atomic::AtomicU64,
+}
 impl crate::runtime::AudioPlaybackSink for Sink {
     fn begin(&self) -> Result<u64, crate::error::PlaybackError> {
+        *self.terminal.lock() = None;
+        self.samples.store(0, std::sync::atomic::Ordering::Release);
         Ok(1)
     }
-    fn write_samples(&self, _: u64, _: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    fn write_samples(&self, _: u64, bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+        self.samples.fetch_add(
+            (bytes.len() / 2) as u64,
+            std::sync::atomic::Ordering::AcqRel,
+        );
         Ok(())
     }
     fn finish(&self, _: u64) -> Result<(), crate::error::PlaybackError> {
         Ok(())
     }
-    fn abort(&self, _: u64, _: crate::runtime::AudioAbortReason) {}
+    fn abort(&self, _: u64, reason: crate::runtime::AudioAbortReason) {
+        *self.terminal.lock() = Some(crate::runtime::AudioTerminal::Aborted(reason));
+    }
     fn terminal(&self, _: u64) -> Option<crate::runtime::AudioTerminal> {
-        None
+        *self.terminal.lock()
     }
     fn release(&self, _: u64) {}
     fn progress(&self) -> u64 {
-        0
+        self.samples.load(std::sync::atomic::Ordering::Acquire)
     }
     fn pending(&self) -> u64 {
         0
     }
     fn has_output(&self, _: u64) -> bool {
-        false
+        true
     }
 }
 
@@ -112,15 +124,30 @@ pub(crate) struct InputFixture {
     pub(crate) batches: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<TaggedBatch>>>,
     pub(crate) backend: Arc<dyn RecognizerBackend>,
     pub(crate) attachment: Attachment,
+    pub(crate) sink: Arc<Sink>,
     pub(crate) writer: tokio::net::tcp::OwnedWriteHalf,
     pub(crate) peer: Option<PeerInput>,
     pub(crate) end_rx: Option<Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<()>>>>,
+    pub(crate) drain_rx: Option<Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<()>>>>,
+    pub(crate) output_notice: Option<tokio::sync::mpsc::Sender<()>>,
+    pub(crate) playback_done: Option<tokio::sync::oneshot::Sender<()>>,
+    pub(crate) reconnect_rx:
+        Option<Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<std::net::SocketAddr>>>>,
+    pub(crate) reconnect_notice: Option<tokio::sync::mpsc::Sender<Option<String>>>,
+    pub(crate) disconnect_notice: Option<tokio::sync::mpsc::Sender<()>>,
     pub(crate) idle: Option<tokio::sync::oneshot::Sender<()>>,
     pub(crate) opened: Option<tokio::sync::oneshot::Sender<String>>,
     pub(crate) operation: Option<String>,
+    pub(crate) accepted_operation: Arc<parking_lot::Mutex<Option<Option<String>>>>,
+    pub(crate) owner_handler: Option<Arc<PttHandler>>,
     pub(crate) active_v3: Option<Press>,
+    pub(crate) wire_presses: Vec<(String, u32, Vec<Press>)>,
     pub(crate) direct_drain: Option<TaggedDrain>,
     pub(crate) direct_released: bool,
+    pub(crate) deferred_press: Option<TestEdge>,
+    pub(crate) deferred_release: Option<TestEdge>,
+    pub(crate) deferred_peer: std::collections::VecDeque<serde_json::Value>,
+    pub(crate) pending_direct_edge: Option<u64>,
     pub(crate) finish_deadline: Option<tokio::time::Instant>,
     pub(crate) drained: Option<tokio::sync::mpsc::Sender<u64>>,
     pub(crate) radio_context: Option<RadioSnapshot>,
@@ -142,6 +169,51 @@ pub(crate) struct InputFixture {
     pub(crate) recognition_task: Option<tokio::task::JoinHandle<()>>,
 }
 
+pub(super) async fn install_acceptance(ctx: &super::PttEventLoopContext) {
+    let Some(fixture) = &ctx.fixture_input else {
+        return;
+    };
+    let mut fixture = fixture.lock().await;
+    fixture.owner_handler = Some(ctx.ptt_handler.clone());
+    let producer = fixture.producer.clone();
+    let operation = fixture.accepted_operation.clone();
+    let world = ctx.world_model.clone();
+    install_acceptance_owner(&ctx.ptt_handler, producer, operation, world);
+}
+
+fn install_acceptance_owner(
+    handler: &PttHandler,
+    producer: Arc<TaggedProducer>,
+    operation: Arc<parking_lot::Mutex<Option<Option<String>>>>,
+    world: Arc<tokio::sync::RwLock<kiki_api::world_model::WorldModel>>,
+) {
+    handler.test_install_observer(Box::new(move |edge| {
+        if edge.release || edge.forced {
+            producer.set_epoch(0);
+            return;
+        }
+        producer.set_epoch(edge.id);
+        let Some(operation) = operation.try_lock() else {
+            return;
+        };
+        let context = if edge.slot == PttTxSlot::TX4 {
+            super::context::resolve_press_context_from_model(edge.slot, None)
+        } else {
+            let Ok(world) = world.try_read() else {
+                return;
+            };
+            super::context::resolve_press_context_from_model(edge.slot, Some(&world))
+        };
+        let Some(operation) = operation.as_ref() else {
+            return;
+        };
+        edge.snapshot = Some(TestPressSnapshot {
+            operation: operation.clone(),
+            context,
+        });
+    }));
+}
+
 type SharedReceiver<T> = Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<T>>>;
 
 pub(super) struct SelectSources {
@@ -149,6 +221,8 @@ pub(super) struct SelectSources {
     pub(super) batches: Option<SharedReceiver<TaggedBatch>>,
     pub(super) deadline: Option<tokio::time::Instant>,
     pub(super) end: Option<SharedReceiver<()>>,
+    pub(super) drain: Option<SharedReceiver<()>>,
+    pub(super) reconnect: Option<SharedReceiver<std::net::SocketAddr>>,
     pub(super) recognition: SharedReceiver<(u64, u64, bool)>,
 }
 
@@ -164,6 +238,99 @@ impl Drop for InputFixture {
 }
 
 impl InputFixture {
+    async fn retire_peer(&mut self) {
+        let had_peer = self.peer.is_some();
+        self.deferred_press = None;
+        self.deferred_release = None;
+        self.deferred_peer.clear();
+        self.pending_direct_edge = None;
+        self.peer = None;
+        self.attachment.detach(self.sink.as_ref());
+        self.operation = None;
+        *self.accepted_operation.lock() = None;
+        self.lifecycle = self.lifecycle.wrapping_add(1);
+        self.start_authority = None;
+        if let Some(task) = self.recognition_task.take() {
+            task.abort();
+        }
+        self.pending_fallback = None;
+        self.radio_context = None;
+        self.active_v3 = None;
+        self.wire_presses.clear();
+        self.direct_drain = None;
+        self.finish_deadline = None;
+        self.request_kinds.clear();
+        self.fallback_ids.clear();
+        if self
+            .press
+            .as_ref()
+            .is_none_or(|press| press.slot == PttTxSlot::TX4)
+        {
+            self.press = None;
+        }
+        self.producer.set_epoch(0);
+        let _ = self.writer.shutdown().await;
+        if had_peer {
+            if let Some(notice) = &self.disconnect_notice {
+                let _ = notice.try_send(());
+            }
+        }
+    }
+    fn register_press(&mut self, press: &Press) -> bool {
+        let Some((operation, id)) = self.attachment.pending_identity() else {
+            return false;
+        };
+        if let Some((_, _, presses)) = self
+            .wire_presses
+            .iter_mut()
+            .find(|(op, n, _)| *op == operation && *n == id)
+        {
+            if presses.len() >= 64 {
+                self.attachment.cancel(press);
+                return false;
+            }
+            presses.push(press.clone());
+        } else {
+            if self.wire_presses.len() >= 64 {
+                self.attachment.cancel(press);
+                return false;
+            }
+            self.wire_presses.push((operation, id, vec![press.clone()]));
+        }
+        true
+    }
+    fn fence_invalid(&mut self) {
+        let mut index = 0;
+        while index < self.wire_presses.len() {
+            let invalid = self.wire_presses[index].2.iter().any(|press| {
+                self.owner_handler
+                    .as_ref()
+                    .is_some_and(|handler| handler.test_edge_invalid(press.edge))
+                    || self.producer.invalid(press.edge)
+            });
+            if invalid {
+                let (operation, id, presses) = self.wire_presses.remove(index);
+                if let Some(press) = presses.last() {
+                    self.attachment.cancel(press);
+                }
+                self.attachment.retire_queued(&operation, id);
+                if self.active_v3.as_ref().is_some_and(|p| presses.contains(p)) {
+                    self.active_v3 = None;
+                    self.direct_drain = None;
+                    self.finish_deadline = None;
+                }
+            } else {
+                index += 1;
+            }
+        }
+    }
+    pub(crate) fn accepted_context(&self) -> Option<super::context::PttPressContext> {
+        self.press
+            .as_ref()?
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.context.clone())
+    }
     pub(crate) fn start_local_capture(&mut self, ctx: &super::PttEventLoopContext) {
         let capture = ctx.audio_capture.clone();
         let speech = ctx.speech_handle.clone();
@@ -195,7 +362,11 @@ impl InputFixture {
         }
     }
     async fn flush(&mut self) -> bool {
-        for frame in self.attachment.take_outgoing() {
+        loop {
+            self.fence_invalid();
+            let Some(frame) = self.attachment.pop_outgoing() else {
+                break;
+            };
             if frame["type"] == "utterance_start"
                 && frame["context"].get("recipient_class").is_some()
             {
@@ -205,7 +376,7 @@ impl InputFixture {
             }
             if let Some(request) = frame["request_id"].as_u64() {
                 if self.request_kinds.len() >= 64 {
-                    self.attachment.detach(&Sink);
+                    self.attachment.detach(self.sink.as_ref());
                     self.operation = None;
                     return false;
                 }
@@ -225,7 +396,16 @@ impl InputFixture {
             };
             line.push(b'\n');
             if self.writer.write_all(&line).await.is_err() {
+                self.retire_peer().await;
                 return false;
+            }
+            if matches!(
+                frame["type"].as_str(),
+                Some("utterance_end" | "input_abort")
+            ) {
+                self.wire_presses.retain(|(op, id, _)| {
+                    !(frame["operation_id"] == *op && frame["utterance_id"] == *id)
+                });
             }
         }
         true
@@ -236,10 +416,16 @@ impl InputFixture {
             batches: self.direct_drain.as_ref().map(|_| self.batches.clone()),
             deadline: self.finish_deadline,
             end: self.end_rx.clone(),
+            drain: self.drain_rx.clone(),
+            reconnect: self.reconnect_rx.clone(),
             recognition: self.start_mailbox.rx.clone(),
         }
     }
     pub(crate) async fn end(&mut self) {
+        self.deferred_press = None;
+        self.deferred_release = None;
+        self.deferred_peer.clear();
+        self.pending_direct_edge = None;
         self.lifecycle = self.lifecycle.wrapping_add(1);
         self.start_authority = None;
         if self
@@ -253,11 +439,59 @@ impl InputFixture {
         self.pending_fallback = None;
         self.fallback_ids.clear();
         self.active_v3 = None;
+        self.wire_presses.clear();
         self.direct_drain = None;
         self.finish_deadline = None;
-        self.attachment.end(&Sink);
+        self.attachment.end(self.sink.as_ref());
         self.operation = None;
+        *self.accepted_operation.lock() = None;
         self.flush().await;
+    }
+    pub(crate) async fn observe_device_drain(&mut self) {
+        let Some(fact) = self.attachment.output_drain_fact() else {
+            return;
+        };
+        *self.sink.terminal.lock() = Some(crate::runtime::AudioTerminal::Drained);
+        if self.attachment.observe_drain(self.sink.as_ref(), &fact) {
+            self.flush().await;
+        }
+    }
+    pub(crate) async fn reconnect(&mut self, address: std::net::SocketAddr) {
+        let reconnect = async {
+            let mut framed = Framed::connect(address).await?;
+            framed
+                .send(&serde_json::json!({"type":"hello","request_id":2000000000,"version":3}))
+                .await?;
+            framed
+                .settle_reconnect(&mut self.attachment, self.sink.as_ref())
+                .await?;
+            framed
+                .send(
+                    &serde_json::json!({"type":"media_ready","request_id":2000000001,"ready":true}),
+                )
+                .await?;
+            Ok::<_, std::io::Error>(framed)
+        };
+        let Ok(Ok(framed)) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), reconnect).await
+        else {
+            return;
+        };
+        let (reader, writer) = framed.into_parts();
+        self.writer = writer;
+        self.peer = Some(PeerInput::new(reader));
+        self.operation = self.attachment.operation().map(str::to_string);
+        *self.accepted_operation.lock() = match &self.operation {
+            Some(operation) => Some(Some(operation.clone())),
+            None if self.attachment.accepts_start() => Some(None),
+            None => None,
+        };
+        if !self.flush().await {
+            return;
+        }
+        if let Some(notice) = &self.reconnect_notice {
+            let _ = notice.try_send(self.operation.clone());
+        }
     }
     pub(crate) async fn on_finish_timeout(&mut self) {
         self.finish_deadline = None;
@@ -295,10 +529,17 @@ impl InputFixture {
                 self.attachment.capture(&press, &ready);
             }
             if finished {
-                if self.direct_released {
+                let accepted_up = self.direct_released
+                    || self
+                        .owner_handler
+                        .as_ref()
+                        .is_some_and(|handler| handler.test_edge_released(press.edge));
+                if accepted_up {
                     if let Some(tail) = tail {
                         self.attachment.capture(&press, &tail);
                         self.attachment.release(&press);
+                        self.pending_direct_edge =
+                            self.attachment.pending_admission().then_some(press.edge);
                     } else {
                         self.attachment.cancel(&press);
                     }
@@ -311,39 +552,103 @@ impl InputFixture {
                 if let Some(drained) = &self.drained {
                     let _ = drained.send(press.edge).await;
                 }
+                if let Some(next) = self.deferred_press.take() {
+                    self.begin_direct(next).await;
+                    if let Some(release) = self.deferred_release.take() {
+                        let matched = self.press.as_ref().is_some_and(|down| {
+                            down.id == release.id && down.button == release.button
+                        }) && release.release
+                            && !release.forced;
+                        self.press = None;
+                        if matched && self.direct_drain.is_some() {
+                            self.direct_released = true;
+                            self.finish_deadline = Some(
+                                tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+                            );
+                        } else if let Some(active) = self.active_v3.take() {
+                            self.attachment.cancel(&active);
+                            self.direct_drain = None;
+                        }
+                    }
+                }
             }
         }
         self.flush().await;
+        self.replay_peer().await;
     }
     pub(crate) async fn on_peer(&mut self, value: Option<serde_json::Value>) {
         let Some(value) = value else {
-            self.peer = None;
-            self.lifecycle = self.lifecycle.wrapping_add(1);
-            self.start_authority = None;
-            self.attachment.detach(&Sink);
-            self.operation = None;
-            self.active_v3 = None;
-            self.direct_drain = None;
-            self.finish_deadline = None;
-            self.producer.set_epoch(0);
+            self.retire_peer().await;
             return;
         };
-        if self.attachment.receive(&Sink, 1, &value).is_err() {
-            self.operation = None;
-            self.active_v3 = None;
-            self.direct_drain = None;
-            self.finish_deadline = None;
+        let admission = value["request_id"]
+            .as_u64()
+            .and_then(|id| self.request_kinds.get(&id))
+            .is_some_and(|kind| kind == "utterance_start");
+        if value["type"] == "reply" && admission && self.waits_for_accepted_edge() {
+            if self.deferred_peer.len() >= 64 {
+                self.retire_peer().await;
+            } else {
+                self.deferred_peer.push_back(value);
+            }
             return;
         }
+        self.apply_peer(value).await;
+    }
+    fn waits_for_accepted_edge(&self) -> bool {
+        let Some(handler) = &self.owner_handler else {
+            return false;
+        };
+        let previous = self
+            .active_v3
+            .as_ref()
+            .map(|press| press.edge)
+            .or(self.pending_direct_edge);
+        previous.is_some_and(|edge| handler.test_latest_edge() > edge)
+    }
+    async fn replay_peer(&mut self) {
+        if self.waits_for_accepted_edge() {
+            return;
+        }
+        while let Some(frame) = self.deferred_peer.pop_front() {
+            self.apply_peer(frame).await;
+        }
+    }
+    async fn apply_peer(&mut self, value: serde_json::Value) {
+        self.fence_invalid();
+        let generation = self.attachment.generation();
+        if self
+            .attachment
+            .receive(self.sink.as_ref(), generation, &value)
+            .is_err()
+        {
+            self.retire_peer().await;
+            return;
+        }
+        if value["type"] == "output_done" {
+            if let Some(notice) = &self.output_notice {
+                let _ = notice.try_send(());
+            }
+        }
         if value["type"] == "status" {
-            let operation = value["operation_id"].as_str().map(str::to_string);
+            let operation = self.attachment.operation().map(str::to_string);
             if self.operation != operation {
                 self.fallback_ids.clear();
                 self.lifecycle = self.lifecycle.wrapping_add(1);
                 self.start_authority = None;
             }
             self.operation = operation;
-            if self.operation.is_none() {
+            if value["reason"] == "playback_progress" && value["output_active"] == false {
+                if let Some(done) = self.playback_done.take() {
+                    let _ = done.send(());
+                }
+            }
+            *self.accepted_operation.lock() = match &self.operation {
+                Some(operation) => Some(Some(operation.clone())),
+                None if self.attachment.accepts_start() => Some(None),
+                None => None,
+            };
+            if self.attachment.accepts_start() {
                 if let Some(idle) = self.idle.take() {
                     let _ = idle.send(());
                 }
@@ -357,6 +662,9 @@ impl InputFixture {
                 .as_u64()
                 .and_then(|id| self.request_kinds.remove(&id))
             {
+                if kind == "utterance_start" || kind == "utterance_end" {
+                    self.pending_direct_edge = None;
+                }
                 if kind == "utterance_start" && value["result"] != "ok" {
                     self.fallback_ids.clear();
                 }
@@ -389,8 +697,40 @@ impl InputFixture {
             && self.press.is_none()
             && handler.test_admit_idle_start(edge, || self.attachment.start())
         {
+            *self.accepted_operation.lock() = None;
             self.flush().await;
         }
+    }
+    async fn begin_direct(&mut self, edge: TestEdge) {
+        let eligible = self
+            .owner_handler
+            .as_ref()
+            .is_none_or(|handler| !handler.test_edge_invalid(edge.id))
+            && !self.producer.invalid(edge.id);
+        if let Some(operation) = edge
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.operation.clone())
+            .filter(|operation| eligible && Some(operation) == self.operation.as_ref())
+        {
+            let press = Press {
+                control: format!("{:?}", edge.button),
+                edge: edge.id,
+                generation: self.attachment.generation(),
+                operation,
+                context: serde_json::json!({"ptt_channel":{"channel":"TX4","radio_name":null,"frequency_mhz":null,"recipient":null,"recipient_type":"SystemAgent","recipient_category":null}}),
+            };
+            if self.attachment.press(press.clone()) && self.register_press(&press) {
+                self.active_v3 = Some(press.clone());
+                if !self.flush().await {
+                    return;
+                }
+                self.direct_drain = Some(TaggedDrain::new(edge.id, 24_000, 1));
+                self.direct_released = false;
+            }
+        }
+        self.pending_direct_edge = None;
+        self.press = Some(edge);
     }
     pub(crate) async fn handle(
         &mut self,
@@ -402,61 +742,65 @@ impl InputFixture {
             PttEvent::Pressed(slot) | PttEvent::Released(slot) => *slot,
         };
         let radio = slot != PttTxSlot::TX4;
-        if handler.test_edges_lost() {
-            self.producer.set_epoch(0);
-            self.press = None;
-            self.pending_fallback = None;
-            self.direct_drain = None;
-            self.finish_deadline = None;
-            if let Some(press) = self.active_v3.take() {
-                self.attachment.cancel(&press);
-                self.flush().await;
-            }
-            return !radio;
-        }
+        self.fence_invalid();
+        self.flush().await;
         let Ok(edge) = self.edges.try_recv() else {
             return true;
         };
+        if handler.test_edge_invalid(edge.id) && !edge.forced {
+            self.pending_fallback = None;
+            self.flush().await;
+            return !radio;
+        }
         match event {
             PttEvent::Pressed(_) if !edge.release && !edge.forced => {
                 self.lifecycle = self.lifecycle.wrapping_add(1);
                 self.start_authority = None;
-                self.producer.set_epoch(edge.id);
+                if !radio && self.direct_released && self.direct_drain.is_some() {
+                    if self.deferred_press.is_none() {
+                        self.deferred_press = Some(edge);
+                    } else {
+                        handler.test_retire_edge(edge.id);
+                    }
+                    let _ = self.progress.send(true).await;
+                    return true;
+                }
                 if radio {
                     self.pending_fallback = None;
-                    let context =
-                        super::context::resolve_press_context(slot, ctx.world_model.as_ref()).await;
-                    self.radio_context = Some(RadioSnapshot {
-                        operation: self.operation.clone(),
+                    self.radio_context = edge.snapshot.as_ref().map(|snapshot| RadioSnapshot {
+                        operation: snapshot.operation.clone(),
                         slot,
-                        channel: context.bridge_context,
-                        category: context.radio_ctx.and_then(|r| r.recipient_category),
+                        channel: snapshot.context.bridge_context.clone(),
+                        category: snapshot
+                            .context
+                            .radio_ctx
+                            .as_ref()
+                            .and_then(|r| r.recipient_category.clone()),
                     });
-                } else if let Some(operation) = self.operation.clone() {
-                    let press = Press {
-                        control: format!("{:?}", edge.button),
-                        edge: edge.id,
-                        generation: 1,
-                        operation,
-                        context: serde_json::json!({"ptt_channel":{"channel":"TX4","radio_name":null,"frequency_mhz":null,"recipient":null,"recipient_type":"SystemAgent","recipient_category":null}}),
-                    };
-                    if self.attachment.press(press.clone()) && self.flush().await {
-                        self.active_v3 = Some(press);
-                        self.direct_drain = Some(TaggedDrain::new(edge.id, 24_000, 1));
-                        self.direct_released = false;
-                    }
+                } else {
+                    self.begin_direct(edge).await;
+                    self.replay_peer().await;
+                    let _ = self.progress.send(true).await;
+                    return true;
                 }
                 self.press = Some(edge);
                 let _ = self.progress.send(true).await;
             }
             PttEvent::Released(_) => {
-                self.producer.set_epoch(0);
                 let _ = self.progress.send(false).await;
+                if !radio && self.deferred_press.is_some() {
+                    if self.deferred_release.is_none() {
+                        self.deferred_release = Some(edge);
+                    } else {
+                        handler.test_retire_edge(edge.id);
+                    }
+                    return true;
+                }
                 let Some(press) = self.press.take() else {
                     return true;
                 };
                 if !radio && self.operation.is_some() {
-                    if handler.test_edges_lost()
+                    if handler.test_edge_invalid(press.id)
                         || edge.forced
                         || !edge.release
                         || press.id != edge.id
@@ -507,7 +851,7 @@ impl InputFixture {
                             samples = Some(pcm);
                         }
                     }
-                    if !handler.test_edges_lost()
+                    if !handler.test_edge_invalid(press.id)
                         && !edge.forced
                         && edge.release
                         && press.id == edge.id
@@ -535,7 +879,7 @@ impl InputFixture {
                                         press.button, snapshot.slot, channel
                                     ),
                                     edge: press.id,
-                                    generation: 1,
+                                    generation: self.attachment.generation(),
                                     operation,
                                     context: serde_json::json!({"recipient_class":category}),
                                 },
@@ -567,7 +911,12 @@ impl InputFixture {
                         }
                     }
                     self.flush().await;
-                } else if self.operation.is_none() {
+                } else if self.operation.is_none()
+                    && press
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|snapshot| snapshot.operation.is_none())
+                {
                     if let Some(task) = self.recognition_task.take() {
                         task.abort();
                     }
@@ -655,6 +1004,7 @@ impl InputFixture {
                 admitted = self.attachment.press(press.clone());
             })
             || !admitted
+            || !self.register_press(&press)
             || !self.flush().await
         {
             return;
@@ -674,7 +1024,7 @@ pub(super) async fn idle_start(
     confidence: f32,
     attachment: &mut Attachment,
 ) -> bool {
-    if handler.test_edges_lost()
+    if handler.test_edge_invalid(press.id)
         || press.slot != PttTxSlot::TX4
         || press.release
         || press.forced
@@ -743,6 +1093,60 @@ mod tests {
     use super::super::test_support::ExactStartBackend;
     use super::*;
     use crate::ptt::{JoystickButton, PttBinding};
+
+    #[tokio::test]
+    async fn accepted_press_retains_route_and_epoch_before_delayed_dispatch() {
+        let (ctx, _) = super::super::test_support::make_test_context();
+        super::super::test_support::setup_comms_for_jester(&ctx).await;
+        let edges = ctx.ptt_handler.test_edge_receiver();
+        let button = JoystickButton {
+            device_uuid: Some("fixture".into()),
+            device_name: "fixture".into(),
+            button_code: 1,
+        };
+        ctx.ptt_handler.set_binding(
+            PttTxSlot::TX1,
+            Some(PttBinding {
+                button: button.clone(),
+                display_name: "radio".into(),
+            }),
+        );
+        let (producer, mut batches) = TaggedProducer::new(8);
+        let producer = Arc::new(producer);
+        let operation = Arc::new(parking_lot::Mutex::new(Some(Some(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        ))));
+        install_acceptance_owner(
+            &ctx.ptt_handler,
+            producer.clone(),
+            operation.clone(),
+            ctx.world_model.clone(),
+        );
+        ctx.ptt_handler.on_joystick_button_down(&button).unwrap();
+        producer.callback(&[0.0]);
+        producer.callback(&vec![0.4; 480]);
+        ctx.ptt_handler.on_joystick_button_up(&button);
+        ctx.world_model.write().await.comms.as_mut().unwrap().radios[0].frequency_mhz = 305.0;
+        *operation.lock() = Some(Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()));
+        producer.callback(&vec![0.9; 480]);
+        let press = edges.try_recv().unwrap();
+        let release = edges.try_recv().unwrap();
+        let snapshot = press.snapshot.unwrap();
+        assert_eq!(
+            snapshot.operation.as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert_eq!(snapshot.context.bridge_context.frequency_mhz, Some(251.0));
+        assert_eq!(release.id, press.id);
+        let mut drain = TaggedDrain::new(press.id, 24_000, 1);
+        let mut captured = None;
+        while let Ok(batch) = batches.try_recv() {
+            if let Some(samples) = drain.push(batch) {
+                captured = Some(samples);
+            }
+        }
+        assert_eq!(captured.unwrap(), vec![(0.4_f32 * 32767.0) as i16; 480]);
+    }
 
     #[tokio::test]
     async fn silence_never_starts_even_if_backend_claims_a_match() {

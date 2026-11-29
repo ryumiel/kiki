@@ -3,6 +3,7 @@ use kiki_api::world_model::{ActiveTx, RadioContext, WorldModel};
 use super::super::channel::{PttChannelContext, RecipientType};
 use super::super::PttTxSlot;
 
+#[derive(Clone)]
 pub(crate) struct PttPressContext {
     pub(crate) binding: Option<kiki_core::mission_context::Binding>,
     pub(crate) bridge_context: PttChannelContext,
@@ -33,6 +34,17 @@ pub(crate) async fn resolve_press_context(
     channel: PttTxSlot,
     world_model: &tokio::sync::RwLock<WorldModel>,
 ) -> PttPressContext {
+    if channel == PttTxSlot::TX4 {
+        return resolve_press_context_from_model(channel, None);
+    }
+    let model = world_model.read().await;
+    resolve_press_context_from_model(channel, Some(&model))
+}
+
+pub(super) fn resolve_press_context_from_model(
+    channel: PttTxSlot,
+    model: Option<&WorldModel>,
+) -> PttPressContext {
     let (bridge_context, radio_ctx, binding) = match channel {
         PttTxSlot::TX1 | PttTxSlot::TX2 | PttTxSlot::TX3 => {
             let (slot_name, positional_index) = match channel {
@@ -41,16 +53,14 @@ pub(crate) async fn resolve_press_context(
                 PttTxSlot::TX3 => ("tx3", 2),
                 _ => unreachable!(),
             };
-            let (rctx, binding) = {
-                let model = world_model.read().await;
-                (
-                    resolve_radio_ctx_for_slot(slot_name, positional_index, &model),
-                    model
-                        .context
-                        .player_available()
-                        .then(|| model.context.lifecycle.binding()),
-                )
-            };
+            let model = model.expect("radio context requires a world snapshot");
+            let (rctx, binding) = (
+                resolve_radio_ctx_for_slot(slot_name, positional_index, model),
+                model
+                    .context
+                    .player_available()
+                    .then(|| model.context.lifecycle.binding()),
+            );
             let bridge_ctx = PttChannelContext {
                 channel,
                 radio_name: rctx.radio_name.clone(),

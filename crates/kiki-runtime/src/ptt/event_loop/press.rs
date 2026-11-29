@@ -140,6 +140,17 @@ pub(crate) async fn handle_pressed(
         );
     }
 
+    #[cfg(all(test, feature = "audio-hardware"))]
+    let snapshot = match &ctx.fixture_input {
+        Some(fixture) => fixture.lock().await.accepted_context(),
+        None => None,
+    };
+    #[cfg(all(test, feature = "audio-hardware"))]
+    let press_context = match snapshot {
+        Some(snapshot) => snapshot,
+        None => resolve_press_context(channel, ctx.world_model.as_ref()).await,
+    };
+    #[cfg(not(all(test, feature = "audio-hardware")))]
     let press_context = resolve_press_context(channel, ctx.world_model.as_ref()).await;
     let bridge_context = press_context.bridge_context;
     let radio_ctx = press_context.radio_ctx;

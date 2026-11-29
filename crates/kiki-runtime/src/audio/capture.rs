@@ -516,6 +516,7 @@ pub(crate) struct TaggedProducer {
     sender: mpsc::Sender<TaggedBatch>,
     desired: std::sync::atomic::AtomicU64,
     state: Mutex<(u64, u64, bool)>,
+    invalid_epochs: [std::sync::atomic::AtomicU64; 64],
 }
 
 #[cfg(test)]
@@ -611,6 +612,14 @@ impl TaggedDrain {
 
 #[cfg(test)]
 impl TaggedProducer {
+    pub(crate) fn invalid(&self, epoch: u64) -> bool {
+        epoch != 0 && self.invalid_epochs[epoch as usize % 64].load(Ordering::Acquire) >= epoch
+    }
+    fn invalidate(&self, epoch: u64) {
+        if epoch != 0 {
+            self.invalid_epochs[epoch as usize % 64].fetch_max(epoch, Ordering::AcqRel);
+        }
+    }
     pub(crate) fn new(capacity: usize) -> (Self, mpsc::Receiver<TaggedBatch>) {
         let (sender, receiver) = mpsc::channel(capacity);
         (
@@ -618,6 +627,7 @@ impl TaggedProducer {
                 sender,
                 desired: std::sync::atomic::AtomicU64::new(0),
                 state: Mutex::new((0, 0, false)),
+                invalid_epochs: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             },
             receiver,
         )
@@ -634,12 +644,14 @@ impl TaggedProducer {
         let mut state = self.state.lock();
         if data.len() > 12_000 {
             *state = (before, 0, true);
+            self.invalidate(before);
             return;
         }
         let samples = data.to_vec();
         let after = self.desired.load(Ordering::Acquire);
         if before != after {
             state.2 = true;
+            self.invalidate(before);
             return;
         }
         if state.0 != after {
@@ -650,13 +662,16 @@ impl TaggedProducer {
                     .is_err()
             {
                 state.2 = true;
+                self.invalidate(state.0);
             }
             *state = (after, 0, false);
             if self.sender.try_send(TaggedBatch::Boundary(after)).is_err() {
                 state.2 = true;
+                self.invalidate(after);
             }
             if self.desired.load(Ordering::Acquire) != after {
                 state.2 = true;
+                self.invalidate(after);
             }
             return;
         }
@@ -667,11 +682,13 @@ impl TaggedProducer {
                 .is_err()
             {
                 state.2 = true;
+                self.invalidate(after);
             }
             state.1 += 1;
         }
         if self.desired.load(Ordering::Acquire) != after {
             state.2 = true;
+            self.invalidate(after);
         }
     }
 }
@@ -702,6 +719,16 @@ mod tagged_producer_tests {
         producer.callback(&[0.2]);
         producer.callback(&[0.3]);
         assert!(!producer.valid(7));
+    }
+
+    #[test]
+    fn overflow_is_visible_before_release_boundary() {
+        let (producer, _receiver) = TaggedProducer::new(1);
+        producer.set_epoch(7);
+        producer.callback(&[0.0]);
+        producer.callback(&[0.5]);
+        assert!(producer.invalid(7));
+        assert!(!producer.invalid(8));
     }
 
     #[test]

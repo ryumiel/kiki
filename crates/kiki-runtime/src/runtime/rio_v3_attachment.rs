@@ -148,6 +148,25 @@ pub(crate) struct Attachment {
 }
 
 impl Attachment {
+    #[cfg(feature = "audio-hardware")]
+    pub(crate) fn operation(&self) -> Option<&str> {
+        self.operation.as_deref()
+    }
+    #[cfg(feature = "audio-hardware")]
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+    #[cfg(feature = "audio-hardware")]
+    pub(crate) fn accepts_start(&self) -> bool {
+        self.operation.is_none() && !self.starting && !self.ending
+    }
+    #[cfg(feature = "audio-hardware")]
+    pub(crate) fn pending_admission(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|capture| !capture.admitted && !capture.discarded)
+    }
+    #[cfg(feature = "audio-hardware")]
     pub(crate) fn after_handshake(generation: u64) -> Self {
         let mut attachment = Self::new(generation);
         attachment.next_request = 3;
@@ -459,6 +478,35 @@ impl Attachment {
         self.assigned_start_operation = None;
         self.ending = false;
     }
+    #[cfg(all(test, feature = "audio-hardware"))]
+    pub(crate) fn pending_identity(&self) -> Option<(String, u32)> {
+        self.pending.as_ref().map(|p| (p.operation.clone(), p.id))
+    }
+    #[cfg(test)]
+    pub(crate) fn pop_outgoing(&mut self) -> Option<Value> {
+        if self.outgoing.is_empty() {
+            None
+        } else {
+            Some(self.outgoing.remove(0))
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn retire_queued(&mut self, operation: &str, id: u32) {
+        let end = self.outgoing.iter().any(|m| {
+            m["operation_id"] == operation
+                && m["utterance_id"] == id
+                && m["type"] == "utterance_end"
+        });
+        self.outgoing.retain(|m| {
+            !(m["operation_id"] == operation
+                && m["utterance_id"] == id
+                && matches!(m["type"].as_str(), Some("input_audio" | "utterance_end")))
+        });
+        if end {
+            let request = self.request();
+            self.outgoing.push(json!({"type":"input_abort", "request_id":request, "operation_id":operation, "utterance_id":id}));
+        }
+    }
     pub(crate) fn take_outgoing(&mut self) -> Vec<Value> {
         std::mem::take(&mut self.outgoing)
     }
@@ -560,6 +608,25 @@ mod admission_tests {
     }
 
     #[test]
+    fn retirement_between_frames_fences_unsent_media_and_end() {
+        let mut a = open();
+        let p = press("one");
+        assert!(a.press(p.clone()));
+        let start = a.pop_outgoing().unwrap();
+        let id = start["utterance_id"].as_u64().unwrap() as u32;
+        a.reply(start["request_id"].as_u64().unwrap() as u32, true);
+        a.capture(&p, &vec![7; MAX_FRAME_SAMPLES + 1]);
+        a.release(&p);
+        assert_eq!(a.pop_outgoing().unwrap()["type"], "input_audio");
+        a.retire_queued(&p.operation, id);
+        let remaining = a.take_outgoing();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0]["type"], "input_abort");
+        assert_eq!(remaining[0]["operation_id"], p.operation);
+        assert_eq!(remaining[0]["utterance_id"], id);
+    }
+
+    #[test]
     fn cancellation_of_unsent_start_does_not_abort() {
         let mut a = open();
         let p = press("one");
@@ -614,13 +681,13 @@ mod admission_tests {
     }
 }
 
-pub(super) struct Framed {
+pub(crate) struct Framed {
     reader: tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>,
     writer: tokio::net::tcp::OwnedWriteHalf,
     incoming: Vec<u8>,
 }
 impl Framed {
-    pub(super) async fn connect(addr: std::net::SocketAddr) -> std::io::Result<Self> {
+    pub(crate) async fn connect(addr: std::net::SocketAddr) -> std::io::Result<Self> {
         let stream = tokio::net::TcpStream::connect(addr).await?;
         Ok(Self::from_stream(stream))
     }
@@ -632,7 +699,7 @@ impl Framed {
             incoming: Vec::new(),
         }
     }
-    pub(super) async fn send(&mut self, value: &Value) -> std::io::Result<()> {
+    pub(crate) async fn send(&mut self, value: &Value) -> std::io::Result<()> {
         use tokio::io::AsyncWriteExt;
         let mut bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
         bytes.push(b'\n');
@@ -640,6 +707,15 @@ impl Framed {
             return Err(std::io::Error::other("line too large"));
         }
         self.writer.write_all(&bytes).await
+    }
+    #[cfg(feature = "audio-hardware")]
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>,
+        tokio::net::tcp::OwnedWriteHalf,
+    ) {
+        (self.reader, self.writer)
     }
     async fn read(&mut self) -> std::io::Result<Value> {
         use tokio::io::AsyncBufReadExt;
@@ -1029,7 +1105,7 @@ mod transport_tests {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct DeviceDrain {
+pub(crate) struct DeviceDrain {
     pub generation: u64,
     pub operation: String,
     pub output_id: u32,
@@ -1047,6 +1123,15 @@ struct Output {
     report_interruption: bool,
 }
 impl Attachment {
+    #[cfg(feature = "audio-hardware")]
+    pub(crate) fn output_drain_fact(&self) -> Option<DeviceDrain> {
+        self.output.as_ref().map(|output| DeviceDrain {
+            generation: output.generation,
+            operation: output.operation.clone(),
+            output_id: output.id,
+            owner: output.owner,
+        })
+    }
     pub(super) fn output_audio(
         &mut self,
         sink: &dyn super::AudioPlaybackSink,
@@ -1170,7 +1255,7 @@ impl Attachment {
         }
         true
     }
-    pub(super) fn observe_drain(
+    pub(crate) fn observe_drain(
         &mut self,
         sink: &dyn super::AudioPlaybackSink,
         fact: &DeviceDrain,
@@ -1552,7 +1637,7 @@ pub(super) async fn owner_write_next<W: tokio::io::AsyncWrite + Unpin>(
 
 impl Framed {
     /// Settle reconnect only from the first authoritative status; never replay old frames.
-    pub(super) async fn settle_reconnect(
+    pub(crate) async fn settle_reconnect(
         &mut self,
         attachment: &mut Attachment,
         sink: &dyn super::AudioPlaybackSink,

@@ -21,6 +21,18 @@ pub(crate) struct TestEdge {
     pub(crate) id: u64,
     pub(crate) release: bool,
     pub(crate) forced: bool,
+    #[cfg(feature = "audio-hardware")]
+    pub(crate) snapshot: Option<TestPressSnapshot>,
+}
+
+#[cfg(test)]
+type TestObserver = Box<dyn Fn(&mut TestEdge) + Send + Sync>;
+
+#[cfg(all(test, feature = "audio-hardware"))]
+#[derive(Clone)]
+pub(crate) struct TestPressSnapshot {
+    pub(crate) operation: Option<String>,
+    pub(crate) context: super::event_loop::context::PttPressContext,
 }
 
 /// Serializable snapshot of the PTT subsystem state.
@@ -64,13 +76,23 @@ pub struct PttHandler {
     #[cfg(test)]
     test_edges: Mutex<Option<std::sync::mpsc::SyncSender<TestEdge>>>,
     #[cfg(test)]
+    test_observer: Mutex<Option<TestObserver>>,
+    #[cfg(test)]
     test_edges_lost: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    test_invalid_edges: [std::sync::atomic::AtomicU64; 64],
+    #[cfg(test)]
+    test_released_edges: [std::sync::atomic::AtomicU64; 64],
     #[cfg(test)]
     activation_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[allow(clippy::new_without_default)]
 impl PttHandler {
+    #[cfg(test)]
+    pub(crate) fn test_install_observer(&self, observer: TestObserver) {
+        *self.test_observer.lock() = Some(observer);
+    }
     #[cfg(test)]
     pub(crate) fn test_edge_receiver(&self) -> std::sync::mpsc::Receiver<TestEdge> {
         let (sender, receiver) = std::sync::mpsc::sync_channel(8);
@@ -84,10 +106,54 @@ impl PttHandler {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
+    #[cfg(all(test, feature = "audio-hardware"))]
+    pub(crate) fn test_latest_edge(&self) -> u64 {
+        self.state.lock().next_edge
+    }
+
+    #[cfg(all(test, feature = "audio-hardware"))]
+    pub(crate) fn test_edge_released(&self, edge: u64) -> bool {
+        let _state = self.state.lock();
+        edge != 0
+            && self.test_released_edges[edge as usize % 64]
+                .load(std::sync::atomic::Ordering::Acquire)
+                == edge
+    }
+
     #[cfg(test)]
+    pub(crate) fn test_edge_invalid(&self, edge: u64) -> bool {
+        let _state = self.state.lock();
+        self.test_edge_invalid_locked(edge)
+    }
+
+    #[cfg(test)]
+    fn test_edge_invalid_locked(&self, edge: u64) -> bool {
+        edge != 0
+            && self.test_invalid_edges[edge as usize % 64]
+                .load(std::sync::atomic::Ordering::Acquire)
+                >= edge
+    }
+
+    #[cfg(test)]
+    fn test_invalidate_edge(&self, edge: u64) {
+        if edge != 0 {
+            self.test_invalid_edges[edge as usize % 64]
+                .fetch_max(edge, std::sync::atomic::Ordering::AcqRel);
+        }
+    }
+
+    #[cfg(all(test, feature = "audio-hardware"))]
+    pub(crate) fn test_retire_edge(&self, edge: u64) {
+        self.test_invalidate_edge(edge);
+    }
+
+    #[cfg(all(test, feature = "audio-hardware"))]
     pub(crate) fn test_admit_idle_start(&self, edge: u64, start: impl FnOnce()) -> bool {
         let state = self.state.lock();
-        if state.active_channel.is_some() || state.next_edge != edge || self.test_edges_lost() {
+        if state.active_channel.is_some()
+            || state.next_edge != edge
+            || self.test_edge_invalid_locked(edge)
+        {
             return false;
         }
         start();
@@ -95,9 +161,17 @@ impl PttHandler {
     }
 
     #[cfg(test)]
-    fn test_send_edge(&self, edge: TestEdge) {
+    fn test_send_edge(&self, mut edge: TestEdge) {
+        if edge.forced {
+            self.test_invalidate_edge(edge.id);
+        }
+        if let Some(observer) = self.test_observer.lock().as_ref() {
+            observer(&mut edge);
+        }
+        let id = edge.id;
         if let Some(sender) = self.test_edges.lock().as_ref() {
             if sender.try_send(edge).is_err() {
+                self.test_invalidate_edge(id);
                 self.test_edges_lost
                     .store(true, std::sync::atomic::Ordering::Release);
             }
@@ -128,7 +202,13 @@ impl PttHandler {
             #[cfg(test)]
             test_edges: Mutex::new(None),
             #[cfg(test)]
+            test_observer: Mutex::new(None),
+            #[cfg(test)]
             test_edges_lost: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            test_invalid_edges: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(test)]
+            test_released_edges: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             #[cfg(test)]
             activation_hook: Mutex::new(None),
         }
@@ -319,13 +399,21 @@ impl PttHandler {
                 id: state.next_edge,
                 release: false,
                 forced: false,
+                #[cfg(feature = "audio-hardware")]
+                snapshot: None,
             });
         }
+        #[cfg(test)]
+        let accepted_id = state.active_edge.unwrap_or(0);
+        #[cfg(not(test))]
         drop(state);
         if let Err(e) = self.event_tx.try_send(PttEvent::Pressed(channel)) {
             #[cfg(test)]
-            self.test_edges_lost
-                .store(true, std::sync::atomic::Ordering::Release);
+            {
+                self.test_edges_lost
+                    .store(true, std::sync::atomic::Ordering::Release);
+                self.test_invalidate_edge(accepted_id);
+            }
             match e {
                 tokio::sync::mpsc::error::TrySendError::Full(_) => {
                     warn!("PTT event channel full; press event dropped");
@@ -335,6 +423,8 @@ impl PttHandler {
                 }
             }
         }
+        #[cfg(test)]
+        drop(state);
         self.notify_state_change();
         (Ok(Some(channel)), false)
     }
@@ -349,22 +439,32 @@ impl PttHandler {
         }
         if let Some(channel) = state.active_channel.take() {
             #[cfg(test)]
+            let accepted_id = state.active_edge.unwrap_or(0);
+            #[cfg(test)]
             if let Some(id) = state.active_edge.take() {
+                self.test_released_edges[id as usize % 64]
+                    .store(id, std::sync::atomic::Ordering::Release);
                 self.test_send_edge(TestEdge {
                     button: button.clone(),
                     slot: channel,
                     id,
                     release: true,
                     forced: false,
+                    #[cfg(feature = "audio-hardware")]
+                    snapshot: None,
                 });
             }
             state.active_channel = None;
             state.active_button = None;
+            #[cfg(not(test))]
             drop(state);
             if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
                 #[cfg(test)]
-                self.test_edges_lost
-                    .store(true, std::sync::atomic::Ordering::Release);
+                {
+                    self.test_edges_lost
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    self.test_invalidate_edge(accepted_id);
+                }
                 match e {
                     tokio::sync::mpsc::error::TrySendError::Full(_) => {
                         warn!("PTT event channel full; release event dropped");
@@ -374,6 +474,8 @@ impl PttHandler {
                     }
                 }
             }
+            #[cfg(test)]
+            drop(state);
             self.notify_state_change();
         }
     }
@@ -417,6 +519,8 @@ impl PttHandler {
                 id,
                 release: false,
                 forced: true,
+                #[cfg(feature = "audio-hardware")]
+                snapshot: None,
             });
         }
         state.active_channel = None;
@@ -449,6 +553,8 @@ impl PttHandler {
                     id,
                     release: false,
                     forced: true,
+                    #[cfg(feature = "audio-hardware")]
+                    snapshot: None,
                 });
             }
             state.active_button = None;
@@ -523,6 +629,22 @@ mod tests {
     }
 
     #[test]
+    fn accepted_physical_edges_notify_the_owner_before_returning() {
+        let handler = PttHandler::new();
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let target = observed.clone();
+        handler.test_install_observer(Box::new(move |edge| {
+            target.lock().push((edge.id, edge.release))
+        }));
+        let button = make_button("Original", 1);
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Original", 1)));
+        handler.on_joystick_button_down(&button).unwrap();
+        assert_eq!(*observed.lock(), [(1, false)]);
+        handler.on_joystick_button_up(&button);
+        assert_eq!(*observed.lock(), [(1, false), (1, true)]);
+    }
+
+    #[test]
     fn accepted_edge_preserves_physical_identity_through_rebind() {
         let handler = PttHandler::new();
         let edges = handler.test_edge_receiver();
@@ -569,6 +691,29 @@ mod tests {
         handler.set_binding(PttTxSlot::TX1, Some(make_binding("Original", 1)));
         handler.on_joystick_button_down(&button).unwrap();
         assert!(handler.test_edges_lost());
+    }
+
+    #[tokio::test]
+    async fn lost_edge_does_not_invalidate_a_later_physical_press() {
+        let handler = PttHandler::new();
+        let _edges = handler.test_edge_receiver();
+        for _ in 0..32 {
+            handler
+                .event_tx
+                .try_send(PttEvent::Released(PttTxSlot::TX1))
+                .unwrap();
+        }
+        let button = make_button("Original", 1);
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Original", 1)));
+        handler.on_joystick_button_down(&button).unwrap();
+        handler.on_joystick_button_up(&button);
+        assert!(handler.test_edge_invalid(1));
+        let events = handler.get_event_rx();
+        let mut events = events.lock().await;
+        while events.try_recv().is_ok() {}
+        drop(events);
+        handler.on_joystick_button_down(&button).unwrap();
+        assert!(!handler.test_edge_invalid(2));
     }
 
     // ── PttTxSlot enum ──
