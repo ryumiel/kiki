@@ -551,8 +551,18 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			receipts = *snapshot
 		}
 		var h realtimeHeader
-		if kind != websocket.MessageText || json.Unmarshal(raw, &h) != nil {
+		if kind != websocket.MessageText {
 			return errRealtime
+		}
+		var malformedMediaID bool
+		if json.Unmarshal(raw, &h) != nil {
+			if !p.grok {
+				return errRealtime
+			}
+			h, malformedMediaID = malformedGrokMediaHeader(raw)
+			if !malformedMediaID {
+				return errRealtime
+			}
 		}
 		expected := p.expected.Load()
 		if p.grok {
@@ -660,7 +670,14 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			id := h.ResponseID
 			if p.grok {
 				id, err = grokResponseID(h)
-				if err != nil {
+				if malformedMediaID || err != nil {
+					// Stop a reply with a known ambiguous gap. An unrelated
+					// or already terminal response has no output to revoke.
+					if response != "" && token == expected && !grokReply.terminal &&
+						(h.ResponseID == response || h.Response.ID == response) {
+						fact = providerFact{kind: factInvalid, token: token, response: response}
+						break
+					}
 					continue
 				}
 			} else if h.Type == "response.done" {

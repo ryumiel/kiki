@@ -483,6 +483,77 @@ func TestGrokV3BlocksSuccessorUntilPrimarySettles(t *testing.T) {
 	f.provider(object{"type": "response.created", "response": object{"id": "second-reply"}})
 	p.reply(8)
 	grokPlayback(p, op, grokAudio(f, "second-reply", 0))
+	retired := responsePCM("first-reply", testPCM(48, 11))
+	retired["response"] = object{"id": "unrelated-reply"}
+	f.provider(retired)
+	f.provider(responsePartDone("second-reply"))
+	grokTerminal(f, "second-reply", "completed")
+	if done := p.read("output_done"); done["final_samples"] != float64(72) {
+		t.Fatal(done)
+	}
 	f.wsBarrier()
 	f.noCreate()
+}
+
+func TestGrokV3ScopesConflictingMediaIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		top    any
+		nested any
+		fail   bool
+		play   bool
+	}{
+		{name: "active_envelope_conflicts", top: "active", nested: "different", fail: true},
+		{name: "active_nested_conflicts", top: "different", nested: "active", fail: true},
+		{name: "active_envelope_with_malformed_nested", top: "active", nested: 12, fail: true},
+		{name: "active_nested_with_malformed_envelope", top: 12, nested: "active", fail: true},
+		{name: "unrelated_conflict_fenced", top: "other", nested: "different"},
+		{name: "unrelated_malformed_fenced", top: "other", nested: 12},
+		{name: "normal_matching_ids", top: "active", nested: "active", play: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGrokFixture(t, nil, nil)
+			p := realPeer(t, f.ln)
+			op := beginOperation(p)
+			f.watch(f.peers)
+			input := testPCM(17, 3)
+			sendTurn(p, op, 4, 1, input)
+			grokRequest(f, input, "pilot")
+			f.provider(object{"type": "response.created", "response": object{"id": "active"}})
+			p.reply(5)
+			output := grokPlayback(p, op, grokAudio(f, "active", 0))
+
+			second := testPCM(48, 17)
+			event := responsePCM("active", second)
+			event["response_id"], event["response"] = tc.top, object{"id": tc.nested}
+			f.provider(event)
+			if tc.fail {
+				_ = writeRealtime(f.ctx, f.wire, responsePartDone("active"))
+				_ = writeRealtime(f.ctx, f.wire, object{"type": "response.done", "response": object{"id": "active", "status": "completed"}})
+				if abort := p.read("output_abort"); abort["output_id"] != output || abort["reason"] != "provider_lost" {
+					t.Fatal(abort)
+				}
+				p.status(nil, false, false)
+				f.expectClosed()
+				heartbeat(p)
+				return
+			}
+
+			finalSamples := float64(72)
+			if tc.play {
+				audio := p.read("output_audio")
+				if audio["output_id"] != output || audio["start_sample"] != float64(72) ||
+					audio["pcm_base64"] != base64.StdEncoding.EncodeToString(second) {
+					t.Fatal(audio)
+				}
+				finalSamples += 48
+			}
+			f.provider(responsePartDone("active"))
+			grokTerminal(f, "active", "completed")
+			if done := p.read("output_done"); done["output_id"] != output || done["final_samples"] != finalSamples {
+				t.Fatal(done)
+			}
+			heartbeat(p)
+		})
+	}
 }
