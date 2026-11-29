@@ -1172,6 +1172,34 @@ async fn guarded_integration_settles_end_and_replaces_the_peer() {
     assert_eq!(end_promoted["operation_id"], A);
     quiet(&mut promoted).await;
     fixture.status(&mut promoted, None, 1, "end_settled").await;
+
+    for operation in [Some(A), Some(B), None] {
+        fixture
+            .commands
+            .send(DirectTestCommand::Start)
+            .await
+            .unwrap();
+        assert_eq!(next(&mut promoted).await["type"], "start");
+        fixture.commands.send(DirectTestCommand::End).await.unwrap();
+        let end = next(&mut promoted).await;
+        assert_eq!(end["type"], "end");
+        assert!(end["operation_id"].is_null());
+
+        // The old Start result never reached Integration.
+        fixture.reopen().await;
+        promoted = fixture.connect(operation, 1, "unknown_start_target").await;
+        quiet(&mut promoted).await;
+        if let Some(operation) = operation {
+            fixture.commands.send(DirectTestCommand::End).await.unwrap();
+            let explicit = next(&mut promoted).await;
+            assert_eq!(explicit["type"], "end");
+            assert_eq!(explicit["operation_id"], operation);
+            fixture
+                .status(&mut promoted, None, 1, "new_explicit_end_settled")
+                .await;
+        }
+    }
+
     drop(wiring);
     fixture.finish().await;
     assert!(

@@ -19,9 +19,10 @@ utterance. Count decoded UTF-8 bytes for each prompt field.
 Use version 3 in the opening `hello`. Clients translate a local PTT press into
 `utterance_start`. Rio rejects unsupported versions and message types.
 
-On reconnect, Rio publishes the result of any outstanding Start or End before
-its first authoritative status. For an open operation, that status reports the
-next available utterance ID.
+On reconnect, Rio sends a first authoritative status for the new connection.
+For an open operation, that status reports the next available utterance ID.
+Delivery of a Start or End reply sent on the previous connection is not
+guaranteed.
 
 Both clients keep one pending utterance. Capture begins on PTT press within an open
 conversation. Admission releases contiguous samples from offset zero exactly once, even
@@ -107,9 +108,16 @@ sends End before receiving the new operation ID, it uses `operation_id: null`.
 Rio closes the operation, or succeeds if already idle. An explicit stale ID
 leaves the current operation open. Releasing PTT ends the utterance. Closing
 the app detaches the client.
-On reconnect, use Rio's current operation and next utterance ID. If Rio is
-idle, wait for the user to select Start. Never resubmit prompts,
-audio or commands during recovery.
+
+On reconnect, use Rio's current operation and next utterance ID. Integration
+reapplies a pending explicit End once when its target was already known or
+was established by reading the matching successful Start reply on the old
+connection, and the first authoritative status names that same operation.
+An idle status needs no further End, including when Rio already processed it.
+If the target is unknown or the status names a different operation, show the
+current state and allow a new explicit End. Never send a recovery End with a
+null target. In idle, wait for explicit Start. Do not replay prompts, audio,
+or other commands during recovery.
 
 An interruption describes the previous output. Use `none` when there was no
 output to interrupt. For `position_estimated`, count response samples handed
