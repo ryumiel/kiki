@@ -1,0 +1,306 @@
+{
+  "description": "Rio pairing state traces for offline tests. Times are fake-clock milliseconds from each scenario's start. Codes and installations are opaque fixture labels. Each expected snapshot lists the redeemable code and committed installations. A restart reloads committed state at the supplied time.",
+  "scenarios": [
+    {
+      "name": "replacement and the original five-minute deadline across restart",
+      "steps": [
+        {
+          "atMs": 0,
+          "action": "issue",
+          "code": "first",
+          "result": "issued",
+          "activeCode": "first",
+          "installations": []
+        },
+        {
+          "atMs": 1000,
+          "action": "issue",
+          "code": "second",
+          "result": "issued",
+          "activeCode": "second",
+          "installations": []
+        },
+        {
+          "atMs": 1001,
+          "action": "redeem",
+          "code": "first",
+          "installation": "other",
+          "verifierAccepted": true,
+          "result": "rejected",
+          "activeCode": "second",
+          "installations": []
+        },
+        {
+          "atMs": 299999,
+          "action": "restart",
+          "result": "restarted",
+          "activeCode": "second",
+          "installations": []
+        },
+        {
+          "atMs": 299999,
+          "action": "redeem",
+          "code": "first",
+          "installation": "other",
+          "verifierAccepted": true,
+          "result": "rejected",
+          "activeCode": "second",
+          "installations": []
+        },
+        {
+          "atMs": 300999,
+          "action": "redeem",
+          "code": "second",
+          "installation": "one",
+          "verifierAccepted": false,
+          "result": "rejected",
+          "activeCode": "second",
+          "installations": []
+        },
+        {
+          "atMs": 301000,
+          "action": "redeem",
+          "code": "second",
+          "installation": "one",
+          "verifierAccepted": true,
+          "result": "rejected",
+          "activeCode": null,
+          "installations": []
+        },
+        {
+          "atMs": 301001,
+          "action": "restart",
+          "result": "restarted",
+          "activeCode": null,
+          "installations": []
+        }
+      ]
+    },
+    {
+      "name": "redemption one millisecond before the deadline and spent code after restart",
+      "steps": [
+        {
+          "atMs": 0,
+          "action": "issue",
+          "code": "first",
+          "result": "issued",
+          "activeCode": "first",
+          "installations": []
+        },
+        {
+          "atMs": 299999,
+          "action": "redeem",
+          "code": "first",
+          "installation": "one",
+          "verifierAccepted": true,
+          "result": "paired",
+          "activeCode": null,
+          "installations": ["one"]
+        },
+        {
+          "atMs": 299999,
+          "action": "restart",
+          "result": "restarted",
+          "activeCode": null,
+          "installations": ["one"]
+        },
+        {
+          "atMs": 299999,
+          "action": "redeem",
+          "code": "first",
+          "installation": "other",
+          "verifierAccepted": true,
+          "result": "rejected",
+          "activeCode": null,
+          "installations": ["one"]
+        }
+      ]
+    },
+    {
+      "name": "failed commits preserve code and install set, then first claimant wins",
+      "steps": [
+        {
+          "atMs": 0,
+          "action": "issue",
+          "code": "first",
+          "result": "issued",
+          "activeCode": "first",
+          "installations": []
+        },
+        {
+          "atMs": 1,
+          "action": "issue",
+          "code": "second",
+          "failCommit": true,
+          "result": "commitFailed",
+          "activeCode": "first",
+          "installations": []
+        },
+        {
+          "atMs": 2,
+          "action": "redeem",
+          "code": "second",
+          "installation": "other",
+          "verifierAccepted": true,
+          "result": "rejected",
+          "activeCode": "first",
+          "installations": []
+        },
+        {
+          "atMs": 3,
+          "action": "redeem",
+          "code": "first",
+          "installation": "one",
+          "verifierAccepted": true,
+          "failCommit": true,
+          "result": "commitFailed",
+          "activeCode": "first",
+          "installations": []
+        },
+        {
+          "atMs": 3,
+          "action": "restart",
+          "result": "restarted",
+          "activeCode": "first",
+          "installations": []
+        },
+        {
+          "atMs": 4,
+          "action": "redeem",
+          "code": "first",
+          "installation": "one",
+          "verifierAccepted": true,
+          "result": "paired",
+          "activeCode": null,
+          "installations": ["one"]
+        },
+        {
+          "atMs": 4,
+          "action": "redeem",
+          "code": "first",
+          "installation": "other",
+          "verifierAccepted": true,
+          "result": "rejected",
+          "activeCode": null,
+          "installations": ["one"]
+        }
+      ]
+    },
+    {
+      "name": "the other claimant wins when serialized first",
+      "steps": [
+        {
+          "atMs": 0,
+          "action": "issue",
+          "code": "first",
+          "result": "issued",
+          "activeCode": "first",
+          "installations": []
+        },
+        {
+          "atMs": 1,
+          "action": "redeem",
+          "code": "first",
+          "installation": "other",
+          "verifierAccepted": true,
+          "result": "paired",
+          "activeCode": null,
+          "installations": ["other"]
+        },
+        {
+          "atMs": 1,
+          "action": "redeem",
+          "code": "first",
+          "installation": "one",
+          "verifierAccepted": true,
+          "result": "rejected",
+          "activeCode": null,
+          "installations": ["other"]
+        }
+      ]
+    },
+    {
+      "name": "revocation targets one installation and preserves other pairing and code",
+      "steps": [
+        {
+          "atMs": 0,
+          "action": "issue",
+          "code": "first",
+          "result": "issued",
+          "activeCode": "first",
+          "installations": []
+        },
+        {
+          "atMs": 1,
+          "action": "redeem",
+          "code": "first",
+          "installation": "one",
+          "verifierAccepted": true,
+          "result": "paired",
+          "activeCode": null,
+          "installations": ["one"]
+        },
+        {
+          "atMs": 2,
+          "action": "issue",
+          "code": "second",
+          "result": "issued",
+          "activeCode": "second",
+          "installations": ["one"]
+        },
+        {
+          "atMs": 3,
+          "action": "redeem",
+          "code": "second",
+          "installation": "other",
+          "verifierAccepted": true,
+          "result": "paired",
+          "activeCode": null,
+          "installations": ["one", "other"]
+        },
+        {
+          "atMs": 4,
+          "action": "issue",
+          "code": "third",
+          "result": "issued",
+          "activeCode": "third",
+          "installations": ["one", "other"]
+        },
+        {
+          "atMs": 5,
+          "action": "revoke",
+          "installation": "one",
+          "failCommit": true,
+          "result": "commitFailed",
+          "activeCode": "third",
+          "installations": ["one", "other"]
+        },
+        {
+          "atMs": 6,
+          "action": "revoke",
+          "installation": "one",
+          "result": "revoked",
+          "activeCode": "third",
+          "installations": ["other"]
+        },
+        {
+          "atMs": 7,
+          "action": "restart",
+          "result": "restarted",
+          "activeCode": "third",
+          "installations": ["other"]
+        },
+        {
+          "atMs": 8,
+          "action": "redeem",
+          "code": "first",
+          "installation": "one",
+          "verifierAccepted": true,
+          "result": "rejected",
+          "activeCode": "third",
+          "installations": ["other"]
+        }
+      ]
+    }
+  ]
+}
