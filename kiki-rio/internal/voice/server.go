@@ -664,6 +664,10 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 	}
 	if g.dcs != nil {
 		g.dcs.retire()
+		if c := s.operation.interrupt.current; c != nil && c.origin == g.origin && c.epoch == epoch &&
+			c.delivery.token == g.token && c.delivery.response == g.response && c.delivery.part == g.part {
+			g.dcsCorrectedPart = c.delivery.part
+		}
 		// A provider create write alone does not make an acknowledged
 		// utterance part of completed discussion. A sent Core action does.
 		if g.dcsRetirement == nil && g.part.item == "" && !g.dcs.dispatch.started() {
@@ -1433,14 +1437,23 @@ func (s *voiceService) onProvider(f providerFact) {
 		s.finishGeneration()
 		return
 	}
-	if g.retired && g.dcsCorrectedPart.item != "" && g.response == f.response && f.terminalIDs != nil {
+	if g.retired && g.dcsCorrectedPart.item != "" && g.response != "" && g.response == f.response &&
+		f.terminalIDs != nil && (f.kind == factTerminal || f.cancelled) {
 		// The explicit stop already owns the audible item's correction.
-		// Seat retirement still owns any other unfinished provider items.
+		// The validated terminal IDs identify any other unfinished items,
+		// even when a cancelled function call has no complete media.
+		if f.part.item != "" && f.part != g.dcsCorrectedPart {
+			s.lose()
+			return
+		}
 		for _, item := range g.outputHistory(s.operation, f.terminalIDs).items {
 			if item != g.dcsCorrectedPart.item {
 				s.rememberRetiredDCSItem(item)
 			}
 		}
+		s.completeRetiredHistory(g, g.dcsCorrectedPart)
+		s.finishGeneration()
+		return
 	}
 	if f.kind == factInvalid {
 		s.lose()
@@ -1592,12 +1605,6 @@ func (s *voiceService) withdrawDCSOutput(p *voiceAttachment) {
 		defer s.config.afterDCSRetirement()
 	}
 	s.prepareDCSOutputRetirement(p)
-	if g := s.generation; g != nil && g.dcs != nil && g.retired && g.origin == p {
-		if c := s.operation.interrupt.current; c != nil && c.origin == p && c.epoch == g.epoch &&
-			c.delivery.token == g.token && c.delivery.response == g.response && c.delivery.part == g.part {
-			g.dcsCorrectedPart = c.delivery.part
-		}
-	}
 	p.epoch.revoked.Store(true)
 	if p.output != 0 && p.delivery != nil {
 		abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": "context_changed"}
