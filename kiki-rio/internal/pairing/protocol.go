@@ -105,7 +105,9 @@ func readPairFrame(r *bufio.Reader, dst any) (int, error) {
 	for check.More() {
 		token, err := check.Token()
 		key, ok := token.(string)
-		if err != nil || !ok || key != strings.ToLower(key) || keys[key] {
+		// encoding/json also folds non-ASCII names to ASCII struct tags.
+		// The wire schema declares only lowercase ASCII field names.
+		if err != nil || !ok || strings.ContainsFunc(key, func(r rune) bool { return r < 'a' || r > 'z' }) || keys[key] {
 			return 0, ErrUnavailable
 		}
 		var raw json.RawMessage
