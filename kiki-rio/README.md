@@ -3,7 +3,7 @@
 The standalone Go v3 service listens on a loopback IP and accepts one active
 client. Omit `-provider` to use the CLI's deterministic development and
 verification provider. It needs no credentials and returns fixed PCM for each
-completed General Conversation input. Select `-provider openai` for live voice.
+completed General Conversation input. Select a live provider explicitly.
 Use the configured DCS route for Core flight observations and actions.
 TypeScript v2 in `../rio/` remains the default
 product service. See the [TypeScript provider setup](../rio/README.md) for its
@@ -46,6 +46,25 @@ a client reconnect to the same operation, and End. It received both pilot
 transcripts and the final Rio transcript for the second turn. The test drained
 output into a software sink. Device playback is a separate client
 qualification item.
+
+### Grok Realtime Voice
+
+Select `-provider grok` with an xAI API key supplied privately in the
+service process's `XAI_API_KEY` environment. An account with Realtime Voice
+access is required for the live endpoint. See the
+[xAI Voice API reference](https://docs.x.ai/developers/rest-api-reference/inference/voice#realtime).
+
+Wait for Start to report readiness before sending audio. Grok sends its
+response after the input commit. Rio binds one reply to the acknowledged
+commit and fences retired output. Grok gives the commit and response separate
+identifiers. Rio relies on Grok to generate one reply per commit in order.
+A client reconnect keeps the same provider conversation while its session is
+usable. Provider session loss returns Rio to idle and requires a new Start.
+
+The local Grok tests use a loopback WebSocket peer and the v3 test client.
+They exercise setup notices, commit and response ordering, heard-prefix
+truncation, item deletion, late acknowledgments, reconnect, and provider
+session loss. Live xAI acceptance of the product build remains pending.
 
 ## Configured DCS route
 

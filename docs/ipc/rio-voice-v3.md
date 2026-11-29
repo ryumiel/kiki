@@ -5,9 +5,12 @@
 [Shared test vectors](../../contracts/fixtures/rio-voice-v3.json)
 
 This contract governs both clients as they migrate. The standalone service
-accepts General Conversation and explicitly configured DCS on loopback.
-See the [Kiki Rio README](../../kiki-rio/README.md#configured-dcs-route) for
-configuration and the scope of offline verification.
+accepts General Conversation and explicitly configured OpenAI DCS on loopback.
+The provider setup and verification scope are documented for
+[Grok Realtime Voice](../../kiki-rio/README.md#grok-realtime-voice) and the
+[OpenAI personal route](../../kiki-rio/README.md#openai-personal-route).
+See the [configured DCS route](../../kiki-rio/README.md#configured-dcs-route)
+for its offline verification scope.
 
 Validate NDJSON messages by direction. Apply the profile limits to the encoded
 line including its newline, to decoded PCM frames, and to the complete

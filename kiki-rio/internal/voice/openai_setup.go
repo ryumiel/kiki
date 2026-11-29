@@ -171,7 +171,7 @@ type personalSessionConfig struct {
 	} `json:"audio"`
 }
 
-func expectedPersonalSession(prompts object) personalSessionConfig {
+func standaloneInstructions(prompts object) string {
 	instructions := generalInstructions
 	if profile, _ := prompts["user_profile"].(string); profile != "" {
 		instructions += "\n\nUser profile:\n" + profile
@@ -179,8 +179,12 @@ func expectedPersonalSession(prompts object) personalSessionConfig {
 	if persona, _ := prompts["ai_persona"].(string); persona != "" {
 		instructions += "\n\nAI persona:\n" + persona
 	}
+	return instructions
+}
+
+func expectedPersonalSession(prompts object) personalSessionConfig {
 	cfg := personalSessionConfig{
-		Type: "realtime", Model: personalModel, Instructions: instructions,
+		Type: "realtime", Model: personalModel, Instructions: standaloneInstructions(prompts),
 		Tools: []json.RawMessage{},
 	}
 	format := personalAudioFormat{Type: "audio/pcm", Rate: personalRate}

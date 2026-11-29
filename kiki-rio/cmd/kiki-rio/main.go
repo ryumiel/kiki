@@ -14,17 +14,27 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
-func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup func(string) string, openAI func(context.Context, net.Listener, string) error) error {
+type providerServer func(context.Context, net.Listener, string) error
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup func(string) string, openAI, grok providerServer) error {
 	flags := flag.NewFlagSet("kiki-rio", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	dcs := flags.Bool("dcs", false, "enable the explicitly configured DCS route")
 	address := flags.String("listen", "127.0.0.1:0", "loopback TCP address")
-	provider := flags.String("provider", "deterministic", "voice provider (deterministic or openai)")
+	provider := flags.String("provider", "deterministic", "voice provider (deterministic, openai, or grok)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if *provider != "deterministic" && *provider != "openai" {
-		return errors.New("supported providers: deterministic, openai")
+	var serve providerServer
+	var setting string
+	switch *provider {
+	case "deterministic":
+	case "openai":
+		serve, setting = openAI, "RIO_CODEX_AUTH_PATH"
+	case "grok":
+		serve, setting = grok, "XAI_API_KEY"
+	default:
+		return errors.New("supported providers: deterministic, openai, grok")
 	}
 	host, _, err := net.SplitHostPort(*address)
 	if err != nil {
@@ -36,16 +46,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup fu
 	var route *voice.DCSRoute
 	if *dcs {
 		if *provider != "openai" {
-			return errors.New("DCS mode requires an explicitly selected voice provider")
+			return errors.New("DCS mode requires -provider openai")
 		}
 		route, err = voice.NewDCSRoute(lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"), lookup("KIKI_IPC_TOKEN"))
 		if err != nil {
 			return err
 		}
 	}
-	var authPath string
-	if *provider == "openai" {
-		authPath = lookup("RIO_CODEX_AUTH_PATH")
+	var credential string
+	if setting != "" {
+		credential = lookup(setting)
 	}
 	ln, err := net.Listen("tcp", *address)
 	if err != nil {
@@ -54,10 +64,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup fu
 	defer ln.Close()
 	fmt.Fprintf(stdout, "Kiki Rio v3 listening on %s\n", ln.Addr())
 	if route != nil {
-		return voice.ServeDCSOpenAI(ctx, ln, authPath, route)
+		return voice.ServeDCSOpenAI(ctx, ln, credential, route)
 	}
-	if *provider == "openai" {
-		return openAI(ctx, ln, authPath)
+	if serve != nil {
+		return serve(ctx, ln, credential)
 	}
 	return voice.Serve(ctx, ln, voice.DeterministicReply)
 }
@@ -65,7 +75,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup fu
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr, os.Getenv, voice.ServeOpenAI); err != nil {
+	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr, os.Getenv, voice.ServeOpenAI, voice.ServeGrok); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return
 		}

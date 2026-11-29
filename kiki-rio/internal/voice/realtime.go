@@ -37,9 +37,19 @@ func serveRealtime(ctx context.Context, ln net.Listener, connect realtimeConnect
 }
 
 func realtimeServiceConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func())) serviceConfig {
+	return realtimeConfig(connect, deadline, false)
+}
+
+func grokServiceConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func())) serviceConfig {
+	return realtimeConfig(connect, deadline, true)
+}
+
+func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func()), grok bool) serviceConfig {
 	return serviceConfig{
-		deadline:     deadline,
-		setupTimeout: realtimeSetupTimeout,
+		truncateAnyPart:  grok,
+		respondsOnCommit: grok,
+		deadline:         deadline,
+		setupTimeout:     realtimeSetupTimeout,
 		setup: func(ctx context.Context, prompts object) (streamingProvider, error) {
 			conn, err := connect(ctx, prompts)
 			if err != nil {
@@ -51,7 +61,9 @@ func realtimeServiceConfig(connect realtimeConnect, deadline func() (<-chan time
 			if conn == nil {
 				return nil, errRealtime
 			}
-			return newRealtimeProvider(conn), nil
+			provider := newRealtimeProvider(conn)
+			provider.grok = grok
+			return provider, nil
 		},
 	}
 }
@@ -60,6 +72,7 @@ func realtimeServiceConfig(connect realtimeConnect, deadline func() (<-chan time
 // selection are intentionally outside this internal serving boundary.
 type realtimeProvider struct {
 	conn                *websocket.Conn
+	grok                bool
 	beforeResultHistory func()
 
 	expected      atomic.Pointer[realtimeCreate]
@@ -139,6 +152,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	case providerClear:
 		m["type"] = "input_audio_buffer.clear"
 	case providerCreate:
+		if p.grok {
+			return errRealtime
+		}
 		id := strconv.FormatUint(a.turn, 10)
 		metadata := object{"turn": id}
 		response := object{"metadata": metadata}
@@ -444,7 +460,8 @@ func (p *realtimeProvider) historyAcknowledgment(raw []byte, kind providerAction
 		EndMS   *int   `json:"audio_end_ms"`
 	}
 	edit := historyEdit{kind: kind}
-	if json.Unmarshal(raw, &ack) != nil || !validRealtimeID(ack.EventID) || !validRealtimeID(ack.ItemID) {
+	if json.Unmarshal(raw, &ack) != nil || !validRealtimeID(ack.ItemID) ||
+		(!validRealtimeID(ack.EventID) && (!p.grok || ack.EventID != "")) {
 		return providerFact{}
 	}
 	edit.part.item = ack.ItemID
@@ -454,13 +471,15 @@ func (p *realtimeProvider) historyAcknowledgment(raw []byte, kind providerAction
 		}
 		edit.part.index, edit.endMS = *ack.Index, *ack.EndMS
 	}
-	if p.editEvents == nil {
-		p.editEvents = make(map[string]struct{})
+	if ack.EventID != "" {
+		if p.editEvents == nil {
+			p.editEvents = make(map[string]struct{})
+		}
+		if _, duplicate := p.editEvents[ack.EventID]; duplicate || len(p.editEvents) >= maxRealtimeInputIDs {
+			return providerFact{}
+		}
+		p.editEvents[ack.EventID] = struct{}{}
 	}
-	if _, duplicate := p.editEvents[ack.EventID]; duplicate || len(p.editEvents) >= maxRealtimeInputIDs {
-		return providerFact{}
-	}
-	p.editEvents[ack.EventID] = struct{}{}
 	binding := receipts[edit]
 	return providerFact{kind: factHistoryEdited, action: binding.id, edit: edit, afterWrite: binding.writeSettled}
 }
@@ -488,32 +507,57 @@ func parseInputEventID(value string) (providerActionID, bool) {
 }
 
 type realtimeInputHistory struct {
-	acks  map[string]struct{}
+	acks  map[string]realtimeInputReceipt
 	items map[string]struct{}
 }
 
-func (h realtimeInputHistory) ack(raw []byte, kind providerFactKind) (providerFact, error) {
+type realtimeInputReceipt struct {
+	kind providerFactKind
+	item string
+}
+
+func (h realtimeInputHistory) ack(raw []byte, kind providerFactKind, grok bool) (providerFact, error) {
 	var m struct {
 		Event string          `json:"event_id"`
 		Item  json.RawMessage `json:"item_id"`
 	}
-	if json.Unmarshal(raw, &m) != nil || !validRealtimeID(m.Event) {
+	if json.Unmarshal(raw, &m) != nil || (!validRealtimeID(m.Event) && !(grok && m.Event == "" && kind == factCommitted)) {
+		if grok && kind == factCommitted {
+			return providerFact{}, errRealtime
+		}
 		return providerFact{}, nil
 	}
-	if _, reused := h.acks[m.Event]; reused {
-		return providerFact{}, nil
-	}
-	if len(h.acks) >= maxRealtimeInputIDs {
-		return providerFact{}, errRealtime
-	}
-	h.acks[m.Event] = struct{}{}
 	fact := providerFact{kind: kind}
+	var receipt realtimeInputReceipt
+	if grok {
+		if kind == factCommitted && (json.Unmarshal(m.Item, &fact.item) != nil || !validRealtimeID(fact.item)) {
+			return providerFact{}, errRealtime
+		}
+		// A reused event ID is evidence of replay only if it still names
+		// the same receipt and item.
+		receipt = realtimeInputReceipt{kind: kind, item: fact.item}
+	}
+	if m.Event != "" {
+		if previous, reused := h.acks[m.Event]; reused {
+			if grok && previous != receipt {
+				return providerFact{}, errRealtime
+			}
+			return providerFact{}, nil
+		}
+		if len(h.acks) >= maxRealtimeInputIDs {
+			return providerFact{}, errRealtime
+		}
+		h.acks[m.Event] = receipt
+	}
 	if kind == factCommitted {
-		if json.Unmarshal(m.Item, &fact.item) != nil || !validRealtimeID(fact.item) {
+		if !grok && (json.Unmarshal(m.Item, &fact.item) != nil || !validRealtimeID(fact.item)) {
 			return providerFact{}, nil
 		}
 		if _, reused := h.items[fact.item]; reused {
 			return providerFact{}, nil
+		}
+		if len(h.items) >= maxRealtimeInputIDs {
+			return providerFact{}, errRealtime
 		}
 		h.items[fact.item] = struct{}{}
 	}
@@ -521,13 +565,17 @@ func (h realtimeInputHistory) ack(raw []byte, kind providerFactKind) (providerFa
 }
 
 func realtimePilotFinal(raw []byte) providerFact {
+	return realtimePilotTranscript(raw, false)
+}
+
+func realtimePilotTranscript(raw []byte, grok bool) providerFact {
 	var m struct {
 		Item  string             `json:"item_id"`
 		Index *int               `json:"content_index"`
 		Text  realtimeTranscript `json:"transcript"`
 	}
 	if !utf8.Valid(raw) || json.Unmarshal(raw, &m) != nil || !validRealtimeID(m.Item) ||
-		m.Index == nil || *m.Index != 0 || m.Text == nil {
+		(m.Index == nil && !grok) || (m.Index != nil && *m.Index != 0) || m.Text == nil {
 		return providerFact{}
 	}
 	text, valid := m.Text.decodedText()
@@ -694,8 +742,14 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	var settlement realtimeDCSSettlement
 	seenCalls := make(map[string]struct{})
 	seenResponses := make(map[string]struct{})
-	inputHistory := realtimeInputHistory{acks: make(map[string]struct{}), items: make(map[string]struct{})}
 	dcsItems := make(map[string]realtimeDCSItemOwner)
+	var grokReply grokResponse
+	var grokCommittedTurn uint64
+	var grokItems map[string]string
+	if p.grok {
+		grokItems = make(map[string]string)
+	}
+	inputHistory := realtimeInputHistory{acks: make(map[string]realtimeInputReceipt), items: make(map[string]struct{})}
 	for {
 		kind, raw, err := p.conn.Read(ctx)
 		if err != nil {
@@ -707,7 +761,20 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			receipts = *snapshot
 		}
 		var h realtimeHeader
-		if kind != websocket.MessageText || json.Unmarshal(raw, &h) != nil {
+		if kind != websocket.MessageText {
+			return errRealtime
+		}
+		var media grokMediaAddress
+		var isGrokMedia bool
+		if p.grok {
+			media, isGrokMedia = readGrokMediaAddress(raw, response)
+		}
+		if isGrokMedia && media.ambiguous {
+			if !json.Valid(raw) {
+				return errRealtime
+			}
+			h.Type = media.kind
+		} else if json.Unmarshal(raw, &h) != nil {
 			return errRealtime
 		}
 		var create realtimeCreate
@@ -719,6 +786,9 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 		}
 		dcs := create.dcs != nil
 		expected := create.token
+		if p.grok {
+			expected = grokCommittedTurn
+		}
 		var fact providerFact
 		switch h.Type {
 		case "conversation.item.truncated":
@@ -734,7 +804,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			if h.Type == "input_audio_buffer.cleared" {
 				ackKind = factCleared
 			}
-			fact, err = inputHistory.ack(raw, ackKind)
+			fact, err = inputHistory.ack(raw, ackKind, p.grok)
 			if err != nil {
 				return err
 			}
@@ -749,29 +819,63 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				}
 				fact.action = dispatched.providerActionID
 			}
+			if p.grok && fact.kind == factCommitted {
+				if grokItems[fact.item] != "" || fact.action.kind != providerCommit || fact.action.turn <= grokCommittedTurn {
+					return errRealtime
+				}
+				// Forward this receipt before reading response.created. The
+				// service can establish the generation in the same order.
+				grokCommittedTurn = fact.action.turn
+			}
 		case "conversation.item.input_audio_transcription.completed":
-			fact = realtimePilotFinal(raw)
+			fact = realtimePilotTranscript(raw, p.grok)
 		case "response.created":
-			wantsFollowup := create.followup
-			if dcs && settlement.terminal || expected < token || (expected == token && (!wantsFollowup || isFollowup)) {
-				continue
+			id := h.Response.ID
+			if p.grok {
+				id, err = grokResponseID(h)
+				if err != nil {
+					return err
+				}
+				// An old ID cannot acquire a later commit.
+				if _, seen := seenResponses[id]; seen {
+					continue
+				}
+				if expected <= token || len(seenResponses) >= maxRealtimeResponses {
+					return errRealtime
+				}
+				seenResponses[id] = struct{}{}
+				grokReply = grokResponse{}
+			} else {
+				wantsFollowup := create.followup
+				if dcs && settlement.terminal || expected < token || (expected == token && (!wantsFollowup || isFollowup)) {
+					continue
+				}
+				var metadata map[string]string
+				if json.Unmarshal(h.Response.Metadata, &metadata) != nil || metadata["turn"] != strconv.FormatUint(expected, 10) ||
+					(metadata["dcs_tool_result"] == "true") != wantsFollowup {
+					continue
+				}
+				_, reused := seenResponses[id]
+				if !validRealtimeID(id) || reused || len(seenResponses) >= maxRealtimeResponses {
+					return errRealtime
+				}
+				seenResponses[id] = struct{}{}
+				isFollowup = wantsFollowup
+				if dcs {
+					settlement.response = id
+				}
 			}
-			var metadata map[string]string
-			if json.Unmarshal(h.Response.Metadata, &metadata) != nil || metadata["turn"] != strconv.FormatUint(expected, 10) || (metadata["dcs_tool_result"] == "true") != wantsFollowup {
-				continue
-			}
-			_, reused := seenResponses[h.Response.ID]
-			if !validRealtimeID(h.Response.ID) || reused || len(seenResponses) >= maxRealtimeResponses {
-				return errRealtime
-			}
-			seenResponses[h.Response.ID] = struct{}{}
-			token, response, isFollowup = expected, h.Response.ID, wantsFollowup
-			if dcs {
-				settlement.response = response
-			}
+			token, response = expected, id
 			fact = providerFact{kind: factCreated, token: token, response: response}
 		case "response.output_item.added", "response.output_item.done":
-			if response == "" || h.ResponseID != response || token != expected ||
+			id := h.ResponseID
+			if p.grok {
+				id, err = grokResponseID(h)
+				if err != nil {
+					continue
+				}
+			}
+			if response == "" || id != response || token != expected || (p.grok && grokReply.terminal) ||
 				dcs && (settlement.response != response || settlement.terminal) {
 				continue
 			}
@@ -782,25 +886,52 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					Role string `json:"role"`
 				} `json:"item"`
 			}
-			if json.Unmarshal(raw, &output) == nil && validRealtimeID(output.Item.ID) {
-				assistant := output.Item.Type == "message" && output.Item.Role == "assistant"
-				if create.dcs != nil && (assistant || output.Item.Type == "function_call") &&
-					!rememberRealtimeDCSItem(dcsItems, inputHistory.items, output.Item.ID, response, output.Item.Type) {
+			validItem := json.Unmarshal(raw, &output) == nil && validRealtimeID(output.Item.ID)
+			assistant := validItem && output.Item.Type == "message" && output.Item.Role == "assistant"
+			if p.grok {
+				// Grok offers no tools and its history becomes eligible only after response.done.
+				if !assistant || !grokReply.observeItem(grokItems, inputHistory.items, response, output.Item.ID) {
 					return errRealtime
 				}
-				if assistant {
-					fact = providerFact{kind: factAssistantItem, token: token, response: response, item: output.Item.ID}
-				}
+				continue
 			}
-		case "response.output_audio.delta", "response.output_audio.done", "response.done":
+			if dcs && validItem && (assistant || output.Item.Type == "function_call") &&
+				!rememberRealtimeDCSItem(dcsItems, inputHistory.items, output.Item.ID, response, output.Item.Type) {
+				return errRealtime
+			}
+			if assistant {
+				fact = providerFact{kind: factAssistantItem, token: token, response: response, item: output.Item.ID}
+			}
+		case "response.output_audio.delta", "response.output_audio.done", "response.audio.delta", "response.audio.done",
+			"response.output_audio_transcript.done", "response.audio_transcript.done", "response.done":
+			if !p.grok && h.Type != "response.output_audio.delta" && h.Type != "response.output_audio.done" && h.Type != "response.done" {
+				continue
+			}
 			id := h.ResponseID
-			if h.Type == "response.done" {
+			if p.grok {
+				id = media.id
+				if media.ambiguous {
+					// Stop a reply with a known ambiguous gap. An unrelated
+					// or already terminal response has no output to revoke.
+					if media.namesCurrent && token == expected && !grokReply.terminal {
+						fact = providerFact{kind: factScopedMediaInvalid, token: token, response: response}
+						break
+					}
+					continue
+				}
+			} else if h.Type == "response.done" {
 				id = h.Response.ID
 			}
 			if response == "" || id != response || token != expected || dcs && settlement.response != response {
 				continue
 			}
 			fact = providerFact{token: token, response: response}
+			if p.grok {
+				if err := grokReply.decode(raw, h, grokItems, inputHistory.items, &fact); err != nil {
+					fact.kind = factInvalid
+				}
+				break
+			}
 			lateAudio := dcs && settlement.terminal
 			if lateAudio {
 				if h.Type != "response.output_audio.done" || settlement.lateAudio.item == "" ||
@@ -882,10 +1013,10 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				break
 			}
 			origin := createEventToken(h.Error.EventID)
-			if origin == 0 || origin > expected {
+			if origin == 0 || origin > expected || p.grok && strings.HasPrefix(h.Error.EventID, "rio-tool-") {
 				return errRealtime
 			}
-			if h.Error.EventID != create.eventID() {
+			if origin != expected || !p.grok && h.Error.EventID != create.eventID() {
 				continue
 			}
 			if dcs {
@@ -1020,7 +1151,7 @@ func decodeRealtimeMedia(raw []byte, f *providerFact) error {
 	}
 	f.part = assistantPart{m.ItemID, *m.ContentIndex}
 	f.kind = factPartDone
-	if m.Type == "response.output_audio.delta" {
+	if m.Type == "response.output_audio.delta" || m.Type == "response.audio.delta" {
 		f.kind = factPCM
 		pcm, err := base64.StdEncoding.Strict().DecodeString(m.Delta)
 		if err != nil || len(pcm) == 0 || len(pcm)%2 != 0 {

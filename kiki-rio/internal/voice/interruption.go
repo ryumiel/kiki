@@ -384,11 +384,11 @@ func (s *voiceService) verifyAssistantItem(f providerFact) {
 	}
 }
 
-func (r stopReport) historyEdit(part assistantPart) (historyEdit, bool) {
+func (r stopReport) historyEdit(part assistantPart, truncateAnyPart bool) (historyEdit, bool) {
 	if r.delete {
 		return historyEdit{kind: providerDelete, part: assistantPart{item: part.item}}, true
 	}
-	if part.index != 0 {
+	if part.index != 0 && !truncateAnyPart {
 		return historyEdit{}, false
 	}
 	return historyEdit{kind: providerTruncate, part: part, endMS: r.samples / 24}, true
@@ -398,7 +398,7 @@ func (s *voiceService) queueHistoryEdit(c *outputCorrection) {
 	if c.resolved || c.editUnavailable || c.edit.dispatch != nil || c.part.item == "" {
 		return
 	}
-	edit, supported := c.report.historyEdit(c.part)
+	edit, supported := c.report.historyEdit(c.part, s.config.truncateAnyPart)
 	if !supported {
 		c.editUnavailable = true
 		return

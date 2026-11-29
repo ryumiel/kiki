@@ -49,6 +49,7 @@ const (
 	factHistoryRejected
 	factDCSTool
 	factDCSObservationWithdrawn
+	factScopedMediaInvalid
 )
 
 type voiceProvider interface {
