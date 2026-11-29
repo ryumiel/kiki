@@ -24,6 +24,9 @@ const (
 )
 
 type serviceConfig struct {
+	// Only a transport with independently verified client identity may
+	// grant action authority. The standalone TCP listener supplies none.
+	authorizeDCSActions      func(net.Conn) bool
 	mode                     string
 	immediate                *responderProvider
 	dcs                      *DCSRoute
@@ -188,6 +191,7 @@ type pilotTurn struct {
 type voiceOperation struct {
 	dcsLast, dcsCurrent *coreContext
 	dcsFenced           *coreBinding
+	dcsActions          bool
 	state               conversation
 	origin              *voiceAttachment
 	start               command
@@ -367,19 +371,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 			case dcsWriterWithdrawal:
 				s.retireDCSWriterTurn(e)
 			case dcsToolResult:
-				s.settleDCSOutcome(e)
-				g := e.generation
-				if s.operation == e.operation && s.generation == g && !g.retired &&
-					s.current == g.origin && g.origin.epoch == g.epoch && g.origin.ready {
-					if reason, _ := e.result["reason"].(string); reason == "context_changed" {
-						s.retireDCSWriterTurn(dcsWriterWithdrawal{operation: e.operation, turn: g.token})
-						continue
-					}
-					s.operation.writes <- providerAction{
-						providerActionID: providerActionID{kind: providerCreate, turn: g.token},
-						dispatch:         g.createDispatch, dcs: g.dcs, tool: e.call, toolResult: e.result,
-					}
-				}
+				s.onDCSToolResult(e)
 			case providerUpdate:
 				if s.operation == e.operation {
 					s.onProvider(e.fact)
@@ -455,6 +447,7 @@ func (s *voiceService) attach(conn net.Conn) {
 	p.attachment = &attachment{
 		session:    &s.state,
 		dcs:        s.config.dcs,
+		dcsActions: s.config.dcs != nil && s.config.authorizeDCSActions != nil && s.config.authorizeDCSActions(conn),
 		coreStatus: s.dcsHealth,
 		outcomes:   s.outcomeSnapshot,
 		mode:       s.config.mode,
@@ -484,6 +477,11 @@ func (s *voiceService) attach(conn net.Conn) {
 		p.interrupt = func(c command) (bool, error) { return s.handleInterruption(p, c) }
 	}
 	s.current = p
+	if s.operation != nil && !p.dcsActions {
+		// A provider conversation that admits an unverified attachment
+		// cannot recover action authority through a later reconnect.
+		s.operation.dcsActions = false
+	}
 	s.launch(func() {
 		err := readVoiceCommands(conn, func(c command) bool { return s.post(s.ctx, readCommand{p, c}) })
 		s.post(s.ctx, readEnd{p, err})
@@ -672,7 +670,7 @@ func (s *voiceService) start(p *voiceAttachment, c command, state conversation) 
 	}
 	p.rejectedHealthRequests = nil
 	ctx, cancel := context.WithCancel(s.ctx)
-	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel}
+	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel, dcsActions: p.dcsActions}
 	s.operation = op
 	if s.config.immediate != nil {
 		op.provider = s.config.immediate
@@ -897,7 +895,7 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	var dcs *dcsTurn
 	if kind == providerCommit && s.config.dcs != nil {
 		ctx, cancel := context.WithCancel(s.operation.ctx)
-		dcs = &dcsTurn{route: s.config.dcs, ctx: ctx, cancelCtx: cancel, routing: in.routing, prompts: s.state.prompts}
+		dcs = &dcsTurn{route: s.config.dcs, ctx: ctx, cancelCtx: cancel, routing: in.routing, prompts: s.state.prompts, actions: s.operation.dcsActions && in.origin.dcsActions}
 		if current := s.operation.dcsCurrent; current != nil && current.usable() {
 			dcs.baseline.Store(current)
 		}
@@ -1173,6 +1171,9 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	if s.current != p || p.epoch != in.epoch || !p.ready || in.reply == nil || dcs != nil && dcs.ctx.Err() != nil {
 		if dcs != nil {
 			dcs.retire()
+			if provider, ok := s.operation.provider.(interface{ rememberDCSHistory(string) }); ok {
+				provider.rememberDCSHistory(f.item)
+			}
 		}
 		return
 	}

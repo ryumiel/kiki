@@ -20,12 +20,13 @@ import (
 )
 
 type lifecycleFixture struct {
-	route       *DCSRoute
-	selected    atomic.Int32
-	seat        atomic.Bool
-	streams     chan context.CancelFunc
-	first       coreBinding
-	replacement coreBinding
+	route            *DCSRoute
+	selected         atomic.Int32
+	seat             atomic.Bool
+	laterObservation atomic.Bool
+	streams          chan context.CancelFunc
+	first            coreBinding
+	replacement      coreBinding
 }
 
 func newLifecycleFixture(t *testing.T) *lifecycleFixture {
@@ -82,7 +83,7 @@ func newLifecycleFixture(t *testing.T) *lifecycleFixture {
 
 func (f *lifecycleFixture) shiftSeat(response *http.Response) error {
 	path := response.Request.URL.Path
-	if !f.seat.Load() || response.StatusCode != 200 || path != "/v1/state" && path != "/v1/context/snapshot" {
+	if (!f.seat.Load() && !f.laterObservation.Load()) || response.StatusCode != 200 || path != "/v1/state" && path != "/v1/context/snapshot" {
 		return nil
 	}
 	var wire object
@@ -95,7 +96,12 @@ func (f *lifecycleFixture) shiftSeat(response *http.Response) error {
 		owner = wire["context"].(object)
 	}
 	binding := owner["binding"].(object)
-	binding["player_revision"] = binding["player_revision"].(float64) + 1
+	if f.seat.Load() {
+		binding["player_revision"] = binding["player_revision"].(float64) + 1
+	}
+	if f.laterObservation.Load() {
+		owner["observation_id"] = "writer-observation-after-release"
+	}
 	raw, err := json.Marshal(wire)
 	if err != nil {
 		return err
@@ -110,6 +116,7 @@ func lifecycleVoice(t *testing.T, route *DCSRoute, configure func(*serviceConfig
 	t.Helper()
 	f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) {
 		c.mode, c.dcs = "dcs", route
+		permitFixtureDCSActions(c)
 		if configure != nil {
 			configure(c)
 		}
@@ -232,18 +239,12 @@ func TestDCSStaleReadAtContinuationWriter(t *testing.T) {
 }
 
 func TestDCSCoreActionResultAtRetirement(t *testing.T) {
-	for _, alreadySent := range []bool{false, true} {
-		name := "early context rejection"
-		if alreadySent {
-			name = "already sent action survives End"
-		}
-		t.Run(name, func(t *testing.T) {
-			exerciseDCSActionRetirement(t, alreadySent)
-		})
+	for _, scenario := range []string{"early", "end", "media_revocation"} {
+		t.Run(scenario, func(t *testing.T) { exerciseDCSActionRetirement(t, scenario) })
 	}
 }
 
-func exerciseDCSActionRetirement(t *testing.T, alreadySent bool) {
+func exerciseDCSActionRetirement(t *testing.T, scenario string) {
 	t.Helper()
 	gotTrace := make(chan any, 1)
 	settle := make(chan struct{})
@@ -280,17 +281,19 @@ func exerciseDCSActionRetirement(t *testing.T, alreadySent bool) {
 			}
 			toolWrites.Add(1)
 			trace := req["payload"].(object)["trace_id"]
-			if alreadySent {
+			if scenario != "early" {
 				gotTrace <- trace
 				select {
 				case <-settle:
 				case <-ctx.Done():
 					return
 				}
-				writeJSONMessage(ctx, ws, object{"type": "tool_response", "payload": object{
-					"version": coreVersion, "trace_id": trace, "outcome": "executed", "executed": true,
-				}})
-				return
+				if scenario == "end" {
+					writeJSONMessage(ctx, ws, object{"type": "tool_response", "payload": object{
+						"version": coreVersion, "trace_id": trace, "outcome": "executed", "executed": true,
+					}})
+					return
+				}
 			}
 			writeJSONMessage(ctx, ws, object{"type": "tool_response", "payload": object{
 				"version": coreVersion, "trace_id": trace, "outcome": "blocked", "executed": false, "blocked_reason": "context_changed",
@@ -305,7 +308,7 @@ func exerciseDCSActionRetirement(t *testing.T, alreadySent bool) {
 	f, p, op := lifecycleVoice(t, route, nil)
 	create := dcsTestTurn(f, p, op, 4, 1, nil)
 	proposeDCSTool(f, create["metadata"].(object)["turn"].(string), "early", "execute_comm", `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`)
-	if alreadySent {
+	if scenario == "end" {
 		var trace any
 		select {
 		case trace = <-gotTrace:
@@ -327,6 +330,17 @@ func exerciseDCSActionRetirement(t *testing.T, alreadySent bool) {
 		f.noCreate()
 		return
 	}
+	if scenario == "media_revocation" {
+		select {
+		case <-gotTrace:
+		case <-f.ctx.Done():
+			t.Fatal("missing initial Core write")
+		}
+		p.send(object{"type": "media_ready", "request_id": 6, "ready": false})
+		p.reply(6)
+		p.status(op, false, false)
+		close(settle)
+	}
 	outcome := p.read("outcome")["record"].(object)
 	if outcome["operation_id"] != op || outcome["reason"] != "context_changed" || outcome["result"] != "rejected" || toolWrites.Load() != 1 {
 		t.Fatalf("missing or repeated correlated outcome: %v, writes %d", outcome, toolWrites.Load())
@@ -335,6 +349,15 @@ func exerciseDCSActionRetirement(t *testing.T, alreadySent bool) {
 		t.Fatalf("early rejection did not retire only the turn: %v", status)
 	}
 	f.noCreate()
+	if scenario == "media_revocation" {
+		p.send(object{"type": "media_ready", "request_id": 7, "ready": true})
+		p.reply(7)
+		p.status(op, false, false)
+		successor := dcsTestTurn(f, p, op, 8, 2, nil, "call-item-early")
+		if successor["tool_choice"] != "none" {
+			t.Fatalf("retired action rejection did not fence the still-current Binding: %v", successor)
+		}
+	}
 }
 
 func TestDCSContextGapResynchronizes(t *testing.T) {
@@ -363,7 +386,8 @@ func TestDCSContextGapResynchronizes(t *testing.T) {
 				select {
 				case <-gap:
 					subsequent.Store(true)
-					writeTestContextEvent(w, second, 3)
+					io.WriteString(w, "data: {\"type\":\"status\",\"payload\":{\"kind\":\"resync_required\"}}\n\n")
+					w.(http.Flusher).Flush()
 				case <-r.Context().Done():
 				}
 			}
@@ -428,10 +452,122 @@ func TestDCSIdleHealthRefreshesWithoutToolDispatch(t *testing.T) {
 		}
 	}
 	p.send(object{"type": "media_ready", "request_id": 4, "ready": true})
-	p.reply(4)
+	for {
+		raw, err := readLine(p.r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var event object
+		if err := json.Unmarshal(raw, &event); err != nil {
+			t.Fatal(err)
+		}
+		if event["type"] == "reply" && event["request_id"] == float64(4) && event["result"] == "ok" {
+			break
+		}
+		if event["type"] != "status" || event["reason"] != "core_health_changed" {
+			t.Fatalf("unexpected readiness event: %v", event)
+		}
+	}
 	status := p.read("status")
 	if status["operation_id"] != op || status["core"] != "ready" {
 		t.Fatalf("healthy Core was reported unavailable during an idle operation: %v", status)
 	}
 	f.noCreate()
+}
+
+func TestDCSUnverifiedEchoCannotExecuteInNativeCore(t *testing.T) {
+	core := newLifecycleFixture(t)
+	f, p, op := lifecycleVoice(t, core.route, func(cfg *serviceConfig) { cfg.authorizeDCSActions = nil })
+	hint := object{"ptt_channel": object{
+		"channel": "TX2", "radio_name": "SIMULATED UHF", "frequency_mhz": 265,
+		"recipient": "Texaco", "recipient_type": "Radio", "recipient_category": "Tanker",
+	}}
+	create := dcsTestTurn(f, p, op, 4, 1, hint)
+	instructions := create["instructions"].(string)
+	if !strings.Contains(instructions, "Unverified routing hint") || !strings.Contains(instructions, "Texaco") {
+		t.Fatalf("wire-compatible hint did not remain read-only: %s", instructions)
+	}
+	for _, tool := range create["tools"].([]any) {
+		if strings.HasPrefix(tool.(object)["name"].(string), "execute_") {
+			t.Fatalf("unverified attachment received an action tool: %v", tool)
+		}
+	}
+	proposeDCSTool(f, create["metadata"].(object)["turn"].(string), "echo", "execute_comm",
+		`{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`)
+	result := settleDCSTool(f, p, op, "echo", "Action unavailable.")
+	if result["outcome"] != "rejected" || result["reason"] != "client_action_unavailable" || result["trace_id"] != nil {
+		t.Fatalf("unverified hint or echo reached Core action dispatch: %v", result)
+	}
+}
+
+func TestDCSRetiredSeatCommitRemovesOnlyObsoleteInput(t *testing.T) {
+	core := newLifecycleFixture(t)
+	f, p, op := lifecycleVoice(t, core.route, nil)
+	first := dcsTestTurn(f, p, op, 4, 1, nil)
+	finishDCSNoTool(f, p, op, first, "completed-discussion")
+
+	requestTurn(p, op, 6, 2, false)
+	pcm := testPCM(8, 13)
+	sendInputFrame(p, op, 2, 0, pcm)
+	endInput(p, op, 7, 2, len(pcm)/2)
+	dcsCommit(f, pcm)
+	select {
+	case disconnect := <-core.streams:
+		core.seat.Store(true)
+		disconnect()
+	case <-f.ctx.Done():
+		t.Fatal("context stream unavailable")
+	}
+	if reply := p.read("reply"); reply["request_id"] != float64(7) || reply["result"] != "not_ready" {
+		t.Fatalf("obsolete input was not retired: %v", reply)
+	}
+	if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
+		t.Fatalf("seat change retired the mission discussion: %v", status)
+	}
+	f.provider(f.committed("obsolete-seat-item"))
+	f.wsBarrier()
+	if status := p.read("status"); status["operation_id"] != op || status["reason"] != "core_health_changed" || status["core"] != "ready" {
+		t.Fatalf("seat did not resynchronize: %v", status)
+	}
+	replacement := dcsTestTurn(f, p, op, 8, 3, nil, "obsolete-seat-item")
+	finishDCSNoTool(f, p, op, replacement, "same-discussion")
+}
+
+func TestDCSWriterKeepsReleaseObservation(t *testing.T) {
+	core := newLifecycleFixture(t)
+	holding := make(chan struct{})
+	release := make(chan struct{})
+	f, p, op := lifecycleVoice(t, core.route, func(c *serviceConfig) {
+		c.beforeProviderWrite = func(ctx context.Context, id providerActionID) bool {
+			if id.kind != providerCommit {
+				return true
+			}
+			close(holding)
+			select {
+			case <-release:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
+	})
+	requestTurn(p, op, 4, 1, false)
+	pcm := testPCM(8, 13)
+	sendInputFrame(p, op, 1, 0, pcm)
+	endInput(p, op, 5, 1, len(pcm)/2)
+	select {
+	case <-holding:
+	case <-f.ctx.Done():
+		t.Fatal("commit did not reach its writer barrier")
+	}
+	core.laterObservation.Store(true)
+	snapshot, err := core.route.readContext(f.ctx)
+	if err != nil || snapshot.Observation != "writer-observation-after-release" || !snapshot.Binding.matches(core.first) {
+		t.Fatalf("missing newer same-Binding observation: %v %v", snapshot, err)
+	}
+	close(release)
+	installed, _ := dcsCommit(f, pcm).(string)
+	if !strings.Contains(installed, *core.first.Mission) || strings.Contains(installed, snapshot.Observation) {
+		t.Fatalf("commit replaced the release-time observation: %s", installed)
+	}
 }

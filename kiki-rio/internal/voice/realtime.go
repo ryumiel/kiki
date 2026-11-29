@@ -130,7 +130,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			}
 			response["instructions"] = a.dcs.instructions()
 			if a.tool == nil && a.dcs.baseline.Load() != nil {
-				response["tools"] = dcsTools
+				response["tools"] = a.dcs.tools()
 				response["tool_choice"] = "auto"
 			} else {
 				if a.tool != nil {
@@ -176,7 +176,11 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			if err != nil {
 				return dcsWriterContextChange{current: current}
 			}
-			a.dcs.baseline.Store(current)
+			// Verification can revoke release-time authority. A later
+			// observation with the same Binding cannot replace it.
+			if current == nil {
+				a.dcs.baseline.Store(nil)
+			}
 			if a.dcs.ctx.Err() != nil {
 				return nil
 			}

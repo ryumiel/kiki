@@ -111,6 +111,9 @@ func (d *DCSRoute) contextEvents(ctx context.Context, emit func(*coreContext) bo
 			return
 		}
 		event := frame.Payload
+		if frame.Type == "status" && event.Kind == "resync_required" {
+			return
+		}
 		if frame.Type != "event" || event.Kind != "context_event" {
 			continue
 		}
@@ -217,14 +220,24 @@ func (s *voiceService) retireDCSWriterTurn(event dcsWriterWithdrawal) {
 	if !input && !generation {
 		return
 	}
-	if event.current == nil && op.dcsCurrent != nil && op.dcsCurrent.usable() {
-		old := op.dcsCurrent.Binding
-		op.dcsFenced = &old
-	}
-	s.updateDCSContext(op, event.current)
-	if s.operation != op || event.current != nil {
+	if event.current != nil {
+		s.updateDCSContext(op, event.current)
 		return
 	}
+	s.fenceDCSBinding(op)
+}
+
+func (s *voiceService) fenceDCSBinding(op *voiceOperation) {
+	if op.dcsCurrent == nil || !op.dcsCurrent.usable() {
+		return
+	}
+	rejected := op.dcsCurrent.Binding
+	op.dcsFenced = &rejected
+	s.updateDCSContext(op, nil)
+	if s.operation != op {
+		return
+	}
+
 	// An early rejection retires the old authority before the stream sees
 	// it. Request a fresh snapshot for later explicit input.
 	s.launch(func() {
@@ -239,7 +252,8 @@ func (s *voiceService) retireDCSWriterTurn(event dcsWriterWithdrawal) {
 type dcsHealthUpdate struct{ operation *voiceOperation }
 
 func (s *voiceService) dcsHealth() string {
-	if s.operation == nil || s.operation.dcsCurrent == nil || !s.operation.dcsCurrent.usable() {
+	if s.current == nil || !s.current.dcsActions || s.operation == nil ||
+		!s.operation.dcsActions || s.operation.dcsCurrent == nil || !s.operation.dcsCurrent.usable() {
 		return "unavailable"
 	}
 	return s.config.dcs.coreStatus()
@@ -249,6 +263,31 @@ func (s *voiceService) publishDCSHealth() {
 	if p := s.current; p != nil && p.hello && p.reportedCore != s.dcsHealth() {
 		if err := p.status("core_health_changed"); err != nil {
 			s.detach(p)
+		}
+	}
+}
+
+func (s *voiceService) onDCSToolResult(event dcsToolResult) {
+	s.settleDCSOutcome(event)
+	g := event.generation
+	op := event.operation
+	if s.operation != op {
+		return
+	}
+
+	if event.result["reason"] == "context_changed" {
+		// A sent action can settle after its speech was retired. Its
+		// rejection still fences that exact authority, never a newer one.
+		if baseline := g.dcs.baseline.Load(); baseline != nil && op.dcsCurrent != nil &&
+			baseline.Binding.matches(op.dcsCurrent.Binding) {
+			s.fenceDCSBinding(op)
+		}
+		return
+	}
+	if s.generation == g && !g.retired && s.current == g.origin && g.origin.epoch == g.epoch && g.origin.ready {
+		op.writes <- providerAction{
+			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
+			dispatch:         g.createDispatch, dcs: g.dcs, tool: event.call, toolResult: event.result,
 		}
 	}
 }

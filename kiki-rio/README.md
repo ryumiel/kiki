@@ -58,11 +58,11 @@ configuration](#openai-personal-route), then start Rio with:
 go run ./cmd/kiki-rio -provider openai -dcs
 ```
 
-The DCS route uses a single tool proposal per utterance. It can query qualified
-flight readings and mission summaries and send the supported communication,
-checklist and Jester proposals through Core. See the [tool allowlists and
-argument checks](internal/voice/dcs_turn.go) and the [v3 protocol
-lifecycle](../docs/ipc/rio-voice-v3.md).
+The standalone v3 loopback client can query qualified flight readings and
+mission summaries. Command dispatch requires independently verified client
+authority, which this TCP listener cannot supply. Rio uses one tool proposal
+per utterance. See the [tool allowlists and argument checks](internal/voice/dcs_turn.go)
+and the [v3 protocol lifecycle](../docs/ipc/rio-voice-v3.md).
 
 ### Verify with the native Core fixture
 
@@ -81,8 +81,9 @@ go test -count=1 -v ./internal/voice -run '^TestDCS'
 
 The tests launch the native Core fixture with temporary loopback ports and use a
 local simulated voice provider. They cover current, stale and unavailable
-observations, Core execution and rejection, trace retention after End, and
-General and Training command isolation. Lifecycle checks exercise mission
+observations, Core execution and rejection with fixture-provided authority,
+trace retention after End, and General and Training command isolation. The
+unverified-client case rejects a provider proposal that echoes a routing hint. Lifecycle checks exercise mission
 replacement while idle and during input commit, plus stale response retirement
 within a mission. This exercises the service and
 simulated Core IPC without DCS, audio devices or an external voice account.

@@ -10,6 +10,7 @@ import (
 )
 
 type dcsTurn struct {
+	actions        bool
 	route          *DCSRoute
 	ctx            context.Context
 	cancelCtx      context.CancelFunc
@@ -61,9 +62,12 @@ func dcsTool(name, description string, properties object, required ...string) ob
 	}}
 }
 
-var dcsTools = []object{
+var dcsReadTools = []object{
 	dcsTool("query_flight_state", "Read current qualified Core flight instruments and tuned radios.", object{}),
 	dcsTool("query_mission", "Read the current authoritative mission summary, including source availability.", object{}),
+}
+
+var dcsActions = []object{
 	dcsTool("execute_comm", "Request one explicitly ordered radio action. Ask if the intended recipient is ambiguous.", object{
 		"intent": enum(dcsComms...), "recipient": object{"type": "string", "maxLength": 128},
 		"callsign": object{"type": "string", "maxLength": 128}, "position": object{"type": "string", "maxLength": 256},
@@ -97,11 +101,21 @@ func (t *dcsTurn) instructions() string {
 	} else {
 		policy += "\nCurrent cockpit context is unavailable."
 	}
-	if t.routing == nil {
+	// A client-supplied hint can inform a read-only conversation. Keep it
+	// out of action-capable provider turns so the model cannot echo it into
+	// a command as if the route had independently established the target.
+	if t.actions || t.routing == nil {
 		return policy
 	}
 	raw, _ := json.Marshal(t.routing)
-	return policy + "\nRouting for this utterance: " + string(raw)
+	return policy + "\nUnverified routing hint for this read-only utterance: " + string(raw)
+}
+
+func (t *dcsTurn) tools() []object {
+	if t.actions {
+		return slices.Concat(dcsReadTools, dcsActions)
+	}
+	return dcsReadTools
 }
 
 func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
@@ -132,6 +146,9 @@ func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
 		}
 		return state.observation()
 	case "execute_comm", "execute_checklist", "execute_jester":
+		if !t.actions {
+			return dcsOutcome("rejected", "client_action_unavailable")
+		}
 		intent, payload := t.action(call.Name, args)
 		if payload == nil {
 			return dcsOutcome("rejected", "invalid_arguments")
@@ -211,8 +228,6 @@ func (s coreFlightState) observation() object {
 func (t *dcsTurn) action(name string, args object) (string, object) {
 	intent, _ := args["intent"].(string)
 	delete(args, "intent")
-	channel, _ := t.routing["ptt_channel"].(map[string]any)
-	address, _ := channel["recipient"].(string)
 	switch name {
 	case "execute_comm":
 		if !slices.Contains(dcsComms, intent) || !fields(args, "", "recipient callsign position fuel_state") {
@@ -225,24 +240,14 @@ func (t *dcsTurn) action(name string, args object) (string, object) {
 				return "", nil
 			}
 		}
-		recipient, _ := args["recipient"].(string)
-		if channel["recipient_type"] == "Radio" && address != "" {
-			if recipient != "" && !strings.EqualFold(address, recipient) {
-				return "", nil
-			}
-			recipient = address
-		}
 		if intent == "COMMS.GROUND_POWER_ON" {
-			if channel["recipient_type"] == "Radio" {
-				return "", nil
-			}
 			args["input"] = "ics"
 			return intent, args
 		}
-		if strings.TrimSpace(recipient) == "" || channel["recipient_type"] == "Ics" {
+		recipient, _ := args["recipient"].(string)
+		if strings.TrimSpace(recipient) == "" {
 			return "", nil
 		}
-		args["recipient"] = recipient
 		args["input"] = "radio"
 	case "execute_checklist":
 		if !slices.Contains(dcsChecklists, intent) || !fields(args, "action", "") {
@@ -254,7 +259,7 @@ func (t *dcsTurn) action(name string, args object) (string, object) {
 			return "", nil
 		}
 	case "execute_jester":
-		if !slices.Contains(dcsJester, intent) || channel["recipient_type"] == "Radio" || !validJester(intent, args) {
+		if !slices.Contains(dcsJester, intent) || !validJester(intent, args) {
 			return "", nil
 		}
 		args["input"] = "ics"

@@ -166,7 +166,10 @@ func TestDCSNativeFixture(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			core := nativeDCSFixture(t, binary, scenario.name)
-			f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) { c.mode, c.dcs = "dcs", core })
+			f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) {
+				c.mode, c.dcs = "dcs", core
+				permitFixtureDCSActions(c)
+			})
 			p := realPeer(t, f.ln)
 			readyPeer(p, nil)
 			p.send(object{"type": "start", "request_id": 3})
@@ -175,11 +178,11 @@ func TestDCSNativeFixture(t *testing.T) {
 				t.Fatalf("Core did not become ready at Start: %v", status)
 			}
 			f.watch(f.peers)
-			route := object{"ptt_channel": object{"channel": "TX2", "radio_name": "SIMULATED UHF", "frequency_mhz": 265, "recipient": "Texaco", "recipient_type": "Radio", "recipient_category": "Tanker"}}
+			route := object{"ptt_channel": object{"channel": "TX2", "radio_name": "SIMULATED UHF", "frequency_mhz": 265, "recipient": "UnverifiedReceiver", "recipient_type": "Radio", "recipient_category": "Tanker"}}
 
 			create := dcsTestTurn(f, p, op, 4, 1, route)
-			if !strings.Contains(create["instructions"].(string), "Texaco") {
-				t.Fatal("admitted channel context did not reach the provider")
+			if strings.Contains(create["instructions"].(string), "UnverifiedReceiver") {
+				t.Fatal("client recipient hint reached an action-capable provider turn")
 			}
 			token := create["metadata"].(object)["turn"].(string)
 			queryName := "query_flight_state"
@@ -212,7 +215,7 @@ func TestDCSNativeFixture(t *testing.T) {
 
 			create = dcsTestTurn(f, p, op, 6, 2, route, "call-item-one", "rio_dcs_"+token)
 			commandToken := create["metadata"].(object)["turn"].(string)
-			const proposal = `{"intent":"COMMS.TANKER_REQUEST_REFUEL"}`
+			const proposal = `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`
 			proposeDCSTool(f, commandToken, "two", "execute_comm", proposal)
 			f.provider(dcsToolTerminal("two", "execute_comm", proposal))
 			outcome := p.read("outcome")["record"].(object)
@@ -226,7 +229,7 @@ func TestDCSNativeFixture(t *testing.T) {
 			}
 
 			create = dcsTestTurn(f, p, op, 8, 3, nil)
-			if strings.Contains(create["instructions"].(string), "Texaco") {
+			if strings.Contains(create["instructions"].(string), "UnverifiedReceiver") {
 				t.Fatal("routing leaked into the next turn")
 			}
 			proposeDCSTool(f, create["metadata"].(object)["turn"].(string), "three", "execute_comm", `{"intent":"COMMS.TANKER_REQUEST_REFUEL"}`)
@@ -470,4 +473,10 @@ func writeTestContextEvent(w http.ResponseWriter, snapshot object, sequence int)
 	}})
 	io.WriteString(w, "data: "+string(raw)+"\n\n")
 	w.(http.Flusher).Flush()
+}
+
+// Synthetic, out-of-band identity for the offline fixture. No production
+// listener uses this attestation or derives it from address or hello.
+func permitFixtureDCSActions(c *serviceConfig) {
+	c.authorizeDCSActions = func(net.Conn) bool { return true }
 }

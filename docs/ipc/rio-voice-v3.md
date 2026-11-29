@@ -65,6 +65,11 @@ is unavailable, the voice turn can proceed without DCS authority. An observed
 mission or generation change ends the operation and resets provider history.
 A seat change retires obsolete work and preserves discussion for the mission.
 
+The standalone TCP client can provide channel and recipient hints for
+read-only turns. Execution requires independently verified client authority.
+Rio withholds those hints from action-capable provider turns and obtains
+execution admission through Core.
+
 Core supplies qualified observations and validates action requests. Rio
 correlates each sent request to its Core trace and originating operation.
 After End, request `outcomes` for the original operation ID to inspect a
