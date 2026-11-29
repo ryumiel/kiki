@@ -838,6 +838,7 @@ func (s *voiceService) end() {
 	if p := s.current; p != nil {
 		p.rejectedHealthRequests = nil
 		p.retireAfterBusy = nil
+		p.delivery = nil
 	}
 	op := s.operation
 	s.operation = nil
@@ -1221,6 +1222,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	if err := p.reply(*in.reply, "ok", "output_active"); err != nil {
 		if dcs != nil {
 			dcs.retire()
+			s.rememberRetiredDCSItem(f.item)
 		}
 		s.detach(p)
 		return

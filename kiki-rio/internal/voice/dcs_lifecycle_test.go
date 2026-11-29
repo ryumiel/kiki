@@ -1398,3 +1398,65 @@ func TestDCSWriterExitPreservesHeardPrefixAndSentOutcome(t *testing.T) {
 		})
 	}
 }
+
+func TestDCSAcknowledgedInputAbandonedWhenReplyQueueIsFull(t *testing.T) {
+	core := newLifecycleFixture(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	heartbeats := make(chan struct{}, deliveryQueueSize+1)
+	ackHandled, detached := make(chan struct{}, 1), make(chan struct{}, 1)
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &firstWriteListener{Listener: ln, entered: entered, release: release,
+			match: func(b []byte) bool { return bytes.Contains(b, []byte(`"type":"heartbeat"`)) }}
+	}, nil, func(c *serviceConfig) {
+		c.mode, c.dcs = "dcs", core.route
+		permitFixtureDCSActions(c)
+		c.afterVoiceCommand = func(cmd command) {
+			if cmd.kind == "heartbeat" {
+				heartbeats <- struct{}{}
+			}
+		}
+		c.afterProviderFact = func(fact providerFact) {
+			if fact.kind == factCommitted && fact.item == "pilot-2" {
+				ackHandled <- struct{}{}
+			}
+		}
+		c.writerSettled = func(net.Conn) { detached <- struct{}{} }
+	})
+	t.Cleanup(free)
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	first := dcsTestTurn(f, p, op, 4, 1, nil)
+	finishDCSNoTool(f, p, op, first, "completed-discussion")
+	pcm := testPCM(8, 13)
+	requestTurn(p, op, 6, 2, false)
+	sendInputFrame(p, op, 2, 0, pcm)
+	endInput(p, op, 7, 2, len(pcm)/2)
+	dcsCommit(f, pcm)
+	p.send(object{"type": "heartbeat"})
+	waitSignal(t, f.ctx, entered)
+	waitSignal(t, f.ctx, heartbeats)
+	for i := 0; i < deliveryQueueSize; i++ {
+		p.send(object{"type": "heartbeat"})
+		waitSignal(t, f.ctx, heartbeats)
+	}
+	f.provider(f.committed("pilot-2"))
+	waitSignal(t, f.ctx, ackHandled)
+	free()
+	waitSignal(t, f.ctx, detached)
+	replacement := replacementPeer(t, f.ln, f.ctx)
+	readyPeer(replacement, op)
+	assertDCSHistoryBeforeCommit(f, replacement, op, historyEdit{kind: providerDelete, part: assistantPart{item: "pilot-2"}})
+}
+
+func TestDCSEndReleasesAttachmentDeliveryReference(t *testing.T) {
+	p := &voiceAttachment{}
+	op := &voiceOperation{cancel: func() {}}
+	p.delivery = &deliveryState{dcsHistory: &dcsOutputHistory{owner: dcsOutputOwner{operation: op, peer: p}}}
+	service := &voiceService{current: p, operation: op}
+	service.end()
+	if p.delivery != nil {
+		t.Fatal("attachment still retains ended DCS delivery and operation")
+	}
+}
