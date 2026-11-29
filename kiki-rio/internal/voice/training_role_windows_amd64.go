@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"log"
 	"path/filepath"
+	"sync"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/trainingcuda"
 )
@@ -16,7 +17,12 @@ type cudaRoleSynthesis interface {
 	Close()
 }
 
-type cudaRoleVoice struct{ backend cudaRoleSynthesis }
+var cudaRoleLease = make(chan struct{}, 1)
+
+type cudaRoleVoice struct {
+	backend   cudaRoleSynthesis
+	closeOnce sync.Once
+}
 
 func openWindowsTrainingRoleVoice(ctx context.Context, lookup func(string) string) (trainingRoleVoice, error) {
 	return newCUDARoleVoice(ctx, lookup("RIO_TRAINING_CUDA_DIR"), openNativeCUDABackend)
@@ -37,6 +43,22 @@ func newCUDARoleVoice(ctx context.Context, root string, open func(trainingcuda.C
 	if !filepath.IsAbs(root) {
 		log.Print("Training CUDA role voice initialization requires an absolute RIO_TRAINING_CUDA_DIR")
 		return nil, errTrainingVoice
+	}
+	// The service acknowledges End before the retired role's asynchronous Close.
+	// Keep its replacement within the same setup deadline while native resources drain.
+	select {
+	case cudaRoleLease <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	keepLease := false
+	defer func() {
+		if !keepLease {
+			<-cudaRoleLease
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	backend, err := open(trainingcuda.Config{
 		RuntimeDir: filepath.Join(root, "runtime"),
@@ -59,7 +81,8 @@ func newCUDARoleVoice(ctx context.Context, root string, open func(trainingcuda.C
 		backend.Close()
 		return nil, err
 	}
-	return &cudaRoleVoice{backend}, nil
+	keepLease = true
+	return &cudaRoleVoice{backend: backend}, nil
 }
 
 func (v *cudaRoleVoice) Synthesize(ctx context.Context, phrase string, slow bool) ([]byte, error) {
@@ -82,4 +105,9 @@ func (v *cudaRoleVoice) Synthesize(ctx context.Context, phrase string, slow bool
 	return raw, nil
 }
 
-func (v *cudaRoleVoice) Close() { v.backend.Close() }
+func (v *cudaRoleVoice) Close() {
+	v.closeOnce.Do(func() {
+		v.backend.Close()
+		<-cudaRoleLease
+	})
+}

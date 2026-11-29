@@ -247,10 +247,7 @@ func (b *Backend) openEnglish(dir string) error {
 func phonemize(text string) (string, error) {
 	var result strings.Builder
 	for len(text) > 0 {
-		end := strings.IndexAny(text, ",.!?;:")
-		if end < 0 {
-			end = len(text)
-		}
+		end := phonemeClauseEnd(text)
 		if words := strings.TrimSpace(text[:end]); words != "" {
 			if result.Len() > 0 {
 				result.WriteByte(' ')
@@ -266,6 +263,23 @@ func phonemize(text string) (string, error) {
 		text = text[end+1:]
 	}
 	return result.String(), nil
+}
+
+func phonemeClauseEnd(text string) int {
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '.':
+			// Let eSpeak speak the decimal separator as part of the number.
+			if i > 0 && i+1 < len(text) && '0' <= text[i-1] && text[i-1] <= '9' &&
+				'0' <= text[i+1] && text[i+1] <= '9' {
+				continue
+			}
+			return i
+		case ',', '!', '?', ';', ':':
+			return i
+		}
+	}
+	return len(text)
 }
 
 func appendPhones(result *strings.Builder, text string) error {

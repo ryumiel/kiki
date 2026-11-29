@@ -105,6 +105,7 @@ func TestFallonOnCUDA(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close()
+	expectDecimalPronunciation(t)
 	normal, err := b.Synthesize(t.Context(), string(text), false)
 	if err != nil {
 		t.Fatal(err)
@@ -142,6 +143,22 @@ func TestFallonOnCUDA(t *testing.T) {
 		t.Fatalf("unexpected invalid CUDA device result: %v", err)
 	}
 	t.Logf("separate invalid-device initialization result: %v", err)
+}
+
+func expectDecimalPronunciation(t *testing.T) {
+	t.Helper()
+	decimal, err := phonemize("Contact Departure on 360.2.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	point, err := phonemize("point")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unstressed := strings.NewReplacer("ˈ", "", "ˌ", "")
+	if point == "" || !strings.Contains(unstressed.Replace(decimal), unstressed.Replace(point)) {
+		t.Fatalf("decimal frequency omitted the spoken separator: %q (point %q)", decimal, point)
+	}
 }
 
 func saveWAV(path string, pcm []int16) error {
