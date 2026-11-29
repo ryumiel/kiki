@@ -276,3 +276,40 @@ if (-not [IO.Path]::IsPathFullyQualified($syncLibrary) -or
 }
 go test -race -count=1 ./...
 ```
+
+## Qualify Windows Training synthesis
+
+The Windows amd64 Training provider can be built with local CUDA synthesis.
+Run it on an NVIDIA host with the `training_cuda`
+build tag, `CGO_ENABLED=1`, and a Windows-compatible C compiler such as LLVM
+MinGW. The normal Go build and the macOS build do not require these tools.
+
+Set `RIO_TRAINING_CUDA_DIR` to the absolute provisioning directory described
+below. Build with `go build -tags training_cuda ./cmd/kiki-rio` and start
+`kiki-rio.exe -provider openai -mode training` with the normal Training provider
+configuration.
+
+Create a local qualification directory with the following layout.
+
+| Path | Required contents |
+| --- | --- |
+| `runtime/` | AMD64 Microsoft Windows GPU ONNX Runtime 1.26.0 core, shared provider and CUDA provider DLLs. Put the CUDA 12.8 and cuDNN 9 runtime DLLs and their dependencies in this directory. Install a compatible NVIDIA driver and x64 Visual C++ runtime. |
+| `english/` | The eSpeak NG DLL and its matching `espeak-ng-data` directory. Qualification used the Windows files from `espeakng-loader` 0.2.4. |
+| `assets/` | The pinned b96 ONNX file, `tokenizer.json`, and the `am_adam.bin` float32 style matrix. |
+| `fallon-clearance.txt` | Actual Fallon clearance text for both normal and slow synthesis. |
+
+The model and voice are from [msgflux b96 revision 31b4170](https://huggingface.co/msgflux/Kokoro-82M-streaming-onnx/tree/31b41705192e128512e27276ee0dc1bb197a2cc1).
+Provision the unmodified `kokoro-82m-streaming-b96-fp16.onnx` and extract the
+`am_adam` entry of `voices.npz` as 510 by 256 little-endian float32 values in
+row-major order. The tokenizer is the Kokoro v1.0
+[tokenizer at revision 1939ad2](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/blob/1939ad2a8e416c0acfeecc08a694d14ef25f2231/tokenizer.json).
+The backend checks the SHA-256 of all three files at startup.
+
+Set `KIKI_TRAINING_CUDA_QUALIFY` to the absolute qualification directory and run
+`go test -count=1 -tags training_cuda -v ./internal/trainingcuda -run TestFallonOnCUDA`.
+The probe emits separate normal and slow PCM WAVs and the ORT node execution
+profile. Verify audible speech and the last words at both speeds. Check
+that all executed model nodes belong to CUDA, with zero CPU or unlabelled
+model nodes. The [Sonic sources and license](internal/trainingcuda/sonic/README.md)
+apply only to the slow repeat. Playback interruption and Training status
+use the v3 Training provider and the client's normal PTT input path.

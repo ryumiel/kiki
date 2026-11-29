@@ -26,6 +26,9 @@ type trainingRoleVoice interface {
 }
 
 func openTrainingRoleVoice(ctx context.Context) (trainingRoleVoice, error) {
+	if runtime.GOOS == "windows" {
+		return openWindowsTrainingRoleVoice(ctx, os.Getenv)
+	}
 	return openMLXRoleVoice(ctx, runtime.GOOS, runtime.GOARCH, os.Getenv)
 }
 
