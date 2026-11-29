@@ -586,6 +586,7 @@ type generation struct {
 	instructor                   bool
 	trainingScene                *trainingScene
 	trainingReservation          *trainingReservation
+	trainingAudible              bool
 	roleText                     string
 	roleCutoff                   time.Time
 	role                         bool
@@ -2484,6 +2485,9 @@ func (s *voiceService) onProvider(f providerFact) {
 			return
 		}
 		g.part = f.part
+		if g.trainingReservation != nil && !g.trainingAudible {
+			g.trainingAudible = slices.ContainsFunc(f.pcm, func(b byte) bool { return b != 0 })
+		}
 		if err := s.outputPCM(p, g, f.pcm); err != nil {
 			s.detach(p)
 		}
@@ -2522,6 +2526,10 @@ func (s *voiceService) onProvider(f providerFact) {
 		g.finalTranscript = f.text
 	}
 	if s.current == p && g.terminal && g.donePart == g.terminalPart {
+		if g.trainingReservation != nil && !g.trainingAudible {
+			s.loseReason(s.trainingTimeoutReason())
+			return
+		}
 		if g.dcs != nil && p.delivery != nil {
 			p.delivery.dcsHistory = g.outputHistory(s.operation, g.dcsTerminalItems)
 		}

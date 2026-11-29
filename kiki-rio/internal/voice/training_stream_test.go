@@ -348,8 +348,15 @@ type towerStreamExchange interface {
 }
 
 func TestTrainingDirectorStreamHoldsTerminalAndCorrelatesItem(t *testing.T) {
-	for _, mismatch := range []bool{false, true} {
-		t.Run(map[bool]string{false: "matching", true: "wrong item"}[mismatch], func(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool string
+		mismatch   bool
+	}{
+		{name: "matching", tool: "radio_scene"},
+		{name: "wrong terminal item", tool: "radio_scene", mismatch: true},
+		{name: "wrong announced tool", tool: "other_tool"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			release := make(chan struct{})
 			headers := make(chan string, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -363,7 +370,11 @@ func TestTrainingDirectorStreamHoldsTerminalAndCorrelatesItem(t *testing.T) {
 				if _, _, e = c.Read(ctx); e != nil {
 					return
 				}
-				for _, v := range []object{{"type": "response.created", "response": object{"id": "response-1", "metadata": object{"request": "request-1"}}}, {"type": "response.function_call_arguments.delta", "response_id": "response-1", "item_id": "call-1", "delta": `{"action":"clarify","speaker":"tower","slow":false,"context":"","dialogue":"Gunfighter One One,`}} {
+				for _, v := range []object{
+					{"type": "response.created", "response": object{"id": "response-1", "metadata": object{"request": "request-1"}}},
+					{"type": "response.output_item.added", "response_id": "response-1", "item": object{"id": "call-1", "type": "function_call", "name": tc.tool}},
+					{"type": "response.function_call_arguments.delta", "response_id": "response-1", "item_id": "call-1", "delta": `{"action":"clarify","speaker":"tower","slow":false,"context":"","dialogue":"Gunfighter One One,`},
+				} {
 					b, _ := json.Marshal(v)
 					if c.Write(ctx, websocket.MessageText, b) != nil {
 						return
@@ -371,7 +382,7 @@ func TestTrainingDirectorStreamHoldsTerminalAndCorrelatesItem(t *testing.T) {
 				}
 				<-release
 				item := "call-1"
-				if mismatch {
+				if tc.mismatch {
 					item = "call-other"
 				}
 				terminal := object{"type": "response.done", "response": object{"id": "response-1", "status": "completed", "metadata": object{"request": "request-1"}, "output": []object{{"type": "function_call", "id": item, "name": "radio_scene", "arguments": `{"action":"clarify","speaker":"tower","slow":false,"context":"","dialogue":"Gunfighter One One, repeat the full call."}`}}}}
@@ -379,6 +390,13 @@ func TestTrainingDirectorStreamHoldsTerminalAndCorrelatesItem(t *testing.T) {
 				c.Write(ctx, websocket.MessageText, b)
 			}))
 			defer server.Close()
+			defer func() {
+				select {
+				case <-release:
+				default:
+					close(release)
+				}
+			}()
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
@@ -396,6 +414,19 @@ func TestTrainingDirectorStreamHoldsTerminalAndCorrelatesItem(t *testing.T) {
 				_, err := api.exchangeDirectorStream(ctx, trainingInput{Turn: 1, Item: "pilot-1", Text: "ready", Scene: trainingSceneContext{Stage: trainingInitial}}, "request-1", func(_ trainingDirection, phrase string) bool { headers <- phrase; return true })
 				done <- err
 			}()
+			if tc.tool != "radio_scene" {
+				select {
+				case err := <-done:
+					if !errors.Is(err, errTrainingDirector) {
+						t.Fatalf("unexpected tool did not fail: %v", err)
+					}
+				case <-headers:
+					t.Fatal("unrelated tool authorized a streamed phrase")
+				case <-ctx.Done():
+					t.Fatal("wrong tool did not settle before terminal")
+				}
+				return
+			}
 			select {
 			case phrase := <-headers:
 				if phrase != "Gunfighter One One," {
@@ -412,8 +443,8 @@ func TestTrainingDirectorStreamHoldsTerminalAndCorrelatesItem(t *testing.T) {
 			close(release)
 			select {
 			case err := <-done:
-				if (err != nil) != mismatch {
-					t.Fatalf("mismatch=%v err=%v", mismatch, err)
+				if (err != nil) != tc.mismatch {
+					t.Fatalf("mismatch=%v err=%v", tc.mismatch, err)
 				}
 			case <-ctx.Done():
 				t.Fatal("terminal missing")

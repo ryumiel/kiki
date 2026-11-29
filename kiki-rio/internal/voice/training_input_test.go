@@ -914,6 +914,9 @@ func TestTrainingHelpPreservesPendingBrief(t *testing.T) {
 func TestTrainingInstructorRejectsMissingTranscript(t *testing.T) {
 	testTrainingInstructorDelivery(t, "missing-transcript")
 }
+func TestTrainingInstructorRejectsSilentBrief(t *testing.T) {
+	testTrainingInstructorDelivery(t, "silent-brief")
+}
 func TestTrainingInstructorCannotSupplyPilotFinal(t *testing.T) {
 	testTrainingInstructorDelivery(t, "foreign-final")
 }
@@ -1319,7 +1322,7 @@ func testTrainingInstructorDelivery(t *testing.T, action string) {
 				response := request["response"].(map[string]any)
 				id := response["metadata"].(map[string]any)["request"]
 				directorAction := action
-				if action == "unassociated" || action == "interrupted" || strings.HasPrefix(action, "deadline") || action == "missing-transcript" || action == "foreign-final" {
+				if action == "unassociated" || action == "interrupted" || strings.HasPrefix(action, "deadline") || action == "missing-transcript" || action == "silent-brief" || action == "foreign-final" {
 					directorAction = "brief"
 				}
 				arguments := fmt.Sprintf(`{"action":%q,"speaker":"instructor","slow":false,"context":"Respond to the request.","dialogue":""}`, directorAction)
@@ -1344,7 +1347,11 @@ func testTrainingInstructorDelivery(t *testing.T, action string) {
 				if action == "missing-transcript" {
 					text = ""
 				}
-				events = append(events, responsePCM(responseID, []byte{1, 2}), responsePartDone(responseID), assistantTerminalText(responseID, text))
+				pcm := []byte{1, 2}
+				if action == "silent-brief" {
+					pcm = []byte{0, 0}
+				}
+				events = append(events, responsePCM(responseID, pcm), responsePartDone(responseID), assistantTerminalText(responseID, text))
 				for _, v := range events {
 					b, _ := json.Marshal(v)
 					if c.Write(ctx, websocket.MessageText, b) != nil {
@@ -1473,7 +1480,7 @@ func testTrainingInstructorDelivery(t *testing.T, action string) {
 	case <-f.ctx.Done():
 		t.Fatal("missing pre-drain scene")
 	}
-	if action == "missing-transcript" {
+	if action == "missing-transcript" || action == "silent-brief" {
 		p.status(op, false, true)
 		for {
 			raw, err := readLine(p.r)

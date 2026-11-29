@@ -146,7 +146,7 @@ func (p *trainingProvider) exchangeAssessor(ctx context.Context, conn *websocket
 			}
 			return p.assessorTerminal(frame, request, response, completedItem)
 		case "conversation.item.done":
-			id := trainingCompletedToolItem(frame, "private_assessment")
+			id := trainingToolItemID(frame, "private_assessment")
 			if response == "" || id == "" || (completedItem != "" && completedItem != id) {
 				return "", "", errTrainingAssessment
 			}
@@ -280,9 +280,8 @@ type directorEventHeader struct {
 	} `json:"response"`
 }
 
-// The provider may finalize the tool item before sending response.done.
-// The item notification binds an identity only; response.done owns the result.
-func trainingCompletedToolItem(raw []byte, name string) string {
+// Item notifications bind identity only. The response terminal owns the result.
+func trainingToolItemID(raw []byte, name string) string {
 	var event struct {
 		Item struct {
 			ID   string `json:"id"`
@@ -494,12 +493,18 @@ func (p *trainingProvider) exchangeDirectorRead(ctx context.Context, conn *webso
 					emitted, emittedText = direction, direction.Dialogue
 				}
 			}
-		case "response.output_item.added", "response.output_item.done", "response.function_call_arguments.done":
+		case "response.output_item.added", "response.output_item.done":
+			id := trainingToolItemID(frame, "radio_scene")
+			if response == "" || header.ResponseID != response || id == "" || (item != "" && item != id) {
+				return zero, errTrainingDirector
+			}
+			item = id
+		case "response.function_call_arguments.done":
 			if response == "" || header.ResponseID != response {
 				return zero, errTrainingDirector
 			}
 		case "conversation.item.done":
-			id := trainingCompletedToolItem(frame, "radio_scene")
+			id := trainingToolItemID(frame, "radio_scene")
 			if response == "" || id == "" || (item != "" && item != id) {
 				return zero, errTrainingDirector
 			}
