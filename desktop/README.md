@@ -87,6 +87,13 @@ keep their assigned roles.
 
 ## Rio client mode
 
+On Windows and macOS, Frontend's **Local Rio** menu offers **Start or reuse
+local Rio** and **Stop local Rio** for the host service. Put the
+[Rio CLI](../kiki-rio/README.md) beside the Frontend executable or build it in
+the `kiki-rio/` directory of the same development checkout. The Start action
+uses the standalone deterministic configuration. The menu manages the service
+process. Conversation attachment uses its own connection controls.
+
 On macOS, a Frontend with no readable preferences waits for **Connect /
 Recover** before preparing native conversation media. The product's local Rio
 socket and a configured numeric TCP endpoint both support explicit connection.

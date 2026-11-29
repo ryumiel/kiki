@@ -4,7 +4,7 @@
 use super::close_rio_client;
 use super::{client, commands, frontend_preferences};
 #[cfg(any(windows, target_os = "macos"))]
-use super::{client_state, ShutdownState};
+use super::{client_state, frontend_rio, ShutdownState};
 #[cfg(windows)]
 use super::{show_shutdown_status, ShutdownStatus};
 use kiki_core::paths::AppPaths;
@@ -76,6 +76,8 @@ impl FrontendLifecycle {
                 client_endpoint.display().to_string(),
             ));
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        frontend_rio::install(app.handle(), &client_endpoint)?;
         if app.get_webview_window("main").is_some()
             && !commands::process::show_main_window(app.handle())
         {
@@ -126,6 +128,7 @@ impl FrontendLifecycle {
 
     #[cfg(windows)]
     pub(super) fn close_window(&self, window: &tauri::Window) {
+        frontend_rio::retire(window.app_handle());
         if let Some(guard) = self.activation.lock().as_ref() {
             guard.fence();
         }
@@ -172,6 +175,7 @@ impl FrontendLifecycle {
         startup_failed: bool,
         shutdown: &ShutdownState,
     ) {
+        frontend_rio::retire(app_handle);
         let shutdown_started = &shutdown.started;
         let exit_ready = &shutdown.exit_ready;
         if shutdown_started.swap(true, Ordering::AcqRel) {
@@ -229,6 +233,7 @@ impl FrontendLifecycle {
         code: Option<i32>,
         shutdown: &ShutdownState,
     ) {
+        frontend_rio::retire(app_handle);
         let shutdown_started = &shutdown.started;
         let exit_ready = &shutdown.exit_ready;
         let preferences = app_handle.state::<frontend_preferences::FrontendPreferences>();
