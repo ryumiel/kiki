@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -93,5 +94,109 @@ func TestHelloClearsReadDeadline(t *testing.T) {
 		time.Sleep(helloTimeout + time.Second)
 		p.send(object{"type": "heartbeat"})
 		p.read("heartbeat")
+	})
+}
+
+func TestVoiceAttachmentCannotStopRio(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		listener := &pipeListener{conn: make(chan net.Conn, 1), closed: make(chan struct{})}
+		done := make(chan error, 1)
+		go func() { done <- Serve(ctx, listener, DeterministicReply) }()
+		defer func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}()
+		attach := func() peer {
+			t.Helper()
+			server, client := net.Pipe()
+			t.Cleanup(func() { client.Close() })
+			client.SetDeadline(time.Now().Add(helloTimeout))
+			listener.conn <- server
+			p := peer{t, client, bufio.NewReaderSize(client, maxLine)}
+			p.send(object{"type": "hello", "request_id": 1, "version": 3})
+			p.read("hello_reply")
+			return p
+		}
+
+		p := attach()
+		p.status(nil, false, false)
+		p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+		p.reply(2)
+		p.status(nil, false, false)
+		p.send(object{"type": "start", "request_id": 3})
+		operationID := p.reply(3)["operation_id"]
+		if !operation(operationID) {
+			t.Fatalf("expected an active operation, got %v", operationID)
+		}
+		p.status(operationID, false, false)
+
+		p.send(object{"type": "stop", "request_id": 4})
+		if _, err := p.r.ReadByte(); !errors.Is(err, io.EOF) {
+			t.Fatalf("voice Stop did not cause attachment rejection: %v", err)
+		}
+		synctest.Wait()
+
+		reopened := attach()
+		reopened.status(operationID, false, false)
+		reopened.send(object{"type": "heartbeat"})
+		reopened.read("heartbeat")
+	})
+}
+
+func TestManagedHelloRegistersOnlyAdmittedWriter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		listener := &pipeListener{conn: make(chan net.Conn, 1), closed: make(chan struct{})}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		var admissions, departures atomic.Int32
+		go func() {
+			done <- ServeManaged(ctx, listener, DeterministicReply, Lifecycle{
+				Admit: func(reply func() error) error {
+					if admissions.Add(1) != 1 {
+						return errors.New("managed admission closed")
+					}
+					return reply()
+				},
+				Detach: func() { departures.Add(1) },
+			})
+		}()
+		defer func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}()
+		attach := func() peer {
+			server, client := net.Pipe()
+			t.Cleanup(func() { client.Close() })
+			listener.conn <- server
+			return peer{t, client, bufio.NewReaderSize(client, maxLine)}
+		}
+		first := attach()
+		synctest.Wait()
+		if admissions.Load() != 0 {
+			t.Fatal("pending hello was admitted")
+		}
+		first.send(object{"type": "hello", "request_id": 1, "version": 3})
+		first.read("hello_reply")
+		first.status(nil, false, false)
+		first.c.Close()
+		synctest.Wait()
+		if departures.Load() != 1 {
+			t.Fatalf("admitted writer retired %d times", departures.Load())
+		}
+
+		second := attach()
+		second.send(object{"type": "hello", "request_id": 1, "version": 3})
+		if _, err := second.r.ReadByte(); !errors.Is(err, io.EOF) {
+			t.Fatalf("fenced writer produced a reply: %v", err)
+		}
+		synctest.Wait()
+		if admissions.Load() != 2 || departures.Load() != 1 {
+			t.Fatalf("fenced writer changed membership: admissions=%d departures=%d", admissions.Load(), departures.Load())
+		}
 	})
 }

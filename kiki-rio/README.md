@@ -19,10 +19,22 @@ go build ./cmd/kiki-rio
 go run ./cmd/kiki-rio -listen 127.0.0.1:0 -provider deterministic
 ```
 
-The process prints its bound address. Use a specific loopback port if a client needs a
-fixed endpoint. Ctrl+C closes the service.
+The process prints its bound address. Use a specific loopback port if a client
+needs a fixed endpoint. A second compatible deterministic launch prints the
+address of the running managed service. Ctrl+C closes a foreground service.
 
 The built binary is `kiki-rio.exe` on Windows and `kiki-rio` on macOS.
+
+For the deterministic route, use `kiki-rio start` to start or reuse the service
+without keeping a launcher open. Use `kiki-rio status` to see the instance and
+current standalone roster, and `kiki-rio stop` to confirm shutdown. The
+service stays up after the last voice client disconnects. The commands share
+one managed service namespace per OS account. An explicit listen address
+that conflicts with the running instance returns an error. On Windows use
+`kiki-rio.exe`.
+Managed macOS builds use the installed Apple SDK through cgo.
+The OpenAI, Grok and configured DCS commands below use their foreground
+launch paths. See the [local lifecycle guide](../docs/ipc/rio-local-lifecycle.md).
 
 From `kiki-rio/`, inspect Go's effective build and module cache directories.
 

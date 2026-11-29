@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.kiki.dev/rio-local-lifecycle.schema.json",
+  "title": "Kiki Rio host-local lifecycle version 1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/client-to-rio"
+    },
+    {
+      "$ref": "#/$defs/rio-to-client"
+    }
+  ],
+  "$defs": {
+    "instance": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$"
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "status-request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version"],
+      "properties": {
+        "type": {
+          "const": "status"
+        },
+        "version": {
+          "const": 1
+        }
+      }
+    },
+    "stop-request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "instance", "revision"],
+      "properties": {
+        "type": {
+          "const": "stop"
+        },
+        "version": {
+          "const": 1
+        },
+        "instance": {
+          "$ref": "#/$defs/instance"
+        },
+        "revision": {
+          "$ref": "#/$defs/revision"
+        }
+      }
+    },
+    "ready-status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "version",
+        "instance",
+        "state",
+        "address",
+        "listen",
+        "provider",
+        "roster",
+        "revision",
+        "clients",
+        "impact"
+      ],
+      "properties": {
+        "type": {
+          "const": "status"
+        },
+        "version": {
+          "const": 1
+        },
+        "instance": {
+          "$ref": "#/$defs/instance"
+        },
+        "state": {
+          "const": "ready"
+        },
+        "address": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "listen": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "provider": {
+          "const": "deterministic"
+        },
+        "roster": {
+          "const": "standalone"
+        },
+        "revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "clients": {
+          "type": "array",
+          "maxItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            }
+          }
+        },
+        "impact": {
+          "const": "Stopping Rio ends the conversation for everyone."
+        }
+      }
+    },
+    "unavailable-status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "instance", "state", "roster", "impact"],
+      "properties": {
+        "type": {
+          "const": "status"
+        },
+        "version": {
+          "const": 1
+        },
+        "instance": {
+          "$ref": "#/$defs/instance"
+        },
+        "state": {
+          "enum": ["starting", "stopping"]
+        },
+        "roster": {
+          "const": "unavailable"
+        },
+        "impact": {
+          "const": "Stopping Rio ends the conversation for everyone."
+        }
+      }
+    },
+    "retired": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "instance"],
+      "properties": {
+        "type": {
+          "const": "retired"
+        },
+        "version": {
+          "const": 1
+        },
+        "instance": {
+          "$ref": "#/$defs/instance"
+        }
+      }
+    },
+    "client-to-rio": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/status-request"
+        },
+        {
+          "$ref": "#/$defs/stop-request"
+        }
+      ]
+    },
+    "rio-to-client": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ready-status"
+        },
+        {
+          "$ref": "#/$defs/unavailable-status"
+        },
+        {
+          "$ref": "#/$defs/retired"
+        }
+      ]
+    }
+  }
+}

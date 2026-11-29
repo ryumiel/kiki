@@ -23,6 +23,69 @@ type peer struct {
 	r *bufio.Reader
 }
 
+type failingCloseListener struct {
+	net.Listener
+	listenerErr   error
+	connectionErr error
+}
+
+func (l failingCloseListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return failingCloseConn{Conn: c, failure: l.connectionErr}, nil
+}
+
+func (l failingCloseListener) Close() error {
+	return errors.Join(l.Listener.Close(), l.listenerErr)
+}
+
+type failingCloseConn struct {
+	net.Conn
+	failure error
+}
+
+func (c failingCloseConn) Close() error {
+	return errors.Join(c.Conn.Close(), c.failure)
+}
+
+func TestManagedVoicePropagatesShutdownFailures(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listenerErr := errors.New("injected listener cleanup failure")
+	connectionErr := errors.New("injected connection cleanup failure")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeManaged(ctx, failingCloseListener{ln, listenerErr, connectionErr}, DeterministicReply, Lifecycle{})
+	}()
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	p.send(object{"type": "hello", "request_id": 1, "version": 3})
+	p.read("hello_reply")
+	p.status(nil, false, false)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, listenerErr) || !errors.Is(err, connectionErr) {
+			t.Fatalf("shutdown lost a cleanup failure: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("voice did not finish shutdown")
+	}
+}
+
 func (p peer) send(m object) {
 	p.t.Helper()
 	if err := encode(p.c, m); err != nil {
