@@ -20,9 +20,8 @@ Kiki has four dependency surfaces that must be reviewed independently:
 - **Desktop/Tauri package:** `desktop/package.json`,
   `desktop/package-lock.json`, desktop frontend code, and Tauri integration.
 
-This guideline does not replace the repository rule that adding a new Rust
-crate or npm dependency is an ask-first action. Get approval before adding a
-dependency, even when an audit finding suggests one possible fix.
+Follow the [implementation and verification policy](../../CONTRIBUTING.md#implementation-and-verification)
+when an audit finding suggests adding a Rust crate or npm package.
 
 ---
 
@@ -123,7 +122,7 @@ Dependency remediation PRs should make review easy by including:
 - dependency surface affected: Cargo, root npm, Rio, desktop, or a combination
 - lockfiles changed and why each changed
 - runtime exposure for affected consumers
-- whether a new crate or npm dependency was proposed, and the approval context
+- any proposed new Rust crate or npm package and any required separate approval
 - any temporary ignores, overrides, or tech-debt entries created or updated
 - validation run, including relevant audits and normal repository checks
 
