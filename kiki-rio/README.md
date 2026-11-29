@@ -41,8 +41,9 @@ Select `-provider openai` and set `RIO_CODEX_AUTH_PATH` to the absolute path
 of a private credential source. Follow the
 [Rio personal-route recipe](../rio/README.md#personal-route-credential-recipe).
 The executable reads the source only when it admits a new Start. Wait for
-Start to report readiness before sending audio. The same operation retains its
-provider session across client reconnects. End closes that session.
+Start to report readiness before sending audio. In General Conversation, the
+same operation retains its provider session across client reconnects. End
+closes that session. Training has its own [reconnect behavior](#fallon-training).
 
 Local tests use synthetic HTTPS and WebSocket peers to verify setup, input and
 reply PCM, and final pilot and Rio transcripts without credentials. They also
@@ -76,6 +77,65 @@ The local Grok tests use a loopback WebSocket peer and the v3 test client.
 They exercise setup notices, commit and response ordering, heard-prefix
 truncation, item deletion, late acknowledgments, reconnect, and provider
 session loss. Live xAI acceptance of the product build remains pending.
+
+### Fallon Training
+
+On Apple Silicon macOS, start the local MLX Role Voice Provider using the
+[existing MLX setup and model preparation](../rio/README.md#mlx-role-voice-setup).
+Its loopback URL, model, and voice are selected by the
+[Go adapter](internal/voice/training_role_voice.go). Configure the
+[OpenAI personal route](#openai-personal-route), then start the standalone v3
+listener with:
+
+```sh
+go run ./cmd/kiki-rio -provider openai -mode training -listen 127.0.0.1:7202
+```
+
+Select Start and wait for readiness. Start is silent. Ask for the briefing to
+begin the drill. Training uses the fixed Fallon lesson, does not
+use DCS or Core, and ignores client prompt overrides. The Instructor is a
+separate public voice; tower speech comes from the local role provider. Missing
+required provider setup or role speech fails visibly. Private assessment is
+optional and its failure does not block the tower. End, required service loss,
+or client detach ends the drill; reconnect to idle and select Start again.
+The [v3 protocol](../docs/ipc/rio-voice-v3.md#training) describes playback and
+interruption. Synthetic tests establish transport behavior, not live semantic,
+device, or physical qualification.
+
+### Measure standalone reply PCM arrival
+
+The opt-in test binary below sends predeclared raw mono 24 kHz signed 16-bit
+little-endian PCM files to a separately started Training listener. Prepare the
+representative Fallon turns beforehand; repeat `-training-pcm` in their intended
+order. Each file must contain 2,400 to 480,000 samples and include at least one
+signed sample greater than 32 or less than -32.
+The listener must be idle and reachable on a literal loopback IP. From
+`kiki-rio/` on macOS:
+
+```sh
+go test -c -o /tmp/kiki-training-measure.test ./internal/voice
+/tmp/kiki-training-measure.test -test.run '^TestTrainingMeasureCLI$' \
+  -training-measure -training-target 127.0.0.1:7202 \
+  -training-pcm /absolute/path/brief.pcm \
+  -training-pcm /absolute/path/initial-call.pcm
+```
+
+The binary sends input at 24 kHz without catching up in bursts, then uses its
+own monotonic clock immediately before the admitted
+`utterance_end` write and on receipt of the first valid associated reply PCM.
+It reports failures and stops if correlation, output completion, or the next
+turn is ambiguous. It acknowledges the exact completed sample count as a
+software sink before the next turn. It opens no audio device and saves no audio;
+PCM arrival is not device handoff or audible playback. Record the candidate,
+prepared cases and every observation. Semantic correctness, device-accounted
+playback and interruption are separate checks. The desktop RT-06 cohort is for
+formal qualification or regression investigation, as specified in
+[Radio Training](../docs/specs/radio-training.md#rt-06--desktop-radio-response-latency).
+Ordinary Go tests skip the opt-in connection; the fixture checks run with:
+
+```sh
+go test ./internal/voice -run '^TestTrainingMeasurement'
+```
 
 ## Configured DCS route
 

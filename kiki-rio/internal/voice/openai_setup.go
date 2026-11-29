@@ -44,9 +44,7 @@ func ServeDCSOpenAI(ctx context.Context, ln net.Listener, authPath string, route
 }
 
 func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, route *DCSRoute) error {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	transport.DisableKeepAlives = true
+	transport := personalHTTPTransport()
 	defer transport.CloseIdleConnections()
 	setup := newPersonalSetup(authPath, readPlatformPersonalSource, transport, time.Now)
 	config := realtimeServiceConfig(setup.connect, nil)
@@ -55,6 +53,13 @@ func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, route *D
 		config.dcs = route
 	}
 	return serveVoice(ctx, ln, config)
+}
+
+func personalHTTPTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DisableKeepAlives = true
+	return transport
 }
 
 type personalSetup struct {
@@ -96,12 +101,19 @@ func (e ephemeralCredential) eligible(now time.Time) bool {
 }
 
 func (s personalSetup) mint(ctx context.Context, access string) (ephemeralCredential, error) {
+	return s.mintSession(ctx, access, object{"type": "realtime", "model": personalModel})
+}
+
+func (s personalSetup) mintSession(ctx context.Context, access string, session object) (ephemeralCredential, error) {
 	var credential ephemeralCredential
 	if setupExpiredAt(ctx, time.Now()) {
 		return credential, errPersonalSetup
 	}
-	body := strings.NewReader(`{"session":{"type":"realtime","model":"` + personalModel + `"}}`)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, personalMintURL, body)
+	body, err := json.Marshal(object{"session": session})
+	if err != nil {
+		return credential, errPersonalSetup
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, personalMintURL, strings.NewReader(string(body)))
 	if err != nil {
 		return credential, errPersonalSetup
 	}

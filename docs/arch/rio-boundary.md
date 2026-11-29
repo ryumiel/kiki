@@ -291,6 +291,11 @@ abandoned on loss of a required dialogue/media connection and starts fresh
 after explicit recovery. Private assessment failure marks evidence unavailable
 without blocking tower behavior. Native and remote clients use the same single supported
 v2 application protocol; mismatches fail without old-peer fallback.
+The standalone Go v3 service also offers an explicit, Core-free
+[Fallon Training route](../../kiki-rio/README.md#fallon-training) with its own
+host-local operation and local tower voice. Its availability does not migrate
+the desktop client or establish live or physical qualification.
+
 The training spec defines the first drill, implemented through the directed
 adapter and native client. Runtime support does not establish completion of its
 live, desktop, or physical qualification. The network adapter reuses the native-client v2 messages, codecs, and session

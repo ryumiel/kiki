@@ -160,7 +160,6 @@ func TestCommandRejectsUnknownProviderAndNonLoopback(t *testing.T) {
 		}
 	}
 }
-
 func TestCommandDCSRejectsUnsupportedProviderBeforeLookup(t *testing.T) {
 	for _, args := range [][]string{{"-dcs"}, {"-provider", "grok", "-dcs"}} {
 		if err := run(context.Background(), args, io.Discard, io.Discard, func(key string) string {
@@ -168,6 +167,13 @@ func TestCommandDCSRejectsUnsupportedProviderBeforeLookup(t *testing.T) {
 			return ""
 		}, nil, nil); err == nil || !strings.Contains(err.Error(), "-provider openai") {
 			t.Fatalf("unsupported DCS launch returned %v", err)
+		}
+	}
+}
+func TestCommandTrainingRequiresOpenAI(t *testing.T) {
+	for _, args := range [][]string{{"-mode", "training"}, {"-mode", "unknown"}, {"-mode", "training", "-provider", "openai", "-dcs"}} {
+		if err := run(context.Background(), args, io.Discard, io.Discard, func(string) string { return "" }, nil, nil); err == nil {
+			t.Fatalf("accepted %v", args)
 		}
 	}
 }

@@ -21,9 +21,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup fu
 	flags.SetOutput(stderr)
 	dcs := flags.Bool("dcs", false, "enable the explicitly configured DCS route")
 	address := flags.String("listen", "127.0.0.1:0", "loopback TCP address")
+	mode := flags.String("mode", "general", "voice mode (general or training)")
 	provider := flags.String("provider", "deterministic", "voice provider (deterministic, openai, or grok)")
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	if *mode != "general" && *mode != "training" {
+		return errors.New("supported modes: general, training")
+	}
+	if *mode == "training" && (*provider != "openai" || *dcs) {
+		return errors.New("training mode requires openai provider without DCS")
 	}
 	var serve providerServer
 	var setting string
@@ -63,6 +70,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup fu
 	}
 	defer ln.Close()
 	fmt.Fprintf(stdout, "Kiki Rio v3 listening on %s\n", ln.Addr())
+	if *mode == "training" {
+		return voice.ServeOpenAITraining(ctx, ln, credential)
+	}
 	if route != nil {
 		return voice.ServeDCSOpenAI(ctx, ln, credential, route)
 	}

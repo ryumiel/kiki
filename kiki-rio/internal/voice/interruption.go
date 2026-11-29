@@ -59,6 +59,14 @@ func (p *pendingPlaybackPublication) written() bool {
 	return p.delivery.sent > 0
 }
 
+// A claimed role frame may already be visible to the peer even though the
+// writer has not yet recorded the result. This is not publication evidence.
+func (p *pendingPlaybackPublication) roleClaimedOrWritten() bool {
+	p.delivery.frames.Lock()
+	defer p.delivery.frames.Unlock()
+	return p.delivery.sent > 0 || p.delivery.inFlightEnd > 0
+}
+
 type stopReport struct {
 	output  int
 	samples int
@@ -104,6 +112,9 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 		for epoch, peer := range s.fences {
 			pending := epoch.retiredPlayback
 			if peer == p && pending != nil && pending.operation == op && pending.output == output {
+				if pending.delivery.role {
+					return pending.roleClaimedOrWritten(), nil
+				}
 				return pending.written(), nil
 			}
 		}
@@ -111,6 +122,77 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	}
 	m := c.data["interruption"].(map[string]any)
 	if start && m["kind"] == "none" && !state.blocksInput() {
+		g := s.generation
+		if provider, training := op.provider.(*trainingProvider); training && g != nil && !g.role && !g.instructor && g.origin == p && p.output == 0 {
+			if !p.ready || p.input != 0 || s.input != nil || c.data["context"] != nil {
+				return true, p.reply(c, "not_ready", "media_not_ready")
+			}
+			id := c.num("utterance_id")
+			if id < s.state.nextInput {
+				return true, p.reply(c, "stale", "utterance_stale")
+			}
+			if id == maxID {
+				return true, p.reply(c, "capacity", "utterance_capacity")
+			}
+			if !op.directorRecovering && !provider.cancelDirector() {
+				if err := p.reply(c, "not_ready", "provider_unavailable"); err != nil {
+					return true, err
+				}
+				s.loseReason("provider_unavailable")
+				return true, nil
+			}
+			op.directorRecovering = true
+			op.pendingFinal = nil
+			s.finishGeneration()
+			s.retirePilot()
+			if err := s.revokeDelivery(p); err != nil {
+				return true, err
+			}
+			state.waiting = &waitingUtterance{origin: p, epoch: p.epoch, command: c}
+			return true, nil
+		}
+		candidate := (g != nil && g.role && p.output == 0 && g.origin == p) || (p.output != 0 && p.delivery != nil && p.delivery.role)
+		if candidate {
+			if !p.ready || p.input != 0 || s.input != nil || c.data["context"] != nil {
+				return true, p.reply(c, "not_ready", "media_not_ready")
+			}
+			id := c.num("utterance_id")
+			if id < s.state.nextInput {
+				return true, p.reply(c, "stale", "utterance_stale")
+			}
+			if id == maxID {
+				return true, p.reply(c, "capacity", "utterance_capacity")
+			}
+			if p.output != 0 {
+				d := p.delivery
+				d.frames.Lock()
+				if d.sent > 0 {
+					d.frames.Unlock()
+					return false, nil
+				}
+				p.epoch.revoked.Store(true)
+				claimed := d.inFlightEnd > 0
+				if claimed {
+					p.epoch.retiredPlayback = &pendingPlaybackPublication{operation: op, delivery: d, output: p.output}
+				}
+				s.stopRoleTimer(op)
+				op.pendingRole = nil
+				d.frames.Unlock()
+				if claimed {
+					abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": "interrupted"}
+					if err := p.enqueue(deliveryItem{message: abort, abort: d}); err != nil {
+						return true, err
+					}
+				}
+				s.rememberTrainingInterruption(d, 0, true)
+				p.output, p.outputSamples, p.played, p.delivery = 0, 0, 0, nil
+			}
+			if err := s.revokeDelivery(p); err != nil {
+				return true, err
+			}
+			state.waiting = &waitingUtterance{origin: p, epoch: p.epoch, command: c}
+			return true, nil
+		}
 		return false, nil
 	}
 	if !p.ready {
@@ -193,6 +275,12 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	}
 	// The writer cannot claim the next queued PCM frame after this report wins.
 	p.epoch.revoked.Store(true)
+	if delivery.role || delivery.instructor {
+		s.stopRoleTimer(op)
+	}
+	if delivery.role {
+		op.pendingRole = nil
+	}
 	published := delivery.sent > 0
 	inFlight := delivery.inFlightEnd > 0
 	delivery.frames.Unlock()
@@ -213,6 +301,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	state.current = correction
 	s.observeCorrection(correction)
 	s.prepareDCSExplicitCorrection(correction)
+	s.rememberTrainingInterruption(delivery, report.samples, !report.delete)
 	p.output, p.outputSamples, p.played, p.delivery = 0, 0, 0, nil
 	s.retirePilot()
 	if err := s.revokeDelivery(p); err != nil {
@@ -303,6 +392,13 @@ func (s *voiceService) interruptionFenced(epoch *deliveryEpoch) {
 		now = time.Now
 	}
 	c.fenced = true
+	if c.delivery.role {
+		s.resolveCorrection(c, true)
+		if c.origin.status("playback_progress") != nil {
+			s.detach(c.origin)
+		}
+		return
+	}
 	c.cutoff = inputCutoff{at: now().Add(correctionTimeout), now: now}
 	if factory := s.config.correctionTimer; factory != nil {
 		c.timer, c.stopTimer = factory(correctionTimeout)
