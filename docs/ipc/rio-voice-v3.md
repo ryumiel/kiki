@@ -6,9 +6,10 @@
 
 This contract governs both clients as they migrate. The standalone service
 accepts ordinary General Conversation input on loopback. Standalone
-verification of turns with optional context remains pending. See the
-[Kiki Rio README](../../kiki-rio/README.md#openai-personal-route) for provider
-setup and the scope of local and live verification.
+verification of turns with optional context remains pending. The provider
+setup and verification scope are documented for
+[Grok Realtime Voice](../../kiki-rio/README.md#grok-realtime-voice) and the
+[OpenAI personal route](../../kiki-rio/README.md#openai-personal-route).
 
 Validate NDJSON messages by direction. Apply the profile limits to the encoded
 line including its newline, to decoded PCM frames, and to the complete

@@ -6,10 +6,11 @@ This document defines the architectural boundaries and dependency rules for **Ri
 
 The standalone Go v3 service accepts one local client over loopback. When
 `-provider` is omitted, its CLI uses the deterministic provider, which returns
-fixed PCM for development and verification. Select `-provider openai` for live
-General Conversation through the personal OpenAI route. See the
-[Kiki Rio README](../../kiki-rio/README.md#openai-personal-route) for setup and
-verification coverage. The TypeScript service still provides the supported
+fixed PCM for development and verification. The standalone service supports
+two live General Conversation routes. Setup and verification are documented
+for [Grok Realtime Voice](../../kiki-rio/README.md#grok-realtime-voice) and the
+[OpenAI personal route](../../kiki-rio/README.md#openai-personal-route).
+The TypeScript service still provides the supported
 product routes and uses Grok as its default live provider.
 
 In the shared-service design, Frontend is the general client and Integration
