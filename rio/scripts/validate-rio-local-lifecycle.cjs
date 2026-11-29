@@ -41,6 +41,15 @@ function validateRioLocalLifecycleContract(ajv) {
       !client({ ...confirm, revision }) && !service({ ...preview, revision }),
     );
   }
+  for (const [limit, readyWith] of [
+    [255, (address) => ({ ...preview, address })],
+    [255, (listen) => ({ ...preview, listen })],
+    [20, (id) => ({ ...preview, clients: [{ id, label: "Unpaired" }] })],
+    [128, (label) => ({ ...preview, clients: [{ id: "1", label }] })],
+  ]) {
+    assert.ok(service(readyWith("😀".repeat(limit))));
+    assert.ok(!service(readyWith("😀".repeat(limit + 1))));
+  }
   for (const invalid of [
     { ...query, version: 2 },
     { ...query, type: "start" },

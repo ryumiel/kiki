@@ -48,7 +48,7 @@ func run(ctx context.Context, n native, config Config, detached, child bool, spa
 		return fmt.Errorf("resolve managed Rio listen address: %w", err)
 	}
 	config.Listen = address.String()
-	if len(config.Listen) > maxAddressBytes {
+	if !validTextLength(config.Listen, maxAddressLength) {
 		return errors.New("managed Rio listen address cannot be reported in status")
 	}
 	if child {

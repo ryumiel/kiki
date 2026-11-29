@@ -21,6 +21,25 @@ func TestMalformedStatusCannotAuthorizeReuseOrStop(t *testing.T) {
 			t.Fatalf("rejected revision %s: %v", revision, err)
 		}
 	}
+	for _, field := range []struct {
+		name  string
+		value string
+		limit int
+	}{
+		{"address", "127.0.0.1:1", maxAddressLength},
+		{"listen", "127.0.0.1:0", maxAddressLength},
+		{"id", "1", 20},
+		{"label", "Unpaired", 128},
+	} {
+		for _, length := range []int{field.limit, field.limit + 1} {
+			key := `"` + field.name + `":"`
+			input := strings.Replace(valid, key+field.value+`"`, key+strings.Repeat("😀", length)+`"`, 1)
+			_, err := readStatus(bufio.NewReaderSize(strings.NewReader(input), maxFrame))
+			if (err == nil) != (length == field.limit) {
+				t.Fatalf("%s with %d Unicode code points returned %v", field.name, length, err)
+			}
+		}
+	}
 	for _, change := range [][2]string{
 		{`"version"`, `"ver\u017fion"`},
 		{"123456789abcdeffedcba98765432100", "unverified"},

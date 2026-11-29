@@ -15,7 +15,7 @@ import (
 
 const wireVersion = 1
 const maxFrame = 64 * 1024
-const maxAddressBytes = 255
+const maxAddressLength = 255
 const shutdownImpact = "Stopping Rio ends the conversation for everyone."
 
 type request struct {
@@ -137,8 +137,8 @@ func readStatus(r *bufio.Reader) (Status, error) {
 	}
 	switch s.State {
 	case "ready":
-		if len(fields) != 11 || s.Address == "" || len(s.Address) > maxAddressBytes ||
-			s.Listen == "" || len(s.Listen) > maxAddressBytes || s.Provider != "deterministic" {
+		if len(fields) != 11 || !validTextLength(s.Address, maxAddressLength) ||
+			!validTextLength(s.Listen, maxAddressLength) || s.Provider != "deterministic" {
 			return Status{}, errors.New("Rio ready status has no verified configuration")
 		}
 		if err := validateRoster(s, fields["clients"]); err != nil {
@@ -167,12 +167,17 @@ func validateRoster(s Status, raw json.RawMessage) error {
 	for _, raw := range clients {
 		var client Client
 		fields, err := decodeFields(raw, &client)
-		if err != nil || len(fields) != 2 || client.ID == "" || len(client.ID) > 20 ||
-			client.Label == "" || len(client.Label) > 128 {
+		if err != nil || len(fields) != 2 || !validTextLength(client.ID, 20) ||
+			!validTextLength(client.Label, 128) {
 			return errors.New("invalid standalone client")
 		}
 	}
 	return nil
+}
+
+// JSON Schema counts Unicode code points. The frame itself is bounded in bytes.
+func validTextLength(value string, limit int) bool {
+	return value != "" && utf8.RuneCountInString(value) <= limit
 }
 
 func query(c stream, r *bufio.Reader) (Status, error) {
