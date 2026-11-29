@@ -24,6 +24,7 @@ const (
 )
 
 type serviceConfig struct {
+	truncateAnyPart          bool
 	immediate                *responderProvider
 	setup                    func(context.Context, object) (streamingProvider, error)
 	setupTimeout             time.Duration

@@ -47,6 +47,9 @@ func TestCommandDeterministicDefaultAndExplicit(t *testing.T) {
 				}, func(context.Context, net.Listener, string) error {
 					t.Error("deterministic command activated OpenAI")
 					return nil
+				}, func(context.Context, net.Listener, string) error {
+					t.Error("deterministic command activated Grok")
+					return nil
 				})
 			}()
 			conn, err := net.DialTimeout("tcp", launchAddress(t, ctx, output), time.Second)
@@ -107,12 +110,39 @@ func TestCommandExplicitOpenAISelection(t *testing.T) {
 			t.Error("explicit configuration did not reach the loopback serving boundary")
 		}
 		return nil
-	})
+	}, nil)
 	if err != nil || lookups != 1 || calls != 1 {
 		t.Fatalf("explicit selection dispatch: lookups=%d calls=%d err=%v", lookups, calls, err)
 	}
 	if strings.Contains(<-output, fixturePath) {
 		t.Fatal("startup announcement included the private configured path")
+	}
+}
+
+func TestCommandExplicitGrokSelection(t *testing.T) {
+	const fixtureKey = "synthetic-grok-key"
+	output := make(launchAnnouncement, 1)
+	calls := 0
+	err := run(context.Background(), []string{"-provider", "grok"}, output, io.Discard, func(key string) string {
+		if key != "XAI_API_KEY" {
+			t.Errorf("unexpected process setting lookup: %s", key)
+		}
+		return fixtureKey
+	}, func(context.Context, net.Listener, string) error {
+		t.Error("Grok selection activated OpenAI")
+		return nil
+	}, func(_ context.Context, listener net.Listener, key string) error {
+		calls++
+		if !listener.Addr().(*net.TCPAddr).IP.IsLoopback() || key != fixtureKey {
+			t.Error("Grok selection did not pass its credential to the loopback serving boundary")
+		}
+		return nil
+	})
+	if err != nil || calls != 1 {
+		t.Fatalf("Grok selection: calls=%d err=%v", calls, err)
+	}
+	if strings.Contains(<-output, fixtureKey) {
+		t.Fatal("startup announcement included the credential")
 	}
 }
 
@@ -124,7 +154,7 @@ func TestCommandRejectsUnknownProviderAndNonLoopback(t *testing.T) {
 		}, func(context.Context, net.Listener, string) error {
 			t.Error("invalid launch entered OpenAI serving")
 			return nil
-		})
+		}, nil)
 		if err == nil {
 			t.Fatal("invalid launch accepted")
 		}

@@ -375,7 +375,7 @@ func (s *voiceService) queueHistoryEdit(c *outputCorrection) {
 	edit := historyEdit{kind: providerTruncate, part: c.part, endMS: c.report.samples / 24}
 	if c.report.delete {
 		edit = historyEdit{kind: providerDelete, part: assistantPart{item: c.part.item}}
-	} else if c.part.index != 0 {
+	} else if c.part.index != 0 && !s.config.truncateAnyPart {
 		c.editUnavailable = true
 		return
 	}

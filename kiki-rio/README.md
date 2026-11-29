@@ -3,8 +3,8 @@
 The standalone Go v3 service listens on a loopback IP and accepts one active
 client. Omit `-provider` to use the CLI's deterministic development and
 verification provider. It needs no credentials and returns fixed PCM for each
-completed General Conversation input. For live General Conversation, select
-`-provider openai` explicitly. TypeScript v2 in `../rio/` remains the default
+completed General Conversation input. Select a live provider explicitly.
+TypeScript v2 in `../rio/` remains the default
 product service. See the [TypeScript provider setup](../rio/README.md) for its
 defaults.
 
@@ -45,6 +45,22 @@ a client reconnect to the same operation, and End. It received both pilot
 transcripts and the final Rio transcript for the second turn. The test drained
 output into a software sink. Device playback is a separate client
 qualification item.
+
+### Grok Realtime Voice
+
+Select `-provider grok` with an xAI API key supplied privately in the
+service process's `XAI_API_KEY` environment. An account with Realtime Voice
+access is required for the live endpoint. See the
+[xAI Voice API reference](https://docs.x.ai/developers/rest-api-reference/inference/voice#realtime).
+
+Wait for Start to report readiness before sending audio. A client reconnect
+keeps the same provider conversation while its session is usable. Provider
+session loss returns Rio to idle and requires a new Start.
+
+The local Grok tests use a loopback WebSocket peer and the v3 test client.
+They exercise audio, heard-prefix truncation, item deletion, a late
+acknowledgment, reconnect, and provider session loss. Live xAI acceptance
+remains pending.
 
 ## Verify the first conversation
 

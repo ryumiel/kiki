@@ -1,0 +1,267 @@
+package voice
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+func newGrokFixture(t *testing.T, configure func(*serviceConfig), changeSession func(object)) *realtimeFixture {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	t.Cleanup(cancel)
+	peers := make(chan *websocket.Conn, 2)
+	const key = "synthetic-grok-key"
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+key || r.URL.Query().Get("model") != grokModel {
+			t.Error("unexpected Grok handshake")
+			http.Error(w, "invalid handshake", http.StatusUnauthorized)
+			return
+		}
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() {
+			if ws != nil {
+				ws.CloseNow()
+			}
+		}()
+		for _, kind := range []string{"conversation.created", "session.created"} {
+			if err := writeRealtime(ctx, ws, object{"type": kind}); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+		_, raw, err := ws.Read(ctx)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		var update struct {
+			Type    string `json:"type"`
+			Session object `json:"session"`
+		}
+		if json.Unmarshal(raw, &update) != nil || update.Type != "session.update" || update.Session["voice"] != "Sal" {
+			t.Error("invalid Grok session update")
+			return
+		}
+		update.Session["model"] = grokModel
+		if !matchesGrokSession(update.Session, generalInstructions) {
+			t.Error("Grok session update must request manual PCM24 without tools")
+			return
+		}
+		if changeSession != nil {
+			changeSession(update.Session)
+		}
+		if err := writeRealtime(ctx, ws, object{"type": "session.updated", "session": update.Session}); err != nil {
+			t.Error(err)
+			return
+		}
+		peers <- ws
+		ws = nil
+	}))
+	t.Cleanup(server.Close)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &realtimeFixture{t: t, ctx: ctx, ln: ln, peers: peers, commands: make(chan object, 32)}
+	setup := grokSetup{key: key, url: "wss" + strings.TrimPrefix(server.URL, "https") + "?model=" + grokModel, client: server.Client()}
+	cfg := grokServiceConfig(setup.connect, nil)
+	if configure != nil {
+		configure(&cfg)
+	}
+	t.Cleanup(startTestVoice(t, ctx, func(ctx context.Context) error {
+		return serveVoice(ctx, ln, cfg)
+	}))
+	return f
+}
+
+func grokRequest(f *realtimeFixture, pcm []byte, user string) {
+	f.t.Helper()
+	f.commit(pcm)
+	f.provider(object{"type": "input_audio_buffer.committed", "item_id": user})
+	create := f.wsCommand("response.create")
+	if _, present := create["response"]; present {
+		f.t.Fatal("Grok create included provider-specific metadata")
+	}
+}
+
+func grokAudio(f *realtimeFixture, response string, index int) []byte {
+	f.t.Helper()
+	pcm := testPCM(72, 23)
+	f.provider(object{"type": "response.audio.delta", "response_id": response, "item_id": "assistant-" + response,
+		"content_index": index, "delta": base64.StdEncoding.EncodeToString(pcm)})
+	return pcm
+}
+
+func grokPlayback(p peer, op any, pcm []byte) any {
+	p.t.Helper()
+	p.status(op, false, true)
+	audio := p.read("output_audio")
+	if audio["pcm_base64"] != base64.StdEncoding.EncodeToString(pcm) {
+		p.t.Fatalf("reply PCM differs: %v", audio)
+	}
+	return audio["output_id"]
+}
+
+func grokTerminal(f *realtimeFixture, response, status string) {
+	f.t.Helper()
+	f.provider(object{"type": "response.done", "response_id": response, "response": object{"status": status}})
+}
+
+func TestGrokV3InterruptionAndLateReceipt(t *testing.T) {
+	clock := newInterruptionClock()
+	observations := make(chan correctionObservation, 32)
+	f := newGrokFixture(t, func(cfg *serviceConfig) {
+		clock.configure(cfg)
+		cfg.observeCorrection = func(v correctionObservation) { observations <- v }
+	}, nil)
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+
+	input := testPCM(17, 3)
+	sendTurn(p, op, 4, 1, input)
+	grokRequest(f, input, "pilot-1")
+	f.provider(object{"type": "response.created", "response": object{"id": "r1"}})
+	f.provider(assistantItem("r1", "assistant-r1"))
+	p.reply(5)
+	first := grokPlayback(p, op, grokAudio(f, "r1", 1))
+	stopAndStart(p, op, 6, 2, estimatedStop(first, 49))
+	p.status(op, false, false)
+	cancel := f.wsCommand("response.cancel")
+	if cancel["response_id"] != "r1" {
+		t.Fatal(cancel)
+	}
+	f.wsBarrier()
+	heartbeat(p)
+	f.noCreate()
+	f.provider(object{"type": "response.audio.done", "response_id": "r1"})
+	grokAudio(f, "r1", 1) // A late chunk during cancellation must stay fenced.
+	grokTerminal(f, "r1", "cancelled")
+	edit := f.wsCommand("conversation.item.truncate")
+	if edit["item_id"] != "assistant-r1" || edit["content_index"] != float64(1) || edit["audio_end_ms"] != float64(2) {
+		t.Fatal(edit)
+	}
+	f.provider(object{"type": "conversation.item.truncated", "item_id": "assistant-r1", "content_index": 1, "audio_end_ms": 3})
+	f.wsBarrier()
+	heartbeat(p)
+	f.noCreate()
+	f.provider(object{"type": "conversation.item.truncated", "item_id": "assistant-r1", "content_index": 1, "audio_end_ms": 2})
+	awaitCorrection(f, observations, func(v correctionObservation) bool { return v.confirmed })
+
+	p.reply(6)
+	p.status(op, true, false)
+	sendInputFrame(p, op, 2, 0, input)
+	endInput(p, op, 7, 2, len(input)/2)
+	grokRequest(f, input, "pilot-2")
+	f.provider(object{"type": "response.created", "response": object{"id": "r1"}})
+	grokAudio(f, "r1", 1) // An old create and its PCM cannot bind this request.
+	f.provider(object{"type": "response.created", "response": object{"id": "r2"}})
+	p.reply(7)
+	second := grokPlayback(p, op, grokAudio(f, "r2", 0))
+	f.provider(object{"type": "response.audio.done", "response_id": "r2"})
+	grokTerminal(f, "r2", "completed")
+	p.read("output_done")
+	stopAndStart(p, op, 8, 3, object{"kind": "position_unavailable", "output_id": second})
+	p.status(op, false, false)
+	edit = f.wsCommand("conversation.item.delete")
+	if edit["item_id"] != "assistant-r2" {
+		t.Fatal(edit)
+	}
+
+	clock.expire(true)
+	p.reply(8)
+	p.status(op, true, false)
+	sendInputFrame(p, op, 3, 0, input)
+	endInput(p, op, 9, 3, len(input)/2)
+	f.provider(object{"type": "conversation.item.deleted", "item_id": "assistant-r2"})
+	awaitCorrection(f, observations, func(v correctionObservation) bool { return v.confirmedLate })
+	grokRequest(f, input, "pilot-3")
+	f.provider(object{"type": "response.created", "response": object{"id": "r3"}})
+	p.reply(9)
+	f.wsBarrier()
+	heartbeat(p)
+	f.noCreate()
+	third := grokPlayback(p, op, grokAudio(f, "r3", 0))
+	f.provider(object{"type": "response.output_audio_transcript.done", "response_id": "r3", "text": "synthetic reply"})
+	f.provider(object{"type": "response.output_audio.done", "response_id": "r3"})
+	grokTerminal(f, "r3", "completed")
+	if transcript := p.read("transcript"); transcript["text"] != "synthetic reply" {
+		t.Fatal(transcript)
+	}
+	if done := p.read("output_done"); done["output_id"] != third || done["final_samples"] != float64(72) {
+		t.Fatal(done)
+	}
+}
+
+func TestGrokV3RejectsUnusableSetup(t *testing.T) {
+	f := newGrokFixture(t, nil, func(session object) {
+		session["turn_detection"] = object{"type": "server_vad"}
+	})
+	p := realPeer(t, f.ln)
+	readyPeer(p, nil)
+	p.send(object{"type": "start", "request_id": 3})
+	if reply := p.read("reply"); reply["result"] != "not_ready" || reply["reason"] != "provider_unavailable" {
+		t.Fatal(reply)
+	}
+	p.status(nil, false, false)
+	ws := awaitTestValue(t, f.ctx, f.peers)
+	ws.CloseNow()
+}
+
+func TestGrokV3ReconnectAndProviderLoss(t *testing.T) {
+	f := newGrokFixture(t, nil, nil)
+	old := realPeer(t, f.ln)
+	op := beginOperation(old)
+	f.watch(f.peers)
+
+	first := testPCM(23, 3)
+	sendTurn(old, op, 4, 1, first)
+	grokRequest(f, first, "pilot-1")
+	f.provider(object{"type": "response.created", "response": object{"id": "r1"}})
+	old.reply(5)
+	old.c.Close()
+	if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != "r1" {
+		t.Fatal(cancel)
+	}
+	f.provider(object{"type": "response.done", "response": object{"id": "r1", "status": "cancelled",
+		"output": []object{{"id": "assistant-r1", "type": "message", "role": "assistant",
+			"content": []object{{"type": "audio"}}}}}})
+	f.wsBarrier()
+
+	current := realPeer(t, f.ln)
+	readyPeer(current, op)
+	heartbeat(current)
+	f.noCreate()
+
+	next := testPCM(25, 7)
+	sendTurn(current, op, 6, 2, next)
+	grokRequest(f, next, "pilot-2")
+	f.provider(object{"type": "response.created", "response": object{"id": "r2"}})
+	current.reply(7)
+	f.wire.CloseNow()
+	if status := current.read("status"); status["operation_id"] != nil || status["reason"] != "provider_lost" {
+		t.Fatal(status)
+	}
+	stopAndStart(current, op, 8, 3, noStopReport())
+	if reply := current.read("reply"); reply["result"] == "ok" {
+		t.Fatal("lost operation admitted another utterance")
+	}
+	select {
+	case <-f.peers:
+		t.Fatal("provider loss automatically opened a new Grok session")
+	default:
+	}
+}
