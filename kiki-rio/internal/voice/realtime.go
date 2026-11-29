@@ -813,13 +813,14 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					_, duplicate := seenCalls[call.CallID]
 					if duplicate || len(seenCalls) >= maxRealtimeResponses {
 						fact.kind = factInvalid
-					} else if _, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items); err != nil {
+					} else if ids, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items); err != nil {
 						fact.kind = factInvalid
 					} else {
 						seenCalls[call.CallID] = struct{}{}
 						settlement.terminal = true
 						p.rememberDCSHistory(call.ItemID)
 						fact.kind, fact.tool = factDCSTool, call
+						fact.terminalIDs = ids
 					}
 					break
 				}

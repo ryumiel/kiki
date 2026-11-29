@@ -45,6 +45,7 @@ type serviceConfig struct {
 	afterProviderFact        func(providerFact)
 	afterVoiceCommand        func(command)
 	observeOutputCompletion  func(*deliveryState)
+	afterDCSRetirement       func()
 	beforeInterruptionResult func(context.Context, interruptionWriteResult)
 	afterInterruptionResult  func(interruptionWriteResult, bool)
 }
@@ -58,6 +59,7 @@ func Serve(ctx context.Context, ln net.Listener, respond Responder) error {
 type deliveryEpoch struct {
 	revoked         atomic.Bool
 	retiredPlayback *pendingPlaybackPublication // service owner only
+	dcsRetirement   *dcsOutputRetirement        // service owner only
 }
 
 type deliveryItem struct {
@@ -81,6 +83,22 @@ type deliveryState struct {
 	itemVerified        bool
 	frames              sync.Mutex
 	sent, inFlightEnd   int
+	dcsHistory          *dcsOutputHistory // service owner only
+}
+
+type dcsOutputHistory struct {
+	pilotItem  string
+	items      []string
+	part       assistantPart
+	actionSent bool
+}
+
+type dcsOutputRetirement struct {
+	operation *voiceOperation
+	delivery  *deliveryState
+	history   *dcsOutputHistory
+	reported  int
+	fenced    bool
 }
 type deliveryPCM struct {
 	operation      any
@@ -209,8 +227,7 @@ type generation struct {
 	dcsToolUsed                  bool
 	dcsInputItem                 string
 	dcsUnanswered                bool
-	dcsContextRetired            bool
-	dcsPlayed                    int
+	dcsRetirement                *dcsOutputRetirement
 	dcsTerminalItems             []string
 	reply                        *command
 	token                        uint64
@@ -342,6 +359,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 				for epoch, peer := range s.fences {
 					if peer == e.peer {
 						epoch.retiredPlayback = nil
+						s.settleDCSWriterFence(epoch)
 						delete(s.fences, epoch)
 					}
 				}
@@ -351,6 +369,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 			case writerFence:
 				peer := s.fences[e.epoch]
 				delete(s.fences, e.epoch)
+				s.settleDCSWriterFence(e.epoch)
 				s.settlePlaybackPublication(peer, e.epoch)
 				s.interruptionFenced(e.epoch)
 			case writerBusySent:
@@ -631,20 +650,14 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 		g.dcs.retire()
 		// A provider create write alone does not make an acknowledged
 		// utterance part of completed discussion. A sent Core action does.
-		unanswered := g.part.item == ""
-		if g.dcsContextRetired {
-			unanswered = g.dcsPlayed == 0
-		}
-		if unanswered && !g.dcs.dispatch.started() {
+		if g.dcsRetirement == nil && g.part.item == "" && !g.dcs.dispatch.started() {
 			s.rememberRetiredDCSItem(g.dcsInputItem)
 			g.dcsUnanswered = true
-		}
-		if g.dcsContextRetired && g.terminal {
-			s.correctRetiredDCSHistory(g, g.dcsTerminalItems)
 		}
 	}
 	unsent := g.createDispatch != nil && g.createDispatch.cancel()
 	if g.terminal || unsent {
+		s.finishDCSRetirement(g, g.dcsTerminalItems)
 		// A completed response or one fenced before dispatch has no further
 		// provider evidence to await. The writer retires independently.
 		s.finishGeneration()
@@ -1223,11 +1236,49 @@ func (s *voiceService) rememberRetiredDCSItem(item string) {
 	}
 }
 
-func (s *voiceService) correctRetiredDCSHistory(g *generation, items []string) {
-	for _, item := range items {
-		if item == g.part.item && g.dcsPlayed > 0 {
+func (g *generation) outputHistory(items []string) *dcsOutputHistory {
+	return &dcsOutputHistory{pilotItem: g.dcsInputItem, items: items, part: g.part, actionSent: g.dcs.dispatch.started()}
+}
+
+func (s *voiceService) finishDCSRetirement(g *generation, items []string) {
+	if r := g.dcsRetirement; r != nil {
+		r.history = g.outputHistory(items)
+		s.correctRetiredDCSHistory(r)
+	}
+}
+
+func (s *voiceService) settleDCSWriterFence(epoch *deliveryEpoch) {
+	if r := epoch.dcsRetirement; r != nil {
+		epoch.dcsRetirement = nil
+		r.fenced = true
+		s.correctRetiredDCSHistory(r)
+	}
+}
+
+func (s *voiceService) correctRetiredDCSHistory(r *dcsOutputRetirement) {
+	// The terminal identifies the items. The writer fence settles which
+	// frames and whether the normal completion actually reached the peer.
+	if !r.fenced || r.history == nil || s.operation != r.operation {
+		return
+	}
+	history := r.history
+	r.history = nil
+	played := 0
+	if r.delivery != nil {
+		if r.delivery.complete.Load() {
+			return
+		}
+		r.delivery.frames.Lock()
+		played = min(r.reported, r.delivery.sent)
+		r.delivery.frames.Unlock()
+	}
+	if played == 0 && !history.actionSent {
+		s.rememberRetiredDCSItem(history.pilotItem)
+	}
+	for _, item := range history.items {
+		if item == history.part.item && played > 0 {
 			if provider, ok := s.operation.provider.(interface{ rememberDCSHistoryEdit(historyEdit) }); ok {
-				provider.rememberDCSHistoryEdit(historyEdit{kind: providerTruncate, part: g.part, endMS: g.dcsPlayed / 24})
+				provider.rememberDCSHistoryEdit(historyEdit{kind: providerTruncate, part: history.part, endMS: played / 24})
 			}
 			continue
 		}
@@ -1347,8 +1398,8 @@ func (s *voiceService) onProvider(f providerFact) {
 	if g == nil || g.token != f.token {
 		return
 	}
-	if g.dcsContextRetired && g.retired && g.response != "" && g.response == f.response && f.terminalIDs != nil {
-		s.correctRetiredDCSHistory(g, f.terminalIDs)
+	if g.dcsRetirement != nil && g.retired && g.response != "" && g.response == f.response && f.terminalIDs != nil {
+		s.finishDCSRetirement(g, f.terminalIDs)
 		s.completeRetiredHistory(g, f.part)
 		s.finishGeneration()
 		return
@@ -1373,6 +1424,7 @@ func (s *voiceService) onProvider(f providerFact) {
 			if g.part.item != "" && g.part != f.part && (!f.cancelled || f.part.item != "") {
 				s.lose()
 			} else {
+				s.finishDCSRetirement(g, f.terminalIDs)
 				if g.dcsUnanswered {
 					s.rememberRetiredDCSItem(f.part.item)
 				}
@@ -1447,6 +1499,9 @@ func (s *voiceService) onProvider(f providerFact) {
 		g.finalTranscript = f.text
 	}
 	if s.current == p && g.terminal && g.donePart == g.terminalPart {
+		if g.dcs != nil && p.delivery != nil {
+			p.delivery.dcsHistory = g.outputHistory(g.dcsTerminalItems)
+		}
 		completion := deliveryItem{
 			epoch: g.epoch, completed: p.delivery,
 			message: object{"type": "output_done", "operation_id": p.id(), "output_id": p.output, "final_samples": p.outputSamples},
@@ -1466,12 +1521,17 @@ func (s *voiceService) onProvider(f providerFact) {
 }
 
 func (s *voiceService) withdrawDCSOutput(p *voiceAttachment) {
-	if g := s.generation; g != nil && g.dcs != nil && g.epoch == p.epoch {
-		g.dcsContextRetired = true
-		if delivery := p.delivery; delivery != nil && delivery.token == g.token {
-			delivery.frames.Lock()
-			g.dcsPlayed = min(p.played, delivery.sent)
-			delivery.frames.Unlock()
+	g, delivery := s.generation, p.delivery
+	if g != nil && g.dcs != nil && g.epoch == p.epoch {
+		retirement := &dcsOutputRetirement{operation: s.operation, fenced: true}
+		g.dcsRetirement = retirement
+		if delivery != nil && delivery.token == g.token {
+			retirement.delivery, retirement.reported, retirement.fenced = delivery, p.played, false
+			p.epoch.dcsRetirement = retirement
+		}
+	} else if delivery != nil && delivery.dcsHistory != nil {
+		p.epoch.dcsRetirement = &dcsOutputRetirement{
+			operation: s.operation, delivery: delivery, history: delivery.dcsHistory, reported: p.played,
 		}
 	}
 	if p.output != 0 && p.delivery != nil {
@@ -1487,6 +1547,9 @@ func (s *voiceService) withdrawDCSOutput(p *voiceAttachment) {
 	}
 	if s.revokeDelivery(p) != nil || p.status("context_changed") != nil {
 		s.detach(p)
+	}
+	if s.config.afterDCSRetirement != nil {
+		s.config.afterDCSRetirement()
 	}
 }
 
