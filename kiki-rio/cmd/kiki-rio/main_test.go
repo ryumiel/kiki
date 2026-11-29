@@ -267,3 +267,39 @@ func TestConfirmationExpiresWithIdleInput(t *testing.T) {
 		t.Fatalf("idle prompt result: %v, %v", ok, err)
 	}
 }
+
+type partialPreviewWriter struct {
+	t   *testing.T
+	err error
+}
+
+func (w partialPreviewWriter) Write(p []byte) (int, error) {
+	w.t.Helper()
+	roster := strings.Index(string(p), "Unpaired")
+	if roster < 0 {
+		w.t.Fatalf("preview did not contain the client roster: %q", p)
+	}
+	return roster, w.err
+}
+
+func TestStopRequiresCompletePreviewBeforeReadingConfirmation(t *testing.T) {
+	clients := []lifecycle.Client{{ID: "1", Label: "Unpaired"}}
+	status := lifecycle.Status{Impact: "Stopping Rio ends the conversation for everyone.", Clients: &clients}
+	failure := errors.New("injected output failure")
+	for _, tc := range []struct {
+		name  string
+		cause error
+		want  error
+	}{
+		{name: "write error in roster", cause: failure, want: failure},
+		{name: "short write in roster", want: io.ErrShortWrite},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := strings.NewReader("y\n")
+			ok, err := confirmStop(t.Context(), status, answer, partialPreviewWriter{t: t, err: tc.cause})
+			if ok || !errors.Is(err, tc.want) || answer.Len() != 2 {
+				t.Fatalf("incomplete preview consumed confirmation or allowed Stop: confirmed=%v, error=%v, unread=%d", ok, err, answer.Len())
+			}
+		})
+	}
+}

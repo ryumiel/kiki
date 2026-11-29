@@ -31,6 +31,16 @@ function validateRioLocalLifecycleContract(ajv) {
       !service(query) &&
       !service(confirm),
   );
+  for (const revision of ["0", "18446744073709551615"]) {
+    assert.ok(
+      client({ ...confirm, revision }) && service({ ...preview, revision }),
+    );
+  }
+  for (const revision of ["001", "-1", "18446744073709551616"]) {
+    assert.ok(
+      !client({ ...confirm, revision }) && !service({ ...preview, revision }),
+    );
+  }
   for (const invalid of [
     { ...query, version: 2 },
     { ...query, type: "start" },

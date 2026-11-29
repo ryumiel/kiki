@@ -4,15 +4,28 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
 var ErrEnclosingJob = errors.New("Rio cannot run independently in an enclosing Windows job")
+var errUnsupported = errors.New("managed local Rio requires Windows or a native macOS build with the Apple SDK")
 
 const EnclosingJobExitCode = 3
 
 func Run(ctx context.Context, config Config, detached, child bool, executable string, args []string, onReady func(string)) error {
 	n, err := newNative()
+	if errors.Is(err, errUnsupported) && !detached && !child {
+		listener, err := net.Listen("tcp", config.Listen)
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
+		onReady(listener.Addr().String())
+		return voice.Serve(ctx, listener, voice.DeterministicReply)
+	}
 	if err != nil {
 		return err
 	}

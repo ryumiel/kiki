@@ -106,6 +106,15 @@ func TestNativeStartReuseAndStop(t *testing.T) {
 	if a.err != nil || b.err != nil || a.address == "" || a.address != b.address || err != nil || status.Address != a.address {
 		t.Fatalf("concurrent launches returned %#v, %#v; status %#v, %v", a, b, status, err)
 	}
+	previewErr := errors.New("failed to present Stop preview")
+	if err := stop(ctx, n, func(context.Context, Status) (bool, error) {
+		return false, previewErr
+	}); !errors.Is(err, previewErr) {
+		t.Fatalf("Stop after failed preview returned %v", err)
+	}
+	if current, err := inspect(ctx, n); err != nil || current.Instance != status.Instance || current.State != "ready" {
+		t.Fatalf("failed preview changed service: %#v, %v", current, err)
+	}
 	conflict := config
 	conflict.Listen = "127.0.0.1:1"
 	conflict.ListenExplicit = true

@@ -4,11 +4,8 @@ package lifecycle
 
 import (
 	"context"
-	"errors"
 	"io"
 )
-
-var errUnsupported = errors.New("managed local Rio requires Windows or a native macOS build with the Apple SDK")
 
 func requireDetached() error { return errUnsupported }
 

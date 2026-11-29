@@ -15,10 +15,18 @@ func TestMalformedStatusCannotAuthorizeReuseOrStop(t *testing.T) {
 	if _, err := readStatus(bufio.NewReaderSize(strings.NewReader(valid), maxFrame)); err != nil {
 		t.Fatal(err)
 	}
+	for _, revision := range []string{"0", "18446744073709551615"} {
+		input := strings.Replace(valid, `"revision":"1"`, `"revision":"`+revision+`"`, 1)
+		if _, err := readStatus(bufio.NewReaderSize(strings.NewReader(input), maxFrame)); err != nil {
+			t.Fatalf("rejected revision %s: %v", revision, err)
+		}
+	}
 	for _, change := range [][2]string{
 		{`"version"`, `"ver\u017fion"`},
 		{"123456789abcdeffedcba98765432100", "unverified"},
 		{`"revision":"1"`, `"revision":"001"`},
+		{`"revision":"1"`, `"revision":"-1"`},
+		{`"revision":"1"`, `"revision":"18446744073709551616"`},
 		{`"standalone"`, `"unavailable"`},
 		{`"ready"`, `"stopping"`},
 		{`"id":"1"`, `"ID":"1"`},

@@ -119,24 +119,36 @@ func runManagement(ctx context.Context, args []string, stdin io.Reader, stdout i
 	}
 	confirmed := false
 	err := lifecycle.Stop(ctx, func(confirmation context.Context, status lifecycle.Status) (bool, error) {
-		fmt.Fprintln(stdout, status.Impact)
-		if len(*status.Clients) == 0 {
-			fmt.Fprintln(stdout, "Connected clients: none")
-		} else {
-			fmt.Fprintln(stdout, "Connected clients:")
-			for _, client := range *status.Clients {
-				fmt.Fprintf(stdout, "  %s (%s)\n", client.Label, client.ID)
-			}
-		}
-		fmt.Fprint(stdout, "Stop this Rio instance? [y/N] ")
 		var err error
-		confirmed, err = readConfirmation(confirmation, stdin)
+		confirmed, err = confirmStop(confirmation, status, stdin, stdout)
 		return confirmed, err
 	})
 	if err == nil && confirmed {
 		fmt.Fprintln(stdout, "Rio stopped.")
 	}
 	return err
+}
+
+func confirmStop(ctx context.Context, status lifecycle.Status, stdin io.Reader, stdout io.Writer) (bool, error) {
+	var preview strings.Builder
+	fmt.Fprintln(&preview, status.Impact)
+	if len(*status.Clients) == 0 {
+		fmt.Fprintln(&preview, "Connected clients: none")
+	} else {
+		fmt.Fprintln(&preview, "Connected clients:")
+		for _, client := range *status.Clients {
+			fmt.Fprintf(&preview, "  %s (%s)\n", client.Label, client.ID)
+		}
+	}
+	preview.WriteString("Stop this Rio instance? [y/N] ")
+	written, err := io.WriteString(stdout, preview.String())
+	if err != nil {
+		return false, fmt.Errorf("show Rio Stop confirmation: %w", err)
+	}
+	if written != preview.Len() {
+		return false, fmt.Errorf("show Rio Stop confirmation: %w", io.ErrShortWrite)
+	}
+	return readConfirmation(ctx, stdin)
 }
 
 func readConfirmation(ctx context.Context, input io.Reader) (bool, error) {

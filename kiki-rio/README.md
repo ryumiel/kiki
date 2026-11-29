@@ -21,7 +21,8 @@ go run ./cmd/kiki-rio -listen 127.0.0.1:0 -provider deterministic
 
 The process prints its bound address. Use a specific loopback port if a client
 needs a fixed endpoint. A second compatible deterministic launch prints the
-address of the running managed service. Ctrl+C closes a foreground service.
+address of the running managed service on hosts with a native management
+adapter. Ctrl+C closes a foreground service.
 
 The built binary is `kiki-rio.exe` on Windows and `kiki-rio` on macOS.
 
@@ -32,7 +33,8 @@ service stays up after the last voice client disconnects. The commands share
 one managed service namespace per OS account. An explicit listen address
 that conflicts with the running instance returns an error. On Windows use
 `kiki-rio.exe`.
-Managed macOS builds use the installed Apple SDK through cgo.
+Managed macOS builds use the installed Apple SDK through cgo. Without cgo,
+the deterministic provider is available through its unmanaged foreground launch.
 The OpenAI, Grok and configured DCS commands below use their foreground
 launch paths. See the [local lifecycle guide](../docs/ipc/rio-local-lifecycle.md).
 
