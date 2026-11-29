@@ -87,9 +87,13 @@ the input is aborted. Integration labels buffered fallback with its recipient
 class. When direct input or a provider reply is active, Rio rejects the
 fallback without interrupting either one.
 
-When an open General conversation can admit a new utterance, it also accepts
-direct TX4 input with the `SystemAgent` recipient type. The context remains
-local to that utterance and conveys no Core or DCS action authority.
+When an open General conversation can admit a new utterance with interruption
+kind `none`, it accepts direct TX4/`SystemAgent` input and buffered radio
+fallback with `recipient_class` context. During playback, direct TX4 with a
+qualified stop report follows the existing history correction and admission
+sequence. Buffered fallback receives `busy` during playback or input and
+cannot interrupt the current turn. Context remains local to the utterance and
+conveys no Core or DCS action authority.
 
 ## Configured DCS turns
 

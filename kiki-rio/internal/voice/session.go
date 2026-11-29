@@ -296,6 +296,10 @@ func (a *attachment) acceptsTurnContext(value any) bool {
 		return false
 	}
 	routing, _ := value.(object)
+	return routing["recipient_class"] != nil || directTX4Context(routing)
+}
+
+func directTX4Context(routing object) bool {
 	ptt, _ := routing["ptt_channel"].(object)
 	return ptt["channel"] == "TX4" && ptt["recipient_type"] == "SystemAgent"
 }
