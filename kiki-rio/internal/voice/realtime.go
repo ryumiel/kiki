@@ -305,8 +305,13 @@ func parseInputEventID(value string) (providerActionID, bool) {
 }
 
 type realtimeInputHistory struct {
-	acks  map[string]struct{}
+	acks  map[string]realtimeInputReceipt
 	items map[string]struct{}
+}
+
+type realtimeInputReceipt struct {
+	kind providerFactKind
+	item string
 }
 
 func (h realtimeInputHistory) ack(raw []byte, kind providerFactKind, grok bool) (providerFact, error) {
@@ -315,20 +320,35 @@ func (h realtimeInputHistory) ack(raw []byte, kind providerFactKind, grok bool) 
 		Item  json.RawMessage `json:"item_id"`
 	}
 	if json.Unmarshal(raw, &m) != nil || (!validRealtimeID(m.Event) && !(grok && m.Event == "" && kind == factCommitted)) {
+		if grok && kind == factCommitted {
+			return providerFact{}, errRealtime
+		}
 		return providerFact{}, nil
 	}
+	fact := providerFact{kind: kind}
+	var receipt realtimeInputReceipt
+	if grok {
+		if kind == factCommitted && (json.Unmarshal(m.Item, &fact.item) != nil || !validRealtimeID(fact.item)) {
+			return providerFact{}, errRealtime
+		}
+		// A reused event ID is evidence of replay only if it still names
+		// the same receipt and item.
+		receipt = realtimeInputReceipt{kind: kind, item: fact.item}
+	}
 	if m.Event != "" {
-		if _, reused := h.acks[m.Event]; reused {
+		if previous, reused := h.acks[m.Event]; reused {
+			if grok && previous != receipt {
+				return providerFact{}, errRealtime
+			}
 			return providerFact{}, nil
 		}
 		if len(h.acks) >= maxRealtimeInputIDs {
 			return providerFact{}, errRealtime
 		}
-		h.acks[m.Event] = struct{}{}
+		h.acks[m.Event] = receipt
 	}
-	fact := providerFact{kind: kind}
 	if kind == factCommitted {
-		if json.Unmarshal(m.Item, &fact.item) != nil || !validRealtimeID(fact.item) {
+		if !grok && (json.Unmarshal(m.Item, &fact.item) != nil || !validRealtimeID(fact.item)) {
 			return providerFact{}, nil
 		}
 		if _, reused := h.items[fact.item]; reused {
@@ -519,7 +539,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	if p.grok {
 		grokItems = make(map[string]string)
 	}
-	inputHistory := realtimeInputHistory{acks: make(map[string]struct{}), items: make(map[string]struct{})}
+	inputHistory := realtimeInputHistory{acks: make(map[string]realtimeInputReceipt), items: make(map[string]struct{})}
 	for {
 		kind, raw, err := p.conn.Read(ctx)
 		if err != nil {

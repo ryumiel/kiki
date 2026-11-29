@@ -137,8 +137,11 @@ func TestGrokV3InterruptionAndLateReceipt(t *testing.T) {
 
 	input := testPCM(17, 3)
 	sendTurn(p, op, 4, 1, input)
-	grokRequest(f, input, "pilot-1")
-	f.provider(object{"type": "input_audio_buffer.committed", "event_id": "repeat", "item_id": "pilot-1"})
+	f.commit(input)
+	firstACK := object{"type": "input_audio_buffer.committed", "event_id": "receipt-1", "item_id": "pilot-1"}
+	f.provider(firstACK)
+	f.provider(firstACK)
+	f.provider(object{"type": "input_audio_buffer.committed", "event_id": "repeat-1", "item_id": "pilot-1"})
 	f.provider(object{"type": "response.created", "response": object{"id": "r1"}})
 	f.provider(assistantItem("r1", "assistant-r1"))
 	p.reply(5)
@@ -333,23 +336,34 @@ func TestGrokV3RejectsUnownedResponse(t *testing.T) {
 		p.status(nil, false, false)
 		f.expectClosed()
 	})
-	t.Run("second_item_for_one_commit", func(t *testing.T) {
-		f := newGrokFixture(t, nil, nil)
-		p := realPeer(t, f.ln)
-		op := beginOperation(p)
-		f.watch(f.peers)
-		pcm := testPCM(17, 3)
-		sendTurn(p, op, 4, 1, pcm)
-		grokRequest(f, pcm, "first-pilot")
-		p.reply(5)
-		f.provider(object{"type": "input_audio_buffer.committed", "item_id": "competing-pilot"})
-		// The provider may already be sending the unrelated reply while
-		// the service closes. None of its PCM may reach the v3 peer.
-		_ = writeRealtime(f.ctx, f.wire, object{"type": "response.created", "response": object{"id": "competing"}})
-		_ = writeRealtime(f.ctx, f.wire, responsePCM("competing", pcm))
-		p.status(nil, false, false)
-		f.expectClosed()
-	})
+	for _, tt := range []struct {
+		name  string
+		first string
+		next  string
+	}{
+		{name: "second_item_without_ack_id"},
+		{name: "second_item_with_new_ack_id", first: "first-ack", next: "second-ack"},
+		{name: "second_item_reusing_ack_id", first: "same-ack", next: "same-ack"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newGrokFixture(t, nil, nil)
+			p := realPeer(t, f.ln)
+			op := beginOperation(p)
+			f.watch(f.peers)
+			pcm := testPCM(17, 3)
+			sendTurn(p, op, 4, 1, pcm)
+			f.commit(pcm)
+			f.provider(object{"type": "input_audio_buffer.committed", "event_id": tt.first, "item_id": "first-pilot"})
+			p.reply(5)
+			f.provider(object{"type": "input_audio_buffer.committed", "event_id": tt.next, "item_id": "competing-pilot"})
+			// The provider may already be sending the unrelated reply while
+			// the service closes. None of its PCM may reach the v3 peer.
+			_ = writeRealtime(f.ctx, f.wire, object{"type": "response.created", "response": object{"id": "competing"}})
+			_ = writeRealtime(f.ctx, f.wire, responsePCM("competing", pcm))
+			p.status(nil, false, false)
+			f.expectClosed()
+		})
+	}
 }
 
 func TestGrokV3CancelsCommitAcknowledgedAfterDetach(t *testing.T) {
