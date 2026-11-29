@@ -1580,6 +1580,109 @@ async fn guarded_integration_radio_withdrawal_fences_captured_local_and_fallback
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_discards_playback_busy_fallback_even_if_authority_waits() {
+    for playback_busy in [true, false] {
+        let mut fixture = Fixture::start().await;
+        let mut peer = fixture
+            .connect(Some(A), 1, "fallback_authority_contention")
+            .await;
+        let wiring = fixture.app.wiring().unwrap();
+        setup_jester_world(&wiring.world_model).await;
+        if playback_busy {
+            output(&mut peer, 1, 321, 480).await;
+            output_done(&mut peer, 1, 480).await;
+            until(|| {
+                fixture
+                    .device
+                    .owners
+                    .lock()
+                    .get(&1)
+                    .is_some_and(|owner| owner.done)
+            })
+            .await;
+        }
+        let mut pcm = wiring
+            .audio_capture
+            .start_with_direct_test_callback()
+            .unwrap();
+        let handler = &wiring.ptt_handler;
+        let tx1 = bind_radio(handler);
+        handler.on_joystick_button_down(&tx1).unwrap();
+        let epoch = handler.latest_direct_epoch();
+        fixture
+            .observe(|value| value["test_edge_epoch"] == epoch)
+            .await;
+        assert!(fixture
+            .local_events
+            .events()
+            .iter()
+            .any(|(_, value)| value["kind"] == "ptt_session_begin"));
+        pcm(&[0.25; 4_800]);
+
+        let fence = wiring
+            .world_model
+            .read()
+            .await
+            .context
+            .dispatch_fence
+            .clone();
+        let (held, locked) = tokio::sync::oneshot::channel();
+        let (unlock, release) = tokio::sync::oneshot::channel();
+        let authority = tokio::task::spawn_blocking(move || {
+            let _guard = fence.lock().unwrap();
+            let _ = held.send(());
+            let _ = release.blocking_recv();
+        });
+        timeout(WAIT, locked).await.unwrap().unwrap();
+        handler.on_joystick_button_up(&tx1);
+        pcm(&[]);
+        until(|| {
+            fixture
+                .local_events
+                .events()
+                .iter()
+                .any(|(_, value)| value["kind"] == "ptt_session_end")
+        })
+        .await;
+        if playback_busy {
+            fixture.device.signal_drained(1, 480);
+            let complete = next(&mut peer).await;
+            assert_eq!(
+                complete,
+                json!({"type":"playback","operation_id":A,
+                "output_id":1,"played_samples":480,"state":"complete"})
+            );
+        }
+        quiet(&mut peer).await;
+        unlock.send(()).unwrap();
+        authority.await.unwrap();
+
+        if !playback_busy {
+            let start = next(&mut peer).await;
+            assert_eq!(start["type"], "utterance_start");
+            assert_eq!(start["context"], json!({"recipient_class":"Jester"}));
+            grant(&mut peer, A, &start).await;
+            let mut samples = Vec::new();
+            loop {
+                let frame = next(&mut peer).await;
+                assert_eq!(frame["utterance_id"], start["utterance_id"]);
+                if frame["type"] == "utterance_end" {
+                    assert_eq!(frame["final_samples"], 4_800);
+                    break;
+                }
+                assert_eq!(frame["type"], "input_audio");
+                assert_eq!(frame["start_sample"], samples.len());
+                samples.extend(decode_pcm(frame["pcm_base64"].as_str().unwrap()).unwrap());
+            }
+            assert_eq!(samples, [8191; 4_800]);
+        }
+        quiet(&mut peer).await;
+        drop(wiring);
+        fixture.finish().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guarded_integration_radio_miss_round_trips_through_keyless_rio() {
     let Some((_rio, endpoint)) = start_keyless_peer() else {
         return;

@@ -181,11 +181,7 @@ async fn run_selected(
                 );
             }
         }
-        if input.edges.is_empty()
-            && ready_fallback
-                .as_ref()
-                .is_some_and(|(_, _, radio)| radio.access() != RadioAccess::Busy)
-        {
+        if input.edges.is_empty() {
             if let (Some((press, pcm, committed)), Some(peer)) = (ready_fallback.take(), &mut peer)
             {
                 peer.offer_fallback(&input.epochs, press, &pcm, committed);
@@ -646,7 +642,11 @@ async fn run_selected(
                         associate_fallback(Some(&mut released), request, #[cfg(test)] input.controls.as_deref());
                     }
                 }
-                if !timed_out && ready_fallback.is_none() && matches!(result, RecognitionResult::Fallback) {
+                if !timed_out
+                    && ready_fallback.is_none()
+                    && matches!(result, RecognitionResult::Fallback)
+                    && peer.as_ref().is_some_and(Peer::can_offer_fallback)
+                {
                     if let (Some(route), Some(class)) = (released.route, released.fallback_class) {
                         let (generation, operation) = route;
                         let press = Press {
@@ -1136,6 +1136,13 @@ impl Peer {
         !self.closed && self.attachment.accepts_start() && epoch > self.operation_floor
     }
 
+    fn can_offer_fallback(&self) -> bool {
+        !self.closed
+            && self.lease.is_none()
+            && self.capture.is_none()
+            && !self.attachment.has_output()
+    }
+
     fn offer_fallback(
         &mut self,
         epochs: &Epochs,
@@ -1143,10 +1150,7 @@ impl Peer {
         pcm: &[i16],
         committed: CommittedRadioContext,
     ) {
-        if self.closed
-            || self.lease.is_some()
-            || self.capture.is_some()
-            || self.attachment.has_output()
+        if !self.can_offer_fallback()
             || epochs.faulted(press.edge)
             || committed.access() == RadioAccess::Withdrawn
             || !self.attachment.press(press.clone())
