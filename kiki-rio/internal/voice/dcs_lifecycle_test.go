@@ -1033,14 +1033,16 @@ func exerciseDCSRetiredAudio(t *testing.T, played int, complete bool) {
 }
 
 func TestDCSSeatCrossesAttachmentWriter(t *testing.T) {
-	for _, name := range []string{"completion_queued_before_publication", "played_frame_write_still_returning", "completion_write_still_returning"} {
+	for _, name := range []string{"completion_queued_before_publication", "played_frame_write_still_returning", "fence_before_terminal", "completion_write_still_returning"} {
 		t.Run(name, func(t *testing.T) {
 			queuedFinal := name == "completion_queued_before_publication"
 			publishedFinal := name == "completion_write_still_returning"
+			fenceFirst := name == "fence_before_terminal"
 			core := newLifecycleFixture(t)
 			entered, release := make(chan struct{}), make(chan struct{})
 			free := sync.OnceFunc(func() { close(release) })
 			retired, played := make(chan struct{}, 1), make(chan struct{}, 1)
+			terminalHandled := make(chan struct{}, 1)
 			completions := make(chan *deliveryState, 1)
 			f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 				if queuedFinal {
@@ -1057,6 +1059,11 @@ func TestDCSSeatCrossesAttachmentWriter(t *testing.T) {
 				permitFixtureDCSActions(c)
 				c.observeOutputCompletion = func(state *deliveryState) { completions <- state }
 				c.afterDCSRetirement = func() { retired <- struct{}{} }
+				c.afterProviderFact = func(fact providerFact) {
+					if fact.kind == factTerminal && fact.response == "writer-crossing" {
+						terminalHandled <- struct{}{}
+					}
+				}
 				c.afterVoiceCommand = func(cmd command) {
 					if cmd.kind == "playback" && cmd.data["state"] == "playing" {
 						played <- struct{}{}
@@ -1104,14 +1111,18 @@ func TestDCSSeatCrossesAttachmentWriter(t *testing.T) {
 				t.Fatal("context stream unavailable")
 			}
 			waitSignal(t, f.ctx, retired)
+			terminal := object{"type": "response.done", "response": object{"id": response, "status": "cancelled", "output": []object{{
+				"id": "assistant-" + response, "type": "message", "role": "assistant", "status": "incomplete",
+				"content": []object{{"type": "output_audio", "transcript": "Only the reported prefix may survive"}},
+			}}}}
 			if !queuedFinal && !publishedFinal {
 				if stop := f.wsCommand("response.cancel"); stop["response_id"] != response {
 					t.Fatalf("unexpected cancel: %v", stop)
 				}
-				f.provider(object{"type": "response.done", "response": object{"id": response, "status": "cancelled", "output": []object{{
-					"id": "assistant-" + response, "type": "message", "role": "assistant", "status": "incomplete",
-					"content": []object{{"type": "output_audio", "transcript": "Only the reported prefix may survive"}},
-				}}}})
+				if !fenceFirst {
+					f.provider(terminal)
+					waitSignal(t, f.ctx, terminalHandled)
+				}
 			}
 			free()
 			if queuedFinal {
@@ -1125,6 +1136,10 @@ func TestDCSSeatCrossesAttachmentWriter(t *testing.T) {
 			if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
 				t.Fatalf("seat retirement did not preserve discussion: %v", status)
 			}
+			if fenceFirst {
+				f.provider(terminal)
+				waitSignal(t, f.ctx, terminalHandled)
+			}
 			if status := p.read("status"); status["operation_id"] != op || status["reason"] != "core_health_changed" || status["core"] != "ready" {
 				t.Fatalf("seat did not resynchronize: %v", status)
 			}
@@ -1136,6 +1151,213 @@ func TestDCSSeatCrossesAttachmentWriter(t *testing.T) {
 			default:
 				assertDCSHistoryBeforeCommit(f, p, op, historyEdit{kind: providerTruncate,
 					part: assistantPart{item: "assistant-" + response}, endMS: 2})
+			}
+		})
+	}
+}
+
+func TestDCSRetiredHistoryStaysWithAttachmentOperation(t *testing.T) {
+	for _, saturated := range []bool{false, true} {
+		name := "replacement_operation"
+		if saturated {
+			name = "saturated_writer_reconnect"
+		}
+		t.Run(name, func(t *testing.T) {
+			core := newLifecycleFixture(t)
+			entered, release := make(chan struct{}), make(chan struct{})
+			free := sync.OnceFunc(func() { close(release) })
+			commands := make(chan command, deliveryQueueSize+4)
+			retired := make(chan struct{}, 2)
+			detached := make(chan net.Conn, 1)
+			completions := make(chan *deliveryState, 1)
+			f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+				return &interruptionTCPListener{Listener: ln, entered: entered, release: release}
+			}, nil, func(c *serviceConfig) {
+				c.mode, c.dcs = "dcs", core.route
+				permitFixtureDCSActions(c)
+				c.observeOutputCompletion = func(state *deliveryState) { completions <- state }
+				c.afterDCSRetirement = func() { retired <- struct{}{} }
+				c.afterVoiceCommand = func(cmd command) {
+					if cmd.kind == "end" || cmd.kind == "playback" || cmd.kind == "start" && cmd.num("request_id") == 9 {
+						commands <- cmd
+					}
+				}
+				c.writerSettled = func(conn net.Conn) { detached <- conn }
+			})
+			t.Cleanup(free)
+			p := realPeer(t, f.ln)
+			op := beginOperation(p)
+			f.watch(f.peers)
+			first := dcsTestTurn(f, p, op, 4, 1, nil)
+			finishDCSNoTool(f, p, op, first, "completed-discussion")
+			next := dcsTestTurn(f, p, op, 6, 2, nil)
+			const response = "queued-before-attachment-change"
+			f.provider(responseCreated(response, next["metadata"].(object)["turn"].(string)))
+			f.provider(responsePCM(response, testPCM(48, 3)))
+			p.status(op, false, true)
+			output := p.read("output_audio")
+			f.provider(responsePCM(response, testPCM(48, 7)))
+			waitSignal(t, f.ctx, entered)
+			f.provider(responsePartDone(response))
+			f.provider(assistantTerminalText(response, "Old queued answer"))
+			awaitTestValue(t, f.ctx, completions)
+			var disconnectActive context.CancelFunc
+			select {
+			case disconnectActive = <-core.streams:
+			case <-f.ctx.Done():
+				t.Fatal("initial Core context stream unavailable")
+			}
+			if saturated {
+				for i := 0; i < deliveryQueueSize-1; i++ {
+					p.send(object{"type": "playback", "operation_id": op, "output_id": output["output_id"],
+						"state": "playing", "played_samples": 0})
+					awaitTestValue(t, f.ctx, commands)
+				}
+				core.seat.Store(true)
+				// Interrupt the stream observed at Start, before a future reconnect.
+				disconnectActive()
+			} else {
+				p.send(object{"type": "end", "request_id": 8, "operation_id": op})
+				awaitTestValue(t, f.ctx, commands)
+				oldOp, oldCommands := op, f.commands
+				p.send(object{"type": "start", "request_id": 9})
+				awaitTestValue(t, f.ctx, commands)
+				free()
+				p.read("output_audio")
+				p.reply(8)
+				p.status(nil, false, false)
+				op = p.reply(9)["operation_id"]
+				if op == oldOp {
+					t.Fatal("replacement Start reused the retired operation")
+				}
+				p.status(op, false, false)
+				f.commands = make(chan object, 32)
+				f.watch(f.peers)
+				select {
+				case m, open := <-oldCommands:
+					if open {
+						t.Fatalf("unexpected write to the ended provider: %v", m)
+					}
+				case <-f.ctx.Done():
+					t.Fatal("ended provider did not close")
+				}
+				// The new provider independently issues the same pilot ID.
+				current := dcsTestTurn(f, p, op, 10, 2, nil)
+				finishDCSNoTool(f, p, op, current, "overlapping-pilot-id")
+			}
+			if !saturated {
+				select {
+				case disconnect := <-core.streams:
+					core.seat.Store(true)
+					disconnect()
+				case <-f.ctx.Done():
+					t.Fatal("replacement Core context stream unavailable")
+				}
+			}
+			waitSignal(t, f.ctx, retired)
+			if saturated {
+				free()
+				awaitTestValue(t, f.ctx, detached)
+				p = replacementPeer(t, f.ln, f.ctx)
+				readyPeer(p, op)
+				assertCancelledItemsBeforeCommit(f, p, op, "pilot-2", "assistant-"+response)
+				return
+			}
+			if changed := p.read("status"); changed["operation_id"] != op || changed["reason"] != "context_changed" {
+				t.Fatalf("replacement operation ended at seat change: %v", changed)
+			}
+			if ready := p.read("status"); ready["operation_id"] != op || ready["core"] != "ready" {
+				t.Fatalf("replacement operation did not recover Core: %v", ready)
+			}
+			current := dcsTestTurn(f, p, op, 12, 3, nil)
+			finishDCSNoTool(f, p, op, current, "new-operation")
+		})
+	}
+}
+
+func TestDCSWriterExitPreservesHeardPrefixAndSentOutcome(t *testing.T) {
+	for _, writeFailure := range []bool{false, true} {
+		name := "reader_detach"
+		if writeFailure {
+			name = "writer_failure"
+		}
+		t.Run(name, func(t *testing.T) {
+			var toolRequests atomic.Int32
+			core := newLifecycleFixture(t, &toolRequests)
+			entered, release := make(chan struct{}), make(chan struct{})
+			free := sync.OnceFunc(func() { close(release) })
+			retired, played, terminalHandled := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
+			f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+				return &firstWriteListener{Listener: ln, entered: entered, release: release, afterWrite: !writeFailure,
+					failure: io.ErrClosedPipe,
+					match: func(b []byte) bool {
+						return bytes.Contains(b, []byte(`"type":"output_audio"`)) &&
+							(!writeFailure || bytes.Contains(b, []byte(`"start_sample":48`)))
+					}}
+			}, nil, func(c *serviceConfig) {
+				c.mode, c.dcs = "dcs", core.route
+				permitFixtureDCSActions(c)
+				c.afterVoiceCommand = func(cmd command) {
+					if cmd.kind == "playback" && cmd.data["state"] == "playing" {
+						played <- struct{}{}
+					}
+				}
+				c.writerSettled = func(net.Conn) { retired <- struct{}{} }
+				c.afterProviderFact = func(fact providerFact) {
+					if fact.kind == factTerminal && fact.response == "result-at-writer-exit" {
+						terminalHandled <- struct{}{}
+					}
+				}
+			})
+			t.Cleanup(free)
+			p := realPeer(t, f.ln)
+			op := beginOperation(p)
+			f.watch(f.peers)
+			first := dcsTestTurn(f, p, op, 4, 1, nil)
+			finishDCSNoTool(f, p, op, first, "completed-discussion")
+			create := dcsTestTurn(f, p, op, 6, 2, nil)
+			proposeDCSTool(f, create["metadata"].(object)["turn"].(string), "writer-exit", "execute_comm",
+				`{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`)
+			outcome := p.read("outcome")["record"].(object)
+			f.wsCommand("conversation.item.create")
+			followup := f.wsCommand("response.create")["response"].(object)
+			const response = "result-at-writer-exit"
+			f.provider(object{"type": "response.created", "response": object{"id": response, "metadata": followup["metadata"]}})
+			f.provider(responsePCM(response, testPCM(48, 3)))
+			p.status(op, false, true)
+			output := p.read("output_audio")
+			if writeFailure {
+				f.provider(responsePCM(response, testPCM(48, 7)))
+			}
+			waitSignal(t, f.ctx, entered)
+			p.send(object{"type": "playback", "operation_id": op, "output_id": output["output_id"],
+				"state": "playing", "played_samples": 48})
+			waitSignal(t, f.ctx, played)
+			if writeFailure {
+				free()
+			} else if err := p.c.(*net.TCPConn).CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			if stop := f.wsCommand("response.cancel"); stop["response_id"] != response {
+				t.Fatalf("unexpected cancellation on writer exit: %v", stop)
+			}
+			f.provider(object{"type": "response.done", "response": object{"id": response, "status": "cancelled", "output": []object{{
+				"id": "assistant-" + response, "type": "message", "role": "assistant", "status": "incomplete",
+				"content": []object{{"type": "output_audio", "transcript": "Preserve just the heard result"}},
+			}}}})
+			waitSignal(t, f.ctx, terminalHandled)
+			free()
+			waitSignal(t, f.ctx, retired)
+			replacement := replacementPeer(t, f.ln, f.ctx)
+			readyPeer(replacement, op)
+			assertDCSHistoryBeforeCommit(f, replacement, op, historyEdit{kind: providerTruncate,
+				part: assistantPart{item: "assistant-" + response}, endMS: 2})
+			replacement.send(object{"type": "outcomes", "request_id": 10, "operation_id": op})
+			snapshot := replacement.read("outcomes_snapshot")
+			records := snapshot["records"].([]any)
+			if toolRequests.Load() != 1 || len(records) != 1 || records[0].(object)["trace_id"] != outcome["trace_id"] ||
+				records[0].(object)["result"] != "executed" {
+				t.Fatalf("writer exit lost or reissued the sent outcome: %v, requests=%d", snapshot, toolRequests.Load())
 			}
 		})
 	}
