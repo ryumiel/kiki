@@ -7,6 +7,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/pairing"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
@@ -19,8 +20,11 @@ func Run(ctx context.Context, config Config, detached, child bool, executable st
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if config.PairingProfile != "" && !pairing.ValidProfile(config.PairingProfile) {
+		return pairing.ErrInvalidProfile
+	}
 	n, err := newNative()
-	if errors.Is(err, errUnsupported) && !detached && !child {
+	if errors.Is(err, errUnsupported) && !detached && !child && config.PairingProfile == "" {
 		listener, err := net.Listen("tcp", config.Listen)
 		if err != nil {
 			return err
@@ -34,6 +38,9 @@ func Run(ctx context.Context, config Config, detached, child bool, executable st
 	}
 	return run(ctx, n, config, detached, child, func(config Config) (<-chan error, error) {
 		args := []string{"_serve", "-listen", config.Listen, "-provider", config.Provider}
+		if config.PairingProfile != "" {
+			args = append(args, "-pairing-profile", config.PairingProfile)
+		}
 		return n.spawn(executable, args)
 	}, onReady)
 }
@@ -87,7 +94,7 @@ func run(ctx context.Context, n native, config Config, detached, child bool, spa
 		s, err := inspect(startCtx, n)
 		switch {
 		case err == nil && s.State == "ready":
-			if s.Provider != config.Provider || (config.ListenExplicit && s.Listen != config.Listen) {
+			if s.Provider != config.Provider || s.PairingProfile != config.PairingProfile || (config.ListenExplicit && s.Listen != config.Listen) {
 				return errors.New("running Rio has a conflicting configuration")
 			}
 			onReady(s.Address)

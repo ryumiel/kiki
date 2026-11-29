@@ -49,6 +49,34 @@ modules across builds and worktrees on the same machine. The Go toolchain uses
 these directories directly, so local development requires no access to the
 GitHub Actions cache.
 
+### Protected deterministic Rio
+
+On Windows or macOS, start Rio with `kiki-rio start -pairing-profile home-rio`.
+Choose a fixed loopback address with `-listen` if clients will reconnect after
+Rio restarts. Run `kiki-rio pair-code` from the same OS account. The command
+prints the bound address and one-time code as JSON for private transfer to the
+client. Keep the code out of shell history, shared output and logs. A new code
+invalidates the previous one.
+
+Rio uses the named profile's persistent key on restart. Windows protects keys
+and client credentials with current-user DPAPI. macOS uses the current user's
+local login Keychain and requires the item to be accessible to the executable
+with dialogs disabled. An established profile with missing or inaccessible
+state fails closed. An interrupted first host setup can resume with the
+original key while the profile is still initializing.
+Use a fresh client profile to pair with a different Rio. After a rejected
+code, request a new code and retry on the same client profile. If the
+enrollment reply is lost, reconnect once with the staged profile to recover
+an enrollment that committed. See [protected entry](../docs/ipc/rio-voice-v3.md#protected-entry).
+
+Run the subprocess acceptance on the target OS from `kiki-rio/`, under a user
+with no managed Rio running. On macOS, use a login session with access to its
+local login Keychain.
+
+```sh
+go test -count=1 -v ./cmd/kiki-rio -run '^TestProtectedPairingThroughCLI$'
+```
+
 ### OpenAI personal route
 
 Select `-provider openai` and set `RIO_CODEX_AUTH_PATH` to the absolute path
@@ -203,8 +231,10 @@ the old handle, opens the same authoritative database with a new handle, and
 asks the store to compare the recovered snapshot with the previous and proposed
 states. Writes resume only after a complete match. An invalid or unexpected
 snapshot keeps writes blocked. The host owns the database path, access
-permissions, initialization and handle lifetime. This store has no host or
-client wiring yet.
+permissions, initialization and handle lifetime. The protected service stores
+opaque verifiers, installation IDs, expiry and installation labels in bbolt.
+Its identity key and the client credential use the platform secret storage
+described above.
 
 From `kiki-rio/`, run the pairing tests against temporary bbolt files:
 

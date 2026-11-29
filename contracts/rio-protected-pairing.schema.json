@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.kiki.dev/rio-protected-pairing.schema.json",
+  "title": "Kiki Rio protected pairing version 1",
+  "oneOf": [
+    { "$ref": "#/$defs/client-to-rio" },
+    { "$ref": "#/$defs/rio-to-client" }
+  ],
+  "$defs": {
+    "base64url-16": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{21}[AQgw]$"
+    },
+    "credential": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "$comment": "The encoded label must also fit in 128 UTF-8 bytes."
+    },
+    "enroll": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "installation",
+        "credential",
+        "sequence",
+        "secret",
+        "device",
+        "app"
+      ],
+      "properties": {
+        "type": { "const": "enroll" },
+        "installation": { "$ref": "#/$defs/base64url-16" },
+        "credential": { "$ref": "#/$defs/credential" },
+        "sequence": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}$",
+          "$comment": "The decimal value must fit in uint64."
+        },
+        "secret": { "$ref": "#/$defs/base64url-16" },
+        "device": { "$ref": "#/$defs/label" },
+        "app": { "$ref": "#/$defs/label" }
+      }
+    },
+    "reconnect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "installation", "credential"],
+      "properties": {
+        "type": { "const": "reconnect" },
+        "installation": { "$ref": "#/$defs/base64url-16" },
+        "credential": { "$ref": "#/$defs/credential" }
+      }
+    },
+    "client-to-rio": {
+      "oneOf": [{ "$ref": "#/$defs/enroll" }, { "$ref": "#/$defs/reconnect" }]
+    },
+    "rio-to-client": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "status"],
+      "properties": {
+        "type": { "enum": ["enroll", "reconnect"] },
+        "status": { "enum": ["ok", "rejected", "unavailable"] }
+      }
+    }
+  }
+}
