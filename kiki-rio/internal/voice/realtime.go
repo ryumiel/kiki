@@ -384,15 +384,25 @@ func realtimePilotTranscript(raw []byte, grok bool) providerFact {
 }
 
 type realtimeHeader struct {
-	Type       string `json:"type"`
-	ResponseID string `json:"response_id"`
+	Type       string           `json:"type"`
+	ResponseID realtimeHeaderID `json:"response_id"`
 	Response   struct {
-		ID       string          `json:"id"`
-		Metadata json.RawMessage `json:"metadata"`
+		ID       realtimeHeaderID `json:"id"`
+		Metadata json.RawMessage  `json:"metadata"`
 	} `json:"response"`
 	Error struct {
 		EventID string `json:"event_id"`
 	} `json:"error"`
+}
+
+type realtimeHeaderID struct {
+	value string
+	empty bool // Present as an empty or null ID, rather than omitted.
+}
+
+func (id *realtimeHeaderID) UnmarshalJSON(raw []byte) error {
+	id.empty = string(raw) == "null" || string(raw) == `""`
+	return json.Unmarshal(raw, &id.value)
 }
 
 func createEventToken(eventID string) uint64 {
@@ -599,7 +609,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 		case "conversation.item.input_audio_transcription.completed":
 			fact = realtimePilotTranscript(raw, p.grok)
 		case "response.created":
-			id := h.Response.ID
+			id := h.Response.ID.value
 			if p.grok {
 				id, err = grokResponseID(h)
 				if err != nil {
@@ -631,7 +641,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			token, response = expected, id
 			fact = providerFact{kind: factCreated, token: token, response: response}
 		case "response.output_item.added", "response.output_item.done":
-			id := h.ResponseID
+			id := h.ResponseID.value
 			if p.grok {
 				id, err = grokResponseID(h)
 				if err != nil {
@@ -667,21 +677,21 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			if !p.grok && h.Type != "response.output_audio.delta" && h.Type != "response.output_audio.done" && h.Type != "response.done" {
 				continue
 			}
-			id := h.ResponseID
+			id := h.ResponseID.value
 			if p.grok {
 				id, err = grokResponseID(h)
-				if malformedMediaID || err != nil {
+				if malformedMediaID || h.ResponseID.empty || h.Response.ID.empty || err != nil {
 					// Stop a reply with a known ambiguous gap. An unrelated
 					// or already terminal response has no output to revoke.
 					if response != "" && token == expected && !grokReply.terminal &&
-						(h.ResponseID == response || h.Response.ID == response) {
-						fact = providerFact{kind: factInvalid, token: token, response: response}
+						(h.ResponseID.value == response || h.Response.ID.value == response) {
+						fact = providerFact{kind: factAmbiguousMedia, token: token, response: response}
 						break
 					}
 					continue
 				}
 			} else if h.Type == "response.done" {
-				id = h.Response.ID
+				id = h.Response.ID.value
 			}
 			if response == "" || id != response || token != expected {
 				continue

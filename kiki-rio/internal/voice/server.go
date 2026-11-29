@@ -1188,6 +1188,12 @@ func (s *voiceService) onProvider(f providerFact) {
 		s.lose()
 		return
 	}
+	if f.kind == factAmbiguousMedia {
+		if !g.retired && g.response == f.response {
+			s.lose()
+		}
+		return
+	}
 	if f.kind == factCreated {
 		if g.response == "" {
 			g.response = f.response

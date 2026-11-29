@@ -5,12 +5,12 @@ import "encoding/json"
 // Grok can place the response ID on the envelope or on the response object.
 // Conflicting identities cannot be attributed to either turn.
 func grokResponseID(h realtimeHeader) (string, error) {
-	id := h.Response.ID
-	if h.ResponseID != "" {
-		if id != "" && h.ResponseID != id {
+	id := h.Response.ID.value
+	if h.ResponseID.value != "" {
+		if id != "" && h.ResponseID.value != id {
 			return "", errRealtime
 		}
-		id = h.ResponseID
+		id = h.ResponseID.value
 	}
 	if !validRealtimeID(id) {
 		return "", errRealtime

@@ -155,6 +155,9 @@ func TestGrokV3InterruptionAndLateReceipt(t *testing.T) {
 	f.wsBarrier()
 	heartbeat(p)
 	f.noCreate()
+	retiring := responsePCM("r1", testPCM(48, 9))
+	retiring["response"] = object{"id": "unrelated"}
+	f.provider(retiring)
 	f.provider(object{"type": "response.audio.done", "response_id": "r1"})
 	grokAudio(f, "r1", 1) // A late chunk during cancellation must stay fenced.
 	grokTerminal(f, "r1", "cancelled")
@@ -507,6 +510,10 @@ func TestGrokV3ScopesConflictingMediaIDs(t *testing.T) {
 		{name: "active_nested_conflicts", top: "different", nested: "active", fail: true},
 		{name: "active_envelope_with_malformed_nested", top: "active", nested: 12, fail: true},
 		{name: "active_nested_with_malformed_envelope", top: 12, nested: "active", fail: true},
+		{name: "active_envelope_with_empty_nested", top: "active", nested: "", fail: true},
+		{name: "active_nested_with_empty_envelope", top: "", nested: "active", fail: true},
+		{name: "active_envelope_with_null_nested", top: "active", nested: nil, fail: true},
+		{name: "active_nested_with_null_envelope", top: nil, nested: "active", fail: true},
 		{name: "unrelated_conflict_fenced", top: "other", nested: "different"},
 		{name: "unrelated_malformed_fenced", top: "other", nested: 12},
 		{name: "normal_matching_ids", top: "active", nested: "active", play: true},
