@@ -211,6 +211,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	}
 	state.current = correction
 	s.observeCorrection(correction)
+	s.prepareDCSExplicitCorrection(correction)
 	p.output, p.outputSamples, p.played, p.delivery = 0, 0, 0, nil
 	s.retirePilot()
 	if err := s.revokeDelivery(p); err != nil {

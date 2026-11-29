@@ -2000,26 +2000,36 @@ func exerciseDCSSeatChangeWaitingInterruption(t *testing.T, probe bool) {
 }
 
 func TestDCSSeatChangeKeepsStopCorrectionAndDeletesOtherOutput(t *testing.T) {
+	t.Run("completed_terminal_before_stop", func(t *testing.T) {
+		exerciseDCSStopWithExtraOutput(t, true, false, "terminal")
+	})
+	t.Run("queued_completion_before_stop", func(t *testing.T) {
+		exerciseDCSStopWithExtraOutput(t, true, false, "queued")
+	})
+	t.Run("published_completion_before_stop", func(t *testing.T) {
+		exerciseDCSStopWithExtraOutput(t, true, false, "published")
+	})
 	for _, ordering := range []struct {
 		name      string
 		seatFirst bool
 	}{{"seat_before_terminal", true}, {"terminal_before_seat", false}} {
 		t.Run(ordering.name+"/unfinished_text", func(t *testing.T) {
-			exerciseDCSStopWithExtraOutput(t, ordering.seatFirst, false)
+			exerciseDCSStopWithExtraOutput(t, ordering.seatFirst, false, "")
 		})
 		t.Run(ordering.name+"/incomplete_function", func(t *testing.T) {
-			exerciseDCSStopWithExtraOutput(t, ordering.seatFirst, true)
+			exerciseDCSStopWithExtraOutput(t, ordering.seatFirst, true, "")
 		})
 	}
 }
 
-func exerciseDCSStopWithExtraOutput(t *testing.T, seatFirst, function bool) {
+func exerciseDCSStopWithExtraOutput(t *testing.T, seatFirst, function bool, completion string) {
 	t.Helper()
 	var toolRequests atomic.Int32
 	core := newLifecycleFixture(t, &toolRequests)
 	entered, release := make(chan struct{}), make(chan struct{})
 	free := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(free)
+	completions := make(chan *deliveryState, 1)
 	waiting, seatRetired, terminalHandled := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
 	const response = "still-open-at-stop"
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
@@ -2028,6 +2038,7 @@ func exerciseDCSStopWithExtraOutput(t *testing.T, seatFirst, function bool) {
 		c.mode, c.dcs = "dcs", core.route
 		permitFixtureDCSActions(c)
 		c.afterDCSRetirement = func() { seatRetired <- struct{}{} }
+		c.observeOutputCompletion = func(state *deliveryState) { completions <- state }
 		c.afterProviderFact = func(fact providerFact) {
 			if fact.response == response && (fact.kind == factTerminal || fact.kind == factInvalid) {
 				terminalHandled <- struct{}{}
@@ -2052,6 +2063,33 @@ func exerciseDCSStopWithExtraOutput(t *testing.T, seatFirst, function bool) {
 	output := p.read("output_audio")["output_id"]
 	f.provider(responsePCM(response, testPCM(48, 7)))
 	waitSignal(t, f.ctx, entered)
+	const unheard = "extra-unheard"
+	item := object{"id": unheard, "type": "message", "role": "assistant", "status": "incomplete",
+		"content": []object{{"type": "output_text", "text": "Retired old-seat content"}}}
+	if function {
+		item = object{"id": unheard, "type": "function_call", "status": "incomplete",
+			"call_id": "discard-mixed", "name": "execute_comm", "arguments": "{"}
+	}
+	items := []object{
+		{"id": assistant, "type": "message", "role": "assistant", "status": "incomplete",
+			"content": []object{{"type": "output_audio", "transcript": "Preserve only the heard prefix"}}},
+		item,
+	}
+	if completion != "" {
+		items[0]["status"], items[1]["status"] = "completed", "completed"
+		f.provider(object{"type": "response.done", "response": object{"id": response, "status": "completed", "output": items}})
+		waitSignal(t, f.ctx, terminalHandled)
+		if completion == "queued" || completion == "published" {
+			f.provider(responsePartDone(response))
+			awaitTestValue(t, f.ctx, completions)
+		}
+		if completion == "published" {
+			free()
+			p.read("output_audio")
+			p.read("transcript")
+			p.read("output_done")
+		}
+	}
 	stopAndStart(p, op, 6, 2, estimatedStop(output, 24))
 	waitSignal(t, f.ctx, waiting)
 	changeSeat := func() {
@@ -2068,24 +2106,14 @@ func exerciseDCSStopWithExtraOutput(t *testing.T, seatFirst, function bool) {
 		changeSeat()
 	}
 	free()
-	if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != response {
-		t.Fatalf("unexpected old response cancellation: %v", cancel)
+	if completion == "" {
+		if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != response {
+			t.Fatalf("unexpected old response cancellation: %v", cancel)
+		}
+		f.provider(object{"type": "response.done", "response": object{"id": "wrong-response", "status": "cancelled", "output": items}})
+		f.provider(object{"type": "response.done", "response": object{"id": response, "status": "cancelled", "output": items}})
+		waitSignal(t, f.ctx, terminalHandled)
 	}
-	const unheard = "extra-unheard"
-	item := object{"id": unheard, "type": "message", "role": "assistant", "status": "incomplete",
-		"content": []object{{"type": "output_text", "text": "Retired old-seat content"}}}
-	if function {
-		item = object{"id": unheard, "type": "function_call", "status": "incomplete",
-			"call_id": "discard-mixed", "name": "execute_comm", "arguments": "{"}
-	}
-	items := []object{
-		{"id": assistant, "type": "message", "role": "assistant", "status": "incomplete",
-			"content": []object{{"type": "output_audio", "transcript": "Preserve only the heard prefix"}}},
-		item,
-	}
-	f.provider(object{"type": "response.done", "response": object{"id": "wrong-response", "status": "cancelled", "output": items}})
-	f.provider(object{"type": "response.done", "response": object{"id": response, "status": "cancelled", "output": items}})
-	waitSignal(t, f.ctx, terminalHandled)
 	edit := assertEdit(f, "conversation.item.truncate", assistant, 1)
 	if !seatFirst {
 		changeSeat()
@@ -2108,8 +2136,12 @@ func exerciseDCSStopWithExtraOutput(t *testing.T, seatFirst, function bool) {
 			break
 		}
 	}
-	assertDCSHistoryBeforeCommit(f, p, op, historyEdit{kind: providerDelete,
-		part: assistantPart{item: unheard}})
+	if completion == "published" {
+		assertDCSHistoryBeforeCommit(f, p, op)
+	} else {
+		assertDCSHistoryBeforeCommit(f, p, op, historyEdit{kind: providerDelete,
+			part: assistantPart{item: unheard}})
+	}
 	if toolRequests.Load() != 0 {
 		t.Fatalf("cancelled terminal dispatched %d Core requests", toolRequests.Load())
 	}
