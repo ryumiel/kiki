@@ -972,6 +972,10 @@ pub(crate) mod windows_tests {
         })
         .await
         .unwrap();
+        assert!(
+            !wiring.audio_capture.is_active(),
+            "idle TX4 must not open local capture after a failed cutoff"
+        );
         assert!(!wiring.speech_handle.is_session_active());
         assert_eq!(events(&sink, "ptt_session_begin").len(), 4);
         handler.on_joystick_button_up(&tx4);
@@ -1018,6 +1022,10 @@ pub(crate) mod windows_tests {
         })
         .await
         .unwrap();
+        assert!(
+            !wiring.audio_capture.is_active(),
+            "disconnected TX4 must not open local capture after a failed cutoff"
+        );
         handler.on_joystick_button_up(&tx4);
         assert!(!wiring.speech_handle.is_session_active());
         assert_eq!(events(&sink, "ptt_session_begin").len(), 4);
