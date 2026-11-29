@@ -104,12 +104,14 @@ type dcsOutputOwner struct {
 }
 
 type dcsOutputRetirement struct {
-	owner               dcsOutputOwner
-	delivery            *deliveryState
-	history             *dcsOutputHistory
-	reported            int
-	fenced              bool
-	correctionOwnsAudio bool
+	owner         dcsOutputOwner
+	delivery      *deliveryState
+	history       *dcsOutputHistory
+	correction    *outputCorrection
+	reported      int
+	fenced        bool
+	extrasHandled bool
+	recoverAudio  bool
 }
 type deliveryPCM struct {
 	operation      any
@@ -240,7 +242,6 @@ type generation struct {
 	dcsInputItem                 string
 	dcsUnanswered                bool
 	dcsRetirement                *dcsOutputRetirement
-	dcsCorrectedPart             assistantPart
 	dcsTerminalItems             []string
 	reply                        *command
 	token                        uint64
@@ -665,10 +666,6 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 	}
 	if g.dcs != nil {
 		g.dcs.retire()
-		if c := s.operation.interrupt.current; c != nil && c.origin == g.origin && c.epoch == epoch &&
-			c.delivery.token == g.token && c.delivery.response == g.response && c.delivery.part == g.part {
-			g.dcsCorrectedPart = c.delivery.part
-		}
 		// A provider create write alone does not make an acknowledged
 		// utterance part of completed discussion. A sent Core action does.
 		if g.dcsRetirement == nil && g.part.item == "" && !g.dcs.dispatch.started() {
@@ -679,9 +676,6 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 	unsent := g.createDispatch != nil && g.createDispatch.cancel()
 	if g.terminal || unsent {
 		s.finishDCSRetirement(g, g.dcsTerminalItems)
-		if g.terminal && g.dcsRetirement == nil && g.dcsCorrectedPart.item != "" {
-			s.rememberDCSCorrectionExtras(g.outputHistory(s.operation, g.dcsTerminalItems))
-		}
 		// A completed response or one fenced before dispatch has no further
 		// provider evidence to await. The writer retires independently.
 		s.finishGeneration()
@@ -1293,22 +1287,54 @@ func (s *voiceService) settleDCSWriterFence(peer *voiceAttachment, epoch *delive
 }
 
 func (s *voiceService) prepareDCSExplicitCorrection(c *outputCorrection) {
-	history := c.delivery.dcsHistory
-	owner := dcsOutputOwner{operation: s.operation, peer: c.origin, epoch: c.epoch}
-	if history == nil || history.owner != owner || history.part != c.delivery.part || c.epoch.dcsRetirement != nil {
+	if s.config.dcs == nil || c.epoch.dcsRetirement != nil {
 		return
 	}
-	c.epoch.dcsRetirement = &dcsOutputRetirement{
-		owner: owner, delivery: c.delivery, history: history, correctionOwnsAudio: true,
+	history := c.delivery.dcsHistory
+	owner := dcsOutputOwner{operation: s.operation, peer: c.origin, epoch: c.epoch}
+	g := s.generation
+	ownedGeneration := g != nil && g.dcs != nil && g.origin == c.origin && g.epoch == c.epoch &&
+		g.token == c.delivery.token && g.response == c.delivery.response && g.part == c.delivery.part
+	if !ownedGeneration && (history == nil || history.owner != owner || history.part != c.delivery.part) {
+		return
 	}
+	r := &dcsOutputRetirement{owner: owner, delivery: c.delivery, history: history, correction: c}
+	if ownedGeneration {
+		g.dcsRetirement = r
+	}
+	c.dcsRetirement = r
+	c.epoch.dcsRetirement = r
 	s.fences[c.epoch] = c.origin
 }
 
-func (s *voiceService) rememberDCSCorrectionExtras(history *dcsOutputHistory) {
-	for _, item := range history.items {
-		if item != history.part.item {
-			s.rememberRetiredDCSItem(item)
+func (s *voiceService) correctRetiredDCSCorrection(r *dcsOutputRetirement) {
+	history, correction := r.history, r.correction
+	if !r.extrasHandled {
+		for _, item := range history.items {
+			if item != history.part.item {
+				s.rememberRetiredDCSItem(item)
+			}
 		}
+		r.extrasHandled = true
+	}
+	if !r.recoverAudio || history.part != correction.delivery.part ||
+		!slices.Contains(history.items, history.part.item) {
+		return
+	}
+	r.recoverAudio = false
+	r.delivery.frames.Lock()
+	played := min(correction.report.samples, r.delivery.sent)
+	r.delivery.frames.Unlock()
+	if correction.report.delete || played == 0 {
+		s.rememberRetiredDCSItem(history.part.item)
+		return
+	}
+	s.rememberDCSHeardPrefix(history.part, played)
+}
+
+func (s *voiceService) rememberDCSHeardPrefix(part assistantPart, played int) {
+	if provider, ok := s.operation.provider.(interface{ rememberDCSHistoryEdit(historyEdit) }); ok {
+		provider.rememberDCSHistoryEdit(historyEdit{kind: providerTruncate, part: part, endMS: played / 24})
 	}
 }
 
@@ -1319,28 +1345,26 @@ func (s *voiceService) correctRetiredDCSHistory(r *dcsOutputRetirement) {
 		return
 	}
 	history := r.history
-	r.history = nil
 	played := 0
 	if r.delivery != nil {
 		if r.delivery.complete.Load() {
 			return
 		}
-		if r.correctionOwnsAudio {
-			s.rememberDCSCorrectionExtras(history)
+		if r.correction != nil {
+			s.correctRetiredDCSCorrection(r)
 			return
 		}
 		r.delivery.frames.Lock()
 		played = min(r.reported, r.delivery.sent)
 		r.delivery.frames.Unlock()
 	}
+	r.history = nil
 	if played == 0 && !history.actionSent {
 		s.rememberRetiredDCSItem(history.pilotItem)
 	}
 	for _, item := range history.items {
 		if item == history.part.item && played > 0 {
-			if provider, ok := s.operation.provider.(interface{ rememberDCSHistoryEdit(historyEdit) }); ok {
-				provider.rememberDCSHistoryEdit(historyEdit{kind: providerTruncate, part: history.part, endMS: played / 24})
-			}
+			s.rememberDCSHeardPrefix(history.part, played)
 			continue
 		}
 		s.rememberRetiredDCSItem(item)
@@ -1460,22 +1484,20 @@ func (s *voiceService) onProvider(f providerFact) {
 		return
 	}
 	if g.dcsRetirement != nil && g.retired && g.response != "" && g.response == f.response && f.terminalIDs != nil {
-		s.finishDCSRetirement(g, f.terminalIDs)
-		s.completeRetiredHistory(g, f.part)
-		s.finishGeneration()
-		return
-	}
-	if g.retired && g.dcsCorrectedPart.item != "" && g.response != "" && g.response == f.response &&
-		f.terminalIDs != nil && (f.kind == factTerminal || f.cancelled) {
-		// The explicit stop already owns the audible item's correction.
-		// The validated terminal IDs identify any other unfinished items,
-		// even when a cancelled function call has no complete media.
-		if f.part.item != "" && f.part != g.dcsCorrectedPart {
-			s.lose()
-			return
+		part := f.part
+		if c := g.dcsRetirement.correction; c != nil {
+			// The explicit stop owns the audible part. Validated terminal
+			// IDs can include unfinished calls with no decodable media.
+			if part.item != "" && part != c.delivery.part {
+				s.lose()
+				return
+			}
+			if slices.Contains(f.terminalIDs, c.delivery.part.item) {
+				part = c.delivery.part
+			}
 		}
-		s.rememberDCSCorrectionExtras(g.outputHistory(s.operation, f.terminalIDs))
-		s.completeRetiredHistory(g, g.dcsCorrectedPart)
+		s.finishDCSRetirement(g, f.terminalIDs)
+		s.completeRetiredHistory(g, part)
 		s.finishGeneration()
 		return
 	}

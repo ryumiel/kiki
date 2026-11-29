@@ -2146,3 +2146,95 @@ func exerciseDCSStopWithExtraOutput(t *testing.T, seatFirst, function bool, comp
 		t.Fatalf("cancelled terminal dispatched %d Core requests", toolRequests.Load())
 	}
 }
+
+func TestDCSExplicitStopPreservesHeardPrefixAfterReaderDetach(t *testing.T) {
+	for _, name := range []string{"terminal_pending", "final_queued", "already_claimed_edit"} {
+		t.Run(name, func(t *testing.T) {
+			complete := name != "terminal_pending"
+			claimed := name == "already_claimed_edit"
+			core := newLifecycleFixture(t)
+			entered, release := make(chan struct{}), make(chan struct{})
+			free := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(free)
+			waiting, seatRetired, writerSettled := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
+			completions := make(chan *deliveryState, 1)
+			f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+				return &interruptionTCPListener{Listener: ln, entered: entered, release: release}
+			}, nil, func(c *serviceConfig) {
+				c.mode, c.dcs = "dcs", core.route
+				permitFixtureDCSActions(c)
+				c.afterDCSRetirement = func() { seatRetired <- struct{}{} }
+				c.writerSettled = func(net.Conn) { writerSettled <- struct{}{} }
+				c.observeOutputCompletion = func(state *deliveryState) { completions <- state }
+				c.afterVoiceCommand = func(cmd command) {
+					if cmd.kind == "utterance_start" && cmd.num("request_id") == 6 {
+						waiting <- struct{}{}
+					}
+				}
+			})
+			p := realPeer(t, f.ln)
+			op := beginOperation(p)
+			f.watch(f.peers)
+			create := dcsTestTurn(f, p, op, 4, 1, nil)
+			const response = "stop-before-reader-detach"
+			assistant := "assistant-" + response
+			f.provider(responseCreated(response, create["metadata"].(object)["turn"].(string)))
+			f.provider(object{"type": "response.output_item.done", "response_id": response,
+				"item": object{"id": assistant, "type": "message", "role": "assistant"}})
+			f.provider(responsePCM(response, testPCM(48, 3)))
+			p.status(op, false, true)
+			output := p.read("output_audio")["output_id"]
+			f.provider(responsePCM(response, testPCM(48, 7)))
+			waitSignal(t, f.ctx, entered)
+			const extra = "extra-after-stop"
+			items := []object{
+				{"id": assistant, "type": "message", "role": "assistant", "status": "incomplete",
+					"content": []object{{"type": "output_audio", "transcript": "Preserve the first 24 samples"}}},
+				{"id": extra, "type": "message", "role": "assistant", "status": "incomplete",
+					"content": []object{{"type": "output_text", "text": "Unheard stale text"}}},
+			}
+			if complete {
+				items[0]["status"], items[1]["status"] = "completed", "completed"
+				f.provider(responsePartDone(response))
+				f.provider(object{"type": "response.done", "response": object{"id": response, "status": "completed", "output": items}})
+				awaitTestValue(t, f.ctx, completions)
+			}
+			stopAndStart(p, op, 6, 2, estimatedStop(output, 24))
+			waitSignal(t, f.ctx, waiting)
+			select {
+			case disconnect := <-core.streams:
+				core.seat.Store(true)
+				disconnect()
+			case <-f.ctx.Done():
+				t.Fatal("Core context stream unavailable")
+			}
+			waitSignal(t, f.ctx, seatRetired)
+			var originalEdit object
+			if claimed {
+				free()
+				originalEdit = assertEdit(f, "conversation.item.truncate", assistant, 1)
+			}
+			if err := p.c.(*net.TCPConn).CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			replacement := replacementPeer(t, f.ln, f.ctx)
+			if !complete {
+				if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != response {
+					t.Fatalf("unexpected cancellation after read detach: %v", cancel)
+				}
+				f.provider(object{"type": "response.done", "response": object{"id": response, "status": "cancelled", "output": items}})
+			}
+			free()
+			waitSignal(t, f.ctx, writerSettled)
+			readyPeer(replacement, op)
+			if claimed {
+				f.provider(editACK(originalEdit, "original-edit-only"))
+				assertDCSHistoryBeforeCommit(f, replacement, op, historyEdit{kind: providerDelete, part: assistantPart{item: extra}})
+				return
+			}
+			assertDCSHistoryBeforeCommit(f, replacement, op,
+				historyEdit{kind: providerTruncate, part: assistantPart{item: assistant}, endMS: 1},
+				historyEdit{kind: providerDelete, part: assistantPart{item: extra}})
+		})
+	}
+}

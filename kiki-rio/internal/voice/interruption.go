@@ -29,12 +29,13 @@ type interruptionState struct {
 }
 
 type outputCorrection struct {
-	origin   *voiceAttachment
-	epoch    *deliveryEpoch
-	delivery *deliveryState
-	output   int
-	report   stopReport
-	part     assistantPart
+	dcsRetirement *dcsOutputRetirement
+	origin        *voiceAttachment
+	epoch         *deliveryEpoch
+	delivery      *deliveryState
+	output        int
+	report        stopReport
+	part          assistantPart
 
 	fenced, resolved, consumed                                bool
 	confirmed, lateConfirmed                                  bool
@@ -265,9 +266,18 @@ func (s *voiceService) dropInterruption(p *voiceAttachment, reason string) {
 		}
 	}
 	if c := state.current; c != nil && c.origin == p {
+		retirement := c.dcsRetirement
+		if retirement != nil && !c.resolved && (c.edit.dispatch == nil || c.edit.dispatch.cancel()) {
+			// The last client cannot finish an unclaimed edit. Transfer only
+			// that edit, never one that may already have reached the provider.
+			retirement.recoverAudio = true
+		}
 		c.consumed = true
 		s.expireCorrection(c)
 		state.current = nil
+		if retirement != nil {
+			s.correctRetiredDCSHistory(retirement)
+		}
 	}
 }
 
