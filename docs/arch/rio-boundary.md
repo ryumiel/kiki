@@ -4,9 +4,13 @@ This document defines the architectural boundaries and dependency rules for **Ri
 
 ## Kiki Rio v3 and its clients
 
-The standalone [v3 service](../../kiki-rio/README.md) accepts one local client over loopback and uses a deterministic provider for
-General Conversation. The
-TypeScript service still supplies the supported product routes.
+The standalone Go v3 service accepts one local client over loopback. When
+`-provider` is omitted, its CLI uses the deterministic provider, which returns
+fixed PCM for development and verification. Select `-provider openai` for live
+General Conversation through the personal OpenAI route. See the
+[Kiki Rio README](../../kiki-rio/README.md#openai-personal-route) for setup and
+verification coverage. The TypeScript service still provides the supported
+product routes and uses Grok as its default live provider.
 
 In the shared-service design, Frontend is the general client and Integration
 is the specialized Windows DCS/VR client. Each owns its UI, devices, prompt
@@ -72,10 +76,10 @@ owns replay/coverage limits.
 
 ## Conversation and media providers
 
-The implemented [conversation provider boundary](../../rio/src/conversation/provider.ts)
+The [TypeScript conversation provider boundary](../../rio/src/conversation/provider.ts)
 separates orchestration from provider wire payloads, authentication and media.
-Grok remains the default live adapter; OpenAI serves the explicitly selected
-native client composition, and deterministic adapters provide offline proof.
+OpenAI serves the explicitly selected native client composition, and
+deterministic adapters support offline tests.
 
 [ADR-021](../adr/conversation-provider-and-core-simulation.md) assigns the
 OpenAI Realtime session directly to Rio. Rust owns devices, capture/playback,

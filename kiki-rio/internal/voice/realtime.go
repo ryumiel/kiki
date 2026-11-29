@@ -1,0 +1,621 @@
+package voice
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+
+	"github.com/coder/websocket"
+)
+
+const maxRealtimeID = 128
+const maxRealtimeResponses = 4096
+const maxRealtimeInputIDs = 8192
+const maxTranscriptRunes = 4096
+const realtimeSetupTimeout = 9 * time.Second
+
+var errRealtime = errors.New("invalid realtime provider event")
+
+type realtimeConnect func(context.Context, object) (*websocket.Conn, error)
+
+// The injected connection is already configured. Each Start independently
+// owns its setup time and the resulting socket.
+func serveRealtime(ctx context.Context, ln net.Listener, connect realtimeConnect, deadline func() (<-chan time.Time, func())) error {
+	return serveVoice(ctx, ln, realtimeServiceConfig(connect, deadline))
+}
+
+func realtimeServiceConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func())) serviceConfig {
+	return serviceConfig{
+		deadline:     deadline,
+		setupTimeout: realtimeSetupTimeout,
+		setup: func(ctx context.Context, prompts object) (streamingProvider, error) {
+			conn, err := connect(ctx, prompts)
+			if err != nil {
+				if conn != nil {
+					conn.CloseNow()
+				}
+				return nil, err
+			}
+			if conn == nil {
+				return nil, errRealtime
+			}
+			return newRealtimeProvider(conn), nil
+		},
+	}
+}
+
+// The caller supplies the connected transport. Authentication and endpoint
+// selection are intentionally outside this internal serving boundary.
+type realtimeProvider struct {
+	conn *websocket.Conn
+
+	expected      atomic.Uint64
+	inputDispatch atomic.Pointer[providerActionID]
+	editMu        sync.Mutex // Serializes receipt snapshot changes by the writer and owner.
+	edits         atomic.Pointer[map[historyEdit]realtimeEdit]
+	editEvents    map[string]struct{} // owned by the single reader
+}
+
+type realtimeEdit struct {
+	id           providerActionID
+	writeSettled bool
+}
+
+func newRealtimeProvider(conn *websocket.Conn) *realtimeProvider {
+	conn.SetReadLimit(maxLine)
+	return &realtimeProvider{conn: conn}
+}
+
+func (p *realtimeProvider) close() { p.conn.CloseNow() }
+
+func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) error {
+	if a.isInterruption() {
+		return p.writeInterruption(ctx, a)
+	}
+	m := object{"event_id": inputEventID(a.providerActionID)}
+	switch a.kind {
+	case providerAppend:
+		m["type"] = "input_audio_buffer.append"
+		m["audio"] = base64.StdEncoding.EncodeToString(a.pcm)
+	case providerCommit:
+		m["type"] = "input_audio_buffer.commit"
+	case providerClear:
+		m["type"] = "input_audio_buffer.clear"
+	case providerCreate:
+		id := strconv.FormatUint(a.turn, 10)
+		m = object{"type": "response.create", "event_id": "rio-" + id, "response": object{"metadata": object{"turn": id}}}
+	default:
+		return errRealtime
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	writeBy := time.Now().Add(providerIOTimeout)
+	if !a.cutoff.at.IsZero() && a.cutoff.at.Before(writeBy) {
+		writeBy = a.cutoff.at
+	}
+	ctx, cancel := context.WithDeadline(ctx, writeBy)
+	defer cancel()
+	// A command that has not entered transport by its input cutoff is
+	// still provably unsent, even if the owner has not handled its timer.
+	if a.cutoff.expired() {
+		return context.DeadlineExceeded
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if started, err := a.dispatch.claimBefore(a.cutoff); !started {
+		return err
+	}
+	switch a.kind {
+	case providerCreate:
+		p.expected.Store(a.turn)
+	case providerCommit, providerClear:
+		id := a.providerActionID
+		p.inputDispatch.Store(&id)
+	}
+	return p.conn.Write(ctx, websocket.MessageText, raw)
+}
+
+func (p *realtimeProvider) writeInterruption(ctx context.Context, a providerAction) error {
+	if a.kind == providerProbe {
+		ctx, stop := context.WithDeadline(ctx, a.probeUntil)
+		defer stop()
+		if ctx.Err() != nil || !a.dispatch.start() {
+			return context.DeadlineExceeded
+		}
+		if err := p.conn.Ping(ctx); err != nil {
+			return err
+		}
+		now := a.probeNow
+		if now == nil {
+			now = time.Now
+		}
+		// Ping may choose the Pong arm even if its deadline is also ready.
+		if !now().Before(a.probeUntil) {
+			return context.DeadlineExceeded
+		}
+		return nil
+	}
+	var m object
+	switch a.kind {
+	case providerCancel:
+		m = object{"type": "response.cancel", "response_id": a.response}
+	case providerTruncate:
+		m = object{"type": "conversation.item.truncate", "item_id": a.edit.part.item,
+			"content_index": a.edit.part.index, "audio_end_ms": a.edit.endMS}
+	case providerDelete:
+		m = object{"type": "conversation.item.delete", "item_id": a.edit.part.item}
+	}
+	m["event_id"] = interruptionEventID(a.providerActionID)
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	ctx, stop := context.WithTimeout(ctx, providerIOTimeout)
+	defer stop()
+	if a.kind == providerCancel {
+		if ctx.Err() != nil || !a.dispatch.start() {
+			return ctx.Err()
+		}
+		return p.conn.Write(ctx, websocket.MessageText, raw)
+	}
+	p.editMu.Lock()
+	edits := p.historyEditsWith(a.edit, realtimeEdit{id: a.providerActionID})
+	// After preparation, arbitrate the original cutoff and withdrawal at
+	// the writer's single commitment to call the library. The reader can
+	// now retain this immutable receipt lookup independently of the owner.
+	if ctx.Err() != nil || !a.dispatch.startBefore(a.cutoff) {
+		p.editMu.Unlock()
+		return context.DeadlineExceeded
+	}
+	p.edits.Store(&edits)
+	p.editMu.Unlock()
+	err = p.conn.Write(ctx, websocket.MessageText, raw)
+	if err == nil {
+		p.markHistoryEditWritten(a.edit, a.providerActionID)
+	}
+	return err
+}
+
+func (p *realtimeProvider) markHistoryEditWritten(edit historyEdit, id providerActionID) {
+	p.editMu.Lock()
+	defer p.editMu.Unlock()
+	if current := p.edits.Load(); current != nil && (*current)[edit].id == id {
+		next := p.historyEditsWith(edit, realtimeEdit{id: id, writeSettled: true})
+		p.edits.Store(&next)
+	}
+}
+
+func (p *realtimeProvider) retireHistoryEdit(edit historyEdit, id providerActionID) {
+	p.editMu.Lock()
+	defer p.editMu.Unlock()
+	if current := p.edits.Load(); current != nil && (*current)[edit].id == id {
+		next := maps.Clone(*current)
+		delete(next, edit)
+		p.edits.Store(&next)
+	}
+}
+
+// The caller holds editMu. Readers may still own earlier snapshots.
+func (p *realtimeProvider) historyEditsWith(edit historyEdit, action realtimeEdit) map[historyEdit]realtimeEdit {
+	var next map[historyEdit]realtimeEdit
+	if current := p.edits.Load(); current != nil {
+		next = maps.Clone(*current)
+	} else {
+		next = make(map[historyEdit]realtimeEdit)
+	}
+	next[edit] = action
+	return next
+}
+
+func interruptionEventID(id providerActionID) string {
+	return fmt.Sprintf("stop-%d-%d", id.turn, id.kind)
+}
+
+func historyRejection(eventID string, receipts map[historyEdit]realtimeEdit) providerFact {
+	for edit, action := range receipts {
+		if interruptionEventID(action.id) == eventID {
+			return providerFact{kind: factHistoryRejected, action: action.id, edit: edit}
+		}
+	}
+	return providerFact{}
+}
+
+func (p *realtimeProvider) historyAcknowledgment(raw []byte, kind providerActionKind, receipts map[historyEdit]realtimeEdit) providerFact {
+	var ack struct {
+		EventID string `json:"event_id"`
+		ItemID  string `json:"item_id"`
+		Index   *int   `json:"content_index"`
+		EndMS   *int   `json:"audio_end_ms"`
+	}
+	edit := historyEdit{kind: kind}
+	if json.Unmarshal(raw, &ack) != nil || !validRealtimeID(ack.EventID) || !validRealtimeID(ack.ItemID) {
+		return providerFact{}
+	}
+	edit.part.item = ack.ItemID
+	if kind == providerTruncate {
+		if ack.Index == nil || ack.EndMS == nil || *ack.Index < 0 || *ack.EndMS < 0 {
+			return providerFact{}
+		}
+		edit.part.index, edit.endMS = *ack.Index, *ack.EndMS
+	}
+	if p.editEvents == nil {
+		p.editEvents = make(map[string]struct{})
+	}
+	if _, duplicate := p.editEvents[ack.EventID]; duplicate || len(p.editEvents) >= maxRealtimeInputIDs {
+		return providerFact{}
+	}
+	p.editEvents[ack.EventID] = struct{}{}
+	binding := receipts[edit]
+	return providerFact{kind: factHistoryEdited, action: binding.id, edit: edit, afterWrite: binding.writeSettled}
+}
+
+func inputEventID(id providerActionID) string {
+	return fmt.Sprintf("input-%d-%d-%d", id.turn, id.kind, id.appendIndex)
+}
+
+func parseInputEventID(value string) (providerActionID, bool) {
+	parts := strings.Split(value, "-")
+	if len(parts) != 4 || parts[0] != "input" {
+		return providerActionID{}, false
+	}
+	turn, turnErr := strconv.ParseUint(parts[1], 10, 64)
+	kind, kindErr := strconv.ParseUint(parts[2], 10, 8)
+	index, indexErr := strconv.Atoi(parts[3])
+	id := providerActionID{providerActionKind(kind), turn, index}
+	if turnErr != nil || kindErr != nil || indexErr != nil || turn == 0 ||
+		id.kind < providerAppend || id.kind > providerClear ||
+		(id.kind == providerAppend && (index <= 0 || index > maxUtterance)) ||
+		(id.kind != providerAppend && index != 0) || inputEventID(id) != value {
+		return providerActionID{}, false
+	}
+	return id, true
+}
+
+type realtimeInputHistory struct {
+	acks  map[string]struct{}
+	items map[string]struct{}
+}
+
+func (h realtimeInputHistory) ack(raw []byte, kind providerFactKind) (providerFact, error) {
+	var m struct {
+		Event string          `json:"event_id"`
+		Item  json.RawMessage `json:"item_id"`
+	}
+	if json.Unmarshal(raw, &m) != nil || !validRealtimeID(m.Event) {
+		return providerFact{}, nil
+	}
+	if _, reused := h.acks[m.Event]; reused {
+		return providerFact{}, nil
+	}
+	if len(h.acks) >= maxRealtimeInputIDs {
+		return providerFact{}, errRealtime
+	}
+	h.acks[m.Event] = struct{}{}
+	fact := providerFact{kind: kind}
+	if kind == factCommitted {
+		if json.Unmarshal(m.Item, &fact.item) != nil || !validRealtimeID(fact.item) {
+			return providerFact{}, nil
+		}
+		if _, reused := h.items[fact.item]; reused {
+			return providerFact{}, nil
+		}
+		h.items[fact.item] = struct{}{}
+	}
+	return fact, nil
+}
+
+func realtimePilotFinal(raw []byte) providerFact {
+	var m struct {
+		Item  string             `json:"item_id"`
+		Index *int               `json:"content_index"`
+		Text  realtimeTranscript `json:"transcript"`
+	}
+	if !utf8.Valid(raw) || json.Unmarshal(raw, &m) != nil || !validRealtimeID(m.Item) ||
+		m.Index == nil || *m.Index != 0 || m.Text == nil {
+		return providerFact{}
+	}
+	text, valid := m.Text.decodedText()
+	if !valid {
+		return providerFact{}
+	}
+	return providerFact{kind: factPilotFinal, item: m.Item, text: text}
+}
+
+type realtimeHeader struct {
+	Type       string `json:"type"`
+	ResponseID string `json:"response_id"`
+	Response   struct {
+		ID       string          `json:"id"`
+		Metadata json.RawMessage `json:"metadata"`
+	} `json:"response"`
+	Error struct {
+		EventID string `json:"event_id"`
+	} `json:"error"`
+}
+
+func createEventToken(eventID string) uint64 {
+	raw, ok := strings.CutPrefix(eventID, "rio-")
+	if !ok {
+		return 0
+	}
+	token, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil || raw != strconv.FormatUint(token, 10) {
+		return 0
+	}
+	return token
+}
+
+type realtimeEnvelope struct {
+	Type         string `json:"type"`
+	ResponseID   string `json:"response_id"`
+	ItemID       string `json:"item_id"`
+	ContentIndex *int   `json:"content_index"`
+	Delta        string `json:"delta"`
+	Response     struct {
+		ID       string            `json:"id"`
+		Status   string            `json:"status"`
+		Metadata map[string]string `json:"metadata"`
+		Output   []struct {
+			ID      string `json:"id"`
+			Type    string `json:"type"`
+			Role    string `json:"role"`
+			Status  string `json:"status"`
+			Content []struct {
+				Type       string             `json:"type"`
+				Text       *string            `json:"text"`
+				Transcript realtimeTranscript `json:"transcript"`
+			} `json:"content"`
+		} `json:"output"`
+	} `json:"response"`
+}
+
+// Keep the original JSON string available to validate its Unicode before Go's
+// decoder can replace malformed encodings. Null still represents absence.
+type realtimeTranscript []byte
+
+func (t *realtimeTranscript) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		*t = nil
+		return nil
+	}
+	if len(raw) < 2 || raw[0] != '"' {
+		return errRealtime
+	}
+	*t = append((*t)[:0], raw...)
+	return nil
+}
+
+func (t realtimeTranscript) decodedText() (string, bool) {
+	if !utf8.Valid(t) || !t.hasPairedSurrogates() {
+		return "", false
+	}
+	var text string
+	if json.Unmarshal(t, &text) != nil || utf8.RuneCountInString(text) > maxTranscriptRunes {
+		return "", false
+	}
+	return text, true
+}
+
+// t is a syntactically valid JSON string. Escaped backslashes are consumed like
+// other escapes so literal text such as \uD800 is not treated as a code unit.
+func (t realtimeTranscript) hasPairedSurrogates() bool {
+	for i := 1; i < len(t)-1; i++ {
+		if t[i] != '\\' {
+			continue
+		}
+		i++
+		if t[i] != 'u' {
+			continue
+		}
+		if i+5 > len(t)-1 {
+			return false
+		}
+		unit, _ := strconv.ParseUint(string(t[i+1:i+5]), 16, 16)
+		i += 4
+		switch {
+		case unit >= 0xdc00 && unit <= 0xdfff:
+			return false
+		case unit >= 0xd800 && unit <= 0xdbff:
+			if i+7 > len(t)-1 || t[i+1] != '\\' || t[i+2] != 'u' {
+				return false
+			}
+			low, _ := strconv.ParseUint(string(t[i+3:i+7]), 16, 16)
+			if low < 0xdc00 || low > 0xdfff {
+				return false
+			}
+			i += 6
+		}
+	}
+	return true
+}
+
+func validRealtimeID(id string) bool { return len(id) > 0 && len(id) <= maxRealtimeID }
+
+func (m realtimeEnvelope) terminalAudio() (assistantPart, string, error) {
+	completed := m.Response.Status == "completed"
+	if (!completed && m.Response.Status != "cancelled") || m.Response.Output == nil {
+		return assistantPart{}, "", errRealtime
+	}
+	var part assistantPart
+	var transcript realtimeTranscript
+	for _, item := range m.Response.Output {
+		if !validRealtimeID(item.ID) || item.Type != "message" || item.Role != "assistant" ||
+			(completed && item.Status != "completed") || item.Content == nil {
+			return assistantPart{}, "", errRealtime
+		}
+		for index, c := range item.Content {
+			if c.Type == "output_text" {
+				if c.Text == nil {
+					return assistantPart{}, "", errRealtime
+				}
+				continue
+			}
+			if c.Type != "output_audio" || c.Transcript == nil {
+				return assistantPart{}, "", errRealtime
+			}
+			if part.item != "" {
+				return assistantPart{}, "", errRealtime
+			}
+			part = assistantPart{item.ID, index}
+			transcript = c.Transcript
+		}
+	}
+	if completed && transcript != nil {
+		text, _ := transcript.decodedText()
+		return part, text, nil
+	}
+	return part, "", nil
+}
+
+func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool) error {
+	var token uint64
+	var response string
+	seenResponses := make(map[string]struct{})
+	inputHistory := realtimeInputHistory{acks: make(map[string]struct{}), items: make(map[string]struct{})}
+	for {
+		kind, raw, err := p.conn.Read(ctx)
+		if err != nil {
+			return err
+		}
+		dispatched := p.inputDispatch.Load()
+		var receipts map[historyEdit]realtimeEdit
+		if snapshot := p.edits.Load(); snapshot != nil {
+			receipts = *snapshot
+		}
+		var h realtimeHeader
+		if kind != websocket.MessageText || json.Unmarshal(raw, &h) != nil {
+			return errRealtime
+		}
+		expected := p.expected.Load()
+		var fact providerFact
+		switch h.Type {
+		case "conversation.item.truncated":
+			fact = p.historyAcknowledgment(raw, providerTruncate, receipts)
+		case "conversation.item.deleted":
+			fact = p.historyAcknowledgment(raw, providerDelete, receipts)
+		case "input_audio_buffer.committed", "input_audio_buffer.cleared":
+			ackKind := factCommitted
+			if h.Type == "input_audio_buffer.cleared" {
+				ackKind = factCleared
+			}
+			fact, err = inputHistory.ack(raw, ackKind)
+			if err != nil {
+				return err
+			}
+			// Success ACKs have no client request ID. Freeze the wire slot
+			// observed at receipt before forwarding to the service owner.
+			if dispatched != nil {
+				fact.action = *dispatched
+			}
+		case "conversation.item.input_audio_transcription.completed":
+			fact = realtimePilotFinal(raw)
+		case "response.created":
+			if expected <= token {
+				continue
+			}
+			var metadata map[string]string
+			if json.Unmarshal(h.Response.Metadata, &metadata) != nil || metadata["turn"] != strconv.FormatUint(expected, 10) {
+				continue
+			}
+			_, reused := seenResponses[h.Response.ID]
+			if !validRealtimeID(h.Response.ID) || reused || len(seenResponses) >= maxRealtimeResponses {
+				return errRealtime
+			}
+			seenResponses[h.Response.ID] = struct{}{}
+			token, response = expected, h.Response.ID
+			fact = providerFact{kind: factCreated, token: token, response: response}
+		case "response.output_item.added", "response.output_item.done":
+			if response == "" || h.ResponseID != response || token != expected {
+				continue
+			}
+			var output struct {
+				Item struct {
+					ID   string `json:"id"`
+					Type string `json:"type"`
+					Role string `json:"role"`
+				} `json:"item"`
+			}
+			if json.Unmarshal(raw, &output) == nil && validRealtimeID(output.Item.ID) &&
+				output.Item.Type == "message" && output.Item.Role == "assistant" {
+				fact = providerFact{kind: factAssistantItem, token: token, response: response, item: output.Item.ID}
+			}
+		case "response.output_audio.delta", "response.output_audio.done", "response.done":
+			id := h.ResponseID
+			if h.Type == "response.done" {
+				id = h.Response.ID
+			}
+			if response == "" || id != response || token != expected {
+				continue
+			}
+			fact = providerFact{token: token, response: response}
+			if err := decodeRealtimeMedia(raw, &fact); err != nil {
+				// Settlement and acceptance of another turn may race this decode.
+				// Preserve the originating token even for invalid payloads.
+				fact.kind = factInvalid
+			}
+		case "error":
+			if strings.HasPrefix(h.Error.EventID, "stop-") {
+				fact = historyRejection(h.Error.EventID, receipts)
+				break
+			}
+			if id, ok := parseInputEventID(h.Error.EventID); ok {
+				fact = providerFact{kind: factInputError, action: id}
+				break
+			}
+			origin := createEventToken(h.Error.EventID)
+			if origin == 0 || origin > expected {
+				return errRealtime
+			}
+			if origin != expected {
+				continue
+			}
+			fact = providerFact{kind: factInvalid, token: origin}
+		default:
+			continue
+		}
+		if fact.kind != 0 && !emit(fact) {
+			return ctx.Err()
+		}
+	}
+}
+
+func decodeRealtimeMedia(raw []byte, f *providerFact) error {
+	var m realtimeEnvelope
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return err
+	}
+	if m.Type == "response.done" {
+		f.kind = factTerminal
+		f.cancelled = m.Response.Status == "cancelled"
+		part, text, err := m.terminalAudio()
+		f.part, f.text = part, text
+		return err
+	}
+	if !validRealtimeID(m.ItemID) || m.ContentIndex == nil || *m.ContentIndex < 0 {
+		return errRealtime
+	}
+	f.part = assistantPart{m.ItemID, *m.ContentIndex}
+	f.kind = factPartDone
+	if m.Type == "response.output_audio.delta" {
+		f.kind = factPCM
+		pcm, err := base64.StdEncoding.Strict().DecodeString(m.Delta)
+		if err != nil || len(pcm) == 0 || len(pcm)%2 != 0 {
+			return errRealtime
+		}
+		f.pcm = pcm
+	}
+	return nil
+}

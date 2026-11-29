@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/signal"
@@ -13,12 +14,16 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
-func run() error {
-	address := flag.String("listen", "127.0.0.1:0", "loopback TCP address")
-	provider := flag.String("provider", "deterministic", "test provider")
-	flag.Parse()
-	if *provider != "deterministic" {
-		return errors.New("supported provider: deterministic")
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, lookup func(string) string, openAI func(context.Context, net.Listener, string) error) error {
+	flags := flag.NewFlagSet("kiki-rio", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	address := flags.String("listen", "127.0.0.1:0", "loopback TCP address")
+	provider := flags.String("provider", "deterministic", "voice provider (deterministic or openai)")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if *provider != "deterministic" && *provider != "openai" {
+		return errors.New("supported providers: deterministic, openai")
 	}
 	host, _, err := net.SplitHostPort(*address)
 	if err != nil {
@@ -27,17 +32,29 @@ func run() error {
 	if !net.ParseIP(host).IsLoopback() {
 		return errors.New("listen address must use a loopback IP")
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	var authPath string
+	if *provider == "openai" {
+		authPath = lookup("RIO_CODEX_AUTH_PATH")
+	}
 	ln, err := net.Listen("tcp", *address)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Kiki Rio v3 listening on %s\n", ln.Addr())
+	defer ln.Close()
+	fmt.Fprintf(stdout, "Kiki Rio v3 listening on %s\n", ln.Addr())
+	if *provider == "openai" {
+		return openAI(ctx, ln, authPath)
+	}
 	return voice.Serve(ctx, ln, voice.DeterministicReply)
 }
+
 func main() {
-	if err := run(); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr, os.Getenv, voice.ServeOpenAI); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

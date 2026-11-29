@@ -1,6 +1,7 @@
 name: Kiki Rio v3
 on:
   push:
+    branches: [main]
     paths:
       - "kiki-rio/**"
       - "contracts/rio-voice-v3*.json"
@@ -21,13 +22,36 @@ jobs:
     strategy:
       matrix:
         os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: >-
+      ${{ fromJSON(
+        matrix.os == 'windows-latest' &&
+        github.repository == 'ryumiel/kiki' && github.event.repository.private &&
+        vars.KIKI_WINDOWS_HOSTED_ONLY != 'true' &&
+        ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+         (github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository)) &&
+        '["self-hosted","Windows","X64","kiki-torrentnano"]' ||
+        format('["{0}"]', matrix.os)) }}
     defaults:
       run:
         shell: bash
         working-directory: kiki-rio
     steps:
+      - name: Verify TORRENTNANO service identity
+        if: runner.environment == 'self-hosted'
+        shell: powershell
+        working-directory: ${{ github.workspace }}
+        run: |
+          if ($env:RUNNER_NAME -ne 'TORRENTNANO' -or $env:COMPUTERNAME -ne 'TORRENTNANO' -or
+              [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-20') { throw 'Expected TORRENTNANO NETWORK SERVICE' }
+          if (Get-ChildItem -LiteralPath $env:GITHUB_WORKSPACE -Force -ErrorAction Stop | Where-Object Name -eq '.kiki-dev') {
+            throw 'Existing .kiki-dev must be preserved; use an isolated runner workspace'
+          }
+          Add-Content -Encoding utf8 $env:GITHUB_PATH 'C:\Program Files\Git\bin'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ runner.environment == 'self-hosted' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: ${{ runner.environment != 'self-hosted' }}
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: kiki-rio/go.mod
@@ -36,6 +60,13 @@ jobs:
       - run: go mod tidy -diff
       - run: go build ./cmd/kiki-rio
       - run: go vet ./...
-      - run: go test ./...
+      - if: runner.environment != 'self-hosted'
+        run: go test ./...
+      - name: Run fresh Rio Go tests on TORRENTNANO
+        if: runner.environment == 'self-hosted'
+        run: |
+          git rev-parse HEAD
+          go version
+          go test -count=1 -v ./...
       - if: runner.os == 'macOS'
         run: go test -race ./...
