@@ -2729,5 +2729,5 @@ mod tests {
     }
 }
 
-#[cfg(any(test, feature = "audio-hardware"))]
+#[cfg(any(test, all(windows, feature = "audio-hardware")))]
 pub(crate) mod rio_v3_attachment;

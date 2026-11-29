@@ -45,6 +45,7 @@ pub(crate) struct DirectTestControls {
     pub(crate) fallback_requests:
         parking_lot::Mutex<Option<mpsc::Sender<kiki_speech::FallbackRequest>>>,
     pub(crate) fallback_url: String,
+    pub(crate) bridge_url: Option<String>,
 }
 
 pub(crate) async fn run_selected_desktop_ptt_event_loop(
@@ -106,8 +107,16 @@ async fn run_selected(
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     loop {
         if let Some(peer) = &mut peer {
+            #[cfg(test)]
+            let active_epoch = peer.capture.as_ref().map(|capture| capture.press.edge);
             if peer.reap(&input.epochs).is_err() {
                 peer.close();
+            }
+            #[cfg(test)]
+            if let (Some(epoch), Some(controls)) = (active_epoch, &input.controls) {
+                if peer.capture.is_none() && input.epochs.faulted(epoch) {
+                    let _ = controls.observed.send(json!({"test_retired_epoch":epoch}));
+                }
             }
             if deferred.as_ref().is_some_and(|pending| {
                 input.epochs.faulted(pending.press.id)
@@ -126,10 +135,27 @@ async fn run_selected(
                     }
                 }
             }
+            if !deferred
+                .as_ref()
+                .is_some_and(|pending| peer.matches_repress(pending))
+            {
+                if let Some(grant) = peer.held_grant.take() {
+                    if peer
+                        .apply(ctx, &input.admission, SocketStep::Read(Ok(grant)))
+                        .is_err()
+                    {
+                        peer.close();
+                    }
+                }
+            }
         }
         if peer.as_ref().is_some_and(|peer| peer.closed) {
             peer = None;
             deferred = None;
+            #[cfg(test)]
+            if let Some(controls) = &input.controls {
+                let _ = controls.observed.send(json!({"test_disconnected":true}));
+            }
         }
         #[cfg(test)]
         if let (Some(peer), Some(controls)) = (&mut peer, &input.controls) {
@@ -156,6 +182,8 @@ async fn run_selected(
             }
             edge = input.edges.recv() => {
                 let Some(edge) = edge else { break; };
+                #[cfg(test)]
+                let edge_observed = json!({"test_edge_epoch":edge.id,"test_edge_released":edge.release || edge.forced});
                 if !edge.release && !edge.forced && edge.slot == PttTxSlot::TX4
                     && peer.as_ref().is_some_and(|peer| peer.accepts_epoch(edge.id))
                 {
@@ -184,6 +212,10 @@ async fn run_selected(
                     local = Some(edge.id);
                     dispatch_event(ctx, dispatcher, PttEvent::Pressed(edge.slot), state, None).await;
                 }
+                #[cfg(test)]
+                if let Some(controls) = &input.controls {
+                    let _ = controls.observed.send(edge_observed);
+                }
             }
             event = async { events.lock().await.recv().await } => {
                 let Some(event) = event else { break; };
@@ -200,7 +232,6 @@ async fn run_selected(
                     if format.is_some() {
                         if let Some(capture) = peer.as_ref().and_then(|peer| peer.capture.as_ref()) {
                             input.epochs.publish_retirement(capture.press.edge);
-                            input.epochs.fault(capture.press.edge);
                         }
                         deferred = None;
                     }
@@ -209,7 +240,6 @@ async fn run_selected(
                     if pending.packets.len() == 128 {
                         let id = pending.press.id;
                         input.epochs.publish_retirement(id);
-                        input.epochs.fault(id);
                     } else {
                         pending.packets.push_back(packet);
                     }
@@ -225,12 +255,13 @@ async fn run_selected(
                 let step = Peer::next(peer.as_mut()).await;
                 #[cfg(test)]
                 if let (Some(peer), Some(controls)) = (&peer, &input.controls) {
-                    if matches!(step, SocketStep::Write(Ok(())))
-                        && peer.attachment.outgoing_front().is_some_and(|frame| matches!(
-                        frame["type"].as_str(), Some("input_audio" | "utterance_end")
-                    )) && !*controls.allow_media.borrow() {
-                        let _ = controls.observed.send(json!({"test_media_waiting":true}));
-                        return std::future::pending().await;
+                    if matches!(step, SocketStep::Write(Ok(()))) && !*controls.allow_media.borrow() {
+                        if let Some(frame) = peer.attachment.outgoing_front().filter(|frame| matches!(
+                            frame["type"].as_str(), Some("input_audio" | "utterance_end")
+                        )) {
+                            let _ = controls.observed.send(json!({"test_media_waiting":frame["utterance_id"]}));
+                            return std::future::pending().await;
+                        }
                     }
                 }
                 step
@@ -241,8 +272,19 @@ async fn run_selected(
                         SocketStep::Read(Ok(message)) => Some(message.clone()),
                         _ => None,
                     };
-                    if peer.apply(ctx, &input.admission, step).is_err() {
-                        peer.close();
+                    match step {
+                        SocketStep::Read(Ok(message))
+                            if deferred.as_ref().is_some_and(|pending| peer.matches_repress(pending))
+                                && peer.attachment.is_pending_grant(&message)
+                                && validate_server(&message).is_ok() =>
+                        {
+                            peer.held_grant.get_or_insert(message);
+                        }
+                        _ => {
+                            if peer.apply(ctx, &input.admission, step).is_err() {
+                                peer.close();
+                            }
+                        }
                     }
                     #[cfg(test)]
                     if let (Some(message), Some(controls)) = (observed, &input.controls) {
@@ -293,6 +335,7 @@ struct Peer {
     closed: bool,
     sink: Arc<dyn AudioPlaybackSink>,
     operation_floor: u64,
+    held_grant: Option<Value>,
 }
 
 enum SocketStep {
@@ -308,7 +351,20 @@ impl Peer {
     fn can_begin(&self) -> bool {
         !self.closed
             && self.capture.is_none()
-            && (self.lease.is_none() || self.attachment.pending_identity().is_some())
+            && match (&self.lease, self.attachment.pending_identity()) {
+                (None, None) => true,
+                (Some(_), Some(_)) => self.attachment.pending_admission(),
+                _ => false,
+            }
+    }
+
+    fn matches_repress(&self, pending: &Deferred) -> bool {
+        self.attachment.pending_admission()
+            && self.capture.as_ref().is_some_and(|capture| {
+                capture.released.is_some()
+                    && capture.press.operation == pending.operation
+                    && capture.press.control == format!("{:?}", pending.press.button)
+            })
     }
 
     async fn open(endpoint: SocketAddr, sink: Arc<dyn AudioPlaybackSink>) -> io::Result<Self> {
@@ -337,6 +393,7 @@ impl Peer {
             closed: false,
             sink,
             operation_floor: 0,
+            held_grant: None,
         };
         loop {
             let message = peer.socket.read().await?;
@@ -366,6 +423,9 @@ impl Peer {
             return;
         };
         if !ctx.audio_capture.is_running() && ctx.audio_capture.start(None).is_err() {
+            return;
+        }
+        if !epochs.producer_is_live() || epochs.faulted(edge.id) {
             return;
         }
         let press = Press {
@@ -476,7 +536,6 @@ impl Peer {
         };
         if !ok {
             epochs.publish_retirement(capture.press.edge);
-            epochs.fault(capture.press.edge);
         } else {
             self.finish();
         }
@@ -501,7 +560,6 @@ impl Peer {
                     .is_some_and(|t| t.elapsed() >= Duration::from_secs(1))
             {
                 epochs.publish_retirement(capture.press.edge);
-                epochs.fault(capture.press.edge);
             }
         }
         if self
@@ -560,6 +618,7 @@ impl Peer {
                     // Presses already accepted by the physical handler remain
                     // attached to the previous gate, even if still queued.
                     self.operation_floor = ctx.ptt_handler.latest_direct_epoch();
+                    self.held_grant = None;
                 }
                 if self.lease.as_ref().is_some_and(|lease| {
                     self.attachment.operation() != Some(lease.operation.as_str())

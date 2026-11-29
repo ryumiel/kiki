@@ -249,15 +249,20 @@ pub(crate) struct DesktopAdapters {
 #[cfg(all(windows, feature = "audio-hardware"))]
 #[derive(Clone)]
 pub(crate) struct DirectInputs {
-    pub endpoint: std::net::SocketAddr,
+    pub endpoint: Option<std::net::SocketAddr>,
     #[cfg(test)]
     pub(crate) controls: Option<Arc<crate::ptt::event_loop::DirectTestControls>>,
 }
 
 #[cfg(all(windows, feature = "audio-hardware"))]
 impl DirectInputs {
+    pub(crate) fn selected(&self) -> bool {
+        self.endpoint.is_some()
+    }
+
     pub(crate) fn loopback_endpoint(&self) -> Option<std::net::SocketAddr> {
-        (self.endpoint.ip().is_loopback() && self.endpoint.port() != 0).then_some(self.endpoint)
+        self.endpoint
+            .filter(|endpoint| endpoint.ip().is_loopback() && endpoint.port() != 0)
     }
 }
 
@@ -843,7 +848,7 @@ mod tests {
         ] {
             let inputs = DirectInputs {
                 controls: None,
-                endpoint: address.parse().unwrap(),
+                endpoint: Some(address.parse().unwrap()),
             };
             assert_eq!(inputs.loopback_endpoint().is_some(), accepted, "{address}");
         }

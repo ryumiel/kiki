@@ -115,7 +115,7 @@ pub struct PttHandler {
 
 #[allow(clippy::new_without_default)]
 impl PttHandler {
-    #[cfg(feature = "audio-hardware")]
+    #[cfg(all(feature = "audio-hardware", any(windows, test)))]
     pub(crate) fn install_direct_admission(
         &self,
         epochs: Arc<crate::audio::capture::direct_input::Epochs>,
@@ -130,7 +130,7 @@ impl PttHandler {
     }
 
     /// Serialize physical retirement with the direct owner's one try_write.
-    #[cfg(feature = "audio-hardware")]
+    #[cfg(all(feature = "audio-hardware", any(windows, test)))]
     pub(crate) fn direct_write_fence<T>(&self, ids: &[u64], write: impl FnOnce(bool) -> T) -> T {
         let state = self.state.lock();
         match &state.direct {
@@ -169,8 +169,14 @@ impl PttHandler {
             id
         };
         let direct = state.direct.as_ref().expect("checked direct admission");
+        if !release && !forced {
+            direct
+                .epochs
+                .latest
+                .store(id, std::sync::atomic::Ordering::Release);
+        }
         if forced {
-            direct.epochs.fault(id);
+            direct.epochs.publish_retirement(id);
         }
         let queued = direct
             .edges
@@ -183,7 +189,7 @@ impl PttHandler {
             })
             .is_ok();
         if !queued {
-            direct.epochs.fault(id);
+            direct.epochs.publish_retirement(id);
         }
         // A producer can see the epoch only after the corresponding edge is queued.
         direct.epochs.desired.store(

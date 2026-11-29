@@ -163,11 +163,23 @@ impl Attachment {
     pub(crate) fn accepts_start(&self) -> bool {
         self.operation.is_none() && !self.starting && !self.ending
     }
-    #[cfg(all(test, feature = "audio-hardware"))]
+    #[cfg(feature = "audio-hardware")]
     pub(crate) fn pending_admission(&self) -> bool {
         self.pending
             .as_ref()
             .is_some_and(|capture| !capture.admitted && !capture.discarded)
+    }
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn is_pending_grant(&self, message: &Value) -> bool {
+        self.pending.as_ref().is_some_and(|pending| {
+            !pending.admitted
+                && !pending.discarded
+                && pending.request != 0
+                && message["type"] == "reply"
+                && message["result"] == "ok"
+                && message["request_id"] == pending.request
+                && message["operation_id"] == pending.operation
+        })
     }
     #[cfg(feature = "audio-hardware")]
     pub(crate) fn after_handshake(generation: u64) -> Self {

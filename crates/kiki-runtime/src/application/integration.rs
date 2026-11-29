@@ -455,6 +455,21 @@ pub(crate) mod windows_tests {
     }
 
     #[cfg(feature = "audio-hardware")]
+    async fn queue_legacy_fallback(controls: &crate::ptt::event_loop::DirectTestControls) {
+        let fallback = controls.fallback_requests.lock().take().unwrap();
+        fallback
+            .send(kiki_speech::FallbackRequest {
+                audio_samples: vec![123; 480],
+                context: kiki_speech::FallbackContext {
+                    session_id: "direct-selected-local-miss".into(),
+                    recipient_class: kiki_speech::RecipientClass::Carrier,
+                },
+            })
+            .await
+            .unwrap();
+    }
+
+    #[cfg(feature = "audio-hardware")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn guarded_integration_direct_tx4_round_trips_through_keyless_rio() {
         use crate::application::{DirectInputs, HeadlessRetirement, HeadlessStartup};
@@ -476,13 +491,14 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
-                    endpoint,
+                    endpoint: Some(endpoint),
                     controls: Some(Arc::new(DirectTestControls {
                         commands: Mutex::new(command_rx),
                         observed,
                         allow_media: media_permission,
                         fallback_requests: parking_lot::Mutex::new(None),
                         fallback_url: format!("ws://{endpoint}/"),
+                        bridge_url: None,
                     })),
                 }),
             )
@@ -538,19 +554,32 @@ pub(crate) mod windows_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn guarded_integration_invalid_direct_target_keeps_capture_local() {
         use crate::application::{DirectInputs, HeadlessRetirement, HeadlessStartup};
+        use crate::ptt::event_loop::DirectTestControls;
         use std::sync::atomic::Ordering;
         use std::time::Duration;
         use tokio::time::{sleep, timeout};
 
         let (_temp, host) = direct_runtime_host().await;
         let legacy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let legacy_fallback = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_commands, command_rx) = tokio::sync::mpsc::channel(1);
+        let (observed, mut observations) = tokio::sync::mpsc::unbounded_channel();
+        let (_allow, allow_media) = tokio::sync::watch::channel(true);
+        let controls = Arc::new(DirectTestControls {
+            commands: tokio::sync::Mutex::new(command_rx),
+            observed,
+            allow_media,
+            fallback_requests: parking_lot::Mutex::new(None),
+            fallback_url: format!("ws://{}/", legacy_fallback.local_addr().unwrap()),
+            bridge_url: Some(format!("ws://{}/", legacy.local_addr().unwrap())),
+        });
         let app = host
             .start_inner(
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
-                    endpoint: "127.0.0.1:0".parse().unwrap(),
-                    controls: None,
+                    endpoint: Some("127.0.0.1:0".parse().unwrap()),
+                    controls: Some(controls.clone()),
                 }),
             )
             .unwrap();
@@ -559,11 +588,6 @@ pub(crate) mod windows_tests {
             .unwrap();
         assert!(matches!(startup, HeadlessStartup::Ready), "{startup:?}");
         let wiring = app.wiring().unwrap();
-        wiring
-            .bridge_client
-            .lock()
-            .await
-            .set_test_connect_url(format!("ws://{}/", legacy.local_addr().unwrap()));
         let mut samples = wiring
             .audio_capture
             .start_with_direct_test_callback()
@@ -589,9 +613,87 @@ pub(crate) mod windows_tests {
         })
         .await
         .expect("local capture did not finish");
-        assert!(timeout(Duration::from_millis(100), legacy.accept())
+        queue_legacy_fallback(&controls).await;
+        timeout(Duration::from_secs(2), async {
+            while observations.recv().await.unwrap()["test_fallback_discarded"] != true {}
+        })
+        .await
+        .unwrap();
+        let (bridge, fallback) = tokio::join!(
+            timeout(Duration::from_millis(100), legacy.accept()),
+            timeout(Duration::from_millis(100), legacy_fallback.accept()),
+        );
+        assert!(bridge.is_err() && fallback.is_err());
+        assert_eq!(app.quit().wait().await, HeadlessRetirement::Complete);
+        assert!(host.retire().await);
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guarded_integration_omitted_direct_target_uses_legacy_bridge() {
+        use crate::application::{DirectInputs, HeadlessRetirement, HeadlessStartup};
+        use crate::ptt::event_loop::DirectTestControls;
+        use futures_util::StreamExt;
+        use std::time::Duration;
+        use tokio::time::timeout;
+        use tokio_tungstenite::tungstenite::Message;
+
+        const WAIT: Duration = Duration::from_secs(12);
+        let (_temp, host) = direct_runtime_host().await;
+        let legacy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let legacy_url = format!("ws://{}/", legacy.local_addr().unwrap());
+        let (_commands, command_rx) = tokio::sync::mpsc::channel(1);
+        let (observed, _observations) = tokio::sync::mpsc::unbounded_channel();
+        let (_allow, allow_media) = tokio::sync::watch::channel(true);
+        let app = host
+            .start_inner(
+                Arc::new(crate::headless::NullUxEventSink),
+                Arc::new(crate::event_bus::LoggingEventBus),
+                Some(DirectInputs {
+                    endpoint: None,
+                    controls: Some(Arc::new(DirectTestControls {
+                        commands: tokio::sync::Mutex::new(command_rx),
+                        observed,
+                        allow_media,
+                        fallback_requests: parking_lot::Mutex::new(None),
+                        fallback_url: legacy_url.clone(),
+                        bridge_url: Some(legacy_url),
+                    })),
+                }),
+            )
+            .unwrap();
+        let startup = timeout(WAIT, app.startup()).await.unwrap();
+        assert!(matches!(startup, HeadlessStartup::Ready), "{startup:?}");
+        let (socket, _) = timeout(WAIT, legacy.accept()).await.unwrap().unwrap();
+        let mut peer = timeout(WAIT, tokio_tungstenite::accept_async(socket))
             .await
-            .is_err());
+            .unwrap()
+            .unwrap();
+        let wiring = app.wiring().unwrap();
+        let _samples = wiring
+            .audio_capture
+            .start_with_direct_test_callback()
+            .unwrap();
+        timeout(WAIT, async {
+            while !wiring.bridge_client.lock().await.is_connected_and_alive() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let handler = &wiring.ptt_handler;
+        let button = bind_direct_tx4(handler);
+        handler.on_joystick_button_down(&button).unwrap();
+        let start = timeout(WAIT, peer.next()).await.unwrap().unwrap().unwrap();
+        let Message::Text(start) = start else {
+            panic!("expected legacy PTT control");
+        };
+        let start: serde_json::Value = serde_json::from_str(start.as_ref()).unwrap();
+        assert_eq!(start["type"], "ptt_start");
+        assert_eq!(start["ptt_channel"]["channel"], "TX4");
+        let preroll = timeout(WAIT, peer.next()).await.unwrap().unwrap().unwrap();
+        assert!(matches!(preroll, Message::Binary(_)));
+        handler.on_joystick_button_up(&button);
         assert_eq!(app.quit().wait().await, HeadlessRetirement::Complete);
         assert!(host.retire().await);
     }
@@ -624,13 +726,14 @@ pub(crate) mod windows_tests {
             allow_media: media_permission,
             fallback_requests: parking_lot::Mutex::new(None),
             fallback_url: format!("ws://{}/", legacy_fallback.local_addr().unwrap()),
+            bridge_url: Some(format!("ws://{}/", legacy_bridge.local_addr().unwrap())),
         });
         let app = host
             .start_inner(
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
-                    endpoint: listener.local_addr().unwrap(),
+                    endpoint: Some(listener.local_addr().unwrap()),
                     controls: Some(controls.clone()),
                 }),
             )
@@ -669,14 +772,9 @@ pub(crate) mod windows_tests {
             .unwrap();
 
         let wiring = app.wiring().unwrap();
-        wiring
-            .bridge_client
-            .lock()
-            .await
-            .set_test_connect_url(format!("ws://{}/", legacy_bridge.local_addr().unwrap()));
-        let mut samples = wiring
+        let (mut samples, mut device_error) = wiring
             .audio_capture
-            .start_with_direct_test_callback()
+            .start_with_direct_test_callbacks()
             .unwrap();
         let handler = &wiring.ptt_handler;
         let button = bind_direct_tx4(handler);
@@ -802,6 +900,91 @@ pub(crate) mod windows_tests {
             "duplicate frame"
         );
 
+        // Hold the first producer terminal across a matching physical re-press
+        // and the server grant. Both captures must still use one utterance.
+        handler.on_joystick_button_down(&button).unwrap();
+        let late_terminal = next(&mut peer).await;
+        assert_eq!(late_terminal["type"], "utterance_start");
+        samples(&[0.25; 480]);
+        handler.on_joystick_button_up(&button);
+        handler.on_joystick_button_down(&button).unwrap();
+        let following = handler.latest_direct_epoch();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_edge_epoch"] != following {}
+        })
+        .await
+        .unwrap();
+        peer.send(
+            &json!({"type":"reply","request_id":late_terminal["request_id"],
+            "result":"ok","operation_id":OPERATION,"reason":"grant_before_terminal"}),
+        )
+        .await
+        .unwrap();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["reason"] != "grant_before_terminal" {}
+        })
+        .await
+        .unwrap();
+        assert!(timeout(QUIET, peer.read()).await.is_err());
+        samples(&[-0.5; 480]);
+        handler.on_joystick_button_up(&button);
+        samples(&[]);
+        for (offset, expected) in [(0, 8_191), (480, -16_383)] {
+            let pcm = next(&mut peer).await;
+            assert_eq!(pcm["type"], "input_audio");
+            assert_eq!(pcm["utterance_id"], late_terminal["utterance_id"]);
+            assert_eq!(pcm["start_sample"], offset);
+            assert_eq!(
+                decode_pcm(pcm["pcm_base64"].as_str().unwrap()).unwrap(),
+                vec![expected; 480]
+            );
+        }
+        let final_frame = next(&mut peer).await;
+        assert_eq!(final_frame["type"], "utterance_end");
+        assert_eq!(final_frame["utterance_id"], late_terminal["utterance_id"]);
+        assert_eq!(final_frame["final_samples"], 960);
+
+        // The old request stays in Attachment until its grant can be aborted.
+        // The following valid physical press must survive that interval.
+        handler.on_joystick_button_down(&button).unwrap();
+        let timed_out = next(&mut peer).await;
+        samples(&[0.75; 480]);
+        let timed_out_epoch = handler.latest_direct_epoch();
+        handler.on_joystick_button_up(&button);
+        handler.on_joystick_button_down(&button).unwrap();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_retired_epoch"] != timed_out_epoch {}
+        })
+        .await
+        .unwrap();
+        peer.send(&json!({"type":"reply","request_id":timed_out["request_id"],
+            "result":"ok","operation_id":OPERATION,"reason":"grant_after_timeout"}))
+            .await
+            .unwrap();
+        let abort = next(&mut peer).await;
+        assert_eq!(abort["type"], "input_abort");
+        assert_eq!(abort["utterance_id"], timed_out["utterance_id"]);
+        let handoff = next(&mut peer).await;
+        assert_eq!(handoff["type"], "utterance_start");
+        peer.send(&json!({"type":"reply","request_id":handoff["request_id"],
+            "result":"ok","operation_id":OPERATION,"reason":"following_granted"}))
+            .await
+            .unwrap();
+        samples(&[0.125; 480]);
+        handler.on_joystick_button_up(&button);
+        samples(&[]);
+        let audio = next(&mut peer).await;
+        assert_eq!(audio["type"], "input_audio");
+        assert_eq!(audio["utterance_id"], handoff["utterance_id"]);
+        assert_eq!(
+            decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
+            vec![4_095; 480]
+        );
+        let final_frame = next(&mut peer).await;
+        assert_eq!(final_frame["type"], "utterance_end");
+        assert_eq!(final_frame["utterance_id"], handoff["utterance_id"]);
+        assert_eq!(final_frame["final_samples"], 480);
+
         allow_media.send_replace(false);
         handler.on_joystick_button_down(&button).unwrap();
         let blocked = next(&mut peer).await;
@@ -812,7 +995,9 @@ pub(crate) mod windows_tests {
             .await
             .unwrap();
         timeout(WAIT, async {
-            while observations.recv().await.unwrap()["test_media_waiting"] != true {}
+            while observations.recv().await.unwrap()["test_media_waiting"]
+                != blocked["utterance_id"]
+            {}
         })
         .await
         .unwrap();
@@ -827,6 +1012,38 @@ pub(crate) mod windows_tests {
             "retired media frame"
         );
 
+        allow_media.send_replace(false);
+        handler.on_joystick_button_down(&button).unwrap();
+        let native_lost = next(&mut peer).await;
+        samples(&[0.75; 480]);
+        peer.send(
+            &json!({"type":"reply","request_id":native_lost["request_id"],
+            "result":"ok","operation_id":OPERATION,"reason":"native_loss_grant"}),
+        )
+        .await
+        .unwrap();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_media_waiting"]
+                != native_lost["utterance_id"]
+            {}
+        })
+        .await
+        .unwrap();
+        device_error(cpal::StreamError::DeviceNotAvailable);
+        allow_media.send_replace(true);
+        let aborted = next(&mut peer).await;
+        assert_eq!(aborted["type"], "input_abort");
+        assert_eq!(aborted["utterance_id"], native_lost["utterance_id"]);
+        assert!(
+            timeout(QUIET, peer.read()).await.is_err(),
+            "media submitted after producer loss"
+        );
+        handler.on_joystick_button_up(&button);
+        samples = wiring
+            .audio_capture
+            .start_with_direct_test_callback()
+            .unwrap();
+
         handler.on_joystick_button_down(&button).unwrap();
         let submitted = next(&mut peer).await;
         assert_eq!(submitted["type"], "utterance_start");
@@ -839,8 +1056,7 @@ pub(crate) mod windows_tests {
         assert_eq!(audio["type"], "input_audio");
         assert_eq!(audio["utterance_id"], submitted["utterance_id"]);
         assert_eq!(audio["start_sample"], 0);
-        handler.release_all();
-        samples(&[]);
+        assert!(wiring.audio_capture.stop_confirmed());
         let aborted = next(&mut peer).await;
         assert_eq!(aborted["type"], "input_abort");
         assert_eq!(aborted["utterance_id"], submitted["utterance_id"]);
@@ -849,26 +1065,49 @@ pub(crate) mod windows_tests {
             "retired continuation"
         );
 
-        commands.send(DirectTestCommand::End).await.unwrap();
-        let end = next(&mut peer).await;
-        assert_eq!(end["type"], "end");
-        assert_eq!(end["operation_id"], OPERATION);
-        drop(peer);
+        handler.on_joystick_button_up(&button);
+        samples = wiring
+            .audio_capture
+            .start_with_direct_test_callback()
+            .unwrap();
+        allow_media.send_replace(false);
         handler.on_joystick_button_down(&button).unwrap();
+        let detached = next(&mut peer).await;
+        assert_eq!(detached["type"], "utterance_start");
+        samples(&[0.625; 480]);
+        peer.send(&json!({"type":"reply","request_id":detached["request_id"],
+            "result":"ok","operation_id":OPERATION,"reason":"loss_after_grant"}))
+            .await
+            .unwrap();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_media_waiting"]
+                != detached["utterance_id"]
+            {}
+        })
+        .await
+        .unwrap();
+        drop(peer);
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_disconnected"] != true {}
+        })
+        .await
+        .unwrap();
+        allow_media.send_replace(true);
+        handler.on_joystick_button_up(&button);
+        samples(&[]);
+        handler.on_joystick_button_down(&button).unwrap();
+        let capturing = wiring.audio_capture.ptt_active_flag();
+        timeout(WAIT, async {
+            while !capturing.load(std::sync::atomic::Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("local capture did not start after an active v3 loss");
         samples(&[0.2; 480]);
         handler.on_joystick_button_up(&button);
         samples(&[]);
-        let fallback = controls.fallback_requests.lock().take().unwrap();
-        fallback
-            .send(kiki_speech::FallbackRequest {
-                audio_samples: vec![123; 480],
-                context: kiki_speech::FallbackContext {
-                    session_id: "direct-selected-local-miss".into(),
-                    recipient_class: kiki_speech::RecipientClass::Carrier,
-                },
-            })
-            .await
-            .unwrap();
+        queue_legacy_fallback(&controls).await;
         timeout(WAIT, async {
             while observations.recv().await.unwrap()["test_fallback_discarded"] != true {}
         })

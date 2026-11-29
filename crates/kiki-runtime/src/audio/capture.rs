@@ -36,6 +36,9 @@ pub struct AudioResampler {
 #[cfg(all(test, windows))]
 type DirectTestCallback = Box<dyn FnMut(&[f32]) + Send>;
 
+#[cfg(all(test, windows))]
+type DirectTestErrorCallback = Box<dyn FnMut(cpal::StreamError) + Send>;
+
 impl AudioResampler {
     pub fn new(
         source_rate: u32,
@@ -474,6 +477,7 @@ const UNMEASURED_RMS: u32 = u32::MAX;
 struct ActiveCaptureStream {
     stream: Box<dyn NativeStream>,
     rms_level: Arc<AtomicU32>,
+    direct_stream: Option<direct_input::Producer>,
 }
 
 impl ActiveCaptureStream {
@@ -882,6 +886,7 @@ mod tagged_producer_tests {
 impl AudioCapture {
     /// Install before the native stream is acquired. The receiver is owned by
     /// the direct input owner; callback and drain never wait on it.
+    #[cfg(any(windows, test))]
     pub(crate) fn install_direct_input(
         &self,
     ) -> Option<(
@@ -1030,21 +1035,34 @@ impl AudioCapture {
     pub(crate) fn start_with_direct_test_callback(
         &self,
     ) -> Result<DirectTestCallback, RuntimeError> {
+        self.start_with_direct_test_callbacks()
+            .map(|(samples, _)| samples)
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn start_with_direct_test_callbacks(
+        &self,
+    ) -> Result<(DirectTestCallback, DirectTestErrorCallback), RuntimeError> {
         struct SilentStream;
         impl NativeStream for SilentStream {}
         let mut callback = None;
+        let mut failure = None;
         self.restart_with(|| {
             self.acquire_stream(
                 24_000,
                 1,
-                |samples, _| {
+                |samples, error| {
                     callback = Some(samples);
+                    failure = Some(error);
                     Ok(SilentStream)
                 },
                 |_| Ok(()),
             )
         })?;
-        Ok(callback.expect("test stream acquired without a sample callback"))
+        Ok((
+            callback.expect("test stream acquired without a sample callback"),
+            failure.expect("test stream acquired without an error callback"),
+        ))
     }
 
     fn start_device(&self, device_name: Option<String>) -> Result<(), RuntimeError> {
@@ -1133,6 +1151,12 @@ impl AudioCapture {
             (None, None)
         };
         let callback_epochs = direct_input.as_ref().map(|input| input.epochs.clone());
+        let direct_stream = callback_epochs
+            .as_ref()
+            .map(|epochs| epochs.open_producer());
+        let error_producer = callback_epochs
+            .clone()
+            .zip(direct_stream.as_ref().map(|producer| producer.id));
         let direct_format_ready = direct_input.as_ref().is_none_or(|input| {
             input
                 .sender
@@ -1214,19 +1238,16 @@ impl AudioCapture {
 
                         if let (Some(consumer), Some(input)) = (&mut direct_consumer, &drain_input)
                         {
+                            input.epochs.publish_callback_faults();
                             while let Some(packet) = consumer.try_pop() {
                                 let epoch = packet.epoch();
                                 if input.sender.try_send(packet).is_err() {
                                     if let Some(epoch) = epoch {
-                                        input.epochs.fault(epoch);
-                                    }
-                                }
-                                if let Some(epoch) = epoch {
-                                    if input.epochs.faulted(epoch) {
                                         input.epochs.publish_retirement(epoch);
                                     }
                                 }
                             }
+                            input.epochs.publish_callback_faults();
                         }
 
                         raw_buf.clear();
@@ -1360,6 +1381,10 @@ impl AudioCapture {
                     drain_thread_handle.unpark();
                 }));
                 if let Err(panic_info) = result {
+                    if let Some(epochs) = &callback_epochs {
+                        epochs.fault(epochs.latest.load(Ordering::Acquire));
+                        drain_thread_handle.unpark();
+                    }
                     // Only record/log the first panic to avoid repeated
                     // allocations and logging on the real-time audio thread.
                     // Write message before flag so observers never see
@@ -1379,6 +1404,9 @@ impl AudioCapture {
                 }
             }),
             Box::new(move |err| {
+                if let Some((epochs, id)) = &error_producer {
+                    epochs.retire_producer(*id);
+                }
                 log::error!("[audio] input stream error: {}", err);
                 *last_error.lock() = Some(err.to_string());
                 error_flag.store(true, Ordering::Release);
@@ -1389,6 +1417,7 @@ impl AudioCapture {
         *self.stream.lock() = Some(ActiveCaptureStream {
             stream: Box::new(stream),
             rms_level,
+            direct_stream,
         });
         Ok(())
     }
@@ -1453,7 +1482,10 @@ impl AudioCapture {
 
     fn stop_locked(&self) -> bool {
         let stream = self.stream.lock().take();
-        self.release_stream_and_drain(stream.map(|capture| capture.stream));
+        self.release_stream_and_drain(stream.map(|capture| {
+            drop(capture.direct_stream);
+            capture.stream
+        }));
         *self.current_device.lock() = None;
         self.ptt_active.store(false, Ordering::Release);
         self.flush_accumulators.store(false, Ordering::Release);

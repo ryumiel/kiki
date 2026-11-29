@@ -1115,8 +1115,20 @@ impl RuntimeWiring {
             &speech_pipeline.speech_handle,
             bootstrap.ipc_token.as_deref(),
         );
+        #[cfg(all(test, windows, feature = "audio-hardware"))]
+        if let Some(url) = resources
+            .direct_inputs
+            .as_ref()
+            .and_then(|inputs| inputs.controls.as_ref())
+            .and_then(|controls| controls.bridge_url.as_ref())
+        {
+            rt.block_on(async { bridge_client.lock().await.set_test_connect_url(url.clone()) });
+        }
         #[cfg(all(windows, feature = "audio-hardware"))]
-        let managed_capture = resources.direct_inputs.is_none();
+        let managed_capture = !resources
+            .direct_inputs
+            .as_ref()
+            .is_some_and(|inputs| inputs.selected());
         #[cfg(not(all(windows, feature = "audio-hardware")))]
         let managed_capture = true;
         if !resources.headless && managed_capture {
@@ -1448,7 +1460,10 @@ impl RuntimeWiring {
 
         let headless = resources.admission.is_some() || resources.headless;
         #[cfg(all(windows, feature = "audio-hardware"))]
-        let direct_selected = resources.direct_inputs.is_some();
+        let direct_selected = resources
+            .direct_inputs
+            .as_ref()
+            .is_some_and(|inputs| inputs.selected());
         #[cfg(not(all(windows, feature = "audio-hardware")))]
         let direct_selected = false;
         spawn_service(rt, &mut resources.services, async move {
@@ -1978,7 +1993,11 @@ impl RuntimeWiring {
         if let Some(audio) = &self.desktop_audio_lifecycle {
             let retiring = audio.retirement_signal();
             #[cfg(windows)]
-            if let Some(inputs) = &self.direct_inputs {
+            if let Some(inputs) = self
+                .direct_inputs
+                .as_ref()
+                .filter(|inputs| inputs.selected())
+            {
                 let direct =
                     self.audio_capture
                         .install_direct_input()
@@ -2092,7 +2111,10 @@ impl RuntimeWiring {
 
         // 3. Background WS connect
         #[cfg(all(windows, feature = "audio-hardware"))]
-        let direct_selected = self.direct_inputs.is_some();
+        let direct_selected = self
+            .direct_inputs
+            .as_ref()
+            .is_some_and(|inputs| inputs.selected());
         #[cfg(not(all(windows, feature = "audio-hardware")))]
         let direct_selected = false;
         if !direct_selected {
