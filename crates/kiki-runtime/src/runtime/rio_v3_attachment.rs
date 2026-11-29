@@ -104,6 +104,8 @@ pub(super) struct Press {
     pub control: String,
     pub context: Value,
     pub edge: u64,
+    pub generation: u64,
+    pub operation: String,
 }
 
 struct Capture {
@@ -116,6 +118,13 @@ struct Capture {
     down: bool,
     admitted: bool,
     discarded: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum EndTarget {
+    Operation(String),
+    PendingStart(u32),
+    Idle,
 }
 
 /// Fixture-only owner. Status, rather than a Start reply, enables capture.
@@ -133,6 +142,7 @@ pub(super) struct Attachment {
     interruption: Option<Value>,
     retired: std::collections::HashSet<(String, u32)>,
     end_after_reconnect: bool,
+    end_target: Option<EndTarget>,
 }
 
 impl Attachment {
@@ -151,6 +161,7 @@ impl Attachment {
             interruption: None,
             retired: std::collections::HashSet::new(),
             end_after_reconnect: false,
+            end_target: None,
         }
     }
     fn request(&mut self) -> u32 {
@@ -193,17 +204,27 @@ impl Attachment {
         if self.starting && operation.is_none() && !self.ending {
             return;
         }
-        if self.operation != operation {
+        let same_operation = self.operation == operation;
+        if !same_operation {
             self.pending = None;
+            self.outgoing.clear();
         }
         self.operation = operation;
-        self.cursor = cursor.unwrap_or(1);
+        let authoritative_cursor = cursor.unwrap_or(1);
+        self.cursor = if same_operation {
+            self.cursor.max(authoritative_cursor)
+        } else {
+            authoritative_cursor
+        };
         self.starting = false;
         self.start_request = None;
         self.ending = false;
     }
     pub(super) fn press(&mut self, press: Press) -> bool {
-        if self.ending || self.operation.is_none() {
+        if self.ending
+            || self.operation.as_deref() != Some(press.operation.as_str())
+            || self.generation != press.generation
+        {
             return false;
         }
         if let Some(p) = &mut self.pending {
@@ -331,6 +352,7 @@ impl Attachment {
         if self.ending {
             return;
         }
+        self.end_target = Some(self.current_target());
         self.ending = true;
         if let Some(o) = &mut self.output {
             o.report_interruption = false;
@@ -346,14 +368,20 @@ impl Attachment {
         if unsent_start {
             self.pending = None;
         }
-        if let Some(p) = &mut self.pending {
-            p.discarded = true;
-            p.samples.clear();
-        }
+        self.pending = None;
         let request = self.request();
         self.outgoing
             .push(json!({"type":"end","request_id":request,"operation_id":self.operation}));
         self.operation = None;
+    }
+    fn current_target(&self) -> EndTarget {
+        if let Some(op) = &self.operation {
+            EndTarget::Operation(op.clone())
+        } else if let Some(request) = self.start_request {
+            EndTarget::PendingStart(request)
+        } else {
+            EndTarget::Idle
+        }
     }
     pub(super) fn detach(&mut self, sink: &dyn super::AudioPlaybackSink) {
         self.ending = true;
@@ -389,6 +417,8 @@ mod admission_tests {
         Press {
             control: control.into(),
             edge: 1,
+            generation: 1,
+            operation: "0123456789abcdef0123456789abcdef".into(),
             context: json!({"ptt_channel":{"channel":"TX4","radio_name":null,"frequency_mhz":null,"recipient":null,"recipient_type":"SystemAgent","recipient_category":null}}),
         }
     }
@@ -470,7 +500,7 @@ impl Framed {
         }
         self.writer.write_all(&bytes).await
     }
-    pub(super) async fn read(&mut self) -> std::io::Result<Value> {
+    async fn read(&mut self) -> std::io::Result<Value> {
         use tokio::io::AsyncBufReadExt;
         loop {
             let available = self.reader.fill_buf().await?;
@@ -491,11 +521,33 @@ impl Framed {
         let line = std::mem::take(&mut self.incoming);
         serde_json::from_slice(&line).map_err(std::io::Error::other)
     }
-    pub(super) async fn flush(&mut self, attachment: &mut Attachment) -> std::io::Result<()> {
-        for message in attachment.take_outgoing() {
-            self.send(&message).await?;
+    pub(super) async fn flush(
+        &mut self,
+        attachment: &mut Attachment,
+        sink: &dyn super::AudioPlaybackSink,
+    ) -> std::io::Result<()> {
+        let (_tx, mut rx) = tokio::sync::mpsc::channel(1);
+        while !attachment.outgoing.is_empty() {
+            owner_write_next(&mut self.writer, attachment, sink, &mut rx).await?;
         }
         Ok(())
+    }
+    pub(super) async fn read_owned(
+        &mut self,
+        attachment: &mut Attachment,
+        sink: &dyn super::AudioPlaybackSink,
+    ) -> std::io::Result<Value> {
+        let message = match self.read().await {
+            Ok(value) => value,
+            Err(error) => {
+                attachment.detach(sink);
+                return Err(error);
+            }
+        };
+        if let Err(error) = attachment.receive(sink, attachment.generation, &message) {
+            return Err(std::io::Error::other(error));
+        }
+        Ok(message)
     }
 }
 
@@ -552,7 +604,7 @@ mod transport_tests {
         assert_eq!(peer.read().await.unwrap()["type"], "status");
         a.next_request = 3;
         a.start();
-        peer.flush(&mut a).await.unwrap();
+        peer.flush(&mut a, &sink).await.unwrap();
         assert!(!peer.reader.fill_buf().await.unwrap().is_empty());
         a.detach(&sink);
         drop(peer); // Start reply was never decoded or delivered to Attachment.
@@ -573,7 +625,7 @@ mod transport_tests {
         );
         assert!(a.take_outgoing().is_empty());
         a.end(&sink);
-        peer.flush(&mut a).await.unwrap();
+        peer.flush(&mut a, &sink).await.unwrap();
         assert!(!peer.reader.fill_buf().await.unwrap().is_empty());
         a.detach(&sink);
         drop(peer); // End reply was never decoded or delivered to Attachment.
@@ -593,11 +645,13 @@ mod transport_tests {
         assert!(!a.press(Press {
             control: "tx".into(),
             edge: 1,
+            generation: 1,
+            operation: "0123456789abcdef0123456789abcdef".into(),
             context: json!({"recipient_class":"Tower"})
         }));
     }
     #[tokio::test]
-    async fn scripted_late_grant_after_end_only_releases_lease_once() {
+    async fn scripted_late_grant_after_end_emits_no_media_or_abort() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut client = Framed::connect(listener.local_addr().unwrap())
             .await
@@ -611,24 +665,28 @@ mod transport_tests {
         let p = Press {
             control: "tx".into(),
             edge: 1,
+            generation: 1,
+            operation: "0123456789abcdef0123456789abcdef".into(),
             context: json!({"ptt_channel":{"channel":"TX4","radio_name":null,"frequency_mhz":null,"recipient":null,"recipient_type":"SystemAgent","recipient_category":null}}),
         };
         assert!(a.press(p.clone()));
         a.capture(&p, &[1, 2]);
         a.release(&p);
-        client.flush(&mut a).await.unwrap();
+        client.flush(&mut a, &sink).await.unwrap();
         let start = server.read().await.unwrap();
         a.end(&sink);
-        client.flush(&mut a).await.unwrap();
+        client.flush(&mut a, &sink).await.unwrap();
         assert_eq!(server.read().await.unwrap()["type"], "end");
-        let grant = json!({"type":"reply","request_id":start["request_id"],"result":"ok"});
+        let grant = json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":op,"reason":"accepted"});
         server.send(&grant).await.unwrap();
         let reply = client.read().await.unwrap();
         a.receive(&sink, 1, &reply).unwrap();
-        client.flush(&mut a).await.unwrap();
-        let abort = server.read().await.unwrap();
-        assert_eq!(abort["type"], "input_abort");
-        assert_eq!(abort["operation_id"], op);
+        client.flush(&mut a, &sink).await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(25), server.read())
+                .await
+                .is_err()
+        );
         server.send(&grant).await.unwrap();
         let duplicate = client.read().await.unwrap();
         a.receive(&sink, 1, &duplicate).unwrap();
@@ -652,13 +710,15 @@ mod transport_tests {
         let p = Press {
             control: "tx".into(),
             edge: 1,
+            generation: 1,
+            operation: "0123456789abcdef0123456789abcdef".into(),
             context: json!({"ptt_channel":{"channel":"TX4","radio_name":null,"frequency_mhz":null,"recipient":null,"recipient_type":"SystemAgent","recipient_category":null}}),
         };
         assert!(a.press(p.clone()));
         a.capture(&p, &[11, 12]);
         a.release(&p);
         assert!(!a.retire_output(&sink));
-        client.flush(&mut a).await.unwrap();
+        client.flush(&mut a, &sink).await.unwrap();
         assert!(
             tokio::time::timeout(Duration::from_millis(25), server.read())
                 .await
@@ -669,7 +729,7 @@ mod transport_tests {
             checkpoint: None,
         });
         assert!(a.retire_output(&sink));
-        client.flush(&mut a).await.unwrap();
+        client.flush(&mut a, &sink).await.unwrap();
         let start = server.read().await.unwrap();
         assert_eq!(
             start["interruption"],
@@ -681,12 +741,12 @@ mod transport_tests {
                 .is_err()
         );
         server
-            .send(&json!({"type":"reply","request_id":start["request_id"],"result":"ok"}))
+            .send(&json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":op,"reason":"accepted"}))
             .await
             .unwrap();
         let grant = client.read().await.unwrap();
         a.reply(grant["request_id"].as_u64().unwrap() as u32, true);
-        client.flush(&mut a).await.unwrap();
+        client.flush(&mut a, &sink).await.unwrap();
         let audio = server.read().await.unwrap();
         assert_eq!(audio["start_sample"], 0);
         assert_eq!(
@@ -732,26 +792,28 @@ mod transport_tests {
         assert_eq!(peer.read().await.unwrap()["result"], "ok");
         assert_eq!(peer.read().await.unwrap()["type"], "status");
         let mut a = Attachment::new(1);
+        let sink = super::output_tests::Sink::default();
         a.next_request = 3;
         a.start();
-        peer.flush(&mut a).await.unwrap();
+        peer.flush(&mut a, &sink).await.unwrap();
         assert_eq!(peer.read().await.unwrap()["result"], "ok");
-        let status = peer.read().await.unwrap();
-        let sink = super::output_tests::Sink::default();
-        a.receive(&sink, 1, &status).unwrap();
+        let status = peer.read_owned(&mut a, &sink).await.unwrap();
+        assert_eq!(status["type"], "status");
         let p = Press {
             control: "tx".into(),
             edge: 1,
+            generation: 1,
+            operation: a.operation.clone().unwrap(),
             context: json!({"recipient_class":"Tower"}),
         };
         assert!(a.press(p.clone()));
         a.capture(&p, &[1, 2, 3]);
         a.release(&p);
-        peer.flush(&mut a).await.unwrap();
+        peer.flush(&mut a, &sink).await.unwrap();
         let reply = peer.read().await.unwrap();
         assert_eq!(reply["result"], "ok");
         a.receive(&sink, 1, &reply).unwrap();
-        peer.flush(&mut a).await.unwrap();
+        peer.flush(&mut a, &sink).await.unwrap();
         assert_eq!(peer.read().await.unwrap()["type"], "status");
         assert_eq!(peer.read().await.unwrap()["result"], "ok");
         assert_eq!(peer.read().await.unwrap()["type"], "status");
@@ -770,12 +832,14 @@ mod transport_tests {
         let fallback = Press {
             control: "fallback".into(),
             edge: 1,
+            generation: 1,
+            operation: a.operation.clone().unwrap(),
             context: json!({"recipient_class":"Tower"}),
         };
         assert!(a.press(fallback.clone()));
         a.capture(&fallback, &[55]);
         a.release(&fallback);
-        peer.flush(&mut a).await.unwrap();
+        peer.flush(&mut a, &sink).await.unwrap();
         let busy = peer.read().await.unwrap();
         assert_eq!(busy["result"], "busy");
         a.receive(&sink, 1, &busy).unwrap();
@@ -784,26 +848,30 @@ mod transport_tests {
             outcome: crate::runtime::AudioTerminal::Drained,
             checkpoint: done["final_samples"].as_u64(),
         });
-        assert!(a.observe_drain(&sink));
-        peer.flush(&mut a).await.unwrap();
+        assert!(a.observe_drain(
+            &sink,
+            &DeviceDrain {
+                generation: 1,
+                operation: done["operation_id"].as_str().unwrap().into(),
+                output_id: done["output_id"].as_u64().unwrap() as u32,
+                owner: 7
+            }
+        ));
+        peer.flush(&mut a, &sink).await.unwrap();
         assert_eq!(peer.read().await.unwrap()["type"], "status");
         assert!(a.take_outgoing().is_empty());
+        a.end_target = Some(EndTarget::Operation(a.operation.clone().unwrap()));
+        a.end_after_reconnect = true;
         a.detach(&sink);
         drop(peer);
         let mut peer = Framed::connect(addr).await.unwrap();
         peer.send(&json!({"type":"hello","request_id":1,"version":3}))
             .await
             .unwrap();
-        assert_eq!(peer.read().await.unwrap()["type"], "hello_reply");
-        let resumed = peer.read().await.unwrap();
-        a.recover(
-            resumed["operation_id"].as_str().map(str::to_string),
-            resumed["next_utterance_id"].as_u64().map(|n| n as u32),
-        );
-        assert!(a.operation.is_some());
-        assert!(a.take_outgoing().is_empty());
-        a.end(&sink);
-        peer.flush(&mut a).await.unwrap();
+        peer.settle_reconnect(&mut a, &sink).await.unwrap();
+        assert_eq!(a.outgoing.len(), 1);
+        assert_eq!(a.outgoing[0]["type"], "end");
+        peer.flush(&mut a, &sink).await.unwrap();
         let ended = peer.read().await.unwrap();
         assert_eq!(ended["result"], "ok");
         let idle = peer.read().await.unwrap();
@@ -812,9 +880,19 @@ mod transport_tests {
         assert!(!a.press(Press {
             control: "tx".into(),
             edge: 1,
+            generation: 1,
+            operation: "0123456789abcdef0123456789abcdef".into(),
             context: json!({"recipient_class":"Tower"})
         }));
     }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct DeviceDrain {
+    pub generation: u64,
+    pub operation: String,
+    pub output_id: u32,
+    pub owner: u64,
 }
 
 struct Output {
@@ -919,10 +997,6 @@ impl Attachment {
         let Some(terminal) = sink.terminal_snapshot(o.owner) else {
             return false;
         };
-        if terminal.outcome == super::AudioTerminal::Drained && o.done {
-            o.retiring = false;
-            return self.observe_drain(sink);
-        }
         if !matches!(terminal.outcome, super::AudioTerminal::Aborted(_)) {
             return false;
         }
@@ -952,11 +1026,20 @@ impl Attachment {
         }
         true
     }
-    pub(super) fn observe_drain(&mut self, sink: &dyn super::AudioPlaybackSink) -> bool {
+    pub(super) fn observe_drain(
+        &mut self,
+        sink: &dyn super::AudioPlaybackSink,
+        fact: &DeviceDrain,
+    ) -> bool {
         let Some(o) = self.output.as_ref() else {
             return false;
         };
-        if !o.done || o.retiring {
+        if !o.done
+            || fact.generation != o.generation
+            || fact.operation != o.operation
+            || fact.output_id != o.id
+            || fact.owner != o.owner
+        {
             return false;
         }
         let Some(snapshot) = sink.terminal_snapshot(o.owner) else {
@@ -965,10 +1048,8 @@ impl Attachment {
         if snapshot.outcome != super::AudioTerminal::Drained {
             return false;
         }
-        let Some(checkpoint) = snapshot.checkpoint else {
-            return false;
-        };
-        if checkpoint != o.next_sample as u64 {
+        let checkpoint = o.next_sample as u64;
+        if snapshot.checkpoint.is_some_and(|n| n != checkpoint) {
             return false;
         }
         let o = self.output.take().unwrap();
@@ -995,10 +1076,14 @@ mod output_tests {
     pub(super) struct Sink {
         pub(super) terminal: Mutex<Option<AudioTerminalSnapshot>>,
         bytes: Mutex<Vec<u8>>,
+        next_owner: std::sync::atomic::AtomicU64,
+        pub(super) releases: std::sync::atomic::AtomicU64,
     }
     impl AudioPlaybackSink for Sink {
         fn begin(&self) -> Result<u64, crate::error::PlaybackError> {
-            Ok(7)
+            Ok(7 + self
+                .next_owner
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst))
         }
         fn write_samples(&self, _: u64, bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
             self.bytes.lock().unwrap().extend_from_slice(bytes);
@@ -1014,7 +1099,10 @@ mod output_tests {
         fn terminal_snapshot(&self, _: u64) -> Option<AudioTerminalSnapshot> {
             *self.terminal.lock().unwrap()
         }
-        fn release(&self, _: u64) {}
+        fn release(&self, _: u64) {
+            self.releases
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         fn progress(&self) -> u64 {
             0
         }
@@ -1036,6 +1124,8 @@ mod output_tests {
         let direct = Press {
             control: "tx".into(),
             edge: 1,
+            generation: 42,
+            operation: "0123456789abcdef0123456789abcdef".into(),
             context: json!({"ptt_channel":{"channel":"TX4","radio_name":null,"frequency_mhz":null,"recipient":null,"recipient_type":"SystemAgent","recipient_category":null}}),
         };
         assert!(a.press(direct.clone()));
@@ -1071,6 +1161,8 @@ mod output_tests {
         let p = Press {
             control: "tx".into(),
             edge: 1,
+            generation: 1,
+            operation: "0123456789abcdef0123456789abcdef".into(),
             context: json!({"recipient_class":"Tower"}),
         };
         assert!(a.press(p.clone()));
@@ -1079,6 +1171,8 @@ mod output_tests {
         assert!(a.take_outgoing().is_empty());
         a.recover(Some("0123456789abcdef0123456789abcdef".into()), Some(10));
         assert!(a.take_outgoing().is_empty());
+        let mut p = p;
+        p.generation = a.generation;
         assert!(a.press(p));
         assert_eq!(a.take_outgoing()[0]["utterance_id"], 10);
     }
@@ -1090,12 +1184,28 @@ mod output_tests {
         let sink = Sink::default();
         assert!(a.output_audio(&sink, 1, op, 1, 0, &[8]));
         assert!(a.output_done(&sink, 1, op, 1, 1));
-        assert!(!a.observe_drain(&sink));
+        assert!(!a.observe_drain(
+            &sink,
+            &DeviceDrain {
+                generation: 1,
+                operation: op.into(),
+                output_id: 1,
+                owner: 7
+            }
+        ));
         *sink.terminal.lock().unwrap() = Some(AudioTerminalSnapshot {
             outcome: AudioTerminal::Drained,
             checkpoint: Some(1),
         });
-        assert!(a.observe_drain(&sink));
+        assert!(a.observe_drain(
+            &sink,
+            &DeviceDrain {
+                generation: 1,
+                operation: op.into(),
+                output_id: 1,
+                owner: 7
+            }
+        ));
         assert_eq!(a.take_outgoing()[0]["state"], "complete");
     }
 }
@@ -1108,6 +1218,10 @@ impl Attachment {
     ) -> Result<(), &'static str> {
         if generation != self.generation {
             return Ok(());
+        }
+        if let Err(error) = validate_server(message) {
+            self.detach(sink);
+            return Err(error);
         }
         let kind = message["type"].as_str().ok_or("missing type")?;
         let number = |key: &str| {
@@ -1137,6 +1251,12 @@ impl Attachment {
                 } else {
                     None
                 };
+                if self.operation != operation && self.output.is_some() {
+                    if let Some(output) = &mut self.output {
+                        output.report_interruption = false;
+                    }
+                    self.retire_output(sink);
+                }
                 self.status(operation, cursor);
             }
             "output_audio" => {
@@ -1174,7 +1294,26 @@ impl Attachment {
                     }
                 }
             }
-            "hello_reply" | "transcript" | "input_aborted" => {}
+            "input_aborted" => {
+                let op = message["operation_id"].as_str().unwrap();
+                let id = number("utterance_id")?;
+                if self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.operation == op && p.id == id)
+                {
+                    self.pending = None;
+                }
+                self.outgoing.retain(|m| {
+                    !(m["operation_id"] == op
+                        && m["utterance_id"] == id
+                        && matches!(
+                            m["type"].as_str(),
+                            Some("input_audio" | "utterance_end" | "input_abort")
+                        ))
+                });
+            }
+            "hello_reply" | "transcript" | "heartbeat" => {}
             _ => return Err("unknown message"),
         }
         Ok(())
@@ -1222,14 +1361,23 @@ pub(super) async fn owner_write_next<W: tokio::io::AsyncWrite + Unpin>(
                     attachment.end(sink);
                     return Ok(WriteOutcome::EndQueued);
                 }
-                writer.shutdown().await?;
-                attachment.detach(sink);
+                let target = attachment.current_target();
                 attachment.end_after_reconnect = true;
+                attachment.end_target = Some(target);
+                attachment.detach(sink);
+                writer.shutdown().await?;
                 return Ok(WriteOutcome::ReconnectForEnd);
             }
             result = writer.write(&bytes[written..]) => {
-                let count = result?;
-                if count == 0 { return Err(std::io::Error::new(std::io::ErrorKind::WriteZero, "voice frame")); }
+                let count = match result {
+                    Ok(n) if n > 0 => n,
+                    result => {
+                        if message["type"] == "end" { attachment.end_after_reconnect = true; }
+                        attachment.detach(sink);
+                        let _ = writer.shutdown().await;
+                        return Err(result.err().unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::WriteZero, "voice frame")));
+                    }
+                };
                 written += count;
             }
         }
@@ -1244,8 +1392,29 @@ impl Framed {
         attachment: &mut Attachment,
         sink: &dyn super::AudioPlaybackSink,
     ) -> std::io::Result<()> {
+        let mut start_operation = None;
         loop {
-            let message = self.read().await?;
+            let message = match self.read().await {
+                Ok(m) => m,
+                Err(error) => {
+                    attachment.detach(sink);
+                    return Err(error);
+                }
+            };
+            if validate_server(&message).is_err() {
+                attachment.detach(sink);
+                return Err(std::io::Error::other("invalid server frame"));
+            }
+            if message["type"] == "reply" {
+                if let Some(EndTarget::PendingStart(request)) = attachment.end_target {
+                    if message["request_id"].as_u64() == Some(request as u64)
+                        && message["result"] == "ok"
+                    {
+                        start_operation = message["operation_id"].as_str().map(str::to_string);
+                    }
+                }
+                continue;
+            }
             if message["type"] != "status" {
                 continue;
             }
@@ -1269,8 +1438,17 @@ impl Framed {
             } else {
                 None
             };
-            attachment.recover(operation, cursor);
-            if std::mem::take(&mut attachment.end_after_reconnect) {
+            let target = attachment.end_target.clone();
+            let pending_end = std::mem::take(&mut attachment.end_after_reconnect);
+            attachment.recover(operation.clone(), cursor);
+            let matches = match target {
+                Some(EndTarget::Operation(op)) => operation.as_deref() == Some(&op),
+                Some(EndTarget::PendingStart(_)) => {
+                    operation.is_some() && operation == start_operation
+                }
+                _ => false,
+            };
+            if pending_end && matches {
                 attachment.end(sink);
             }
             return Ok(());
@@ -1292,6 +1470,8 @@ mod owner_tests {
             assert!(a.press(Press {
                 control: "tx".into(),
                 edge: 1,
+                generation: 1,
+                operation: "0123456789abcdef0123456789abcdef".into(),
                 context: json!({"recipient_class":"Tower"})
             }));
             let outcome = owner_write_next(&mut writer, &mut a, &sink, &mut end_rx)
@@ -1315,10 +1495,10 @@ mod owner_tests {
         let (stream, _) = listener.accept().await.unwrap();
         let mut server = Framed::from_stream(stream);
         server
-            .send(&json!({"type":"reply","request_id":77,"result":"ok"}))
+            .send(&json!({"type":"reply","request_id":77,"result":"ok","operation_id":null,"reason":"accepted"}))
             .await
             .unwrap();
-        server.send(&json!({"type":"status","operation_id":"0123456789abcdef0123456789abcdef","next_utterance_id":2})).await.unwrap();
+        server.send(&json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":"0123456789abcdef0123456789abcdef","next_utterance_id":2,"input_active":false,"output_active":false,"mode":"general","reason":"connected"})).await.unwrap();
         let sink = super::output_tests::Sink::default();
         client.settle_reconnect(&mut a, &sink).await.unwrap();
         let frames = a.take_outgoing();
@@ -1339,6 +1519,8 @@ mod owner_tests {
         assert!(a.press(Press {
             control: "tx".into(),
             edge: 1,
+            generation: 1,
+            operation: "0123456789abcdef0123456789abcdef".into(),
             context: json!({"recipient_class":"Tower"})
         }));
         tx.send(()).await.unwrap();
@@ -1365,5 +1547,376 @@ mod owner_tests {
         let frames = a.take_outgoing();
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0]["prompts"]["user_profile"], "pilot");
+    }
+}
+#[cfg(test)]
+mod review_regressions {
+    use super::*;
+    #[tokio::test]
+    async fn end_for_a_never_closes_replacement_b() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = Framed::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut server = Framed::from_stream(stream);
+        let sink = super::output_tests::Sink::default();
+        let mut a = Attachment::new(1);
+        a.status(Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()), Some(1));
+        a.end_target = Some(EndTarget::Operation(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        ));
+        a.end_after_reconnect = true;
+        a.detach(&sink);
+        server.send(&json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","next_utterance_id":1,"input_active":false,"output_active":false,"reason":"connected","mode":"general"})).await.unwrap();
+        client.settle_reconnect(&mut a, &sink).await.unwrap();
+        assert!(a.take_outgoing().is_empty());
+        assert_eq!(
+            a.operation.as_deref(),
+            Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        );
+    }
+    #[test]
+    fn server_validation_rejects_each_bad_dimension_and_missing_null() {
+        let valid = json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":null,"input_active":false,"output_active":false,"reason":"connected","mode":"general"});
+        assert!(validate_server(&valid).is_ok());
+        for (key, value) in [
+            ("provider", json!("bogus")),
+            ("operation_id", json!("ABC")),
+            ("input_active", json!(true)),
+            ("reason", json!("")),
+        ] {
+            let mut invalid = valid.clone();
+            invalid[key] = value;
+            assert!(validate_server(&invalid).is_err(), "{key}");
+        }
+        let mut missing = valid.clone();
+        missing.as_object_mut().unwrap().remove("operation_id");
+        assert!(validate_server(&missing).is_err());
+        let mut invalid = valid.clone();
+        invalid["next_utterance_id"] = json!(1);
+        assert!(validate_server(&invalid).is_err());
+    }
+    #[test]
+    fn retune_is_busy_and_combined_limit_is_inclusive() {
+        let mut a = Attachment::new(1);
+        let op = "0123456789abcdef0123456789abcdef";
+        a.status(Some(op.into()), Some(1));
+        let p = Press {
+            control: "tx".into(),
+            edge: 1,
+            generation: 1,
+            operation: op.into(),
+            context: json!({"ptt_channel":{"channel":"TX1","radio_name":null,"frequency_mhz":251.0,"recipient":null,"recipient_type":"Radio","recipient_category":null}}),
+        };
+        assert!(a.press(p.clone()));
+        let request = a.take_outgoing()[0]["request_id"].as_u64().unwrap() as u32;
+        a.capture(&p, &vec![1; 240_000]);
+        a.release(&p);
+        let mut changed = p.clone();
+        changed.edge = 2;
+        changed.context["ptt_channel"]["frequency_mhz"] = json!(252.0);
+        assert!(!a.press(changed));
+        let mut same = p;
+        same.edge = 3;
+        assert!(a.press(same.clone()));
+        a.capture(&same, &vec![2; 240_000]);
+        a.release(&same);
+        a.reply(request, true);
+        let frames = a.take_outgoing();
+        assert_eq!(frames.last().unwrap()["final_samples"], 480_000);
+        assert_eq!(
+            frames.iter().filter(|v| v["type"] == "input_audio").count(),
+            1000
+        );
+    }
+    #[test]
+    fn input_abort_retires_capture_and_queued_media() {
+        let sink = super::output_tests::Sink::default();
+        let mut a = Attachment::new(1);
+        let op = "0123456789abcdef0123456789abcdef";
+        a.status(Some(op.into()), Some(1));
+        let p = Press {
+            control: "tx".into(),
+            edge: 1,
+            generation: 1,
+            operation: op.into(),
+            context: json!({"recipient_class":"Tower"}),
+        };
+        assert!(a.press(p.clone()));
+        let start = a.take_outgoing();
+        a.capture(&p, &[1]);
+        a.reply(start[0]["request_id"].as_u64().unwrap() as u32, true);
+        a.receive(&sink, 1, &json!({"type":"input_aborted","operation_id":op,"utterance_id":1,"reason":"invalid_input"})).unwrap();
+        assert!(a.pending.is_none());
+        assert!(a.take_outgoing().is_empty());
+    }
+    #[test]
+    fn stale_press_generation_and_operation_cannot_capture() {
+        let mut a = Attachment::new(2);
+        let op = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        a.status(Some(op.into()), Some(1));
+        let mut p = Press {
+            control: "tx".into(),
+            edge: 1,
+            generation: 1,
+            operation: op.into(),
+            context: json!({"recipient_class":"Tower"}),
+        };
+        assert!(!a.press(p.clone()));
+        p.generation = 2;
+        p.operation = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into();
+        assert!(!a.press(p));
+    }
+    #[test]
+    fn operation_change_retires_old_owner_before_new_owner() {
+        use crate::runtime::{AudioAbortReason, AudioTerminal, AudioTerminalSnapshot};
+        use std::sync::atomic::Ordering;
+        let sink = super::output_tests::Sink::default();
+        let mut a = Attachment::new(1);
+        let old = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let new = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        a.status(Some(old.into()), Some(1));
+        assert!(a.output_audio(&sink, 1, old, 1, 0, &[1]));
+        a.receive(&sink, 1, &json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":new,"next_utterance_id":1,"input_active":false,"output_active":false,"reason":"connected","mode":"general"})).unwrap();
+        assert!(!a.output_audio(&sink, 1, old, 1, 1, &[2]));
+        assert!(!a.output_audio(&sink, 1, new, 1, 0, &[2]));
+        *sink.terminal.lock().unwrap() = Some(AudioTerminalSnapshot {
+            outcome: AudioTerminal::Aborted(AudioAbortReason::Interrupted),
+            checkpoint: None,
+        });
+        assert!(a.retire_output(&sink));
+        assert_eq!(sink.releases.load(Ordering::SeqCst), 1);
+        assert!(a.output_audio(&sink, 1, new, 1, 0, &[3]));
+        assert_eq!(a.output.as_ref().unwrap().owner, 8);
+    }
+    #[test]
+    fn terminal_marker_alone_cannot_satisfy_drain_identity() {
+        use crate::runtime::{AudioTerminal, AudioTerminalSnapshot};
+        let sink = super::output_tests::Sink::default();
+        let mut a = Attachment::new(1);
+        let op = "0123456789abcdef0123456789abcdef";
+        a.status(Some(op.into()), Some(1));
+        assert!(a.output_audio(&sink, 1, op, 1, 0, &[1]));
+        assert!(a.output_done(&sink, 1, op, 1, 1));
+        *sink.terminal.lock().unwrap() = Some(AudioTerminalSnapshot {
+            outcome: AudioTerminal::Drained,
+            checkpoint: Some(1),
+        });
+        assert!(!a.observe_drain(
+            &sink,
+            &DeviceDrain {
+                generation: 1,
+                operation: op.into(),
+                output_id: 1,
+                owner: 8
+            }
+        ));
+        assert!(a.take_outgoing().is_empty());
+    }
+    #[tokio::test]
+    async fn malformed_read_detaches_and_clears_queued_media() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = Framed::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        let sink = super::output_tests::Sink::default();
+        let mut a = Attachment::new(1);
+        a.status(Some("0123456789abcdef0123456789abcdef".into()), Some(1));
+        a.outgoing.push(json!({"type":"input_audio"}));
+        server.write_all(b"{invalid}\n").await.unwrap();
+        assert!(client.read_owned(&mut a, &sink).await.is_err());
+        assert_eq!(a.generation, 2);
+        assert!(a.operation.is_none());
+        assert!(a.take_outgoing().is_empty());
+    }
+    #[tokio::test]
+    async fn write_failure_detaches_and_preserves_end_target() {
+        let (mut writer, reader) = tokio::io::duplex(8);
+        drop(reader);
+        let (_tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let sink = super::output_tests::Sink::default();
+        let mut a = Attachment::new(1);
+        a.status(Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()), Some(1));
+        a.end(&sink);
+        assert!(owner_write_next(&mut writer, &mut a, &sink, &mut rx)
+            .await
+            .is_err());
+        assert!(a.end_after_reconnect);
+        assert_eq!(
+            a.end_target,
+            Some(EndTarget::Operation(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()
+            ))
+        );
+        assert!(a.take_outgoing().is_empty());
+    }
+    #[test]
+    fn old_status_does_not_rewind_allocated_cursor() {
+        let mut a = Attachment::new(1);
+        let op = "0123456789abcdef0123456789abcdef";
+        a.status(Some(op.into()), Some(1));
+        let p = Press {
+            control: "tx".into(),
+            edge: 1,
+            generation: 1,
+            operation: "0123456789abcdef0123456789abcdef".into(),
+            context: json!({"recipient_class":"Tower"}),
+        };
+        assert!(a.press(p));
+        a.status(Some(op.into()), Some(1));
+        assert_eq!(a.cursor, 2);
+    }
+    #[test]
+    fn end_discards_late_grant_without_abort() {
+        let sink = super::output_tests::Sink::default();
+        let mut a = Attachment::new(1);
+        a.status(Some("0123456789abcdef0123456789abcdef".into()), Some(1));
+        assert!(a.press(Press {
+            control: "tx".into(),
+            edge: 1,
+            generation: 1,
+            operation: "0123456789abcdef0123456789abcdef".into(),
+            context: json!({"recipient_class":"Tower"})
+        }));
+        let request = a.take_outgoing()[0]["request_id"].as_u64().unwrap() as u32;
+        a.end(&sink);
+        a.take_outgoing();
+        a.reply(request, true);
+        assert!(a.take_outgoing().is_empty());
+    }
+}
+fn validate_server(m: &Value) -> Result<(), &'static str> {
+    let obj = m.as_object().ok_or("not object")?;
+    let kind = m["type"].as_str().ok_or("missing type")?;
+    let fields = |required: &[&str], optional: &[&str]| -> bool {
+        required.iter().all(|k| obj.contains_key(*k))
+            && obj
+                .keys()
+                .all(|k| required.contains(&k.as_str()) || optional.contains(&k.as_str()))
+    };
+    let number = |k: &str, minimum: u64| {
+        m[k].as_u64()
+            .is_some_and(|n| (minimum..=2_147_483_647).contains(&n))
+    };
+    let text = |k: &str| {
+        m[k].as_str()
+            .is_some_and(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+    };
+    let op = |k: &str| {
+        m[k].as_str().is_some_and(|s| {
+            s.len() == 32
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+    };
+    let nullable_op = |k: &str| obj.contains_key(k) && (m[k].is_null() || op(k));
+    let mode = || matches!(m["mode"].as_str(), Some("dcs" | "general" | "training"));
+    let valid = match kind {
+        "hello_reply" => {
+            fields(
+                &["type", "request_id", "version", "result", "mode", "reason"],
+                &[],
+            ) && number("request_id", 1)
+                && m["version"] == 3
+                && matches!(m["result"].as_str(), Some("ok" | "invalid" | "busy"))
+                && mode()
+                && text("reason")
+        }
+        "reply" => {
+            fields(
+                &["type", "request_id", "result", "operation_id", "reason"],
+                &[],
+            ) && number("request_id", 1)
+                && matches!(
+                    m["result"].as_str(),
+                    Some(
+                        "ok" | "busy"
+                            | "not_ready"
+                            | "stale"
+                            | "invalid"
+                            | "not_retained"
+                            | "capacity"
+                    )
+                )
+                && nullable_op("operation_id")
+                && text("reason")
+        }
+        "status" => {
+            fields(
+                &[
+                    "type",
+                    "provider",
+                    "core",
+                    "operation_id",
+                    "input_active",
+                    "output_active",
+                    "reason",
+                    "mode",
+                ],
+                &["next_utterance_id"],
+            ) && matches!(
+                m["provider"].as_str(),
+                Some("unavailable" | "connecting" | "ready")
+            ) && matches!(
+                m["core"].as_str(),
+                Some("unavailable" | "ready" | "not_applicable")
+            ) && mode()
+                && ((m["mode"] == "dcs" && m["core"] != "not_applicable")
+                    || (m["mode"] != "dcs" && m["core"] == "not_applicable"))
+                && nullable_op("operation_id")
+                && m["input_active"].is_boolean()
+                && m["output_active"].is_boolean()
+                && text("reason")
+                && if m["operation_id"].is_null() {
+                    m["input_active"] == false
+                        && m["output_active"] == false
+                        && !obj.contains_key("next_utterance_id")
+                } else {
+                    number("next_utterance_id", 1)
+                }
+        }
+        "output_audio" => {
+            fields(
+                &[
+                    "type",
+                    "operation_id",
+                    "output_id",
+                    "start_sample",
+                    "pcm_base64",
+                ],
+                &[],
+            ) && op("operation_id")
+                && number("output_id", 1)
+                && number("start_sample", 0)
+                && m["pcm_base64"].as_str().and_then(decode_pcm).is_some()
+        }
+        "output_done" => {
+            fields(&["type", "operation_id", "output_id", "final_samples"], &[])
+                && op("operation_id")
+                && number("output_id", 1)
+                && number("final_samples", 0)
+        }
+        "output_abort" => {
+            fields(&["type", "operation_id", "output_id", "reason"], &[])
+                && op("operation_id")
+                && number("output_id", 1)
+                && text("reason")
+        }
+        "input_aborted" => {
+            fields(&["type", "operation_id", "utterance_id", "reason"], &[])
+                && op("operation_id")
+                && number("utterance_id", 1)
+                && text("reason")
+        }
+        "transcript" | "heartbeat" => true,
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err("invalid server frame")
     }
 }
