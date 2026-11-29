@@ -500,6 +500,10 @@ struct SpeechPipelineStageOutputs {
     speech_handle: Arc<SpeechHandle>,
     intent_catalog: Arc<IntentCatalog>,
     grammar_manager: Arc<GrammarManager>,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    local_start: Option<crate::ptt::event_loop::LocalStartRecognizer>,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    direct_fallback: Option<mpsc::Receiver<FallbackRequest>>,
 }
 
 #[derive(Default)]
@@ -905,6 +909,10 @@ impl HeadlessResources {
 pub struct RuntimeWiring {
     #[cfg(all(windows, feature = "audio-hardware"))]
     direct_inputs: Option<crate::application::DirectInputs>,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    local_start: Mutex<Option<crate::ptt::event_loop::LocalStartRecognizer>>,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    direct_fallback: Mutex<Option<mpsc::Receiver<FallbackRequest>>>,
     pub(crate) runtime_instance_id: String,
     #[cfg(any(target_os = "macos", windows))]
     pub(crate) observation: Arc<crate::application::integration::observation::Activity>,
@@ -1209,6 +1217,10 @@ impl RuntimeWiring {
             world_model: bootstrap.world_model,
             rio_connected: bootstrap.rio_connected,
             speech_handle: speech_pipeline.speech_handle,
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            local_start: Mutex::new(speech_pipeline.local_start),
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            direct_fallback: Mutex::new(speech_pipeline.direct_fallback),
             intent_catalog: speech_pipeline.intent_catalog,
             session_owner: Arc::new(Mutex::new(SessionOwner::Idle)),
             session_dir,
@@ -1438,7 +1450,7 @@ impl RuntimeWiring {
         let tokens = GrammarTokens::load(intent_dir)?;
         let recipient_resolver = RecipientResolver::load(intent_dir)?;
         let grammar_manager = Arc::new(GrammarManager::from_catalog_with_tokens(&catalog, tokens));
-        let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(32);
+        let (fallback_tx, fallback_rx) = mpsc::channel::<FallbackRequest>(32);
         #[cfg(all(test, windows, feature = "audio-hardware"))]
         let test_controls = resources
             .direct_inputs
@@ -1468,22 +1480,23 @@ impl RuntimeWiring {
             .direct_inputs
             .as_ref()
             .is_some_and(|inputs| inputs.selected());
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        let direct_fallback = if direct_selected {
+            Some(fallback_rx)
+        } else {
+            spawn_service(
+                rt,
+                &mut resources.services,
+                run_fallback_requests(fallback_rx, fallback_sender, headless),
+            );
+            None
+        };
         #[cfg(not(all(windows, feature = "audio-hardware")))]
-        let direct_selected = false;
-        spawn_service(rt, &mut resources.services, async move {
-            if direct_selected {
-                while fallback_rx.recv().await.is_some() {
-                    #[cfg(all(test, windows, feature = "audio-hardware"))]
-                    if let Some(controls) = &test_controls {
-                        let _ = controls
-                            .observed
-                            .send(serde_json::json!({"test_fallback_discarded":true}));
-                    }
-                }
-            } else {
-                run_fallback_requests(fallback_rx, fallback_sender, headless).await;
-            }
-        });
+        spawn_service(
+            rt,
+            &mut resources.services,
+            run_fallback_requests(fallback_rx, fallback_sender, headless),
+        );
 
         let compatibility_settings;
         let saved_settings = match settings {
@@ -1518,6 +1531,14 @@ impl RuntimeWiring {
             .as_ref()
             .and_then(|fixture| fixture.backend.lock().take())
             .unwrap_or(backend);
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        let (backend, local_start) = if direct_selected {
+            let (backend, start) =
+                crate::ptt::event_loop::LocalStartRecognizer::share(backend, confidence_threshold);
+            (backend, Some(start))
+        } else {
+            (backend, None)
+        };
         let orchestrator = RecognitionOrchestrator::with_resolver(
             catalog,
             backend,
@@ -1569,6 +1590,10 @@ impl RuntimeWiring {
             speech_handle,
             intent_catalog,
             grammar_manager,
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            local_start,
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            direct_fallback,
         })
     }
 
@@ -2011,6 +2036,8 @@ impl RuntimeWiring {
                 .as_ref()
                 .filter(|inputs| inputs.selected())
             {
+                let local_start = self.local_start.lock().take();
+                let fallback = self.direct_fallback.lock().take();
                 let direct =
                     self.audio_capture
                         .install_direct_input()
@@ -2025,6 +2052,8 @@ impl RuntimeWiring {
                                 sink: self.mixer_handle.clone(),
                                 admission: audio.admission(),
                                 capture: self.audio_capture.clone(),
+                                local_start,
+                                fallback,
                                 #[cfg(test)]
                                 controls: inputs.controls.clone(),
                             })
@@ -3812,6 +3841,10 @@ mod tests {
         RuntimeWiring {
             #[cfg(all(windows, feature = "audio-hardware"))]
             direct_inputs: None,
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            local_start: Mutex::new(None),
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            direct_fallback: Mutex::new(None),
             runtime_instance_id,
             #[cfg(any(target_os = "macos", windows))]
             observation: Arc::new(Default::default()),

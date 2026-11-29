@@ -4,9 +4,7 @@ use crate::audio::capture::{TaggedBatch, TaggedDrain, TaggedProducer};
 use crate::ptt::handler::{TestEdge, TestPressSnapshot};
 use crate::ptt::{PttHandler, PttTxSlot};
 use crate::runtime::rio_v3_attachment::{Attachment, Framed, Press};
-use kiki_speech::{
-    AudioChunk, RecipientClass, RecognitionOutcome, RecognizerBackend, SessionConfig,
-};
+use kiki_speech::{RecognitionOutcome, RecognizerBackend};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -1351,41 +1349,10 @@ pub(super) async fn idle_start(
     let Some(samples) = samples.filter(|pcm| !pcm.is_empty()) else {
         return false;
     };
-    let samples_16k = kiki_speech::resampler::resample_24k_to_16k(&samples);
-    let mut vad = kiki_speech::vad::VadState::new(4.0, 3);
-    if !samples_16k
-        .chunks(320)
-        .any(|chunk| !vad.process(chunk).is_silence)
-    {
-        return false;
-    }
-    let Ok(session) = backend
-        .start_session(SessionConfig {
-            grammar_id: RecipientClass::Jester,
-            session_id: format!("fixture-start-{}", press.id),
-            grammar_json: "[\"start conversation\",\"[unk]\"]".into(),
-        })
+    if !super::local_start::recognize(backend, press.id, &samples)
         .await
-    else {
-        return false;
-    };
-    let chunk = AudioChunk {
-        samples: samples_16k,
-        timestamp_ms: 0,
-    };
-    if backend.push_audio(&session, &chunk).is_err() {
-        let _ = backend.end_session(session).await;
-        return false;
-    }
-    let Ok(RecognitionOutcome::Intent {
-        raw_text,
-        confidence: actual,
-        ..
-    }) = backend.end_session(session).await
-    else {
-        return false;
-    };
-    if raw_text != "start conversation" || !actual.is_finite() || actual < confidence {
+        .is_some_and(|result| result.accepted(confidence))
+    {
         return false;
     }
     attachment.start();

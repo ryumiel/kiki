@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
+use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,12 +13,16 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::audio::capture::direct_input::{Epochs, Packet};
 use crate::audio::capture::AudioResampler;
 use crate::audio::{AudioCapture, DesktopAdmission};
-use crate::runtime::rio_v3_attachment::{validate_server, Attachment, Framed, Press};
+use crate::runtime::rio_v3_attachment::{
+    validate_server, Attachment, Framed, Press, MAX_UTTERANCE_SAMPLES,
+};
 use crate::runtime::AudioPlaybackSink;
 use crate::SessionOwner;
 use kiki_speech::actor::SessionCancellation;
+use kiki_speech::{FallbackRequest, RecipientClass};
 
 use super::super::handler::{DirectEdge, PttHandler};
+use super::local_start::LocalStartRecognizer;
 use super::release::emit_session_end;
 use super::session::{abort_all_session_tasks, mark_released, try_mark_timeout};
 use super::{
@@ -31,6 +37,8 @@ pub(crate) struct DirectDesktopInput {
     pub(crate) sink: Arc<dyn AudioPlaybackSink>,
     pub(crate) admission: Arc<DesktopAdmission>,
     pub(crate) capture: Arc<AudioCapture>,
+    pub(crate) local_start: Option<LocalStartRecognizer>,
+    pub(crate) fallback: Option<mpsc::Receiver<FallbackRequest>>,
     #[cfg(test)]
     pub(crate) controls: Option<Arc<DirectTestControls>>,
 }
@@ -131,14 +139,79 @@ async fn run_selected(
     let events = ctx.ptt_handler.get_event_rx();
     let mut local = None;
     let mut local_capture_allowed = true;
+    let mut idle_capture = None::<LocalCapture>;
+    let mut radio_captures = VecDeque::<RadioCapture>::new();
+    let mut start_recognition = None::<PendingStartRecognition>;
     let mut format = None;
     let mut deferred = None::<Deferred>;
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     loop {
+        if let Some(requests) = &mut input.fallback {
+            while let Ok(request) = requests.try_recv() {
+                associate_fallback(
+                    &mut radio_captures,
+                    request,
+                    #[cfg(test)]
+                    input.controls.as_deref(),
+                );
+            }
+        }
+        radio_captures.retain(|radio| {
+            let epoch = radio.capture.tagged.epoch;
+            !input.epochs.faulted(epoch)
+                && !radio.capture.tagged.timed_out()
+                && peer.as_ref().is_some_and(|peer| {
+                    peer.attachment.operation() == Some(radio.operation.as_str())
+                        && peer.attachment.generation() == radio.generation
+                })
+        });
+        if input.edges.is_empty() {
+            while let Some(index) = radio_captures
+                .iter()
+                .position(|radio| radio.capture.tagged.ready())
+            {
+                let radio = radio_captures.remove(index).expect("ready radio capture");
+                if let (Some(class), Some(peer)) = (radio.fallback_class, &mut peer) {
+                    let press = Press {
+                        control: radio.control,
+                        edge: radio.capture.tagged.epoch,
+                        generation: radio.generation,
+                        operation: radio.operation,
+                        context: json!({"recipient_class":class.to_string()}),
+                    };
+                    peer.offer_fallback(&input.epochs, press, &radio.capture.pcm);
+                }
+            }
+        }
+        if let Some(capture) = &idle_capture {
+            let epoch = capture.tagged.epoch;
+            if capture.tagged.timed_out() {
+                input.epochs.publish_retirement(epoch);
+            }
+            if input.epochs.faulted(epoch)
+                || !peer
+                    .as_ref()
+                    .is_some_and(|peer| peer.accepts_idle_epoch(epoch))
+                || epoch != ctx.ptt_handler.latest_direct_epoch()
+            {
+                idle_capture = None;
+            } else if capture.tagged.ready() && start_recognition.is_none() {
+                let capture = idle_capture.take().expect("ready local start capture");
+                if let (Some(recognizer), Some(peer)) = (&input.local_start, &peer) {
+                    let recognizer = recognizer.clone();
+                    let generation = peer.attachment.generation();
+                    start_recognition = Some(Box::pin(async move {
+                        let matched = recognizer.matches(epoch, &capture.pcm).await;
+                        (epoch, generation, matched)
+                    }));
+                }
+            }
+        }
         if let Some((epoch, slot)) = local.filter(|(epoch, _)| input.epochs.faulted(*epoch)) {
             local = None;
             if slot != PttTxSlot::TX4 {
                 local_capture_allowed = retire_local_radio(ctx, state, &input, epoch).await;
+                input.capture.select_local_radio_epoch(None);
             } else {
                 state.stop_local_capture().await;
                 let _ = ctx.audio_capture.on_ptt_release();
@@ -245,6 +318,10 @@ async fn run_selected(
                     connection.operation_floor = ctx.ptt_handler.latest_direct_epoch();
                     connection
                 });
+                #[cfg(test)]
+                if let Some(controls) = &input.controls {
+                    let _ = controls.observed.send(json!({"test_peer_ready":peer.is_some()}));
+                }
             }
             edge = input.edges.recv(), if edges_ready => {
                 let Some(edge) = edge else { break; };
@@ -264,6 +341,9 @@ async fn run_selected(
                         }
                     }
                 } else if edge.release || edge.forced {
+                    if let Some(capture) = idle_capture.as_mut().filter(|capture| capture.tagged.epoch == edge.id) {
+                        capture.tagged.released = Some(tokio::time::Instant::now());
+                    }
                     if let Some(peer) = &mut peer {
                         peer.edge(&edge);
                     }
@@ -275,14 +355,64 @@ async fn run_selected(
                         if edge.slot != PttTxSlot::TX4 && (edge.forced || input.epochs.faulted(edge.id)) {
                             local_capture_allowed = retire_local_radio(ctx, state, &input, edge.id).await;
                         } else {
+                            if let Some(radio) = radio_captures.iter_mut().find(|radio| radio.capture.tagged.epoch == edge.id) {
+                                radio.capture.tagged.released = Some(tokio::time::Instant::now());
+                            }
                             dispatch_event(ctx, dispatcher, PttEvent::Released(edge.slot), state, None).await;
+                        }
+                        input.capture.select_local_radio_epoch(None);
+                    }
+                } else if edge.slot == PttTxSlot::TX4 && peer.is_some() {
+                    if local_capture_allowed
+                        && input.local_start.is_some()
+                        && peer.as_ref().is_some_and(|peer| peer.accepts_idle_epoch(edge.id))
+                        && !input.epochs.faulted(edge.id)
+                        && ctx.audio_capture.allows_capture()
+                        && matches!(*ctx.session_owner.lock(), SessionOwner::Idle)
+                        && (ctx.audio_capture.is_running() || ctx.audio_capture.start(None).is_ok())
+                    {
+                        if let Some(producer) = input.epochs.current_producer() {
+                            idle_capture = Some(LocalCapture {
+                                tagged: TaggedCapture::new(edge.id, producer),
+                                pcm: Vec::new(),
+                            });
                         }
                     }
                 } else if local_capture_allowed && !input.epochs.faulted(edge.id) {
+                    if edge.slot != PttTxSlot::TX4 {
+                        input.capture.select_local_radio_epoch(Some(edge.id));
+                        if let Some(cutoff) = input.capture.request_local_cutoff() {
+                            if !matches!(tokio::time::timeout(Duration::from_secs(1), cutoff).await, Ok(Ok(()))) {
+                                local_capture_allowed = false;
+                                continue;
+                            }
+                        }
+                    }
                     local = Some((edge.id, edge.slot));
                     state.partial_epoch = Some((input.epochs.clone(), edge.id));
                     dispatch_event(ctx, dispatcher, PttEvent::Pressed(edge.slot), state, None).await;
                     state.partial_epoch = None;
+                    if edge.slot != PttTxSlot::TX4 && radio_captures.len() < 2 {
+                        if let (Some(session), Some(peer), Some(producer)) = (
+                            &state.active_session,
+                            peer.as_ref().filter(|peer| peer.accepts_epoch(edge.id)),
+                            input.epochs.current_producer(),
+                        ) {
+                            if let Some(operation) = peer.attachment.operation() {
+                                radio_captures.push_back(RadioCapture {
+                                    capture: LocalCapture {
+                                        tagged: TaggedCapture::new(edge.id, producer),
+                                        pcm: Vec::new(),
+                                    },
+                                    session: session.session_state.session_id.clone(),
+                                    operation: operation.to_owned(),
+                                    generation: peer.attachment.generation(),
+                                    control: format!("{:?}", edge.button),
+                                    fallback_class: None,
+                                });
+                            }
+                        }
+                    }
                 }
                 #[cfg(test)]
                 if let Some(controls) = &input.controls {
@@ -304,6 +434,14 @@ async fn run_selected(
                 };
                 if let Packet::Format { producer, rate, channels } = packet {
                     format = (rate != 0 && channels != 0).then_some((producer, rate, channels));
+                } else if let Some(capture) = idle_capture.as_mut().filter(|capture| packet.epoch() == Some(capture.tagged.epoch)) {
+                    if !capture.consume(packet, format) {
+                        input.epochs.publish_retirement(capture.tagged.epoch);
+                    }
+                } else if let Some(index) = radio_captures.iter().position(|radio| packet.epoch() == Some(radio.capture.tagged.epoch)) {
+                    if !radio_captures[index].capture.consume(packet, format) {
+                        radio_captures.remove(index);
+                    }
                 } else if let Some(pending) = deferred.as_mut().filter(|pending| packet.epoch() == Some(pending.press.id)) {
                     if pending.packets.len() == 128 {
                         let id = pending.press.id;
@@ -317,6 +455,36 @@ async fn run_selected(
                 #[cfg(test)]
                 if let (Some(epoch), Some(controls)) = (finished_epoch, &input.controls) {
                     let _ = controls.observed.send(json!({"test_finished_epoch":epoch}));
+                }
+            }
+            request = async {
+                match &mut input.fallback {
+                    Some(requests) => requests.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(request) = request {
+                    associate_fallback(&mut radio_captures, request, #[cfg(test)] input.controls.as_deref());
+                } else {
+                    input.fallback = None;
+                }
+            }
+            (epoch, generation, matched) = async {
+                start_recognition.as_mut().expect("pending local recognition").await
+            }, if start_recognition.is_some() => {
+                start_recognition = None;
+                if matched {
+                    if let Some(peer) = peer.as_mut().filter(|peer| {
+                        peer.attachment.generation() == generation && peer.accepts_idle_epoch(epoch)
+                    }) {
+                        ctx.ptt_handler.publish_local_start(epoch, || peer.attachment.start());
+                    }
+                }
+                #[cfg(test)]
+                if let Some(controls) = &input.controls {
+                    let _ = controls.observed.send(json!({
+                        "test_local_start_epoch": epoch, "test_local_start_matched": matched,
+                    }));
                 }
             }
             step = async {
@@ -465,12 +633,147 @@ struct PartialWrite {
 
 struct Capture {
     press: Press,
+    tagged: TaggedCapture,
+}
+
+struct TaggedCapture {
+    epoch: u64,
     producer: u64,
     released: Option<tokio::time::Instant>,
     finished: bool,
     drain: Option<Pcm>,
 }
 
+impl TaggedCapture {
+    fn new(epoch: u64, producer: u64) -> Self {
+        Self {
+            epoch,
+            producer,
+            released: None,
+            finished: false,
+            drain: None,
+        }
+    }
+
+    fn ready(&self) -> bool {
+        self.finished && self.released.is_some()
+    }
+
+    fn timed_out(&self) -> bool {
+        !self.finished
+            && self
+                .released
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(1))
+    }
+
+    fn consume(
+        &mut self,
+        packet: Packet,
+        format: Option<(u64, u32, u16)>,
+        mut emit_pcm: impl FnMut(&[i16]) -> bool,
+    ) -> bool {
+        match packet {
+            Packet::Boundary(_) if self.drain.is_none() && !self.finished => {
+                self.drain = format
+                    .filter(|(producer, _, _)| *producer == self.producer)
+                    .and_then(|(_, rate, channels)| {
+                        AudioResampler::new(rate, channels, 24_000)
+                            .ok()
+                            .map(|resampler| Pcm {
+                                channels: channels as usize,
+                                sequence: 0,
+                                resampler,
+                                raw: Vec::new(),
+                                has_samples: false,
+                            })
+                    });
+                self.drain.is_some()
+            }
+            Packet::Samples {
+                sequence,
+                count,
+                samples,
+                ..
+            } if !self.finished => self.drain.as_mut().is_some_and(|pcm| {
+                if sequence != pcm.sequence || count == 0 || count > samples.len() {
+                    return false;
+                }
+                pcm.sequence += 1;
+                pcm.raw.extend_from_slice(&samples[..count]);
+                let block = pcm.channels * 480;
+                let complete = pcm.raw.len() / block * block;
+                let samples = pcm.resampler.process_samples(&pcm.raw[..complete]);
+                pcm.raw.drain(..complete);
+                pcm.has_samples |= !samples.is_empty();
+                emit_pcm(&samples)
+            }),
+            Packet::Finished { packets, .. } if !self.finished => {
+                self.finished = self.drain.as_mut().is_some_and(|pcm| {
+                    if pcm.sequence != packets {
+                        return false;
+                    }
+                    let Some(tail) = pcm.resampler.process_tail(std::mem::take(&mut pcm.raw))
+                    else {
+                        return false;
+                    };
+                    emit_pcm(&tail) && (pcm.has_samples || !tail.is_empty())
+                });
+                self.finished
+            }
+            _ => false,
+        }
+    }
+}
+
+struct LocalCapture {
+    tagged: TaggedCapture,
+    pcm: Vec<i16>,
+}
+
+impl LocalCapture {
+    fn consume(&mut self, packet: Packet, format: Option<(u64, u32, u16)>) -> bool {
+        let pcm = &mut self.pcm;
+        self.tagged.consume(packet, format, |samples| {
+            if pcm.len().saturating_add(samples.len()) > MAX_UTTERANCE_SAMPLES {
+                return false;
+            }
+            pcm.extend_from_slice(samples);
+            true
+        })
+    }
+}
+
+struct RadioCapture {
+    capture: LocalCapture,
+    session: String,
+    generation: u64,
+    operation: String,
+    control: String,
+    fallback_class: Option<RecipientClass>,
+}
+
+fn associate_fallback(
+    radios: &mut VecDeque<RadioCapture>,
+    request: FallbackRequest,
+    #[cfg(test)] controls: Option<&DirectTestControls>,
+) {
+    if let Some(radio) = radios.iter_mut().find(|radio| {
+        radio.session == request.context.session_id
+            && radio.capture.tagged.released.is_some()
+            && radio.fallback_class.is_none()
+    }) {
+        radio.fallback_class = Some(request.context.recipient_class);
+    } else {
+        #[cfg(test)]
+        if let Some(controls) = controls {
+            let _ = controls
+                .observed
+                .send(json!({"test_fallback_discarded":true}));
+        }
+    }
+}
+
+type PendingStartRecognition = Pin<Box<dyn Future<Output = (u64, u64, bool)> + Send>>;
 struct Pcm {
     channels: usize,
     sequence: u64,
@@ -503,6 +806,36 @@ impl Peer {
         self.attachment.operation().is_some() && epoch > self.operation_floor
     }
 
+    fn accepts_idle_epoch(&self, epoch: u64) -> bool {
+        !self.closed && self.attachment.accepts_start() && epoch > self.operation_floor
+    }
+
+    fn offer_fallback(&mut self, epochs: &Epochs, press: Press, pcm: &[i16]) {
+        if self.closed
+            || self.lease.is_some()
+            || self.capture.is_some()
+            || epochs.faulted(press.edge)
+            || !self.attachment.press(press.clone())
+        {
+            return;
+        }
+        if !self.attachment.pending_admission() {
+            self.attachment.cancel(&press);
+            return;
+        }
+        let Some((operation, utterance)) = self.attachment.pending_identity() else {
+            return;
+        };
+        self.attachment.capture(&press, pcm);
+        self.attachment.release(&press);
+        self.lease = Some(Lease {
+            operation,
+            utterance,
+            epochs: vec![press.edge],
+            last_press: press,
+        });
+    }
+
     fn can_begin(&self) -> bool {
         !self.closed
             && self.capture.is_none()
@@ -524,7 +857,7 @@ impl Peer {
     fn matches_repress(&self, pending: &Deferred) -> bool {
         self.attachment.pending_admission()
             && self.capture.as_ref().is_some_and(|capture| {
-                capture.released.is_some()
+                capture.tagged.released.is_some()
                     && capture.press.operation == pending.operation
                     && capture.press.control == format!("{:?}", pending.press.button)
             })
@@ -632,16 +965,13 @@ impl Peer {
         lease.last_press = press.clone();
         self.capture = Some(Capture {
             press,
-            producer,
-            released: None,
-            finished: false,
-            drain: None,
+            tagged: TaggedCapture::new(edge.id, producer),
         });
     }
 
     fn edge(&mut self, edge: &DirectEdge) {
         if let Some(capture) = self.capture.as_mut().filter(|c| c.press.edge == edge.id) {
-            capture.released = Some(tokio::time::Instant::now());
+            capture.tagged.released = Some(tokio::time::Instant::now());
         }
         self.finish();
     }
@@ -653,58 +983,10 @@ impl Peer {
         if packet.epoch() != Some(capture.press.edge) {
             return;
         }
-        let ok = match packet {
-            Packet::Boundary(_) if capture.drain.is_none() && !capture.finished => {
-                capture.drain = format
-                    .filter(|(producer, _, _)| *producer == capture.producer)
-                    .and_then(|(_, rate, channels)| {
-                        AudioResampler::new(rate, channels, 24_000)
-                            .ok()
-                            .map(|resampler| Pcm {
-                                channels: channels as usize,
-                                sequence: 0,
-                                resampler,
-                                raw: Vec::new(),
-                                has_samples: false,
-                            })
-                    });
-                capture.drain.is_some()
-            }
-            Packet::Samples {
-                sequence,
-                count,
-                samples,
-                ..
-            } if !capture.finished => capture.drain.as_mut().is_some_and(|pcm| {
-                if sequence != pcm.sequence || count == 0 || count > samples.len() {
-                    return false;
-                }
-                pcm.sequence += 1;
-                pcm.raw.extend_from_slice(&samples[..count]);
-                let block = pcm.channels * 480;
-                let complete = pcm.raw.len() / block * block;
-                let samples = pcm.resampler.process_samples(&pcm.raw[..complete]);
-                pcm.raw.drain(..complete);
-                pcm.has_samples |= !samples.is_empty();
-                self.attachment.capture(&capture.press, &samples);
-                true
-            }),
-            Packet::Finished { packets, .. } if !capture.finished => {
-                capture.finished = capture.drain.as_mut().is_some_and(|pcm| {
-                    if pcm.sequence != packets {
-                        return false;
-                    }
-                    let Some(tail) = pcm.resampler.process_tail(std::mem::take(&mut pcm.raw))
-                    else {
-                        return false;
-                    };
-                    self.attachment.capture(&capture.press, &tail);
-                    pcm.has_samples || !tail.is_empty()
-                });
-                capture.finished
-            }
-            _ => false,
-        };
+        let ok = capture.tagged.consume(packet, format, |samples| {
+            self.attachment.capture(&capture.press, samples);
+            true
+        });
         if !ok {
             epochs.publish_retirement(capture.press.edge);
         } else {
@@ -713,11 +995,7 @@ impl Peer {
     }
 
     fn finish(&mut self) {
-        if self
-            .capture
-            .as_ref()
-            .is_some_and(|c| c.finished && c.released.is_some())
-        {
+        if self.capture.as_ref().is_some_and(|c| c.tagged.ready()) {
             let capture = self.capture.take().expect("finished capture");
             self.attachment.release(&capture.press);
         }
@@ -725,11 +1003,7 @@ impl Peer {
 
     fn reap(&mut self, epochs: &Epochs) -> io::Result<()> {
         if let Some(capture) = &self.capture {
-            if !capture.finished
-                && capture
-                    .released
-                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(1))
-            {
+            if capture.tagged.timed_out() {
                 epochs.publish_retirement(capture.press.edge);
             }
         }

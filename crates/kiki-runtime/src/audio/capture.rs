@@ -554,6 +554,7 @@ struct DirectInput {
 #[derive(Default)]
 struct LegacyCutoff {
     generation: AtomicU64,
+    local_epoch: AtomicU64,
     pending: Mutex<Option<oneshot::Sender<()>>>,
     #[cfg(test)]
     stamp_previous_generation: AtomicBool,
@@ -983,6 +984,16 @@ impl AudioCapture {
             drain.thread().unpark();
         }
         Some(result)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn select_local_radio_epoch(&self, epoch: Option<u64>) {
+        if let Some(direct) = self.direct_input.lock().as_ref() {
+            direct
+                .legacy_cutoff
+                .local_epoch
+                .store(epoch.unwrap_or(0), Ordering::Release);
+        }
     }
 
     #[cfg(all(test, windows))]
@@ -1450,6 +1461,13 @@ impl AudioCapture {
                     }
                     generation
                 });
+                let accept_local = callback_cutoff
+                    .as_ref()
+                    .zip(callback_epochs.as_ref())
+                    .is_none_or(|(cutoff, epochs)| {
+                        let local = cutoff.local_epoch.load(Ordering::Acquire);
+                        local == 0 || local == epochs.desired.load(Ordering::Acquire)
+                    });
                 if !callback_active.load(Ordering::Acquire)
                     || desktop_gate
                         .as_ref()
@@ -1485,15 +1503,17 @@ impl AudioCapture {
                         }
                     }
 
-                    for &sample in data {
-                        if raw_producer
-                            .try_push(RawSample {
-                                generation: legacy_generation,
-                                value: sample,
-                            })
-                            .is_err()
-                        {
-                            spsc_drop_counter.fetch_add(1, Ordering::Relaxed);
+                    if accept_local {
+                        for &sample in data {
+                            if raw_producer
+                                .try_push(RawSample {
+                                    generation: legacy_generation,
+                                    value: sample,
+                                })
+                                .is_err()
+                            {
+                                spsc_drop_counter.fetch_add(1, Ordering::Relaxed);
+                            }
                         }
                     }
 

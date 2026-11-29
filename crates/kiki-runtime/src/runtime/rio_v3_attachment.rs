@@ -97,7 +97,7 @@ mod tests {
 
 use serde_json::{json, Value};
 
-const MAX_UTTERANCE_SAMPLES: usize = 480_000;
+pub(crate) const MAX_UTTERANCE_SAMPLES: usize = 480_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Press {
@@ -159,7 +159,7 @@ impl Attachment {
     pub(crate) fn generation(&self) -> u64 {
         self.generation
     }
-    #[cfg(all(test, feature = "audio-hardware"))]
+    #[cfg(all(feature = "audio-hardware", any(windows, test)))]
     pub(crate) fn accepts_start(&self) -> bool {
         self.operation.is_none() && !self.starting && !self.ending
     }
@@ -217,11 +217,11 @@ impl Attachment {
         self.next_request += 1;
         id
     }
-    #[cfg(test)]
+    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
     pub(crate) fn start(&mut self) {
         self.start_with_prompts(None);
     }
-    #[cfg(test)]
+    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
     pub(super) fn start_with_prompts(&mut self, prompts: Option<Value>) -> bool {
         if self.operation.is_some() || self.starting || self.ending {
             return false;

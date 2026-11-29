@@ -5,6 +5,8 @@ pub(super) mod context;
 #[cfg(all(windows, feature = "audio-hardware"))]
 mod direct;
 mod feedback;
+#[cfg(all(feature = "audio-hardware", any(windows, test)))]
+mod local_start;
 mod press;
 mod release;
 mod session;
@@ -13,6 +15,8 @@ mod tasks;
 pub(crate) use direct::{run_selected_desktop_ptt_event_loop, DirectDesktopInput};
 #[cfg(all(test, windows, feature = "audio-hardware"))]
 pub(crate) use direct::{DirectTestCommand, DirectTestControls, LocalCancelTestControls};
+#[cfg(all(windows, feature = "audio-hardware"))]
+pub(crate) use local_start::LocalStartRecognizer;
 #[cfg(all(test, windows, feature = "audio-hardware"))]
 pub(crate) use tasks::PartialBarrier;
 #[cfg(all(test, windows, feature = "audio-hardware"))]

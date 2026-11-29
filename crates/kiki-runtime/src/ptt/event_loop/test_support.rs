@@ -456,11 +456,23 @@ impl RecognizerBackend for FailableStubBackend {
     }
 }
 
+#[cfg(all(windows, feature = "audio-hardware"))]
+type RecognitionEndGate = Arc<
+    parking_lot::Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
+>;
+
 pub(crate) struct IntentReturningBackend {
     next_handle: std::sync::atomic::AtomicU64,
     outcome: Arc<std::sync::Mutex<RecognitionOutcome>>,
     observed_audio: Option<tokio::sync::mpsc::UnboundedSender<Vec<i16>>>,
     partial: String,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    end_gate: RecognitionEndGate,
 }
 
 impl IntentReturningBackend {
@@ -470,6 +482,8 @@ impl IntentReturningBackend {
             outcome: Arc::new(std::sync::Mutex::new(outcome)),
             observed_audio: None,
             partial: String::new(),
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            end_gate: Arc::default(),
         }
     }
     pub(crate) fn outcome_handle(&self) -> Arc<std::sync::Mutex<RecognitionOutcome>> {
@@ -489,6 +503,11 @@ impl IntentReturningBackend {
     pub(crate) fn with_partial(mut self, partial: &str) -> Self {
         self.partial = partial.to_owned();
         self
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn end_gate(&self) -> RecognitionEndGate {
+        self.end_gate.clone()
     }
 }
 
@@ -523,6 +542,14 @@ impl RecognizerBackend for IntentReturningBackend {
         &self,
         _session: SessionHandle,
     ) -> Result<RecognitionOutcome, SpeechError> {
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        {
+            let gate = self.end_gate.lock().take();
+            if let Some((entered, resume)) = gate {
+                let _ = entered.send(());
+                let _ = resume.await;
+            }
+        }
         Ok(self
             .outcome
             .lock()

@@ -473,7 +473,10 @@ pub(crate) mod windows_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn guarded_integration_direct_tx4_round_trips_through_keyless_rio() {
         use crate::application::{DirectInputs, HeadlessRetirement, HeadlessStartup};
-        use crate::ptt::event_loop::{start_keyless_peer, DirectTestCommand, DirectTestControls};
+        use crate::ptt::event_loop::{
+            start_keyless_peer, DirectTestCommand, DirectTestControls, IntentReturningBackend,
+            LocalCancelTestControls,
+        };
         use std::time::Duration;
         use tokio::sync::{mpsc, Mutex};
         use tokio::time::timeout;
@@ -502,7 +505,22 @@ pub(crate) mod windows_tests {
                         fallback_requests: parking_lot::Mutex::new(None),
                         fallback_url: format!("ws://{endpoint}/"),
                         bridge_url: None,
-                        local_cancel: None,
+                        local_cancel: Some(Arc::new(LocalCancelTestControls {
+                            backend: parking_lot::Mutex::new(Some(Box::new(
+                                IntentReturningBackend::new(
+                                    kiki_speech::RecognitionOutcome::Intent {
+                                        id: "start conversation".into(),
+                                        confidence: 1.0,
+                                        raw_text: "start conversation".into(),
+                                    },
+                                ),
+                            ))),
+                            session_timeout: WAIT,
+                            allow_timeout_watcher: tokio::sync::watch::channel(true).1,
+                            before_edge: parking_lot::Mutex::new(None),
+                            before_partial: parking_lot::Mutex::new(None),
+                            cutoff_outcome: parking_lot::Mutex::new(None),
+                        })),
                     })),
                 }),
             )
@@ -516,7 +534,15 @@ pub(crate) mod windows_tests {
             .unwrap();
         let handler = &wiring.ptt_handler;
         let button = bind_direct_tx4(handler);
-        commands.send(DirectTestCommand::Start).await.unwrap();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_peer_ready"] != true {}
+        })
+        .await
+        .unwrap();
+        handler.on_joystick_button_down(&button).unwrap();
+        samples(&[0.25; 4_800]);
+        handler.on_joystick_button_up(&button);
+        samples(&[]);
         let operation = timeout(WAIT, async {
             loop {
                 let message = observations.recv().await.unwrap();
@@ -1035,6 +1061,376 @@ pub(crate) mod windows_tests {
         while let Ok(message) = observations.try_recv() {
             assert_ne!(message["test_fallback_discarded"], true);
         }
+        assert_eq!(app.quit().wait().await, HeadlessRetirement::Complete);
+        assert!(host.retire().await);
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guarded_integration_routes_local_start_and_radio_on_the_selected_peer() {
+        use crate::application::{DirectInputs, HeadlessRetirement, HeadlessStartup};
+        use crate::ptt::event_loop::{
+            setup_jester_world, DirectTestControls, IntentReturningBackend, LocalCancelTestControls,
+        };
+        use crate::ptt::{JoystickButton, PttBinding, PttTxSlot};
+        use crate::runtime::rio_v3_attachment::{decode_pcm, Framed};
+        use crate::ux_events::CollectingEventSink;
+        use kiki_speech::RecognitionOutcome;
+        use serde_json::{json, Value};
+        use std::time::Duration;
+        use tokio::net::TcpListener;
+        use tokio::sync::{mpsc, oneshot, watch};
+        use tokio::time::{sleep, timeout};
+
+        const WAIT: Duration = Duration::from_secs(12);
+        const QUIET: Duration = Duration::from_millis(100);
+        const OPERATION: &str = "0123456789abcdef0123456789abcdef";
+
+        async fn observe(
+            observations: &mut mpsc::UnboundedReceiver<Value>,
+            predicate: impl Fn(&Value) -> bool,
+        ) -> Value {
+            timeout(WAIT, async {
+                loop {
+                    let message = observations.recv().await.unwrap();
+                    if predicate(&message) {
+                        return message;
+                    }
+                }
+            })
+            .await
+            .unwrap()
+        }
+
+        async fn next(peer: &mut Framed) -> Value {
+            timeout(WAIT, peer.read()).await.unwrap().unwrap()
+        }
+
+        async fn direct_result(peer: &mut Framed, id: u32, expected: &[i16]) {
+            let mut pcm = Vec::new();
+            loop {
+                let frame = next(peer).await;
+                assert_eq!(frame["utterance_id"], id);
+                match frame["type"].as_str() {
+                    Some("input_audio") => {
+                        assert_eq!(frame["start_sample"], pcm.len());
+                        pcm.extend(decode_pcm(frame["pcm_base64"].as_str().unwrap()).unwrap());
+                    }
+                    Some("utterance_end") => {
+                        assert_eq!(frame["final_samples"], expected.len());
+                        assert_eq!(pcm, expected);
+                        return;
+                    }
+                    _ => panic!("unexpected media frame: {frame:?}"),
+                }
+            }
+        }
+
+        let (_temp, host) = direct_runtime_host().await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let legacy_bridge = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let legacy_fallback = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let (_commands, commands) = mpsc::channel(1);
+        let (observed, mut observations) = mpsc::unbounded_channel();
+        let (_allow, allowed) = watch::channel(true);
+        let (allow_packets, packets_allowed) = watch::channel(true);
+        let (heard, mut heard_rx) = mpsc::unbounded_channel();
+        let unknown = RecognitionOutcome::Unknown {
+            raw_text: "[unk]".into(),
+        };
+        let backend = IntentReturningBackend::new(unknown.clone()).observe_audio(heard);
+        let outcome = backend.outcome_handle();
+        let end_gate = backend.end_gate();
+        let sink = Arc::new(CollectingEventSink::new());
+        let app = host
+            .start_inner(
+                sink.clone(),
+                Arc::new(crate::event_bus::LoggingEventBus),
+                Some(DirectInputs {
+                    endpoint: Some(endpoint),
+                    controls: Some(Arc::new(DirectTestControls {
+                        commands: tokio::sync::Mutex::new(commands),
+                        observed,
+                        allow_edges: allowed.clone(),
+                        allow_packets: packets_allowed,
+                        allow_admission: allowed.clone(),
+                        allow_media: allowed.clone(),
+                        fallback_requests: parking_lot::Mutex::new(None),
+                        fallback_url: format!("ws://{}/", legacy_fallback.local_addr().unwrap()),
+                        bridge_url: Some(format!("ws://{}/", legacy_bridge.local_addr().unwrap())),
+                        local_cancel: Some(Arc::new(LocalCancelTestControls {
+                            backend: parking_lot::Mutex::new(Some(Box::new(backend))),
+                            session_timeout: WAIT,
+                            allow_timeout_watcher: allowed,
+                            before_edge: parking_lot::Mutex::new(None),
+                            before_partial: parking_lot::Mutex::new(None),
+                            cutoff_outcome: parking_lot::Mutex::new(None),
+                        })),
+                    })),
+                }),
+            )
+            .unwrap();
+        assert!(matches!(
+            timeout(WAIT, app.startup()).await.unwrap(),
+            HeadlessStartup::Ready
+        ));
+        let (socket, _) = timeout(WAIT, listener.accept()).await.unwrap().unwrap();
+        let mut peer = Framed::from_stream(socket);
+        let hello = next(&mut peer).await;
+        peer.send(
+            &json!({"type":"hello_reply","request_id":hello["request_id"],
+            "version":3,"result":"ok","mode":"general","reason":"version_accepted"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(next(&mut peer).await["type"], "media_ready");
+        peer.send(&json!({"type":"reply","request_id":2,"result":"ok",
+            "operation_id":null,"reason":"media_updated"}))
+            .await
+            .unwrap();
+        peer.send(
+            &json!({"type":"status","provider":"ready","core":"not_applicable",
+            "operation_id":null,"input_active":false,"output_active":false,
+            "reason":"local_routing_idle","mode":"general"}),
+        )
+        .await
+        .unwrap();
+        observe(&mut observations, |message| {
+            message["reason"] == "local_routing_idle"
+        })
+        .await;
+        let wiring = app.wiring().unwrap();
+        setup_jester_world(&wiring.world_model).await;
+        let mut samples = wiring
+            .audio_capture
+            .start_with_direct_test_callback()
+            .unwrap();
+        let handler = &wiring.ptt_handler;
+        let tx4 = bind_direct_tx4(handler);
+        let tx1 = JoystickButton {
+            device_name: "local-routing-radio".into(),
+            button_code: 2,
+            device_uuid: None,
+        };
+        handler.set_binding(
+            PttTxSlot::TX1,
+            Some(PttBinding {
+                button: tx1.clone(),
+                display_name: tx1.device_name.clone(),
+            }),
+        );
+
+        let local_command = RecognitionOutcome::Intent {
+            id: "JESTER.RADAR_TWS".into(),
+            confidence: 1.0,
+            raw_text: "track while scan".into(),
+        };
+        *outcome.lock().unwrap() = local_command.clone();
+        handler.on_joystick_button_down(&tx1).unwrap();
+        let before_start = handler.latest_direct_epoch();
+        observe(&mut observations, |message| {
+            message["test_edge_epoch"] == before_start
+        })
+        .await;
+        samples(&[0.25; 4_800]);
+        timeout(WAIT, heard_rx.recv()).await.unwrap().unwrap();
+        handler.on_joystick_button_up(&tx1);
+        samples(&[]);
+        timeout(WAIT, async {
+            while !sink
+                .events()
+                .iter()
+                .any(|(_, value)| value["kind"] == "tool_dispatched")
+            {
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(timeout(QUIET, peer.read()).await.is_err());
+
+        for (pcm, value, accepted) in [
+            (0.0, unknown.clone(), false),
+            (0.25, unknown.clone(), false),
+            (
+                0.25,
+                RecognitionOutcome::Intent {
+                    id: "start conversation".into(),
+                    confidence: 0.1,
+                    raw_text: "start conversation".into(),
+                },
+                false,
+            ),
+            (
+                0.25,
+                RecognitionOutcome::Intent {
+                    id: "start conversation".into(),
+                    confidence: 1.0,
+                    raw_text: "start conversation".into(),
+                },
+                true,
+            ),
+        ] {
+            *outcome.lock().unwrap() = value;
+            handler.on_joystick_button_down(&tx4).unwrap();
+            let epoch = handler.latest_direct_epoch();
+            observe(&mut observations, |message| {
+                message["test_edge_epoch"] == epoch
+            })
+            .await;
+            samples(&[pcm; 4_800]);
+            handler.on_joystick_button_up(&tx4);
+            samples(&[]);
+            let result = observe(&mut observations, |message| {
+                message["test_local_start_epoch"] == epoch
+            })
+            .await;
+            assert_eq!(result["test_local_start_matched"], accepted);
+            if !accepted {
+                assert!(timeout(QUIET, peer.read()).await.is_err());
+            }
+        }
+        let start = next(&mut peer).await;
+        assert_eq!(start["type"], "start");
+        assert!(
+            timeout(QUIET, peer.read()).await.is_err(),
+            "idle PCM or a duplicate Start escaped"
+        );
+        allow_packets.send_replace(false);
+        observe(&mut observations, |message| {
+            message["test_packets_paused"] == true
+        })
+        .await;
+        handler.on_joystick_button_down(&tx4).unwrap();
+        let old_idle = handler.latest_direct_epoch();
+        observe(&mut observations, |message| {
+            message["test_edge_epoch"] == old_idle
+        })
+        .await;
+        samples(&[-0.5; 960]);
+        handler.on_joystick_button_up(&tx4);
+        samples(&[]);
+        peer.send(
+            &json!({"type":"reply","request_id":start["request_id"],"result":"ok",
+            "operation_id":OPERATION,"reason":"operation_started"}),
+        )
+        .await
+        .unwrap();
+        peer.send(
+            &json!({"type":"status","provider":"ready","core":"not_applicable",
+            "operation_id":OPERATION,"next_utterance_id":1,"input_active":false,
+            "output_active":false,"reason":"local_routing_active","mode":"general"}),
+        )
+        .await
+        .unwrap();
+        observe(&mut observations, |message| {
+            message["reason"] == "local_routing_active"
+        })
+        .await;
+        allow_packets.send_replace(true);
+
+        while heard_rx.try_recv().is_ok() {}
+        *outcome.lock().unwrap() = local_command;
+        let (entered, release_entered) = oneshot::channel();
+        let (resume, release_resume) = oneshot::channel();
+        *end_gate.lock() = Some((entered, release_resume));
+        handler.on_joystick_button_down(&tx1).unwrap();
+        let radio_epoch = handler.latest_direct_epoch();
+        observe(&mut observations, |message| {
+            message["test_edge_epoch"] == radio_epoch
+        })
+        .await;
+        samples(&[0.25; 4_800]);
+        let first_local = timeout(WAIT, heard_rx.recv()).await.unwrap().unwrap();
+        assert!(first_local.iter().any(|sample| *sample > 6_000));
+        handler.on_joystick_button_up(&tx1);
+        timeout(WAIT, release_entered).await.unwrap().unwrap();
+        handler.on_joystick_button_down(&tx4).unwrap();
+        samples(&[0.625; 960]);
+        handler.on_joystick_button_up(&tx4);
+        samples(&[]);
+        resume.send(()).unwrap();
+        let direct = next(&mut peer).await;
+        assert_eq!(direct["type"], "utterance_start");
+        assert_eq!(direct["context"]["ptt_channel"]["channel"], "TX4");
+        assert!(timeout(QUIET, peer.read()).await.is_err());
+        peer.send(
+            &json!({"type":"reply","request_id":direct["request_id"],"result":"ok",
+            "operation_id":OPERATION,"reason":"input_admitted"}),
+        )
+        .await
+        .unwrap();
+        direct_result(&mut peer, 1, &[20479; 960]).await;
+        for sample in std::iter::from_fn(|| heard_rx.try_recv().ok())
+            .flatten()
+            .chain(first_local)
+        {
+            assert!(
+                sample.abs() < 12_000,
+                "TX4 sample leaked to the TX1 recognizer"
+            );
+        }
+        assert_eq!(
+            sink.events()
+                .iter()
+                .filter(|(_, value)| value["kind"] == "tool_dispatched")
+                .count(),
+            2
+        );
+
+        for (id, busy) in [(2, false), (3, true)] {
+            *outcome.lock().unwrap() = unknown.clone();
+            handler.on_joystick_button_down(&tx1).unwrap();
+            let epoch = handler.latest_direct_epoch();
+            observe(&mut observations, |message| {
+                message["test_edge_epoch"] == epoch
+            })
+            .await;
+            samples(&[0.125; 2_400]);
+            samples(&[0.25; 2_400]);
+            timeout(WAIT, async {
+                while heard_rx.recv().await.unwrap().is_empty() {}
+            })
+            .await
+            .unwrap();
+            handler.on_joystick_button_up(&tx1);
+            samples(&[]);
+            let fallback = next(&mut peer).await;
+            assert_eq!(fallback["type"], "utterance_start");
+            assert_eq!(fallback["utterance_id"], id);
+            assert_eq!(fallback["context"]["recipient_class"], "Jester");
+            assert!(
+                timeout(QUIET, peer.read()).await.is_err(),
+                "fallback sent before grant"
+            );
+            let (result, reason) = if busy {
+                ("busy", "fallback_busy")
+            } else {
+                ("ok", "input_admitted")
+            };
+            peer.send(
+                &json!({"type":"reply","request_id":fallback["request_id"],"result":result,
+                "operation_id":OPERATION,"reason":reason}),
+            )
+            .await
+            .unwrap();
+            if !busy {
+                let mut expected = vec![4095; 2_400];
+                expected.extend([8191; 2_400]);
+                direct_result(&mut peer, id, &expected).await;
+            }
+            assert!(
+                timeout(QUIET, peer.read()).await.is_err(),
+                "fallback retried or duplicated"
+            );
+        }
+
+        let (bridge, fallback) = tokio::join!(
+            timeout(QUIET, legacy_bridge.accept()),
+            timeout(QUIET, legacy_fallback.accept())
+        );
+        assert!(bridge.is_err() && fallback.is_err());
         assert_eq!(app.quit().wait().await, HeadlessRetirement::Complete);
         assert!(host.retire().await);
     }
