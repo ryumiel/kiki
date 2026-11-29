@@ -102,8 +102,7 @@ func launchStandalone(ctx context.Context, config lifecycle.Config, command stri
 	if err != nil {
 		return err
 	}
-	childArgs := []string{"_serve", "-listen", config.Listen, "-provider", config.Provider}
-	return lifecycle.Run(ctx, config, command == "start", command == "_serve", executable, childArgs, onReady)
+	return lifecycle.Run(ctx, config, command == "start", command == "_serve", executable, onReady)
 }
 
 func runManagement(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {

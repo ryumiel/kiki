@@ -38,7 +38,7 @@ func TestNativeServiceChild(t *testing.T) {
 	if listen == "" {
 		listen = "127.0.0.1:0"
 	}
-	err = run(ctx, n, Config{Listen: listen, Provider: "deterministic"}, false, true, "", nil, func(string) {})
+	err = run(ctx, n, Config{Listen: listen, Provider: "deterministic"}, false, true, nil, func(string) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,6 +78,12 @@ func assertStops(t *testing.T, ctx context.Context, n native, id string) {
 	}
 }
 
+func spawnNativeTestChild(n native, executable string) func(Config) (<-chan error, error) {
+	return func(Config) (<-chan error, error) {
+		return n.spawn(executable, []string{"-test.run=^TestNativeServiceChild$"})
+	}
+}
+
 func TestNativeStartReuseAndStop(t *testing.T) {
 	n := isolatedNative(t)
 	t.Setenv(childNamespace, n.name)
@@ -88,19 +94,22 @@ func TestNativeStartReuseAndStop(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
 	defer cancel()
 	listen := "127.0.0.1:" + strings.Repeat("0", 260)
-	t.Setenv(childListen, listen)
+	t.Setenv(childListen, "127.0.0.1:00")
 	config := Config{Listen: listen, Provider: "deterministic", ListenExplicit: true}
+	shortConfig := config
+	shortConfig.Listen = "127.0.0.1:00"
+	spawn := spawnNativeTestChild(n, executable)
 	type result struct {
 		address string
 		err     error
 	}
 	gate := make(chan struct{})
 	results := make(chan result, 2)
-	for range 2 {
+	for _, request := range []Config{config, shortConfig} {
 		go func() {
 			<-gate
 			var got result
-			got.err = run(ctx, n, config, true, false, executable, []string{"-test.run=^TestNativeServiceChild$"}, func(address string) { got.address = address })
+			got.err = run(ctx, n, request, true, false, spawn, func(address string) { got.address = address })
 			results <- got
 		}()
 	}
@@ -128,7 +137,7 @@ func TestNativeStartReuseAndStop(t *testing.T) {
 	conflict := config
 	conflict.Listen = "127.0.0.1:1"
 	conflict.ListenExplicit = true
-	if err := run(ctx, n, conflict, true, false, executable, nil, func(string) {}); err == nil {
+	if err := run(ctx, n, conflict, true, false, nil, func(string) {}); err == nil {
 		t.Fatal("conflicting launch reused Rio")
 	}
 
@@ -172,7 +181,7 @@ func TestNativeStartReuseAndStop(t *testing.T) {
 	// Replace the instance while the first connection is awaiting confirmation.
 	err = stop(ctx, n, func(_ context.Context, s Status) (bool, error) {
 		assertStops(t, ctx, n, s.Instance)
-		if err := run(ctx, n, config, true, false, executable, []string{"-test.run=^TestNativeServiceChild$"}, func(string) {}); err != nil {
+		if err := run(ctx, n, config, true, false, spawn, func(string) {}); err != nil {
 			t.Fatal(err)
 		}
 		return true, nil
@@ -187,6 +196,23 @@ func TestNativeStartReuseAndStop(t *testing.T) {
 	assertStops(t, ctx, n, successor.Instance)
 	if _, err := inspect(ctx, n); !errors.Is(err, errAbsent) {
 		t.Fatalf("namespace did not retire: %v", err)
+	}
+}
+
+func TestNativeCanceledStartDoesNotSpawn(t *testing.T) {
+	n := isolatedNative(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	config := Config{Listen: "127.0.0.1:0", Provider: "deterministic"}
+	err := run(ctx, n, config, true, false, func(Config) (<-chan error, error) {
+		t.Fatal("canceled Start attempted to spawn Rio")
+		return nil, nil
+	}, func(string) { t.Fatal("canceled Start reported readiness") })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Start returned %v", err)
+	}
+	if _, err := inspect(t.Context(), n); !errors.Is(err, errAbsent) {
+		t.Fatalf("canceled Start left a management endpoint: %v", err)
 	}
 }
 
@@ -211,7 +237,7 @@ func TestNativeHostCommandChild(t *testing.T) {
 			t.Fatal(err)
 		}
 		config := Config{Listen: "127.0.0.1:0", Provider: "deterministic"}
-		if err := run(ctx, n, config, true, false, executable, []string{"-test.run=^TestNativeServiceChild$"}, func(string) {}); err != nil {
+		if err := run(ctx, n, config, true, false, spawnNativeTestChild(n, executable), func(string) {}); err != nil {
 			t.Fatal(err)
 		}
 		return

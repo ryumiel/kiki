@@ -15,7 +15,10 @@ var errUnsupported = errors.New("managed local Rio requires Windows or a native 
 
 const EnclosingJobExitCode = 3
 
-func Run(ctx context.Context, config Config, detached, child bool, executable string, args []string, onReady func(string)) error {
+func Run(ctx context.Context, config Config, detached, child bool, executable string, onReady func(string)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	n, err := newNative()
 	if errors.Is(err, errUnsupported) && !detached && !child {
 		listener, err := net.Listen("tcp", config.Listen)
@@ -29,21 +32,24 @@ func Run(ctx context.Context, config Config, detached, child bool, executable st
 	if err != nil {
 		return err
 	}
-	return run(ctx, n, config, detached, child, executable, args, onReady)
+	return run(ctx, n, config, detached, child, func(config Config) (<-chan error, error) {
+		args := []string{"_serve", "-listen", config.Listen, "-provider", config.Provider}
+		return n.spawn(executable, args)
+	}, onReady)
 }
 
-func run(ctx context.Context, n native, config Config, detached, child bool, executable string, args []string, onReady func(string)) error {
+func run(ctx context.Context, n native, config Config, detached, child bool, spawn func(Config) (<-chan error, error), onReady func(string)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Use one representation for equivalent endpoints, readiness and child arguments.
+	address, err := net.ResolveTCPAddr("tcp", config.Listen)
+	if err != nil {
+		return fmt.Errorf("resolve managed Rio listen address: %w", err)
+	}
+	config.Listen = address.String()
 	if len(config.Listen) > maxAddressBytes {
-		// Go accepts long decimal port spellings that the control status cannot
-		// carry. Use the resolved address for both reuse and readiness.
-		address, err := net.ResolveTCPAddr("tcp", config.Listen)
-		if err != nil {
-			return fmt.Errorf("resolve managed Rio listen address: %w", err)
-		}
-		config.Listen = address.String()
-		if len(config.Listen) > maxAddressBytes {
-			return errors.New("managed Rio listen address cannot be reported in status")
-		}
+		return errors.New("managed Rio listen address cannot be reported in status")
 	}
 	if child {
 		if err := requireDetached(); err != nil {
@@ -55,6 +61,9 @@ func run(ctx context.Context, n native, config Config, detached, child bool, exe
 	defer cancel()
 	var reserve interface{ Close() error }
 	for {
+		if err := startCtx.Err(); err != nil {
+			return err
+		}
 		gate, err := n.lock("startup")
 		if err == nil {
 			reserve = gate
@@ -106,7 +115,13 @@ func run(ctx context.Context, n native, config Config, detached, child bool, exe
 						return err
 					}
 				} else if !spawned {
-					done, err = n.spawn(executable, args)
+					if err := startCtx.Err(); err != nil {
+						return err
+					}
+					if spawn == nil {
+						return errors.New("detached Rio launch is unavailable")
+					}
+					done, err = spawn(config)
 					if err != nil {
 						return err
 					}
