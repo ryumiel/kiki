@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -141,103 +140,6 @@ func (trace *windowsInspectionTrace) summary(ctx context.Context) string {
 
 const windowsNativeInspectionTimeout = 20 * time.Second
 
-const (
-	windowsNativeRead uint8 = 1 << iota
-	windowsNativeHeld
-)
-
-var windowsCompileControls struct {
-	sync.Mutex
-	finished        uint8
-	failed          bool
-	helperUnsettled bool
-	ran             bool
-}
-
-// Wait for both original outcomes before starting any compile controls. A
-// standalone focused test and a healthy pair keep their original behavior.
-func afterWindowsNativeInspection(t *testing.T, test uint8, helperUnsettled *bool) {
-	t.Helper()
-	// Register before fixture construction so this sees the final result,
-	// including fixture setup and cleanup failures.
-	t.Cleanup(func() {
-		windowsCompileControls.Lock()
-		windowsCompileControls.finished |= test
-		windowsCompileControls.failed = windowsCompileControls.failed || t.Failed()
-		if helperUnsettled != nil && *helperUnsettled {
-			windowsCompileControls.helperUnsettled = true
-		}
-		run, unsettled := false, false
-		if windowsCompileControls.finished == windowsNativeRead|windowsNativeHeld {
-			run = windowsCompileControls.failed && !windowsCompileControls.ran
-			unsettled = windowsCompileControls.helperUnsettled
-			windowsCompileControls.ran = windowsCompileControls.ran || run
-			windowsCompileControls.finished = 0
-			windowsCompileControls.failed = false
-			windowsCompileControls.helperUnsettled = false
-		}
-		windowsCompileControls.Unlock()
-		switch {
-		case run && unsettled:
-			fmt.Println("synthetic compile controls outcome=original-helper-unsettled")
-		case run:
-			compareWindowsCompiler()
-		}
-	})
-}
-
-func compareWindowsCompiler() {
-	const start = "  Add-Type -TypeDefinition @'\n"
-	const end = "\n'@\n"
-	prefix, rest, foundStart := strings.Cut(inspectWindowsPersonalSource, start)
-	definitions, _, foundEnd := strings.Cut(rest, end)
-	if !foundStart || !foundEnd {
-		fmt.Println("synthetic compile controls outcome=script-unavailable")
-		return
-	}
-	parent := filepath.Dir(filepath.Clean(os.TempDir()))
-	dir, err := os.MkdirTemp(parent, "kiki-rio-compile-controls-")
-	if err != nil {
-		fmt.Println("synthetic compile controls outcome=scratch-unavailable")
-		return
-	}
-	defer func() {
-		if err := os.Remove(dir); err != nil {
-			fmt.Println("synthetic compile controls outcome=scratch-cleanup-failed")
-		}
-	}()
-	for _, control := range []struct{ name, definitions string }{
-		{"trivial", "public class RioCompileControl {}"},
-		{"production-type-definitions", definitions},
-	} {
-		// The type definition is the only varied input. The script stops
-		// at the compiler boundary, before the source file can be opened.
-		script := strings.Replace(prefix, "try {", windowsTraceSetup+"try {", 1) +
-			"  Test-Mark 'before-add-type'\n" + start + control.definitions + end +
-			"  Test-Mark 'add-type-complete'\n  [Console]::Write('compiled')\n} catch { exit 1 }\n"
-		path := filepath.Join(dir, "synthetic-compile-"+control.name+".json")
-		ctx, cancel := context.WithTimeout(context.Background(), windowsNativeInspectionTimeout)
-		trace := windowsInspectionTrace{path: path}
-		stop := trace.watch(ctx)
-		result, err := readWindowsPersonalSource(ctx, path, script)
-		stop()
-		outcome := "helper-failed"
-		switch {
-		case ctx.Err() == context.DeadlineExceeded:
-			outcome = "deadline"
-		case err == nil && result == "compiled":
-			outcome = "compiled"
-		}
-		// Emit diagnostics even if the second original test passed. Go
-		// retains this fixed output when the package fails.
-		fmt.Printf("synthetic compile control=%s outcome=%s %s\n", control.name, outcome, trace.summary(ctx))
-		cancel()
-		if err := os.Remove(path + ".stages"); err != nil && !os.IsNotExist(err) {
-			fmt.Printf("synthetic compile control=%s outcome=trace-cleanup-failed\n", control.name)
-		}
-	}
-}
-
 func syntheticWindowsSource(t *testing.T) string {
 	t.Helper()
 	// The general-purpose Temp directory may itself grant unrelated accounts
@@ -267,7 +169,19 @@ func syntheticWindowsSource(t *testing.T) string {
 }
 
 func TestPersonalSourceWindowsNative(t *testing.T) {
-	afterWindowsNativeInspection(t, windowsNativeRead, nil)
+	coldPassed := t.Run("cold", testWindowsColdSource)
+	sharedRan, reparseVerified := false, false
+	sharedPassed := t.Run("shared", func(t *testing.T) {
+		sharedRan = true
+		testWindowsSharedSource(t, &reparseVerified)
+	})
+	if !coldPassed && sharedRan && sharedPassed {
+		// Go may omit successful subtests when the cold case failed.
+		fmt.Printf("synthetic Windows shared helper outcome=passed reparse_verified=%t\n", reparseVerified)
+	}
+}
+
+func testWindowsColdSource(t *testing.T) {
 	path := syntheticWindowsSource(t)
 	script := traceWindowsInspection(t, inspectWindowsPersonalSource)
 	ctx, cancel := context.WithTimeout(context.Background(), windowsNativeInspectionTimeout)
@@ -280,125 +194,118 @@ func TestPersonalSourceWindowsNative(t *testing.T) {
 		trace.report(t, ctx)
 		t.Fatal("private synthetic fixed-NTFS file was not accepted")
 	}
+}
+
+func testWindowsSharedSource(t *testing.T, reparseVerified *bool) {
+	worker := startWindowsFixtureWorker(t)
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T, *windowsFixtureWorker)
+	}{
+		{"paths-and-json", testWindowsNativeJSON},
+		{"trust", func(t *testing.T, worker *windowsFixtureWorker) {
+			testWindowsNativeTrust(t, worker, reparseVerified)
+		}},
+		{"held-identity", testWindowsHeldIdentity},
+	} {
+		if !t.Run(test.name, func(t *testing.T) { test.run(t, worker) }) {
+			return
+		}
+	}
+	worker.finish(t)
+}
+
+func testWindowsNativeJSON(t *testing.T, worker *windowsFixtureWorker) {
+	path := syntheticWindowsSource(t)
 	for _, invalid := range []string{"synthetic.json", path + ":alternate", path + ".", filepath.Join(filepath.Dir(path), "CON.json")} {
-		if token, err := readPlatformPersonalSource(ctx, invalid); err == nil || token != "" {
+		if safeWindowsSourcePath(invalid) {
 			t.Fatal("ambiguous synthetic path accepted")
 		}
 	}
-	rejectInvalidNativeSource(t, ctx, path)
+	worker.request(t, "read", path)
+	worker.expect(t, "accepted")
+	for _, fixture := range invalidNativeSourceFixtures() {
+		t.Run(fixture.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(fixture.data), 0600); err != nil {
+				t.Fatal("could not write synthetic JSON fixture")
+			}
+			outcome := "strict-json-denied"
+			switch fixture.name {
+			case "wrong-keys", "invalid-bearer":
+				outcome = "token-denied"
+			case "oversized":
+				outcome = "size-denied"
+			}
+			worker.request(t, "read", path)
+			worker.expect(t, outcome)
+		})
+		if t.Failed() {
+			return
+		}
+	}
+	worker.request(t, "read", filepath.Dir(path))
+	worker.expect(t, "directory-open-denied")
+	if err := os.WriteFile(path, []byte(nativeSourceWithUnrelatedFields), 0600); err != nil {
+		t.Fatal("could not write synthetic valid JSON fixture")
+	}
+	worker.request(t, "read", path)
+	worker.expect(t, "accepted")
 }
 
-func TestPersonalSourceWindowsNativeTrust(t *testing.T) {
+func testWindowsNativeTrust(t *testing.T, worker *windowsFixtureWorker, reparseVerified *bool) {
 	system, err := windowsSystemDirectory()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("system ACL tool is unavailable")
 	}
-	for _, test := range []struct {
-		name, rights string
-		leaf         bool
+	for _, fixture := range []struct {
+		name, rights, outcome string
+		leaf                  bool
 	}{
-		{"leaf-read", "R", true},
-		{"ancestor-delete", "DE", false},
+		{"leaf-read", "R", "leaf-acl-denied", true},
+		{"ancestor-delete", "DE", "ancestor-acl-denied", false},
 	} {
-		t.Run(test.name, func(t *testing.T) {
+		if !t.Run(fixture.name, func(t *testing.T) {
 			path := syntheticWindowsSource(t)
 			granted := path
-			if !test.leaf {
+			if !fixture.leaf {
 				granted = filepath.Dir(path)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			if out, err := exec.CommandContext(ctx, filepath.Join(system, "icacls.exe"), granted,
-				"/grant", "*S-1-1-0:("+test.rights+")").CombinedOutput(); err != nil {
-				t.Fatalf("could not prepare synthetic ACL: %v %s", err, out)
+			if err := exec.CommandContext(ctx, filepath.Join(system, "icacls.exe"), granted,
+				"/grant", "*S-1-1-0:("+fixture.rights+")").Run(); err != nil {
+				t.Fatal("could not prepare synthetic ACL")
 			}
-			if token, err := readPlatformPersonalSource(ctx, path); err == nil || token != "" {
-				t.Fatal("source with untrusted ACL grant accepted")
-			}
-		})
+			worker.request(t, "read", path)
+			worker.expect(t, fixture.outcome)
+		}) {
+			return
+		}
 	}
 	t.Run("reparse", func(t *testing.T) {
 		path := syntheticWindowsSource(t)
 		alias := filepath.Join(filepath.Dir(path), "reparse.json")
 		if err := os.Symlink(path, alias); err != nil {
-			t.Skipf("host cannot create a synthetic reparse fixture: %v", err)
+			t.Skip("host cannot create a synthetic reparse fixture")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if token, err := readPlatformPersonalSource(ctx, alias); err == nil || token != "" {
-			t.Fatal("reparse point accepted as a private source")
-		}
+		worker.request(t, "read", alias)
+		worker.expect(t, "leaf-shape-denied")
+		*reparseVerified = true
 	})
 }
 
-func TestPersonalSourceWindowsNativeHeldIdentity(t *testing.T) {
-	var helperUnsettled bool
-	afterWindowsNativeInspection(t, windowsNativeHeld, &helperUnsettled)
+func testWindowsHeldIdentity(t *testing.T, worker *windowsFixtureWorker) {
 	path := syntheticWindowsSource(t)
-	marker := path + ".opened"
-	release := path + ".release"
-	// The production script is unchanged. Pause the test instance just
-	// after it has opened and checked the handle, before reading any bytes.
-	const anchor = "$stream = [IO.FileStream]::new($handle, [IO.FileAccess]::Read)"
-	script := strings.Replace(inspectWindowsPersonalSource, anchor, anchor+`
-    [IO.File]::WriteAllText($path + '.opened', '')
-    while (![IO.File]::Exists($path + '.release')) { Start-Sleep -Milliseconds 10 }
-`, 1)
-	if script == inspectWindowsPersonalSource {
-		t.Fatal("could not instrument the synthetic source")
-	}
-	script = traceWindowsInspection(t, script)
-	script = strings.Replace(script, "[IO.File]::WriteAllText($path + '.opened', '')",
-		"[IO.File]::WriteAllText($path + '.opened', '')\n    Test-Mark 'held-marker'", 1)
-	ctx, cancel := context.WithTimeout(context.Background(), windowsNativeInspectionTimeout)
-	trace := windowsInspectionTrace{path: path}
-	stop := trace.watch(ctx)
-	defer stop()
-	result := make(chan bool, 1)
-	defer func() {
-		cancel()
-		// Let CommandContext stop the child before fixture cleanup can remove
-		// its sidecar. A stuck helper cannot hold cleanup indefinitely.
-		select {
-		case <-result:
-		case <-time.After(500 * time.Millisecond):
-			helperUnsettled = true
-			t.Error("synthetic held-file helper did not stop after cancellation")
-		}
-	}()
-	go func() {
-		defer close(result)
-		token, err := readWindowsPersonalSource(ctx, path, script)
-		result <- err == nil && token == syntheticPersonalToken
-	}()
-	for {
-		if _, err := os.Stat(marker); err == nil {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			trace.report(t, ctx)
-			t.Fatal("native inspection did not hold the source")
-		case <-result:
-			trace.report(t, ctx)
-			t.Fatal("native inspection returned before the handle barrier")
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
-	if os.Rename(path, path+".moved") == nil {
+	worker.request(t, "hold", path)
+	worker.expect(t, "held")
+	moved := path + ".moved"
+	if os.Rename(path, moved) == nil {
+		worker.stop(t)
 		t.Fatal("synthetic source could be replaced while its handle was held")
 	}
-	if err := os.WriteFile(release, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case ok := <-result:
-		if !ok {
-			trace.report(t, ctx)
-			t.Fatal("held source did not finish reading the original bytes")
-		}
-	case <-ctx.Done():
-		trace.report(t, ctx)
-		t.Fatal("native inspection did not release the source")
+	worker.send(t, "release")
+	worker.expect(t, "accepted")
+	if err := os.Rename(path, moved); err != nil {
+		t.Fatal("synthetic identity still held after inspection reply")
 	}
 }

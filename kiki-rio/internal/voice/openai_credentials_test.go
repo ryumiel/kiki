@@ -28,9 +28,8 @@ func TestPersonalSourceDecoding(t *testing.T) {
 	}
 }
 
-func rejectInvalidNativeSource(t *testing.T, ctx context.Context, path string) {
-	t.Helper()
-	for _, tc := range []struct{ name, data string }{
+func invalidNativeSourceFixtures() []struct{ name, data string } {
+	return []struct{ name, data string }{
 		{"malformed", "{"},
 		{"single-quoted", "{'tokens':{'access_token':'synthetic'}}"},
 		{"trailing-comma", `{"tokens":{"access_token":"synthetic",}}`},
@@ -39,7 +38,14 @@ func rejectInvalidNativeSource(t *testing.T, ctx context.Context, path string) {
 		{"wrong-keys", `{"tokens":{"ACCESS_TOKEN":"synthetic"}}`},
 		{"invalid-bearer", `{"tokens":{"access_token":"synthetic with space"}}`},
 		{"oversized", syntheticPrivateSource + strings.Repeat(" ", maxPersonalSourceBytes)},
-	} {
+	}
+}
+
+const nativeSourceWithUnrelatedFields = `{"other":[true,false,null,{"n":-1.25e+2,"s":"escaped \"quote\""}],"tokens":{"access_token":"\u0065xample.synthetic+/="}}`
+
+func rejectInvalidNativeSource(t *testing.T, ctx context.Context, path string) {
+	t.Helper()
+	for _, tc := range invalidNativeSourceFixtures() {
 		if err := os.WriteFile(path, []byte(tc.data), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -50,8 +56,7 @@ func rejectInvalidNativeSource(t *testing.T, ctx context.Context, path string) {
 	if token, err := readPlatformPersonalSource(ctx, filepath.Dir(path)); err == nil || token != "" {
 		t.Fatal("native reader accepted a directory as the source")
 	}
-	valid := `{"other":[true,false,null,{"n":-1.25e+2,"s":"escaped \"quote\""}],"tokens":{"access_token":"\u0065xample.synthetic+/="}}`
-	if err := os.WriteFile(path, []byte(valid), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(nativeSourceWithUnrelatedFields), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if token, err := readPlatformPersonalSource(ctx, path); err != nil || token != syntheticPersonalToken {
