@@ -26,9 +26,7 @@ type grokResponse struct {
 	terminal   bool
 }
 
-// Claim an item from response-scoped evidence only. A user item or an item
-// previously bound to a different reply cannot become a correction target.
-func (g *grokResponse) observeItem(owners map[string]string, pilotItems map[string]struct{}, response, item string) bool {
+func (g *grokResponse) canObserveItem(owners map[string]string, pilotItems map[string]struct{}, response, item string) bool {
 	_, pilot := pilotItems[item]
 	if pilot || (g.item != "" && g.item != item) || (g.part.item != "" && g.part.item != item) {
 		return false
@@ -36,11 +34,19 @@ func (g *grokResponse) observeItem(owners map[string]string, pilotItems map[stri
 	if owner, known := owners[item]; known {
 		return owner == response
 	}
-	if len(owners) >= maxRealtimeResponses {
+	return len(owners) < maxRealtimeResponses
+}
+
+// Claim an item from response-scoped evidence only. A user item or an item
+// previously bound to a different reply cannot become a correction target.
+func (g *grokResponse) observeItem(owners map[string]string, pilotItems map[string]struct{}, response, item string) bool {
+	if !g.canObserveItem(owners, pilotItems, response, item) {
 		return false
 	}
-	owners[item] = response
-	g.item = item
+	if _, known := owners[item]; !known {
+		owners[item] = response
+		g.item = item
+	}
 	return true
 }
 
@@ -90,13 +96,17 @@ func (g *grokResponse) decode(raw []byte, h realtimeHeader, owners map[string]st
 		f.kind, f.part = factPartDone, g.part
 		return nil
 	default:
-		if g.audioDone && g.part.item == "" {
-			// The delivery owner decides whether this reply still needs PCM.
-			f.kind = factScopedMediaInvalid
-			return nil
-		}
 		if decodeRealtimeMedia(raw, f) != nil {
 			return errRealtime
+		}
+		if g.audioDone && g.part.item == "" {
+			if !g.canObserveItem(owners, pilotItems, f.response, f.part.item) {
+				return errRealtime
+			}
+			// Report just the ordering fault. This delta cannot establish
+			// an assistant item or contribute PCM for either disposition.
+			*f = providerFact{kind: factScopedMediaInvalid, token: f.token, response: f.response}
+			return nil
 		}
 		if !g.observeItem(owners, pilotItems, f.response, f.part.item) || (g.part.item != "" && g.part != f.part) {
 			return errRealtime

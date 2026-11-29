@@ -461,13 +461,14 @@ func TestGrokV3CompletedResponseWithoutPCM(t *testing.T) {
 
 func TestGrokV3LateDeltaAfterAudioDoneBeforePCM(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		retired  bool
-		terminal string
+		name, terminal, badDelta string
+		retired                  bool
 	}{
 		{name: "active_loses_provider"},
 		{name: "retired_waits_for_matching_cancellation", retired: true, terminal: "cancelled"},
 		{name: "retired_malformed_matching_terminal_loses_provider", retired: true, terminal: "unexpected"},
+		{name: "retired_malformed_pcm_loses_provider", retired: true, badDelta: "pcm"},
+		{name: "retired_pilot_owned_item_loses_provider", retired: true, badDelta: "pilot_item"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writerSettled := make(chan net.Conn, 2)
@@ -492,8 +493,20 @@ func TestGrokV3LateDeltaAfterAudioDoneBeforePCM(t *testing.T) {
 				readyPeer(p, op)
 			}
 			f.provider(responsePartDone("first"))
-			grokAudio(f, "first", 0)
-			if tc.retired {
+			delta := responsePCM("first", testPCM(72, 23))
+			switch tc.badDelta {
+			case "pcm":
+				delta["delta"] = "!"
+			case "pilot_item":
+				delta["item_id"] = "pilot"
+			}
+			f.provider(delta)
+			if tc.retired && tc.badDelta != "" {
+				// A valid terminal cannot turn an independent media fault into
+				// successful settlement. Ignore a write racing provider closure.
+				_ = writeRealtime(f.ctx, f.wire, object{"type": "response.done", "response_id": "first", "response": object{"status": "cancelled"}})
+			}
+			if tc.retired && tc.badDelta == "" {
 				grokTerminal(f, "wrong-response", "cancelled")
 				f.wsBarrier()
 				requestTurn(p, op, 6, 2, true)
