@@ -5,11 +5,12 @@
 [Shared test vectors](../../contracts/fixtures/rio-voice-v3.json)
 
 This contract governs both clients as they migrate. The standalone service
-accepts ordinary General Conversation input on loopback. Standalone
-verification of turns with optional context remains pending. The provider
-setup and verification scope are documented for
+accepts General Conversation and explicitly configured OpenAI DCS on loopback.
+The provider setup and verification scope are documented for
 [Grok Realtime Voice](../../kiki-rio/README.md#grok-realtime-voice) and the
 [OpenAI personal route](../../kiki-rio/README.md#openai-personal-route).
+See the [configured DCS route](../../kiki-rio/README.md#configured-dcs-route)
+for its offline verification scope.
 
 Validate NDJSON messages by direction. Apply the profile limits to the encoded
 line including its newline, to decoded PCM frames, and to the complete
@@ -56,6 +57,34 @@ Either client may include optional channel or recipient context in
 the input is aborted. Integration labels buffered fallback with its recipient
 class. When direct input or a provider reply is active, Rio rejects the
 fallback without interrupting either one.
+
+## Configured DCS turns
+
+Rio keeps the admitted routing context with the input and its corresponding
+provider response. The configured DCS route uses authenticated state and
+control endpoints described in [Core–Rio IPC](core-rio.md). Rio installs the
+verified Core context before committing input to the provider. If Core state
+is unavailable, the voice turn can proceed without DCS authority. An observed
+mission or generation change ends the operation and resets provider history.
+A seat change retires obsolete work and preserves discussion for the mission.
+
+The standalone TCP client can provide channel and recipient hints for
+read-only turns. Execution requires independently verified client authority.
+Rio withholds those hints from action-capable provider turns. A recipient
+the pilot explicitly names becomes the requested recipient. For a request
+relative to the current radio, Core uses its own active-radio and recipient
+state when deciding admission.
+
+Core supplies qualified observations and validates action requests. Rio
+correlates each sent request to its Core trace and originating operation.
+After End, request `outcomes` for the original operation ID to inspect a
+retained result.
+
+A lost response after dispatch yields an unknown result. A queued result
+confirms admission to the owner's queue. The Go service keeps up to 128
+in-flight and settled records in memory and expires settled records after
+60 seconds. General and Training have no Core action route. Integration
+continues to own local recognition and cockpit fast-path handling.
 
 ## Provider and client migration requirements
 

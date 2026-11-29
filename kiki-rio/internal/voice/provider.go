@@ -27,6 +27,9 @@ type providerFact struct {
 	cancelled  bool
 	edit       historyEdit
 	afterWrite bool
+	tool       *dcsToolCall
+
+	terminalIDs []string
 }
 
 type providerFactKind uint8
@@ -44,6 +47,8 @@ const (
 	factAssistantItem
 	factHistoryEdited
 	factHistoryRejected
+	factDCSTool
+	factDCSObservationWithdrawn
 	factScopedMediaInvalid
 )
 
@@ -80,6 +85,9 @@ type providerAction struct {
 	edit       historyEdit
 	probeUntil time.Time
 	probeNow   func() time.Time
+	dcs        *dcsTurn
+	tool       *dcsToolCall
+	toolResult object
 }
 
 type historyEdit struct {

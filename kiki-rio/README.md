@@ -4,6 +4,7 @@ The standalone Go v3 service listens on a loopback IP and accepts one active
 client. Omit `-provider` to use the CLI's deterministic development and
 verification provider. It needs no credentials and returns fixed PCM for each
 completed General Conversation input. Select a live provider explicitly.
+Use the configured DCS route for Core flight observations and actions.
 TypeScript v2 in `../rio/` remains the default
 product service. See the [TypeScript provider setup](../rio/README.md) for its
 defaults.
@@ -64,6 +65,47 @@ The local Grok tests use a loopback WebSocket peer and the v3 test client.
 They exercise setup notices, commit and response ordering, heard-prefix
 truncation, item deletion, late acknowledgments, reconnect, and provider
 session loss. Live xAI acceptance of the product build remains pending.
+
+## Configured DCS route
+
+Start Core or Integration with its normal control and state IPC. On the same
+host, set `CORE_WS_URL`, `CORE_HTTP_URL` and `KIKI_IPC_TOKEN` to that Integration's
+loopback endpoints and private IPC token. Use the existing [OpenAI personal
+configuration](#openai-personal-route), then start Rio with:
+
+```sh
+go run ./cmd/kiki-rio -provider openai -dcs
+```
+
+The standalone v3 loopback client can query qualified flight readings and
+mission summaries. Command dispatch requires independently verified client
+authority, which this TCP listener cannot supply. Rio uses one tool proposal
+per utterance. See the [tool allowlists and argument checks](internal/voice/dcs_turn.go)
+and the [v3 protocol lifecycle](../docs/ipc/rio-voice-v3.md).
+
+### Verify with the native Core fixture
+
+Build the fixture from the repository root:
+
+```sh
+cargo build --locked -p kiki-headless --no-default-features
+```
+
+Set `KIKI_RIO_TEST_CORE` to the absolute path of the built `kiki-headless`
+executable, including `.exe` on Windows. Run from `kiki-rio/`:
+
+```sh
+go test -count=1 -v ./internal/voice -run '^TestDCS'
+```
+
+The tests launch the native Core fixture with temporary loopback ports and use a
+local simulated voice provider. They cover current, stale and unavailable
+observations, Core execution and rejection with fixture-provided authority,
+trace retention after End, and General and Training command isolation. The
+unverified-client case rejects a provider proposal that echoes a routing hint. Lifecycle checks exercise mission
+replacement while idle and during input commit, plus stale response retirement
+within a mission. This exercises the service and
+simulated Core IPC without DCS, audio devices or an external voice account.
 
 ## Verify the first conversation
 

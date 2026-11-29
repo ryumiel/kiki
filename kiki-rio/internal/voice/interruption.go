@@ -29,12 +29,13 @@ type interruptionState struct {
 }
 
 type outputCorrection struct {
-	origin   *voiceAttachment
-	epoch    *deliveryEpoch
-	delivery *deliveryState
-	output   int
-	report   stopReport
-	part     assistantPart
+	dcsRetirement *dcsOutputRetirement
+	origin        *voiceAttachment
+	epoch         *deliveryEpoch
+	delivery      *deliveryState
+	output        int
+	report        stopReport
+	part          assistantPart
 
 	fenced, resolved, consumed                                bool
 	confirmed, lateConfirmed                                  bool
@@ -123,8 +124,13 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 			// The waiting request owns its single reply until it settles.
 			return true, nil
 		}
-		if c.data["context"] != nil {
-			return true, p.reply(c, "not_ready", "unsupported_turn")
+		if routing, _ := c.data["context"].(map[string]any); routing != nil {
+			if p.dcs == nil {
+				return true, p.reply(c, "not_ready", "unsupported_turn")
+			}
+			if routing["recipient_class"] != nil {
+				return true, p.reply(c, "busy", "media_active")
+			}
 		}
 		id := c.num("utterance_id")
 		if id < s.state.nextInput {
@@ -206,6 +212,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	}
 	state.current = correction
 	s.observeCorrection(correction)
+	s.prepareDCSExplicitCorrection(correction)
 	p.output, p.outputSamples, p.played, p.delivery = 0, 0, 0, nil
 	s.retirePilot()
 	if err := s.revokeDelivery(p); err != nil {
@@ -259,9 +266,18 @@ func (s *voiceService) dropInterruption(p *voiceAttachment, reason string) {
 		}
 	}
 	if c := state.current; c != nil && c.origin == p {
+		retirement := c.dcsRetirement
+		if retirement != nil && !c.resolved && (c.edit.dispatch == nil || c.edit.dispatch.cancel()) {
+			// The last client cannot finish an unclaimed edit. Transfer only
+			// that edit, never one that may already have reached the provider.
+			retirement.recoverAudio = true
+		}
 		c.consumed = true
 		s.expireCorrection(c)
 		state.current = nil
+		if retirement != nil {
+			s.correctRetiredDCSHistory(retirement)
+		}
 	}
 }
 
@@ -368,14 +384,22 @@ func (s *voiceService) verifyAssistantItem(f providerFact) {
 	}
 }
 
+func (r stopReport) historyEdit(part assistantPart, truncateAnyPart bool) (historyEdit, bool) {
+	if r.delete {
+		return historyEdit{kind: providerDelete, part: assistantPart{item: part.item}}, true
+	}
+	if part.index != 0 && !truncateAnyPart {
+		return historyEdit{}, false
+	}
+	return historyEdit{kind: providerTruncate, part: part, endMS: r.samples / 24}, true
+}
+
 func (s *voiceService) queueHistoryEdit(c *outputCorrection) {
 	if c.resolved || c.editUnavailable || c.edit.dispatch != nil || c.part.item == "" {
 		return
 	}
-	edit := historyEdit{kind: providerTruncate, part: c.part, endMS: c.report.samples / 24}
-	if c.report.delete {
-		edit = historyEdit{kind: providerDelete, part: assistantPart{item: c.part.item}}
-	} else if c.part.index != 0 && !s.config.truncateAnyPart {
+	edit, supported := c.report.historyEdit(c.part, s.config.truncateAnyPart)
+	if !supported {
 		c.editUnavailable = true
 		return
 	}
@@ -569,7 +593,28 @@ func (s *voiceService) advanceInterruption() {
 		}
 	}
 	w := state.waiting
-	if w == nil || len(state.writes) != 0 || s.admissionBlocked() {
+	if w == nil {
+		return
+	}
+	if s.config.dcs != nil && s.current == w.origin && w.origin.ready && w.origin.epoch != w.epoch {
+		// Settle the original correction before retiring its waiting input.
+		// A probe already in flight cannot reply for that retired request.
+		if c := w.correction; c != nil && !c.resolved {
+			return
+		}
+		state.waiting = nil
+		if w.correction != nil {
+			w.correction.consumed = true
+		}
+		if state.probingRequest == w {
+			state.probe.cancel()
+		}
+		if err := w.origin.reply(w.command, "not_ready", "context_changed"); err != nil {
+			s.detach(w.origin)
+		}
+		return
+	}
+	if len(state.writes) != 0 || s.admissionBlocked() {
 		return
 	}
 	if s.current != w.origin || w.origin.epoch != w.epoch || !w.origin.ready {

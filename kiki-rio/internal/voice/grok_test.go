@@ -571,6 +571,7 @@ func TestGrokV3BlocksSuccessorUntilPrimarySettles(t *testing.T) {
 	retired := responsePCM("first-reply", testPCM(48, 11))
 	retired["response"] = object{"id": "unrelated-reply"}
 	f.provider(retired)
+	f.provider(object{"type": "response.done", "response": object{"id": "first-reply", "status": object{"unexpected": true}}})
 	f.provider(responsePartDone("second-reply"))
 	grokTerminal(f, "second-reply", "completed")
 	if done := p.read("output_done"); done["final_samples"] != float64(72) {

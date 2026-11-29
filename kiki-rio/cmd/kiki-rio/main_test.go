@@ -160,3 +160,14 @@ func TestCommandRejectsUnknownProviderAndNonLoopback(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandDCSRejectsUnsupportedProviderBeforeLookup(t *testing.T) {
+	for _, args := range [][]string{{"-dcs"}, {"-provider", "grok", "-dcs"}} {
+		if err := run(context.Background(), args, io.Discard, io.Discard, func(key string) string {
+			t.Fatalf("unsupported DCS launch looked up %s", key)
+			return ""
+		}, nil, nil); err == nil || !strings.Contains(err.Error(), "-provider openai") {
+			t.Fatalf("unsupported DCS launch returned %v", err)
+		}
+	}
+}
