@@ -894,13 +894,12 @@ from branches in the same repository use TORRENTNANO by default.
 Other ordinary Windows runs use `windows-2022`. Explicit desktop qualification
 continues on GitHub-hosted Windows.
 
-[Kiki Rio v3](../../.github/workflows/kiki-rio.yml) uses the same TORRENTNANO
-eligibility rules for its Windows Go checks. Eligible jobs verify the runner
-service identity, use the PR head for same-repository pull requests, and log
-fresh Go test results by test. Review the cold Windows credential read and
-shared native fixture results in that job's output. Other Windows jobs,
-including feature-branch pushes, use `windows-latest`. The macOS job runs on
-each matching push and pull request.
+[Kiki Rio v3](../../.github/workflows/kiki-rio.yml) runs on matching pull
+requests and pushes to `main`. Its Windows Go checks use the same TORRENTNANO
+eligibility rules with `windows-latest` as the fallback. Eligible jobs verify
+the runner service identity, use the PR head for same-repository pull requests,
+and log fresh Go test results by test. Review the cold Windows credential read
+and shared native fixture results in that job's output.
 
 For an offline runner, set `KIKI_WINDOWS_HOSTED_ONLY=true`, cancel the queued
 run and queue a fresh run. Remove the override to resume service routing.

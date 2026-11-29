@@ -1,6 +1,7 @@
 name: Kiki Rio v3
 on:
   push:
+    branches: [main]
     paths:
       - "kiki-rio/**"
       - "contracts/rio-voice-v3*.json"
