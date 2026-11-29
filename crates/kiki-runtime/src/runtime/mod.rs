@@ -2728,3 +2728,6 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod rio_v3_attachment;
