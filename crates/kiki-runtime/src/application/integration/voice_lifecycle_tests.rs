@@ -1274,11 +1274,20 @@ async fn guarded_integration_settles_end_and_replaces_the_peer() {
     assert_eq!(end["operation_id"], A);
     quiet(&mut recovered).await;
     fixture.reopen().await;
+    let mut same_again = fixture
+        .connect(Some(A), 8, "second_recovery_same_operation")
+        .await;
+    quiet(&mut same_again).await;
+    fixture.commands.send(DirectTestCommand::End).await.unwrap();
+    let explicit_end = next(&mut same_again).await;
+    assert_eq!(explicit_end["type"], "end");
+    assert_eq!(explicit_end["operation_id"], A);
+    fixture.reopen().await;
     let mut replacement = fixture
         .connect_with_handshake_statuses(&[Some(B), Some(A)])
         .await;
     quiet(&mut replacement).await;
-    drop((peer, recovered));
+    drop((peer, recovered, same_again));
 
     fixture.commands.send(DirectTestCommand::End).await.unwrap();
     let end_before_idle = next(&mut replacement).await;

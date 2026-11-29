@@ -551,6 +551,9 @@ impl Attachment {
     ) {
         if self.operation.as_deref() == Some(target) {
             self.end(sink);
+            // This frame spends the recovery attempt. A later disconnect can
+            // only carry an End requested explicitly on its own attachment.
+            self.end_target = None;
         }
     }
     pub(crate) fn detach(&mut self, sink: &dyn super::AudioPlaybackSink) {
