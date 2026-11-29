@@ -126,10 +126,11 @@ func TestRevokeStorageFailureFencesOnlyUncertainTarget(t *testing.T) {
 		backend   func(snapshotBackend) snapshotBackend
 		fenced    bool
 		remaining int
+		retry     bool
 	}{
-		{"rollback", func(b snapshotBackend) snapshotBackend { return rollbackBackend{b} }, false, 2},
-		{"unknown-rollback", func(b snapshotBackend) snapshotBackend { return ambiguousBackend{b, false} }, true, 2},
-		{"unknown-applied", func(b snapshotBackend) snapshotBackend { return ambiguousBackend{b, true} }, true, 1},
+		{"rollback", func(b snapshotBackend) snapshotBackend { return rollbackBackend{b} }, false, 2, false},
+		{"unknown-rollback", func(b snapshotBackend) snapshotBackend { return ambiguousBackend{b, false} }, true, 2, true},
+		{"unknown-applied", func(b snapshotBackend) snapshotBackend { return ambiguousBackend{b, true} }, true, 1, false},
 	} {
 		t.Run(trial.name, func(t *testing.T) {
 			host, target, other := managementFixture(t)
@@ -137,6 +138,12 @@ func TestRevokeStorageFailureFencesOnlyUncertainTarget(t *testing.T) {
 			unaffected, _ := managementPeer(t, host, other.ID)
 			if host.admit(target, selected) != "ok" || host.admit(other, unaffected) != "ok" {
 				t.Fatal("fixture reconnect was rejected")
+			}
+			if trial.retry {
+				if !selected.ClaimPairingAttachment() {
+					t.Fatal("could not claim the active attachment")
+				}
+				defer selected.PairingAttachmentRetired()
 			}
 			host.store.backend = trial.backend(host.store.backend)
 			retirements, err := host.Revoke(target.ID)
@@ -157,6 +164,17 @@ func TestRevokeStorageFailureFencesOnlyUncertainTarget(t *testing.T) {
 			}
 			if !foundOther {
 				t.Fatal("reconciliation removed an unrelated installation")
+			}
+			if trial.retry {
+				retirements, err := host.Revoke(target.ID)
+				if err != nil || len(retirements) != 1 || retirements[0] != selected.retired {
+					t.Fatalf("retry lost the original retirement acknowledgement: %v", err)
+				}
+				select {
+				case <-retirements[0]:
+					t.Fatal("retry confirmed retirement before the voice owner retired the attachment")
+				default:
+				}
 			}
 		})
 	}

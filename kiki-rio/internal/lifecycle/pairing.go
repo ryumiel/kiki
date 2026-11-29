@@ -146,7 +146,7 @@ func PairList(ctx context.Context) (PairingList, error) {
 		var record pairing.Installation
 		recordFields, err := decodeFields(raw, &record)
 		if err != nil || len(recordFields) != 3 || !pairing.ValidInstallationID(record.ID) || record.ID <= previous ||
-			len(record.Device) == 0 || len(record.Device) > 128 || len(record.App) == 0 || len(record.App) > 128 {
+			!validTextLength(record.Device, 128) || !validTextLength(record.App, 128) {
 			return PairingList{}, pairing.ErrUnavailable
 		}
 		previous = record.ID

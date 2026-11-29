@@ -82,11 +82,14 @@ func (h *Host) disconnect(id string) []<-chan struct{} {
 	for conn := range h.connections[id] {
 		conn.revoked.Store(true)
 		_ = conn.bufferedConn.Close()
-		if conn.retired != nil {
-			retirements = append(retirements, conn.retired)
+		if conn.retired == nil {
+			h.untrack(conn)
+			continue
 		}
+		// Recovery may preserve the installation after an uncertain commit.
+		// Keep waiting on the same voice owner if an explicit retry succeeds.
+		retirements = append(retirements, conn.retired)
 	}
-	delete(h.connections, id)
 	return retirements
 }
 
