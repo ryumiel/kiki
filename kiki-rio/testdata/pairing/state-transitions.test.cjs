@@ -28,23 +28,39 @@ function replay(steps) {
     switch (step.action) {
       case "issue":
         return commit(
-          { ...state, code: { label: step.code, expiresAtMs: now + CODE_LIFETIME_MS } },
+          {
+            ...state,
+            code: { label: step.code, expiresAtMs: now + CODE_LIFETIME_MS },
+          },
           "issued",
           step.failCommit,
         );
-      case "redeem":
+      case "redeem": {
         const redeemableCode = activeCode();
-        if (redeemableCode === null || step.verifierAccepted !== true || redeemableCode !== step.code) {
+        if (
+          redeemableCode === null ||
+          step.verifierAccepted !== true ||
+          redeemableCode !== step.code
+        ) {
           return "rejected";
         }
         return commit(
-          { code: null, installations: [...state.installations, step.installation] },
+          {
+            code: null,
+            installations: [...state.installations, step.installation],
+          },
           "paired",
           step.failCommit,
         );
+      }
       case "revoke":
         return commit(
-          { ...state, installations: state.installations.filter((id) => id !== step.installation) },
+          {
+            ...state,
+            installations: state.installations.filter(
+              (id) => id !== step.installation,
+            ),
+          },
           "revoked",
           step.failCommit,
         );
@@ -62,7 +78,11 @@ function replay(steps) {
     now = step.atMs;
     assert.equal(apply(step), step.result, label);
     assert.equal(activeCode(), step.activeCode, label);
-    assert.deepEqual([...state.installations].sort(), [...step.installations].sort(), label);
+    assert.deepEqual(
+      [...state.installations].sort(),
+      [...step.installations].sort(),
+      label,
+    );
   }
 }
 
