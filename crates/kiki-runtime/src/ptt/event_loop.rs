@@ -2,11 +2,19 @@
 //! capture, speech recognition, bridge streaming, and intent dispatch.
 
 pub(super) mod context;
+#[cfg(all(windows, feature = "audio-hardware"))]
+mod direct;
 mod feedback;
 mod press;
 mod release;
 mod session;
 mod tasks;
+#[cfg(all(windows, feature = "audio-hardware"))]
+pub(crate) use direct::{run_selected_desktop_ptt_event_loop, DirectDesktopInput};
+#[cfg(all(test, windows, feature = "audio-hardware"))]
+pub(crate) use direct::{DirectTestCommand, DirectTestControls};
+#[cfg(all(test, windows, feature = "audio-hardware"))]
+pub(crate) use test_support::start_keyless_peer;
 
 use crate::application::HeadlessAdmission;
 use crate::audio::{AudioMixer, AudioSource, SfxBank};

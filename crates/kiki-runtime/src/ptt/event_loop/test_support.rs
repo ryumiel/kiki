@@ -225,14 +225,9 @@ impl Drop for KeylessPeer {
 }
 
 #[cfg(feature = "audio-hardware")]
-pub(crate) async fn keyless_peer() -> Option<(
-    KeylessPeer,
-    tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>,
-    tokio::net::tcp::OwnedWriteHalf,
-)> {
+pub(crate) fn start_keyless_peer() -> Option<(KeylessPeer, std::net::SocketAddr)> {
     use std::io::BufRead;
     use std::process::{Command, Stdio};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let executable = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/debug/kiki-rio-820-fixture.exe");
     if !executable.exists() {
@@ -250,14 +245,24 @@ pub(crate) async fn keyless_peer() -> Option<(
     std::io::BufReader::new(child.0.stdout.take().unwrap())
         .read_line(&mut address)
         .unwrap();
-    let stream = tokio::net::TcpStream::connect(
-        address
-            .trim()
-            .strip_prefix("Kiki Rio v3 listening on ")
-            .unwrap(),
-    )
-    .await
-    .unwrap();
+    let address = address
+        .trim()
+        .strip_prefix("Kiki Rio v3 listening on ")
+        .unwrap()
+        .parse()
+        .unwrap();
+    Some((child, address))
+}
+
+#[cfg(feature = "audio-hardware")]
+pub(crate) async fn keyless_peer() -> Option<(
+    KeylessPeer,
+    tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>,
+    tokio::net::tcp::OwnedWriteHalf,
+)> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (child, address) = start_keyless_peer()?;
+    let stream = tokio::net::TcpStream::connect(address).await.unwrap();
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
     writer

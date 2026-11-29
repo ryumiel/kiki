@@ -118,9 +118,9 @@ struct Capture {
     down: bool,
     admitted: bool,
     discarded: bool,
-    cancelled: bool,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum EndTarget {
     Operation(String),
@@ -128,7 +128,7 @@ enum EndTarget {
     Idle,
 }
 
-/// Fixture-only owner. Status, rather than a Start reply, enables capture.
+/// Owns v3 operation and utterance state. Authoritative status enables capture.
 pub(crate) struct Attachment {
     generation: u64,
     operation: Option<String>,
@@ -137,13 +137,16 @@ pub(crate) struct Attachment {
     pending: Option<Capture>,
     starting: bool,
     start_request: Option<u32>,
+    #[cfg(test)]
     assigned_start_operation: Option<String>,
     ending: bool,
     outgoing: Vec<Value>,
     output: Option<Output>,
     interruption: Option<Value>,
     retired: std::collections::HashSet<(String, u32)>,
+    #[cfg(test)]
     end_after_reconnect: bool,
+    #[cfg(test)]
     end_target: Option<EndTarget>,
 }
 
@@ -156,11 +159,11 @@ impl Attachment {
     pub(crate) fn generation(&self) -> u64 {
         self.generation
     }
-    #[cfg(feature = "audio-hardware")]
+    #[cfg(all(test, feature = "audio-hardware"))]
     pub(crate) fn accepts_start(&self) -> bool {
         self.operation.is_none() && !self.starting && !self.ending
     }
-    #[cfg(feature = "audio-hardware")]
+    #[cfg(all(test, feature = "audio-hardware"))]
     pub(crate) fn pending_admission(&self) -> bool {
         self.pending
             .as_ref()
@@ -181,13 +184,16 @@ impl Attachment {
             pending: None,
             starting: false,
             start_request: None,
+            #[cfg(test)]
             assigned_start_operation: None,
             ending: false,
             outgoing: Vec::new(),
             output: None,
             interruption: None,
             retired: std::collections::HashSet::new(),
+            #[cfg(test)]
             end_after_reconnect: false,
+            #[cfg(test)]
             end_target: None,
         }
     }
@@ -196,9 +202,11 @@ impl Attachment {
         self.next_request += 1;
         id
     }
+    #[cfg(test)]
     pub(crate) fn start(&mut self) {
         self.start_with_prompts(None);
     }
+    #[cfg(test)]
     pub(super) fn start_with_prompts(&mut self, prompts: Option<Value>) -> bool {
         if self.operation.is_some() || self.starting || self.ending {
             return false;
@@ -245,7 +253,10 @@ impl Attachment {
         };
         self.starting = false;
         self.start_request = None;
-        self.assigned_start_operation = None;
+        #[cfg(test)]
+        {
+            self.assigned_start_operation = None;
+        }
         self.ending = false;
     }
     pub(crate) fn press(&mut self, press: Press) -> bool {
@@ -284,7 +295,6 @@ impl Attachment {
             down: true,
             admitted: false,
             discarded: discard,
-            cancelled: false,
         });
         if !waiting {
             self.send_pending_start();
@@ -355,11 +365,11 @@ impl Attachment {
             self.abort();
         } else if let Some(p) = &mut self.pending {
             p.discarded = true;
-            p.cancelled = true;
             p.samples.clear();
             p.down = false;
         }
     }
+    #[cfg(test)]
     fn promote_end_target_from_reply(&mut self, message: &Value) {
         let Some(EndTarget::PendingStart(request)) = self.end_target else {
             return;
@@ -418,6 +428,7 @@ impl Attachment {
         let request = self.request();
         self.outgoing.push(json!({"type":"input_abort","request_id":request,"operation_id":p.operation,"utterance_id":p.id}));
     }
+    #[cfg(test)]
     pub(crate) fn end(&mut self, sink: &dyn super::AudioPlaybackSink) {
         if self.ending {
             return;
@@ -444,6 +455,7 @@ impl Attachment {
             .push(json!({"type":"end","request_id":request,"operation_id":target}));
         self.operation = None;
     }
+    #[cfg(test)]
     fn current_target(&self) -> EndTarget {
         if let Some(op) = &self.operation {
             EndTarget::Operation(op.clone())
@@ -475,6 +487,7 @@ impl Attachment {
         self.generation += 1;
         self.starting = false;
     }
+    #[cfg(test)]
     pub(super) fn recover(&mut self, operation: Option<String>, cursor: Option<u32>) {
         self.pending = None;
         self.outgoing.clear();
@@ -485,9 +498,18 @@ impl Attachment {
         self.assigned_start_operation = None;
         self.ending = false;
     }
-    #[cfg(all(test, feature = "audio-hardware"))]
+    #[cfg(feature = "audio-hardware")]
     pub(crate) fn pending_identity(&self) -> Option<(String, u32)> {
         self.pending.as_ref().map(|p| (p.operation.clone(), p.id))
+    }
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn outgoing_front(&self) -> Option<&Value> {
+        self.outgoing.first()
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn acknowledge_write(&mut self) {
+        self.outgoing.remove(0);
     }
     #[cfg(test)]
     pub(crate) fn pop_outgoing(&mut self) -> Option<Value> {
@@ -501,7 +523,7 @@ impl Attachment {
     pub(crate) fn restore_outgoing(&mut self, frame: Value) {
         self.outgoing.insert(0, frame);
     }
-    #[cfg(test)]
+    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
     pub(crate) fn retire_queued(&mut self, operation: &str, id: u32) {
         let end = self.outgoing.iter().any(|m| {
             m["operation_id"] == operation
@@ -518,6 +540,7 @@ impl Attachment {
             self.outgoing.push(json!({"type":"input_abort", "request_id":request, "operation_id":operation, "utterance_id":id}));
         }
     }
+    #[cfg(test)]
     pub(crate) fn take_outgoing(&mut self) -> Vec<Value> {
         std::mem::take(&mut self.outgoing)
     }
@@ -702,7 +725,7 @@ impl Framed {
         let stream = tokio::net::TcpStream::connect(addr).await?;
         Ok(Self::from_stream(stream))
     }
-    fn from_stream(stream: tokio::net::TcpStream) -> Self {
+    pub(crate) fn from_stream(stream: tokio::net::TcpStream) -> Self {
         let (reader, writer) = stream.into_split();
         Self {
             reader: tokio::io::BufReader::new(reader),
@@ -712,14 +735,18 @@ impl Framed {
     }
     pub(crate) async fn send(&mut self, value: &Value) -> std::io::Result<()> {
         use tokio::io::AsyncWriteExt;
+        self.writer.write_all(&Self::encode_line(value)?).await
+    }
+
+    pub(crate) fn encode_line(value: &Value) -> std::io::Result<Vec<u8>> {
         let mut bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
         bytes.push(b'\n');
         if bytes.len() > 65_536 {
             return Err(std::io::Error::other("line too large"));
         }
-        self.writer.write_all(&bytes).await
+        Ok(bytes)
     }
-    #[cfg(feature = "audio-hardware")]
+    #[cfg(all(test, feature = "audio-hardware"))]
     pub(crate) fn into_parts(
         self,
     ) -> (
@@ -728,27 +755,53 @@ impl Framed {
     ) {
         (self.reader, self.writer)
     }
-    async fn read(&mut self) -> std::io::Result<Value> {
+    pub(crate) async fn read(&mut self) -> std::io::Result<Value> {
+        Self::read_line(&mut self.reader, &mut self.incoming).await
+    }
+
+    async fn read_line(
+        reader: &mut tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>,
+        incoming: &mut Vec<u8>,
+    ) -> std::io::Result<Value> {
         use tokio::io::AsyncBufReadExt;
         loop {
-            let available = self.reader.fill_buf().await?;
+            let available = reader.fill_buf().await?;
             if available.is_empty() {
                 return Err(std::io::Error::other("truncated frame"));
             }
             let end = available.iter().position(|b| *b == b'\n');
             let count = end.map_or(available.len(), |i| i + 1);
-            if self.incoming.len() + count > 65_536 {
+            if incoming.len() + count > 65_536 {
                 return Err(std::io::Error::other("line too large"));
             }
-            self.incoming.extend_from_slice(&available[..count]);
-            self.reader.consume(count);
+            incoming.extend_from_slice(&available[..count]);
+            reader.consume(count);
             if end.is_some() {
                 break;
             }
         }
-        let line = std::mem::take(&mut self.incoming);
+        let line = std::mem::take(incoming);
         serde_json::from_slice(&line).map_err(std::io::Error::other)
     }
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) async fn writable(&self) -> std::io::Result<()> {
+        self.writer.writable().await
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) async fn read_or_write_ready(&mut self) -> std::io::Result<Option<Value>> {
+        tokio::select! {
+            biased;
+            message = Self::read_line(&mut self.reader, &mut self.incoming) => message.map(Some),
+            ready = self.writer.writable() => ready.map(|()| None),
+        }
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn try_write(&self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.writer.try_write(bytes)
+    }
+    #[cfg(test)]
     pub(super) async fn flush(
         &mut self,
         attachment: &mut Attachment,
@@ -760,6 +813,7 @@ impl Framed {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub(super) async fn read_owned(
         &mut self,
         attachment: &mut Attachment,
@@ -1115,6 +1169,7 @@ mod transport_tests {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct DeviceDrain {
     pub generation: u64,
@@ -1134,7 +1189,7 @@ struct Output {
     report_interruption: bool,
 }
 impl Attachment {
-    #[cfg(feature = "audio-hardware")]
+    #[cfg(all(test, feature = "audio-hardware"))]
     pub(crate) fn output_drain_fact(&self) -> Option<DeviceDrain> {
         self.output.as_ref().map(|output| DeviceDrain {
             generation: output.generation,
@@ -1272,6 +1327,7 @@ impl Attachment {
         }
         true
     }
+    #[cfg(test)]
     pub(crate) fn observe_drain(
         &mut self,
         sink: &dyn super::AudioPlaybackSink,
@@ -1481,18 +1537,21 @@ impl Attachment {
         };
         match kind {
             "reply" => {
+                #[cfg(test)]
                 self.promote_end_target_from_reply(message);
                 let request = number("request_id")?;
                 let ok = message["result"].as_str().ok_or("missing result")? == "ok";
-                if ok
-                    && self.pending.as_ref().is_some_and(|p| {
-                        p.cancelled
-                            && p.request == request
-                            && message["operation_id"].as_str() != Some(p.operation.as_str())
-                    })
-                {
-                    return Ok(());
+                if let Some(pending) = self.pending.as_ref().filter(|p| p.request == request) {
+                    let unsent = self.outgoing.iter().any(|frame| {
+                        frame["type"] == "utterance_start" && frame["request_id"] == request
+                    });
+                    if unsent
+                        || (ok && message["operation_id"].as_str() != Some(&pending.operation))
+                    {
+                        return Ok(());
+                    }
                 }
+                #[cfg(test)]
                 if self.start_request == Some(request) {
                     self.assigned_start_operation = if ok {
                         message["operation_id"].as_str().map(str::to_string)
@@ -1587,6 +1646,7 @@ impl Attachment {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum WriteOutcome {
     Sent,
@@ -1596,6 +1656,7 @@ pub(super) enum WriteOutcome {
 }
 
 /// A single owner advances one frame at a time and gives End priority at every write boundary.
+#[cfg(test)]
 pub(super) async fn owner_write_next<W: tokio::io::AsyncWrite + Unpin>(
     writer: &mut W,
     attachment: &mut Attachment,
@@ -1652,6 +1713,7 @@ pub(super) async fn owner_write_next<W: tokio::io::AsyncWrite + Unpin>(
     Ok(WriteOutcome::Sent)
 }
 
+#[cfg(test)]
 impl Framed {
     /// Settle reconnect only from the first authoritative status; never replay old frames.
     pub(crate) async fn settle_reconnect(
@@ -2045,7 +2107,7 @@ mod review_regressions {
         assert!(a.take_outgoing().is_empty());
     }
 }
-fn validate_server(m: &Value) -> Result<(), &'static str> {
+pub(crate) fn validate_server(m: &Value) -> Result<(), &'static str> {
     let obj = m.as_object().ok_or("not object")?;
     let kind = m["type"].as_str().ok_or("missing type")?;
     let fields = |required: &[&str], optional: &[&str]| -> bool {

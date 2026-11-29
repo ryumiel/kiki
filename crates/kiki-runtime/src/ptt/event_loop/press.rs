@@ -275,6 +275,34 @@ pub(crate) async fn handle_pressed(
         return;
     }
 
+    if state.local_only {
+        if radio_ctx.is_some() && !preroll_samples.is_empty() {
+            let _ = ctx.speech_handle.push_audio_chunk_24k(&preroll_samples);
+        }
+        if let Some(mut chunks) = ctx.audio_capture.take_chunk_receiver() {
+            let (stop, mut stopped) = tokio::sync::oneshot::channel();
+            let capture = ctx.audio_capture.clone();
+            let speech = ctx.speech_handle.clone();
+            let task = tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut stopped => break,
+                        samples = chunks.recv() => match samples {
+                            Some(samples) if capture.allows_capture() => {
+                                let _ = speech.push_audio_chunk_24k(&samples);
+                            }
+                            _ => break,
+                        },
+                    }
+                }
+                capture.return_chunk_receiver(chunks);
+            });
+            state.local_capture = Some((Some(stop), task));
+        }
+        return;
+    }
+
     {
         let mut client = ctx.bridge_client.lock().await;
         if client

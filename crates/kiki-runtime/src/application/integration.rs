@@ -226,12 +226,28 @@ impl IntegrationHost {
         sink: Arc<dyn UxEventSink>,
         bus: Arc<dyn RuntimeEventBus>,
     ) -> Result<Arc<DesktopApplication>, kiki_api::integration_admin::AdminError> {
+        self.start_inner(
+            sink,
+            bus,
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            None,
+        )
+    }
+
+    fn start_inner(
+        &self,
+        sink: Arc<dyn UxEventSink>,
+        bus: Arc<dyn RuntimeEventBus>,
+        #[cfg(all(windows, feature = "audio-hardware"))] direct_inputs: Option<super::DirectInputs>,
+    ) -> Result<Arc<DesktopApplication>, kiki_api::integration_admin::AdminError> {
         let start = || {
             let application = Arc::new(DesktopApplication::start_integration(
                 self.configuration.clone(),
                 self.settings.clone(),
                 sink,
                 bus,
+                #[cfg(all(windows, feature = "audio-hardware"))]
+                direct_inputs,
             ));
             self.settings.bind_application(&application);
             #[cfg(feature = "gamepad")]
@@ -379,6 +395,500 @@ pub(super) fn validate_resources(
 pub(crate) mod windows_tests {
     use super::*;
     use kiki_core::paths::AppMode;
+
+    #[cfg(feature = "audio-hardware")]
+    async fn direct_runtime_host() -> (tempfile::TempDir, IntegrationHost) {
+        let temp = crate::configuration::test_fixture::storage_test_directory();
+        let root = temp.path().join("Kiki");
+        let paths = AppPaths {
+            config: root.join("config"),
+            logs: root.join("logs"),
+            dcs_backups: root.join("dcs-backups"),
+            dcs_patcher: root.join("dcs-patcher"),
+            runtime: root.join("runtime"),
+            sessions: root.join("sessions"),
+            mode: AppMode::Custom(root.clone()),
+            root: root.clone(),
+        };
+        fixture::dir(&root);
+        fixture::dir(&paths.config);
+        let http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let core = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        fixture::write(
+            &paths.env_file(),
+            format!(
+                "CORE_HTTP_PORT={}\nCORE_WS_PORT={}\n",
+                http.local_addr().unwrap().port(),
+                core.local_addr().unwrap().port()
+            )
+            .as_bytes(),
+        );
+        drop((http, core));
+        identity::run_stopped_identity_action(&paths, identity::IdentityAction::InitializeLegacy)
+            .unwrap();
+        let IntegrationAdmission::Primary(host) =
+            IntegrationHost::admit(&paths, || Box::pin(async { false }))
+                .await
+                .unwrap()
+        else {
+            panic!("primary expected");
+        };
+        (temp, host)
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    fn bind_direct_tx4(handler: &crate::ptt::PttHandler) -> crate::ptt::JoystickButton {
+        use crate::ptt::{JoystickButton, PttBinding, PttTxSlot};
+        let button = JoystickButton {
+            device_uuid: Some("direct-tx4".into()),
+            device_name: "Direct TX4".into(),
+            button_code: 14,
+        };
+        handler.set_binding(
+            PttTxSlot::TX4,
+            Some(PttBinding {
+                button: button.clone(),
+                display_name: "Direct TX4".into(),
+            }),
+        );
+        button
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guarded_integration_direct_tx4_round_trips_through_keyless_rio() {
+        use crate::application::{DirectInputs, HeadlessRetirement, HeadlessStartup};
+        use crate::ptt::event_loop::{start_keyless_peer, DirectTestCommand, DirectTestControls};
+        use std::time::Duration;
+        use tokio::sync::{mpsc, Mutex};
+        use tokio::time::timeout;
+
+        const WAIT: Duration = Duration::from_secs(12);
+        let Some((_rio, endpoint)) = start_keyless_peer() else {
+            return;
+        };
+        let (_temp, host) = direct_runtime_host().await;
+        let (commands, command_rx) = mpsc::channel(2);
+        let (observed, mut observations) = mpsc::unbounded_channel();
+        let (_allow_media, media_permission) = tokio::sync::watch::channel(true);
+        let app = host
+            .start_inner(
+                Arc::new(crate::headless::NullUxEventSink),
+                Arc::new(crate::event_bus::LoggingEventBus),
+                Some(DirectInputs {
+                    endpoint,
+                    controls: Some(Arc::new(DirectTestControls {
+                        commands: Mutex::new(command_rx),
+                        observed,
+                        allow_media: media_permission,
+                        fallback_requests: parking_lot::Mutex::new(None),
+                        fallback_url: format!("ws://{endpoint}/"),
+                    })),
+                }),
+            )
+            .unwrap();
+        let startup = timeout(WAIT, app.startup()).await.unwrap();
+        assert!(matches!(startup, HeadlessStartup::Ready), "{startup:?}");
+        let wiring = app.wiring().unwrap();
+        let mut samples = wiring
+            .audio_capture
+            .start_with_direct_test_callback()
+            .unwrap();
+        let handler = &wiring.ptt_handler;
+        let button = bind_direct_tx4(handler);
+        commands.send(DirectTestCommand::Start).await.unwrap();
+        let operation = timeout(WAIT, async {
+            loop {
+                let message = observations.recv().await.unwrap();
+                if message["type"] == "status" {
+                    if let Some(operation) = message["operation_id"].as_str() {
+                        break operation.to_owned();
+                    }
+                }
+            }
+        })
+        .await
+        .expect("keyless Rio did not open the operation after Start");
+        handler.on_joystick_button_down(&button).unwrap();
+        samples(&[0.25; 960]);
+        handler.on_joystick_button_up(&button);
+        samples(&[]);
+        timeout(WAIT, async {
+            loop {
+                let message = observations.recv().await.unwrap();
+                if message["type"] == "output_audio" {
+                    assert_eq!(message["operation_id"], operation);
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("keyless Rio did not respond to committed TX4 PCM");
+        commands.send(DirectTestCommand::End).await.unwrap();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["reason"] != "operation_ended" {}
+        })
+        .await
+        .expect("keyless Rio did not acknowledge End");
+        assert_eq!(app.quit().wait().await, HeadlessRetirement::Complete);
+        assert!(host.retire().await);
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guarded_integration_invalid_direct_target_keeps_capture_local() {
+        use crate::application::{DirectInputs, HeadlessRetirement, HeadlessStartup};
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+        use tokio::time::{sleep, timeout};
+
+        let (_temp, host) = direct_runtime_host().await;
+        let legacy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let app = host
+            .start_inner(
+                Arc::new(crate::headless::NullUxEventSink),
+                Arc::new(crate::event_bus::LoggingEventBus),
+                Some(DirectInputs {
+                    endpoint: "127.0.0.1:0".parse().unwrap(),
+                    controls: None,
+                }),
+            )
+            .unwrap();
+        let startup = timeout(Duration::from_secs(12), app.startup())
+            .await
+            .unwrap();
+        assert!(matches!(startup, HeadlessStartup::Ready), "{startup:?}");
+        let wiring = app.wiring().unwrap();
+        wiring
+            .bridge_client
+            .lock()
+            .await
+            .set_test_connect_url(format!("ws://{}/", legacy.local_addr().unwrap()));
+        let mut samples = wiring
+            .audio_capture
+            .start_with_direct_test_callback()
+            .unwrap();
+        let capturing = wiring.audio_capture.ptt_active_flag();
+        let handler = &wiring.ptt_handler;
+        let button = bind_direct_tx4(handler);
+        handler.on_joystick_button_down(&button).unwrap();
+        timeout(Duration::from_secs(2), async {
+            while !capturing.load(Ordering::Acquire) {
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("local capture did not start");
+        samples(&[0.25; 480]);
+        handler.on_joystick_button_up(&button);
+        samples(&[]);
+        timeout(Duration::from_secs(2), async {
+            while capturing.load(Ordering::Acquire) {
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("local capture did not finish");
+        assert!(timeout(Duration::from_millis(100), legacy.accept())
+            .await
+            .is_err());
+        assert_eq!(app.quit().wait().await, HeadlessRetirement::Complete);
+        assert!(host.retire().await);
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guarded_integration_runs_direct_tx4_with_delayed_grant_and_repress() {
+        use crate::application::{DirectInputs, HeadlessRetirement, HeadlessStartup};
+        use crate::ptt::event_loop::{DirectTestCommand, DirectTestControls};
+        use crate::ptt::{JoystickButton, PttBinding, PttTxSlot};
+        use crate::runtime::rio_v3_attachment::{decode_pcm, Framed};
+        use serde_json::json;
+        use std::time::Duration;
+        use tokio::sync::{mpsc, Mutex};
+        use tokio::time::timeout;
+
+        const WAIT: Duration = Duration::from_secs(12);
+        const QUIET: Duration = Duration::from_millis(100);
+        const OPERATION: &str = "0123456789abcdef0123456789abcdef";
+        let (_temp, host) = direct_runtime_host().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let legacy_bridge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let legacy_fallback = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (commands, command_rx) = mpsc::channel(2);
+        let (observed, mut observations) = mpsc::unbounded_channel();
+        let (allow_media, media_permission) = tokio::sync::watch::channel(true);
+        let controls = Arc::new(DirectTestControls {
+            commands: Mutex::new(command_rx),
+            observed,
+            allow_media: media_permission,
+            fallback_requests: parking_lot::Mutex::new(None),
+            fallback_url: format!("ws://{}/", legacy_fallback.local_addr().unwrap()),
+        });
+        let app = host
+            .start_inner(
+                Arc::new(crate::headless::NullUxEventSink),
+                Arc::new(crate::event_bus::LoggingEventBus),
+                Some(DirectInputs {
+                    endpoint: listener.local_addr().unwrap(),
+                    controls: Some(controls.clone()),
+                }),
+            )
+            .unwrap();
+        let startup = timeout(WAIT, app.startup()).await.unwrap();
+        assert!(matches!(startup, HeadlessStartup::Ready), "{startup:?}");
+        let (socket, _) = timeout(WAIT, listener.accept()).await.unwrap().unwrap();
+        let mut peer = Framed::from_stream(socket);
+        async fn next(peer: &mut Framed) -> serde_json::Value {
+            timeout(WAIT, peer.read()).await.unwrap().unwrap()
+        }
+        let hello = next(&mut peer).await;
+        assert_eq!(hello["type"], "hello");
+        peer.send(
+            &json!({"type":"hello_reply","request_id":hello["request_id"],"version":3,
+            "result":"ok","mode":"general","reason":"version_accepted"}),
+        )
+        .await
+        .unwrap();
+
+        let media_ready = next(&mut peer).await;
+        assert_eq!(
+            media_ready,
+            json!({"type":"media_ready","request_id":2,"ready":true})
+        );
+        peer.send(
+            &json!({"type":"status","provider":"ready","core":"not_applicable",
+            "operation_id":null,"input_active":false,"output_active":false,
+            "reason":"connected","mode":"general"}),
+        )
+        .await
+        .unwrap();
+        peer.send(&json!({"type":"reply","request_id":2,"result":"ok",
+            "operation_id":null,"reason":"media_updated"}))
+            .await
+            .unwrap();
+
+        let wiring = app.wiring().unwrap();
+        wiring
+            .bridge_client
+            .lock()
+            .await
+            .set_test_connect_url(format!("ws://{}/", legacy_bridge.local_addr().unwrap()));
+        let mut samples = wiring
+            .audio_capture
+            .start_with_direct_test_callback()
+            .unwrap();
+        let handler = &wiring.ptt_handler;
+        let button = bind_direct_tx4(handler);
+        handler.on_joystick_button_down(&button).unwrap();
+        samples(&[0.625; 480]);
+        handler.on_joystick_button_up(&button);
+        samples(&[]);
+        let idle = handler.latest_direct_epoch();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_finished_epoch"] != idle {}
+        })
+        .await
+        .unwrap();
+        assert!(
+            timeout(QUIET, peer.read()).await.is_err(),
+            "idle TX4 sent a v3 frame before Start"
+        );
+        commands.send(DirectTestCommand::Start).await.unwrap();
+        let start = next(&mut peer).await;
+        assert_eq!(start["type"], "start");
+        peer.send(&json!({"type":"reply","request_id":start["request_id"],
+            "result":"ok","operation_id":OPERATION,"reason":"started"}))
+            .await
+            .unwrap();
+        peer.send(
+            &json!({"type":"status","provider":"ready","core":"not_applicable",
+            "operation_id":OPERATION,"next_utterance_id":1,"input_active":false,
+            "output_active":false,"reason":"connected","mode":"general"}),
+        )
+        .await
+        .unwrap();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["type"] != "status" {}
+        })
+        .await
+        .unwrap();
+
+        handler.on_joystick_button_down(&button).unwrap();
+        let admit = next(&mut peer).await;
+        assert_eq!(admit["type"], "utterance_start");
+        assert_eq!(admit["operation_id"], OPERATION);
+        assert_eq!(admit["context"]["ptt_channel"]["channel"], "TX4");
+        samples(&[0.25; 480]);
+        handler.on_joystick_button_up(&button);
+        handler.on_joystick_button_down(&button).unwrap();
+        samples(&[-0.5; 483]);
+        handler.on_joystick_button_up(&button);
+        samples(&[]);
+        let second = handler.latest_direct_epoch();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_finished_epoch"] != second {}
+        })
+        .await
+        .unwrap();
+        let wrong_control = JoystickButton {
+            device_uuid: Some("different-physical-device".into()),
+            ..button.clone()
+        };
+        handler.set_binding(
+            PttTxSlot::TX4,
+            Some(PttBinding {
+                button: wrong_control.clone(),
+                display_name: "Other TX4".into(),
+            }),
+        );
+        handler.on_joystick_button_down(&wrong_control).unwrap();
+        samples(&[0.875; 480]);
+        handler.on_joystick_button_up(&wrong_control);
+        samples(&[]);
+        let wrong = handler.latest_direct_epoch();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_finished_epoch"] != wrong {}
+        })
+        .await
+        .unwrap();
+        handler.set_binding(
+            PttTxSlot::TX4,
+            Some(PttBinding {
+                button: button.clone(),
+                display_name: "Direct TX4".into(),
+            }),
+        );
+        assert!(
+            timeout(QUIET, peer.read()).await.is_err(),
+            "pre-grant frame"
+        );
+        peer.send(&json!({"type":"reply","request_id":admit["request_id"],
+            "result":"ok","operation_id":"fedcba9876543210fedcba9876543210","reason":"wrong_operation"}))
+            .await
+            .unwrap();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["reason"] != "wrong_operation" {}
+        })
+        .await
+        .unwrap();
+        assert!(
+            timeout(QUIET, peer.read()).await.is_err(),
+            "mismatched operation admitted PCM"
+        );
+        peer.send(&json!({"type":"reply","request_id":admit["request_id"],
+            "result":"ok","operation_id":OPERATION,"reason":"utterance_started"}))
+            .await
+            .unwrap();
+
+        let mut actual = Vec::new();
+        loop {
+            let frame = next(&mut peer).await;
+            assert_eq!(frame["operation_id"], OPERATION);
+            assert_eq!(frame["utterance_id"], admit["utterance_id"]);
+            if frame["type"] == "utterance_end" {
+                assert_eq!(frame["final_samples"], 963);
+                break;
+            }
+            assert_eq!(frame["type"], "input_audio");
+            assert_eq!(frame["start_sample"], actual.len());
+            actual.extend(decode_pcm(frame["pcm_base64"].as_str().unwrap()).unwrap());
+        }
+        assert_eq!(actual.len(), 963);
+        assert!(actual[..480].iter().all(|sample| *sample == 8_191));
+        assert!(actual[480..].iter().all(|sample| *sample == -16_383));
+        assert!(
+            timeout(QUIET, peer.read()).await.is_err(),
+            "duplicate frame"
+        );
+
+        allow_media.send_replace(false);
+        handler.on_joystick_button_down(&button).unwrap();
+        let blocked = next(&mut peer).await;
+        assert_eq!(blocked["type"], "utterance_start");
+        samples(&[0.75; 480]);
+        peer.send(&json!({"type":"reply","request_id":blocked["request_id"],
+            "result":"ok","operation_id":OPERATION,"reason":"utterance_started"}))
+            .await
+            .unwrap();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_media_waiting"] != true {}
+        })
+        .await
+        .unwrap();
+        handler.release_all();
+        samples(&[]);
+        allow_media.send_replace(true);
+        let aborted = next(&mut peer).await;
+        assert_eq!(aborted["type"], "input_abort");
+        assert_eq!(aborted["utterance_id"], blocked["utterance_id"]);
+        assert!(
+            timeout(QUIET, peer.read()).await.is_err(),
+            "retired media frame"
+        );
+
+        handler.on_joystick_button_down(&button).unwrap();
+        let submitted = next(&mut peer).await;
+        assert_eq!(submitted["type"], "utterance_start");
+        peer.send(&json!({"type":"reply","request_id":submitted["request_id"],
+            "result":"ok","operation_id":OPERATION,"reason":"utterance_started"}))
+            .await
+            .unwrap();
+        samples(&[0.125; 480]);
+        let audio = next(&mut peer).await;
+        assert_eq!(audio["type"], "input_audio");
+        assert_eq!(audio["utterance_id"], submitted["utterance_id"]);
+        assert_eq!(audio["start_sample"], 0);
+        handler.release_all();
+        samples(&[]);
+        let aborted = next(&mut peer).await;
+        assert_eq!(aborted["type"], "input_abort");
+        assert_eq!(aborted["utterance_id"], submitted["utterance_id"]);
+        assert!(
+            timeout(QUIET, peer.read()).await.is_err(),
+            "retired continuation"
+        );
+
+        commands.send(DirectTestCommand::End).await.unwrap();
+        let end = next(&mut peer).await;
+        assert_eq!(end["type"], "end");
+        assert_eq!(end["operation_id"], OPERATION);
+        drop(peer);
+        handler.on_joystick_button_down(&button).unwrap();
+        samples(&[0.2; 480]);
+        handler.on_joystick_button_up(&button);
+        samples(&[]);
+        let fallback = controls.fallback_requests.lock().take().unwrap();
+        fallback
+            .send(kiki_speech::FallbackRequest {
+                audio_samples: vec![123; 480],
+                context: kiki_speech::FallbackContext {
+                    session_id: "direct-selected-local-miss".into(),
+                    recipient_class: kiki_speech::RecipientClass::Carrier,
+                },
+            })
+            .await
+            .unwrap();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_fallback_discarded"] != true {}
+        })
+        .await
+        .unwrap();
+        let (bridge, fallback) = tokio::join!(
+            timeout(QUIET, legacy_bridge.accept()),
+            timeout(QUIET, legacy_fallback.accept()),
+        );
+        assert!(
+            bridge.is_err(),
+            "selected input opened the legacy Bridge socket"
+        );
+        assert!(
+            fallback.is_err(),
+            "selected input opened the legacy fallback socket"
+        );
+        assert_eq!(app.quit().wait().await, HeadlessRetirement::Complete);
+        assert!(host.retire().await);
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn lifecycle_discovery_distinguishes_absence_from_retiring_custody() {

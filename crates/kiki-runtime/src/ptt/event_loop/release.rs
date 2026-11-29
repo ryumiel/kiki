@@ -112,22 +112,25 @@ pub(crate) async fn handle_released(
         ctx.audio_mixer.lock().play_oneshot(AudioLane::Sfx, sfx);
     }
 
-    #[cfg(all(test, feature = "audio-hardware"))]
-    let remaining_samples = if let Some(fixture) = &ctx.fixture_input {
-        fixture.lock().await.stop_local_capture().await;
-        ctx.audio_capture.on_ptt_release()
-    } else {
-        let mut client = ctx.bridge_client.lock().await;
-        let samples = client.stop_capture();
-        client.send_final_frame(&samples);
-        samples
-    };
-    #[cfg(not(all(test, feature = "audio-hardware")))]
     let remaining_samples = {
-        let mut client = ctx.bridge_client.lock().await;
-        let samples = client.stop_capture();
-        client.send_final_frame(&samples);
-        samples
+        #[cfg(all(test, feature = "audio-hardware"))]
+        if let Some(fixture) = &ctx.fixture_input {
+            fixture.lock().await.stop_local_capture().await;
+        }
+        #[cfg(all(test, feature = "audio-hardware"))]
+        let fixture_local = ctx.fixture_input.is_some();
+        #[cfg(not(all(test, feature = "audio-hardware")))]
+        let fixture_local = false;
+
+        if state.local_only || fixture_local {
+            state.stop_local_capture().await;
+            ctx.audio_capture.on_ptt_release()
+        } else {
+            let mut client = ctx.bridge_client.lock().await;
+            let samples = client.stop_capture();
+            client.send_final_frame(&samples);
+            samples
+        }
     };
 
     if !remaining_samples.is_empty() {

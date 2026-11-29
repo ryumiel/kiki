@@ -505,6 +505,8 @@ struct SpeechPipelineStageOutputs {
 #[derive(Default)]
 pub(crate) struct HeadlessResources {
     integration: bool,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    direct_inputs: Option<crate::application::DirectInputs>,
     pub(crate) admitted_model: Option<String>,
     #[cfg(all(windows, feature = "audio-hardware"))]
     audio: Option<Arc<crate::audio::IntegrationAudio>>,
@@ -666,6 +668,9 @@ impl HeadlessResources {
         #[cfg(all(windows, feature = "audio-hardware"))]
         {
             self.audio = desktop.as_ref().and_then(|desktop| desktop.audio.clone());
+            self.direct_inputs = desktop
+                .as_ref()
+                .and_then(|desktop| desktop.direct_inputs.clone());
         }
         let admission = listeners.admission.clone();
         self.admission = Some(admission.clone());
@@ -898,6 +903,8 @@ impl HeadlessResources {
 /// optionally `wire_vr()`, then `start_services()` to connect the
 /// remaining UI-dependent pieces.
 pub struct RuntimeWiring {
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    direct_inputs: Option<crate::application::DirectInputs>,
     pub(crate) runtime_instance_id: String,
     #[cfg(any(target_os = "macos", windows))]
     pub(crate) observation: Arc<crate::application::integration::observation::Activity>,
@@ -1108,7 +1115,11 @@ impl RuntimeWiring {
             &speech_pipeline.speech_handle,
             bootstrap.ipc_token.as_deref(),
         );
-        if !resources.headless {
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        let managed_capture = resources.direct_inputs.is_none();
+        #[cfg(not(all(windows, feature = "audio-hardware")))]
+        let managed_capture = true;
+        if !resources.headless && managed_capture {
             services
                 .process_manager
                 .attach_managed_capture(&bridge_client);
@@ -1159,6 +1170,8 @@ impl RuntimeWiring {
         }
 
         Ok(RuntimeWiring {
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            direct_inputs: resources.direct_inputs.clone(),
             runtime_instance_id: bootstrap.runtime_instance_id,
             #[cfg(any(target_os = "macos", windows))]
             observation: Arc::new(Default::default()),
@@ -1413,18 +1426,45 @@ impl RuntimeWiring {
         let tokens = GrammarTokens::load(intent_dir)?;
         let recipient_resolver = RecipientResolver::load(intent_dir)?;
         let grammar_manager = Arc::new(GrammarManager::from_catalog_with_tokens(&catalog, tokens));
-        let (fallback_tx, fallback_rx) = mpsc::channel::<FallbackRequest>(32);
-        let fallback_sender = RioAudioSender::new(DEFAULT_RIO_URL.to_string(), ipc_token);
+        let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(32);
+        #[cfg(all(test, windows, feature = "audio-hardware"))]
+        let test_controls = resources
+            .direct_inputs
+            .as_ref()
+            .and_then(|inputs| inputs.controls.clone());
+        #[cfg(all(test, windows, feature = "audio-hardware"))]
+        let fallback_url = if let Some(controls) = &test_controls {
+            controls
+                .fallback_requests
+                .lock()
+                .replace(fallback_tx.clone());
+            controls.fallback_url.clone()
+        } else {
+            DEFAULT_RIO_URL.to_string()
+        };
+        #[cfg(not(all(test, windows, feature = "audio-hardware")))]
+        let fallback_url = DEFAULT_RIO_URL.to_string();
+        let fallback_sender = RioAudioSender::new(fallback_url, ipc_token);
 
-        spawn_service(
-            rt,
-            &mut resources.services,
-            run_fallback_requests(
-                fallback_rx,
-                fallback_sender,
-                resources.admission.is_some() || resources.headless,
-            ),
-        );
+        let headless = resources.admission.is_some() || resources.headless;
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        let direct_selected = resources.direct_inputs.is_some();
+        #[cfg(not(all(windows, feature = "audio-hardware")))]
+        let direct_selected = false;
+        spawn_service(rt, &mut resources.services, async move {
+            if direct_selected {
+                while fallback_rx.recv().await.is_some() {
+                    #[cfg(all(test, windows, feature = "audio-hardware"))]
+                    if let Some(controls) = &test_controls {
+                        let _ = controls
+                            .observed
+                            .send(serde_json::json!({"test_fallback_discarded":true}));
+                    }
+                }
+            } else {
+                run_fallback_requests(fallback_rx, fallback_sender, headless).await;
+            }
+        });
 
         let compatibility_settings;
         let saved_settings = match settings {
@@ -1937,6 +1977,32 @@ impl RuntimeWiring {
         #[cfg(feature = "audio-hardware")]
         if let Some(audio) = &self.desktop_audio_lifecycle {
             let retiring = audio.retirement_signal();
+            #[cfg(windows)]
+            if let Some(inputs) = &self.direct_inputs {
+                let direct =
+                    self.audio_capture
+                        .install_direct_input()
+                        .and_then(|(epochs, packets)| {
+                            let edges =
+                                self.ptt_handler.install_direct_admission(epochs.clone())?;
+                            Some(crate::ptt::event_loop::DirectDesktopInput {
+                                endpoint: inputs.loopback_endpoint(),
+                                epochs,
+                                packets,
+                                edges,
+                                sink: self.mixer_handle.clone(),
+                                admission: audio.admission(),
+                                #[cfg(test)]
+                                controls: inputs.controls.clone(),
+                            })
+                        });
+                audio.track_ptt_retirement(self.rt.spawn(
+                    crate::ptt::event_loop::run_selected_desktop_ptt_event_loop(
+                        context, retiring, direct,
+                    ),
+                ));
+                return;
+            }
             audio.track_ptt_retirement(self.rt.spawn(
                 crate::ptt::event_loop::run_desktop_ptt_event_loop(context, retiring),
             ));
@@ -2025,10 +2091,16 @@ impl RuntimeWiring {
         }
 
         // 3. Background WS connect
-        let bridge_connect = self.bridge_client.clone();
-        spawn_service(&self.rt, tasks, async move {
-            BridgeClient::connect_in_background(&bridge_connect).await;
-        });
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        let direct_selected = self.direct_inputs.is_some();
+        #[cfg(not(all(windows, feature = "audio-hardware")))]
+        let direct_selected = false;
+        if !direct_selected {
+            let bridge_connect = self.bridge_client.clone();
+            spawn_service(&self.rt, tasks, async move {
+                BridgeClient::connect_in_background(&bridge_connect).await;
+            });
+        }
 
         // 4. Periodic speech health check
         {
@@ -3702,6 +3774,8 @@ mod tests {
             broadcast::channel::<kiki_api::UnifiedStateResponse>(TEST_WORLD_STATE_CAPACITY);
 
         RuntimeWiring {
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            direct_inputs: None,
             runtime_instance_id,
             #[cfg(any(target_os = "macos", windows))]
             observation: Arc::new(Default::default()),

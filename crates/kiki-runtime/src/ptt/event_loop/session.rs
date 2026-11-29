@@ -15,6 +15,8 @@ pub(crate) struct PttMutableState {
     pub(crate) last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>>,
     pub(super) retiring_tasks: Option<Vec<JoinHandle<()>>>,
     pub(super) headless_press_admitted: bool,
+    pub(super) local_only: bool,
+    pub(super) local_capture: Option<(Option<tokio::sync::oneshot::Sender<()>>, JoinHandle<()>)>,
 }
 
 impl PttMutableState {
@@ -31,6 +33,7 @@ impl PttMutableState {
     }
 
     pub(super) async fn join_retiring_tasks(mut self) -> bool {
+        self.stop_local_capture().await;
         if let Some(session) = self.active_session.take() {
             self.retire_session(session);
         }
@@ -41,6 +44,16 @@ impl PttMutableState {
             }
         }
         complete
+    }
+
+    pub(super) async fn stop_local_capture(&mut self) {
+        if let Some((stop, task)) = &mut self.local_capture {
+            if let Some(stop) = stop.take() {
+                let _ = stop.send(());
+            }
+            let _ = task.await;
+            self.local_capture = None;
+        }
     }
 }
 

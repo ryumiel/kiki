@@ -14,6 +14,22 @@ pub enum PttEvent {
     Released(PttTxSlot),
 }
 
+#[cfg(feature = "audio-hardware")]
+#[derive(Clone, Debug)]
+pub(crate) struct DirectEdge {
+    pub(crate) button: JoystickButton,
+    pub(crate) slot: PttTxSlot,
+    pub(crate) id: u64,
+    pub(crate) release: bool,
+    pub(crate) forced: bool,
+}
+
+#[cfg(feature = "audio-hardware")]
+struct DirectAdmission {
+    epochs: Arc<crate::audio::capture::direct_input::Epochs>,
+    edges: mpsc::Sender<DirectEdge>,
+}
+
 #[cfg(test)]
 #[derive(Clone)]
 pub(crate) struct TestEdge {
@@ -61,6 +77,12 @@ struct PttInnerState {
     active_button: Option<JoystickButton>,
     bindings: HashMap<PttTxSlot, PttBinding>,
     listening_channel: Option<PttTxSlot>,
+    #[cfg(feature = "audio-hardware")]
+    direct: Option<DirectAdmission>,
+    #[cfg(feature = "audio-hardware")]
+    direct_next: u64,
+    #[cfg(feature = "audio-hardware")]
+    direct_active: Option<u64>,
     #[cfg(test)]
     next_edge: u64,
     #[cfg(test)]
@@ -93,6 +115,92 @@ pub struct PttHandler {
 
 #[allow(clippy::new_without_default)]
 impl PttHandler {
+    #[cfg(feature = "audio-hardware")]
+    pub(crate) fn install_direct_admission(
+        &self,
+        epochs: Arc<crate::audio::capture::direct_input::Epochs>,
+    ) -> Option<mpsc::Receiver<DirectEdge>> {
+        let mut state = self.state.lock();
+        if state.direct.is_some() || state.active_channel.is_some() {
+            return None;
+        }
+        let (edges, receiver) = mpsc::channel(64);
+        state.direct = Some(DirectAdmission { epochs, edges });
+        Some(receiver)
+    }
+
+    /// Serialize physical retirement with the direct owner's one try_write.
+    #[cfg(feature = "audio-hardware")]
+    pub(crate) fn direct_write_fence<T>(&self, ids: &[u64], write: impl FnOnce(bool) -> T) -> T {
+        let state = self.state.lock();
+        match &state.direct {
+            Some(direct) => direct.epochs.with_write_permit(ids, write),
+            None => write(true),
+        }
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn latest_direct_epoch(&self) -> u64 {
+        self.state.lock().direct_next
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    fn direct_edge(
+        state: &mut PttInnerState,
+        button: &JoystickButton,
+        slot: PttTxSlot,
+        release: bool,
+        forced: bool,
+    ) {
+        if state.direct.is_none() {
+            return;
+        }
+        let id = if release || forced {
+            let Some(id) = state.direct_active.take() else {
+                return;
+            };
+            id
+        } else {
+            let Some(id) = state.direct_next.checked_add(1) else {
+                return;
+            };
+            state.direct_next = id;
+            state.direct_active = Some(id);
+            id
+        };
+        let direct = state.direct.as_ref().expect("checked direct admission");
+        if forced {
+            direct.epochs.fault(id);
+        }
+        let queued = direct
+            .edges
+            .try_send(DirectEdge {
+                button: button.clone(),
+                slot,
+                id,
+                release,
+                forced,
+            })
+            .is_ok();
+        if !queued {
+            direct.epochs.fault(id);
+        }
+        // A producer can see the epoch only after the corresponding edge is queued.
+        direct.epochs.desired.store(
+            if queued && !release && !forced { id } else { 0 },
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+
+    fn routes_physical_to_direct(state: &PttInnerState) -> bool {
+        #[cfg(feature = "audio-hardware")]
+        return state.direct.is_some();
+        #[cfg(not(feature = "audio-hardware"))]
+        {
+            let _ = state;
+            false
+        }
+    }
     #[cfg(test)]
     pub(crate) fn test_install_observer(&self, observer: TestObserver) {
         *self.test_observer.lock() = Some(observer);
@@ -232,6 +340,12 @@ impl PttHandler {
                 active_button: None,
                 bindings: HashMap::new(),
                 listening_channel: None,
+                #[cfg(feature = "audio-hardware")]
+                direct: None,
+                #[cfg(feature = "audio-hardware")]
+                direct_next: 0,
+                #[cfg(feature = "audio-hardware")]
+                direct_active: None,
                 #[cfg(test)]
                 next_edge: 0,
                 #[cfg(test)]
@@ -435,6 +549,8 @@ impl PttHandler {
 
         state.active_channel = Some(channel);
         state.active_button = Some(button.clone());
+        #[cfg(feature = "audio-hardware")]
+        Self::direct_edge(&mut state, button, channel, false, false);
         #[cfg(test)]
         {
             state.next_edge += 1;
@@ -451,9 +567,14 @@ impl PttHandler {
         }
         #[cfg(test)]
         let accepted_id = state.active_edge.unwrap_or(0);
+        let direct = Self::routes_physical_to_direct(&state);
         #[cfg(not(test))]
         drop(state);
-        if let Err(e) = self.event_tx.try_send(PttEvent::Pressed(channel)) {
+        if let Err(e) = if direct {
+            Ok(())
+        } else {
+            self.event_tx.try_send(PttEvent::Pressed(channel))
+        } {
             #[cfg(test)]
             {
                 self.test_edges_lost
@@ -484,6 +605,8 @@ impl PttHandler {
             return;
         }
         if let Some(channel) = state.active_channel.take() {
+            #[cfg(feature = "audio-hardware")]
+            Self::direct_edge(&mut state, button, channel, true, false);
             #[cfg(test)]
             let accepted_id = state.active_edge.unwrap_or(0);
             #[cfg(test)]
@@ -502,9 +625,14 @@ impl PttHandler {
             }
             state.active_channel = None;
             state.active_button = None;
+            let direct = Self::routes_physical_to_direct(&state);
             #[cfg(not(test))]
             drop(state);
-            if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
+            if let Err(e) = if direct {
+                Ok(())
+            } else {
+                self.event_tx.try_send(PttEvent::Released(channel))
+            } {
                 #[cfg(test)]
                 {
                     self.test_edges_lost
@@ -553,6 +681,11 @@ impl PttHandler {
 
     pub fn simulate_release(&self, channel: PttTxSlot) {
         let mut state = self.state.lock();
+        let direct = state.active_button.is_some() && Self::routes_physical_to_direct(&state);
+        #[cfg(feature = "audio-hardware")]
+        if let (Some(button), Some(slot)) = (state.active_button.clone(), state.active_channel) {
+            Self::direct_edge(&mut state, &button, slot, false, true);
+        }
         #[cfg(test)]
         if let (Some(id), Some(button), Some(slot)) = (
             state.active_edge.take(),
@@ -572,7 +705,11 @@ impl PttHandler {
         state.active_channel = None;
         state.active_button = None;
         drop(state);
-        if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
+        if let Err(e) = if direct {
+            Ok(())
+        } else {
+            self.event_tx.try_send(PttEvent::Released(channel))
+        } {
             match e {
                 tokio::sync::mpsc::error::TrySendError::Full(_) => {
                     warn!("PTT event channel full; simulated release event dropped");
@@ -589,6 +726,11 @@ impl PttHandler {
     pub fn release_all(&self) {
         let mut state = self.state.lock();
         if let Some(channel) = state.active_channel.take() {
+            let direct = state.active_button.is_some() && Self::routes_physical_to_direct(&state);
+            #[cfg(feature = "audio-hardware")]
+            if let Some(button) = state.active_button.clone() {
+                Self::direct_edge(&mut state, &button, channel, false, true);
+            }
             #[cfg(test)]
             if let (Some(id), Some(button)) =
                 (state.active_edge.take(), state.active_button.clone())
@@ -605,7 +747,11 @@ impl PttHandler {
             }
             state.active_button = None;
             drop(state);
-            if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
+            if let Err(e) = if direct {
+                Ok(())
+            } else {
+                self.event_tx.try_send(PttEvent::Released(channel))
+            } {
                 #[cfg(test)]
                 self.test_edges_lost
                     .store(true, std::sync::atomic::Ordering::Release);
@@ -672,6 +818,41 @@ mod tests {
             button: make_button(device, code),
             display_name: format!("{} Button {}", device, code),
         }
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[test]
+    fn direct_admission_binds_epoch_to_physical_edges_and_disconnect() {
+        use std::sync::atomic::Ordering;
+        let handler = PttHandler::new();
+        let epochs = Arc::new(crate::audio::capture::direct_input::Epochs::default());
+        let mut edges = handler.install_direct_admission(epochs.clone()).unwrap();
+        let button = make_button("Original", 1);
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Original", 1)));
+        handler.on_joystick_button_down(&button).unwrap();
+        let press = edges.try_recv().unwrap();
+        assert_eq!(epochs.desired.load(Ordering::Acquire), press.id);
+        assert_eq!(press.button, button);
+        assert_eq!(press.slot, PttTxSlot::TX1);
+        assert!(!press.release && !press.forced);
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Replacement", 2)));
+        handler.on_joystick_button_up(&button);
+        let release = edges.try_recv().unwrap();
+        assert_eq!(release.id, press.id);
+        assert!(release.release && !release.forced);
+        assert_eq!(epochs.desired.load(Ordering::Acquire), 0);
+        let replacement = make_button("Replacement", 2);
+        handler.on_joystick_button_down(&replacement).unwrap();
+        let next = edges.try_recv().unwrap();
+        handler.release_all();
+        let forced = edges.try_recv().unwrap();
+        assert!(forced.forced && !forced.release);
+        assert_eq!(next.id, forced.id);
+        assert!(epochs.faulted(next.id));
+        assert!(handler.direct_write_fence(&[next.id], |invalid| invalid));
+        assert!(!handler.direct_write_fence(&[press.id], |invalid| invalid));
+        epochs.publish_retirement(press.id);
+        assert!(handler.direct_write_fence(&[press.id], |invalid| invalid));
     }
 
     #[test]

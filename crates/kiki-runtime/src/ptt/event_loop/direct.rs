@@ -1,0 +1,655 @@
+use std::collections::VecDeque;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use kiki_api::world_model::ActiveTx;
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, watch};
+
+use crate::audio::capture::direct_input::{Epochs, Packet};
+use crate::audio::capture::AudioResampler;
+use crate::audio::DesktopAdmission;
+use crate::runtime::rio_v3_attachment::{validate_server, Attachment, Framed, Press};
+use crate::runtime::AudioPlaybackSink;
+use crate::SessionOwner;
+
+use super::super::handler::DirectEdge;
+use super::{
+    dispatch_event, PttDispatcher, PttEvent, PttEventLoopContext, PttMutableState, PttTxSlot,
+};
+
+pub(crate) struct DirectDesktopInput {
+    pub(crate) endpoint: Option<SocketAddr>,
+    pub(crate) epochs: Arc<Epochs>,
+    pub(crate) packets: mpsc::Receiver<Packet>,
+    pub(crate) edges: mpsc::Receiver<DirectEdge>,
+    pub(crate) sink: Arc<dyn AudioPlaybackSink>,
+    pub(crate) admission: Arc<DesktopAdmission>,
+    #[cfg(test)]
+    pub(crate) controls: Option<Arc<DirectTestControls>>,
+}
+
+#[cfg(test)]
+pub(crate) enum DirectTestCommand {
+    Start,
+    End,
+}
+
+#[cfg(test)]
+pub(crate) struct DirectTestControls {
+    pub(crate) commands: tokio::sync::Mutex<mpsc::Receiver<DirectTestCommand>>,
+    pub(crate) observed: mpsc::UnboundedSender<Value>,
+    pub(crate) allow_media: watch::Receiver<bool>,
+    pub(crate) fallback_requests:
+        parking_lot::Mutex<Option<mpsc::Sender<kiki_speech::FallbackRequest>>>,
+    pub(crate) fallback_url: String,
+}
+
+pub(crate) async fn run_selected_desktop_ptt_event_loop(
+    ctx: PttEventLoopContext,
+    mut retiring: watch::Receiver<bool>,
+    direct: Option<DirectDesktopInput>,
+) -> bool {
+    let mut state = PttMutableState {
+        retiring_tasks: Some(Vec::new()),
+        local_only: true,
+        ..PttMutableState::default()
+    };
+    let dispatcher = PttDispatcher::new(ctx.core_runtime.clone(), ctx.world_model.clone(), "cli");
+    let run = async {
+        if let Some(direct) = direct {
+            run_selected(&ctx, &dispatcher, &mut state, direct).await;
+        } else {
+            // Installation failure still closes both legacy network paths.
+            let events = ctx.ptt_handler.get_event_rx();
+            while let Some(event) = events.lock().await.recv().await {
+                dispatch_event(&ctx, &dispatcher, event, &mut state, None).await;
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = retiring.wait_for(|closed| *closed) => {},
+        () = run => {},
+    }
+    ctx.active_tx_tx.send_replace(ActiveTx::None);
+    state.join_retiring_tasks().await
+}
+
+async fn run_selected(
+    ctx: &PttEventLoopContext,
+    dispatcher: &PttDispatcher,
+    state: &mut PttMutableState,
+    mut input: DirectDesktopInput,
+) {
+    let sink = input.sink.clone();
+    let open = async move {
+        match input.endpoint {
+            Some(endpoint) => {
+                tokio::time::timeout(Duration::from_secs(1), Peer::open(endpoint, sink))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+            }
+            None => None,
+        }
+    };
+    tokio::pin!(open);
+    let mut opening = true;
+    let mut peer = None::<Peer>;
+    let events = ctx.ptt_handler.get_event_rx();
+    let mut local = None;
+    let mut format = None;
+    let mut deferred = None::<Deferred>;
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    loop {
+        if let Some(peer) = &mut peer {
+            if peer.reap(&input.epochs).is_err() {
+                peer.close();
+            }
+            if deferred.as_ref().is_some_and(|pending| {
+                input.epochs.faulted(pending.press.id)
+                    || peer.attachment.operation() != Some(&pending.operation)
+            }) {
+                deferred = None;
+            }
+            if peer.can_begin() {
+                if let Some(pending) = deferred.take() {
+                    peer.begin(ctx, &input.epochs, pending.press);
+                    if let Some(edge) = pending.release {
+                        peer.edge(&edge);
+                    }
+                    for packet in pending.packets {
+                        peer.packet(packet, format, &input.epochs);
+                    }
+                }
+            }
+        }
+        if peer.as_ref().is_some_and(|peer| peer.closed) {
+            peer = None;
+            deferred = None;
+        }
+        #[cfg(test)]
+        if let (Some(peer), Some(controls)) = (&mut peer, &input.controls) {
+            // Test-only commands invoke the same attachment owner and writer.
+            // They never select the route or authorize a press.
+            while let Ok(command) = controls.commands.lock().await.try_recv() {
+                match command {
+                    DirectTestCommand::Start => peer.attachment.start(),
+                    DirectTestCommand::End if peer.written == 0 => {
+                        peer.attachment.end(input.sink.as_ref());
+                    }
+                    DirectTestCommand::End => peer.close(),
+                }
+            }
+        }
+        tokio::select! {
+            biased;
+            ready = &mut open, if opening => {
+                opening = false;
+                peer = ready.map(|mut connection| {
+                    connection.operation_floor = ctx.ptt_handler.latest_direct_epoch();
+                    connection
+                });
+            }
+            edge = input.edges.recv() => {
+                let Some(edge) = edge else { break; };
+                if !edge.release && !edge.forced && edge.slot == PttTxSlot::TX4
+                    && peer.as_ref().is_some_and(|peer| peer.accepts_epoch(edge.id))
+                {
+                    if let Some(peer) = &mut peer {
+                        if peer.can_begin() {
+                            peer.begin(ctx, &input.epochs, edge);
+                        } else if deferred.is_none() {
+                            deferred = peer.attachment.operation().map(|operation| Deferred {
+                                operation: operation.to_owned(), press: edge, release: None,
+                                packets: VecDeque::new(),
+                            });
+                        }
+                    }
+                } else if edge.release || edge.forced {
+                    if let Some(peer) = &mut peer {
+                        peer.edge(&edge);
+                    }
+                    if let Some(pending) = deferred.as_mut().filter(|pending| pending.press.id == edge.id) {
+                        pending.release = Some(edge.clone());
+                    }
+                    if local == Some(edge.id) {
+                        local = None;
+                        dispatch_event(ctx, dispatcher, PttEvent::Released(edge.slot), state, None).await;
+                    }
+                } else if !input.epochs.faulted(edge.id) {
+                    local = Some(edge.id);
+                    dispatch_event(ctx, dispatcher, PttEvent::Pressed(edge.slot), state, None).await;
+                }
+            }
+            event = async { events.lock().await.recv().await } => {
+                let Some(event) = event else { break; };
+                dispatch_event(ctx, dispatcher, event, state, None).await;
+            }
+            packet = input.packets.recv() => {
+                let Some(packet) = packet else { break; };
+                #[cfg(test)]
+                let finished_epoch = match &packet {
+                    Packet::Finished { epoch, .. } => Some(*epoch),
+                    _ => None,
+                };
+                if let Packet::Format { rate, channels } = packet {
+                    if format.is_some() {
+                        if let Some(capture) = peer.as_ref().and_then(|peer| peer.capture.as_ref()) {
+                            input.epochs.publish_retirement(capture.press.edge);
+                            input.epochs.fault(capture.press.edge);
+                        }
+                        deferred = None;
+                    }
+                    format = (rate != 0 && channels != 0).then_some((rate, channels));
+                } else if let Some(pending) = deferred.as_mut().filter(|pending| packet.epoch() == Some(pending.press.id)) {
+                    if pending.packets.len() == 128 {
+                        let id = pending.press.id;
+                        input.epochs.publish_retirement(id);
+                        input.epochs.fault(id);
+                    } else {
+                        pending.packets.push_back(packet);
+                    }
+                } else if let Some(peer) = &mut peer {
+                    peer.packet(packet, format, &input.epochs);
+                }
+                #[cfg(test)]
+                if let (Some(epoch), Some(controls)) = (finished_epoch, &input.controls) {
+                    let _ = controls.observed.send(json!({"test_finished_epoch":epoch}));
+                }
+            }
+            step = async {
+                let step = Peer::next(peer.as_mut()).await;
+                #[cfg(test)]
+                if let (Some(peer), Some(controls)) = (&peer, &input.controls) {
+                    if matches!(step, SocketStep::Write(Ok(())))
+                        && peer.attachment.outgoing_front().is_some_and(|frame| matches!(
+                        frame["type"].as_str(), Some("input_audio" | "utterance_end")
+                    )) && !*controls.allow_media.borrow() {
+                        let _ = controls.observed.send(json!({"test_media_waiting":true}));
+                        return std::future::pending().await;
+                    }
+                }
+                step
+            } => {
+                if let Some(peer) = &mut peer {
+                    #[cfg(test)]
+                    let observed = match &step {
+                        SocketStep::Read(Ok(message)) => Some(message.clone()),
+                        _ => None,
+                    };
+                    if peer.apply(ctx, &input.admission, step).is_err() {
+                        peer.close();
+                    }
+                    #[cfg(test)]
+                    if let (Some(message), Some(controls)) = (observed, &input.controls) {
+                        let _ = controls.observed.send(message);
+                    }
+                }
+            }
+            _ = tick.tick() => {}
+        }
+    }
+}
+
+struct Deferred {
+    operation: String,
+    press: DirectEdge,
+    release: Option<DirectEdge>,
+    packets: VecDeque<Packet>,
+}
+
+struct Lease {
+    operation: String,
+    utterance: u32,
+    epochs: Vec<u64>,
+    last_press: Press,
+}
+
+struct Capture {
+    press: Press,
+    released: Option<tokio::time::Instant>,
+    finished: bool,
+    drain: Option<Pcm>,
+}
+
+struct Pcm {
+    channels: usize,
+    sequence: u64,
+    resampler: AudioResampler,
+    raw: Vec<f32>,
+    has_samples: bool,
+}
+
+struct Peer {
+    socket: Framed,
+    attachment: Attachment,
+    lease: Option<Lease>,
+    capture: Option<Capture>,
+    written: usize,
+    closed: bool,
+    sink: Arc<dyn AudioPlaybackSink>,
+    operation_floor: u64,
+}
+
+enum SocketStep {
+    Read(io::Result<Value>),
+    Write(io::Result<()>),
+}
+
+impl Peer {
+    fn accepts_epoch(&self, epoch: u64) -> bool {
+        self.attachment.operation().is_some() && epoch > self.operation_floor
+    }
+
+    fn can_begin(&self) -> bool {
+        !self.closed
+            && self.capture.is_none()
+            && (self.lease.is_none() || self.attachment.pending_identity().is_some())
+    }
+
+    async fn open(endpoint: SocketAddr, sink: Arc<dyn AudioPlaybackSink>) -> io::Result<Self> {
+        let mut socket = Framed::connect(endpoint).await?;
+        socket
+            .send(&json!({"type":"hello","request_id":1,"version":3}))
+            .await?;
+        let reply = socket.read().await?;
+        validate_server(&reply).map_err(io::Error::other)?;
+        if reply["type"] != "hello_reply"
+            || reply["request_id"] != 1
+            || reply["version"] != 3
+            || reply["result"] != "ok"
+        {
+            return Err(io::Error::other("v3 handshake rejected"));
+        }
+        socket
+            .send(&json!({"type":"media_ready","request_id":2,"ready":true}))
+            .await?;
+        let mut peer = Self {
+            socket,
+            attachment: Attachment::after_handshake(1),
+            lease: None,
+            capture: None,
+            written: 0,
+            closed: false,
+            sink,
+            operation_floor: 0,
+        };
+        loop {
+            let message = peer.socket.read().await?;
+            peer.attachment
+                .receive(peer.sink.as_ref(), peer.attachment.generation(), &message)
+                .map_err(io::Error::other)?;
+            if message["type"] == "reply" && message["request_id"] == 2 {
+                return if message["result"] == "ok" {
+                    Ok(peer)
+                } else {
+                    Err(io::Error::other("v3 media readiness rejected"))
+                };
+            }
+        }
+    }
+
+    fn begin(&mut self, ctx: &PttEventLoopContext, epochs: &Epochs, edge: DirectEdge) {
+        if self.closed
+            || !self.accepts_epoch(edge.id)
+            || epochs.faulted(edge.id)
+            || !ctx.audio_capture.allows_capture()
+            || !matches!(*ctx.session_owner.lock(), SessionOwner::Idle)
+        {
+            return;
+        }
+        let Some(operation) = self.attachment.operation().map(str::to_owned) else {
+            return;
+        };
+        if !ctx.audio_capture.is_running() && ctx.audio_capture.start(None).is_err() {
+            return;
+        }
+        let press = Press {
+            control: format!("{:?}", edge.button),
+            context: json!({"ptt_channel":super::context::create_stub_channel_context(edge.slot)}),
+            edge: edge.id,
+            generation: self.attachment.generation(),
+            operation,
+        };
+        if self
+            .lease
+            .as_ref()
+            .is_some_and(|lease| lease.epochs.len() >= 64)
+            || !self.attachment.press(press.clone())
+        {
+            return;
+        }
+        let Some((operation, utterance)) = self.attachment.pending_identity() else {
+            return;
+        };
+        let lease = self.lease.get_or_insert_with(|| Lease {
+            operation: operation.clone(),
+            utterance,
+            epochs: Vec::new(),
+            last_press: press.clone(),
+        });
+        if lease.operation != operation || lease.utterance != utterance {
+            *lease = Lease {
+                operation,
+                utterance,
+                epochs: Vec::new(),
+                last_press: press.clone(),
+            };
+        }
+        lease.epochs.push(edge.id);
+        lease.last_press = press.clone();
+        self.capture = Some(Capture {
+            press,
+            released: None,
+            finished: false,
+            drain: None,
+        });
+    }
+
+    fn edge(&mut self, edge: &DirectEdge) {
+        if let Some(capture) = self.capture.as_mut().filter(|c| c.press.edge == edge.id) {
+            capture.released = Some(tokio::time::Instant::now());
+        }
+        self.finish();
+    }
+
+    fn packet(&mut self, packet: Packet, format: Option<(u32, u16)>, epochs: &Epochs) {
+        let Some(capture) = self.capture.as_mut() else {
+            return;
+        };
+        if packet.epoch() != Some(capture.press.edge) {
+            return;
+        }
+        let ok = match packet {
+            Packet::Boundary(_) if capture.drain.is_none() && !capture.finished => {
+                capture.drain = format.and_then(|(rate, channels)| {
+                    AudioResampler::new(rate, channels, 24_000)
+                        .ok()
+                        .map(|resampler| Pcm {
+                            channels: channels as usize,
+                            sequence: 0,
+                            resampler,
+                            raw: Vec::new(),
+                            has_samples: false,
+                        })
+                });
+                capture.drain.is_some()
+            }
+            Packet::Samples {
+                sequence,
+                count,
+                samples,
+                ..
+            } if !capture.finished => capture.drain.as_mut().is_some_and(|pcm| {
+                if sequence != pcm.sequence || count == 0 || count > samples.len() {
+                    return false;
+                }
+                pcm.sequence += 1;
+                pcm.raw.extend_from_slice(&samples[..count]);
+                let block = pcm.channels * 480;
+                let complete = pcm.raw.len() / block * block;
+                let samples = pcm.resampler.process_samples(&pcm.raw[..complete]);
+                pcm.raw.drain(..complete);
+                pcm.has_samples |= !samples.is_empty();
+                self.attachment.capture(&capture.press, &samples);
+                true
+            }),
+            Packet::Finished { packets, .. } if !capture.finished => {
+                capture.finished = capture.drain.as_mut().is_some_and(|pcm| {
+                    if pcm.sequence != packets {
+                        return false;
+                    }
+                    let Some(tail) = pcm.resampler.process_tail(std::mem::take(&mut pcm.raw))
+                    else {
+                        return false;
+                    };
+                    self.attachment.capture(&capture.press, &tail);
+                    pcm.has_samples || !tail.is_empty()
+                });
+                capture.finished
+            }
+            _ => false,
+        };
+        if !ok {
+            epochs.publish_retirement(capture.press.edge);
+            epochs.fault(capture.press.edge);
+        } else {
+            self.finish();
+        }
+    }
+
+    fn finish(&mut self) {
+        if self
+            .capture
+            .as_ref()
+            .is_some_and(|c| c.finished && c.released.is_some())
+        {
+            let capture = self.capture.take().expect("finished capture");
+            self.attachment.release(&capture.press);
+        }
+    }
+
+    fn reap(&mut self, epochs: &Epochs) -> io::Result<()> {
+        if let Some(capture) = &self.capture {
+            if !capture.finished
+                && capture
+                    .released
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(1))
+            {
+                epochs.publish_retirement(capture.press.edge);
+                epochs.fault(capture.press.edge);
+            }
+        }
+        if self
+            .lease
+            .as_ref()
+            .is_some_and(|lease| lease.epochs.iter().any(|id| epochs.faulted(*id)))
+        {
+            if self.written != 0 {
+                return Err(io::Error::other("retired partial v3 frame"));
+            }
+            self.retire();
+        }
+        Ok(())
+    }
+
+    fn retire(&mut self) {
+        if let Some(lease) = self.lease.take() {
+            self.capture = None;
+            self.attachment.cancel(&lease.last_press);
+            self.attachment
+                .retire_queued(&lease.operation, lease.utterance);
+        }
+    }
+
+    async fn next(peer: Option<&mut Self>) -> SocketStep {
+        let Some(peer) = peer else {
+            return std::future::pending().await;
+        };
+        if peer.written != 0 {
+            SocketStep::Write(peer.socket.writable().await)
+        } else if peer.attachment.outgoing_front().is_none() {
+            SocketStep::Read(peer.socket.read().await)
+        } else {
+            match peer.socket.read_or_write_ready().await {
+                Ok(Some(message)) => SocketStep::Read(Ok(message)),
+                Ok(None) => SocketStep::Write(Ok(())),
+                Err(error) => SocketStep::Read(Err(error)),
+            }
+        }
+    }
+
+    fn apply(
+        &mut self,
+        ctx: &PttEventLoopContext,
+        admission: &DesktopAdmission,
+        step: SocketStep,
+    ) -> io::Result<()> {
+        match step {
+            SocketStep::Read(message) => {
+                let message = message?;
+                let previous = self.attachment.operation().map(str::to_owned);
+                self.attachment
+                    .receive(self.sink.as_ref(), self.attachment.generation(), &message)
+                    .map_err(io::Error::other)?;
+                if previous.as_deref() != self.attachment.operation() {
+                    // Presses already accepted by the physical handler remain
+                    // attached to the previous gate, even if still queued.
+                    self.operation_floor = ctx.ptt_handler.latest_direct_epoch();
+                }
+                if self.lease.as_ref().is_some_and(|lease| {
+                    self.attachment.operation() != Some(lease.operation.as_str())
+                }) {
+                    self.capture = None;
+                    self.lease = None;
+                }
+                self.clear_settled_lease();
+                Ok(())
+            }
+            SocketStep::Write(ready) => {
+                ready?;
+                self.write_one(ctx, admission)
+            }
+        }
+    }
+
+    fn write_one(
+        &mut self,
+        ctx: &PttEventLoopContext,
+        admission: &DesktopAdmission,
+    ) -> io::Result<()> {
+        let Some(frame) = self.attachment.outgoing_front() else {
+            return Ok(());
+        };
+        let kind = frame["type"].as_str();
+        let lease = if matches!(
+            kind,
+            Some("utterance_start" | "input_audio" | "utterance_end")
+        ) {
+            Some(
+                self.lease
+                    .as_ref()
+                    .filter(|lease| {
+                        frame["operation_id"] == lease.operation
+                            && frame["utterance_id"] == lease.utterance
+                    })
+                    .ok_or_else(|| io::Error::other("v3 frame lost its input lease"))?,
+            )
+        } else {
+            None
+        };
+        let bytes = Framed::encode_line(frame)?;
+        let write = || self.socket.try_write(&bytes[self.written..]);
+        let result = admission
+            .publish(|| match lease {
+                Some(lease) => ctx
+                    .ptt_handler
+                    .direct_write_fence(&lease.epochs, |retired| (!retired).then(write)),
+                None => Some(write()),
+            })
+            .ok_or_else(|| io::Error::other("desktop audio retired"))?;
+        match result {
+            Some(Ok(0)) => return Err(io::ErrorKind::WriteZero.into()),
+            Some(Ok(written)) => self.written += written,
+            Some(Err(error)) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+            Some(Err(error)) => return Err(error),
+            None if self.written != 0 => return Err(io::Error::other("retired partial v3 frame")),
+            None => {
+                self.retire();
+                return Ok(());
+            }
+        }
+        if self.written == bytes.len() {
+            self.attachment.acknowledge_write();
+            self.written = 0;
+            self.clear_settled_lease();
+        }
+        Ok(())
+    }
+
+    fn clear_settled_lease(&mut self) {
+        if self.attachment.pending_identity().is_none()
+            && self.attachment.outgoing_front().is_none()
+        {
+            self.capture = None;
+            self.lease = None;
+        }
+    }
+
+    fn close(&mut self) {
+        if !self.closed {
+            self.closed = true;
+            self.attachment.detach(self.sink.as_ref());
+        }
+    }
+}
+
+impl Drop for Peer {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
