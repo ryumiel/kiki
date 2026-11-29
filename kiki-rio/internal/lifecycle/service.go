@@ -243,7 +243,11 @@ func joinCloseError(previous, err error) error {
 	return errors.Join(previous, err)
 }
 
-func serve(signal context.Context, n native, config Config, onReady func(string)) (result error) {
+func serve(signal context.Context, n native, config Config, onReady func(string)) error {
+	return serveWithVoiceListener(signal, n, config, onReady, net.Listen)
+}
+
+func serveWithVoiceListener(signal context.Context, n native, config Config, onReady func(string), listenVoice func(string, string) (net.Listener, error)) (result error) {
 	if err := signal.Err(); err != nil {
 		return err
 	}
@@ -278,7 +282,7 @@ func serve(signal context.Context, n native, config Config, onReady func(string)
 	}()
 	defer func() { close(stopWatch); <-watchDone }()
 
-	listener, err := net.Listen("tcp", config.Listen)
+	listener, err := listenVoice("tcp", config.Listen)
 	if err != nil {
 		s.withdraw()
 		return errors.Join(err, m.close(false, nil))

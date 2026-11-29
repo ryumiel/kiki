@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -254,6 +256,130 @@ func TestNativeStopFromSeparateProcess(t *testing.T) {
 				t.Fatalf("original process did not retire: %v", err)
 			}
 		})
+	}
+}
+
+type heldVoiceCloseListener struct {
+	net.Listener
+	closing chan<- struct{}
+	release <-chan struct{}
+}
+
+func (l heldVoiceCloseListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &heldVoiceCloseConn{Conn: conn, closing: l.closing, release: l.release}, nil
+}
+
+type heldVoiceCloseConn struct {
+	net.Conn
+	closing chan<- struct{}
+	release <-chan struct{}
+	once    sync.Once
+	err     error
+}
+
+func (c *heldVoiceCloseConn) Close() error {
+	c.once.Do(func() {
+		close(c.closing)
+		<-c.release
+		c.err = c.Conn.Close()
+	})
+	return c.err
+}
+
+func TestNativeStopReceiptWaitsForActiveVoiceRetirement(t *testing.T) {
+	n := isolatedNative(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	release := make(chan struct{})
+	var released sync.Once
+	releaseClose := func() { released.Do(func() { close(release) }) }
+	closing := make(chan struct{})
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- serveWithVoiceListener(ctx, n, Config{Listen: "127.0.0.1:0", Provider: "deterministic"},
+			func(address string) { ready <- address },
+			func(network, address string) (net.Listener, error) {
+				listener, err := net.Listen(network, address)
+				if err != nil {
+					return nil, err
+				}
+				return heldVoiceCloseListener{Listener: listener, closing: closing, release: release}, nil
+			})
+	}()
+	defer func() {
+		releaseClose()
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("service teardown failed: %v", err)
+			}
+		case <-time.After(messageTimeout):
+			t.Error("service did not retire")
+		}
+	}()
+	var address string
+	select {
+	case address = <-ready:
+	case <-ctx.Done():
+		t.Fatal("service did not publish readiness")
+	}
+	voice, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer voice.Close()
+	if err := voice.SetDeadline(controlDeadline(ctx, messageTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(voice).Encode(map[string]any{"type": "hello", "request_id": 1, "version": 3}); err != nil {
+		t.Fatal(err)
+	}
+	voiceReader := bufio.NewReader(voice)
+	if reply, err := voiceReader.ReadString('\n'); err != nil || !strings.Contains(reply, "hello_reply") {
+		t.Fatalf("voice was not admitted: %q, %v", reply, err)
+	}
+	control, _, err := n.dial(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	if err := control.SetDeadline(controlDeadline(ctx, messageTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReaderSize(control, maxFrame)
+	preview, err := query(control, reader)
+	if err != nil || preview.State != "ready" || preview.Clients == nil || len(*preview.Clients) != 1 {
+		t.Fatalf("Stop preview did not show the active voice client: %#v, %v", preview, err)
+	}
+	if err := writeFrame(control, request{Type: "stop", Version: wireVersion, Instance: preview.Instance, Revision: preview.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-closing:
+	case <-ctx.Done():
+		t.Fatal("Stop did not initiate active voice retirement")
+	}
+	if err := control.SetDeadline(controlDeadline(ctx, 150*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Peek(1); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("control returned before voice could close: %v", err)
+	}
+	releaseClose()
+	if err := control.SetDeadline(controlDeadline(ctx, messageTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	var retired receipt
+	if _, err := readFrame(reader, &retired); err != nil || retired != (receipt{Type: "retired", Version: wireVersion, Instance: preview.Instance}) {
+		t.Fatalf("unexpected retirement receipt: %#v, %v", retired, err)
+	}
+	if _, err := io.Copy(io.Discard, voiceReader); err != nil {
+		t.Fatalf("voice stream did not retire cleanly: %v", err)
 	}
 }
 
