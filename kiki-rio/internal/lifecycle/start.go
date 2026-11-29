@@ -33,6 +33,18 @@ func Run(ctx context.Context, config Config, detached, child bool, executable st
 }
 
 func run(ctx context.Context, n native, config Config, detached, child bool, executable string, args []string, onReady func(string)) error {
+	if len(config.Listen) > maxAddressBytes {
+		// Go accepts long decimal port spellings that the control status cannot
+		// carry. Use the resolved address for both reuse and readiness.
+		address, err := net.ResolveTCPAddr("tcp", config.Listen)
+		if err != nil {
+			return fmt.Errorf("resolve managed Rio listen address: %w", err)
+		}
+		config.Listen = address.String()
+		if len(config.Listen) > maxAddressBytes {
+			return errors.New("managed Rio listen address cannot be reported in status")
+		}
+	}
 	if child {
 		if err := requireDetached(); err != nil {
 			return err

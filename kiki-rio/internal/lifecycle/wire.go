@@ -15,6 +15,7 @@ import (
 
 const wireVersion = 1
 const maxFrame = 64 * 1024
+const maxAddressBytes = 255
 const shutdownImpact = "Stopping Rio ends the conversation for everyone."
 
 type request struct {
@@ -136,8 +137,8 @@ func readStatus(r *bufio.Reader) (Status, error) {
 	}
 	switch s.State {
 	case "ready":
-		if len(fields) != 11 || s.Address == "" || len(s.Address) > 255 ||
-			s.Listen == "" || len(s.Listen) > 255 || s.Provider != "deterministic" {
+		if len(fields) != 11 || s.Address == "" || len(s.Address) > maxAddressBytes ||
+			s.Listen == "" || len(s.Listen) > maxAddressBytes || s.Provider != "deterministic" {
 			return Status{}, errors.New("Rio ready status has no verified configuration")
 		}
 		if err := validateRoster(s, fields["clients"]); err != nil {

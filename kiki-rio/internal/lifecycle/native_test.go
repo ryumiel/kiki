@@ -20,6 +20,7 @@ import (
 )
 
 const childNamespace = "KIKI_RIO_TEST_CHILD_NAMESPACE"
+const childListen = "KIKI_RIO_TEST_CHILD_LISTEN"
 
 func TestNativeServiceChild(t *testing.T) {
 	name := os.Getenv(childNamespace)
@@ -33,7 +34,11 @@ func TestNativeServiceChild(t *testing.T) {
 	n.name = name
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	err = run(ctx, n, Config{Listen: "127.0.0.1:0", Provider: "deterministic"}, false, true, "", nil, func(string) {})
+	listen := os.Getenv(childListen)
+	if listen == "" {
+		listen = "127.0.0.1:0"
+	}
+	err = run(ctx, n, Config{Listen: listen, Provider: "deterministic"}, false, true, "", nil, func(string) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +87,9 @@ func TestNativeStartReuseAndStop(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
 	defer cancel()
-	config := Config{Listen: "127.0.0.1:0", Provider: "deterministic"}
+	listen := "127.0.0.1:" + strings.Repeat("0", 260)
+	t.Setenv(childListen, listen)
+	config := Config{Listen: listen, Provider: "deterministic", ListenExplicit: true}
 	type result struct {
 		address string
 		err     error
@@ -105,7 +112,8 @@ func TestNativeStartReuseAndStop(t *testing.T) {
 			stop(ctx, n, func(_ context.Context, s Status) (bool, error) { return s.Instance == status.Instance, nil })
 		}()
 	}
-	if a.err != nil || b.err != nil || a.address == "" || a.address != b.address || err != nil || status.Address != a.address {
+	if a.err != nil || b.err != nil || a.address == "" || a.address != b.address || err != nil ||
+		status.Address != a.address || status.Listen != "127.0.0.1:0" {
 		t.Fatalf("concurrent launches returned %#v, %#v; status %#v, %v", a, b, status, err)
 	}
 	previewErr := errors.New("failed to present Stop preview")
