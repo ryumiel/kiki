@@ -1157,15 +1157,19 @@ impl AudioCapture {
         let error_producer = callback_epochs
             .clone()
             .zip(direct_stream.as_ref().map(|producer| producer.id));
-        let direct_format_ready = direct_input.as_ref().is_none_or(|input| {
-            input
-                .sender
-                .try_send(direct_input::Packet::Format {
-                    rate: device_rate,
-                    channels: device_channels,
-                })
-                .is_ok()
-        });
+        let direct_format_ready = direct_input
+            .as_ref()
+            .zip(direct_stream.as_ref())
+            .is_none_or(|(input, producer)| {
+                input
+                    .sender
+                    .try_send(direct_input::Packet::Format {
+                        producer: producer.id,
+                        rate: device_rate,
+                        channels: device_channels,
+                    })
+                    .is_ok()
+            });
         let drain_input = direct_input;
 
         // Drain thread: resamples raw f32 frames from the SPSC buffer, feeds the
@@ -1876,7 +1880,8 @@ mod tests {
                 packets.recv().await,
                 Some(Packet::Format {
                     rate: 24_000,
-                    channels: 1
+                    channels: 1,
+                    ..
                 })
             ));
             assert!(matches!(packets.recv().await, Some(Packet::Boundary(7))));

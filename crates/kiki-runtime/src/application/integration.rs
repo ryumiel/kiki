@@ -495,6 +495,9 @@ pub(crate) mod windows_tests {
                     controls: Some(Arc::new(DirectTestControls {
                         commands: Mutex::new(command_rx),
                         observed,
+                        allow_edges: media_permission.clone(),
+                        allow_packets: media_permission.clone(),
+                        allow_admission: media_permission.clone(),
                         allow_media: media_permission,
                         fallback_requests: parking_lot::Mutex::new(None),
                         fallback_url: format!("ws://{endpoint}/"),
@@ -565,9 +568,13 @@ pub(crate) mod windows_tests {
         let (_commands, command_rx) = tokio::sync::mpsc::channel(1);
         let (observed, mut observations) = tokio::sync::mpsc::unbounded_channel();
         let (_allow, allow_media) = tokio::sync::watch::channel(true);
+        let (allow_edges, edge_permission) = tokio::sync::watch::channel(true);
         let controls = Arc::new(DirectTestControls {
             commands: tokio::sync::Mutex::new(command_rx),
             observed,
+            allow_edges: edge_permission,
+            allow_packets: allow_media.clone(),
+            allow_admission: allow_media.clone(),
             allow_media,
             fallback_requests: parking_lot::Mutex::new(None),
             fallback_url: format!("ws://{}/", legacy_fallback.local_addr().unwrap()),
@@ -604,7 +611,13 @@ pub(crate) mod windows_tests {
         .await
         .expect("local capture did not start");
         samples(&[0.25; 480]);
-        handler.on_joystick_button_up(&button);
+        allow_edges.send_replace(false);
+        timeout(Duration::from_secs(2), async {
+            while observations.recv().await.unwrap()["test_edges_paused"] != true {}
+        })
+        .await
+        .unwrap();
+        handler.release_all();
         samples(&[]);
         timeout(Duration::from_secs(2), async {
             while capturing.load(Ordering::Acquire) {
@@ -612,7 +625,18 @@ pub(crate) mod windows_tests {
             }
         })
         .await
-        .expect("local capture did not finish");
+        .expect("local retirement waited for unavailable release edge");
+        allow_edges.send_replace(true);
+        handler.on_joystick_button_down(&button).unwrap();
+        timeout(Duration::from_secs(2), async {
+            while !capturing.load(Ordering::Acquire) {
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("next local capture did not start");
+        handler.on_joystick_button_up(&button);
+        samples(&[]);
         queue_legacy_fallback(&controls).await;
         timeout(Duration::from_secs(2), async {
             while observations.recv().await.unwrap()["test_fallback_discarded"] != true {}
@@ -654,6 +678,9 @@ pub(crate) mod windows_tests {
                     controls: Some(Arc::new(DirectTestControls {
                         commands: tokio::sync::Mutex::new(command_rx),
                         observed,
+                        allow_edges: allow_media.clone(),
+                        allow_packets: allow_media.clone(),
+                        allow_admission: allow_media.clone(),
                         allow_media,
                         fallback_requests: parking_lot::Mutex::new(None),
                         fallback_url: legacy_url.clone(),
@@ -720,9 +747,14 @@ pub(crate) mod windows_tests {
         let (commands, command_rx) = mpsc::channel(2);
         let (observed, mut observations) = mpsc::unbounded_channel();
         let (allow_media, media_permission) = tokio::sync::watch::channel(true);
+        let (allow_packets, packet_permission) = tokio::sync::watch::channel(true);
+        let (allow_admission, admission_permission) = tokio::sync::watch::channel(true);
         let controls = Arc::new(DirectTestControls {
             commands: Mutex::new(command_rx),
             observed,
+            allow_edges: tokio::sync::watch::channel(true).1,
+            allow_packets: packet_permission,
+            allow_admission: admission_permission,
             allow_media: media_permission,
             fallback_requests: parking_lot::Mutex::new(None),
             fallback_url: format!("ws://{}/", legacy_fallback.local_addr().unwrap()),
@@ -902,9 +934,19 @@ pub(crate) mod windows_tests {
 
         // Hold the first producer terminal across a matching physical re-press
         // and the server grant. Both captures must still use one utterance.
+        allow_admission.send_replace(false);
         handler.on_joystick_button_down(&button).unwrap();
-        let late_terminal = next(&mut peer).await;
-        assert_eq!(late_terminal["type"], "utterance_start");
+        let request = timeout(WAIT, async {
+            loop {
+                if let Some(request) =
+                    observations.recv().await.unwrap()["test_admission_request"].as_u64()
+                {
+                    break request;
+                }
+            }
+        })
+        .await
+        .unwrap();
         samples(&[0.25; 480]);
         handler.on_joystick_button_up(&button);
         handler.on_joystick_button_down(&button).unwrap();
@@ -914,6 +956,20 @@ pub(crate) mod windows_tests {
         })
         .await
         .unwrap();
+        peer.send(&json!({"type":"reply","request_id":request,"result":"ok",
+            "operation_id":OPERATION,"reason":"unsent_grant"}))
+            .await
+            .unwrap();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["reason"] != "unsent_grant" {}
+        })
+        .await
+        .unwrap();
+        allow_admission.send_replace(true);
+        let late_terminal = next(&mut peer).await;
+        assert_eq!(late_terminal["type"], "utterance_start");
+        assert_eq!(late_terminal["request_id"], request);
+        assert!(timeout(QUIET, peer.read()).await.is_err());
         peer.send(
             &json!({"type":"reply","request_id":late_terminal["request_id"],
             "result":"ok","operation_id":OPERATION,"reason":"grant_before_terminal"}),
@@ -943,6 +999,58 @@ pub(crate) mod windows_tests {
         assert_eq!(final_frame["type"], "utterance_end");
         assert_eq!(final_frame["utterance_id"], late_terminal["utterance_id"]);
         assert_eq!(final_frame["final_samples"], 960);
+
+        handler.on_joystick_button_down(&button).unwrap();
+        let unmatched = next(&mut peer).await;
+        assert_eq!(unmatched["type"], "utterance_start");
+        samples(&[0.25; 480]);
+        handler.on_joystick_button_up(&button);
+        handler.set_binding(
+            PttTxSlot::TX4,
+            Some(PttBinding {
+                button: wrong_control.clone(),
+                display_name: "Other TX4".into(),
+            }),
+        );
+        handler.on_joystick_button_down(&wrong_control).unwrap();
+        let unmatched_epoch = handler.latest_direct_epoch();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_edge_epoch"] != unmatched_epoch {}
+        })
+        .await
+        .unwrap();
+        peer.send(&json!({"type":"reply","request_id":unmatched["request_id"],
+            "result":"ok","operation_id":OPERATION,"reason":"different_control_grant"}))
+            .await
+            .unwrap();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["reason"] != "different_control_grant" {}
+        })
+        .await
+        .unwrap();
+        samples(&[0.875; 480]);
+        handler.on_joystick_button_up(&wrong_control);
+        samples(&[]);
+        let audio = next(&mut peer).await;
+        assert_eq!(audio["utterance_id"], unmatched["utterance_id"]);
+        assert_eq!(
+            decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
+            vec![8_191; 480]
+        );
+        let final_frame = next(&mut peer).await;
+        assert_eq!(final_frame["type"], "utterance_end");
+        assert_eq!(final_frame["final_samples"], 480);
+        assert!(
+            timeout(QUIET, peer.read()).await.is_err(),
+            "different control was deferred"
+        );
+        handler.set_binding(
+            PttTxSlot::TX4,
+            Some(PttBinding {
+                button: button.clone(),
+                display_name: "Direct TX4".into(),
+            }),
+        );
 
         // The old request stays in Attachment until its grant can be aborted.
         // The following valid physical press must survive that interval.
@@ -1066,10 +1174,37 @@ pub(crate) mod windows_tests {
         );
 
         handler.on_joystick_button_up(&button);
+        allow_packets.send_replace(false);
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_packets_paused"] != true {}
+        })
+        .await
+        .unwrap();
         samples = wiring
             .audio_capture
             .start_with_direct_test_callback()
             .unwrap();
+        handler.on_joystick_button_down(&button).unwrap();
+        let restarted = next(&mut peer).await;
+        assert_eq!(restarted["type"], "utterance_start");
+        allow_packets.send_replace(true);
+        peer.send(&json!({"type":"reply","request_id":restarted["request_id"],
+            "result":"ok","operation_id":OPERATION,"reason":"replacement_format_after_press"}))
+            .await
+            .unwrap();
+        samples(&[0.25; 480]);
+        handler.on_joystick_button_up(&button);
+        samples(&[]);
+        let audio = next(&mut peer).await;
+        assert_eq!(audio["utterance_id"], restarted["utterance_id"]);
+        assert_eq!(
+            decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
+            vec![8_191; 480]
+        );
+        let final_frame = next(&mut peer).await;
+        assert_eq!(final_frame["type"], "utterance_end");
+        assert_eq!(final_frame["final_samples"], 480);
+
         allow_media.send_replace(false);
         handler.on_joystick_button_down(&button).unwrap();
         let detached = next(&mut peer).await;

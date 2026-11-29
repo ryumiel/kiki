@@ -179,6 +179,9 @@ impl Attachment {
                 && message["result"] == "ok"
                 && message["request_id"] == pending.request
                 && message["operation_id"] == pending.operation
+                && !self.outgoing.iter().any(|frame| {
+                    frame["type"] == "utterance_start" && frame["request_id"] == pending.request
+                })
         })
     }
     #[cfg(feature = "audio-hardware")]

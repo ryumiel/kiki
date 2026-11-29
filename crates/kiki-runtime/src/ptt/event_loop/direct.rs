@@ -42,6 +42,9 @@ pub(crate) struct DirectTestControls {
     pub(crate) commands: tokio::sync::Mutex<mpsc::Receiver<DirectTestCommand>>,
     pub(crate) observed: mpsc::UnboundedSender<Value>,
     pub(crate) allow_media: watch::Receiver<bool>,
+    pub(crate) allow_edges: watch::Receiver<bool>,
+    pub(crate) allow_packets: watch::Receiver<bool>,
+    pub(crate) allow_admission: watch::Receiver<bool>,
     pub(crate) fallback_requests:
         parking_lot::Mutex<Option<mpsc::Sender<kiki_speech::FallbackRequest>>>,
     pub(crate) fallback_url: String,
@@ -106,6 +109,16 @@ async fn run_selected(
     let mut deferred = None::<Deferred>;
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     loop {
+        if local.is_some_and(|epoch| input.epochs.faulted(epoch)) {
+            local = None;
+            state.stop_local_capture().await;
+            let _ = ctx.audio_capture.on_ptt_release();
+            if let Some(session) = state.active_session.take() {
+                let _ = ctx.speech_handle.release().await;
+                state.retire_session(session);
+            }
+            ctx.active_tx_tx.send_replace(ActiveTx::None);
+        }
         if let Some(peer) = &mut peer {
             #[cfg(test)]
             let active_epoch = peer.capture.as_ref().map(|capture| capture.press.edge);
@@ -135,9 +148,10 @@ async fn run_selected(
                     }
                 }
             }
-            if !deferred
-                .as_ref()
-                .is_some_and(|pending| peer.matches_repress(pending))
+            if input.edges.is_empty()
+                && !deferred
+                    .as_ref()
+                    .is_some_and(|pending| peer.matches_repress(pending))
             {
                 if let Some(grant) = peer.held_grant.take() {
                     if peer
@@ -171,6 +185,21 @@ async fn run_selected(
                 }
             }
         }
+        #[cfg(test)]
+        let (edges_ready, packets_ready) =
+            input.controls.as_ref().map_or((true, true), |controls| {
+                let edges = *controls.allow_edges.borrow();
+                let packets = *controls.allow_packets.borrow();
+                if !edges {
+                    let _ = controls.observed.send(json!({"test_edges_paused":true}));
+                }
+                if !packets {
+                    let _ = controls.observed.send(json!({"test_packets_paused":true}));
+                }
+                (edges, packets)
+            });
+        #[cfg(not(test))]
+        let (edges_ready, packets_ready) = (true, true);
         tokio::select! {
             biased;
             ready = &mut open, if opening => {
@@ -180,14 +209,14 @@ async fn run_selected(
                     connection
                 });
             }
-            edge = input.edges.recv() => {
+            edge = input.edges.recv(), if edges_ready => {
                 let Some(edge) = edge else { break; };
                 #[cfg(test)]
                 let edge_observed = json!({"test_edge_epoch":edge.id,"test_edge_released":edge.release || edge.forced});
                 if !edge.release && !edge.forced && edge.slot == PttTxSlot::TX4
                     && peer.as_ref().is_some_and(|peer| peer.accepts_epoch(edge.id))
                 {
-                    if let Some(peer) = &mut peer {
+                    if let Some(peer) = peer.as_mut().filter(|peer| peer.allows_press(&edge)) {
                         if peer.can_begin() {
                             peer.begin(ctx, &input.epochs, edge);
                         } else if deferred.is_none() {
@@ -221,21 +250,15 @@ async fn run_selected(
                 let Some(event) = event else { break; };
                 dispatch_event(ctx, dispatcher, event, state, None).await;
             }
-            packet = input.packets.recv() => {
+            packet = input.packets.recv(), if packets_ready => {
                 let Some(packet) = packet else { break; };
                 #[cfg(test)]
                 let finished_epoch = match &packet {
                     Packet::Finished { epoch, .. } => Some(*epoch),
                     _ => None,
                 };
-                if let Packet::Format { rate, channels } = packet {
-                    if format.is_some() {
-                        if let Some(capture) = peer.as_ref().and_then(|peer| peer.capture.as_ref()) {
-                            input.epochs.publish_retirement(capture.press.edge);
-                        }
-                        deferred = None;
-                    }
-                    format = (rate != 0 && channels != 0).then_some((rate, channels));
+                if let Packet::Format { producer, rate, channels } = packet {
+                    format = (rate != 0 && channels != 0).then_some((producer, rate, channels));
                 } else if let Some(pending) = deferred.as_mut().filter(|pending| packet.epoch() == Some(pending.press.id)) {
                     if pending.packets.len() == 128 {
                         let id = pending.press.id;
@@ -255,6 +278,12 @@ async fn run_selected(
                 let step = Peer::next(peer.as_mut()).await;
                 #[cfg(test)]
                 if let (Some(peer), Some(controls)) = (&peer, &input.controls) {
+                    if matches!(step, SocketStep::Write(Ok(()))) && !*controls.allow_admission.borrow() {
+                        if let Some(frame) = peer.attachment.outgoing_front().filter(|frame| frame["type"] == "utterance_start") {
+                            let _ = controls.observed.send(json!({"test_admission_request":frame["request_id"]}));
+                            return std::future::pending().await;
+                        }
+                    }
                     if matches!(step, SocketStep::Write(Ok(()))) && !*controls.allow_media.borrow() {
                         if let Some(frame) = peer.attachment.outgoing_front().filter(|frame| matches!(
                             frame["type"].as_str(), Some("input_audio" | "utterance_end")
@@ -274,7 +303,7 @@ async fn run_selected(
                     };
                     match step {
                         SocketStep::Read(Ok(message))
-                            if deferred.as_ref().is_some_and(|pending| peer.matches_repress(pending))
+                            if (!input.edges.is_empty() || deferred.as_ref().is_some_and(|pending| peer.matches_repress(pending)))
                                 && peer.attachment.is_pending_grant(&message)
                                 && validate_server(&message).is_ok() =>
                         {
@@ -313,6 +342,7 @@ struct Lease {
 
 struct Capture {
     press: Press,
+    producer: u64,
     released: Option<tokio::time::Instant>,
     finished: bool,
     drain: Option<Pcm>,
@@ -356,6 +386,14 @@ impl Peer {
                 (Some(_), Some(_)) => self.attachment.pending_admission(),
                 _ => false,
             }
+    }
+
+    fn allows_press(&self, edge: &DirectEdge) -> bool {
+        !self.attachment.pending_admission()
+            || self
+                .lease
+                .as_ref()
+                .is_some_and(|lease| lease.last_press.control == format!("{:?}", edge.button))
     }
 
     fn matches_repress(&self, pending: &Deferred) -> bool {
@@ -425,7 +463,10 @@ impl Peer {
         if !ctx.audio_capture.is_running() && ctx.audio_capture.start(None).is_err() {
             return;
         }
-        if !epochs.producer_is_live() || epochs.faulted(edge.id) {
+        let Some(producer) = epochs.current_producer() else {
+            return;
+        };
+        if epochs.faulted(edge.id) {
             return;
         }
         let press = Press {
@@ -464,6 +505,7 @@ impl Peer {
         lease.last_press = press.clone();
         self.capture = Some(Capture {
             press,
+            producer,
             released: None,
             finished: false,
             drain: None,
@@ -477,7 +519,7 @@ impl Peer {
         self.finish();
     }
 
-    fn packet(&mut self, packet: Packet, format: Option<(u32, u16)>, epochs: &Epochs) {
+    fn packet(&mut self, packet: Packet, format: Option<(u64, u32, u16)>, epochs: &Epochs) {
         let Some(capture) = self.capture.as_mut() else {
             return;
         };
@@ -486,17 +528,19 @@ impl Peer {
         }
         let ok = match packet {
             Packet::Boundary(_) if capture.drain.is_none() && !capture.finished => {
-                capture.drain = format.and_then(|(rate, channels)| {
-                    AudioResampler::new(rate, channels, 24_000)
-                        .ok()
-                        .map(|resampler| Pcm {
-                            channels: channels as usize,
-                            sequence: 0,
-                            resampler,
-                            raw: Vec::new(),
-                            has_samples: false,
-                        })
-                });
+                capture.drain = format
+                    .filter(|(producer, _, _)| *producer == capture.producer)
+                    .and_then(|(_, rate, channels)| {
+                        AudioResampler::new(rate, channels, 24_000)
+                            .ok()
+                            .map(|resampler| Pcm {
+                                channels: channels as usize,
+                                sequence: 0,
+                                resampler,
+                                raw: Vec::new(),
+                                has_samples: false,
+                            })
+                    });
                 capture.drain.is_some()
             }
             Packet::Samples {

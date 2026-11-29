@@ -12,6 +12,7 @@ pub(super) const PACKET_SAMPLES: usize = 480;
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Packet {
     Format {
+        producer: u64,
         rate: u32,
         channels: u16,
     },
@@ -140,8 +141,8 @@ impl Epochs {
     }
 
     #[cfg(windows)]
-    pub(crate) fn producer_is_live(&self) -> bool {
-        self.write_gate.lock().active_producer.is_some()
+    pub(crate) fn current_producer(&self) -> Option<u64> {
+        self.write_gate.lock().active_producer
     }
 
     /// The closure must perform at most one nonblocking write and never wait.
@@ -150,7 +151,10 @@ impl Epochs {
         let gate = self.write_gate.lock();
         let retired_through = self.retired_through.load(Ordering::Acquire);
         let invalid = epochs.iter().any(|epoch| {
-            *epoch == 0 || retired_through >= *epoch || gate.retired[*epoch as usize % 64] >= *epoch
+            *epoch == 0
+                || retired_through >= *epoch
+                || gate.retired[*epoch as usize % 64] >= *epoch
+                || self.faulted(*epoch)
         });
         write(invalid)
     }
@@ -223,6 +227,20 @@ impl Packetizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callback_discontinuity_blocks_write_before_drain_publication() {
+        let epochs = Arc::new(Epochs::default());
+        let _producer = epochs.open_producer();
+        epochs.latest.store(4, Ordering::Release);
+        epochs.desired.store(4, Ordering::Release);
+        assert!(!epochs.with_write_permit(&[4], |invalid| invalid));
+        Packetizer::default().callback(&epochs, &[0.25; 480], |_| false);
+        assert_eq!(epochs.write_gate.lock().retired[4], 0);
+        assert!(epochs.with_write_permit(&[4], |invalid| invalid));
+        epochs.publish_callback_faults();
+        assert_eq!(epochs.write_gate.lock().retired[4], 4);
+    }
 
     #[test]
     fn producer_retirement_is_ordered_with_the_write_permit() {
