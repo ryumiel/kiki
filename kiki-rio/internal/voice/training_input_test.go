@@ -584,13 +584,28 @@ func TestTrainingSilenceIsClearedWithoutCommit(t *testing.T) {
 }
 
 func TestTrainingOwnedSocketsReceiveAssociatedFinalAndCloseOnDetach(t *testing.T) {
-	testTrainingClearanceDelivery(t, false, false)
+	testTrainingClearanceDelivery(t, false, false, nil)
 }
 func TestTrainingInterruptedClearanceRepeatsOnFreshTurn(t *testing.T) {
-	testTrainingClearanceDelivery(t, true, false)
+	testTrainingClearanceDelivery(t, true, false, nil)
 }
 func TestTrainingStaleSynthesisResumesDeferredSuccessor(t *testing.T) {
-	testTrainingClearanceDelivery(t, false, true)
+	testTrainingClearanceDelivery(t, false, true, nil)
+}
+
+type clearanceCutoffCase struct {
+	deferred bool
+	when     string
+}
+
+func TestTrainingTowerCutoffWithinOwnerEvent(t *testing.T) {
+	for _, order := range []string{"direct", "deferred"} {
+		for _, when := range []string{"before", "at", "split"} {
+			t.Run(order+"_"+when, func(t *testing.T) {
+				testTrainingClearanceDelivery(t, false, false, &clearanceCutoffCase{deferred: order == "deferred", when: when})
+			})
+		}
+	}
 }
 
 type heldTrainingRole struct {
@@ -633,10 +648,10 @@ func TestTrainingInterruptedDeliveryProjectsClarificationAndCompletion(t *testin
 		}
 	}
 }
-func testTrainingClearanceDelivery(t *testing.T, interrupt, held bool) {
+func testTrainingClearanceDelivery(t *testing.T, interrupt, held bool, cutoff *clearanceCutoffCase) {
 	closed := make(chan struct{}, 2)
 	directions := make(chan *trainingDirectorResult, 2)
-	drained := make(chan trainingSceneContext, 1)
+	drained := make(chan trainingSceneContext, 2)
 	beforeDrain := make(chan trainingSceneContext, 1)
 	directorContexts := make(chan object, 2)
 	instructorWrites := make(chan []byte, 1)
@@ -644,6 +659,21 @@ func testTrainingClearanceDelivery(t *testing.T, interrupt, held bool) {
 	roleEntered := make(chan struct{}, 1)
 	roleRelease := make(chan struct{})
 	defer close(roleRelease)
+	clock := newInterruptionClock()
+	var clockArmed, writerArmed atomic.Bool
+	var clockReads atomic.Int32
+	writerRelease, terminalWritten := make(chan struct{}), make(chan struct{})
+	releaseWriter := sync.OnceFunc(func() { close(writerRelease) })
+	writerFinalized := make(chan bool, 1)
+	reportObserved := make(chan struct{}, 1)
+	sceneObserved := make(chan trainingSceneContext, 1)
+	var observedScene *trainingScene // used only by owner callbacks
+	var wrap func(net.Listener) net.Listener
+	if cutoff != nil && cutoff.deferred {
+		wrap = func(l net.Listener) net.Listener {
+			return timeoutProofListener{Listener: l, armed: &writerArmed, release: writerRelease, holdTerminal: true, terminalWritten: terminalWritten}
+		}
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -696,12 +726,36 @@ func testTrainingClearanceDelivery(t *testing.T, interrupt, held bool) {
 	}))
 	defer server.Close()
 	providers := make(chan *trainingProvider, 1)
-	f := newTrainingRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) {
+	f := newTrainingRealtimeFixtureWithConfig(t, wrap, nil, func(cfg *serviceConfig) {
+		if cutoff != nil {
+			deadline := clock.now().Add(60 * time.Second)
+			cfg.roleNow = func() time.Time {
+				if !clockArmed.Load() {
+					return clock.now()
+				}
+				read := clockReads.Add(1)
+				if cutoff.when == "at" || (cutoff.when == "split" && read > 1) {
+					return deadline
+				}
+				return deadline.Add(-time.Nanosecond)
+			}
+			cfg.roleTimer = func(time.Duration) (<-chan time.Time, func()) { return clock.tick, func() {} }
+			cfg.afterWriterFinal = func(d *deliveryState) { writerFinalized <- d.drainPending }
+			cfg.afterVoiceCommand = func(c command) {
+				if c.kind == "playback" && !clockArmed.Load() {
+					reportObserved <- struct{}{}
+				}
+				if c.kind == "heartbeat" && clockArmed.Load() {
+					sceneObserved <- observedScene.context()
+				}
+			}
+		}
 		cfg.roleDrained = func(d *deliveryState) { drained <- d.trainingScene.context() }
 		cfg.afterProviderFact = func(f providerFact) {
 			if f.kind == factTrainingDirection {
 				directions <- f.direction
-				beforeDrain <- f.direction.input.Operation.provider.(*trainingProvider).scene.context()
+				observedScene = f.direction.input.Operation.provider.(*trainingProvider).scene
+				beforeDrain <- observedScene.context()
 			}
 		}
 		setup := cfg.setup
@@ -740,6 +794,7 @@ func testTrainingClearanceDelivery(t *testing.T, interrupt, held bool) {
 			return &closingTrainingRole{closed: make(chan struct{})}, nil
 		}
 	})
+	defer releaseWriter()
 	p := realPeer(t, f.ln)
 	readyPeer(p, nil)
 	p.send(object{"type": "start", "request_id": 3})
@@ -817,6 +872,71 @@ func testTrainingClearanceDelivery(t *testing.T, interrupt, held bool) {
 	done := p.read("output_done")
 	if done["output_id"] != frame["output_id"] || done["final_samples"] != float64(1) {
 		t.Fatal(done)
+	}
+	if cutoff != nil {
+		report := object{"type": "playback", "operation_id": op, "output_id": frame["output_id"], "played_samples": 1, "state": "complete"}
+		if cutoff.deferred {
+			waitSignal(t, f.ctx, terminalWritten)
+			p.send(report)
+			waitSignal(t, f.ctx, reportObserved)
+			clockArmed.Store(true)
+			releaseWriter()
+		} else {
+			select {
+			case pending := <-writerFinalized:
+				if pending {
+					t.Fatal("direct receipt was unexpectedly deferred")
+				}
+			case <-f.ctx.Done():
+				t.Fatal("writer did not finalize")
+			}
+			heartbeat(p) // Finish the writer owner event before arming the receipt clock.
+			clockArmed.Store(true)
+			p.send(report)
+		}
+		status := p.read("status")
+		heartbeat(p) // Unexpected ordinary status or lost attachment fails this read.
+		var scene trainingSceneContext
+		select {
+		case scene = <-sceneObserved:
+		case <-f.ctx.Done():
+			t.Fatal("missing post-receipt scene")
+		}
+		clockArmed.Store(false)
+		if cutoff.deferred {
+			select {
+			case pending := <-writerFinalized:
+				if !pending {
+					t.Fatal("writer did not own the pending receipt")
+				}
+			case <-f.ctx.Done():
+				t.Fatal("writer did not settle the pending receipt")
+			}
+		}
+		if clockReads.Load() != 1 {
+			t.Errorf("cutoff read %d times in one owner event", clockReads.Load())
+		}
+		if cutoff.when == "at" {
+			if status["operation_id"] != nil || status["reason"] != "training_voice_unavailable" || status["output_active"] != false ||
+				scene.Stage != trainingInitial || scene.Pending != trainingClearance || len(drained) != 0 {
+				t.Fatalf("expired receipt completed or credited the clearance: %v, scene=%+v", status, scene)
+			}
+		} else {
+			if status["operation_id"] != op || status["reason"] != "playback_progress" || status["output_active"] != false ||
+				scene.Stage != trainingReadback || scene.Pending != "" || len(drained) != 1 {
+				t.Fatalf("pre-cutoff receipt did not complete and credit once: %v, scene=%+v, credits=%d", status, scene, len(drained))
+			}
+			p.send(object{"type": "end", "request_id": 6, "operation_id": op})
+			p.reply(6)
+			p.status(nil, false, false)
+		}
+		p.send(object{"type": "start", "request_id": 7})
+		fresh := p.reply(7)["operation_id"]
+		if fresh == nil || fresh == op {
+			t.Fatal("fresh Start did not create an operation")
+		}
+		p.status(fresh, false, false)
+		return
 	}
 	if interrupt {
 		<-directorContexts

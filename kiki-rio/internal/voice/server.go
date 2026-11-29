@@ -116,7 +116,6 @@ type deliveryState struct {
 	trainingReservation *trainingReservation
 	trainingText        string
 	roleEpoch           *deliveryEpoch
-	roleCutoff          time.Time
 	role                bool
 	published, complete atomic.Bool
 	drainPending        bool // serialized service owner only
@@ -588,7 +587,6 @@ type generation struct {
 	trainingReservation          *trainingReservation
 	trainingAudible              bool
 	roleText                     string
-	roleCutoff                   time.Time
 	role                         bool
 	cancelRole                   context.CancelFunc
 	reply                        *command
@@ -2618,7 +2616,7 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 		s.state.lastOutput++
 		p.output = s.state.lastOutput
 		_, verified := g.assistantItems[g.part.item]
-		p.delivery = &deliveryState{role: g.role, instructor: g.instructor, roleEpoch: g.epoch, roleCutoff: g.roleCutoff, token: g.token, response: g.response, part: g.part, itemVerified: verified}
+		p.delivery = &deliveryState{role: g.role, instructor: g.instructor, roleEpoch: g.epoch, token: g.token, response: g.response, part: g.part, itemVerified: verified}
 		if g.trainingScene != nil && g.trainingReservation != nil {
 			r, ok := g.trainingScene.bindOutput(*g.trainingReservation, strconv.Itoa(p.output))
 			if !ok {
@@ -2693,8 +2691,7 @@ func (s *voiceService) startTrainingDeadline(g *generation, op *voiceOperation) 
 	if s.config.roleNow != nil {
 		now = s.config.roleNow
 	}
-	g.roleCutoff = now().Add(60 * time.Second)
-	op.roleCutoff = g.roleCutoff
+	op.roleCutoff = now().Add(60 * time.Second)
 	if s.config.roleTimer != nil {
 		op.roleDeadline, op.stopRoleDeadline = s.config.roleTimer(60 * time.Second)
 	} else {
@@ -2733,9 +2730,9 @@ func (s *voiceService) roleFinished(result roleResult) {
 
 func (s *voiceService) positiveDrain(p *voiceAttachment) {
 	d := p.delivery
-	// Instructor completion reaches here only from a read or writer-final owner
-	// event, whose cutoff decision also governs the transport completion.
-	if p != s.current || d == nil || (!d.role && !d.instructor) || !d.complete.Load() || p.output == 0 || p.played != p.outputSamples || (p.epoch != d.roleEpoch || p.epoch.revoked.Load()) || (d.role && !s.roleNow().Before(d.roleCutoff)) {
+	// The read or writer-final owner event checks the deadline before committing
+	// either scene credit or transport completion.
+	if p != s.current || d == nil || (!d.role && !d.instructor) || !d.complete.Load() || p.output == 0 || p.played != p.outputSamples || p.epoch != d.roleEpoch || p.epoch.revoked.Load() {
 		return
 	}
 	d.frames.Lock()
