@@ -30,7 +30,7 @@ struct Owner {
     pcm: Vec<u8>,
     done: bool,
     terminal: Option<AudioTerminalSnapshot>,
-    drained_source_samples: Option<u64>,
+    qualified_drain: Option<(u64, u64)>,
     abort_requested: Option<AudioAbortReason>,
 }
 
@@ -43,20 +43,25 @@ struct OutputDevice {
 
 impl OutputDevice {
     fn signal_drained(&self, owner: u64, samples: u64) {
+        self.signal_drained_on_route(owner, samples, self.route().unwrap().id);
+    }
+
+    fn signal_drained_on_route(&self, owner: u64, samples: u64, route: u64) {
         let mut owners = self.owners.lock();
         let owner = owners.get_mut(&owner).unwrap();
         owner.terminal = Some(AudioTerminalSnapshot {
             outcome: AudioTerminal::Drained,
             checkpoint: Some(samples / 240 * 240),
         });
-        owner.drained_source_samples = Some(samples);
+        owner.qualified_drain = Some((route, samples));
     }
 
     fn qualified_drain(&self, owner: u64, route: u64) -> Option<u64> {
         if route != self.route()?.id {
             return None;
         }
-        self.owners.lock().get(&owner)?.drained_source_samples
+        let (observed_route, samples) = self.owners.lock().get(&owner)?.qualified_drain?;
+        (observed_route == route).then_some(samples)
     }
 
     fn finish_abort(&self, owner: u64) {
@@ -108,7 +113,7 @@ impl AudioPlaybackSink for OutputDevice {
                     checkpoint: None,
                 });
             }
-            record.drained_source_samples = None;
+            record.qualified_drain = None;
         }
     }
 
@@ -159,12 +164,13 @@ impl Fixture {
     }
 
     async fn start_with_backend(backend: Box<dyn kiki_speech::RecognizerBackend>) -> Self {
-        Self::start_at(backend, None).await
+        Self::start_at(backend, None, None).await
     }
 
     async fn start_at(
         backend: Box<dyn kiki_speech::RecognizerBackend>,
         endpoint: Option<std::net::SocketAddr>,
+        playback: Option<DirectTestPlayback>,
     ) -> Self {
         let (_temp, host) = direct_runtime_host().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -175,7 +181,15 @@ impl Fixture {
         let (_allow, allowed) = watch::channel(true);
         let (allow_edges, edges_allowed) = watch::channel(true);
         let device = Arc::new(OutputDevice::default());
-        let drain_device = device.clone();
+        let playback = playback.unwrap_or_else(|| {
+            let drain_device = device.clone();
+            DirectTestPlayback {
+                sink: device.clone(),
+                qualified_drain: Some(Arc::new(move |owner, route| {
+                    drain_device.qualified_drain(owner, route)
+                })),
+            }
+        });
         let local_events = Arc::new(CollectingEventSink::new());
         let app = host
             .start_inner(
@@ -185,12 +199,7 @@ impl Fixture {
                     endpoint: Some(endpoint.unwrap_or_else(|| listener.local_addr().unwrap())),
                     controls: Some(Arc::new(DirectTestControls {
                         commands: Arc::new(tokio::sync::Mutex::new(command_rx)),
-                        playback_sink: Some(DirectTestPlayback {
-                            sink: device.clone(),
-                            qualified_drain: Arc::new(move |owner, route| {
-                                drain_device.qualified_drain(owner, route)
-                            }),
-                        }),
+                        playback_sink: Some(playback),
                         observed,
                         allow_media: allowed.clone(),
                         allow_edges: edges_allowed,
@@ -524,6 +533,8 @@ async fn guarded_integration_owns_qualified_playback_and_interruption() {
             .is_some_and(|owner| owner.done)
     })
     .await;
+    fixture.device.signal_drained_on_route(4, 3_119, 1);
+    quiet(&mut peer).await;
     fixture.device.signal_drained(4, 3_119);
     assert_eq!(
         next(&mut peer).await,
@@ -533,6 +544,87 @@ async fn guarded_integration_owns_qualified_playback_and_interruption() {
     quiet(&mut peer).await;
     drop(wiring);
     fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_mixer_end_without_device_observation_stays_busy() {
+    for rate in [24_000, 48_000] {
+        let (mixer, writer) = crate::audio::AudioMixer::new_test(rate);
+        let handle = Arc::new(crate::audio::MixerHandle::new(writer));
+        let mut fixture = Fixture::start_at(
+            Box::new(IntentReturningBackend::new(
+                kiki_speech::RecognitionOutcome::Unknown {
+                    raw_text: "[unk]".into(),
+                },
+            )),
+            None,
+            Some(DirectTestPlayback {
+                sink: handle.clone(),
+                qualified_drain: None,
+            }),
+        )
+        .await;
+        let mut peer = fixture
+            .connect(Some(A), 1, "mixer_without_device_fact")
+            .await;
+        output(&mut peer, 1, 8191, 3_119).await;
+        output_done(&mut peer, 1, 3_119).await;
+        fixture
+            .observe(|value| value["type"] == "output_done")
+            .await;
+        let queued = handle.pending();
+        assert!(
+            queued > 1,
+            "the mixer must queue samples and End at {rate} Hz"
+        );
+        let rendered = mixer.mix_for_test(16_000);
+        assert!(rendered.iter().any(|sample| *sample > 0.0));
+        assert_eq!(handle.pending(), 0);
+        assert_eq!(handle.progress(), queued);
+        quiet(&mut peer).await;
+
+        let wiring = fixture.app.wiring().unwrap();
+        setup_jester_world(&wiring.world_model).await;
+        let mut pcm = wiring
+            .audio_capture
+            .start_with_direct_test_callback()
+            .unwrap();
+        let handler = &wiring.ptt_handler;
+        let tx1 = bind_radio(handler);
+        let snapshot = wiring.world_model.read().await;
+        handler.on_joystick_button_down(&tx1).unwrap();
+        drop(snapshot);
+        let epoch = handler.latest_direct_epoch();
+        fixture
+            .observe(|value| value["test_edge_epoch"] == epoch)
+            .await;
+        assert!(fixture.local_events.events().iter().any(|(_, value)| {
+            value["kind"] == "ptt_session_begin" && value["session_id"].is_string()
+        }));
+        pcm(&[0.25; 4_800]);
+        handler.on_joystick_button_up(&tx1);
+        pcm(&[]);
+        until(|| {
+            fixture
+                .local_events
+                .events()
+                .iter()
+                .any(|(_, value)| value["kind"] == "ptt_session_end" && value["timed_out"] == false)
+        })
+        .await;
+        quiet(&mut peer).await;
+
+        fixture.commands.send(DirectTestCommand::End).await.unwrap();
+        let end = next(&mut peer).await;
+        assert_eq!(end["type"], "end");
+        assert_eq!(end["operation_id"], A);
+        fixture
+            .status(&mut peer, None, 1, "mixer_end_settled")
+            .await;
+        quiet(&mut peer).await;
+        drop(wiring);
+        fixture.finish().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -754,6 +846,7 @@ async fn guarded_integration_radio_miss_round_trips_through_keyless_rio() {
             },
         )),
         Some(endpoint),
+        None,
     )
     .await;
     fixture

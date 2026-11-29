@@ -36,7 +36,7 @@ pub(crate) struct DirectDesktopInput {
     pub(crate) packets: mpsc::Receiver<Packet>,
     pub(crate) edges: mpsc::Receiver<DirectEdge>,
     pub(crate) sink: Arc<dyn AudioPlaybackSink>,
-    pub(crate) qualified_drain: Arc<QualifiedDrain>,
+    pub(crate) qualified_drain: Option<Arc<QualifiedDrain>>,
     pub(crate) admission: Arc<DesktopAdmission>,
     pub(crate) capture: Arc<AudioCapture>,
     pub(crate) local_start: Option<LocalStartRecognizer>,
@@ -77,7 +77,7 @@ pub(crate) struct DirectTestControls {
 #[cfg(test)]
 pub(crate) struct DirectTestPlayback {
     pub(crate) sink: Arc<dyn AudioPlaybackSink>,
-    pub(crate) qualified_drain: Arc<QualifiedDrain>,
+    pub(crate) qualified_drain: Option<Arc<QualifiedDrain>>,
 }
 
 #[cfg(test)]
@@ -290,7 +290,7 @@ async fn run_selected(
                     }
                 }
             }
-            peer.observe_playback(input.qualified_drain.as_ref());
+            peer.observe_playback(input.qualified_drain.as_deref());
             #[cfg(test)]
             let active_epoch = peer.capture.as_ref().map(|capture| capture.press.edge);
             if peer.reap(&input.epochs).is_err() {
@@ -1457,8 +1457,11 @@ impl Peer {
         }
     }
 
-    fn observe_playback(&mut self, qualified_drain: &dyn Fn(u64, u64) -> Option<u64>) {
+    fn observe_playback(&mut self, qualified_drain: Option<&QualifiedDrain>) {
         self.attachment.settle_retiring_output(self.sink.as_ref());
+        let Some(qualified_drain) = qualified_drain else {
+            return;
+        };
         let Some((fact, route_id)) = self.attachment.drain_ticket() else {
             return;
         };
