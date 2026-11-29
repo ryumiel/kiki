@@ -17,8 +17,16 @@ func stopPlayback(p peer, op any, report object) {
 }
 
 func stopAndStart(p peer, op any, request, utterance int, report object) {
-	p.send(object{"type": "utterance_start", "operation_id": op, "request_id": request,
-		"utterance_id": utterance, "interruption": report})
+	stopAndStartWithContext(p, op, request, utterance, report, nil)
+}
+
+func stopAndStartWithContext(p peer, op any, request, utterance int, report, routing object) {
+	message := object{"type": "utterance_start", "operation_id": op, "request_id": request,
+		"utterance_id": utterance, "interruption": report}
+	if routing != nil {
+		message["context"] = routing
+	}
+	p.send(message)
 }
 
 func estimatedStop(output any, played int) object {
@@ -313,7 +321,7 @@ func TestRealtimeInterruptionExactEdits(t *testing.T) {
 	}{
 		{name: "zero", playbackFirst: true},
 		{name: "floor", samples: 49},
-		{name: "delete", playbackFirst: true, unknown: true},
+		{name: "delete", unknown: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRealtimeFixture(t, nil)
@@ -345,10 +353,18 @@ func TestRealtimeInterruptionExactEdits(t *testing.T) {
 			if tc.playbackFirst {
 				stopPlayback(p, op, report)
 			} else {
-				stopAndStart(p, op, 8, 3, report)
+				assertGeneralFallbackBusy(p, op, 80, 3, report)
+				direct := turnPTTContext("TX4", "SystemAgent")
+				stopAndStartWithContext(p, op, 81, 3, estimatedStop(oldOutput, 0), direct)
+				if reply := p.read("reply"); reply["request_id"] != float64(81) ||
+					reply["result"] != "stale" || reply["reason"] != "output_stale" {
+					t.Fatalf("direct TX4 must target the current output: %v", reply)
+				}
+				stopAndStartWithContext(p, op, 8, 3, report, direct)
 			}
 			p.status(op, false, false)
 			m := assertEdit(f, edit, "assistant-r2", tc.samples/24)
+			heartbeat(p)
 			f.provider(editACK(m, "history-1"))
 			f.wsBarrier()
 			if tc.playbackFirst {

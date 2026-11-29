@@ -207,11 +207,11 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 			return true, nil
 		}
 		if routing, _ := c.data["context"].(map[string]any); routing != nil {
-			if p.dcs == nil {
-				return true, p.reply(c, "not_ready", "unsupported_turn")
-			}
-			if routing["recipient_class"] != nil {
+			if routing["recipient_class"] != nil && (p.dcs != nil || p.mode == "general") {
 				return true, p.reply(c, "busy", "media_active")
+			}
+			if p.dcs == nil && (p.mode != "general" || m["kind"] == "none" || !directTX4Context(routing)) {
+				return true, p.reply(c, "not_ready", "unsupported_turn")
 			}
 		}
 		id := c.num("utterance_id")

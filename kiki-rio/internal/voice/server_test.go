@@ -130,6 +130,9 @@ func TestGeneralRoundTrip(t *testing.T) {
 	t.Run("direct TX4", func(t *testing.T) {
 		testGeneralRoundTrip(t, turnPTTContext("TX4", "SystemAgent"))
 	})
+	t.Run("radio fallback", func(t *testing.T) {
+		testGeneralRoundTrip(t, object{"recipient_class": "Tanker"})
+	})
 }
 
 func turnPTTContext(channel, recipientType string) object {
@@ -199,6 +202,9 @@ func testGeneralRoundTrip(t *testing.T, routing object) {
 		status["mode"] != "general" || status["core"] != "not_applicable" {
 		t.Fatalf("unexpected status after General admission: %v", status)
 	}
+	if routing["recipient_class"] != nil {
+		assertGeneralFallbackBusy(p, op, 20, 2, noStopReport())
+	}
 	for i := 0; i < len(wantInput); i += 4 {
 		p.send(object{"type": "input_audio", "operation_id": op, "utterance_id": 1, "start_sample": i / 2, "pcm_base64": base64.StdEncoding.EncodeToString(wantInput[i : i+4])})
 	}
@@ -230,6 +236,14 @@ func testGeneralRoundTrip(t *testing.T, routing object) {
 	end := p.read("output_done")
 	if end["operation_id"] != op || end["output_id"] != output || end["final_samples"] != float64(len(received)/2) {
 		t.Fatal(end)
+	}
+	if routing["recipient_class"] != nil {
+		assertGeneralFallbackBusy(p, op, 21, 2, noStopReport())
+		p.send(object{"type": "outcomes", "request_id": 22, "operation_id": op})
+		outcomes := p.read("outcomes_snapshot")
+		if outcomes["retention"] != "not_retained" || len(outcomes["records"].([]any)) != 0 {
+			t.Fatalf("General fallback received Core outcomes: %v", outcomes)
+		}
 	}
 	p.send(object{"type": "playback", "operation_id": op, "output_id": output, "played_samples": 1, "state": "playing"})
 	p.status(op, false, true)
@@ -269,7 +283,6 @@ func testGeneralRoundTrip(t *testing.T, routing object) {
 		}
 		if routing != nil {
 			for i, rejected := range []object{
-				{"recipient_class": "Tanker"},
 				turnPTTContext("TX1", "SystemAgent"),
 				turnPTTContext("TX4", "Radio"),
 			} {
@@ -300,6 +313,17 @@ func testGeneralRoundTrip(t *testing.T, routing object) {
 		t.Fatal("listener still accepts")
 	}
 }
+
+func assertGeneralFallbackBusy(p peer, op any, request, utterance int, interruption object) {
+	p.t.Helper()
+	stopAndStartWithContext(p, op, request, utterance, interruption, object{"recipient_class": "Tanker"})
+	reply := p.read("reply")
+	if reply["request_id"] != float64(request) || reply["operation_id"] != op ||
+		reply["result"] != "busy" || reply["reason"] != "media_active" {
+		p.t.Fatalf("expected busy radio fallback in General: %v", reply)
+	}
+}
+
 func TestSharedClientWireCases(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "rio-voice-v3.json"))
 	if err != nil {

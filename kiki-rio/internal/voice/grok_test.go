@@ -126,6 +126,11 @@ func grokTerminal(f *realtimeFixture, response, status string) {
 }
 
 func TestGrokV3InterruptionAndLateReceipt(t *testing.T) {
+	t.Run("acknowledged delete", func(t *testing.T) { testGrokV3Interruption(t, false) })
+	t.Run("late delete receipt", func(t *testing.T) { testGrokV3Interruption(t, true) })
+}
+
+func testGrokV3Interruption(t *testing.T, lateDelete bool) {
 	clock := newInterruptionClock()
 	observations := make(chan correctionObservation, 32)
 	f := newGrokFixture(t, func(cfg *serviceConfig) {
@@ -147,7 +152,8 @@ func TestGrokV3InterruptionAndLateReceipt(t *testing.T) {
 	f.provider(assistantItem("r1", "assistant-r1"))
 	p.reply(5)
 	first := grokPlayback(p, op, grokAudio(f, "r1", 1))
-	stopAndStart(p, op, 6, 2, estimatedStop(first, 49))
+	direct := turnPTTContext("TX4", "SystemAgent")
+	stopAndStartWithContext(p, op, 6, 2, estimatedStop(first, 49), direct)
 	p.status(op, false, false)
 	cancel := f.wsCommand("response.cancel")
 	if cancel["response_id"] != "r1" {
@@ -187,20 +193,29 @@ func TestGrokV3InterruptionAndLateReceipt(t *testing.T) {
 	f.provider(object{"type": "response.audio.done", "response_id": "r2"})
 	grokTerminal(f, "r2", "completed")
 	p.read("output_done")
-	stopAndStart(p, op, 8, 3, object{"kind": "position_unavailable", "output_id": second})
+	stopAndStartWithContext(p, op, 8, 3, object{"kind": "position_unavailable", "output_id": second}, direct)
 	p.status(op, false, false)
 	edit = f.wsCommand("conversation.item.delete")
 	if edit["item_id"] != "assistant-r2" {
 		t.Fatal(edit)
 	}
 
-	clock.expire(true)
+	heartbeat(p)
+	deleted := object{"type": "conversation.item.deleted", "item_id": "assistant-r2"}
+	if lateDelete {
+		clock.expire(true)
+	} else {
+		f.provider(deleted)
+		awaitCorrection(f, observations, func(v correctionObservation) bool { return v.confirmed && v.output == int(second.(float64)) })
+	}
 	p.reply(8)
 	p.status(op, true, false)
 	sendInputFrame(p, op, 3, 0, input)
 	endInput(p, op, 9, 3, len(input)/2)
-	f.provider(object{"type": "conversation.item.deleted", "item_id": "assistant-r2"})
-	awaitCorrection(f, observations, func(v correctionObservation) bool { return v.confirmedLate })
+	if lateDelete {
+		f.provider(deleted)
+		awaitCorrection(f, observations, func(v correctionObservation) bool { return v.confirmedLate })
+	}
 	grokRequest(f, input, "pilot-3")
 	f.provider(object{"type": "response.created", "response": object{"id": "r3"}})
 	p.reply(9)
