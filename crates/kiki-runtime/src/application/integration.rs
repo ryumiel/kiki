@@ -659,11 +659,14 @@ pub(crate) mod windows_tests {
     async fn guarded_integration_cancels_matching_radio_in_both_orders() {
         use crate::application::{DirectInputs, HeadlessRetirement, HeadlessStartup};
         use crate::ptt::event_loop::{
-            setup_jester_world, DirectTestControls, IntentReturningBackend, LocalCancelTestControls,
+            setup_jester_world, DirectTestControls, IntentReturningBackend,
+            LocalCancelTestControls, PartialBarrier,
         };
+        use crate::ptt::feedback_event::PttFeedbackEvent;
         use crate::ptt::{JoystickButton, PttBinding, PttTxSlot};
-        use crate::runtime::rio_v3_attachment::Framed;
+        use crate::runtime::rio_v3_attachment::{decode_pcm, Framed};
         use crate::ux_events::CollectingEventSink;
+        use kiki_core::contracts::OverlayPayload;
         use kiki_speech::RecognitionOutcome;
         use serde_json::{json, Value};
         use std::time::Duration;
@@ -674,6 +677,8 @@ pub(crate) mod windows_tests {
         const WAIT: Duration = Duration::from_secs(12);
         const QUIET: Duration = Duration::from_millis(100);
         const DEADLINE: Duration = Duration::from_millis(750);
+        const PARTIAL: &str = "prepared local partial";
+        const OPERATION: &str = "0123456789abcdef0123456789abcdef";
         static PCM: [f32; 4_800] = [0.25; 4_800];
         async fn until(mut condition: impl FnMut() -> bool) {
             timeout(WAIT, async {
@@ -708,16 +713,25 @@ pub(crate) mod windows_tests {
             confidence: 1.0,
             raw_text: "track while scan".into(),
         })
+        .with_partial(PARTIAL)
         .observe_audio(heard);
         let backend_outcome = backend.outcome_handle();
         let (checking_edge, before_edge) = oneshot::channel();
         let (deliver_edge, wait_for_edge) = oneshot::channel();
         let (producer, cutoff_outcome) = oneshot::channel();
+        let (partial_ready, prepared_partial) = oneshot::channel();
+        let (partial_resume, resume_partial) = oneshot::channel();
+        let (partial_handled, handled_partial) = oneshot::channel();
         let fixture = Arc::new(LocalCancelTestControls {
             backend: parking_lot::Mutex::new(Some(Box::new(backend))),
             session_timeout: DEADLINE,
             allow_timeout_watcher: watcher_allowed,
             before_edge: parking_lot::Mutex::new(Some((checking_edge, wait_for_edge))),
+            before_partial: parking_lot::Mutex::new(Some(PartialBarrier {
+                entered: partial_ready,
+                resume: resume_partial,
+                handled: partial_handled,
+            })),
             cutoff_outcome: parking_lot::Mutex::new(Some(cutoff_outcome)),
         });
         let controls = Arc::new(DirectTestControls {
@@ -788,6 +802,8 @@ pub(crate) mod windows_tests {
             .start_with_direct_test_callback()
             .unwrap();
         let handler = &wiring.ptt_handler;
+        let mut overlay = wiring.overlay_tx.subscribe();
+        let mut feedback = wiring.feedback_tx.subscribe();
         let mut terminal = wiring.speech_handle.subscribe_session_terminal_events();
         let button = JoystickButton {
             device_name: "radio-test".into(),
@@ -808,7 +824,24 @@ pub(crate) mod windows_tests {
         let first = events(&sink, "ptt_session_begin")[0]["session_id"].clone();
         samples(&PCM);
         let ordinary_pcm = timeout(WAIT, heard_rx.recv()).await.unwrap().unwrap();
+        assert_eq!(
+            timeout(WAIT, prepared_partial).await.unwrap().unwrap(),
+            PARTIAL
+        );
         handler.release_all();
+        partial_resume.send(()).unwrap();
+        assert!(!timeout(WAIT, handled_partial).await.unwrap().unwrap());
+        assert!(events(&sink, "recognition_partial").is_empty());
+        while let Ok(event) = overlay.try_recv() {
+            assert!(
+                !matches!(event, OverlayPayload::Subtitle { text, .. } if text.contains(PARTIAL))
+            );
+        }
+        while let Ok(event) = feedback.try_recv() {
+            assert!(
+                !matches!(event, PttFeedbackEvent::RecognitionPartial { text, .. } if text == PARTIAL)
+            );
+        }
         deliver_edge.send(()).unwrap();
         until(|| !wiring.speech_handle.is_session_active()).await;
         sleep(DEADLINE + QUIET).await;
@@ -845,6 +878,21 @@ pub(crate) mod windows_tests {
         while let Ok(chunk) = heard_rx.try_recv() {
             assert!(chunk.iter().all(|sample| *sample >= -2_000));
         }
+        timeout(WAIT, async {
+            while !matches!(feedback.recv().await.unwrap(),
+                PttFeedbackEvent::RecognitionPartial { text, .. } if text == PARTIAL)
+            {}
+        })
+        .await
+        .unwrap();
+        timeout(WAIT, async {
+            while !matches!(overlay.recv().await.unwrap(),
+                OverlayPayload::Subtitle { text, .. } if text.contains(PARTIAL))
+            {}
+        })
+        .await
+        .unwrap();
+        assert!(!events(&sink, "recognition_partial").is_empty());
         handler.on_joystick_button_up(&button);
         until(|| events(&sink, "ptt_session_end").len() == 2).await;
         assert_eq!(events(&sink, "recognition_final").len(), 1);
@@ -903,6 +951,74 @@ pub(crate) mod windows_tests {
             timeout(QUIET, peer.read()),
         );
         assert!(bridge_result.is_err() && fallback_result.is_err() && rio_result.is_err());
+
+        let tx4 = bind_direct_tx4(handler);
+        peer.send(
+            &json!({"type":"status","provider":"ready","core":"not_applicable",
+            "operation_id":null,"input_active":false,"output_active":false,
+            "reason":"cutoff_test_idle","mode":"general"}),
+        )
+        .await
+        .unwrap();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["reason"] != "cutoff_test_idle" {}
+        })
+        .await
+        .unwrap();
+        handler.on_joystick_button_down(&tx4).unwrap();
+        let idle = handler.latest_direct_epoch();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_edge_epoch"] != idle {}
+        })
+        .await
+        .unwrap();
+        assert!(!wiring.speech_handle.is_session_active());
+        assert_eq!(events(&sink, "ptt_session_begin").len(), 4);
+        handler.on_joystick_button_up(&tx4);
+
+        peer.send(&json!({"type":"status","provider":"ready","core":"not_applicable",
+            "operation_id":OPERATION,"next_utterance_id":1,"input_active":false,"output_active":false,
+            "reason":"cutoff_test_direct","mode":"general"})).await.unwrap();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["reason"] != "cutoff_test_direct" {}
+        })
+        .await
+        .unwrap();
+        handler.on_joystick_button_down(&tx4).unwrap();
+        let request = next(&mut peer).await;
+        assert_eq!(request["type"], "utterance_start");
+        peer.send(
+            &json!({"type":"reply","request_id":request["request_id"],"result":"ok",
+            "operation_id":OPERATION,"reason":"input_admitted"}),
+        )
+        .await
+        .unwrap();
+        samples(&[0.25; 480]);
+        handler.on_joystick_button_up(&tx4);
+        samples(&[]);
+        let audio = next(&mut peer).await;
+        assert_eq!(audio["type"], "input_audio");
+        assert_eq!(
+            decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
+            vec![8191; 480]
+        );
+        let end = next(&mut peer).await;
+        assert_eq!(end["type"], "utterance_end");
+        assert_eq!(end["final_samples"], 480);
+        drop(peer);
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_disconnected"] != true {}
+        })
+        .await
+        .unwrap();
+        handler.on_joystick_button_down(&tx4).unwrap();
+        let disconnected = handler.latest_direct_epoch();
+        timeout(WAIT, async {
+            while observations.recv().await.unwrap()["test_edge_epoch"] != disconnected {}
+        })
+        .await
+        .unwrap();
+        handler.on_joystick_button_up(&tx4);
         assert!(!wiring.speech_handle.is_session_active());
         assert_eq!(events(&sink, "ptt_session_begin").len(), 4);
         assert_eq!(events(&sink, "ptt_session_end").len(), 4);

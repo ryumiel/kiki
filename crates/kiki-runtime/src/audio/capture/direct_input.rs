@@ -145,7 +145,9 @@ impl Epochs {
         self.write_gate.lock().active_producer
     }
 
-    /// The closure must perform at most one nonblocking write and never wait.
+    /// Serialize a synchronous publication with physical retirement. The
+    /// closure must not wait for asynchronous work; socket callers perform at
+    /// most one nonblocking write.
     #[cfg(any(windows, test))]
     pub(crate) fn with_write_permit<T>(&self, epochs: &[u64], write: impl FnOnce(bool) -> T) -> T {
         let gate = self.write_gate.lock();

@@ -63,6 +63,7 @@ pub(crate) struct LocalCancelTestControls {
     pub(crate) allow_timeout_watcher: watch::Receiver<bool>,
     pub(crate) before_edge:
         parking_lot::Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    pub(crate) before_partial: parking_lot::Mutex<Option<super::tasks::PartialBarrier>>,
     pub(crate) cutoff_outcome: parking_lot::Mutex<Option<oneshot::Receiver<bool>>>,
 }
 
@@ -110,6 +111,7 @@ async fn run_selected(
         .and_then(|controls| controls.local_cancel.as_ref())
     {
         state.allow_timeout_watcher = Some(fixture.allow_timeout_watcher.clone());
+        state.before_partial = fixture.before_partial.lock().take();
     }
     let sink = input.sink.clone();
     let open = async move {
@@ -276,9 +278,11 @@ async fn run_selected(
                             dispatch_event(ctx, dispatcher, PttEvent::Released(edge.slot), state, None).await;
                         }
                     }
-                } else if !input.epochs.faulted(edge.id) && (local_capture_allowed || edge.slot == PttTxSlot::TX4) {
+                } else if local_capture_allowed && !input.epochs.faulted(edge.id) {
                     local = Some((edge.id, edge.slot));
+                    state.partial_epoch = Some((input.epochs.clone(), edge.id));
                     dispatch_event(ctx, dispatcher, PttEvent::Pressed(edge.slot), state, None).await;
+                    state.partial_epoch = None;
                 }
                 #[cfg(test)]
                 if let Some(controls) = &input.controls {
@@ -287,9 +291,7 @@ async fn run_selected(
             }
             event = async { events.lock().await.recv().await } => {
                 let Some(event) = event else { break; };
-                if local_capture_allowed || matches!(
-                    event, PttEvent::Pressed(PttTxSlot::TX4) | PttEvent::Released(PttTxSlot::TX4)
-                ) {
+                if local_capture_allowed {
                     dispatch_event(ctx, dispatcher, event, state, None).await;
                 }
             }

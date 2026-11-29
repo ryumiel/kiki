@@ -25,35 +25,82 @@ enum BackpressureMonitorSignal {
     AlertSuppressedCooldown,
 }
 
-pub(crate) fn spawn_partials_task(
+pub(super) struct PartialPublication {
+    pub(super) open: Option<Arc<Mutex<bool>>>,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(super) epoch: Option<(Arc<crate::audio::capture::direct_input::Epochs>, u64)>,
+    #[cfg(all(test, windows, feature = "audio-hardware"))]
+    pub(super) before_partial: Option<PartialBarrier>,
+}
+
+#[cfg(all(test, windows, feature = "audio-hardware"))]
+pub(crate) struct PartialBarrier {
+    pub(crate) entered: tokio::sync::oneshot::Sender<String>,
+    pub(crate) resume: tokio::sync::oneshot::Receiver<()>,
+    pub(crate) handled: tokio::sync::oneshot::Sender<bool>,
+}
+
+impl PartialPublication {
+    fn publish(&self, emit: impl FnOnce()) -> bool {
+        let open = self.open.as_ref().map(|open| open.lock());
+        if open.as_ref().is_some_and(|open| !**open) {
+            return false;
+        }
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        if let Some((epochs, id)) = &self.epoch {
+            return epochs
+                .with_write_permit(&[*id], |retired| (!retired).then(emit))
+                .is_some();
+        }
+        emit();
+        true
+    }
+}
+
+pub(super) fn spawn_partials_task(
     speech_handle: Arc<SpeechHandle>,
-    partials_open: Option<Arc<Mutex<bool>>>,
+    publication: PartialPublication,
     session_event_coordinator: Arc<SessionEventCoordinator>,
     overlay_tx: broadcast::Sender<OverlayPayload>,
     feedback_tx: broadcast::Sender<PttFeedbackEvent>,
     session_id: String,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
+        #[cfg(all(test, windows, feature = "audio-hardware"))]
+        let mut publication = publication;
         let mut partial_rx = speech_handle.subscribe_partials();
         while let Ok(()) = partial_rx.changed().await {
             let text_opt = partial_rx.borrow().clone();
             if let Some(text) = text_opt {
-                let publication = partials_open.as_ref().map(|open| open.lock());
-                if publication.as_ref().is_some_and(|open| !**open) {
+                #[cfg(all(test, windows, feature = "audio-hardware"))]
+                let handled = if let Some(barrier) = publication.before_partial.take() {
+                    let _ = barrier.entered.send(text.clone());
+                    let _ = barrier.resume.await;
+                    Some(barrier.handled)
+                } else {
+                    None
+                };
+                let sent = publication.publish(|| {
+                    session_event_coordinator
+                        .emit_voice_session_partial(session_id.clone(), text.clone());
+                    let _ = overlay_tx.send(OverlayPayload::Subtitle {
+                        version: CONTRACT_VERSION.to_string(),
+                        text: format!("[Recognizing] {}", text),
+                        severity: Some(OverlaySeverity::Info),
+                        trace_id: Some(session_id.clone()),
+                    });
+                    let _ = feedback_tx.send(PttFeedbackEvent::RecognitionPartial {
+                        session_id: session_id.clone(),
+                        text,
+                    });
+                });
+                #[cfg(all(test, windows, feature = "audio-hardware"))]
+                if let Some(handled) = handled {
+                    let _ = handled.send(sent);
+                }
+                if !sent {
                     break;
                 }
-                session_event_coordinator
-                    .emit_voice_session_partial(session_id.clone(), text.clone());
-                let _ = overlay_tx.send(OverlayPayload::Subtitle {
-                    version: CONTRACT_VERSION.to_string(),
-                    text: format!("[Recognizing] {}", text),
-                    severity: Some(OverlaySeverity::Info),
-                    trace_id: Some(session_id.clone()),
-                });
-                let _ = feedback_tx.send(PttFeedbackEvent::RecognitionPartial {
-                    session_id: session_id.clone(),
-                    text: text.clone(),
-                });
             }
         }
     })

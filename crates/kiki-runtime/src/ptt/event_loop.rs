@@ -14,6 +14,8 @@ pub(crate) use direct::{run_selected_desktop_ptt_event_loop, DirectDesktopInput}
 #[cfg(all(test, windows, feature = "audio-hardware"))]
 pub(crate) use direct::{DirectTestCommand, DirectTestControls, LocalCancelTestControls};
 #[cfg(all(test, windows, feature = "audio-hardware"))]
+pub(crate) use tasks::PartialBarrier;
+#[cfg(all(test, windows, feature = "audio-hardware"))]
 pub(crate) use test_support::{setup_jester_world, start_keyless_peer, IntentReturningBackend};
 
 use crate::application::HeadlessAdmission;

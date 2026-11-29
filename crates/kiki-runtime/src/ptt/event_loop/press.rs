@@ -11,7 +11,9 @@ use kiki_speech::PttPressOutcome;
 use super::context::{active_tx_for_slot, resolve_press_context};
 use super::feedback::emit_press_error_feedback_with_cooldown;
 use super::session::{PttMutableState, PttSession, PttSessionTerminalState};
-use super::tasks::{spawn_backpressure_task, spawn_partials_task, spawn_timeout_feedback_task};
+use super::tasks::{
+    spawn_backpressure_task, spawn_partials_task, spawn_timeout_feedback_task, PartialPublication,
+};
 use super::{utc_timestamp_epoch_ms, utc_timestamp_ms, PttEventLoopContext, PttTxSlot};
 
 pub(crate) async fn handle_pressed(
@@ -214,7 +216,13 @@ pub(crate) async fn handle_pressed(
                     .then(|| std::sync::Arc::new(parking_lot::Mutex::new(true)));
                 let partials_task = spawn_partials_task(
                     ctx.speech_handle.clone(),
-                    partials_open.clone(),
+                    PartialPublication {
+                        open: partials_open.clone(),
+                        #[cfg(all(windows, feature = "audio-hardware"))]
+                        epoch: state.partial_epoch.clone(),
+                        #[cfg(all(test, windows, feature = "audio-hardware"))]
+                        before_partial: state.before_partial.take(),
+                    },
                     ctx.session_event_coordinator.clone(),
                     ctx.overlay_tx.clone(),
                     ctx.feedback_tx.clone(),

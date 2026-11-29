@@ -460,6 +460,7 @@ pub(crate) struct IntentReturningBackend {
     next_handle: std::sync::atomic::AtomicU64,
     outcome: Arc<std::sync::Mutex<RecognitionOutcome>>,
     observed_audio: Option<tokio::sync::mpsc::UnboundedSender<Vec<i16>>>,
+    partial: String,
 }
 
 impl IntentReturningBackend {
@@ -468,6 +469,7 @@ impl IntentReturningBackend {
             next_handle: std::sync::atomic::AtomicU64::new(1),
             outcome: Arc::new(std::sync::Mutex::new(outcome)),
             observed_audio: None,
+            partial: String::new(),
         }
     }
     pub(crate) fn outcome_handle(&self) -> Arc<std::sync::Mutex<RecognitionOutcome>> {
@@ -480,6 +482,12 @@ impl IntentReturningBackend {
         sender: tokio::sync::mpsc::UnboundedSender<Vec<i16>>,
     ) -> Self {
         self.observed_audio = Some(sender);
+        self
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn with_partial(mut self, partial: &str) -> Self {
+        self.partial = partial.to_owned();
         self
     }
 }
@@ -508,7 +516,7 @@ impl RecognizerBackend for IntentReturningBackend {
     }
 
     async fn partial_result(&self, _session: &SessionHandle) -> Result<String, SpeechError> {
-        Ok(String::new())
+        Ok(self.partial.clone())
     }
 
     async fn end_session(
