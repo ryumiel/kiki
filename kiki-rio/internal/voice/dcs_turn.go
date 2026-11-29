@@ -68,7 +68,7 @@ var dcsReadTools = []object{
 }
 
 var dcsActions = []object{
-	dcsTool("execute_comm", "Request one explicitly ordered radio action. Ask if the intended recipient is ambiguous.", object{
+	dcsTool("execute_comm", "Request one explicitly ordered radio action. Include the recipient only if the pilot named it. Omit it for an explicit request to use the current radio; Core validates that route. Ask for clarification when ambiguous.", object{
 		"intent": enum(dcsComms...), "recipient": object{"type": "string", "maxLength": 128},
 		"callsign": object{"type": "string", "maxLength": 128}, "position": object{"type": "string", "maxLength": 256},
 		"fuel_state": object{"type": "string", "maxLength": 64},
@@ -244,8 +244,9 @@ func (t *dcsTurn) action(name string, args object) (string, object) {
 			args["input"] = "ics"
 			return intent, args
 		}
-		recipient, _ := args["recipient"].(string)
-		if strings.TrimSpace(recipient) == "" {
+		recipient, named := args["recipient"].(string)
+		// An omitted address is the existing Core active-radio path.
+		if named && strings.TrimSpace(recipient) == "" {
 			return "", nil
 		}
 		args["input"] = "radio"

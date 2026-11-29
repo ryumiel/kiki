@@ -233,9 +233,10 @@ func TestDCSNativeFixture(t *testing.T) {
 				t.Fatal("routing leaked into the next turn")
 			}
 			proposeDCSTool(f, create["metadata"].(object)["turn"].(string), "three", "execute_comm", `{"intent":"COMMS.TANKER_REQUEST_REFUEL"}`)
-			if result := settleDCSTool(f, p, op, "three", "Please identify the tanker."); result["trace_id"] != nil ||
-				result["reason"] != "invalid_arguments" {
-				t.Fatalf("contextless command was dispatched: %v", result)
+			relative := p.read("outcome")["record"].(object)
+			if result := settleDCSTool(f, p, op, "three", "Core could not confirm a recipient on the active radio."); result["trace_id"] != relative["trace_id"] ||
+				result["reason"] != "FREQ_NO_RECIPIENT" || relative["result"] != "rejected" {
+				t.Fatalf("relative command did not use Core's active-radio resolution: %v, %v", result, relative)
 			}
 			p.send(object{"type": "end", "request_id": 10, "operation_id": op})
 			p.reply(10)
@@ -243,7 +244,8 @@ func TestDCSNativeFixture(t *testing.T) {
 			p.send(object{"type": "outcomes", "request_id": 11, "operation_id": op})
 			snapshot := p.read("outcomes_snapshot")
 			records := snapshot["records"].([]any)
-			if snapshot["retention"] != "retained" || len(records) != 1 || records[0].(object)["trace_id"] != outcome["trace_id"] {
+			if snapshot["retention"] != "retained" || len(records) != 2 || records[0].(object)["trace_id"] != outcome["trace_id"] ||
+				records[1].(object)["trace_id"] != relative["trace_id"] {
 				t.Fatalf("outcome missing after End: %v", snapshot)
 			}
 		})

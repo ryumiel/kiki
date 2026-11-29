@@ -224,14 +224,22 @@ func (s *voiceService) retireDCSWriterTurn(event dcsWriterWithdrawal) {
 		s.updateDCSContext(op, event.current)
 		return
 	}
-	s.fenceDCSBinding(op)
+	if op.dcsCurrent != nil {
+		s.fenceDCSBinding(op, op.dcsCurrent.Binding)
+	}
 }
 
-func (s *voiceService) fenceDCSBinding(op *voiceOperation) {
-	if op.dcsCurrent == nil || !op.dcsCurrent.usable() {
+func (s *voiceService) fenceDCSBinding(op *voiceOperation, rejected coreBinding) {
+	observed := op.dcsCurrent
+	if observed == nil {
+		// Transport gaps withdraw authority but retain the last verified
+		// identity. A rejection for that exact identity survives resync.
+		observed = op.dcsLast
+	}
+	if observed == nil || !rejected.matches(observed.Binding) ||
+		op.dcsFenced != nil && rejected.matches(*op.dcsFenced) {
 		return
 	}
-	rejected := op.dcsCurrent.Binding
 	op.dcsFenced = &rejected
 	s.updateDCSContext(op, nil)
 	if s.operation != op {
@@ -278,9 +286,8 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 	if event.result["reason"] == "context_changed" {
 		// A sent action can settle after its speech was retired. Its
 		// rejection still fences that exact authority, never a newer one.
-		if baseline := g.dcs.baseline.Load(); baseline != nil && op.dcsCurrent != nil &&
-			baseline.Binding.matches(op.dcsCurrent.Binding) {
-			s.fenceDCSBinding(op)
+		if baseline := g.dcs.baseline.Load(); baseline != nil {
+			s.fenceDCSBinding(op, baseline.Binding)
 		}
 		return
 	}

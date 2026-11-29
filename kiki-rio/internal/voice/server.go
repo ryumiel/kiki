@@ -207,6 +207,7 @@ type voiceOperation struct {
 type generation struct {
 	dcs                          *dcsTurn
 	dcsToolUsed                  bool
+	dcsInputItem                 string
 	reply                        *command
 	token                        uint64
 	origin                       *voiceAttachment
@@ -622,7 +623,11 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 	if g == nil || g.epoch != epoch {
 		return
 	}
-	if g.terminal || (g.createDispatch != nil && g.createDispatch.cancel()) {
+	unsent := g.createDispatch != nil && g.createDispatch.cancel()
+	if g.terminal || unsent {
+		if unsent && g.dcs != nil && !g.dcsToolUsed {
+			s.rememberRetiredDCSInput(g.dcsInputItem)
+		}
 		// A completed response or one fenced before dispatch has no further
 		// provider evidence to await. The writer retires independently.
 		s.finishGeneration()
@@ -1171,9 +1176,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	if s.current != p || p.epoch != in.epoch || !p.ready || in.reply == nil || dcs != nil && dcs.ctx.Err() != nil {
 		if dcs != nil {
 			dcs.retire()
-			if provider, ok := s.operation.provider.(interface{ rememberDCSHistory(string) }); ok {
-				provider.rememberDCSHistory(f.item)
-			}
+			s.rememberRetiredDCSInput(f.item)
 		}
 		return
 	}
@@ -1186,12 +1189,23 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	}
 	g := s.reserveGeneration(in.token, p)
 	g.dcs = dcs
+	if dcs != nil {
+		g.dcsInputItem = f.item
+	}
 	s.pilot = &pilotTurn{origin: p, epoch: in.epoch, delivery: &deliveryEpoch{}, item: f.item}
 	if text, ok := in.provisional[f.item]; ok {
 		s.receivePilotFinal(providerFact{item: f.item, text: text})
 	}
 	if s.generation == g {
 		s.operation.writes <- providerAction{providerActionID: providerActionID{kind: providerCreate, turn: in.token}, dispatch: g.createDispatch, dcs: g.dcs}
+	}
+}
+
+func (s *voiceService) rememberRetiredDCSInput(item string) {
+	if item != "" && s.operation != nil {
+		if provider, ok := s.operation.provider.(interface{ rememberDCSHistory(string) }); ok {
+			provider.rememberDCSHistory(item)
+		}
 	}
 }
 

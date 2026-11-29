@@ -67,8 +67,10 @@ A seat change retires obsolete work and preserves discussion for the mission.
 
 The standalone TCP client can provide channel and recipient hints for
 read-only turns. Execution requires independently verified client authority.
-Rio withholds those hints from action-capable provider turns and obtains
-execution admission through Core.
+Rio withholds those hints from action-capable provider turns. A recipient
+the pilot explicitly names becomes the requested recipient. For a request
+relative to the current radio, Core uses its own active-radio and recipient
+state when deciding admission.
 
 Core supplies qualified observations and validates action requests. Rio
 correlates each sent request to its Core trace and originating operation.

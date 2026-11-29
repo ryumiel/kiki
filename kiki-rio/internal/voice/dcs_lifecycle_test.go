@@ -571,3 +571,86 @@ func TestDCSWriterKeepsReleaseObservation(t *testing.T) {
 		t.Fatalf("commit replaced the release-time observation: %s", installed)
 	}
 }
+
+func TestDCSLateRejectionFencesLastBindingAcrossGap(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	core := httptest.NewServer(http.NotFoundHandler())
+	defer core.Close()
+	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mission := "fixture-mission"
+	old := coreContext{Binding: coreBinding{Instance: "fixture", Mission: &mission, Sequence: 1, Revision: 1}}
+	old.Lifecycle.Status = "active"
+	op := &voiceOperation{ctx: ctx, state: conversation{id: "old-operation"}, dcsLast: &old}
+	service := &voiceService{ctx: ctx, operation: op, config: serviceConfig{dcs: route}, events: make(chan any, 2)}
+	defer func() { cancel(); service.workers.Wait() }()
+	turn := &dcsTurn{}
+	turn.baseline.Store(&old)
+	g := &generation{dcs: turn, retired: true, origin: &voiceAttachment{}}
+	result := object{"outcome": "blocked", "reason": "context_changed", "trace_id": "one", "intent": "COMMS.TANKER_REQUEST_REFUEL"}
+	service.onDCSToolResult(dcsToolResult{operation: op, generation: g, result: result})
+	service.updateDCSContext(op, &old)
+	if op.dcsCurrent != nil || op.dcsFenced == nil || !old.Binding.matches(*op.dcsFenced) {
+		t.Fatal("same Binding reclaimed authority after gap-first Core rejection")
+	}
+	if len(service.outcomes) != 1 || service.outcomes[0].wire["trace_id"] != "one" {
+		t.Fatal("sent action's correlated result was lost")
+	}
+	replacement := old
+	replacement.Binding.Revision++
+	service.updateDCSContext(op, &replacement)
+	service.onDCSToolResult(dcsToolResult{operation: op, generation: g, result: object{"reason": "context_changed"}})
+	if service.operation != op || op.dcsCurrent != &replacement || op.dcsFenced != nil {
+		t.Fatal("old rejection withdrew a newer same-mission seat")
+	}
+}
+
+func TestDCSRetiredSeatAfterAckRemovesUnansweredInput(t *testing.T) {
+	core := newLifecycleFixture(t)
+	holding := make(chan struct{})
+	release := make(chan struct{})
+	var creates int
+	f, p, op := lifecycleVoice(t, core.route, func(c *serviceConfig) {
+		c.beforeProviderWrite = func(ctx context.Context, id providerActionID) bool {
+			if id.kind != providerCreate {
+				return true
+			}
+			creates++
+			if creates != 2 {
+				return true
+			}
+			close(holding)
+			select {
+			case <-release:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
+	})
+	first := dcsTestTurn(f, p, op, 4, 1, nil)
+	finishDCSNoTool(f, p, op, first, "completed-discussion")
+
+	requestTurn(p, op, 6, 2, false)
+	pcm := testPCM(8, 13)
+	sendInputFrame(p, op, 2, 0, pcm)
+	endInput(p, op, 7, 2, len(pcm)/2)
+	dcsCommit(f, pcm)
+	f.provider(f.committed("unanswered-seat-item"))
+	p.reply(7)
+	select {
+	case <-holding:
+	case <-f.ctx.Done():
+		t.Fatal("acknowledged input did not reach the response writer")
+	}
+	core.seat.Store(true)
+	close(release)
+	if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
+		t.Fatalf("seat change did not retire only the unanswered request: %v", status)
+	}
+	replacement := dcsTestTurn(f, p, op, 8, 3, nil, "unanswered-seat-item")
+	finishDCSNoTool(f, p, op, replacement, "same-discussion")
+}
