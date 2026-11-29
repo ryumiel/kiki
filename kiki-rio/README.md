@@ -1,10 +1,12 @@
 # Kiki Rio
 
-This standalone v3 service runs a keyless General Conversation exchange using a
-deterministic test provider. It listens on a loopback IP, accepts one active client,
-and returns fixed PCM for a completed input. The standalone executable can also
-select OpenAI explicitly for ordinary General turns. TypeScript v2 in `../rio/`
-is still the default service.
+The standalone Go v3 service listens on a loopback IP and accepts one active
+client. Omit `-provider` to use the CLI's deterministic development and
+verification provider. It needs no credentials and returns fixed PCM for each
+completed General Conversation input. For live General Conversation, select
+`-provider openai` explicitly. TypeScript v2 in `../rio/` remains the default
+product service. See the [TypeScript provider setup](../rio/README.md) for its
+defaults.
 
 ## Build and run
 
@@ -23,17 +25,26 @@ The built binary is `kiki-rio.exe` on Windows and `kiki-rio` on macOS.
 
 ### OpenAI personal route
 
-Select `-provider openai` and set `RIO_CODEX_AUTH_PATH` to an explicit absolute
-private source as described by the [Rio personal-route recipe](../rio/README.md#personal-route-credential-recipe).
-The executable reads the selected source only when it admits a new Start. Wait
-for Start to report readiness before submitting audio. Reconnecting to the same
-operation does not repeat setup. End closes the provider session.
+Select `-provider openai` and set `RIO_CODEX_AUTH_PATH` to the absolute path
+of a private credential source. Follow the
+[Rio personal-route recipe](../rio/README.md#personal-route-credential-recipe).
+The executable reads the source only when it admits a new Start. Wait for
+Start to report readiness before sending audio. The same operation retains its
+provider session across client reconnects. End closes that session.
 
 Local tests use synthetic HTTPS and WebSocket peers to verify setup, input and
 reply PCM, and final pilot and Rio transcripts without credentials. They also
-verify interruption, exact history truncation and deletion, and continuation
-on the same usable operation when a correction stays unconfirmed. Live OpenAI
-qualification is pending.
+check interruption, exact history truncation and deletion, and continuation in
+the same operation when the provider session stays usable and the correction
+remains unconfirmed.
+
+One live OpenAI smoke test with synthetic input verified two turns, a matching
+history-correction acknowledgment for an estimated playback position of zero,
+a client reconnect to the same operation, and End. It received both pilot
+transcripts and the final Rio transcript for the second turn. The test drained
+output into a software sink. Live verification of device playback,
+unknown-position deletion, and continuation after an unconfirmed correction
+remains pending.
 
 ## Verify the first conversation
 
@@ -44,10 +55,10 @@ go vet ./...
 go mod tidy -diff
 ```
 
-The round-trip test starts the service listener on an ephemeral TCP port and uses its
-own test client. It requires neither an API key nor audio hardware. The client submits
-distinct PCM frames, checks the deterministic reply samples and final count, and
-reports device drain.
+The round-trip test starts a listener on an ephemeral TCP port and uses a test
+client without an API key or audio hardware. The client submits distinct PCM
+frames, checks the deterministic reply samples and final count, and reports
+device drain.
 
 It checks that playback becomes inactive in the still-open operation before End. It
 starts a second operation on the same connection, then shuts down the server
@@ -65,8 +76,8 @@ Windows and macOS, and runs `go test -race ./...` on macOS.
 
 ### Windows race detector
 
-Run this check on native Windows x64 when changing Windows-specific file or
-permission handling, or concurrent session cleanup. Use an up-to-date
+Run this check on native Windows x64 when changing Windows-specific file
+handling, permission handling, or concurrent session cleanup. Use an up-to-date
 [MSYS2 UCRT64 shell](https://www.msys2.org/) to install the GCC package.
 
 ```sh

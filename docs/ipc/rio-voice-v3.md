@@ -4,24 +4,22 @@
 [Wire profile](../../contracts/rio-voice-v3.json) ·
 [Shared test vectors](../../contracts/fixtures/rio-voice-v3.json)
 
-This contract governs both clients as they migrate. The [standalone service](../../kiki-rio/README.md)
-accepts ordinary General voice input on loopback with a keyless deterministic
-default or an explicit OpenAI personal provider selection. Keyless loopback
-tests with a synthetic OpenAI peer cover ordinary turns, final pilot and Rio
-transcripts, and reported interruptions with history correction and same-operation
-continuation. Live OpenAI qualification and turns with optional context remain
-outside the current implementation evidence.
+This contract governs both clients as they migrate. The standalone service
+accepts ordinary General Conversation input on loopback. Standalone
+verification of turns with optional context remains pending. See the
+[Kiki Rio README](../../kiki-rio/README.md#openai-personal-route) for provider
+setup and the scope of local and live verification.
 
-Validate NDJSON messages by direction. Apply the
-profile limits to the encoded line including its newline, decoded PCM frames and
-complete utterance. Count decoded UTF-8 bytes for each prompt field.
+Validate NDJSON messages by direction. Apply the profile limits to the encoded
+line including its newline, to decoded PCM frames, and to the complete
+utterance. Count decoded UTF-8 bytes for each prompt field.
 
 Use version 3 in the opening `hello`. Clients translate a local PTT press into
 `utterance_start`. Rio rejects unsupported versions and message types.
 
-Rio publishes the result of any outstanding
-Start or End before the first authoritative reconnect status. An open operation reports
-its next available utterance ID.
+On reconnect, Rio publishes the result of any outstanding Start or End before
+its first authoritative status. For an open operation, that status reports the
+next available utterance ID.
 
 Both clients keep one pending utterance. Capture begins on PTT press within an open
 conversation. Admission releases contiguous samples from offset zero exactly once, even
@@ -77,13 +75,15 @@ the heard prefix. For `position_unavailable`, remove just the interrupted
 assistant item. Earlier exchanges remain in the provider conversation.
 
 Block old audio before admitting the waiting utterance. Recover the local
-audio path first if old output could still play. Start one history-correction deadline once the old output has stopped and
-late frames can no longer play. Duplicate interruption reports keep the original
-deadline. A matching acknowledgment releases the waiting utterance once.
+audio path first if old output could still play. Start one history-correction
+deadline once the old output has stopped and late frames can no longer play.
+Duplicate interruption reports keep the original deadline. A matching
+acknowledgment releases the waiting utterance once.
 If the deadline expires and the provider session is still usable, continue in
-that session and mark the correction unconfirmed. A late acknowledgment only updates its original output. Require
-a fresh Start only after unrecoverable provider session loss. Qualify these
-paths against both live providers during migration.
+that session and mark the correction unconfirmed. A late acknowledgment only
+updates its original output. Require a fresh Start only after unrecoverable
+provider session loss. Qualify these paths against both live providers during
+migration.
 
 ## Using the vectors
 
