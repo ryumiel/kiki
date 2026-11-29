@@ -1,12 +1,12 @@
 //! Integration admission, runtime resources and confirmed retirement.
 
-#[cfg(windows)]
-use super::integration_cli;
 #[cfg(target_os = "linux")]
 use super::platform;
 #[cfg(all(test, windows))]
 use super::tests as app_tests;
 use super::{close_rio_client, commands, wiring, DesktopRuntime, PreviewProcess, ShutdownState};
+#[cfg(windows)]
+use super::{integration_cli, integration_rio};
 #[cfg(any(windows, target_os = "macos"))]
 use super::{show_shutdown_status, ShutdownStatus};
 use kiki_core::paths::AppPaths;
@@ -101,6 +101,8 @@ impl IntegrationLifecycle {
             commands: Mutex::new(None),
         });
         app.manage(PreviewProcess(Mutex::new(None)));
+        #[cfg(windows)]
+        app.manage(integration_rio::MenuControl::default());
         #[cfg(all(test, windows))]
         if std::env::var_os("KIKI_TEST_READY_FAILURE").as_deref()
             == Some(std::ffi::OsStr::new("integration"))
@@ -238,6 +240,10 @@ impl IntegrationLifecycle {
             return;
         }
 
+        #[cfg(windows)]
+        if let Some(rio) = app_handle.try_state::<integration_rio::MenuControl>() {
+            rio.retire();
+        }
         crate::settings::retire_active_view(app_handle);
         let mut quit = state.application.quit();
         state.commands.lock().take();
@@ -355,6 +361,9 @@ fn setup_integration_menu(app: &AppHandle) -> tauri::Result<()> {
         .text("show", show)
         .text("hide", hide)
         .separator()
+        .text(integration_rio::START, "Start or reuse local Rio")
+        .text(integration_rio::STOP, "Stop local Rio…")
+        .separator()
         .text("quit", quit)
         .build()?;
     let menu = MenuBuilder::new(app).item(&integration).build()?;
@@ -378,9 +387,14 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let hide_i = MenuItemBuilder::with_id("hide", hide).build(app)?;
     let quit_i = MenuItemBuilder::with_id("quit", quit).build(app)?;
 
-    let menu = MenuBuilder::new(app)
-        .items(&[&show_i, &hide_i, &quit_i])
-        .build()?;
+    let menu = MenuBuilder::new(app).items(&[&show_i, &hide_i]);
+    #[cfg(windows)]
+    let menu = menu
+        .separator()
+        .text(integration_rio::START, "Start or reuse local Rio")
+        .text(integration_rio::STOP, "Stop local Rio…")
+        .separator();
+    let menu = menu.item(&quit_i).build()?;
 
     let _ = TrayIconBuilder::with_id("tray")
         .icon(app.default_window_icon().unwrap().clone())

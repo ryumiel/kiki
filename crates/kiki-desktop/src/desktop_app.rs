@@ -17,6 +17,8 @@ mod frontend_preferences;
 #[cfg(windows)]
 mod integration_cli;
 mod integration_lifecycle;
+#[cfg(windows)]
+mod integration_rio;
 #[cfg(target_os = "macos")]
 mod macos_quit;
 #[cfg(any(target_os = "macos", test))]
@@ -195,6 +197,8 @@ fn handle_presentation_menu(app: &AppHandle, event: tauri::menu::MenuEvent) {
         "show" => commands::process::show_window(app.clone()),
         "hide" => commands::process::hide_window(app.clone()),
         "quit" => app.exit(0),
+        #[cfg(windows)]
+        id @ (integration_rio::START | integration_rio::STOP) => integration_rio::dispatch(app, id),
         _ => {}
     }
 }
