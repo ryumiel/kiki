@@ -52,6 +52,8 @@ type Publisher = watch::Sender<Arc<Projection>>;
 
 struct Source {
     identity: SourceIdentity,
+    #[cfg(any(windows, target_os = "macos"))]
+    managed_instance: Option<String>,
     snapshot: ClientSnapshot,
     revision: u32,
     selected: Option<Publisher>,
@@ -84,20 +86,22 @@ impl SnapshotSource {
                 attachment: None,
                 attachment_epoch: fresh_id(),
             },
+            #[cfg(any(windows, target_os = "macos"))]
+            managed_instance: None,
             revision: 0,
             snapshot,
             selected: None,
         }))
     }
 
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub(crate) fn set_target(&self, target: String) {
         let mut source = self.0.lock();
         source.identity.target = target;
         source.publish();
     }
 
-    #[cfg(any(test, target_os = "macos", target_os = "ios"))]
+    #[cfg(any(test, windows, target_os = "macos", target_os = "ios"))]
     pub(crate) fn deselect(&self) {
         self.0.lock().selected = None;
     }
@@ -114,6 +118,33 @@ impl SnapshotSource {
             before: None,
         }
     }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn attachment_epoch(&self) -> String {
+        self.0.lock().identity.attachment_epoch.clone()
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn advance_detached_epoch(&self) {
+        let mut source = self.0.lock();
+        source.identity.attachment_epoch = fresh_id();
+        source.publish();
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn managed_instance(&self) -> Option<String> {
+        self.0.lock().managed_instance.clone()
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn pin_managed_instance(&self, instance: String) -> bool {
+        let mut source = self.0.lock();
+        if let Some(known) = &source.managed_instance {
+            return known == &instance;
+        }
+        source.managed_instance = Some(instance);
+        true
+    }
 }
 
 pub(crate) struct SnapshotGuard<'a> {
@@ -122,7 +153,7 @@ pub(crate) struct SnapshotGuard<'a> {
 }
 
 impl SnapshotGuard<'_> {
-    #[cfg(any(test, target_os = "macos", target_os = "ios"))]
+    #[cfg(any(test, windows, target_os = "macos", target_os = "ios"))]
     pub(crate) fn revoke_attachment(&mut self) {
         self.service_ready = false;
         self.authorized = false;
@@ -433,7 +464,7 @@ impl Observation {
         }
     }
 
-    #[cfg(any(test, target_os = "macos", target_os = "ios"))]
+    #[cfg(any(test, windows, target_os = "macos", target_os = "ios"))]
     pub(crate) fn select(&self, old: &SnapshotSource, next: &SnapshotSource) {
         old.deselect();
         next.select(self.selected.clone());

@@ -141,16 +141,57 @@
         "result": { "enum": ["revoked", "not-found", "unavailable"] }
       }
     },
+    "lan-address": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 47,
+      "$comment": "The service requires a canonical private IP literal and a nonzero port."
+    },
+    "lan-control-request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "instance"],
+      "properties": {
+        "type": { "enum": ["lanstatus", "lanenable", "landisable"] },
+        "version": { "const": 1 },
+        "instance": { "$ref": "#/$defs/instance" },
+        "address": { "$ref": "#/$defs/lan-address" }
+      },
+      "if": { "properties": { "type": { "const": "lanenable" } } },
+      "then": { "required": ["address"] },
+      "else": { "not": { "required": ["address"] } }
+    },
+    "lan-control-reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "instance", "result"],
+      "properties": {
+        "type": { "enum": ["lanstatus", "lanenable", "landisable"] },
+        "version": { "const": 1 },
+        "instance": { "$ref": "#/$defs/instance" },
+        "result": { "enum": ["enabled", "disabled", "unavailable"] },
+        "address": { "$ref": "#/$defs/lan-address" }
+      },
+      "if": { "properties": { "result": { "const": "enabled" } } },
+      "then": {
+        "required": ["address"],
+        "properties": { "type": { "enum": ["lanstatus", "lanenable"] } }
+      },
+      "else": { "not": { "required": ["address"] } },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "lanenable" } } },
+          "then": {
+            "properties": { "result": { "enum": ["enabled", "unavailable"] } }
+          }
+        }
+      ]
+    },
     "ready-status": {
       "type": "object",
       "additionalProperties": false,
-      "dependentSchemas": {
-        "profile": {
-          "properties": {
-            "provider": { "const": "deterministic" }
-          }
-        }
-      },
+      "if": { "properties": { "provider": { "const": "grok" } } },
+      "then": { "required": ["profile"] },
       "required": [
         "type",
         "version",
@@ -188,7 +229,7 @@
           "maxLength": 255
         },
         "provider": {
-          "enum": ["deterministic", "openai"]
+          "enum": ["deterministic", "openai", "grok"]
         },
         "profile": {
           "type": "string",
@@ -279,7 +320,8 @@
           "$ref": "#/$defs/pair-code-request"
         },
         { "$ref": "#/$defs/pair-list-request" },
-        { "$ref": "#/$defs/pair-revoke-request" }
+        { "$ref": "#/$defs/pair-revoke-request" },
+        { "$ref": "#/$defs/lan-control-request" }
       ]
     },
     "rio-to-client": {
@@ -297,7 +339,8 @@
           "$ref": "#/$defs/pair-code-reply"
         },
         { "$ref": "#/$defs/pair-list-reply" },
-        { "$ref": "#/$defs/pair-revoke-reply" }
+        { "$ref": "#/$defs/pair-revoke-reply" },
+        { "$ref": "#/$defs/lan-control-reply" }
       ]
     }
   }

@@ -1,6 +1,6 @@
 //! Frontend admission, native activation custody and local retirement.
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 use super::close_rio_client;
 use super::{client, commands, frontend_preferences};
 #[cfg(any(windows, target_os = "macos"))]
@@ -63,14 +63,14 @@ impl FrontendLifecycle {
         #[cfg(windows)] setup_stage: &mut &'static str,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (preferences, initial) = frontend_preferences::FrontendPreferences::load(paths);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         app.manage(client::ClientState::attached_with_preferences(
             client_endpoint.clone(),
             initial,
             preferences.prompt_source(),
         ));
         app.manage(preferences);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = (initial.loaded, initial.input, initial.output);
             app.manage(client::ClientState::unavailable(
@@ -195,6 +195,15 @@ impl FrontendLifecycle {
             let quarantine = self.quarantine.clone();
             app.state::<client_state::DocumentGate>().close();
             tauri::async_runtime::spawn(async move {
+                let target = app.clone();
+                let voice_retired = tauri::async_runtime::spawn_blocking(move || {
+                    close_rio_client(&target);
+                    target
+                        .try_state::<client::ClientState>()
+                        .is_none_or(|voice| voice.cleanup_complete())
+                })
+                .await
+                .unwrap_or(false);
                 let local = tokio::time::timeout(std::time::Duration::from_secs(5), async {
                     if let Some(client) = app.try_state::<client::ClientState>() {
                         client
@@ -207,7 +216,7 @@ impl FrontendLifecycle {
                 })
                 .await
                 .unwrap_or(false);
-                if local {
+                if local && voice_retired {
                     log::info!("[shutdown] Frontend observation retirement confirmed");
                     exit_ready.store(true, Ordering::Release);
                     app.exit(code.unwrap_or(0));

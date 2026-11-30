@@ -1,4 +1,5 @@
 use super::*;
+use std::cell::RefCell;
 use std::net::{Ipv4Addr, TcpListener};
 
 #[test]
@@ -10,7 +11,10 @@ fn start_status_rejects_a_protected_replacement() {
     });
     assert!(standalone_ready(&serde_json::to_vec(&status).unwrap()).is_ok());
     status["profile"] = serde_json::json!("protected");
-    assert!(standalone_ready(&serde_json::to_vec(&status).unwrap()).is_err());
+    for provider in ["deterministic", "openai", "grok"] {
+        status["provider"] = serde_json::json!(provider);
+        assert!(standalone_ready(&serde_json::to_vec(&status).unwrap()).is_err());
+    }
 }
 
 #[tokio::test]
@@ -60,6 +64,44 @@ async fn trailing_output_and_early_eof_cannot_be_confirmed() {
         let mut output = BufReader::new(reader);
         read_preview(&mut output).await.unwrap();
         assert!(ensure_waiting(&mut output).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn stop_preview_keeps_the_selected_instance_and_rejects_replacements() {
+    const FIRST: &str = "0123456789abcdef0123456789abcdef";
+    const REPLACEMENT: &str = "1123456789abcdef0123456789abcdef";
+    for (selected, initial, after, want_open, want_success) in [
+        (Some(FIRST), FIRST, FIRST, true, true),
+        (None, FIRST, FIRST, true, true),
+        (Some(FIRST), REPLACEMENT, REPLACEMENT, false, false),
+        (Some(FIRST), FIRST, REPLACEMENT, true, false),
+        (None, FIRST, REPLACEMENT, true, false),
+    ] {
+        let observations = RefCell::new(vec![after, initial]);
+        let events = RefCell::new(Vec::new());
+        let preview = bind_stop_preview(
+            selected,
+            || async {
+                events.borrow_mut().push("status");
+                let instance = observations.borrow_mut().pop().unwrap();
+                stop_instance(&serde_json::to_vec(&serde_json::json!({
+                    "type": "status", "version": 1, "state": "ready",
+                    "provider": "deterministic", "roster": "standalone",
+                    "instance": instance, "address": "0.0.0.0:5151", "profile": "existing-profile"
+                })).unwrap())
+            },
+            || async {
+                events.borrow_mut().push("preview");
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(preview.is_ok(), want_success);
+        assert_eq!(events.into_inner(), if want_open { vec!["status", "preview", "status"] } else { vec!["status"] });
+        if let Ok(((), instance)) = preview {
+            assert_eq!(instance, FIRST);
+        }
     }
 }
 
@@ -126,14 +168,7 @@ async fn exercise_original(binary: &Path, original: &Ready) -> io::Result<StopPr
 }
 
 async fn fixture_preview(binary: &Path, expected: &Ready) -> io::Result<StopPreview> {
-    let preview = StopPreview::open(binary).await?;
-    // Recheck after the CLI holds its preview. A subsequent replacement
-    // cannot inherit that child process's original confirmation.
-    let current = status(binary).await?;
-    if current.address != expected.address || current.instance != expected.instance {
-        return Err(io::Error::other("Refusing to stop a different fixture"));
-    }
-    Ok(preview)
+    StopPreview::open_selected(binary, Some(&expected.instance)).await
 }
 
 async fn attach_fixture_voice(ready: &Ready) -> io::Result<BufReader<tokio::net::TcpStream>> {

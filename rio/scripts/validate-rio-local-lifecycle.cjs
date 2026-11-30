@@ -32,6 +32,14 @@ function validateRioLocalLifecycleContract(ajv) {
       !service(query) &&
       !service(confirm),
   );
+  for (const provider of ["deterministic", "openai", "grok"]) {
+    const protectedReady = { ...preview, provider, profile: "fixture" };
+    assert.ok(service(protectedReady) && !client(protectedReady));
+    assert.ok(!service({ ...protectedReady, profile: "INVALID" }));
+  }
+  assert.ok(service({ ...preview, provider: "openai" }));
+  assert.ok(!service({ ...preview, provider: "grok" }));
+  assert.ok(!service({ ...preview, provider: "unknown", profile: "fixture" }));
   for (const revision of ["0", "18446744073709551615"]) {
     assert.ok(
       client({ ...confirm, revision }) && service({ ...preview, revision }),
@@ -77,11 +85,6 @@ function validateRioLocalLifecycleContract(ajv) {
     code: `kiki1.${Buffer.alloc(56, 1).toString("base64url")}`,
   };
   assert.ok(client(issue) && service(invitation));
-  assert.ok(service({ ...preview, profile: "example-rio" }));
-  const openai = { ...preview, provider: "openai" };
-  assert.ok(service(openai));
-  assert.ok(!service({ ...openai, profile: "example-rio" }));
-  assert.ok(!service({ ...preview, provider: "grok" }));
   assert.ok(!client(invitation) && !service(issue));
 
   const pairList = { ...issue, type: "pairlist" };
@@ -108,6 +111,28 @@ function validateRioLocalLifecycleContract(ajv) {
     assert.ok(!service({ ...listReply, installations: [record] }));
     assert.ok(!client({ ...revoke, [key]: "unexpected" }));
   }
+
+  const lanStatus = { type: "lanstatus", version: 1, instance };
+  const lanDisable = { ...lanStatus, type: "landisable" };
+  const address = "192.168.77.2:17323";
+  const lanEnable = { ...lanStatus, type: "lanenable", address };
+  for (const frame of [lanStatus, lanDisable, lanEnable]) {
+    assert.ok(client(frame) && !service(frame));
+    const unavailable = { ...frame, result: "unavailable" };
+    delete unavailable.address;
+    assert.ok(service(unavailable) && !client(unavailable));
+  }
+  assert.ok(service({ ...lanStatus, result: "enabled", address }));
+  assert.ok(service({ ...lanEnable, result: "enabled" }));
+  assert.ok(service({ ...lanDisable, result: "disabled" }));
+  assert.ok(!client({ ...lanStatus, address }));
+  assert.ok(!client({ ...lanDisable, address }));
+  assert.ok(!client({ ...lanStatus, type: "lanenable" }));
+  assert.ok(!service({ ...lanDisable, result: "enabled", address }));
+  assert.ok(!service({ ...lanStatus, result: "enabled" }));
+  assert.ok(!service({ ...lanStatus, result: "disabled", address }));
+  assert.ok(!service({ ...lanStatus, result: "unavailable", address }));
+  assert.ok(!service({ ...lanStatus, type: "lanenable", result: "disabled" }));
 
   ajv.addSchema(pairing);
   const request = ajv.getSchema(`${pairing.$id}#/$defs/client-to-rio`);

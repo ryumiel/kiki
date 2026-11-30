@@ -22,6 +22,11 @@ func newGrokFixture(t *testing.T, configure func(*serviceConfig), changeSession 
 
 func newGrokFixtureWithInstructions(t *testing.T, instructions string, configure func(*serviceConfig), changeSession func(object), prelude ...string) *realtimeFixture {
 	t.Helper()
+	return newGrokFixtureWithListener(t, instructions, configure, changeSession, nil, nil, prelude...)
+}
+
+func newGrokFixtureWithListener(t *testing.T, instructions string, configure func(*serviceConfig), changeSession func(object), wrapListener func(net.Listener) net.Listener, lifecycle *Lifecycle, prelude ...string) *realtimeFixture {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	t.Cleanup(cancel)
 	peers := make(chan *websocket.Conn, 2)
@@ -89,9 +94,12 @@ func newGrokFixtureWithInstructions(t *testing.T, instructions string, configure
 	if err != nil {
 		t.Fatal(err)
 	}
+	if wrapListener != nil {
+		ln = wrapListener(ln)
+	}
 	f := &realtimeFixture{t: t, ctx: ctx, ln: ln, peers: peers, commands: make(chan object, 32)}
 	setup := grokSetup{key: key, url: "wss" + strings.TrimPrefix(server.URL, "https") + "?model=" + grokModel, client: server.Client()}
-	cfg := grokServiceConfig(setup.connect, nil)
+	cfg := setup.serviceConfig(nil, lifecycle)
 	if configure != nil {
 		configure(&cfg)
 	}

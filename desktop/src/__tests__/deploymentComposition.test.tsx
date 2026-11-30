@@ -896,6 +896,37 @@ describe("deployment composition", () => {
     expect(invoke.mock.calls).toEqual([["get_bootstrap", undefined]]);
   });
 
+  it("shows the managed native conversation in the Windows Frontend", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    const managed = {
+      ...client,
+      endpoint: "managed://local-rio",
+      service_ready: true,
+      authorized: true,
+      input_ready: false,
+      output_ready: false,
+    };
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_bootstrap") {
+        return { ...bootstrap, config_path: "C:/test/config/frontend.json" };
+      }
+      if (command === "get_frontend_selection") return { last_view: "native" };
+      if (command === "read_native_state") return managed;
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    expect(
+      await screen.findByDisplayValue("managed://local-rio"),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
+    expect(
+      invoke.mock.calls.some(([command]) => command === "read_native_state"),
+    ).toBe(true);
+    expect(
+      invoke.mock.calls.some(([command]) => command === "client_connect"),
+    ).toBe(false);
+  });
+
   it("routes Windows no-selection to source selection and a selected disconnect to Retry", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
     let emit = () => {};

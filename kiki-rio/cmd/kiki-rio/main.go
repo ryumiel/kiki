@@ -25,7 +25,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	command := ""
 	if len(args) != 0 {
 		switch args[0] {
-		case "status", "stop", "pair-code", "pair-list", "pair-revoke":
+		case "status", "stop", "pair-code", "pair-list", "pair-revoke", "lan-status", "lan-enable", "lan-disable":
 			return runManagement(ctx, args, stdin, stdout)
 		case "start", "_serve":
 			command, args = args[0], args[1:]
@@ -37,12 +37,24 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	isolated := flags.Bool("isolated", false, "run a separate deterministic foreground Rio")
 	address := flags.String("listen", "127.0.0.1:0", "loopback TCP address")
 	mode := flags.String("mode", "general", "voice mode (general or training)")
-	pairingProfile := flags.String("pairing-profile", "", "private profile for protected deterministic Rio")
+	pairingProfile := flags.String("pairing-profile", "", "private profile for protected managed General Rio")
 	provider := flags.String("provider", "deterministic", "voice provider (deterministic, openai, or grok)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if command != "" && flags.NArg() != 0 {
+	var listenExplicit, profileExplicit bool
+	flags.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "listen":
+			listenExplicit = true
+		case "pairing-profile":
+			profileExplicit = true
+		}
+	})
+	if profileExplicit && *pairingProfile == "" {
+		return errors.New("pairing profile must not be empty")
+	}
+	if flags.NArg() != 0 && (command != "" || !*isolated) {
 		return errors.New("unexpected arguments")
 	}
 	if *mode != "general" && *mode != "training" {
@@ -79,11 +91,12 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if *dcs && *provider == "deterministic" {
 		return errors.New("DCS mode requires -provider openai or -provider grok")
 	}
-	if *pairingProfile != "" && *provider != "deterministic" {
-		return errors.New("protected pairing requires managed deterministic Rio")
+	managed := command != "" || *provider == "deterministic" || *pairingProfile != ""
+	if managed && (*dcs || *mode != "general") {
+		return errors.New("managed Rio requires General mode without DCS")
 	}
-	if command != "" && (*provider == "grok" || *dcs || *mode != "general") {
-		return errors.New("managed Rio supports deterministic and OpenAI General")
+	if managed && *provider == "grok" && *pairingProfile == "" {
+		return errors.New("managed Grok General requires a pairing profile")
 	}
 	if *dcs {
 		route, err = voice.NewDCSRoute(lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"), lookup("KIKI_IPC_TOKEN"))
@@ -91,9 +104,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return err
 		}
 	}
-	if command != "" || *provider == "deterministic" {
-		listenExplicit := false
-		flags.Visit(func(f *flag.Flag) { listenExplicit = listenExplicit || f.Name == "listen" })
+	if managed {
 		config := lifecycle.Config{Listen: *address, Provider: *provider, ListenExplicit: listenExplicit, PairingProfile: *pairingProfile}
 		return standalone(ctx, config, command, func(addr string) {
 			fmt.Fprintf(stdout, "Kiki Rio v3 listening on %s\n", addr)
@@ -153,10 +164,26 @@ func runManagement(ctx context.Context, args []string, stdin io.Reader, stdout i
 		}
 		return json.NewEncoder(stdout).Encode(reply)
 	}
+	if args[0] == "lan-enable" {
+		if len(args) != 2 {
+			return errors.New("usage: kiki-rio lan-enable <private-ip:port>")
+		}
+		reply, err := lifecycle.ManageLAN(ctx, "lanenable", args[1])
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(reply)
+	}
 	if len(args) != 1 {
 		return fmt.Errorf("%s takes no arguments", args[0])
 	}
 	switch args[0] {
+	case "lan-status", "lan-disable":
+		reply, err := lifecycle.ManageLAN(ctx, strings.ReplaceAll(args[0], "-", ""), "")
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(reply)
 	case "pair-list":
 		list, err := lifecycle.PairList(ctx)
 		if err != nil {

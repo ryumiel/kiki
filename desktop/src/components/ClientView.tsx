@@ -212,7 +212,9 @@ export function ClientView({
   const attachedV3 = useRef(false);
   if (client) {
     attachedV3.current =
-      (desktopFrontend && client.endpoint.startsWith("tcp+v3://")) ||
+      (desktopFrontend &&
+        (client.endpoint.startsWith("tcp+v3://") ||
+          client.endpoint === "managed://local-rio")) ||
       (ios && client.endpoint.startsWith("tls+v3://"));
   }
   const [starting, setStarting] = useState(false);

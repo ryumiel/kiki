@@ -6,7 +6,9 @@
 
 This contract governs both clients as they migrate. The standalone service
 accepts General Conversation, explicitly configured DCS with OpenAI or Grok,
-and Fallon Training on loopback.
+and Fallon Training on loopback. Protected deterministic, OpenAI, and Grok
+General profiles can also accept
+[explicitly enabled LAN connections](rio-local-lifecycle.md#manage-protected-lan-access).
 The provider setup and verification scope are documented for
 [Grok Realtime Voice](../../kiki-rio/README.md#grok-realtime-voice) and the
 [OpenAI personal route](../../kiki-rio/README.md#openai-personal-route).
@@ -15,7 +17,9 @@ for its offline verification scope.
 
 ## Protected entry
 
-The opt-in deterministic service accepts TLS 1.3 with ALPN `kiki-rio-pair/1`.
+The opt-in protected General service accepts TLS 1.3 with ALPN
+`kiki-rio-pair/1`. Provider access begins on an explicit v3 Start after pairing
+and reconnect have admitted the client.
 Every connection performs a full handshake and proves possession of the pinned
 host key. The client checks the SHA-256 hash of the certificate's DER
 SubjectPublicKeyInfo before it sends a pairing message. The pin comes from the

@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -68,6 +69,7 @@ type service struct {
 	client    *Client
 	requester stream
 	host      *pairing.Host
+	lan       *lanAccess
 }
 
 func (s *service) snapshot() Status {
@@ -186,6 +188,11 @@ func (s *service) handle(c stream) bool {
 				_ = writeFrame(c, invite)
 			}
 			return false
+		case "lanstatus", "lanenable", "landisable":
+			if preview.State == "ready" && req.Instance == preview.Instance && time.Now().Before(expires) {
+				s.manageLAN(c, req, fields)
+			}
+			return false
 		case "pairlist", "pairrevoke":
 			if preview.State == "ready" && req.Instance == preview.Instance && time.Now().Before(expires) {
 				s.managePairings(c, req, len(fields))
@@ -279,17 +286,9 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 	}
 	defer func() { result = errors.Join(result, lease.Close()) }()
 
-	var authPath string
-	if config.Provider == "openai" {
-		// Windows starts the child as the same user with the inherited source
-		// selector. The startup check does not retain the token.
-		authPath = os.Getenv("RIO_CODEX_AUTH_PATH")
-		if err := voice.CheckOpenAICredential(signal, authPath); err != nil {
-			if signal.Err() != nil {
-				return signal.Err()
-			}
-			return ErrOpenAICredential
-		}
+	runVoice, err := managedGeneralVoice(signal, config)
+	if err != nil {
+		return err
 	}
 
 	var host *pairing.Host
@@ -336,6 +335,12 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 	}
 	if host != nil {
 		listener = host.Protect(listener, s.withPairing)
+		lan, err := s.startLAN(listener, listenVoice)
+		if err != nil {
+			s.withdraw()
+			return errors.Join(err, listener.Close(), m.close(false, nil))
+		}
+		listener = lan
 	}
 	if !s.publishReady(listener.Addr().String()) {
 		return errors.Join(listener.Close(), m.close(false, nil))
@@ -344,11 +349,7 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 	voiceDone := make(chan error, 1)
 	go func() {
 		lifecycle := voice.Lifecycle{Admit: s.join, Detach: s.leave, Failed: s.withdraw}
-		if config.Provider == "openai" {
-			voiceDone <- voice.ServeManagedOpenAI(ctx, listener, authPath, lifecycle)
-			return
-		}
-		voiceDone <- voice.ServeManaged(ctx, listener, voice.DeterministicReply, lifecycle)
+		voiceDone <- runVoice(ctx, listener, lifecycle)
 	}()
 
 	acceptEnded := false
@@ -373,6 +374,41 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 		err = finishStop(requester, s.instance, err)
 	}
 	return err
+}
+
+func managedGeneralVoice(ctx context.Context, config Config) (func(context.Context, net.Listener, voice.Lifecycle) error, error) {
+	switch config.Provider {
+	case "deterministic":
+		return func(ctx context.Context, listener net.Listener, lifecycle voice.Lifecycle) error {
+			return voice.ServeManaged(ctx, listener, voice.DeterministicReply, lifecycle)
+		}, nil
+	case "openai":
+		// The same-user child inherits the source selector. The startup check
+		// neither contacts OpenAI nor retains the token.
+		path := os.Getenv("RIO_CODEX_AUTH_PATH")
+		if err := voice.CheckOpenAICredential(ctx, path); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, ErrOpenAICredential
+		}
+		return func(ctx context.Context, listener net.Listener, lifecycle voice.Lifecycle) error {
+			return voice.ServeManagedOpenAI(ctx, listener, path, lifecycle)
+		}, nil
+	case "grok":
+		if config.PairingProfile == "" {
+			return nil, errors.New("managed Grok General requires a pairing profile")
+		}
+		key := strings.TrimSpace(os.Getenv("XAI_API_KEY"))
+		if key == "" {
+			return nil, errors.New("managed Grok General requires XAI_API_KEY in the host process environment")
+		}
+		return func(ctx context.Context, listener net.Listener, lifecycle voice.Lifecycle) error {
+			return voice.ServeManagedGrok(ctx, listener, key, lifecycle)
+		}, nil
+	default:
+		return nil, errors.New("unsupported managed General provider")
+	}
 }
 
 func finishStop(c stream, instance string, err error) error {

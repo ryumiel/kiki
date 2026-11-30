@@ -62,6 +62,7 @@ struct Request<'a> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(windows)]
 struct Receipt {
     #[serde(rename = "type")]
     kind: String,
@@ -102,6 +103,7 @@ pub(super) async fn inspect<S: AsyncRead + AsyncWrite + Unpin>(
     Ok((state, requested_at))
 }
 
+#[cfg(windows)]
 pub(super) async fn retire<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut BufReader<S>,
     preview: &Ready,

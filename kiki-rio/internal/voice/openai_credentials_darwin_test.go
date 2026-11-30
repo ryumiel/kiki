@@ -67,7 +67,9 @@ func TestPersonalSourceDarwinNativeACL(t *testing.T) {
 	}{
 		{"allow-leaf", "everyone allow read", true, false},
 		{"allow-ancestor", "everyone allow read", false, false},
+		{"deny-leaf", "everyone deny delete", true, true},
 		{"deny-ancestor", "everyone deny delete", false, true},
+		{"inheritable-deny-ancestor", "everyone deny delete,file_inherit", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := syntheticDarwinSource(t)
@@ -77,14 +79,14 @@ func TestPersonalSourceDarwinNativeACL(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			if out, err := exec.CommandContext(ctx, "/bin/chmod", "+a", tc.entry, target).CombinedOutput(); err != nil {
-				t.Fatalf("cannot prepare native synthetic ACL: %v %s", err, out)
+			if err := exec.CommandContext(ctx, "/bin/chmod", "+a", tc.entry, target).Run(); err != nil {
+				t.Fatal("cannot prepare native synthetic ACL")
 			}
 			t.Cleanup(func() {
 				cleanupCtx, stopCleanup := context.WithTimeout(context.Background(), 15*time.Second)
 				defer stopCleanup()
-				if out, err := exec.CommandContext(cleanupCtx, "/bin/chmod", "-a", tc.entry, target).CombinedOutput(); err != nil {
-					t.Errorf("cannot remove native synthetic ACL: %v %s", err, out)
+				if err := exec.CommandContext(cleanupCtx, "/bin/chmod", "-a", tc.entry, target).Run(); err != nil {
+					t.Error("cannot remove native synthetic ACL")
 				}
 			})
 			if token, err := readPlatformPersonalSource(ctx, path); (err == nil && token == syntheticPersonalToken) != tc.safe {

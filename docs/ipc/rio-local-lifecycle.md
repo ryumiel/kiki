@@ -29,8 +29,10 @@ the kernel-reported peer before making a fresh status request on that same
 connection. A pathname left behind by an unverified process blocks startup.
 The product never takes over an unknown endpoint.
 
-Windows managed Rio accepts deterministic and OpenAI General. To start a
-new OpenAI General service, the same-user child inherits the
+Protected managed General supports deterministic, OpenAI and Grok on Windows
+and macOS. Unpaired managed General supports deterministic on both platforms
+and OpenAI on Windows. To start a new OpenAI General service, the same-user
+child inherits the
 `RIO_CODEX_AUTH_PATH` source selector and checks the existing private file
 before publishing Ready. A missing or inaccessible source fails launch with
 a diagnostic that omits the path and credential. The voice adapter reads
@@ -77,21 +79,29 @@ line is a separate frame on the same connection.
 ## Current application scope
 
 The standalone roster can represent an empty roster or one admitted voice
-attachment. The voice path is loopback-only. A protected deterministic instance
-includes its pairing profile in the ready status and labels its admitted voice
-attachment as paired. The migrated app entry points, shared roster and LAN
-attach and detach follow the [shared-service delivery sequence](../roadmap/kiki-rio.md).
+attachment. Voice listens on loopback by default. A protected General instance
+supports [explicit LAN access](#manage-protected-lan-access), reports its pairing
+profile in ready status, and labels its admitted attachment as paired. The migrated app entry points and shared roster follow the
+[shared-service delivery sequence](../roadmap/kiki-rio.md).
+
+A ready status reports the selected provider. A protected General profile can
+select `deterministic`, `openai`, or `grok`. Managed Grok requires a protected
+profile. The status contains neither the provider credential nor its source
+selector. Desktop clients limited to unpaired loopback reject protected
+profiles at launch and attachment. The CLI controls all supported protected
+profiles through the same-user management channel.
 
 ## Issue a pairing code
 
 On the verified same-user connection, query status and send the schema's
 pair-code request with the ready instance observed on that connection. A ready
-protected Rio returns its bound address and a newly issued code. Rio closes the
+protected Rio returns its bound loopback address and a newly issued code. Rio closes the
 management exchange after the reply. An absent profile, stale instance or
 unavailable store closes the exchange without a code. Treat the reply as secret.
 
-The code starts a [protected entry](rio-voice-v3.md#protected-entry) on the
-voice address. Stop still requires the local authority and sequence above.
+The code starts a [protected entry](rio-voice-v3.md#protected-entry). For a
+remote client, use the address from `lan-status` with the code from `pair-code`.
+Stop still requires the local authority and sequence above.
 
 See the [standalone run guide](../../kiki-rio/README.md) for the host commands.
 
@@ -128,3 +138,28 @@ revoke exchange.
 {"type":"pairrevoke","version":1,"instance":"123456789abcdeffedcba98765432100","id":"AQEBAQEBAQEBAQEBAQEBAQ"}
 {"type":"pairrevoke","version":1,"instance":"123456789abcdeffedcba98765432100","id":"AQEBAQEBAQEBAQEBAQEBAQ","result":"revoked"}
 ```
+
+## Manage protected LAN access
+
+After querying ready status, a same-user controller can send `lanstatus`,
+`lanenable`, or `landisable` with the observed instance and version 1.
+`lanenable` also carries the explicit bind `address`, a canonical private IP
+literal with a nonzero port. Use a private IPv4 or unique-local IPv6 address on
+the host. The [local lifecycle schema](../../contracts/rio-local-lifecycle.schema.json)
+defines the replies. Only an `enabled` reply includes the bound address. Disable
+before changing an active binding.
+
+LAN is off for a new protected profile. Rio restores the selected binding
+when it restarts. If it cannot bind that address, the local listener remains
+available and LAN status reports `unavailable`. A LAN listener accepts only
+[protected pairing and v3 traffic](rio-voice-v3.md#protected-entry).
+Disabling LAN fences new LAN admission and retires its pending and active
+transports before confirming success. Pairings, the local listener, and the
+General conversation survive. A storage error or unconfirmed retirement
+cannot produce a successful response. Status remains unavailable during
+retirement or until Rio can confirm the stored LAN policy. If a failed enable
+committed the address, the current listener stays closed until an explicit
+enable or service restart.
+
+The current protected voice service admits one voice attachment at a time.
+LAN control stays on the host-local management channel.

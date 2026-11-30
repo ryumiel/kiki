@@ -10,6 +10,7 @@ pub(crate) const FRAME: usize = 480;
 pub(crate) const INPUT_CAP: u64 = 480_000;
 pub(crate) const OUTPUT_CAP: u64 = 48_000;
 pub(crate) const RETIRED_CAP: usize = 256;
+pub(crate) const PLAYBACK_STALL_TIMEOUT_NS: u64 = 2_000_000_000;
 
 fn valid_operation(id: &str) -> bool {
     id.len() == 32
@@ -381,7 +382,7 @@ impl PlaybackPolicy {
         self.final_count = Some(count);
         Ok(())
     }
-    #[cfg(any(not(target_os = "ios"), test))]
+    #[cfg(any(target_os = "macos", test))]
     pub fn observe(
         &mut self,
         operation: &str,
@@ -393,7 +394,37 @@ impl PlaybackPolicy {
     }
     /// Poll time and native completion time share one monotonic clock domain.
     /// Delayed delivery must not turn old playback evidence into new progress.
+    #[cfg(any(target_os = "macos", target_os = "ios", test))]
     pub fn observe_qualified(
+        &mut self,
+        operation: &str,
+        output: &str,
+        now_ns: u64,
+        cursor: u64,
+        completed_at_ns: Option<u64>,
+    ) -> Result<Progress, MediaError> {
+        let progress = self.observe_position(operation, output, now_ns, cursor, completed_at_ns)?;
+        if self.received > self.rendered {
+            let base = self
+                .last_progress_ns
+                .unwrap_or(*self.wait_started_ns.get_or_insert(now_ns));
+            if now_ns.saturating_sub(base) >= PLAYBACK_STALL_TIMEOUT_NS {
+                return self.fail(MediaError::NoProgress);
+            }
+        }
+        Ok(progress)
+    }
+    #[cfg(windows)]
+    pub fn observe_estimated(
+        &mut self,
+        operation: &str,
+        output: &str,
+        now_ns: u64,
+        cursor: u64,
+    ) -> Result<Progress, MediaError> {
+        self.observe_position(operation, output, now_ns, cursor, Some(now_ns))
+    }
+    fn observe_position(
         &mut self,
         operation: &str,
         output: &str,
@@ -422,14 +453,6 @@ impl PlaybackPolicy {
         }
         self.last_evidence_ns = Some(now_ns);
         self.rendered = cursor;
-        if self.received > self.rendered {
-            let base = self
-                .last_progress_ns
-                .unwrap_or(*self.wait_started_ns.get_or_insert(now_ns));
-            if now_ns.saturating_sub(base) >= 2_000_000_000 {
-                return self.fail(MediaError::NoProgress);
-            }
-        }
         Ok(Progress {
             cursor: self.rendered,
             complete: self.final_count == Some(self.received) && self.rendered == self.received,
