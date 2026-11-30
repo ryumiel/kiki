@@ -348,7 +348,7 @@ describe("deployment composition", () => {
           config_path: "ios-client-only",
         });
       if (command === "read_native_state") return Promise.resolve(snapshot);
-      if (command === "client_pair_protected_rio") return Promise.resolve(true);
+      if (command === "client_pair_protected_rio") return Promise.resolve("7");
       if (command === "client_connect") {
         snapshot = {
           ...snapshot,
@@ -377,6 +377,7 @@ describe("deployment composition", () => {
     const enable = await screen.findByRole("button", { name: "Enable audio" });
     expect(invoke).toHaveBeenCalledWith("client_connect", {
       endpoint: address,
+      pairActivity: "7",
     });
     expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
     expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
@@ -390,6 +391,49 @@ describe("deployment composition", () => {
       expect(invoke.mock.calls.map(([name]) => name)).toContain(
         "client_enable_audio",
       ),
+    );
+  });
+
+  it("requires a fresh Connect after pairing crosses iOS background and foreground", async () => {
+    const address = "192.0.2.1:7202";
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    let finishPairing: (activity: string) => void = () => {};
+    const pairing = new Promise<string>((resolve) => {
+      finishPairing = resolve;
+    });
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_bootstrap")
+        return { ...bootstrap, config_path: "ios-client-only" };
+      if (command === "read_native_state" || command === "client_connect")
+        return client;
+      if (command === "client_pair_protected_rio") return pairing;
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    await screen.findByText(client.recovery);
+    fireEvent.change(screen.getByLabelText("Rio Host"), {
+      target: { value: address },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Pair with Rio" }));
+    await screen.findByRole("button", { name: "Pairing…" });
+
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event("visibilitychange"));
+    await screen.findByText(client.recovery);
+    await act(async () => finishPairing("7"));
+    expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
+      "client_connect",
+    );
+    fireEvent.change(screen.getByLabelText("Rio Host"), {
+      target: { value: address },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect / Recover" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_connect", {
+        endpoint: address,
+      }),
     );
   });
 

@@ -100,6 +100,36 @@ impl Drop for InstallationPairing {
     }
 }
 
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SavedPairings {
+    pub(super) active: Option<InstallationPairing>,
+    pub(super) staged: Option<InstallationPairing>,
+}
+
+impl SavedPairings {
+    pub(super) fn recovering(&self, address: &str) -> bool {
+        self.staged
+            .as_ref()
+            .is_some_and(|pending| self.active.is_none() || pending.address == address)
+    }
+
+    // Only explicit pairing that authenticated the active identity can retire a
+    // different stage at this address. Ordinary reconnect still uses its pin.
+    pub(super) fn reselect_active(&mut self, address: String) {
+        if let Some(active) = self.active.as_mut() {
+            if self
+                .staged
+                .as_ref()
+                .is_some_and(|pending| pending.address == address && pending.pin != active.pin)
+            {
+                self.staged = None;
+            }
+            active.address = address;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Exchange {
@@ -656,5 +686,29 @@ mod tests {
         assert_eq!(account(first.path(), false).unwrap(), installed);
         assert_eq!(account(first.path(), true).unwrap(), installed);
         assert_ne!(account(second.path(), true).unwrap(), installed);
+    }
+
+    #[test]
+    fn reselecting_the_authenticated_active_identity_retires_only_the_conflicting_stage() {
+        let original = "127.0.0.1:7202";
+        let other = "127.0.0.1:7203";
+        for staged_address in [original, other] {
+            let mut stale = pairing([2; 32]);
+            stale.address = staged_address.into();
+            let mut saved = SavedPairings {
+                active: Some(pairing([1; 32])),
+                staged: Some(stale),
+            };
+            assert!(saved.recovering(staged_address));
+            // A successful reconnect in the fresh-code flow authenticates the old pin.
+            saved.reselect_active(original.into());
+            let saved: SavedPairings =
+                serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+            assert!(!saved.recovering(original));
+            let active = saved.active.as_ref().unwrap();
+            assert_eq!(active.pin, [1; 32]);
+            assert_eq!(active.address, original);
+            assert_eq!(saved.staged.is_some(), staged_address == other);
+        }
     }
 }

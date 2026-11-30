@@ -182,6 +182,7 @@ impl ClientTransport {
         path: impl Into<Endpoint>,
         snapshot: Arc<SnapshotSource>,
         prompt_source: Option<PromptSource>,
+        #[cfg(target_os = "ios")] foreground: Option<crate::ios_rio_profile::ForegroundActivity>,
     ) -> std::io::Result<Self> {
         let path = path.into();
         let v3 = path.is_v3();
@@ -202,6 +203,10 @@ impl ClientTransport {
                 let mut worker = Worker::new(path, snapshot, rx, end_rx, end, stop);
                 worker.owned = worker_owned;
                 worker.prompt_source = prompt_source;
+                #[cfg(target_os = "ios")]
+                {
+                    worker.foreground = foreground;
+                }
                 run_owned(&mut worker, &failure, || loop {
                     thread::park();
                 })
@@ -220,7 +225,14 @@ impl ClientTransport {
     }
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn spawn(path: impl Into<Endpoint>, snapshot: Arc<SnapshotSource>) -> Self {
-        Self::try_spawn(path, snapshot, None).expect("native client worker")
+        Self::try_spawn(
+            path,
+            snapshot,
+            None,
+            #[cfg(target_os = "ios")]
+            None,
+        )
+        .expect("native client worker")
     }
     #[cfg(test)]
     pub(crate) fn finished_for_test(snapshot: Arc<SnapshotSource>) -> Self {
@@ -521,6 +533,8 @@ struct Worker {
     retired_outputs: HashSet<i32>,
     media: Option<DeviceMedia>,
     prepare_media_on_attach: bool,
+    #[cfg(target_os = "ios")]
+    foreground: Option<crate::ios_rio_profile::ForegroundActivity>,
     hello: bool,
     mode: Option<ConversationMode>,
     prompt_source: Option<PromptSource>,
@@ -622,6 +636,8 @@ impl Worker {
             retired_outputs: HashSet::new(),
             media: None,
             prepare_media_on_attach,
+            #[cfg(target_os = "ios")]
+            foreground: None,
             hello: false,
             mode: None,
             prompt_source: None,
@@ -639,14 +655,9 @@ impl Worker {
         }
     }
     fn run(&mut self) -> bool {
-        #[cfg(target_os = "ios")]
-        let foreground = crate::ios_rio_profile::foreground_generation();
         while !self.stopped.load(Ordering::Acquire) {
             #[cfg(target_os = "ios")]
-            if self.media.as_ref().is_some_and(DeviceMedia::retired)
-                || (self.endpoint.is_v3()
-                    && foreground != crate::ios_rio_profile::foreground_generation())
-            {
+            if self.media.as_ref().is_some_and(DeviceMedia::retired) || self.foreground_retired() {
                 self.retire_ios_media();
                 break;
             }
@@ -684,6 +695,11 @@ impl Worker {
                 let _ = self.queue(json!({"type":"heartbeat"}), false);
                 self.last_heartbeat = Instant::now();
             }
+            #[cfg(target_os = "ios")]
+            if self.foreground_retired() {
+                self.retire_ios_media();
+                break;
+            }
             self.write();
             thread::sleep(TICK);
         }
@@ -693,6 +709,14 @@ impl Worker {
         let reason = "client stopped".to_string();
         self.disconnect(&reason);
         self.media.is_none()
+    }
+
+    #[cfg(target_os = "ios")]
+    fn foreground_retired(&self) -> bool {
+        self.endpoint.is_v3()
+            && !self
+                .foreground
+                .is_some_and(crate::ios_rio_profile::ForegroundActivity::is_current)
     }
 
     #[cfg(any(target_os = "ios", all(test, target_os = "macos")))]
@@ -883,6 +907,11 @@ impl Worker {
         }
     }
     fn attach(&mut self) {
+        #[cfg(target_os = "ios")]
+        if self.foreground_retired() {
+            self.retire_ios_media();
+            return;
+        }
         self.attempt_id = fresh_effect_id();
         self.next_attach = Instant::now() + Duration::from_secs(1);
         if self.media.as_ref().is_some_and(|media| !media.is_ready()) {
@@ -891,7 +920,13 @@ impl Worker {
             });
             return;
         }
-        match self.endpoint.connect() {
+        let socket = self.endpoint.connect();
+        #[cfg(target_os = "ios")]
+        if self.foreground_retired() {
+            self.retire_ios_media();
+            return;
+        }
+        match socket {
             Ok(socket) => {
                 self.socket = Some(socket);
                 let v3 = self.endpoint.is_v3();

@@ -85,6 +85,7 @@ export function ClientView({
   onConnect: (
     endpoint: string,
     release: () => Promise<unknown>,
+    pairActivity?: string,
   ) => Promise<boolean>;
   retryObservation: () => void;
   clearConnectError: () => void;
@@ -97,6 +98,7 @@ export function ClientView({
   const transcriptSource = attachmentIdentity(envelope);
   const [endpoint, setEndpoint] = useState<string | null>(null);
   const [pairing, setPairing] = useState(false);
+  const pairGeneration = useRef(0);
   const ios = bootstrap.config_path === "ios-client-only";
   const connecting = connection.pending;
   const [settings, setSettings] = useState<number | null>(null);
@@ -330,21 +332,30 @@ export function ClientView({
       releasePress();
     };
     const visibility = () => {
-      if (document.hidden) release();
+      if (document.hidden) {
+        if (ios) pairGeneration.current++;
+        release();
+      }
+    };
+    const pageHide = () => {
+      pairGeneration.current++;
     };
     window.addEventListener("blur", release);
+    if (ios) window.addEventListener("pagehide", pageHide);
     document.addEventListener("visibilitychange", visibility);
     return () => {
       mounted.current = false;
       commandId.current++;
+      pairGeneration.current++;
       window.removeEventListener("blur", release);
+      if (ios) window.removeEventListener("pagehide", pageHide);
       document.removeEventListener("visibilitychange", visibility);
       if (!attachedV3.current) {
         release();
         void cancelIntent("start");
       }
     };
-  }, [cancelIntent, releasePress]);
+  }, [cancelIntent, ios, releasePress]);
   const lastSource = useRef(transcriptSource);
   useEffect(() => {
     // Missing observations do not establish that the native operation retired.
@@ -433,7 +444,7 @@ export function ClientView({
     if (!startIntent.current?.beginSubmitted) void cancelIntent("start");
     void run(endClient, { retainAcrossObservationClear: true });
   };
-  async function connect(destination: string) {
+  async function connect(destination: string, pairActivity?: string) {
     if (!eligible || connecting || restartRequired || detachingV3.current)
       return;
     commandId.current++;
@@ -441,10 +452,14 @@ export function ClientView({
     const detach = attachedV3.current;
     const transition = detach ? new Set<VoiceIntent>() : null;
     detachingV3.current = transition;
-    const connected = await onConnect(destination, async () => {
-      if (detach) return;
-      await Promise.all([cancelIntent("press"), cancelIntent("start")]);
-    });
+    const connected = await onConnect(
+      destination,
+      async () => {
+        if (detach) return;
+        await Promise.all([cancelIntent("press"), cancelIntent("start")]);
+      },
+      pairActivity,
+    );
     if (!transition) return;
     detachingV3.current = null;
     if (connected) {
@@ -489,10 +504,17 @@ export function ClientView({
         ios
           ? () => {
               if (pairing || connecting || !eligible) return;
+              const generation = pairGeneration.current;
               setPairing(true);
               void run(async () => {
-                if (await pairProtectedRio(destination))
-                  await connect(destination);
+                const activity = await pairProtectedRio(destination);
+                if (
+                  activity &&
+                  mounted.current &&
+                  !document.hidden &&
+                  generation === pairGeneration.current
+                )
+                  await connect(destination, activity);
               }).finally(() => setPairing(false));
             }
           : undefined

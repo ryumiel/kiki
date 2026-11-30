@@ -27,10 +27,13 @@ export const cleanupOwnedEffect = (token: string) =>
 export const selectClientDevice = (kind: "input" | "output", name: string) =>
   invokeCommand<ClientSnapshot>("client_select_device", { kind, name });
 
-export const connectClient = (endpoint: string) =>
-  invokeCommand<ClientSnapshot>("client_connect", { endpoint });
+export const connectClient = (endpoint: string, pairActivity?: string) =>
+  invokeCommand<ClientSnapshot>(
+    "client_connect",
+    pairActivity === undefined ? { endpoint } : { endpoint, pairActivity },
+  );
 export const pairProtectedRio = (endpoint: string) =>
-  invokeCommand<boolean>("client_pair_protected_rio", { endpoint });
+  invokeCommand<string | null>("client_pair_protected_rio", { endpoint });
 export const enableClientAudio = () =>
   invokeCommand<ClientSnapshot>("client_enable_audio");
 

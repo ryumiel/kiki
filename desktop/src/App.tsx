@@ -271,7 +271,11 @@ function subscribeConnect(listener: () => void) {
     connectListeners.delete(listener);
   };
 }
-async function connect(endpoint: string, release: () => Promise<unknown>) {
+async function connect(
+  endpoint: string,
+  release: () => Promise<unknown>,
+  pairActivity?: string,
+) {
   const settled = nativeStateObservation.beginConnect();
   if (!settled) return false;
   publishConnect(true);
@@ -280,7 +284,7 @@ async function connect(endpoint: string, release: () => Promise<unknown>) {
     // Exact cleanup can fail while the native worker still owns retirement.
     // Connect itself confirms whether the old transport can be replaced.
     await release().catch(() => {});
-    await connectClient(endpoint);
+    await connectClient(endpoint, pairActivity);
     return true;
   } catch (cause) {
     error = String(cause);

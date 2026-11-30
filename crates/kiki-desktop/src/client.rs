@@ -205,6 +205,7 @@ impl ClientState {
             PathBuf,
             crate::frontend_preferences::InitialPreferences,
         )>,
+        #[cfg(target_os = "ios")] foreground: Option<crate::ios_rio_profile::ForegroundActivity>,
     ) -> Result<ClientSnapshot, DesktopCommandError> {
         #[cfg(target_os = "macos")]
         let local = frontend.as_ref().and_then(|(path, _)| {
@@ -226,6 +227,12 @@ impl ClientState {
                 })?,
         };
         let _change = self.connection_change.lock();
+        #[cfg(target_os = "ios")]
+        if selected.is_v3()
+            && !foreground.is_some_and(crate::ios_rio_profile::ForegroundActivity::is_current)
+        {
+            return Err(denied("Return to Kiki and explicitly Connect / Recover"));
+        }
         // Keep the old worker reachable for exact Cleanup while Connect joins it.
         let owner = self.transport.lock().clone();
         let restart_required = owner.as_ref().map_or_else(
@@ -292,6 +299,8 @@ impl ClientState {
             self.prompt_source.clone(),
             #[cfg(target_os = "ios")]
             None,
+            #[cfg(target_os = "ios")]
+            foreground,
         )
         .map_err(|_| denied("Cannot start the native client worker"))?;
         let previous = owner
@@ -595,9 +604,20 @@ pub async fn unsubscribe_native_state(
 #[tauri::command]
 pub async fn client_connect(
     endpoint: String,
+    pair_activity: Option<String>,
     app: tauri::AppHandle,
 ) -> Result<ClientSnapshot, DesktopCommandError> {
     use tauri::Manager;
+    #[cfg(target_os = "ios")]
+    let foreground = crate::ios_rio_profile::ForegroundActivity::current();
+    #[cfg(target_os = "ios")]
+    if pair_activity
+        .is_some_and(|token| !foreground.is_some_and(|activity| activity.token() == token))
+    {
+        return Err(denied("Return to Kiki and explicitly Connect / Recover"));
+    }
+    #[cfg(target_os = "macos")]
+    let _ = pair_activity;
     let path = app
         .path()
         .app_config_dir()
@@ -617,6 +637,8 @@ pub async fn client_connect(
             &path,
             #[cfg(target_os = "macos")]
             preferred,
+            #[cfg(target_os = "ios")]
+            foreground,
         )
     })
     .await
@@ -628,7 +650,7 @@ pub async fn client_connect(
 pub async fn client_pair_protected_rio(
     endpoint: String,
     window: tauri::WebviewWindow,
-) -> Result<bool, DesktopCommandError> {
+) -> Result<Option<String>, DesktopCommandError> {
     use tauri::Manager;
     if window.label() != "main" {
         return Err(denied("Rio pairing is unavailable to this webview"));
@@ -639,12 +661,18 @@ pub async fn client_pair_protected_rio(
         .path()
         .app_config_dir()
         .map_err(|_| denied("Cannot resolve app configuration"))?;
+    let Some(foreground) = crate::ios_rio_profile::ForegroundActivity::current() else {
+        return Ok(None);
+    };
     let Some(code) = crate::ios_rio_profile::prompt().await else {
-        return Ok(false);
+        return Ok(None);
     };
     tauri::async_runtime::spawn_blocking(move || {
+        if !foreground.is_current() {
+            return Ok(None);
+        }
         crate::ios_rio_profile::enroll(&folder, address, &code)
-            .map(|()| true)
+            .map(|()| foreground.is_current().then(|| foreground.token()))
             .map_err(|error| denied(&error.to_string()))
     })
     .await
@@ -954,14 +982,7 @@ mod tests {
     #[test]
     fn connect_validates_before_storage_and_preserves_current_worker_on_failure() {
         let state = ClientState::with_inventory("original".into(), vec![], vec![]);
-        let connect = |endpoint: &str, path: &std::path::Path| {
-            state.connect(
-                endpoint,
-                path,
-                #[cfg(target_os = "macos")]
-                None,
-            )
-        };
+        let connect = |endpoint: &str, path: &std::path::Path| state.connect(endpoint, path, None);
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("endpoint.txt");
         std::fs::write(&path, "original configuration").unwrap();

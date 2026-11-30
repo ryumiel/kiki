@@ -68,11 +68,15 @@ func rioPairingPrompt(_ context: UnsafeMutableRawPointer, _ reply: @escaping Rio
     }
 }
 
-@_cdecl("kiki_rio_observe_background")
-func rioObserveBackground(_ notify: @escaping @convention(c) () -> Void) {
+@_cdecl("kiki_rio_observe_activity")
+func rioObserveActivity(_ notify: @escaping @convention(c) (Bool) -> Void) {
     for name in [UIApplication.didEnterBackgroundNotification, UIScene.didEnterBackgroundNotification] {
-        NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in notify() }
+        NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in notify(false) }
     }
+    for name in [UIApplication.didBecomeActiveNotification, UIScene.didActivateNotification] {
+        NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in notify(true) }
+    }
+    notify(UIApplication.shared.applicationState == .active)
 }
 
 @_cdecl("kiki_rio_exclude_marker_from_backup")

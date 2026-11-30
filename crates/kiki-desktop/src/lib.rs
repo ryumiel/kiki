@@ -44,7 +44,7 @@ pub fn run() {
             let endpoint = std::fs::read_to_string(path).unwrap_or_default();
             // Loading a saved destination never grants attachment or media authority.
             app.manage(client::ClientState::unavailable(endpoint));
-            ios_rio_profile::observe_background();
+            ios_rio_profile::observe_activity();
             audio_status::install(app.handle());
             Ok(())
         })

@@ -1,9 +1,8 @@
 //! This-device Keychain state, scoped by a nonsecret app-container installation ID.
 use crate::protected_rio::{
     self, account, random, AuthenticatedStream, InstallationPairing, Invitation, PairingError,
-    INSTALLATION_MARKER,
+    SavedPairings, INSTALLATION_MARKER,
 };
-use serde::{Deserialize, Serialize};
 use std::{
     ffi::{c_char, c_void, CString},
     fs,
@@ -16,7 +15,7 @@ use zeroize::Zeroizing;
 
 const MAX_PROFILE: usize = 4_096;
 const ENDPOINT: &str = "rio-endpoint.txt";
-static BACKGROUND: AtomicU64 = AtomicU64::new(0);
+static ACTIVITY: AtomicU64 = AtomicU64::new(0);
 static PROFILE_ACCESS: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 extern "C" {
@@ -27,19 +26,12 @@ extern "C" {
         length: usize,
         replace: bool,
     ) -> bool;
-    fn kiki_rio_observe_background(notify: extern "C" fn());
+    fn kiki_rio_observe_activity(notify: extern "C" fn(bool));
     fn kiki_rio_exclude_marker_from_backup(path: *const c_char) -> bool;
     fn kiki_rio_pairing_prompt(
         context: *mut c_void,
         respond: extern "C" fn(*mut c_void, *const u8, usize),
     );
-}
-
-#[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SavedPairings {
-    active: Option<InstallationPairing>,
-    staged: Option<InstallationPairing>,
 }
 
 fn load(account: &[u8; 22]) -> Result<Option<SavedPairings>, PairingError> {
@@ -84,10 +76,7 @@ pub(super) fn connect(
     let _access = PROFILE_ACCESS.lock();
     let account = account(folder, false)?;
     let mut saved = load(&account)?.ok_or(PairingError::Storage)?;
-    let recovering = saved
-        .staged
-        .as_ref()
-        .is_some_and(|pending| saved.active.is_none() || pending.address == address.to_string());
+    let recovering = saved.recovering(&address.to_string());
     let pairing = if recovering {
         &saved.staged
     } else {
@@ -137,13 +126,13 @@ pub(super) fn enroll(folder: &Path, address: SocketAddr, code: &str) -> Result<(
     }
     if let Some(active) = saved
         .active
-        .as_mut()
+        .as_ref()
         .filter(|active| active.pin == invitation.pin)
     {
         match protected_rio::reconnect(address, active) {
             Ok(stream) => {
                 drop(stream);
-                active.address = address.to_string();
+                saved.reselect_active(address.to_string());
                 save(&account, &saved, true)?;
                 return remember_address(folder, address);
             }
@@ -200,15 +189,33 @@ extern "C" fn prompt_reply(context: *mut c_void, bytes: *const u8, length: usize
     let _ = reply.send(code);
 }
 
-pub(super) fn observe_background() {
+pub(super) fn observe_activity() {
     // SAFETY: registers a process-lifetime callback that accesses only an atomic.
-    unsafe { kiki_rio_observe_background(left_foreground) };
+    unsafe { kiki_rio_observe_activity(activity_changed) };
 }
 
-pub(super) fn foreground_generation() -> u64 {
-    BACKGROUND.load(Ordering::Acquire)
+#[derive(Clone, Copy)]
+pub(super) struct ForegroundActivity(u64);
+
+impl ForegroundActivity {
+    pub(super) fn current() -> Option<Self> {
+        let activity = ACTIVITY.load(Ordering::Acquire);
+        (activity & 1 == 1).then_some(Self(activity))
+    }
+
+    pub(super) fn is_current(self) -> bool {
+        ACTIVITY.load(Ordering::Acquire) == self.0
+    }
+
+    pub(super) fn token(self) -> String {
+        self.0.to_string()
+    }
 }
 
-extern "C" fn left_foreground() {
-    BACKGROUND.fetch_add(1, Ordering::AcqRel);
+extern "C" fn activity_changed(active: bool) {
+    // Keep the foreground bit and the action generation in the same atomic.
+    // App and scene notifications can report the same transition twice.
+    let _ = ACTIVITY.try_update(Ordering::AcqRel, Ordering::Acquire, |generation| {
+        ((generation & 1 == 1) != active).then(|| generation.wrapping_add(1))
+    });
 }
