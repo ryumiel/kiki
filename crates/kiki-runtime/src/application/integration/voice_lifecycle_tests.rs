@@ -21,6 +21,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+mod managed_voice_acceptance;
+
 const A: &str = "0123456789abcdef0123456789abcdef";
 const B: &str = "abcdef0123456789abcdef0123456789";
 const WAIT: Duration = Duration::from_secs(12);
@@ -175,6 +177,15 @@ impl Fixture {
         endpoint: Option<std::net::SocketAddr>,
         playback: Option<DirectTestPlayback>,
     ) -> Self {
+        Self::start_at_with_instance(backend, endpoint, playback, None).await
+    }
+
+    async fn start_at_with_instance(
+        backend: Box<dyn kiki_speech::RecognizerBackend>,
+        endpoint: Option<std::net::SocketAddr>,
+        playback: Option<DirectTestPlayback>,
+        instance: Option<Arc<Mutex<String>>>,
+    ) -> Self {
         let (_temp, host) = direct_runtime_host().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let legacy = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -196,12 +207,23 @@ impl Fixture {
             }
         });
         let local_events = Arc::new(CollectingEventSink::new());
+        let endpoint = endpoint.unwrap_or_else(|| listener.local_addr().unwrap());
+        let managed = instance.map(|instance| {
+            let connector: crate::application::ManagedRioConnector = Arc::new(move || {
+                let instance = instance.lock().clone();
+                Box::pin(
+                    async move { Ok((tokio::net::TcpStream::connect(endpoint).await?, instance)) },
+                )
+            });
+            connector
+        });
         let app = host
             .start_inner(
                 local_events.clone(),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
-                    endpoint: Some(endpoint.unwrap_or_else(|| listener.local_addr().unwrap())),
+                    endpoint: managed.is_none().then_some(endpoint),
+                    managed,
                     controls: Some(Arc::new(DirectTestControls {
                         commands: Arc::new(tokio::sync::Mutex::new(command_rx)),
                         playback_sink: Some(playback),
@@ -225,10 +247,8 @@ impl Fixture {
                 }),
             )
             .unwrap();
-        assert!(matches!(
-            timeout(WAIT, app.startup()).await.unwrap(),
-            HeadlessStartup::Ready
-        ));
+        let startup = timeout(WAIT, app.startup()).await.unwrap();
+        assert!(matches!(startup, HeadlessStartup::Ready), "{startup:?}");
         Self {
             _temp,
             host,
@@ -333,6 +353,81 @@ impl Fixture {
         assert_eq!(self.app.quit().wait().await, HeadlessRetirement::Complete);
         assert!(self.host.retire().await);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_cockpit_streams_live_after_grant_and_fences_end_on_replacement() {
+    let instance = Arc::new(Mutex::new(A.to_owned()));
+    let backend = IntentReturningBackend::new(kiki_speech::RecognitionOutcome::Unknown {
+        raw_text: "[unk]".into(),
+    });
+    let mut fixture =
+        Fixture::start_at_with_instance(Box::new(backend), None, None, Some(instance.clone()))
+            .await;
+    let mut peer = fixture.connect(Some(A), 1, "managed_ready").await;
+    let wiring = fixture.app.wiring().unwrap();
+    let mut pcm = wiring
+        .audio_capture
+        .start_with_direct_test_callback()
+        .unwrap();
+    let handler = &wiring.ptt_handler;
+    let tx4 = bind_direct_tx4(handler);
+    output(&mut peer, 1, 19, 480).await;
+    until(|| fixture.device.has_output(1)).await;
+
+    handler.on_joystick_button_down(&tx4).unwrap();
+    until(|| !fixture.device.has_output(1)).await;
+    let offer = next(&mut peer).await;
+    assert_eq!(offer["type"], "utterance_start");
+    let id = offer["utterance_id"].clone();
+    pcm(&[0.25; 480]);
+    handler.on_joystick_button_up(&tx4);
+    pcm(&[]);
+    let released = handler.latest_direct_epoch();
+    fixture
+        .observe(|message| message["test_finished_epoch"] == released)
+        .await;
+    handler.on_joystick_button_down(&tx4).unwrap();
+    let second = handler.latest_direct_epoch();
+    fixture
+        .observe(|message| message["test_edge_epoch"] == second)
+        .await;
+    pcm(&[0.5; 480]);
+    grant(&mut peer, A, &offer).await;
+    assert_cockpit_pcm(&mut peer, &id, 0, 8191).await;
+    assert_cockpit_pcm(&mut peer, &id, 480, 16383).await;
+    pcm(&[0.75; 480]);
+    assert_cockpit_pcm(&mut peer, &id, 960, 24575).await;
+    handler.on_joystick_button_up(&tx4);
+    pcm(&[]);
+    let committed = next(&mut peer).await;
+    assert_eq!(committed["type"], "utterance_end");
+    assert_eq!(committed["utterance_id"], id);
+    assert_eq!(committed["final_samples"], 1440);
+
+    // Exercise existing v3 End recovery with a fixture command. Spoken End
+    // is a Rio provider outcome, outside this transport test.
+    fixture.commands.send(DirectTestCommand::End).await.unwrap();
+    let end = next(&mut peer).await;
+    assert_eq!(end["type"], "end");
+    assert_eq!(end["operation_id"], A);
+    *instance.lock() = B.to_owned();
+    drop(peer);
+    let mut replacement = fixture.connect_with_handshake_statuses(&[Some(A)]).await;
+    quiet(&mut replacement).await;
+    drop(wiring);
+    fixture.finish().await;
+}
+
+async fn assert_cockpit_pcm(peer: &mut Framed, id: &Value, offset: u32, sample: i16) {
+    let media = next(peer).await;
+    assert_eq!(media["type"], "input_audio");
+    assert_eq!(&media["utterance_id"], id);
+    assert_eq!(media["start_sample"], offset);
+    assert_eq!(
+        decode_pcm(media["pcm_base64"].as_str().unwrap()).unwrap(),
+        [sample; 480]
+    );
 }
 
 fn status_frame(operation: Option<&str>, cursor: u32, mark: &str) -> Value {
