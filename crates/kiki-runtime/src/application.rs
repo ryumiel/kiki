@@ -281,23 +281,25 @@ impl DirectInputs {
         let Some(connect) = self.managed.as_ref().cloned() else {
             return Some(self);
         };
-        match tokio::time::timeout(Duration::from_secs(1), connect()).await {
-            Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => None,
-            Ok(Ok(stream)) => {
-                let initial = Mutex::new(Some(stream));
-                self.managed = Some(Arc::new(move || {
-                    let verified = initial.lock().take();
-                    match verified {
-                        Some(verified) => Box::pin(std::future::ready(Ok(verified))),
-                        None => connect(),
-                    }
-                }));
-                Some(self)
+        let first_attempt = match tokio::time::timeout(Duration::from_secs(1), connect()).await {
+            Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => return None,
+            Ok(result) => result,
+            Err(_) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "managed Rio startup verification timed out",
+            )),
+        };
+        // Reuse the verified stream, or give the managed retry loop the first
+        // failure so it can report it before a later attempt sees absence.
+        let first = Mutex::new(Some(first_attempt));
+        self.managed = Some(Arc::new(move || {
+            let initial = first.lock().take();
+            match initial {
+                Some(initial) => Box::pin(std::future::ready(initial)),
+                None => connect(),
             }
-            // A busy, incompatible or unverified management route remains
-            // managed and fail-closed while the connector retries.
-            _ => Some(self),
-        }
+        }));
+        Some(self)
     }
 }
 
@@ -907,23 +909,35 @@ mod tests {
     #[cfg(all(windows, feature = "audio-hardware"))]
     #[tokio::test]
     async fn only_confirmed_managed_absence_selects_legacy_voice() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
         for kind in [
             io::ErrorKind::NotFound,
             io::ErrorKind::PermissionDenied,
             io::ErrorKind::InvalidData,
             io::ErrorKind::TimedOut,
         ] {
+            let first = AtomicBool::new(true);
             let inputs = DirectInputs {
                 endpoint: None,
                 managed: Some(Arc::new(move || {
-                    Box::pin(std::future::ready(Err(io::Error::from(kind))))
+                    let error = if first.swap(false, Ordering::Relaxed) {
+                        kind
+                    } else {
+                        io::ErrorKind::NotFound
+                    };
+                    Box::pin(std::future::ready(Err(io::Error::from(error))))
                 })),
                 controls: None,
             };
-            assert_eq!(
-                inputs.select_for_generation().await.is_none(),
-                kind == io::ErrorKind::NotFound
-            );
+            let selected = inputs.select_for_generation().await;
+            if kind == io::ErrorKind::NotFound {
+                assert!(selected.is_none());
+            } else {
+                let connect = selected.unwrap().managed.unwrap();
+                assert_eq!(connect().await.unwrap_err().kind(), kind);
+                assert_eq!(connect().await.unwrap_err().kind(), io::ErrorKind::NotFound);
+            }
         }
     }
 
