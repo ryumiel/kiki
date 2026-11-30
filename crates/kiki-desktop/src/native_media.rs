@@ -1699,13 +1699,6 @@ impl PlaybackSession {
         } else if let Some(error) = cleanup_error {
             Err(error)
         } else {
-            #[cfg(windows)]
-            if result.is_ok()
-                && self.faulted.load(Ordering::Acquire)
-                && callback_error(&self.fault_code) == MediaError::Timing
-            {
-                return Err(MediaError::Timing);
-            }
             result
         }
     }
@@ -2121,10 +2114,15 @@ impl DeviceMedia {
         let actual = session.queue.lock().policy.output.clone();
         let result = session.interrupt(operation, output);
         self.policy.retire_output(&actual);
-        // A timing-only interruption on Windows stopped the output successfully.
-        // Its cursor is unusable, but an admitted capture can continue.
-        let output_timing_only = cfg!(windows) && result == Err(MediaError::Timing);
-        if !output_timing_only
+        // A Windows timing fault racing admitted capture invalidates the cursor.
+        // Preserve that capture only after successful output cleanup.
+        let timing_during_capture = cfg!(windows)
+            && self.is_capturing()
+            && result.is_ok()
+            && !session.cleanup_fault
+            && session.faulted.load(Ordering::Acquire)
+            && callback_error(&session.fault_code) == MediaError::Timing;
+        if !timing_during_capture
             && (faulted_before_stop || session.faulted.load(Ordering::Acquire) || result.is_err())
         {
             self.policy.ready = false;
@@ -2132,7 +2130,11 @@ impl DeviceMedia {
         if session.cleanup_fault {
             self.output = Some(session);
         }
-        result
+        if timing_during_capture {
+            Err(MediaError::Timing)
+        } else {
+            result
+        }
     }
     fn retire_faulted_output(&mut self) {
         if let Some(mut session) = self.output.take() {
