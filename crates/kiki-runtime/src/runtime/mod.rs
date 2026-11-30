@@ -297,6 +297,8 @@ pub(crate) struct CriticalListeners {
     pub control: tokio::net::TcpListener,
     pub http: tokio::net::TcpListener,
     pub admission: HeadlessAdmission,
+    #[cfg(test)]
+    pub(crate) isolate_external_adapters: bool,
     #[cfg(all(test, windows))]
     pub(crate) fixture_ipc_token_dir: Option<std::path::PathBuf>,
 }
@@ -1358,6 +1360,20 @@ impl CoreRuntime {
 
         #[cfg(all(test, windows))]
         let guarded_fixture = guarded_fixture_token_dir.is_some();
+        #[cfg(test)]
+        let start_external_adapters = listeners
+            .as_ref()
+            .is_none_or(|listeners| !listeners.isolate_external_adapters);
+        #[cfg(all(test, windows))]
+        let start_external_adapters = start_external_adapters && !guarded_fixture;
+        #[cfg(not(test))]
+        let start_external_adapters = true;
+        #[cfg(test)]
+        assert!(
+            !start_external_adapters
+                || std::env::var_os("KIKI_TEST_REQUIRE_ISOLATED_CORE").is_none(),
+            "Core fixture attempted to start installed simulator or audio adapters"
+        );
         let installed_vaicom = async move {
             #[cfg(all(test, windows))]
             assert!(
@@ -1450,16 +1466,14 @@ impl CoreRuntime {
             },
         };
 
-        let udp_runtime = runtime.clone();
-        let udp_world_model = world_model.clone();
-        let udp_stream = stream_broadcaster.clone();
-        let udp_shutdown = shutdown_rx.resubscribe();
-        handles.push(tokio::spawn(run_udp_listener(
-            udp_runtime,
-            udp_world_model,
-            udp_stream,
-            udp_shutdown,
-        )));
+        if start_external_adapters {
+            handles.push(tokio::spawn(run_udp_listener(
+                runtime.clone(),
+                world_model.clone(),
+                stream_broadcaster.clone(),
+                shutdown_rx.resubscribe(),
+            )));
+        }
 
         let status_world_model = world_model.clone();
         let status_stream = stream_broadcaster.clone();
@@ -1499,6 +1513,12 @@ impl CoreRuntime {
         let audio_bound = audio_ws_bound.clone();
         let audio_network = network.clone();
         handles.push(tokio::spawn(async move {
+            if !start_external_adapters {
+                // Control IPC still needs the startup barrier to settle.
+                // Leave audio_ws_bound false so the handshake omits the port.
+                let _ = audio_bind_resolved_tx.send(());
+                return;
+            }
             if let Some(mut admission) = audio_admission {
                 if !admission.wait_until_ready().await {
                     return;
@@ -1611,27 +1631,23 @@ impl CoreRuntime {
         let critical = [control.abort_handle(), http.abort_handle()];
         handles.extend([control, http]);
 
-        let (lua_telemetry_tx, lua_telemetry_rx) = mpsc::channel::<TelemetryPayload>(32);
-        let dcs_lua_shutdown = shutdown_rx.resubscribe();
-        let dcs_lua_radio_tx = radio_message_tx.clone();
-        handles.push(tokio::spawn(run_dcs_lua_client(
-            dcs_lua_shutdown,
-            dcs_lua_radio_tx,
-            dcs_lua_command_rx,
-            lua_telemetry_tx,
-            world_model.clone(),
-            stream_broadcaster.clone(),
-        )));
-
-        let lua_world_model = world_model.clone();
-        let lua_stream = stream_broadcaster.clone();
-        let lua_shutdown = shutdown_rx.resubscribe();
-        handles.push(tokio::spawn(run_lua_telemetry_consumer(
-            lua_telemetry_rx,
-            lua_world_model,
-            lua_stream,
-            lua_shutdown,
-        )));
+        if start_external_adapters {
+            let (lua_telemetry_tx, lua_telemetry_rx) = mpsc::channel::<TelemetryPayload>(32);
+            handles.push(tokio::spawn(run_dcs_lua_client(
+                shutdown_rx.resubscribe(),
+                radio_message_tx.clone(),
+                dcs_lua_command_rx,
+                lua_telemetry_tx,
+                world_model.clone(),
+                stream_broadcaster.clone(),
+            )));
+            handles.push(tokio::spawn(run_lua_telemetry_consumer(
+                lua_telemetry_rx,
+                world_model.clone(),
+                stream_broadcaster.clone(),
+                shutdown_rx.resubscribe(),
+            )));
+        }
 
         (
             RuntimeHandles {

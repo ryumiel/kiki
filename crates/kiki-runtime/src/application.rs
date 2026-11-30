@@ -802,6 +802,8 @@ async fn acquire(
             control,
             http,
             admission,
+            #[cfg(test)]
+            isolate_external_adapters: false,
             #[cfg(all(test, windows))]
             fixture_ipc_token_dir,
         })
@@ -1052,6 +1054,7 @@ mod tests {
                         control,
                         http,
                         admission,
+                        isolate_external_adapters: true,
                         #[cfg(windows)]
                         fixture_ipc_token_dir: None,
                     }),

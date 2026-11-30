@@ -16,6 +16,13 @@ Each Core drains its own VAICOM command queue in process. This path sends no
 VAICOM UDP packets and opens no VAICOM state or event sockets. Cases that need
 VAICOM state seed the fixture world model directly.
 
+The guarded voice, Core smoke, NetworkConfig bootstrap, and pending HTTP
+retirement fixtures skip DCS-BIOS, DCS Lua, and the dedicated Core audio
+WebSocket. They retain their own Core control and HTTP listeners. The control
+handshake omits the audio port once the skipped audio startup settles.
+Set `KIKI_TEST_REQUIRE_ISOLATED_CORE=1` during local validation to make
+unit-test Core startups fail before any of these adapters can open a socket.
+
 ```powershell
 cargo test --locked -p kiki-runtime --features audio-hardware --lib voice_lifecycle_tests -- --test-threads=4
 ```

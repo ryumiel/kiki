@@ -4499,6 +4499,8 @@ mod tests {
 
     #[test]
     fn smoke_core_runtime_initializes() {
+        use futures_util::StreamExt;
+
         #[cfg(windows)]
         let fixture = crate::configuration::test_fixture::storage_test_directory();
         let rt = test_runtime();
@@ -4509,10 +4511,12 @@ mod tests {
                 control: tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
                 http: tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
                 admission,
+                isolate_external_adapters: true,
                 // Use the same local VAICOM fake as guarded Integration tests.
                 #[cfg(windows)]
                 fixture_ipc_token_dir: Some(fixture.path().to_path_buf()),
             };
+            let control_addr = listeners.control.local_addr().unwrap();
             let (handles, _) = CoreRuntime::start_with_listeners(
                 CoreRuntimeConfig {
                     // The guarded fixture override is available on Windows.
@@ -4537,6 +4541,19 @@ mod tests {
                     .load(std::sync::atomic::Ordering::Relaxed),
                 "Rio should not be connected at init"
             );
+            let handshake = tokio::time::timeout(Duration::from_secs(5), async {
+                let (mut peer, _) =
+                    tokio_tungstenite::connect_async(format!("ws://{control_addr}"))
+                        .await
+                        .unwrap();
+                peer.next().await.unwrap().unwrap()
+            })
+            .await
+            .expect("Core control handshake waits for the audio startup barrier");
+            let handshake: serde_json::Value =
+                serde_json::from_str(handshake.to_text().unwrap()).unwrap();
+            assert_eq!(handshake["type"], "handshake");
+            assert!(handshake.get("audio_ws_port").is_none());
             retire
         });
         let _ = shutdown_tx.send(());
@@ -4897,6 +4914,7 @@ mod tests {
                 control: tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
                 http: tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
                 admission,
+                isolate_external_adapters: true,
                 #[cfg(windows)]
                 fixture_ipc_token_dir: Some(fixture.path().to_path_buf()),
             };
