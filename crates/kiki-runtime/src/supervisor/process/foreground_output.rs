@@ -367,3 +367,204 @@ async fn retired_or_exited_child_cannot_dial_a_reused_port() {
         std::io::ErrorKind::WouldBlock
     );
 }
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::{ForegroundEndpoint, LISTENING_PREFIX};
+    use crate::runtime::rio_v3_attachment::Framed;
+    use serde_json::json;
+    use std::{
+        io::{self, BufRead, BufReader},
+        net::SocketAddr,
+        path::PathBuf,
+        process::{Command, Stdio},
+        time::Duration,
+    };
+    use tokio::net::TcpStream;
+
+    use super::super::{macos_rio_peer::verify_macos_rio_stream, NetworkConfig, ProcessManager};
+
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn fixture(listen: &str) -> (ProcessManager, ForegroundEndpoint) {
+        let binary = PathBuf::from(
+            std::env::var_os("KIKI_TEST_MACOS_FOREGROUND_RIO")
+                .expect("set KIKI_TEST_MACOS_FOREGROUND_RIO to the built standalone executable"),
+        );
+        assert!(binary.is_absolute() && binary.is_file());
+        let manager = ProcessManager::new(".".into(), NetworkConfig::default()).unwrap();
+        let mut command = Command::new(binary);
+        command
+            .args([
+                "--isolated",
+                "-provider",
+                "deterministic",
+                "-listen",
+                listen,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        manager
+            .spawn_owned_child(command, true, None, false)
+            .unwrap();
+        let stdout = manager
+            .rio_process
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .child
+            .stdout
+            .take()
+            .unwrap();
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let line = BufReader::new(stdout)
+                .lines()
+                .take(12)
+                .find_map(|line| match line {
+                    Ok(line) if line.starts_with(LISTENING_PREFIX) => Some(Ok(line)),
+                    Ok(_) => None,
+                    Err(error) => Some(Err(error)),
+                })
+                .transpose();
+            let _ = send.send(line);
+        });
+        let mut endpoint = ForegroundEndpoint::default();
+        endpoint.observe_stdout(&receive.recv_timeout(TIMEOUT).unwrap().unwrap().unwrap());
+        (manager, endpoint)
+    }
+
+    fn active_address(
+        manager: &ProcessManager,
+        endpoint: &ForegroundEndpoint,
+    ) -> io::Result<SocketAddr> {
+        let mut process = manager.rio_process.lock().unwrap();
+        let retiring = manager.retiring.lock().unwrap();
+        if let (false, ForegroundEndpoint::Listening(address), Some(process)) =
+            (*retiring, endpoint, process.as_mut())
+        {
+            if process.child.try_wait()?.is_none() {
+                return Ok(*address);
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::NotConnected,
+            "foreground Rio endpoint has retired",
+        ))
+    }
+
+    async fn dial(
+        manager: &ProcessManager,
+        endpoint: &ForegroundEndpoint,
+    ) -> io::Result<TcpStream> {
+        let address = active_address(manager, endpoint)?;
+        let stream = TcpStream::connect(address).await?;
+        tokio::time::timeout(TIMEOUT, async {
+            loop {
+                if verify(manager, address, &stream)? {
+                    return Ok(stream);
+                }
+                // A completed TCP connect can precede the child's accept.
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?
+    }
+
+    fn verify(
+        manager: &ProcessManager,
+        address: SocketAddr,
+        stream: &TcpStream,
+    ) -> io::Result<bool> {
+        let mut process = manager.rio_process.lock().unwrap();
+        let retiring = manager.retiring.lock().unwrap();
+        if *retiring {
+            return Ok(false);
+        }
+        match process.as_mut() {
+            Some(process) => verify_macos_rio_stream(&mut process.child, address, stream),
+            None => Ok(false),
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a built isolated standalone Rio executable"]
+    async fn owned_foreground_socket_passes_hello_without_redial() {
+        for listen in ["127.0.0.1:0", "[::1]:0"] {
+            let (manager, endpoint) = fixture(listen);
+            let stream = dial(&manager, &endpoint).await.unwrap();
+            let address = stream.peer_addr().unwrap();
+            let wrong_address = stream.local_addr().unwrap();
+            assert!(!verify(&manager, wrong_address, &stream).unwrap());
+
+            let (other, other_endpoint) = fixture(listen);
+            let other_stream = dial(&other, &other_endpoint).await.unwrap();
+            assert!(!verify(&other, address, &stream).unwrap());
+            assert!(!verify(&manager, other_stream.peer_addr().unwrap(), &other_stream).unwrap());
+            other.begin_retirement();
+            assert!(!verify(&other, other_stream.peer_addr().unwrap(), &other_stream).unwrap());
+            drop(other_stream);
+            other.stop_rio().unwrap();
+
+            let mut wire = Framed::from_stream(stream);
+            tokio::time::timeout(TIMEOUT, async {
+                wire.send(&json!({"type":"hello","request_id":1,"version":3}))
+                    .await
+                    .unwrap();
+                assert_eq!(wire.read().await.unwrap()["type"], "hello_reply");
+            })
+            .await
+            .unwrap();
+            manager.begin_retirement();
+            assert!(dial(&manager, &endpoint).await.is_err());
+            drop(wire);
+            manager.stop_rio().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a built isolated standalone Rio executable"]
+    async fn retired_or_exited_child_cannot_dial_a_reused_port() {
+        let (manager, mut endpoint) = fixture("127.0.0.1:0");
+        let address = active_address(&manager, &endpoint).unwrap();
+        {
+            let mut guard = manager.rio_process.lock().unwrap();
+            let child = &mut guard.as_mut().unwrap().child;
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        let replacement = std::net::TcpListener::bind(address).unwrap();
+        replacement.set_nonblocking(true).unwrap();
+        assert!(dial(&manager, &endpoint).await.is_err());
+        manager.begin_retirement();
+        endpoint.revoke();
+        assert!(dial(&manager, &endpoint).await.is_err());
+        assert_eq!(
+            replacement.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        manager.stop_rio().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a built isolated standalone Rio executable"]
+    fn retirement_refuses_address_before_dial_while_child_is_live() {
+        let (manager, endpoint) = fixture("127.0.0.1:0");
+        let address = active_address(&manager, &endpoint).unwrap();
+
+        manager.begin_retirement();
+        assert_eq!(endpoint, ForegroundEndpoint::Listening(address));
+        {
+            let mut process = manager.rio_process.lock().unwrap();
+            let child = &mut process.as_mut().unwrap().child;
+            assert!(child.try_wait().unwrap().is_none());
+        }
+        assert_eq!(
+            active_address(&manager, &endpoint).unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
+        manager.stop_rio().unwrap();
+    }
+}
