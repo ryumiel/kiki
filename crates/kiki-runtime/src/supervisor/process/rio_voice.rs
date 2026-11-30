@@ -213,10 +213,14 @@ impl RioVoiceLaunch {
                 command.env("RIO_CODEX_AUTH_PATH", path);
             }
         }
+        Self::new(id, preferences.provider)
+    }
+
+    pub(super) fn new(launch: String, provider: RioProvider) -> Self {
         Self(
             Arc::new(Mutex::new(RioVoiceStatus {
-                launch: id,
-                provider: preferences.provider,
+                launch,
+                provider,
                 state: RioVoiceState::Starting,
             })),
             #[cfg(test)]
@@ -226,6 +230,11 @@ impl RioVoiceLaunch {
 
     pub(super) fn status(&self) -> RioVoiceStatus {
         self.0.lock().expect("Rio voice status lock").clone()
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(super) fn publish(&self, state: RioVoiceState) {
+        self.0.lock().expect("Rio voice status lock").state = state;
     }
 
     #[cfg(test)]

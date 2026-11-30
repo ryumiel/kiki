@@ -154,7 +154,7 @@ pub(crate) struct Attachment {
     starting: bool,
     start_request: Option<u32>,
     #[cfg(any(
-        all(test, any(windows, target_os = "macos")),
+        test,
         all(any(windows, target_os = "macos"), feature = "audio-hardware")
     ))]
     assigned_start_operation: Option<String>,
@@ -863,9 +863,9 @@ impl Framed {
             retirement: None,
         }
     }
-    #[cfg(any(
-        test,
-        all(any(windows, target_os = "macos"), feature = "audio-hardware")
+    #[cfg(all(
+        any(windows, target_os = "macos"),
+        any(test, feature = "audio-hardware")
     ))]
     pub(crate) fn from_owned_stream(
         stream: tokio::net::TcpStream,
@@ -1450,6 +1450,10 @@ impl Attachment {
             return false;
         }
         if sink.finish(o.owner).is_err() {
+            sink.abort(o.owner, super::AudioAbortReason::DeviceReset);
+            o.retiring = true;
+            o.interruption_route = None;
+            self.retire_output(sink);
             return false;
         }
         o.done = true;
@@ -1640,6 +1644,7 @@ mod output_tests {
         bytes: Mutex<Vec<u8>>,
         next_owner: std::sync::atomic::AtomicU64,
         pub(super) releases: std::sync::atomic::AtomicU64,
+        finish_fails: bool,
     }
     impl AudioPlaybackSink for Sink {
         fn route(&self) -> Option<crate::runtime::AudioRoute> {
@@ -1658,10 +1663,20 @@ mod output_tests {
             self.bytes.lock().unwrap().extend_from_slice(bytes);
             Ok(())
         }
-        fn finish(&self, _: u64) -> Result<(), crate::error::PlaybackError> {
+        fn finish(&self, owner: u64) -> Result<(), crate::error::PlaybackError> {
+            if self.finish_fails {
+                return Err(crate::error::PlaybackError::OwnerNotOpen { owner });
+            }
             Ok(())
         }
-        fn abort(&self, _: u64, _: AudioAbortReason) {}
+        fn abort(&self, _: u64, reason: AudioAbortReason) {
+            if self.finish_fails {
+                *self.terminal.lock().unwrap() = Some(AudioTerminalSnapshot {
+                    outcome: AudioTerminal::Aborted(reason),
+                    checkpoint: None,
+                });
+            }
+        }
         fn terminal(&self, _: u64) -> Option<AudioTerminal> {
             self.terminal.lock().unwrap().map(|s| s.outcome)
         }
@@ -1746,6 +1761,69 @@ mod output_tests {
         assert_eq!(a.take_outgoing()[0]["utterance_id"], 10);
     }
     #[test]
+    fn failed_output_finish_releases_owner_without_playback_credit() {
+        let mut attachment = Attachment::new(1);
+        let operation = "0123456789abcdef0123456789abcdef";
+        attachment.status(Some(operation.into()), Some(1));
+        let sink = Sink {
+            finish_fails: true,
+            ..Sink::default()
+        };
+        assert!(attachment.output_audio(&sink, 1, operation, 1, 0, &[1]));
+        assert!(!attachment.output_done(&sink, 1, operation, 1, 1));
+        assert!(attachment.output.is_none());
+        assert!(attachment.take_outgoing().is_empty());
+        assert_eq!(sink.releases.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(attachment.press(Press {
+            control: "tx".into(),
+            edge: 1,
+            generation: 1,
+            operation: operation.into(),
+            context: json!({"ptt_channel":{
+                "channel":"TX4","radio_name":null,"frequency_mhz":null,
+                "recipient":null,"recipient_type":"SystemAgent","recipient_category":null
+            }}),
+        }));
+        assert_eq!(
+            attachment.take_outgoing()[0]["interruption"],
+            json!({"kind":"position_unavailable","output_id":1})
+        );
+        assert!(!attachment.output_audio(&sink, 1, operation, 1, 0, &[1]));
+        assert!(attachment.output_audio(&sink, 1, operation, 2, 0, &[1]));
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    #[test]
+    fn explicit_start_status_requires_the_sent_request_and_specific_outcome() {
+        use crate::supervisor::process::RioVoiceState;
+        let mut attachment = Attachment::new(1);
+        attachment.start();
+        let mut response = json!({
+            "type":"reply","request_id":1,"result":"ok","reason":"operation_started",
+            "operation_id":"0123456789abcdef0123456789abcdef",
+        });
+        assert_eq!(attachment.explicit_start_status(&response), None);
+        attachment.take_outgoing();
+        assert_eq!(
+            attachment.explicit_start_status(&response),
+            Some(RioVoiceState::Ready)
+        );
+        response["operation_id"] = Value::Null;
+        assert_eq!(attachment.explicit_start_status(&response), None);
+        response["result"] = json!("not_ready");
+        response["reason"] = json!("provider_unavailable");
+        assert_eq!(
+            attachment.explicit_start_status(&response),
+            Some(RioVoiceState::ProviderUnavailable)
+        );
+        response["reason"] = json!("context_changed");
+        assert_eq!(attachment.explicit_start_status(&response), None);
+        response["reason"] = json!("provider_unavailable");
+        response["request_id"] = json!(2);
+        assert_eq!(attachment.explicit_start_status(&response), None);
+    }
+
+    #[test]
     fn output_done_is_not_device_drain() {
         let mut a = Attachment::new(1);
         let op = "0123456789abcdef0123456789abcdef";
@@ -1779,6 +1857,39 @@ mod output_tests {
     }
 }
 impl Attachment {
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn explicit_start_status(
+        &self,
+        message: &Value,
+    ) -> Option<crate::supervisor::process::RioVoiceState> {
+        use crate::supervisor::process::RioVoiceState;
+        let request = self.start_request?;
+        if self.ending
+            || message["type"] != "reply"
+            || message["request_id"].as_u64() != Some(u64::from(request))
+            || self
+                .outgoing
+                .iter()
+                .any(|frame| frame["request_id"] == request)
+        {
+            return None;
+        }
+        match (message["result"].as_str()?, message["reason"].as_str()?) {
+            ("ok", "operation_started") if message["operation_id"].is_string() => {
+                Some(RioVoiceState::Ready)
+            }
+            ("not_ready", "provider_unavailable" | "provider_lost")
+                if message["operation_id"].is_null() =>
+            {
+                Some(RioVoiceState::ProviderUnavailable)
+            }
+            ("not_ready", "media_not_ready") if message["operation_id"].is_null() => {
+                Some(RioVoiceState::WaitingForAudio)
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn receive(
         &mut self,
         sink: &dyn super::AudioPlaybackSink,

@@ -269,7 +269,10 @@ separate iOS compile/link receipts; their existing workload assertions remain
 mandatory.
 
 Native application evidence separately builds the macOS app, CLI and headless
-binaries. The [lifecycle smoke](../../scripts/apple-native-smoke.mjs) allocates
+binaries. Apple native and release workloads use the
+[macOS package command](../../kiki-rio/README.md#package-rio-alongside-the-desktop-app)
+and require the executable Go Rio sidecar in the app bundle.
+The [lifecycle smoke](../../scripts/apple-native-smoke.mjs) allocates
 private retained data and ephemeral loopback Core ports, checks `/health` and
 per-attempt authenticated state access, then
 requires normal exit and absence of the owned process group. Only a proven

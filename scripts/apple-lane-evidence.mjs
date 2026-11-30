@@ -45,8 +45,18 @@ export function appleBuildReceipt(context, id, capture, result, scope = id) {
     profile = command[1] === "test" ? "test" : "dev";
   } else {
     const tauri = command.indexOf("tauri");
-    assert(tauri >= 0, "Unsupported build wrapper");
-    const wrapper = command.slice(tauri + 1);
+    const macosPackage = command.indexOf("package:macos");
+    assert(tauri >= 0 || macosPackage >= 0, "Unsupported build wrapper");
+    const wrapper =
+      tauri >= 0
+        ? command.slice(tauri + 1)
+        : ["build", ...command.slice(macosPackage + 2)];
+    if (macosPackage >= 0) {
+      assert(
+        wrapper.includes("--host-output"),
+        "Expected native host macOS package output",
+      );
+    }
     const separator = wrapper.indexOf("--");
     args = separator < 0 ? [] : wrapper.slice(separator + 1);
     const ios = wrapper.includes("ios");

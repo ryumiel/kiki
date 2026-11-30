@@ -171,6 +171,10 @@ for (const fault of [
         if (fault === "failed-build")
           throw new Error("injected compiler failure");
         assert(!args.includes("--debug"));
+        if (name === "desktop-app") {
+          assert(args.includes("package:macos"));
+          assert(args.includes("--host-output"));
+        }
         if (name === "ios-app") assert(args.includes("--archive-only"));
         const names =
           name === "cli-headless"

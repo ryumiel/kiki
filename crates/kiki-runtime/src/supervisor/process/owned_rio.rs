@@ -1,7 +1,7 @@
 use std::{io, net::SocketAddr, path::Path, process::Command, sync::Arc};
 use tokio::{net::TcpStream, sync::watch};
 
-use super::rio_voice::{provider_name, RioPreferences, RioProvider};
+use super::rio_voice::{provider_name, RioPreferences, RioProvider, RioVoiceLaunch};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RioForegroundMode {
@@ -83,6 +83,7 @@ pub(super) fn parse_listener(line: &str) -> Option<SocketAddr> {
 pub(super) struct ForegroundLaunch {
     endpoint: watch::Sender<Endpoint>,
     instance: String,
+    voice: Option<RioVoiceLaunch>,
 }
 
 impl Drop for ForegroundLaunch {
@@ -92,11 +93,17 @@ impl Drop for ForegroundLaunch {
 }
 
 impl ForegroundLaunch {
-    pub(super) fn new() -> Arc<Self> {
+    pub(super) fn new(provider: Option<RioProvider>) -> Arc<Self> {
+        let instance = uuid::Uuid::new_v4().simple().to_string();
         Arc::new(Self {
             endpoint: watch::Sender::new(Endpoint::Starting),
-            instance: uuid::Uuid::new_v4().simple().to_string(),
+            voice: provider.map(|provider| RioVoiceLaunch::new(instance.clone(), provider)),
+            instance,
         })
+    }
+
+    pub(super) fn voice(&self) -> Option<RioVoiceLaunch> {
+        self.voice.clone()
     }
 
     pub(super) fn observe_stdout(&self, line: &str) {
@@ -132,7 +139,11 @@ impl ForegroundLaunch {
     }
 
     pub(super) fn connection(&self, stream: TcpStream) -> io::Result<OwnedRioConnection> {
-        let retirement = RioLaunchRetirement(self.endpoint.subscribe());
+        let retirement = RioLaunchRetirement {
+            endpoint: self.endpoint.subscribe(),
+            #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+            voice: self.voice(),
+        };
         retirement.while_active(|| Ok(()))?;
         Ok(OwnedRioConnection {
             stream,
@@ -170,20 +181,34 @@ impl OwnedRioConnection {
 
 /// Launch-scoped admission for the verified socket and its received results.
 #[derive(Clone)]
-pub struct RioLaunchRetirement(watch::Receiver<Endpoint>);
+pub struct RioLaunchRetirement {
+    endpoint: watch::Receiver<Endpoint>,
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    voice: Option<RioVoiceLaunch>,
+}
 
 impl RioLaunchRetirement {
     pub async fn retired(&mut self) {
         let _ = self
-            .0
+            .endpoint
             .wait_for(|endpoint| *endpoint == Endpoint::Retired)
             .await;
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn publish_voice_state(&self, state: super::RioVoiceState) -> io::Result<()> {
+        self.while_active(|| {
+            if let Some(voice) = &self.voice {
+                voice.publish(state);
+            }
+            Ok(())
+        })
     }
 
     /// Linearize a nonblocking I/O or state publication with launch retirement.
     /// The effect must not wait for or initiate retirement of this launch.
     pub fn while_active<T>(&self, effect: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-        let endpoint = self.0.borrow();
+        let endpoint = self.endpoint.borrow();
         if *endpoint != Endpoint::Retired {
             effect()
         } else {
@@ -202,7 +227,7 @@ pub(super) fn retired() -> io::Error {
 #[cfg(test)]
 #[tokio::test]
 async fn retirement_fences_a_previously_read_address() {
-    let launch = ForegroundLaunch::new();
+    let launch = ForegroundLaunch::new(None);
     launch.observe_stdout("Kiki Rio v3 listening on 127.0.0.1:7202");
     let address = launch.address().await.unwrap();
     assert!(launch.while_listening(address, || ()).is_ok());
@@ -291,4 +316,34 @@ fn selects_the_foreground_mode_and_only_its_host_credentials() {
         None
     )
     .is_err());
+}
+
+#[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
+#[tokio::test]
+async fn retired_verified_connection_cannot_set_replacement_voice_state() {
+    use super::RioVoiceState;
+    let first = ForegroundLaunch::new(Some(RioProvider::OpenAi));
+    let replacement = ForegroundLaunch::new(Some(RioProvider::OpenAi));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    first.observe_stdout(&format!("Kiki Rio v3 listening on {endpoint}"));
+    let stream = TcpStream::connect(endpoint).await.unwrap();
+    let (_, instance, retirement) = first.connection(stream).unwrap().into_parts();
+    assert_eq!(instance, first.voice().unwrap().status().launch);
+    retirement
+        .publish_voice_state(RioVoiceState::Ready)
+        .unwrap();
+    assert_eq!(first.voice().unwrap().status().state, RioVoiceState::Ready);
+    first.retire();
+    assert_eq!(
+        retirement
+            .publish_voice_state(RioVoiceState::ProviderUnavailable)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotConnected,
+    );
+    assert_eq!(
+        replacement.voice().unwrap().status().state,
+        RioVoiceState::Starting
+    );
 }

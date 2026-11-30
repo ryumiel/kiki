@@ -565,7 +565,7 @@ impl ProcessManager {
         if mode == RioForegroundMode::Dcs {
             inject_core_network_env(&mut command, &self.network);
         }
-        self.start_foreground_locked(command)
+        self.start_foreground_locked(command, Some(preferences.provider))
     }
 
     fn foreground_executable(&self) -> std::io::Result<PathBuf> {
@@ -589,7 +589,11 @@ impl ProcessManager {
         app.with_file_name(FOREGROUND_RIO_BINARY)
     }
 
-    fn start_foreground_locked(&self, mut command: Command) -> Result<(), RuntimeError> {
+    fn start_foreground_locked(
+        &self,
+        mut command: Command,
+        provider: Option<rio_voice::RioProvider>,
+    ) -> Result<(), RuntimeError> {
         let prior_child_exited = {
             let mut process = Self::recover_cleanup_lock(&self.rio_process, "rio process");
             match process
@@ -611,7 +615,8 @@ impl ProcessManager {
         #[cfg(windows)]
         command.stdin(std::process::Stdio::null());
         self.admit_rio_start()?;
-        self.spawn_owned_child(command, false, None, false, Some(ForegroundLaunch::new()))
+        let launch = ForegroundLaunch::new(provider);
+        self.spawn_owned_child(command, false, launch.voice(), false, Some(launch))
     }
 
     pub async fn connect_foreground_rio(&self) -> std::io::Result<OwnedRioConnection> {
@@ -890,7 +895,10 @@ impl ProcessManager {
             child
                 .confirm_job(self.job_handle)
                 .map_err(|error| ProcessError::ProcessJobObject(error.to_string()))?;
-            let voice = managed.voice.clone();
+            let voice = managed
+                .voice
+                .clone()
+                .filter(|_| managed.foreground.is_none());
             child
                 .watch_output(
                     move |line| {

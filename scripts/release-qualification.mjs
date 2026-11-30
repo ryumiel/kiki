@@ -295,11 +295,19 @@ export async function qualifyRelease(platform, output, operations = {}) {
         "desktop-app",
         "npm",
         [
-          ...tauri,
-          "build",
           ...(platform === "apple"
-            ? ["--bundles", "app", "--no-sign"]
-            : ["--no-bundle"]),
+            ? [
+                "--prefix",
+                "desktop",
+                "run",
+                "package:macos",
+                "--",
+                "--host-output",
+                "--bundles",
+                "app",
+                "--no-sign",
+              ]
+            : [...tauri, "build", "--no-bundle"]),
           "--",
           "--locked",
           "--message-format=json",
@@ -310,6 +318,10 @@ export async function qualifyRelease(platform, output, operations = {}) {
         const app = join(target, "release/bundle/macos/Kiki.app");
         if (!operations.run) {
           assert(statSync(app).isDirectory(), "Packaged release app missing");
+          assert(
+            statSync(join(app, "Contents/MacOS/kiki-rio")).isFile(),
+            "Packaged release Go Rio sidecar missing",
+          );
           cpSync(app, join(output, "products/Kiki.app"), {
             recursive: true,
             errorOnExist: true,

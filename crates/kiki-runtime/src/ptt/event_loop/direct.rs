@@ -1628,10 +1628,16 @@ impl Peer {
             SocketStep::Read(message) => {
                 let message = message?;
                 let retirement = self.socket.retirement();
+                let start_status = self.attachment.explicit_start_status(&message);
                 let mut receive = || self.apply_message(ctx, &message);
-                match retirement {
-                    Some(launch) => launch.while_active(receive),
-                    None => receive(),
+                if let Some(launch) = retirement {
+                    launch.while_active(receive)?;
+                    if let Some(state) = start_status {
+                        launch.publish_voice_state(state)?;
+                    }
+                    Ok(())
+                } else {
+                    receive()
                 }
             }
             SocketStep::Write(ready) => {

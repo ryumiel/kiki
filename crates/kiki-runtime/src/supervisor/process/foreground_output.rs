@@ -30,7 +30,7 @@ async fn supervised_go_uses_the_verified_socket_and_defers_provider_setup() {
             None,
         )
         .unwrap();
-        manager.start_foreground_locked(command).unwrap();
+        manager.start_foreground_locked(command, None).unwrap();
     };
     start();
 
