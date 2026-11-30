@@ -147,6 +147,7 @@ async fn run_selected(
         .or_else(|| input.endpoint.map(DialTarget::Loopback))
         .map(|target| dial_peer(target, input.sink.clone(), generation));
     let mut retry_at = tokio::time::Instant::now();
+    let mut reported_connect_failure = false;
     let mut reconnect = None;
     let mut retired_output = None::<Attachment>;
     let mut unsettled_end = None;
@@ -472,6 +473,14 @@ async fn run_selected(
                     connection.operation_floor = ctx.ptt_handler.latest_direct_epoch();
                     connection
                 });
+                if peer.is_some() {
+                    reported_connect_failure = false;
+                } else if !reported_connect_failure {
+                    if let Some(error) = ready.diagnostic {
+                        log::warn!("Managed Rio voice attachment failed: {error}");
+                        reported_connect_failure = true;
+                    }
+                }
                 #[cfg(test)]
                 if let Some(controls) = &input.controls {
                     let _ = controls.observed.send(json!({
@@ -1117,6 +1126,7 @@ enum DialTarget {
 
 struct PeerDial {
     peer: Option<Peer>,
+    diagnostic: Option<String>,
     #[cfg(test)]
     endpoint: Option<SocketAddr>,
     #[cfg(test)]
@@ -1148,6 +1158,7 @@ impl HandshakeStage {
 
 fn dial_peer(target: DialTarget, sink: Arc<dyn AudioPlaybackSink>, generation: u64) -> DialPeer {
     Box::pin(async move {
+        let managed = matches!(&target, DialTarget::Managed(_));
         let deadline = match target {
             DialTarget::Managed(_) => Duration::from_secs(6),
             DialTarget::Loopback(_) => Duration::from_secs(1),
@@ -1170,6 +1181,17 @@ fn dial_peer(target: DialTarget, sink: Arc<dyn AudioPlaybackSink>, generation: u
             ),
         )
         .await;
+        let diagnostic = if managed {
+            match &result {
+                Ok(Err(error)) if error.kind() != io::ErrorKind::NotFound => {
+                    Some(error.to_string())
+                }
+                Err(_) => Some("connection or handshake timed out".into()),
+                _ => None,
+            }
+        } else {
+            None
+        };
         #[cfg(test)]
         let failure = match &result {
             Ok(Ok(_)) => None,
@@ -1184,6 +1206,7 @@ fn dial_peer(target: DialTarget, sink: Arc<dyn AudioPlaybackSink>, generation: u
         };
         PeerDial {
             peer: result.ok().and_then(Result::ok),
+            diagnostic,
             #[cfg(test)]
             endpoint,
             #[cfg(test)]

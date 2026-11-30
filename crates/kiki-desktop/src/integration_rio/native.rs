@@ -64,7 +64,8 @@ impl Connection {
         let process = ObservedProcess::from_pipe(&file, &user)?;
         // SAFETY: unique overlapped handle ownership transfers to Tokio. Callers
         // run on the Tauri Tokio runtime before opening an endpoint.
-        let pipe = unsafe { NamedPipeClient::from_raw_handle(file.into_raw_handle())? };
+        let pipe = unsafe { NamedPipeClient::from_raw_handle(file.into_raw_handle()) }
+            .map_err(io::Error::other)?;
         Ok(Self {
             stream: BufReader::new(pipe),
             process,

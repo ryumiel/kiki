@@ -276,6 +276,29 @@ impl DirectInputs {
         self.endpoint
             .filter(|endpoint| endpoint.ip().is_loopback() && endpoint.port() != 0)
     }
+
+    async fn select_for_generation(mut self) -> Option<Self> {
+        let Some(connect) = self.managed.as_ref().cloned() else {
+            return Some(self);
+        };
+        match tokio::time::timeout(Duration::from_secs(1), connect()).await {
+            Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => None,
+            Ok(Ok(stream)) => {
+                let initial = Mutex::new(Some(stream));
+                self.managed = Some(Arc::new(move || {
+                    let verified = initial.lock().take();
+                    match verified {
+                        Some(verified) => Box::pin(std::future::ready(Ok(verified))),
+                        None => connect(),
+                    }
+                }));
+                Some(self)
+            }
+            // A busy, incompatible or unverified management route remains
+            // managed and fail-closed while the connector retries.
+            _ => Some(self),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -798,6 +821,20 @@ async fn acquire(
             }
         }
     };
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    let desktop = if let Some(mut adapters) = desktop {
+        if let Some(inputs) = adapters.direct_inputs.take() {
+            let mut retiring = admission.clone();
+            adapters.direct_inputs = tokio::select! {
+                biased;
+                _ = retiring.wait_for_device_retirement() => None,
+                selected = inputs.select_for_generation() => selected,
+            };
+        }
+        Some(adapters)
+    } else {
+        None
+    };
     if !admission.allows_startup_acquisition() {
         return Acquired {
             resources: HeadlessResources::default(),
@@ -865,6 +902,58 @@ mod tests {
             };
             assert_eq!(inputs.loopback_endpoint().is_some(), accepted, "{address}");
         }
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[tokio::test]
+    async fn only_confirmed_managed_absence_selects_legacy_voice() {
+        for kind in [
+            io::ErrorKind::NotFound,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::TimedOut,
+        ] {
+            let inputs = DirectInputs {
+                endpoint: None,
+                managed: Some(Arc::new(move || {
+                    Box::pin(std::future::ready(Err(io::Error::from(kind))))
+                })),
+                controls: None,
+            };
+            assert_eq!(
+                inputs.select_for_generation().await.is_none(),
+                kind == io::ErrorKind::NotFound
+            );
+        }
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[tokio::test]
+    async fn managed_selection_passes_the_verified_socket_before_dialing_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::net::TcpStream;
+
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = server.local_addr().unwrap();
+        let dials = Arc::new(AtomicUsize::new(0));
+        let attempts = dials.clone();
+        let inputs = DirectInputs {
+            endpoint: None,
+            managed: Some(Arc::new(move || {
+                attempts.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async move { Ok((TcpStream::connect(endpoint).await?, "fixture".into())) })
+            })),
+            controls: None,
+        };
+        let selected = inputs.select_for_generation().await.unwrap();
+        let (_, accepted_client) = server.accept().await.unwrap();
+        let connect = selected.managed.unwrap();
+        let (stream, instance) = connect().await.unwrap();
+        assert_eq!(stream.local_addr().unwrap(), accepted_client);
+        assert_eq!(instance, "fixture");
+        assert_eq!(dials.load(Ordering::Relaxed), 1);
+        let _ = connect().await.unwrap();
+        assert_eq!(dials.load(Ordering::Relaxed), 2);
     }
     use tokio::sync::oneshot;
 

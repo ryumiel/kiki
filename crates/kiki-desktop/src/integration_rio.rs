@@ -20,7 +20,7 @@ use tokio::{process::Command, sync::oneshot, time::timeout};
 use windows::{
     core::{w, PCWSTR},
     Win32::{
-        Foundation::{ERROR_PIPE_BUSY, HWND},
+        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, HWND},
         System::Threading::CREATE_NO_WINDOW,
         UI::WindowsAndMessaging::{
             MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
@@ -37,15 +37,30 @@ const RETIREMENT_TIMEOUT: Duration = Duration::from_secs(10);
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(super) async fn connect_voice() -> io::Result<(tokio::net::TcpStream, String)> {
-    let mut connection = connect().await?;
-    let (ready, _) = timed(IO_TIMEOUT, wire::inspect(&mut connection.stream)).await?;
-    let ready = ready.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Rio is not ready"))?;
+    let mut connection = match connect().await {
+        Err(error) if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) => {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "No managed Rio management pipe",
+            ));
+        }
+        result => result.map_err(io::Error::other)?,
+    };
+    let (ready, _) = timed(IO_TIMEOUT, wire::inspect(&mut connection.stream))
+        .await
+        .map_err(io::Error::other)?;
+    let ready = ready.ok_or_else(|| io::Error::other("Managed Rio is not ready"))?;
     let address = ready
         .address
         .parse::<std::net::SocketAddr>()
         .map_err(io::Error::other)?;
-    let stream = timed(IO_TIMEOUT, tokio::net::TcpStream::connect(address)).await?;
-    connection.process.verify_voice_stream(&stream, address)?;
+    let stream = timed(IO_TIMEOUT, tokio::net::TcpStream::connect(address))
+        .await
+        .map_err(io::Error::other)?;
+    connection
+        .process
+        .verify_voice_stream(&stream, address)
+        .map_err(io::Error::other)?;
     Ok((stream, ready.instance))
 }
 

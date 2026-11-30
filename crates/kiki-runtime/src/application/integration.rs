@@ -236,6 +236,8 @@ impl IntegrationHost {
 
     /// Starts Windows cockpit voice with a connector that verifies each stream
     /// against the local management server before returning it and its instance ID.
+    /// Only return NotFound for confirmed service absence. Each new runtime
+    /// generation uses the legacy voice path in that case.
     #[cfg(all(windows, feature = "audio-hardware"))]
     pub fn start_with_managed_rio<F, Fut>(
         &self,

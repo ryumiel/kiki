@@ -547,7 +547,9 @@ and leaves Integration running.
 Windows Integration can attach to the same-account standalone deterministic
 Rio service while Frontend is closed. Choose **Start or reuse local Rio** from
 the **Integration** menu or start the service with the
-[managed Rio CLI](../kiki-rio/README.md). Hold the configured TX4 control, say
+[managed Rio CLI](../kiki-rio/README.md). Integration selects its voice path
+when the runtime starts. If you start managed Rio later, restart the runtime
+or quit and reopen Integration to attach. Hold the configured TX4 control, say
 “start conversation,” and release it. Use TX4 to speak to Rio during the
 conversation. **Quit Integration** detaches its voice connection. Choose **Stop local Rio…** from the
 **Integration** menu to stop the service.
