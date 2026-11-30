@@ -37,14 +37,14 @@ func serveRealtime(ctx context.Context, ln net.Listener, connect realtimeConnect
 }
 
 func realtimeServiceConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func())) serviceConfig {
-	return realtimeConfig(connect, deadline, false)
+	return realtimeConfig(connect, deadline, false, false)
 }
 
 func grokServiceConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func())) serviceConfig {
-	return realtimeConfig(connect, deadline, true)
+	return realtimeConfig(connect, deadline, true, false)
 }
 
-func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func()), grok bool) serviceConfig {
+func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func()), grok, generalEndTool bool) serviceConfig {
 	return serviceConfig{
 		truncateAnyPart:  grok,
 		respondsOnCommit: grok,
@@ -63,6 +63,7 @@ func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, 
 			}
 			provider := newRealtimeProvider(conn)
 			provider.grok = grok
+			provider.generalEndTool = generalEndTool
 			return provider, nil
 		},
 	}
@@ -73,6 +74,7 @@ func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, 
 type realtimeProvider struct {
 	conn                *websocket.Conn
 	grok                bool
+	generalEndTool      bool
 	trainingInput       bool
 	beforeResultHistory func()
 
@@ -91,6 +93,7 @@ type realtimeCreate struct {
 	token    uint64
 	dcsFirst bool
 	followup bool
+	endTool  bool
 }
 
 func (c realtimeCreate) eventID() string {
@@ -163,6 +166,11 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		id := strconv.FormatUint(a.turn, 10)
 		metadata := object{"turn": id}
 		response := object{"metadata": metadata}
+		if p.generalEndTool && a.dcs == nil {
+			create.endTool = true
+			response["tools"] = []object{endConversationTool}
+			response["tool_choice"] = "auto"
+		}
 		if a.instructions != "" {
 			response["instructions"] = a.instructions
 		}
@@ -782,6 +790,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	var token uint64
 	var response string
 	var isFollowup bool
+	var endAssistantItems map[string]struct{}
 	var settlement realtimeDCSSettlement
 	seenCalls := make(map[string]struct{})
 	seenResponses := make(map[string]struct{})
@@ -922,6 +931,9 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				}
 			}
 			token, response = expected, id
+			if create.endTool {
+				endAssistantItems = make(map[string]struct{})
+			}
 			fact = providerFact{kind: factCreated, token: token, response: response}
 		case "response.output_item.added", "response.output_item.done":
 			id := h.ResponseID
@@ -1013,6 +1025,14 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				} else if grokReply.decode(raw, h, grokItems, inputHistory.items, &fact) != nil ||
 					(dcs && fact.kind == factPCM && !rememberRealtimeDCSItem(dcsItems, inputHistory.items, fact.part.item, response, "message")) {
 					fact.kind = factInvalid
+				}
+				break
+			}
+			if create.endTool && h.Type == "response.done" && decodeEndConversationTerminal(raw, &fact) {
+				// A function cannot reclaim an ID already observed as assistant media.
+				if _, reused := endAssistantItems[fact.item]; reused ||
+					(fact.item != "" && len(endAssistantItems) == maxRealtimeResponses) {
+					continue
 				}
 				break
 			}
@@ -1109,6 +1129,14 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			fact = providerFact{kind: factInvalid, token: origin}
 		default:
 			continue
+		}
+		if create.endTool && len(endAssistantItems) < maxRealtimeResponses {
+			switch fact.kind {
+			case factAssistantItem:
+				endAssistantItems[fact.item] = struct{}{}
+			case factPCM, factPartDone:
+				endAssistantItems[fact.part.item] = struct{}{}
+			}
 		}
 		if fact.kind != 0 && !emit(fact) {
 			return ctx.Err()

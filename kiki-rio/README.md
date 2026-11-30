@@ -118,6 +118,11 @@ Start to report readiness before sending audio. In General Conversation, the
 same operation retains its provider session across client reconnects. End
 closes that session. Training has its own [reconnect behavior](#fallon-training).
 
+In standalone OpenAI General Conversation, say “end conversation” during
+push-to-talk to end the active operation. The service stays available for a
+new Start. The local provider fixture verifies the tool and operation status
+with synthetic PCM. Live spoken acceptance is pending.
+
 Local tests use synthetic HTTPS and WebSocket peers to verify setup, input and
 reply PCM, and final pilot and Rio transcripts without credentials. They also
 check interruption, exact history truncation and deletion, late
