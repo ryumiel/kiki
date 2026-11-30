@@ -364,10 +364,6 @@ impl ClientTransport {
         }
         self.stop();
     }
-    #[cfg(target_os = "macos")]
-    pub(crate) fn is_v3(&self) -> bool {
-        self.v3
-    }
     pub(crate) fn cleanup_complete(&self) -> bool {
         let owner = self.join.lock();
         owner.is_none() && !self.cleanup_failed.load(Ordering::Acquire)
@@ -1421,6 +1417,8 @@ impl Worker {
             + match kind {
                 "hello" => Duration::from_secs(5),
                 "start" | "ptt_press" => Duration::from_secs(12),
+                // Go can wait up to ten seconds for the provider commit.
+                "ptt_release" if self.endpoint.is_v3() => Duration::from_secs(12),
                 "end" => Duration::from_secs(7),
                 _ => Duration::from_secs(2),
             };
@@ -2075,7 +2073,9 @@ impl Worker {
             self.v3.recover_end = None;
             self.end_in_flight = false;
             self.end_completed = true;
-            if let Some(op) = self.ended_operation.clone() {
+            let retain_outcomes =
+                !self.endpoint.is_v3() || self.mode == Some(ConversationMode::Dcs);
+            if let Some(op) = self.ended_operation.clone().filter(|_| retain_outcomes) {
                 if self
                     .issue("outcomes", json!({"operation_id":op}), None)
                     .is_err()
@@ -2204,7 +2204,9 @@ impl Worker {
         else {
             return;
         };
-        if self.retired_outputs.contains(&id) || self.press_pending.is_some() {
+        if self.retired_outputs.contains(&id)
+            || (!self.endpoint.is_v3() && self.press_pending.is_some())
+        {
             return;
         }
         let Some(start) = value["start_sample"].as_u64() else {
@@ -2347,7 +2349,9 @@ impl Worker {
         else {
             return;
         };
-        if self.retired_outputs.contains(&id) || self.press_pending.is_some() {
+        if self.retired_outputs.contains(&id)
+            || (!self.endpoint.is_v3() && self.press_pending.is_some())
+        {
             return;
         }
         let Some(count) = value["final_samples"].as_u64() else {
@@ -3824,6 +3828,12 @@ mod tests {
             transport
                 .send(Command::InjectSamples(vec![0.25; 960]))
                 .unwrap();
+            #[cfg(not(target_os = "ios"))]
+            {
+                transport.close_for_restart();
+                assert!(state.lock().restart_required);
+            }
+            #[cfg(target_os = "ios")]
             transport.retire();
             assert!(transport.cleanup_complete());
             loop {
@@ -4000,6 +4010,106 @@ mod tests {
                 assert!(worker.snapshot.lock().operation_active);
             }
         }
+    }
+
+    #[test]
+    fn v3_utterance_completion_can_wait_for_provider_commit() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = v3_test_worker();
+        worker.decoder = Some(Decoder::new_for(Direction::Server, true).unwrap());
+        let request = worker
+            .issue(
+                "ptt_release",
+                json!({"operation_id":OP,"utterance_id":1,"final_samples":480}),
+                None,
+            )
+            .unwrap();
+        let wire = take_v3_wire(&mut worker).pop().unwrap();
+        assert_eq!(wire["type"], "utterance_end");
+        worker.pending.get_mut(&request).unwrap().deadline -= Duration::from_secs(3);
+        worker.receive(json!({"type":"heartbeat"}));
+        worker.check_deadlines();
+        assert!(worker.hello);
+        assert!(worker.pending.contains_key(&request));
+        worker.receive(json!({
+            "type":"reply","request_id":request,"result":"ok",
+            "operation_id":OP,"reason":"input_committed"
+        }));
+        assert!(worker.hello);
+        assert!(!worker.pending.contains_key(&request));
+    }
+
+    #[test]
+    fn v3_end_queries_retained_outcomes_only_in_dcs() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for mode in [
+            ConversationMode::General,
+            ConversationMode::Training,
+            ConversationMode::Dcs,
+        ] {
+            let mut worker = v3_test_worker();
+            worker.mode = Some(mode);
+            worker.end_command(None, false);
+            let end = take_v3_wire(&mut worker).pop().unwrap();
+            worker.receive(json!({
+                "type":"reply","request_id":end["request_id"],"result":"ok",
+                "operation_id":null,"reason":"operation_ended"
+            }));
+            let next = take_v3_wire(&mut worker);
+            if mode == ConversationMode::Dcs {
+                assert_eq!(next[0]["type"], "outcomes");
+                assert_eq!(next[0]["operation_id"], OP);
+                continue;
+            }
+            assert!(next.iter().all(|line| line["type"] == "media_ready"));
+            for line in next {
+                worker.receive(json!({
+                    "type":"reply","request_id":line["request_id"],"result":"ok",
+                    "operation_id":null,"reason":"media_updated"
+                }));
+            }
+            let (send, mut receive) = oneshot::channel();
+            worker.command(Command::Start(send));
+            let start = take_v3_wire(&mut worker).pop().unwrap();
+            assert_eq!(start["type"], "start");
+            let successor = "fedcba9876543210fedcba9876543210";
+            worker.receive(json!({
+                "type":"reply","request_id":start["request_id"],"result":"ok",
+                "operation_id":successor,"reason":"operation_started"
+            }));
+            assert!(receive.try_recv().unwrap().unwrap().operation_active);
+            assert_eq!(worker.operation.as_deref(), Some(successor));
+        }
+    }
+
+    #[test]
+    fn v3_busy_press_preserves_unretired_output() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = v3_test_worker();
+        worker.press_v3().unwrap();
+        let press = take_v3_wire(&mut worker).pop().unwrap();
+        assert_eq!(press["interruption"], json!({"kind":"none"}));
+        let frame = STANDARD.encode([1u8; 960]);
+        worker.receive(json!({
+            "type":"output_audio","operation_id":OP,"output_id":1,
+            "start_sample":0,"pcm_base64":frame
+        }));
+        worker.receive(json!({
+            "type":"reply","request_id":press["request_id"],"result":"busy",
+            "operation_id":OP,"reason":"output_active"
+        }));
+        worker.receive(json!({
+            "type":"output_audio","operation_id":OP,"output_id":1,
+            "start_sample":480,"pcm_base64":frame
+        }));
+        worker.receive(json!({
+            "type":"output_done","operation_id":OP,"output_id":1,"final_samples":960
+        }));
+        let output = worker.output.as_ref().unwrap();
+        assert_eq!(output.count, 960);
+        assert!(output.done);
+        assert!(worker.media.as_ref().unwrap().is_ready());
+        assert!(!worker.snapshot.lock().ptt_pressed);
     }
 
     #[test]

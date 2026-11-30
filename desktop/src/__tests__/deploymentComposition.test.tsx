@@ -395,7 +395,11 @@ describe("deployment composition", () => {
     expect(active.ptt_pressed).toBe(false);
   });
 
-  it("lets native Connect detach a v3 Frontend before cleaning up its held PTT token", async () => {
+  it.each([
+    "detached",
+    "held on failure",
+    "released on failure",
+  ] as const)("settles v3 Connect with PTT %s", async (outcome) => {
     const active = {
       ...client,
       endpoint: "tcp+v3://127.0.0.1:7202",
@@ -425,7 +429,12 @@ describe("deployment composition", () => {
             : null;
         if (command === "client_connect") {
           await detached;
-          snapshot = { ...active, operation_active: false, ptt_pressed: false };
+          if (outcome !== "detached") throw new Error("Invalid Rio Host");
+          snapshot = {
+            ...active,
+            operation_active: false,
+            ptt_pressed: false,
+          };
           return snapshot;
         }
         throw new Error(`unexpected command: ${command}`);
@@ -448,16 +457,38 @@ describe("deployment composition", () => {
         endpoint: active.endpoint,
       }),
     );
-    fireEvent.keyUp(ptt, { key: " " });
-    expect(invoke).not.toHaveBeenCalledWith("client_owned_effect", {
-      request: { action: "cleanup", token: "v3-press" },
-    });
+    if (outcome !== "held on failure") fireEvent.keyUp(ptt, { key: " " });
+    const cleanups = () =>
+      invoke.mock.calls.filter(
+        ([name, args]) =>
+          name === "client_owned_effect" && args?.request.action === "cleanup",
+      );
+    expect(cleanups()).toHaveLength(0);
     detach();
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
-        request: { action: "cleanup", token: "v3-press" },
-      }),
+      expect(
+        screen.getByRole("button", { name: "Connect / Recover" }),
+      ).toBeEnabled(),
     );
+    if (outcome === "detached") {
+      expect(cleanups()).toHaveLength(0);
+    } else {
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Invalid Rio Host",
+      );
+      if (outcome === "held on failure") {
+        expect(cleanups()).toHaveLength(0);
+        fireEvent.keyUp(ptt, { key: " " });
+      }
+      await waitFor(() =>
+        expect(cleanups()).toEqual([
+          [
+            "client_owned_effect",
+            { request: { action: "cleanup", token: "v3-press" } },
+          ],
+        ]),
+      );
+    }
     expect(invoke.mock.calls.some(([name]) => name === "client_end")).toBe(
       false,
     );

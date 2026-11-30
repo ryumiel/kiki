@@ -210,7 +210,7 @@ impl ClientState {
             None => Endpoint::select(PathBuf::new(), Some(std::ffi::OsStr::new(endpoint)))
                 .map_err(|_| {
                     #[cfg(target_os = "macos")]
-                    let message = "Invalid Rio Host: use a numeric tcp:// endpoint or tcp+v3://127.0.0.1:7202 (v3 loopback only)";
+                    let message = "Invalid Rio Host: use a numeric tcp:// endpoint with a nonzero port, or tcp+v3://127.0.0.1:7202 (v3 loopback only)";
                     #[cfg(target_os = "ios")]
                     let message = "Invalid Rio Host: use tcp://192.168.1.20:7202 or tcp://[::1]:7202 with a numeric address and nonzero port";
                     denied(message)
@@ -313,14 +313,6 @@ impl ClientState {
             .lock()
             .as_ref()
             .is_none_or(|transport| transport.cleanup_complete())
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn uses_v3(&self) -> bool {
-        self.transport
-            .lock()
-            .as_ref()
-            .is_some_and(|transport| transport.is_v3())
     }
 
     #[cfg(not(target_os = "ios"))]
