@@ -708,7 +708,7 @@ async fn run_selected(
                     if let Some(peer) = peer.as_mut().filter(|peer| {
                         peer.attachment.generation() == generation && peer.accepts_idle_epoch(epoch)
                     }) {
-                        ctx.ptt_handler.publish_local_cockpit_command(epoch, || peer.attachment.start());
+                        ctx.ptt_handler.publish_local_cockpit_command(&[epoch], || peer.attachment.start());
                     }
                 }
                 #[cfg(test)]

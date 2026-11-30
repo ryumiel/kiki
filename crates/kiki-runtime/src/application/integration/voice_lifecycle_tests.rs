@@ -358,11 +358,8 @@ impl Fixture {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn managed_cockpit_voice_end_is_local_and_does_not_replay_to_another_instance() {
     let instance = Arc::new(Mutex::new(A.to_owned()));
-    let backend = IntentReturningBackend::new(kiki_speech::RecognitionOutcome::Intent {
-        id: "end conversation".into(),
-        raw_text: "end conversation".into(),
-        confidence: 1.0,
-    });
+    let (backend, entered, resume) =
+        DelayedStartBackend::with_grammar(r#"["end conversation","[unk]"]"#, "end conversation");
     let mut fixture =
         Fixture::start_at_with_instance(Box::new(backend), None, None, Some(instance.clone()))
             .await;
@@ -380,9 +377,19 @@ async fn managed_cockpit_voice_end_is_local_and_does_not_replay_to_another_insta
     quiet(&mut peer).await;
     handler.on_joystick_button_up(&tx4);
     pcm(&[]);
+    timeout(WAIT, entered).await.unwrap().unwrap();
+    handler.on_joystick_button_down(&tx4).unwrap();
+    pcm(&[0.5; 4_800]);
+    let second = handler.latest_direct_epoch();
+    fixture
+        .observe(|message| message["test_edge_epoch"] == second)
+        .await;
+    resume.send(()).unwrap();
     let end = next(&mut peer).await;
     assert_eq!(end["type"], "end");
     assert_eq!(end["operation_id"], A);
+    handler.on_joystick_button_up(&tx4);
+    pcm(&[]);
     quiet(&mut peer).await;
 
     *instance.lock() = B.to_owned();
@@ -441,7 +448,7 @@ async fn managed_cockpit_repress_preserves_contiguous_audio_during_admission() {
 
 async fn check_managed_repress(while_classifying: bool) {
     let (backend, entered, resume) =
-        DelayedStartBackend::with_grammar(r#"["end conversation","[unk]"]"#);
+        DelayedStartBackend::with_grammar(r#"["end conversation","[unk]"]"#, "ordinary speech");
     let mut fixture = Fixture::start_at_with_instance(
         Box::new(backend),
         None,
@@ -507,6 +514,65 @@ async fn assert_managed_pcm(peer: &mut Framed, id: &Value, start: usize, sample:
             [sample; 480]
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_cockpit_captures_next_press_while_granted_audio_drains() {
+    let backend = IntentReturningBackend::new(kiki_speech::RecognitionOutcome::Unknown {
+        raw_text: "[unk]".into(),
+    });
+    let mut fixture = Fixture::start_at_with_instance(
+        Box::new(backend),
+        None,
+        None,
+        Some(Arc::new(Mutex::new(A.to_owned()))),
+    )
+    .await;
+    let mut peer = fixture.connect(Some(A), 1, "ready").await;
+    let wiring = fixture.app.wiring().unwrap();
+    let mut pcm = wiring
+        .audio_capture
+        .start_with_direct_test_callback()
+        .unwrap();
+    let handler = &wiring.ptt_handler;
+    let tx4 = bind_direct_tx4(handler);
+
+    handler.on_joystick_button_down(&tx4).unwrap();
+    pcm(&[0.25; 4_800]);
+    handler.on_joystick_button_up(&tx4);
+    pcm(&[]);
+    let first = next(&mut peer).await;
+    assert_eq!(first["type"], "utterance_start");
+    fixture.allow_media.send_replace(false);
+    grant(&mut peer, A, &first).await;
+    fixture
+        .observe(|message| message["test_media_waiting"] == first["utterance_id"])
+        .await;
+
+    handler.on_joystick_button_down(&tx4).unwrap();
+    let second_epoch = handler.latest_direct_epoch();
+    pcm(&[0.5; 4_800]);
+    handler.on_joystick_button_up(&tx4);
+    pcm(&[]);
+    fixture
+        .observe(|message| message["test_finished_epoch"] == second_epoch)
+        .await;
+    fixture.allow_media.send_replace(true);
+
+    assert_managed_pcm(&mut peer, &first["utterance_id"], 0, 8191).await;
+    let first_end = next(&mut peer).await;
+    assert_eq!(first_end["type"], "utterance_end");
+    assert_eq!(first_end["utterance_id"], first["utterance_id"]);
+    let second = next(&mut peer).await;
+    assert_eq!(second["type"], "utterance_start");
+    assert_eq!(second["utterance_id"], 2);
+    grant(&mut peer, A, &second).await;
+    assert_managed_pcm(&mut peer, &second["utterance_id"], 0, 16383).await;
+    let second_end = next(&mut peer).await;
+    assert_eq!(second_end["type"], "utterance_end");
+    assert_eq!(second_end["utterance_id"], second["utterance_id"]);
+    drop(wiring);
+    fixture.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

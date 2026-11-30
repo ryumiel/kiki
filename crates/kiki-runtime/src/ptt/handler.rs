@@ -142,11 +142,15 @@ impl PttHandler {
     }
 
     #[cfg(all(windows, feature = "audio-hardware"))]
-    pub(crate) fn publish_local_cockpit_command(&self, epoch: u64, command: impl FnOnce()) {
+    pub(crate) fn publish_local_cockpit_command(
+        &self,
+        accepted_epochs: &[u64],
+        command: impl FnOnce(),
+    ) {
         let state = self.state.lock();
-        if state.direct_next == epoch {
+        if accepted_epochs.contains(&state.direct_next) {
             if let Some(direct) = &state.direct {
-                direct.epochs.with_write_permit(&[epoch], |retired| {
+                direct.epochs.with_write_permit(accepted_epochs, |retired| {
                     if !retired {
                         command();
                     }

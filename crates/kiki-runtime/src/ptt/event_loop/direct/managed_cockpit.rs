@@ -91,7 +91,7 @@ impl Peer {
             {
                 return;
             }
-        } else if !self.can_begin() || self.lease.is_some() {
+        } else if self.capture.is_some() || self.attachment.pending_identity().is_some() {
             return;
         }
         if !ctx.audio_capture.is_running() && ctx.audio_capture.start(None).is_err() {
@@ -121,8 +121,10 @@ impl Peer {
             turn.open = true;
         }
         turn.epochs.push(edge.id);
-        if let Some(lease) = &mut self.lease {
-            lease.epochs.push(edge.id);
+        if turn.offered {
+            if let Some(lease) = &mut self.lease {
+                lease.epochs.push(edge.id);
+            }
         }
         turn.pending.push_back(LocalCapture {
             tagged: TaggedCapture::new(edge.id, producer),
@@ -136,7 +138,9 @@ impl Peer {
         recognizer: &LocalStartRecognizer,
     ) -> Option<ManagedRecognition> {
         let turn = self.managed_turn.as_mut()?;
-        if !turn.pending.front()?.tagged.ready() {
+        // A fresh press can capture while a prior utterance's final frames
+        // drain. Its offer must not replace that utterance's write lease.
+        if (!turn.offered && self.lease.is_some()) || !turn.pending.front()?.tagged.ready() {
             return None;
         }
         let capture = turn.pending.pop_front()?;
@@ -163,19 +167,22 @@ impl Peer {
         epochs: &Epochs,
         result: ClassifiedSpan,
     ) -> bool {
+        let Some(turn) = self.managed_turn.as_ref().filter(|turn| {
+            turn.press.edge == result.first_epoch
+                && self.attachment.operation() == Some(turn.press.operation.as_str())
+        }) else {
+            return false;
+        };
         if self.closed
             || self.attachment.generation() != result.generation
-            || !self
-                .managed_turn
-                .as_ref()
-                .is_some_and(|turn| turn.press.edge == result.first_epoch)
             || epochs.faulted(result.epoch)
         {
             return false;
         }
         let mut ended = false;
         if matches!(result.classification, EndRecognition::End) {
-            handler.publish_local_cockpit_command(result.epoch, || {
+            let accepted_epochs = turn.epochs.clone();
+            handler.publish_local_cockpit_command(&accepted_epochs, || {
                 self.end();
                 ended = true;
             });

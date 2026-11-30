@@ -409,22 +409,25 @@ pub(crate) fn start_keyless_peer() -> Option<KeylessPeer> {
 
 pub(crate) struct DelayedStartBackend {
     grammar: &'static str,
+    phrase: &'static str,
     entered: TokioMutex<Option<oneshot::Sender<()>>>,
     release: TokioMutex<Option<oneshot::Receiver<()>>>,
 }
 impl DelayedStartBackend {
     pub(crate) fn new() -> (Self, oneshot::Receiver<()>, oneshot::Sender<()>) {
-        Self::with_grammar(r#"["start conversation","[unk]"]"#)
+        Self::with_grammar(r#"["start conversation","[unk]"]"#, "start conversation")
     }
 
     pub(crate) fn with_grammar(
         grammar: &'static str,
+        phrase: &'static str,
     ) -> (Self, oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (entered, wait) = oneshot::channel();
         let (release, held) = oneshot::channel();
         (
             Self {
                 grammar,
+                phrase,
                 entered: TokioMutex::new(Some(entered)),
                 release: TokioMutex::new(Some(held)),
             },
@@ -456,8 +459,8 @@ impl RecognizerBackend for DelayedStartBackend {
             let _ = release.await;
         }
         Ok(RecognitionOutcome::Intent {
-            id: "start conversation".into(),
-            raw_text: "start conversation".into(),
+            id: self.phrase.into(),
+            raw_text: self.phrase.into(),
             confidence: 1.0,
         })
     }
