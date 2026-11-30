@@ -5,6 +5,7 @@ use crate::ux_events::AudioCaptureFailedPayload;
 use crate::ux_events::PttSessionState;
 use crate::{AudioError, SessionOwner};
 
+#[cfg(all(windows, feature = "audio-hardware"))]
 use kiki_api::world_model::ActiveTx;
 use kiki_speech::PttPressOutcome;
 
