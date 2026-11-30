@@ -216,7 +216,10 @@ Select the emitted `.xctestrun` as `KIKI_UI_XCTESTRUN`. For a physical runner, u
 `-destination 'generic/platform=iOS'` and external
 `DEVELOPMENT_TEAM="$KIKI_TEST_TEAM"` instead of disabling signing. Provisioning,
 installation and physical execution belong to the operator; no team or device
-identifier is committed. Run one explicitly selected case:
+identifier is committed. The existing connected cases exercise the legacy v2
+route. Set `KIKI_UI_ENDPOINT` to the numeric `tcp://` address and port of the
+legacy fixture or TypeScript Host, then run one explicitly selected case.
+[Legacy iPhone TCP compatibility](#legacy-iphone-tcp-compatibility)
 
 ```bash
 TEST_RUNNER_KIKI_UI_ENDPOINT="$KIKI_UI_ENDPOINT" \
@@ -496,9 +499,9 @@ recovery. macOS audio status does not expose allocation metadata. The
 checks the passive Integration surface separately. The Reserve and Begin
 times are observations in milliseconds under the existing command budgets.
 
-For iOS, install the candidate's packaged Simulator app. Use an owned,
-booted Simulator with microphone access and run the
-[connected lifecycle probe](../../scripts/apple-shell-probe/ios-run.sh):
+The legacy iOS connected lifecycle probe uses its own v2 loopback TCP fixture.
+Install the candidate's packaged Simulator app on an owned, booted Simulator
+with microphone access. [Connected lifecycle probe](../../scripts/apple-shell-probe/ios-run.sh)
 
 ```bash
 bash scripts/apple-shell-probe/ios-run.sh "$KIKI_UI_SIMULATOR"
