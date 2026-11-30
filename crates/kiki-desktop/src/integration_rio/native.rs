@@ -4,7 +4,7 @@ use std::{
     mem::{offset_of, size_of},
     os::windows::{
         fs::OpenOptionsExt,
-        io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle},
+        io::{AsHandle, AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle},
     },
     ptr,
     time::Duration,
@@ -29,7 +29,7 @@ use windows::{
         System::{
             Pipes::GetNamedPipeServerProcessId,
             Threading::{
-                GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcess, OpenProcessToken,
+                GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
                 WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
             },
         },
@@ -216,27 +216,7 @@ impl ObservedProcess {
         stream: &tokio::net::TcpStream,
         advertised: std::net::SocketAddr,
     ) -> io::Result<()> {
-        let process = handle(&self.0);
-        let local = stream.local_addr()?;
-        let peer = stream.peer_addr()?;
-        // Check the server half of this connection, while the verified pipe's
-        // process handle stays live. A listener row does not identify this peer.
-        // SAFETY: ObservedProcess owns the handle with process query access.
-        let pid = unsafe { GetProcessId(process) };
-        // SAFETY: the owned handle has SYNCHRONIZE access. A zero-duration wait
-        // observes its state without consuming the handle or blocking.
-        let running = || unsafe { WaitForSingleObject(process, 0) } == WAIT_TIMEOUT;
-        if pid == 0
-            || peer != advertised
-            || !peer.ip().is_loopback()
-            || !local.ip().is_loopback()
-            || !running()
-            || !super::tcp_owner::matches(peer, local, pid)?
-            || !running()
-        {
-            return Err(refused());
-        }
-        Ok(())
+        super::tcp_owner::verify_windows_rio_stream(self.0.as_handle(), advertised, stream)
     }
 
     fn from_pipe(pipe: &File, account: &Account) -> io::Result<Self> {

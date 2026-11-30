@@ -1,0 +1,5 @@
+{
+  "bundle": {
+    "externalBin": ["../../kiki-rio/target/tauri/kiki-rio"]
+  }
+}

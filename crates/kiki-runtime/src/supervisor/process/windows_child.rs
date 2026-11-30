@@ -19,8 +19,8 @@ use windows::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList, ResumeThread,
     TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW,
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
-    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-    STARTUPINFOEXW,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
 pub(crate) struct Child {
@@ -34,6 +34,12 @@ pub(crate) struct Child {
 impl Child {
     pub(super) fn id(&self) -> u32 {
         self.pid
+    }
+
+    #[cfg(test)]
+    pub(super) fn process_handle(&self) -> std::os::windows::io::BorrowedHandle<'_> {
+        use std::os::windows::io::AsHandle;
+        self.process.as_handle()
     }
 
     pub(crate) fn confirm_job(&self, job: HANDLE) -> io::Result<()> {
@@ -195,30 +201,92 @@ pub(super) fn spawn_prepared(
         .then(|| super::windows_output::PendingOutput::bind(&mut command))
         .transpose()
         .map_err(|e| spawn_error("open Rio output channels", e))?;
+    let mut child = spawn_in_job(&command, job, None, prepared)?;
+    child.output = output;
+    Ok(child)
+}
+
+// Exercise the foreground launch boundary with a synthetic child until the
+// runtime has a consumer for the verified owned connection.
+#[cfg(test)]
+pub(super) fn spawn_foreground_fixture(
+    command: &Command,
+    job: HANDLE,
+) -> io::Result<(Child, io::PipeReader)> {
+    use std::os::windows::io::AsHandle;
+
+    let (reader, writer) = io::pipe()?;
+    let null = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("NUL")?;
+    let writer = inheritable_copy(writer.as_handle())?;
+    let null = inheritable_copy(null.as_handle())?;
+    let child = spawn_in_job(command, job, Some((&writer, &null)), || {})?;
+    Ok((child, reader))
+}
+
+#[cfg(test)]
+fn inheritable_copy(source: std::os::windows::io::BorrowedHandle<'_>) -> io::Result<OwnedHandle> {
+    use windows::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+
+    let mut duplicate = HANDLE::default();
+    // SAFETY: source is borrowed for this call. Both process arguments refer to
+    // this process and duplicate receives a new owned handle on success.
+    unsafe {
+        let process = GetCurrentProcess();
+        DuplicateHandle(
+            process,
+            HANDLE(source.as_raw_handle()),
+            process,
+            &mut duplicate,
+            0,
+            true,
+            DUPLICATE_SAME_ACCESS,
+        )
+        .map_err(io::Error::other)?;
+        Ok(OwnedHandle::from_raw_handle(duplicate.0))
+    }
+}
+
+fn spawn_in_job(
+    command: &Command,
+    job: HANDLE,
+    stdio: Option<(&OwnedHandle, &OwnedHandle)>,
+    prepared: impl FnOnce(),
+) -> io::Result<Child> {
     let program = system_executable(command.get_program())
         .map_err(|e| spawn_error("resolve Rio executable", e))?;
     let application = wide_nul(program.as_os_str())?;
-    let mut line = command_line(program.as_os_str(), &command)?;
+    let mut line = command_line(program.as_os_str(), command)?;
     let directory = command
         .get_current_dir()
         .map(|dir| wide_nul(dir.as_os_str()))
         .transpose()?;
-    let environment = environment_block(&command)?;
+    let environment = environment_block(command)?;
     let jobs = [job];
-    let attributes = Attributes::new(1)?;
+    let inherited = stdio.map(|(stdout, null)| [handle(stdout), handle(null)]);
+    let attributes = Attributes::new(if inherited.is_some() { 2 } else { 1 })?;
     attributes.set_handles(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+    let mut startup = startup_info(&attributes);
+    if let Some(handles) = &inherited {
+        attributes.set_handles(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles)?;
+        startup.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdOutput = handles[0];
+        startup.StartupInfo.hStdInput = handles[1];
+        startup.StartupInfo.hStdError = handles[1];
+    }
     prepared();
     let info = create_suspended_process(
         &application,
         &mut line,
         directory.as_deref(),
         &environment,
-        &startup_info(&attributes),
+        &startup,
     )
     .map_err(|e| spawn_error("create suspended Rio child in Job", e))?;
-    let mut child = owned_child(info);
-    child.output = output;
-    Ok(child)
+    Ok(owned_child(info))
 }
 
 /// Start the fixed native preview executable suspended and inside its
@@ -264,7 +332,7 @@ fn create_suspended_process(
             PWSTR(line.as_mut_ptr()),
             None,
             None,
-            false,
+            startup.StartupInfo.dwFlags.contains(STARTF_USESTDHANDLES),
             CREATE_SUSPENDED
                 | CREATE_UNICODE_ENVIRONMENT
                 | EXTENDED_STARTUPINFO_PRESENT

@@ -23,6 +23,10 @@ use rio_voice::RioPreferencesExt;
 use rio_voice::RioVoiceLaunch;
 pub use rio_voice::{RioPreferences, RioVoiceState, RioVoiceStatus};
 
+#[cfg(test)]
+#[path = "process/foreground_output.rs"]
+mod foreground_output;
+
 #[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 #[cfg(windows)]
@@ -48,6 +52,11 @@ use windows_child::Child;
 #[cfg(windows)]
 #[path = "process/windows_output.rs"]
 mod windows_output;
+#[cfg(windows)]
+#[path = "process/windows_rio_peer.rs"]
+mod windows_rio_peer;
+#[cfg(windows)]
+pub use windows_rio_peer::verify_windows_rio_stream;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum ProcessState {

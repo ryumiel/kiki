@@ -38,6 +38,37 @@ the deterministic provider is available through its unmanaged foreground launch.
 On Windows, OpenAI General also supports a detached managed launch. Grok,
 Training and configured DCS use their foreground launch paths. See the [local lifecycle guide](../docs/ipc/rio-local-lifecycle.md).
 
+### Package Rio alongside the desktop app
+
+Use the optional Tauri configuration to stage the Go executable beside the
+desktop executable. The existing Local Rio controls can find the staged file.
+This configuration only adds the executable to the bundle. Desktop launch
+routes and the iPhone's [TCP v2 host setup](../docs/ipc/remote-client.md)
+continue to use their existing configuration.
+
+Set up the [desktop build prerequisites](../docs/getting-started.md#prerequisites)
+and build on the desktop host for the target architecture. On Windows, run
+from the repository root in PowerShell.
+
+```powershell
+New-Item -ItemType Directory -Force kiki-rio/target/tauri | Out-Null
+$rioTarget = rustc --print host-tuple
+if ($LASTEXITCODE -ne 0) { throw "Could not read the Rust target" }
+go -C kiki-rio build -o "target/tauri/kiki-rio-$rioTarget.exe" ./cmd/kiki-rio
+if ($LASTEXITCODE -ne 0) { throw "Could not build Kiki Rio" }
+node desktop/node_modules/@tauri-apps/cli/tauri.js build --config crates/kiki-desktop/tauri.rio-sidecar.conf.json
+```
+
+On Apple Silicon macOS, use the native Rust toolchain and the Apple SDK with
+cgo enabled.
+
+```sh
+(
+  cd kiki-rio && mkdir -p target/tauri &&
+    CGO_ENABLED=1 go build -o "target/tauri/kiki-rio-aarch64-apple-darwin" ./cmd/kiki-rio
+) && node desktop/node_modules/@tauri-apps/cli/tauri.js build --target aarch64-apple-darwin --config crates/kiki-desktop/tauri.rio-sidecar.conf.json
+```
+
 ### Isolated deterministic Rio
 
 Run `kiki-rio --isolated -provider deterministic -listen 127.0.0.1:0` to start
