@@ -3811,6 +3811,38 @@ mod tests {
             }
             assert!(state.lock().operation_active);
             assert_eq!(state.lock().core_ready, mode == "dcs");
+            let next_utterance = if mode == "general" {
+                // Match the unsolicited status from Go Rio's spoken End.
+                let mut idle = v3_status(mode, None);
+                idle["reason"] = json!("operation_ended");
+                send(&mut peer, idle);
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while state.lock().operation_active {
+                    assert!(Instant::now() < deadline, "spoken End did not retire");
+                    thread::sleep(TICK);
+                }
+                {
+                    let snapshot = state.lock();
+                    assert!(snapshot.service_ready && snapshot.authorized);
+                    assert!(snapshot.input_ready && snapshot.output_ready);
+                    assert!(!snapshot.provider_ready && !snapshot.ptt_pressed);
+                }
+
+                let (start, reply) = oneshot::channel();
+                transport.send(Command::Start(start)).unwrap();
+                let request = read(&mut peer, "start");
+                send(
+                    &mut peer,
+                    json!({"type":"reply","request_id":request["request_id"],
+                        "result":"ok","operation_id":"fedcba9876543210fedcba9876543210",
+                        "reason":"operation_started"}),
+                );
+                let snapshot = reply.blocking_recv().unwrap().unwrap();
+                assert!(snapshot.operation_active && snapshot.provider_ready);
+                1
+            } else {
+                7
+            };
             let (reserve, token) = oneshot::channel();
             transport
                 .send(Command::OwnedReserve(OwnedEffectKind::Press, reserve))
@@ -3823,7 +3855,7 @@ mod tests {
                 "physical press must settle before a grant"
             );
             let press = read(&mut peer, "utterance_start");
-            assert_eq!(press["utterance_id"], 7);
+            assert_eq!(press["utterance_id"], next_utterance);
             assert_eq!(press["interruption"], json!({"kind":"none"}));
             transport
                 .send(Command::InjectSamples(vec![0.25; 960]))
