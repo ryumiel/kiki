@@ -203,7 +203,7 @@ fn development_checkout(exe_path: &Path) -> io::Result<Option<PathBuf>> {
 }
 
 fn development_root(checkout: &Path) -> io::Result<PathBuf> {
-    let checkout = std::path::absolute(checkout)?;
+    let checkout = std::fs::canonicalize(checkout)?;
     let name = checkout.to_str().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -211,12 +211,44 @@ fn development_root(checkout: &Path) -> io::Result<PathBuf> {
         )
     })?;
     #[cfg(windows)]
-    let normalized = name.replace('\\', "/").to_lowercase();
+    let normalized = windows_checkout_name(name);
     #[cfg(windows)]
     let name = normalized.as_str();
+    let fingerprint = fnv1a_64_hex(name);
+
+    #[cfg(target_os = "macos")]
+    {
+        let profile = nonempty_path("XDG_DATA_HOME")
+            .or_else(|| nonempty_path("HOME"))
+            .filter(|profile| profile.is_absolute())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "unable to resolve an absolute development profile directory",
+                )
+            })?;
+        Ok(darwin_development_root(&profile, &fingerprint))
+    }
+    #[cfg(not(target_os = "macos"))]
     Ok(installed_root()?
         .with_file_name("kiki-dev")
-        .join(fnv1a_64_hex(name)))
+        .join(fingerprint))
+}
+
+#[cfg(windows)]
+fn windows_checkout_name(name: &str) -> String {
+    let name = name.replace('\\', "/").to_lowercase();
+    if let Some(unc) = name.strip_prefix("//?/unc/") {
+        format!("//{unc}")
+    } else {
+        name.strip_prefix("//?/").unwrap_or(&name).to_owned()
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn darwin_development_root(profile: &Path, fingerprint: &str) -> PathBuf {
+    // Keep the private administration socket within Darwin's native pathname budget.
+    profile.join(format!(".kd-{fingerprint}"))
 }
 
 /// A stable fingerprint for path names, independent of the process hash seed.
@@ -429,15 +461,52 @@ mod tests {
         assert_eq!(resolved.root, development_root(repo.path()).unwrap());
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn rejects_non_unicode_checkout_before_fingerprinting() {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
         let temp = tempfile::tempdir().unwrap();
         let alias = temp.path().join(OsStr::from_bytes(b"bad-\xff"));
+        std::fs::create_dir(&alias).unwrap();
         assert_eq!(
             development_root(&alias).unwrap_err().kind(),
             std::io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn darwin_default_development_socket_fits_a_long_home() {
+        let profile = std::path::Path::new("/Users/developer-with-long-home-name");
+        let root = super::darwin_development_root(profile, "0123456789abcdef");
+        let endpoint = root.join(super::INTEGRATION_ADMIN_ENDPOINT);
+        assert!(endpoint.as_os_str().len() < 104, "{endpoint:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_checkout_name_matches_verbatim_and_normal_spellings() {
+        assert_eq!(
+            super::windows_checkout_name(r"\\?\D:\Source\Kiki"),
+            "d:/source/kiki"
+        );
+        assert_eq!(
+            super::windows_checkout_name(r"D:\Source\Kiki"),
+            "d:/source/kiki"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn development_uses_the_same_fingerprint_through_a_checkout_alias() {
+        let temp = tempfile::tempdir().unwrap();
+        let checkout = temp.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let alias = temp.path().join("alias");
+        std::os::unix::fs::symlink(&checkout, &alias).unwrap();
+        assert_eq!(
+            development_root(&alias).unwrap(),
+            development_root(&checkout).unwrap()
         );
     }
 

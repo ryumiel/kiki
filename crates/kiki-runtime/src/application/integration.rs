@@ -3665,6 +3665,38 @@ mod tests {
         .await
     }
 
+    #[tokio::test]
+    async fn development_management_authenticates_under_a_long_home() {
+        let Some(home) = std::env::var_os("KIKI_DARWIN_MANAGEMENT_FIXTURE_HOME") else {
+            return;
+        };
+        let home = std::path::PathBuf::from(home);
+        assert_eq!(std::env::var_os("HOME").as_deref(), Some(home.as_os_str()));
+        assert!(home.join("management-fixture").is_file());
+        assert!(std::env::var_os("KIKI_DATA_DIR").is_none());
+        assert!(std::env::var_os("XDG_DATA_HOME").is_none());
+        assert_eq!(std::env::var("KIKI_DEV").as_deref(), Ok("1"));
+
+        let paths = AppPaths::resolve().unwrap();
+        assert_eq!(paths.mode, AppMode::Dev);
+        assert_eq!(paths.root.parent(), Some(home.as_path()));
+        assert!(!paths.root.exists());
+        let endpoint = paths.integration_admin_endpoint();
+        assert!(
+            home.join(".local/share/kiki-dev/0123456789abcdef")
+                .join("runtime/integration-admin/integration.sock")
+                .as_os_str()
+                .len()
+                >= 104
+        );
+
+        let host = admit(&paths).await;
+        assert!(endpoint.exists());
+        let client = attach(&paths, None).await.unwrap();
+        client.close().await.unwrap();
+        assert!(host.retire().await);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn integration_bootstrap_withholds_flight_after_committed_migration_readback_failure() {
         let (_directory, paths) = fixture();

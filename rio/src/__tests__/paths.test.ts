@@ -31,15 +31,40 @@ describe("AppPaths resolution", () => {
     expect(paths.runtime).toBe(path.join(customRoot, "runtime"));
   });
 
-  it("Tier 2: KIKI_DEV=1 uses per-checkout data beside the installed root", () => {
+  it("Tier 2: KIKI_DEV=1 uses per-checkout data", () => {
     delete process.env.KIKI_DATA_DIR;
     process.env.KIKI_DEV = "1";
 
     const paths = resolveAppPaths();
 
     expect(paths.mode).toBe("dev");
-    expect(path.basename(path.dirname(paths.root))).toBe("kiki-dev");
-    expect(path.basename(paths.root)).toMatch(/^[0-9a-f]{16}$/);
+    if (process.platform === "darwin") {
+      expect(path.basename(paths.root)).toMatch(/^\.kd-[0-9a-f]{16}$/);
+    } else {
+      expect(path.basename(path.dirname(paths.root))).toBe("kiki-dev");
+      expect(path.basename(paths.root)).toMatch(/^[0-9a-f]{16}$/);
+    }
+  });
+
+  it("fits macOS development management under a longer home directory", () => {
+    delete process.env.KIKI_DATA_DIR;
+    delete process.env.XDG_DATA_HOME;
+    process.env.KIKI_DEV = "1";
+    process.env.HOME = "/Users/developer-with-long-home-name";
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    try {
+      const { root } = resolveAppPaths();
+      expect(path.posix.dirname(root)).toBe(process.env.HOME);
+      expect(path.posix.basename(root)).toMatch(/^\.kd-[0-9a-f]{16}$/);
+      expect(
+        Buffer.byteLength(`${root}/runtime/integration-admin/integration.sock`),
+      ).toBeLessThan(104);
+      process.env.HOME = "/missing/../fixture-home";
+      expect(() => resolveAppPaths()).toThrow(/parent traversal/);
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform });
+    }
   });
 
   it("Tier 3: Fallback to platform-specific installed root (Windows)", () => {

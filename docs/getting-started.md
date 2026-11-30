@@ -440,7 +440,8 @@ management address tied to its protected root.
 |---------|------------------|---------------|
 | Windows installed | `%APPDATA%/Kiki` | `%APPDATA%/Kiki-frontend` |
 | macOS and Linux installed | `$XDG_DATA_HOME/kiki`, or `$HOME/.local/share/kiki` | `kiki-frontend` beside the Integration root |
-| Development | A checkout-specific directory under `kiki-dev` beside the installed root | A sibling with the same checkout name and `-frontend` suffix |
+| Windows and Linux development | A checkout-specific directory under `kiki-dev` beside the installed root | The same name with a `-frontend` suffix |
+| macOS development | A short checkout-specific directory under `$XDG_DATA_HOME` or `$HOME` | The same name with a `-frontend` suffix |
 | Custom | The absolute root selected by `KIKI_DATA_DIR` | A sibling with `-frontend` appended to the custom root's name |
 
 A nonblank `KIKI_DATA_DIR` selects the custom context first. Otherwise
@@ -460,7 +461,10 @@ new history stays under the Integration root's `sessions/` directory. Both
 overrides are process environment variables read at startup, so relaunch the
 app to apply them. Changing either destination leaves the other destination,
 protected settings, and administration target intact. Existing history stays
-where it was written. For example, in PowerShell:
+where it was written. Session history reads regular JSONL files. On macOS and
+Windows, a diagnostic override inside the Integration root needs an initialized
+identity. Until then, that override is reported and diagnostics stay on the
+console. For example, in PowerShell:
 
 ```powershell
 $env:KIKI_LOG_DIR = 'D:\KikiOutput\logs'

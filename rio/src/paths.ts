@@ -82,16 +82,14 @@ export function resolveAppPaths(): AppPaths {
     if (!repoRoot) {
       throw new Error("KIKI_DEV requires a checkout");
     }
+    const canonical = fs.realpathSync.native(repoRoot);
     const name =
-      process.platform === "win32"
-        ? repoRoot.replaceAll("\\", "/").toLowerCase()
-        : repoRoot;
+      process.platform === "win32" ? windowsCheckoutName(canonical) : canonical;
     const checkout = checkoutFingerprint(name);
-    const root = path.join(
-      path.dirname(getInstalledRoot()),
-      "kiki-dev",
-      checkout,
-    );
+    const root =
+      process.platform === "darwin"
+        ? darwinDevelopmentRoot(checkout)
+        : path.join(path.dirname(getInstalledRoot()), "kiki-dev", checkout);
     return {
       ...fromRoot(root, "dev"),
       dcsBackups: path.join(repoRoot, ".kiki-dev", "dcs-backups"),
@@ -100,6 +98,25 @@ export function resolveAppPaths(): AppPaths {
 
   const installedRoot = getInstalledRoot();
   return fromRoot(installedRoot, "installed");
+}
+
+function windowsCheckoutName(name: string): string {
+  const normalized = name.replaceAll("\\", "/").toLowerCase();
+  if (normalized.startsWith("//?/unc/")) return "//" + normalized.slice(8);
+  return normalized.startsWith("//?/") ? normalized.slice(4) : normalized;
+}
+
+function darwinDevelopmentRoot(checkout: string): string {
+  const xdg = process.env.XDG_DATA_HOME;
+  const home = isSuppliedPath(xdg) ? xdg : process.env.HOME;
+  if (!isSuppliedPath(home)) {
+    throw new Error(
+      "Unable to resolve an absolute development profile directory",
+    );
+  }
+  const root = `${home}/.kd-${checkout}`;
+  validateDataRoot(root, "Development profile directory");
+  return root;
 }
 
 // Match kiki_core::paths so standalone and managed Rio agree on the dev root.
