@@ -103,31 +103,40 @@ mod tests {
         let second = launch(&mut command, RioProvider::OpenAi);
         let third = launch(&mut command, RioProvider::Grok);
 
-        let first_ready = format!("KIKI_RIO_VOICE {} grok ready", first.status().launch);
+        let first_ready = format!(
+            "KIKI_RIO_VOICE {} grok ready",
+            first.status().unwrap().launch
+        );
         assert!(!third.receive("ordinary logging"));
         assert!(first.receive(&first_ready));
-        assert_eq!(first.status().state, RioVoiceState::Ready);
+        assert_eq!(first.status().unwrap().state, RioVoiceState::Ready);
         assert!(third.receive(&first_ready));
         assert!(second.receive(&format!(
             "KIKI_RIO_VOICE {} grok ready",
-            second.status().launch
+            second.status().unwrap().launch
         )));
-        assert_eq!(third.status().state, RioVoiceState::Starting);
-        assert_eq!(second.status().state, RioVoiceState::Starting);
+        assert_eq!(third.status().unwrap().state, RioVoiceState::Starting);
+        assert_eq!(second.status().unwrap().state, RioVoiceState::Starting);
         assert!(second.receive(&format!(
             "KIKI_RIO_VOICE {} openai openai_auth_required",
-            second.status().launch
+            second.status().unwrap().launch
         )));
-        assert_eq!(second.status().state, RioVoiceState::OpenAiAuthRequired);
+        assert_eq!(
+            second.status().unwrap().state,
+            RioVoiceState::OpenAiAuthRequired
+        );
         assert_eq!(
             serde_json::to_value(second.status()).unwrap()["state"],
             "openai_auth_required"
         );
         assert!(third.receive(&format!(
             "KIKI_RIO_VOICE {} grok waiting_for_audio",
-            third.status().launch
+            third.status().unwrap().launch
         )));
-        assert_eq!(third.status().state, RioVoiceState::WaitingForAudio);
+        assert_eq!(
+            third.status().unwrap().state,
+            RioVoiceState::WaitingForAudio
+        );
     }
 }
 
@@ -191,11 +200,17 @@ impl RioPreferencesExt for RioPreferences {
     }
 }
 
+struct VoiceLaunchSnapshot {
+    launch: String,
+    provider: RioProvider,
+    state: Option<RioVoiceState>,
+}
+
 /// The status cell lives with exactly one owned child. Its stream reader can
 /// drain after stop without touching the replacement child's state.
 #[derive(Clone)]
 pub(super) struct RioVoiceLaunch(
-    Arc<Mutex<RioVoiceStatus>>,
+    Arc<Mutex<VoiceLaunchSnapshot>>,
     #[cfg(test)] Arc<tokio::sync::Notify>,
 );
 
@@ -218,23 +233,38 @@ impl RioVoiceLaunch {
 
     pub(super) fn new(launch: String, provider: RioProvider) -> Self {
         Self(
-            Arc::new(Mutex::new(RioVoiceStatus {
+            Arc::new(Mutex::new(VoiceLaunchSnapshot {
                 launch,
                 provider,
-                state: RioVoiceState::Starting,
+                state: Some(RioVoiceState::Starting),
             })),
             #[cfg(test)]
             Arc::new(tokio::sync::Notify::new()),
         )
     }
 
-    pub(super) fn status(&self) -> RioVoiceStatus {
-        self.0.lock().expect("Rio voice status lock").clone()
+    pub(super) fn status(&self) -> Option<RioVoiceStatus> {
+        let status = self.0.lock().expect("Rio voice status lock");
+        let state = status.state?;
+        Some(RioVoiceStatus {
+            launch: status.launch.clone(),
+            provider: status.provider,
+            state,
+        })
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-    pub(super) fn publish(&self, state: RioVoiceState) {
-        self.0.lock().expect("Rio voice status lock").state = state;
+    pub(super) fn publish(&self, update: super::VoiceStatusUpdate) {
+        use super::VoiceStatusUpdate;
+        let mut status = self.0.lock().expect("Rio voice status lock");
+        match update {
+            VoiceStatusUpdate::Clear => status.state = None,
+            VoiceStatusUpdate::ClearReady if status.state == Some(RioVoiceState::Ready) => {
+                status.state = None;
+            }
+            VoiceStatusUpdate::ClearReady => {}
+            VoiceStatusUpdate::Report(state) => status.state = Some(state),
+        }
     }
 
     #[cfg(test)]
@@ -243,7 +273,7 @@ impl RioVoiceLaunch {
     }
 
     pub(super) fn stream_closed(&self) {
-        self.0.lock().expect("Rio voice status lock").state = RioVoiceState::ProcessExited;
+        self.0.lock().expect("Rio voice status lock").state = Some(RioVoiceState::ProcessExited);
         #[cfg(test)]
         self.1.notify_one();
     }
@@ -261,7 +291,7 @@ impl RioVoiceLaunch {
         };
         let mut status = self.0.lock().expect("Rio voice status lock");
         if launch == status.launch && provider == provider_name(status.provider) {
-            status.state = match state {
+            status.state = Some(match state {
                 "starting" => RioVoiceState::Starting,
                 "waiting_for_audio" => RioVoiceState::WaitingForAudio,
                 "ready" => RioVoiceState::Ready,
@@ -273,7 +303,7 @@ impl RioVoiceLaunch {
                 }
                 "provider_unavailable" => RioVoiceState::ProviderUnavailable,
                 _ => return true,
-            };
+            });
             #[cfg(test)]
             self.1.notify_one();
         }

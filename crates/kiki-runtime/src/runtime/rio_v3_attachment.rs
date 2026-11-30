@@ -1,3 +1,6 @@
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+use crate::supervisor::process::VoiceStatusUpdate;
+
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const MAX_FRAME_SAMPLES: usize = 480;
 
@@ -1802,25 +1805,30 @@ mod output_tests {
             "type":"reply","request_id":1,"result":"ok","reason":"operation_started",
             "operation_id":"0123456789abcdef0123456789abcdef",
         });
-        assert_eq!(attachment.explicit_start_status(&response), None);
+        assert_eq!(attachment.voice_status_update(&response), None);
         attachment.take_outgoing();
         assert_eq!(
-            attachment.explicit_start_status(&response),
-            Some(RioVoiceState::Ready)
+            attachment.voice_status_update(&response),
+            Some(VoiceStatusUpdate::Report(RioVoiceState::Ready))
         );
         response["operation_id"] = Value::Null;
-        assert_eq!(attachment.explicit_start_status(&response), None);
+        assert_eq!(attachment.voice_status_update(&response), None);
         response["result"] = json!("not_ready");
         response["reason"] = json!("provider_unavailable");
         assert_eq!(
-            attachment.explicit_start_status(&response),
-            Some(RioVoiceState::ProviderUnavailable)
+            attachment.voice_status_update(&response),
+            Some(VoiceStatusUpdate::Report(
+                RioVoiceState::ProviderUnavailable
+            ))
         );
         response["reason"] = json!("context_changed");
-        assert_eq!(attachment.explicit_start_status(&response), None);
+        assert_eq!(
+            attachment.voice_status_update(&response),
+            Some(VoiceStatusUpdate::Clear)
+        );
         response["reason"] = json!("provider_unavailable");
         response["request_id"] = json!(2);
-        assert_eq!(attachment.explicit_start_status(&response), None);
+        assert_eq!(attachment.voice_status_update(&response), None);
     }
 
     #[test]
@@ -1858,11 +1866,21 @@ mod output_tests {
 }
 impl Attachment {
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-    pub(crate) fn explicit_start_status(
-        &self,
-        message: &Value,
-    ) -> Option<crate::supervisor::process::RioVoiceState> {
+    pub(crate) fn voice_status_update(&self, message: &Value) -> Option<VoiceStatusUpdate> {
         use crate::supervisor::process::RioVoiceState;
+        if message["type"] == "status"
+            && message["operation_id"].is_null()
+            && message["provider"] == "unavailable"
+        {
+            return match message["reason"].as_str()? {
+                "operation_ended" | "context_changed" => Some(VoiceStatusUpdate::Clear),
+                "connected" | "media_updated" => Some(VoiceStatusUpdate::ClearReady),
+                "provider_lost" | "provider_unavailable" => Some(VoiceStatusUpdate::Report(
+                    RioVoiceState::ProviderUnavailable,
+                )),
+                _ => None,
+            };
+        }
         let request = self.start_request?;
         if self.ending
             || message["type"] != "reply"
@@ -1876,15 +1894,20 @@ impl Attachment {
         }
         match (message["result"].as_str()?, message["reason"].as_str()?) {
             ("ok", "operation_started") if message["operation_id"].is_string() => {
-                Some(RioVoiceState::Ready)
+                Some(VoiceStatusUpdate::Report(RioVoiceState::Ready))
             }
             ("not_ready", "provider_unavailable" | "provider_lost")
                 if message["operation_id"].is_null() =>
             {
-                Some(RioVoiceState::ProviderUnavailable)
+                Some(VoiceStatusUpdate::Report(
+                    RioVoiceState::ProviderUnavailable,
+                ))
             }
             ("not_ready", "media_not_ready") if message["operation_id"].is_null() => {
-                Some(RioVoiceState::WaitingForAudio)
+                Some(VoiceStatusUpdate::Report(RioVoiceState::WaitingForAudio))
+            }
+            ("not_ready", "context_changed") if message["operation_id"].is_null() => {
+                Some(VoiceStatusUpdate::Clear)
             }
             _ => None,
         }

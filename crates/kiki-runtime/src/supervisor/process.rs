@@ -23,6 +23,14 @@ use rio_voice::RioPreferencesExt;
 use rio_voice::RioVoiceLaunch;
 pub use rio_voice::{RioPreferences, RioVoiceState, RioVoiceStatus};
 
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(crate) enum VoiceStatusUpdate {
+    Clear,
+    ClearReady,
+    Report(RioVoiceState),
+}
+
 #[cfg(test)]
 #[path = "process/foreground_output.rs"]
 mod foreground_output;
@@ -617,6 +625,11 @@ impl ProcessManager {
         self.admit_rio_start()?;
         let launch = ForegroundLaunch::new(provider);
         self.spawn_owned_child(command, false, launch.voice(), false, Some(launch))
+    }
+
+    #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn start_voice_test_fixture(&self, command: Command) -> Result<(), RuntimeError> {
+        self.start_foreground_locked(command, Some(rio_voice::RioProvider::OpenAi))
     }
 
     pub async fn connect_foreground_rio(&self) -> std::io::Result<OwnedRioConnection> {
@@ -1254,7 +1267,7 @@ impl ProcessManager {
                 if rio_state != ProcessState::Running {
                     return None;
                 }
-                let mut status = process.voice.as_ref()?.status();
+                let mut status = process.voice.as_ref()?.status()?;
                 if child_exited(&mut process.child).unwrap_or(true) {
                     status.state = RioVoiceState::ProcessExited;
                 } else if status.state == RioVoiceState::Ready
@@ -1697,7 +1710,7 @@ mod tests {
                     .flatten(),
                 Some(std::ffi::OsStr::new("kiki_integration")),
             );
-            let launch = voice.status().launch;
+            let launch = voice.status().unwrap().launch;
             assert_ne!(prior_launch.as_deref(), Some(launch.as_str()));
             {
                 let _operation = manager.lock_rio_operation().unwrap();
@@ -1713,8 +1726,8 @@ mod tests {
                     });
             }
             tokio::time::timeout(STOP_WAIT, async {
-                while voice.status().state != RioVoiceState::Ready {
-                    assert_ne!(voice.status().state, RioVoiceState::ProcessExited);
+                while voice.status().unwrap().state != RioVoiceState::Ready {
+                    assert_ne!(voice.status().unwrap().state, RioVoiceState::ProcessExited);
                     voice.state_changed().notified().await;
                 }
             })

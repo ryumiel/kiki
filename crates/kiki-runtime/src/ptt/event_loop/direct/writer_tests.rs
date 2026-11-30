@@ -453,3 +453,206 @@ async fn end_closes_a_partial_playback_report_and_retains_the_exact_target() {
         0
     );
 }
+
+#[test]
+fn voice_status_child() {
+    use std::io::{BufRead, Write};
+    if std::env::var_os("KIKI_TEST_OWNED_VOICE_STATUS_CHILD").is_none() {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    println!(
+        "Kiki Rio v3 listening on {}",
+        listener.local_addr().unwrap()
+    );
+    let mut first_start = true;
+    let status = |reason, operation: Option<&str>| {
+        let mut frame = json!({"type":"status","mode":"dcs","core":"ready","reason":reason,
+            "provider":if operation.is_some() {"ready"} else {"unavailable"},
+            "operation_id":operation,"input_active":false,"output_active":false});
+        if operation.is_some() {
+            frame["next_utterance_id"] = json!(1);
+        }
+        frame
+    };
+    for (connection, socket) in listener.incoming().enumerate() {
+        let mut socket = socket.unwrap();
+        let reader = std::io::BufReader::new(socket.try_clone().unwrap());
+        'requests: for line in reader.lines() {
+            let Ok(line) = line else { break };
+            let frame: Value = serde_json::from_str(&line).unwrap();
+            let request = &frame["request_id"];
+            let reply = |result, reason, operation| {
+                json!({"type":"reply","request_id":request,"result":result,
+                    "reason":reason,"operation_id":operation})
+            };
+            let responses = match frame["type"].as_str() {
+                Some("hello") => vec![
+                    json!({"type":"hello_reply","request_id":request,
+                        "version":3,"mode":"dcs","result":"ok","reason":"connected"}),
+                    status("connected", (connection == 1).then_some(OPERATION)),
+                ],
+                Some("media_ready") if connection == 1 => vec![
+                    status("provider_lost", None),
+                    reply("ok", "media_ready", None),
+                    status("media_updated", None),
+                ],
+                Some("media_ready") => vec![reply("ok", "media_ready", None)],
+                Some("start") if std::mem::take(&mut first_start) => {
+                    vec![reply("not_ready", "context_changed", None)]
+                }
+                Some("start") => vec![
+                    reply("ok", "operation_started", Some(OPERATION)),
+                    status("operation_started", Some(OPERATION)),
+                ],
+                Some("end") => vec![
+                    reply("ok", "operation_ended", None),
+                    status("operation_ended", None),
+                ],
+                Some("heartbeat") => vec![status("provider_lost", None)],
+                _ => panic!("unexpected fixture command: {frame}"),
+            };
+            for response in responses {
+                if socket
+                    .write_all(&Framed::encode_line(&response).unwrap())
+                    .is_err()
+                {
+                    break 'requests;
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn verified_voice_status_clears_after_context_denial_end_and_provider_loss() {
+    use crate::supervisor::{ProcessManager, RioVoiceState};
+    use std::process::Command;
+
+    let directory = tempfile::tempdir().unwrap();
+    let manager =
+        Arc::new(ProcessManager::new(directory.path().into(), Default::default()).unwrap());
+    let start = || {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "ptt::event_loop::direct::writer_tests::voice_status_child",
+                "--nocapture",
+            ])
+            .env("KIKI_TEST_OWNED_VOICE_STATUS_CHILD", "1");
+        manager.start_voice_test_fixture(command).unwrap();
+    };
+    start();
+    let handler = PttHandler::new();
+    let admission = DesktopAdmission::default();
+    let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+    let sink = Arc::new(crate::audio::MixerHandle::new(writer)).estimated_sink();
+    let open = |generation| dial_peer(DialTarget::Owned(manager.clone()), sink.clone(), generation);
+    let mut peer = open(1).await.peer.expect("verified synthetic child");
+
+    async fn receive(peer: &mut Peer, handler: &PttHandler, admission: &DesktopAdmission) -> Value {
+        let message = timeout(WAIT, peer.socket.read()).await.unwrap().unwrap();
+        peer.apply(handler, admission, SocketStep::Read(Ok(message.clone())))
+            .unwrap();
+        message
+    }
+    let state = || {
+        manager.get_status()[0]
+            .rio_voice
+            .as_ref()
+            .map(|status| status.state)
+    };
+    assert_eq!(state(), Some(RioVoiceState::Starting));
+    assert!(peer.attachment.start_with_prompts(None));
+    peer.apply(&handler, &admission, SocketStep::Write(Ok(())))
+        .unwrap();
+    assert_eq!(
+        receive(&mut peer, &handler, &admission).await["reason"],
+        "context_changed"
+    );
+    let after_denial = state();
+
+    assert!(peer.attachment.start_with_prompts(None));
+    peer.apply(&handler, &admission, SocketStep::Write(Ok(())))
+        .unwrap();
+    receive(&mut peer, &handler, &admission).await;
+    receive(&mut peer, &handler, &admission).await;
+    assert_eq!(state(), Some(RioVoiceState::Ready));
+    peer.end();
+    peer.apply(&handler, &admission, SocketStep::Write(Ok(())))
+        .unwrap();
+    receive(&mut peer, &handler, &admission).await;
+    assert_eq!(
+        receive(&mut peer, &handler, &admission).await["reason"],
+        "operation_ended"
+    );
+    let after_end = state();
+
+    assert!(peer.attachment.start_with_prompts(None));
+    peer.apply(&handler, &admission, SocketStep::Write(Ok(())))
+        .unwrap();
+    receive(&mut peer, &handler, &admission).await;
+    receive(&mut peer, &handler, &admission).await;
+    assert_eq!(state(), Some(RioVoiceState::Ready));
+    peer.socket
+        .send(&json!({"type":"heartbeat","request_id":101}))
+        .await
+        .unwrap();
+    let lost = receive(&mut peer, &handler, &admission).await;
+    assert_eq!(lost["reason"], "provider_lost");
+    let after_loss = state();
+
+    assert!(peer.attachment.start_with_prompts(None));
+    peer.apply(&handler, &admission, SocketStep::Write(Ok(())))
+        .unwrap();
+    receive(&mut peer, &handler, &admission).await;
+    receive(&mut peer, &handler, &admission).await;
+    assert_eq!(state(), Some(RioVoiceState::Ready));
+    drop(peer);
+    let mut peer = open(2).await.peer.expect("reconnect after provider loss");
+    let after_handshake_loss = state();
+    assert_eq!(
+        receive(&mut peer, &handler, &admission).await["reason"],
+        "media_updated"
+    );
+    assert_eq!(state(), Some(RioVoiceState::ProviderUnavailable));
+
+    assert!(peer.attachment.start_with_prompts(None));
+    peer.apply(&handler, &admission, SocketStep::Write(Ok(())))
+        .unwrap();
+    receive(&mut peer, &handler, &admission).await;
+    receive(&mut peer, &handler, &admission).await;
+    assert_eq!(state(), Some(RioVoiceState::Ready));
+    drop(peer);
+    let mut peer = open(3).await.peer.expect("reconnect to idle provider");
+    let after_idle_reconnect = state();
+    let original_launch = peer.instance.clone().unwrap();
+
+    manager.stop_rio().unwrap();
+    start();
+    let error = peer
+        .apply(&handler, &admission, SocketStep::Read(Ok(lost)))
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotConnected);
+    let replacement = manager.get_status()[0].rio_voice.clone().unwrap();
+    assert_ne!(replacement.launch, original_launch);
+    assert_eq!(replacement.state, RioVoiceState::Starting);
+    manager.stop_rio().unwrap();
+    assert_eq!(
+        [
+            after_denial,
+            after_end,
+            after_loss,
+            after_handshake_loss,
+            after_idle_reconnect
+        ],
+        [
+            None,
+            None,
+            Some(RioVoiceState::ProviderUnavailable),
+            Some(RioVoiceState::ProviderUnavailable),
+            None
+        ]
+    );
+}

@@ -364,7 +364,11 @@ async fn run_selected(
             {
                 if let Some(grant) = peer.held_grant.take() {
                     if peer
-                        .apply(ctx, &input.admission, SocketStep::Read(Ok(grant)))
+                        .apply(
+                            &ctx.ptt_handler,
+                            &input.admission,
+                            SocketStep::Read(Ok(grant)),
+                        )
                         .is_err()
                     {
                         peer.close();
@@ -797,7 +801,7 @@ async fn run_selected(
                             peer.held_grant.get_or_insert(message);
                         }
                         _ => {
-                            if peer.apply(ctx, &input.admission, step).is_err() {
+                            if peer.apply(&ctx.ptt_handler, &input.admission, step).is_err() {
                                 peer.close();
                             }
                         }
@@ -1442,18 +1446,29 @@ impl Peer {
     }
 
     fn accept_handshake_status(&mut self, message: &Value) -> io::Result<()> {
-        let retirement = self.socket.retirement();
-        let mut receive = || {
-            self.attachment
-                .receive(self.sink.as_ref(), self.attachment.generation(), message)
+        self.receive_verified(message, |peer, message| {
+            peer.attachment
+                .receive(peer.sink.as_ref(), peer.attachment.generation(), message)
                 .map_err(io::Error::other)?;
-            self.remember_first_status(message);
+            peer.remember_first_status(message);
             Ok(())
+        })
+    }
+
+    fn receive_verified(
+        &mut self,
+        message: &Value,
+        receive: impl FnOnce(&mut Self, &Value) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Some(launch) = self.socket.retirement() else {
+            return receive(self, message);
         };
-        match retirement {
-            Some(launch) => launch.while_active(receive),
-            None => receive(),
+        let update = self.attachment.voice_status_update(message);
+        launch.while_active(|| receive(self, message))?;
+        if let Some(update) = update {
+            launch.publish_voice_state(update)?;
         }
+        Ok(())
     }
 
     fn begin(&mut self, ctx: &PttEventLoopContext, epochs: &Epochs, edge: DirectEdge) {
@@ -1620,34 +1635,22 @@ impl Peer {
 
     fn apply(
         &mut self,
-        ctx: &PttEventLoopContext,
+        handler: &PttHandler,
         admission: &DesktopAdmission,
         step: SocketStep,
     ) -> io::Result<()> {
         match step {
-            SocketStep::Read(message) => {
-                let message = message?;
-                let retirement = self.socket.retirement();
-                let start_status = self.attachment.explicit_start_status(&message);
-                let mut receive = || self.apply_message(ctx, &message);
-                if let Some(launch) = retirement {
-                    launch.while_active(receive)?;
-                    if let Some(state) = start_status {
-                        launch.publish_voice_state(state)?;
-                    }
-                    Ok(())
-                } else {
-                    receive()
-                }
-            }
+            SocketStep::Read(message) => self.receive_verified(&message?, |peer, message| {
+                peer.apply_message(handler, message)
+            }),
             SocketStep::Write(ready) => {
                 ready?;
-                self.write_one(&ctx.ptt_handler, admission)
+                self.write_one(handler, admission)
             }
         }
     }
 
-    fn apply_message(&mut self, ctx: &PttEventLoopContext, message: &Value) -> io::Result<()> {
+    fn apply_message(&mut self, handler: &PttHandler, message: &Value) -> io::Result<()> {
         let previous = self.attachment.operation().map(str::to_owned);
         let pending_at_output_abort =
             message["type"] == "output_abort" && self.attachment.pending_identity().is_some();
@@ -1658,7 +1661,7 @@ impl Peer {
         if previous.as_deref() != self.attachment.operation() {
             // Presses already accepted by the physical handler remain
             // attached to the previous gate, even if still queued.
-            self.operation_floor = ctx.ptt_handler.latest_direct_epoch();
+            self.operation_floor = handler.latest_direct_epoch();
             self.held_grant = None;
         }
         if (pending_at_output_abort && self.attachment.pending_identity().is_none())

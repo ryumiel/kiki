@@ -196,10 +196,10 @@ impl RioLaunchRetirement {
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-    pub(crate) fn publish_voice_state(&self, state: super::RioVoiceState) -> io::Result<()> {
+    pub(crate) fn publish_voice_state(&self, update: super::VoiceStatusUpdate) -> io::Result<()> {
         self.while_active(|| {
             if let Some(voice) = &self.voice {
-                voice.publish(state);
+                voice.publish(update);
             }
             Ok(())
         })
@@ -321,7 +321,7 @@ fn selects_the_foreground_mode_and_only_its_host_credentials() {
 #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
 #[tokio::test]
 async fn retired_verified_connection_cannot_set_replacement_voice_state() {
-    use super::RioVoiceState;
+    use super::{RioVoiceState, VoiceStatusUpdate};
     let first = ForegroundLaunch::new(Some(RioProvider::OpenAi));
     let replacement = ForegroundLaunch::new(Some(RioProvider::OpenAi));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -329,21 +329,26 @@ async fn retired_verified_connection_cannot_set_replacement_voice_state() {
     first.observe_stdout(&format!("Kiki Rio v3 listening on {endpoint}"));
     let stream = TcpStream::connect(endpoint).await.unwrap();
     let (_, instance, retirement) = first.connection(stream).unwrap().into_parts();
-    assert_eq!(instance, first.voice().unwrap().status().launch);
+    assert_eq!(instance, first.voice().unwrap().status().unwrap().launch);
     retirement
-        .publish_voice_state(RioVoiceState::Ready)
+        .publish_voice_state(VoiceStatusUpdate::Report(RioVoiceState::Ready))
         .unwrap();
-    assert_eq!(first.voice().unwrap().status().state, RioVoiceState::Ready);
+    assert_eq!(
+        first.voice().unwrap().status().unwrap().state,
+        RioVoiceState::Ready
+    );
     first.retire();
     assert_eq!(
         retirement
-            .publish_voice_state(RioVoiceState::ProviderUnavailable)
+            .publish_voice_state(VoiceStatusUpdate::Report(
+                RioVoiceState::ProviderUnavailable
+            ))
             .unwrap_err()
             .kind(),
         io::ErrorKind::NotConnected,
     );
     assert_eq!(
-        replacement.voice().unwrap().status().state,
+        replacement.voice().unwrap().status().unwrap().state,
         RioVoiceState::Starting
     );
 }
