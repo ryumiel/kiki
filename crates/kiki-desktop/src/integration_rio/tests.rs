@@ -6,6 +6,26 @@ const INSTANCE: &str = "109dba87d71be98cba841038ea4c3108";
 const REPLACEMENT: &str = "209dba87d71be98cba841038ea4c3108";
 const REVISION: &str = "18446744073709551615";
 
+#[tokio::test]
+async fn voice_probe_returns_busy_before_a_later_missing_pipe() {
+    let mut errors = [ERROR_PIPE_BUSY, ERROR_FILE_NOT_FOUND].into_iter();
+    let mut open = || {
+        let error = errors.next().expect("one pipe open per voice probe");
+        Err(io::Error::from_raw_os_error(error.0 as i32))
+    };
+
+    let busy = connect_voice_with(&mut open).await.unwrap_err();
+    assert_eq!(busy.kind(), io::ErrorKind::Other);
+    assert_eq!(
+        busy.get_ref()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .and_then(io::Error::raw_os_error),
+        Some(ERROR_PIPE_BUSY.0 as i32)
+    );
+    let missing = connect_voice_with(&mut open).await.unwrap_err();
+    assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+}
+
 #[test]
 fn launcher_search_stays_beside_integration_or_in_its_checkout() -> io::Result<()> {
     let checkout = tempfile::tempdir()?;

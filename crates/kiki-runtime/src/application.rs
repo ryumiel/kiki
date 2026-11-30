@@ -250,19 +250,56 @@ pub(crate) struct DesktopAdapters {
 #[derive(Clone)]
 pub(crate) struct DirectInputs {
     pub endpoint: Option<std::net::SocketAddr>,
+    pub(crate) managed: Option<ManagedRioConnector>,
     #[cfg(test)]
     pub(crate) controls: Option<Arc<crate::ptt::event_loop::DirectTestControls>>,
 }
 
 #[cfg(all(windows, feature = "audio-hardware"))]
+pub(crate) type ManagedRioConnector = Arc<
+    dyn Fn() -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = std::io::Result<(tokio::net::TcpStream, String)>>
+                    + Send,
+            >,
+        > + Send
+        + Sync,
+>;
+
+#[cfg(all(windows, feature = "audio-hardware"))]
 impl DirectInputs {
     pub(crate) fn selected(&self) -> bool {
-        self.endpoint.is_some()
+        self.managed.is_some() || self.endpoint.is_some()
     }
 
     pub(crate) fn loopback_endpoint(&self) -> Option<std::net::SocketAddr> {
         self.endpoint
             .filter(|endpoint| endpoint.ip().is_loopback() && endpoint.port() != 0)
+    }
+
+    async fn select_for_generation(mut self) -> Option<Self> {
+        let Some(connect) = self.managed.as_ref().cloned() else {
+            return Some(self);
+        };
+        let first_attempt = match tokio::time::timeout(Duration::from_secs(1), connect()).await {
+            Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => return None,
+            Ok(result) => result,
+            Err(_) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "managed Rio startup verification timed out",
+            )),
+        };
+        // Reuse the verified stream, or give the managed retry loop the first
+        // failure so it can report it before a later attempt sees absence.
+        let first = Mutex::new(Some(first_attempt));
+        self.managed = Some(Arc::new(move || {
+            let initial = first.lock().take();
+            match initial {
+                Some(initial) => Box::pin(std::future::ready(initial)),
+                None => connect(),
+            }
+        }));
+        Some(self)
     }
 }
 
@@ -786,6 +823,20 @@ async fn acquire(
             }
         }
     };
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    let desktop = if let Some(mut adapters) = desktop {
+        if let Some(inputs) = adapters.direct_inputs.take() {
+            let mut retiring = admission.clone();
+            adapters.direct_inputs = tokio::select! {
+                biased;
+                _ = retiring.wait_for_device_retirement() => None,
+                selected = inputs.select_for_generation() => selected,
+            };
+        }
+        Some(adapters)
+    } else {
+        None
+    };
     if !admission.allows_startup_acquisition() {
         return Acquired {
             resources: HeadlessResources::default(),
@@ -847,11 +898,76 @@ mod tests {
             ("0.0.0.0:1234", false),
         ] {
             let inputs = DirectInputs {
+                managed: None,
                 controls: None,
                 endpoint: Some(address.parse().unwrap()),
             };
             assert_eq!(inputs.loopback_endpoint().is_some(), accepted, "{address}");
         }
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[tokio::test]
+    async fn only_confirmed_managed_absence_selects_legacy_voice() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        for kind in [
+            io::ErrorKind::NotFound,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::TimedOut,
+        ] {
+            let first = AtomicBool::new(true);
+            let inputs = DirectInputs {
+                endpoint: None,
+                managed: Some(Arc::new(move || {
+                    let error = if first.swap(false, Ordering::Relaxed) {
+                        kind
+                    } else {
+                        io::ErrorKind::NotFound
+                    };
+                    Box::pin(std::future::ready(Err(io::Error::from(error))))
+                })),
+                controls: None,
+            };
+            let selected = inputs.select_for_generation().await;
+            if kind == io::ErrorKind::NotFound {
+                assert!(selected.is_none());
+            } else {
+                let connect = selected.unwrap().managed.unwrap();
+                assert_eq!(connect().await.unwrap_err().kind(), kind);
+                assert_eq!(connect().await.unwrap_err().kind(), io::ErrorKind::NotFound);
+            }
+        }
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[tokio::test]
+    async fn managed_selection_passes_the_verified_socket_before_dialing_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::net::TcpStream;
+
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = server.local_addr().unwrap();
+        let dials = Arc::new(AtomicUsize::new(0));
+        let attempts = dials.clone();
+        let inputs = DirectInputs {
+            endpoint: None,
+            managed: Some(Arc::new(move || {
+                attempts.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async move { Ok((TcpStream::connect(endpoint).await?, "fixture".into())) })
+            })),
+            controls: None,
+        };
+        let selected = inputs.select_for_generation().await.unwrap();
+        let (_, accepted_client) = server.accept().await.unwrap();
+        let connect = selected.managed.unwrap();
+        let (stream, instance) = connect().await.unwrap();
+        assert_eq!(stream.local_addr().unwrap(), accepted_client);
+        assert_eq!(instance, "fixture");
+        assert_eq!(dials.load(Ordering::Relaxed), 1);
+        let _ = connect().await.unwrap();
+        assert_eq!(dials.load(Ordering::Relaxed), 2);
     }
     use tokio::sync::oneshot;
 

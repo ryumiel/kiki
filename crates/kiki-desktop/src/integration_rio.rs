@@ -1,6 +1,7 @@
 //! Desktop-only controls for Rio's existing same-account management pipe.
 
 mod native;
+mod tcp_owner;
 mod wire;
 
 use native::Connection;
@@ -19,7 +20,7 @@ use tokio::{process::Command, sync::oneshot, time::timeout};
 use windows::{
     core::{w, PCWSTR},
     Win32::{
-        Foundation::{ERROR_PIPE_BUSY, HWND},
+        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, HWND},
         System::Threading::CREATE_NO_WINDOW,
         UI::WindowsAndMessaging::{
             MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
@@ -34,6 +35,40 @@ const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(60);
 const RETIREMENT_TIMEOUT: Duration = Duration::from_secs(10);
 const START_TIMEOUT: Duration = Duration::from_secs(20);
+
+pub(super) async fn connect_voice() -> io::Result<(tokio::net::TcpStream, String)> {
+    connect_voice_with(Connection::open).await
+}
+
+async fn connect_voice_with(
+    open: impl FnOnce() -> io::Result<Connection>,
+) -> io::Result<(tokio::net::TcpStream, String)> {
+    // The voice runtime retries. Preserve a busy open as evidence of a pipe
+    // so a later missing pipe cannot select legacy voice for this generation.
+    let mut connection = open().map_err(|error| {
+        if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) {
+            io::Error::new(io::ErrorKind::NotFound, "No managed Rio management pipe")
+        } else {
+            io::Error::other(error)
+        }
+    })?;
+    let (ready, _) = timed(IO_TIMEOUT, wire::inspect(&mut connection.stream))
+        .await
+        .map_err(io::Error::other)?;
+    let ready = ready.ok_or_else(|| io::Error::other("Managed Rio is not ready"))?;
+    let address = ready
+        .address
+        .parse::<std::net::SocketAddr>()
+        .map_err(io::Error::other)?;
+    let stream = timed(IO_TIMEOUT, tokio::net::TcpStream::connect(address))
+        .await
+        .map_err(io::Error::other)?;
+    connection
+        .process
+        .verify_voice_stream(&stream, address)
+        .map_err(io::Error::other)?;
+    Ok((stream, ready.instance))
+}
 
 #[derive(Clone, Default)]
 pub(super) struct MenuControl(Arc<MenuState>);

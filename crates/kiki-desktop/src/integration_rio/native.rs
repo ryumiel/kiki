@@ -29,7 +29,7 @@ use windows::{
         System::{
             Pipes::GetNamedPipeServerProcessId,
             Threading::{
-                GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
+                GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcess, OpenProcessToken,
                 WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
             },
         },
@@ -64,7 +64,8 @@ impl Connection {
         let process = ObservedProcess::from_pipe(&file, &user)?;
         // SAFETY: unique overlapped handle ownership transfers to Tokio. Callers
         // run on the Tauri Tokio runtime before opening an endpoint.
-        let pipe = unsafe { NamedPipeClient::from_raw_handle(file.into_raw_handle())? };
+        let pipe = unsafe { NamedPipeClient::from_raw_handle(file.into_raw_handle()) }
+            .map_err(io::Error::other)?;
         Ok(Self {
             stream: BufReader::new(pipe),
             process,
@@ -210,6 +211,34 @@ fn verify_pipe(pipe: &File, account: &Account) -> io::Result<()> {
 pub(super) struct ObservedProcess(OwnedHandle);
 
 impl ObservedProcess {
+    pub(super) fn verify_voice_stream(
+        &self,
+        stream: &tokio::net::TcpStream,
+        advertised: std::net::SocketAddr,
+    ) -> io::Result<()> {
+        let process = handle(&self.0);
+        let local = stream.local_addr()?;
+        let peer = stream.peer_addr()?;
+        // Check the server half of this connection, while the verified pipe's
+        // process handle stays live. A listener row does not identify this peer.
+        // SAFETY: ObservedProcess owns the handle with process query access.
+        let pid = unsafe { GetProcessId(process) };
+        // SAFETY: the owned handle has SYNCHRONIZE access. A zero-duration wait
+        // observes its state without consuming the handle or blocking.
+        let running = || unsafe { WaitForSingleObject(process, 0) } == WAIT_TIMEOUT;
+        if pid == 0
+            || peer != advertised
+            || !peer.ip().is_loopback()
+            || !local.ip().is_loopback()
+            || !running()
+            || !super::tcp_owner::matches(peer, local, pid)?
+            || !running()
+        {
+            return Err(refused());
+        }
+        Ok(())
+    }
+
     fn from_pipe(pipe: &File, account: &Account) -> io::Result<Self> {
         let mut pid = 0;
         // SAFETY: live pipe and initialized PID output.
