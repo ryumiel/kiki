@@ -250,14 +250,26 @@ pub(crate) struct DesktopAdapters {
 #[derive(Clone)]
 pub(crate) struct DirectInputs {
     pub endpoint: Option<std::net::SocketAddr>,
+    pub(crate) managed: Option<ManagedRioConnector>,
     #[cfg(test)]
     pub(crate) controls: Option<Arc<crate::ptt::event_loop::DirectTestControls>>,
 }
 
 #[cfg(all(windows, feature = "audio-hardware"))]
+pub(crate) type ManagedRioConnector = Arc<
+    dyn Fn() -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = std::io::Result<(tokio::net::TcpStream, String)>>
+                    + Send,
+            >,
+        > + Send
+        + Sync,
+>;
+
+#[cfg(all(windows, feature = "audio-hardware"))]
 impl DirectInputs {
     pub(crate) fn selected(&self) -> bool {
-        self.endpoint.is_some()
+        self.managed.is_some() || self.endpoint.is_some()
     }
 
     pub(crate) fn loopback_endpoint(&self) -> Option<std::net::SocketAddr> {
@@ -847,6 +859,7 @@ mod tests {
             ("0.0.0.0:1234", false),
         ] {
             let inputs = DirectInputs {
+                managed: None,
                 controls: None,
                 endpoint: Some(address.parse().unwrap()),
             };

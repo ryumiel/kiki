@@ -1,6 +1,7 @@
 //! Desktop-only controls for Rio's existing same-account management pipe.
 
 mod native;
+mod tcp_owner;
 mod wire;
 
 use native::Connection;
@@ -34,6 +35,19 @@ const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(60);
 const RETIREMENT_TIMEOUT: Duration = Duration::from_secs(10);
 const START_TIMEOUT: Duration = Duration::from_secs(20);
+
+pub(super) async fn connect_voice() -> io::Result<(tokio::net::TcpStream, String)> {
+    let mut connection = connect().await?;
+    let (ready, _) = timed(IO_TIMEOUT, wire::inspect(&mut connection.stream)).await?;
+    let ready = ready.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Rio is not ready"))?;
+    let address = ready
+        .address
+        .parse::<std::net::SocketAddr>()
+        .map_err(io::Error::other)?;
+    let stream = timed(IO_TIMEOUT, tokio::net::TcpStream::connect(address)).await?;
+    connection.process.verify_voice_stream(&stream, address)?;
+    Ok((stream, ready.instance))
+}
 
 #[derive(Clone, Default)]
 pub(super) struct MenuControl(Arc<MenuState>);

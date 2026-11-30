@@ -29,7 +29,7 @@ use windows::{
         System::{
             Pipes::GetNamedPipeServerProcessId,
             Threading::{
-                GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
+                GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcess, OpenProcessToken,
                 WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
             },
         },
@@ -210,6 +210,30 @@ fn verify_pipe(pipe: &File, account: &Account) -> io::Result<()> {
 pub(super) struct ObservedProcess(OwnedHandle);
 
 impl ObservedProcess {
+    pub(super) fn verify_voice_stream(
+        &self,
+        stream: &tokio::net::TcpStream,
+        advertised: std::net::SocketAddr,
+    ) -> io::Result<()> {
+        let process = handle(&self.0);
+        let local = stream.local_addr()?;
+        let peer = stream.peer_addr()?;
+        // Check the server half of this connection, while the verified pipe's
+        // process handle stays live. A listener row does not identify this peer.
+        let pid = unsafe { GetProcessId(process) };
+        if pid == 0
+            || peer != advertised
+            || !peer.ip().is_loopback()
+            || !local.ip().is_loopback()
+            || unsafe { WaitForSingleObject(process, 0) } != WAIT_TIMEOUT
+            || !super::tcp_owner::matches(peer, local, pid)?
+            || unsafe { WaitForSingleObject(process, 0) } != WAIT_TIMEOUT
+        {
+            return Err(refused());
+        }
+        Ok(())
+    }
+
     fn from_pipe(pipe: &File, account: &Account) -> io::Result<Self> {
         let mut pid = 0;
         // SAFETY: live pipe and initialized PID output.

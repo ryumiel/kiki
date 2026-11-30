@@ -8,6 +8,37 @@ use tokio::time::timeout;
 const OPERATION: &str = "0123456789abcdef0123456789abcdef";
 const WAIT: Duration = Duration::from_secs(3);
 
+#[tokio::test]
+async fn rejected_managed_connection_sends_no_hello() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let connect: ManagedRioConnector = Arc::new(move || {
+        Box::pin(async move {
+            let _candidate = TcpStream::connect(address).await?;
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "wrong Rio process",
+            ))
+        })
+    });
+    let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+    let sink = Arc::new(crate::audio::MixerHandle::new(writer));
+    let (dial, accepted) = tokio::join!(
+        dial_peer(DialTarget::Managed(connect), sink, 1),
+        listener.accept()
+    );
+    assert!(dial.peer.is_none());
+    let (mut socket, _) = accepted.unwrap();
+    let mut byte = [0];
+    assert_eq!(
+        timeout(WAIT, socket.read(&mut byte))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+}
+
 struct WriterFixture {
     _mixer: crate::audio::AudioMixer,
     peer: Peer,
@@ -51,6 +82,7 @@ impl WriterFixture {
             _mixer: mixer,
             peer: Peer {
                 socket,
+                instance: None,
                 attachment,
                 lease: None,
                 capture: None,

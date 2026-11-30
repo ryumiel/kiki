@@ -10,6 +10,7 @@ use kiki_api::world_model::{ActiveTx, CommittedRadioContext, RadioAccess};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::application::ManagedRioConnector;
 use crate::audio::capture::direct_input::{Epochs, Packet};
 use crate::audio::capture::TaggedAudioResampler;
 use crate::audio::{AudioCapture, DesktopAdmission};
@@ -32,6 +33,7 @@ use super::{
 
 pub(crate) struct DirectDesktopInput {
     pub(crate) endpoint: Option<SocketAddr>,
+    pub(crate) managed: Option<ManagedRioConnector>,
     pub(crate) epochs: Arc<Epochs>,
     pub(crate) packets: mpsc::Receiver<Packet>,
     pub(crate) edges: mpsc::Receiver<DirectEdge>,
@@ -139,23 +141,27 @@ async fn run_selected(
     }
     let mut generation = 1;
     let mut opening = input
-        .endpoint
-        .map(|endpoint| dial_peer(endpoint, input.sink.clone(), generation));
+        .managed
+        .clone()
+        .map(DialTarget::Managed)
+        .or_else(|| input.endpoint.map(DialTarget::Loopback))
+        .map(|target| dial_peer(target, input.sink.clone(), generation));
+    let mut retry_at = tokio::time::Instant::now();
     let mut reconnect = None;
     let mut retired_output = None::<Attachment>;
-    let mut unsettled_end = None::<String>;
+    let mut unsettled_end = None;
     let mut peer = None::<Peer>;
     let events = ctx.ptt_handler.get_event_rx();
     let speech_terminal = ctx.speech_handle.subscribe_session_terminal_events();
     let mut local = None;
     let mut local_capture_allowed = true;
-    let mut idle_capture = None::<LocalCapture>;
+    let mut cockpit_capture = None::<CockpitCapture>;
     let mut radio = None::<RadioCapture>;
     let mut held_radio = None::<HeldRadio>;
     let mut radio_release = None::<PendingRadioRelease>;
     let mut ready_fallback = None::<(Press, Vec<i16>, CommittedRadioContext)>;
-    let mut start_recognition = None::<PendingStartRecognition>;
-    let mut discard_start_result = false;
+    let mut cockpit_recognition = None::<PendingCockpitRecognition>;
+    let mut discard_cockpit_result = false;
     let mut format = None;
     let mut deferred = None::<Deferred>;
     let mut last_input_edge = 0;
@@ -255,26 +261,30 @@ async fn run_selected(
                 Some(RadioAccess::Busy) | None => {}
             }
         }
-        if let Some(capture) = &idle_capture {
-            let epoch = capture.tagged.epoch;
-            if capture.tagged.timed_out() {
+        if let Some(capture) = &cockpit_capture {
+            let epoch = capture.edge.id;
+            if capture.audio.tagged.timed_out() {
                 input.epochs.publish_retirement(epoch);
             }
             if input.epochs.faulted(epoch)
-                || !peer
-                    .as_ref()
-                    .is_some_and(|peer| peer.accepts_idle_epoch(epoch))
+                || !peer.as_ref().is_some_and(|peer| {
+                    peer.accepts_cockpit_epoch(epoch, capture.operation.as_deref())
+                })
                 || epoch != ctx.ptt_handler.latest_direct_epoch()
             {
-                idle_capture = None;
-            } else if capture.tagged.ready() && start_recognition.is_none() {
-                let capture = idle_capture.take().expect("ready local start capture");
+                cockpit_capture = None;
+            } else if capture.audio.tagged.ready() && cockpit_recognition.is_none() {
+                let capture = cockpit_capture.take().expect("ready cockpit capture");
                 if let (Some(recognizer), Some(peer)) = (&input.local_start, &peer) {
                     let recognizer = recognizer.clone();
                     let generation = peer.attachment.generation();
-                    start_recognition = Some(Box::pin(async move {
-                        let matched = recognizer.matches(epoch, &capture.pcm).await;
-                        (epoch, generation, matched)
+                    cockpit_recognition = Some(Box::pin(async move {
+                        let matched = if capture.operation.is_some() {
+                            recognizer.matches_end(epoch, &capture.audio.pcm).await
+                        } else {
+                            recognizer.matches(epoch, &capture.audio.pcm).await
+                        };
+                        (capture, generation, matched)
                     }));
                 }
             }
@@ -293,8 +303,8 @@ async fn run_selected(
         }
         if let Some(peer) = peer.as_mut().filter(|peer| !peer.closed) {
             if let Some(first_operation) = &peer.first_status_operation {
-                if let Some(operation) = unsettled_end.take() {
-                    if first_operation.as_deref() == Some(operation.as_str()) {
+                if let Some((instance, operation)) = unsettled_end.take() {
+                    if peer.instance == instance && first_operation.as_ref() == Some(&operation) {
                         peer.attachment
                             .settle_reconnected_end(peer.sink.as_ref(), &operation);
                     }
@@ -347,8 +357,9 @@ async fn run_selected(
         if peer.as_ref().is_some_and(|peer| peer.closed) {
             let mut old = peer.take().expect("closed peer");
             if let Some(operation) = old.unsettled_end.take() {
-                unsettled_end = Some(operation);
+                unsettled_end = Some((old.instance.take(), operation));
             }
+            retry_at = tokio::time::Instant::now();
             if old.attachment.has_output() {
                 retired_output = Some(std::mem::replace(
                     &mut old.attachment,
@@ -361,10 +372,17 @@ async fn run_selected(
                 let _ = controls.observed.send(json!({"test_disconnected":true}));
             }
         }
-        if retired_output.is_none() && opening.is_none() {
-            if let Some(endpoint) = reconnect.take() {
+        if retired_output.is_none() && opening.is_none() && peer.is_none() {
+            let target = reconnect.take().map(DialTarget::Loopback).or_else(|| {
+                if tokio::time::Instant::now() >= retry_at {
+                    input.managed.clone().map(DialTarget::Managed)
+                } else {
+                    None
+                }
+            });
+            if let Some(target) = target {
                 generation += 1;
-                opening = Some(dial_peer(endpoint, input.sink.clone(), generation));
+                opening = Some(dial_peer(target, input.sink.clone(), generation));
             }
         }
         #[cfg(test)]
@@ -410,8 +428,8 @@ async fn run_selected(
                         }
                         deferred = None;
                         ready_fallback = None;
-                        idle_capture = None;
-                        discard_start_result |= start_recognition.is_some();
+                        cockpit_capture = None;
+                        discard_cockpit_result |= cockpit_recognition.is_some();
                     }
                     Some(DirectLifecycleCommand::Reconnect(endpoint))
                         if endpoint.ip().is_loopback() && endpoint.port() != 0 =>
@@ -423,7 +441,7 @@ async fn run_selected(
                         reconnect = Some(endpoint);
                         deferred = None;
                         ready_fallback = None;
-                        idle_capture = None;
+                        cockpit_capture = None;
                     }
                     Some(DirectLifecycleCommand::Reconnect(_)) => {}
                     #[cfg(test)]
@@ -453,6 +471,7 @@ async fn run_selected(
                 opening.as_mut().expect("dialing Rio").await
             }, if opening.is_some() => {
                 opening = None;
+                retry_at = tokio::time::Instant::now() + Duration::from_secs(1);
                 peer = ready.peer.map(|mut connection| {
                     connection.operation_floor = ctx.ptt_handler.latest_direct_epoch();
                     connection
@@ -461,7 +480,7 @@ async fn run_selected(
                 if let Some(controls) = &input.controls {
                     let _ = controls.observed.send(json!({
                         "test_peer_ready": peer.is_some(),
-                        "test_peer_endpoint": ready.endpoint.to_string(),
+                        "test_peer_endpoint": ready.endpoint.map(|endpoint| endpoint.to_string()),
                         "test_peer_failure": ready.failure,
                     }));
                 }
@@ -474,6 +493,7 @@ async fn run_selected(
                 #[cfg(test)]
                 let edge_observed = json!({"test_edge_epoch":edge.id,"test_edge_released":edge.release || edge.forced});
                 if !edge.release && !edge.forced && edge.slot == PttTxSlot::TX4
+                    && (input.managed.is_none() || input.local_start.is_none())
                     && peer.as_ref().is_some_and(|peer| peer.accepts_epoch(edge.id))
                 {
                     if let Some(peer) = peer.as_mut().filter(|peer| peer.allows_press(&edge)) {
@@ -487,8 +507,8 @@ async fn run_selected(
                         }
                     }
                 } else if edge.release || edge.forced {
-                    if let Some(capture) = idle_capture.as_mut().filter(|capture| capture.tagged.epoch == edge.id) {
-                        capture.tagged.released = Some(tokio::time::Instant::now());
+                    if let Some(capture) = cockpit_capture.as_mut().filter(|capture| capture.edge.id == edge.id) {
+                        capture.audio.tagged.released = Some(tokio::time::Instant::now());
                     }
                     if let Some(peer) = &mut peer {
                         peer.edge(&edge);
@@ -515,19 +535,24 @@ async fn run_selected(
                         local = None;
                         dispatch_event(ctx, dispatcher, PttEvent::Released(edge.slot), state, None).await;
                     }
-                } else if edge.slot == PttTxSlot::TX4 && peer.is_some() {
+                } else if let (PttTxSlot::TX4, Some(peer)) = (edge.slot, peer.as_ref()) {
+                    let operation = input.managed.as_ref().and_then(|_| peer.attachment.operation());
                     if local_capture_allowed
                         && input.local_start.is_some()
-                        && peer.as_ref().is_some_and(|peer| peer.accepts_idle_epoch(edge.id))
+                        && peer.accepts_cockpit_epoch(edge.id, operation)
                         && !input.epochs.faulted(edge.id)
                         && ctx.audio_capture.allows_capture()
                         && matches!(*ctx.session_owner.lock(), SessionOwner::Idle)
                         && (ctx.audio_capture.is_running() || ctx.audio_capture.start(None).is_ok())
                     {
                         if let Some(producer) = input.epochs.current_producer() {
-                            idle_capture = Some(LocalCapture {
-                                tagged: TaggedCapture::new(edge.id, producer),
-                                pcm: Vec::new(),
+                            cockpit_capture = Some(CockpitCapture {
+                                audio: LocalCapture {
+                                    tagged: TaggedCapture::new(edge.id, producer),
+                                    pcm: Vec::new(),
+                                },
+                                operation: operation.map(str::to_owned),
+                                edge,
                             });
                         }
                     }
@@ -590,9 +615,9 @@ async fn run_selected(
                     } else {
                         early_packets.push_back(packet);
                     }
-                } else if let Some(capture) = idle_capture.as_mut().filter(|capture| packet.epoch() == Some(capture.tagged.epoch)) {
-                    if !capture.consume(packet, format) {
-                        input.epochs.publish_retirement(capture.tagged.epoch);
+                } else if let Some(capture) = cockpit_capture.as_mut().filter(|capture| packet.epoch() == Some(capture.edge.id)) {
+                    if !capture.audio.consume(packet, format) {
+                        input.epochs.publish_retirement(capture.edge.id);
                     }
                 } else if let Some(active) = radio.as_mut().filter(|radio| packet.epoch() == Some(radio.capture.tagged.epoch)) {
                     active.consume(packet, format, &input.capture, &input.epochs, ctx.speech_handle.is_session_active());
@@ -666,16 +691,28 @@ async fn run_selected(
                 state.tagged_release = Some(result);
                 dispatch_event(ctx, dispatcher, PttEvent::Released(released.slot), state, None).await;
             }
-            (epoch, generation, matched) = async {
-                start_recognition.as_mut().expect("pending local recognition").await
-            }, if start_recognition.is_some() => {
-                start_recognition = None;
-                let discarded = std::mem::take(&mut discard_start_result);
-                if matched && !discarded {
+            (capture, generation, matched) = async {
+                cockpit_recognition.as_mut().expect("pending local recognition").await
+            }, if cockpit_recognition.is_some() => {
+                cockpit_recognition = None;
+                let discarded = std::mem::take(&mut discard_cockpit_result);
+                let epoch = capture.edge.id;
+                if !discarded && ctx.ptt_handler.latest_direct_epoch() == epoch {
                     if let Some(peer) = peer.as_mut().filter(|peer| {
-                        peer.attachment.generation() == generation && peer.accepts_idle_epoch(epoch)
+                        peer.attachment.generation() == generation
+                            && peer.accepts_cockpit_epoch(epoch, capture.operation.as_deref())
                     }) {
-                        ctx.ptt_handler.publish_local_start(epoch, || peer.attachment.start());
+                        match (capture.operation.is_some(), matched) {
+                            (false, true) => ctx.ptt_handler.publish_local_cockpit_command(epoch, || peer.attachment.start()),
+                            (true, true) => ctx.ptt_handler.publish_local_cockpit_command(epoch, || {
+                                peer.end();
+                                deferred = None;
+                                ready_fallback = None;
+                                cockpit_capture = None;
+                            }),
+                            (true, false) => peer.submit_cockpit(ctx, &input.epochs, capture),
+                            (false, false) => {}
+                        }
                     }
                 }
                 #[cfg(test)]
@@ -1069,7 +1106,13 @@ fn associate_fallback(
     }
 }
 
-type PendingStartRecognition = Pin<Box<dyn Future<Output = (u64, u64, bool)> + Send>>;
+struct CockpitCapture {
+    audio: LocalCapture,
+    edge: DirectEdge,
+    operation: Option<String>,
+}
+
+type PendingCockpitRecognition = Pin<Box<dyn Future<Output = (CockpitCapture, u64, bool)> + Send>>;
 type PendingRadioRelease = Pin<Box<dyn Future<Output = RecognitionResult> + Send>>;
 struct Pcm {
     sequence: u64,
@@ -1078,6 +1121,7 @@ struct Pcm {
 
 struct Peer {
     socket: Framed,
+    instance: Option<String>,
     attachment: Attachment,
     lease: Option<Lease>,
     capture: Option<Capture>,
@@ -1094,10 +1138,15 @@ struct Peer {
 
 type DialPeer = Pin<Box<dyn Future<Output = PeerDial> + Send>>;
 
+enum DialTarget {
+    Managed(ManagedRioConnector),
+    Loopback(SocketAddr),
+}
+
 struct PeerDial {
     peer: Option<Peer>,
     #[cfg(test)]
-    endpoint: SocketAddr,
+    endpoint: Option<SocketAddr>,
     #[cfg(test)]
     failure: Option<Value>,
 }
@@ -1125,15 +1174,23 @@ impl HandshakeStage {
     }
 }
 
-fn dial_peer(endpoint: SocketAddr, sink: Arc<dyn AudioPlaybackSink>, generation: u64) -> DialPeer {
+fn dial_peer(target: DialTarget, sink: Arc<dyn AudioPlaybackSink>, generation: u64) -> DialPeer {
     Box::pin(async move {
-        let deadline = Duration::from_secs(1);
+        let deadline = match target {
+            DialTarget::Managed(_) => Duration::from_secs(6),
+            DialTarget::Loopback(_) => Duration::from_secs(1),
+        };
+        #[cfg(test)]
+        let endpoint = match &target {
+            DialTarget::Loopback(endpoint) => Some(*endpoint),
+            DialTarget::Managed(_) => None,
+        };
         #[cfg(test)]
         let mut stage = HandshakeStage::TcpConnect;
         let result = tokio::time::timeout(
             deadline,
             Peer::open(
-                endpoint,
+                target,
                 sink,
                 generation,
                 #[cfg(test)]
@@ -1145,11 +1202,11 @@ fn dial_peer(endpoint: SocketAddr, sink: Arc<dyn AudioPlaybackSink>, generation:
         let failure = match &result {
             Ok(Ok(_)) => None,
             Ok(Err(error)) => Some(
-                json!({"endpoint": endpoint.to_string(), "stage": stage.name(),
+                json!({"endpoint": endpoint.map(|endpoint| endpoint.to_string()), "stage": stage.name(),
                 "error": {"kind": format!("{:?}", error.kind()), "message": error.to_string(), "os_error": error.raw_os_error()}}),
             ),
             Err(error) => Some(
-                json!({"endpoint": endpoint.to_string(), "stage": stage.name(),
+                json!({"endpoint": endpoint.map(|endpoint| endpoint.to_string()), "stage": stage.name(),
                 "deadline_ms": deadline.as_millis(), "error": {"kind": "deadline", "message": error.to_string()}}),
             ),
         };
@@ -1189,8 +1246,35 @@ impl Peer {
         ))
     }
 
-    fn accepts_idle_epoch(&self, epoch: u64) -> bool {
-        !self.closed && self.attachment.accepts_start() && epoch > self.operation_floor
+    fn accepts_cockpit_epoch(&self, epoch: u64, operation: Option<&str>) -> bool {
+        !self.closed
+            && epoch > self.operation_floor
+            && match operation {
+                Some(operation) => self.attachment.operation() == Some(operation),
+                None => self.attachment.accepts_start(),
+            }
+    }
+
+    fn submit_cockpit(
+        &mut self,
+        ctx: &PttEventLoopContext,
+        epochs: &Epochs,
+        capture: CockpitCapture,
+    ) {
+        if capture.audio.pcm.is_empty() || !self.can_begin() || !self.allows_press(&capture.edge) {
+            return;
+        }
+        let epoch = capture.edge.id;
+        self.begin(ctx, epochs, capture.edge);
+        if self
+            .capture
+            .as_ref()
+            .is_some_and(|current| current.press.edge == epoch)
+        {
+            let current = self.capture.take().expect("admitted cockpit capture");
+            self.attachment.capture(&current.press, &capture.audio.pcm);
+            self.attachment.release(&current.press);
+        }
     }
 
     fn can_offer_fallback(&self) -> bool {
@@ -1260,12 +1344,18 @@ impl Peer {
     }
 
     async fn open(
-        endpoint: SocketAddr,
+        target: DialTarget,
         sink: Arc<dyn AudioPlaybackSink>,
         generation: u64,
         #[cfg(test)] stage: &mut HandshakeStage,
     ) -> io::Result<Self> {
-        let mut socket = Framed::connect(endpoint).await?;
+        let (mut socket, instance) = match target {
+            DialTarget::Managed(connect) => {
+                let (stream, instance) = connect().await?;
+                (Framed::from_stream(stream), Some(instance))
+            }
+            DialTarget::Loopback(endpoint) => (Framed::connect(endpoint).await?, None),
+        };
         #[cfg(test)]
         {
             *stage = HandshakeStage::HelloWrite;
@@ -1299,6 +1389,7 @@ impl Peer {
         }
         let mut peer = Self {
             socket,
+            instance,
             attachment: Attachment::after_handshake(generation),
             lease: None,
             capture: None,
