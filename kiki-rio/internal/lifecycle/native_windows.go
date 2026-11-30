@@ -420,8 +420,13 @@ func (n native) spawn(executable string, args []string) (<-chan error, error) {
 	go func() {
 		err := cmd.Wait()
 		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == EnclosingJobExitCode {
-			err = ErrEnclosingJob
+		if errors.As(err, &exit) {
+			switch exit.ExitCode() {
+			case EnclosingJobExitCode:
+				err = ErrEnclosingJob
+			case OpenAICredentialExitCode:
+				err = ErrOpenAICredential
+			}
 		}
 		done <- err
 	}()

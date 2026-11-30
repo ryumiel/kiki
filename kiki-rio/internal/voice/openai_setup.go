@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/coder/websocket"
 	"io"
 	"net"
 	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/coder/websocket"
 )
 
 const (
@@ -32,7 +33,7 @@ var errPersonalSetup = errors.New("openai personal setup failed")
 // ServeOpenAI reads the selected source only for a new operation that the
 // common standalone service owner admits.
 func ServeOpenAI(ctx context.Context, ln net.Listener, authPath string) error {
-	return serveOpenAI(ctx, ln, authPath, nil)
+	return serveOpenAI(ctx, ln, authPath, nil, nil)
 }
 
 // ServeDCSOpenAI serves the explicitly configured DCS mode on the same provider.
@@ -40,14 +41,30 @@ func ServeDCSOpenAI(ctx context.Context, ln net.Listener, authPath string, route
 	if route == nil {
 		return errors.New("missing DCS route")
 	}
-	return serveOpenAI(ctx, ln, authPath, route)
+	return serveOpenAI(ctx, ln, authPath, route, nil)
 }
 
-func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, route *DCSRoute) error {
+// CheckOpenAICredential checks the private source locally without contacting OpenAI.
+func CheckOpenAICredential(ctx context.Context, authPath string) error {
+	if authPath == "" {
+		return errPersonalSource
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	_, err := readPlatformPersonalSource(ctx, authPath)
+	return err
+}
+
+func ServeManagedOpenAI(ctx context.Context, ln net.Listener, authPath string, lifecycle Lifecycle) error {
+	return serveOpenAI(ctx, ln, authPath, nil, &lifecycle)
+}
+
+func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, route *DCSRoute, lifecycle *Lifecycle) error {
 	transport := personalHTTPTransport()
 	defer transport.CloseIdleConnections()
 	setup := newPersonalSetup(authPath, readPlatformPersonalSource, transport, time.Now)
 	config := realtimeServiceConfig(setup.connect, nil)
+	config.lifecycle = lifecycle
 	if route != nil {
 		config.mode = "dcs"
 		config.dcs = route

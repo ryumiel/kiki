@@ -140,7 +140,7 @@ impl Ready {
             && self.state == "ready"
             && endpoint(&self.address, true)
             && endpoint(&self.listen, false)
-            && self.provider == "deterministic"
+            && matches!(self.provider.as_str(), "deterministic" | "openai")
             && self.roster == "standalone"
             && self
                 .revision

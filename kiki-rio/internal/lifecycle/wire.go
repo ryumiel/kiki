@@ -146,12 +146,12 @@ func readStatus(r *bufio.Reader) (Status, error) {
 		count := 11
 		if _, present := fields["profile"]; present {
 			count++
-			if !pairing.ValidProfile(s.PairingProfile) {
+			if s.Provider != "deterministic" || !pairing.ValidProfile(s.PairingProfile) {
 				return Status{}, errors.New("invalid protected Rio profile")
 			}
 		}
 		if len(fields) != count || !validTextLength(s.Address, maxAddressLength) ||
-			!validTextLength(s.Listen, maxAddressLength) || s.Provider != "deterministic" {
+			!validTextLength(s.Listen, maxAddressLength) || (s.Provider != "deterministic" && s.Provider != "openai") {
 			return Status{}, errors.New("Rio ready status has no verified configuration")
 		}
 		if err := validateRoster(s, fields["clients"]); err != nil {

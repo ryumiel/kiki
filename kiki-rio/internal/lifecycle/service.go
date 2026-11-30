@@ -279,6 +279,19 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 	}
 	defer func() { result = errors.Join(result, lease.Close()) }()
 
+	var authPath string
+	if config.Provider == "openai" {
+		// Windows starts the child as the same user with the inherited source
+		// selector. The startup check does not retain the token.
+		authPath = os.Getenv("RIO_CODEX_AUTH_PATH")
+		if err := voice.CheckOpenAICredential(signal, authPath); err != nil {
+			if signal.Err() != nil {
+				return signal.Err()
+			}
+			return ErrOpenAICredential
+		}
+	}
+
 	var host *pairing.Host
 	if config.PairingProfile != "" {
 		profile, err := pairing.OpenProfile(config.PairingProfile)
@@ -330,9 +343,12 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 	onReady(listener.Addr().String())
 	voiceDone := make(chan error, 1)
 	go func() {
-		voiceDone <- voice.ServeManaged(ctx, listener, voice.DeterministicReply, voice.Lifecycle{
-			Admit: s.join, Detach: s.leave, Failed: s.withdraw,
-		})
+		lifecycle := voice.Lifecycle{Admit: s.join, Detach: s.leave, Failed: s.withdraw}
+		if config.Provider == "openai" {
+			voiceDone <- voice.ServeManagedOpenAI(ctx, listener, authPath, lifecycle)
+			return
+		}
+		voiceDone <- voice.ServeManaged(ctx, listener, voice.DeterministicReply, lifecycle)
 	}()
 
 	acceptEnded := false
