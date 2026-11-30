@@ -178,6 +178,10 @@ func PairRevoke(ctx context.Context, id string) (PairingRevocation, error) {
 }
 
 func pairingRequest(ctx context.Context, operation, id string, reply any) (Status, map[string]json.RawMessage, error) {
+	return protectedControlRequest(ctx, request{Type: operation, ID: id}, reply)
+}
+
+func protectedControlRequest(ctx context.Context, req request, reply any) (Status, map[string]json.RawMessage, error) {
 	n, err := newNative()
 	if err != nil {
 		return Status{}, nil, err
@@ -195,7 +199,8 @@ func pairingRequest(ctx context.Context, operation, id string, reply any) (Statu
 	if err != nil || status.State != "ready" || status.PairingProfile == "" {
 		return Status{}, nil, pairing.ErrUnavailable
 	}
-	if conn.SetDeadline(controlDeadline(ctx, messageTimeout)) != nil || writeFrame(conn, request{Type: operation, Version: wireVersion, Instance: status.Instance, ID: id}) != nil {
+	req.Version, req.Instance = wireVersion, status.Instance
+	if conn.SetDeadline(controlDeadline(ctx, messageTimeout)) != nil || writeFrame(conn, req) != nil {
 		return Status{}, nil, pairing.ErrUnavailable
 	}
 	fields, err := readFrame(reader, reply)

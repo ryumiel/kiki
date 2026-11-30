@@ -28,6 +28,7 @@ type request struct {
 	Instance string `json:"instance,omitempty"`
 	Revision string `json:"revision,omitempty"`
 	ID       string `json:"id,omitempty"`
+	Address  string `json:"address,omitempty"`
 }
 
 type Client struct {
