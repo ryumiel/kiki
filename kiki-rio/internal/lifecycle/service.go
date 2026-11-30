@@ -68,6 +68,7 @@ type service struct {
 	client    *Client
 	requester stream
 	host      *pairing.Host
+	lan       *lanAccess
 }
 
 func (s *service) snapshot() Status {
@@ -184,6 +185,11 @@ func (s *service) handle(c stream) bool {
 			invite, err := s.issueCode(req.Instance)
 			if err == nil && c.SetDeadline(time.Now().Add(messageTimeout)) == nil {
 				_ = writeFrame(c, invite)
+			}
+			return false
+		case "lanstatus", "lanenable", "landisable":
+			if preview.State == "ready" && req.Instance == preview.Instance && time.Now().Before(expires) {
+				s.manageLAN(c, req, fields)
 			}
 			return false
 		case "pairlist", "pairrevoke":
@@ -336,6 +342,12 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 	}
 	if host != nil {
 		listener = host.Protect(listener, s.withPairing)
+		lan, err := s.startLAN(listener, listenVoice)
+		if err != nil {
+			s.withdraw()
+			return errors.Join(err, listener.Close(), m.close(false, nil))
+		}
+		listener = lan
 	}
 	if !s.publishReady(listener.Addr().String()) {
 		return errors.Join(listener.Close(), m.close(false, nil))

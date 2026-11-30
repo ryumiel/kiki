@@ -25,7 +25,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	command := ""
 	if len(args) != 0 {
 		switch args[0] {
-		case "status", "stop", "pair-code", "pair-list", "pair-revoke":
+		case "status", "stop", "pair-code", "pair-list", "pair-revoke", "lan-status", "lan-enable", "lan-disable":
 			return runManagement(ctx, args, stdin, stdout)
 		case "start", "_serve":
 			command, args = args[0], args[1:]
@@ -153,10 +153,26 @@ func runManagement(ctx context.Context, args []string, stdin io.Reader, stdout i
 		}
 		return json.NewEncoder(stdout).Encode(reply)
 	}
+	if args[0] == "lan-enable" {
+		if len(args) != 2 {
+			return errors.New("usage: kiki-rio lan-enable <private-ip:port>")
+		}
+		reply, err := lifecycle.ManageLAN(ctx, "lanenable", args[1])
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(reply)
+	}
 	if len(args) != 1 {
 		return fmt.Errorf("%s takes no arguments", args[0])
 	}
 	switch args[0] {
+	case "lan-status", "lan-disable":
+		reply, err := lifecycle.ManageLAN(ctx, strings.ReplaceAll(args[0], "-", ""), "")
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(reply)
 	case "pair-list":
 		list, err := lifecycle.PairList(ctx)
 		if err != nil {

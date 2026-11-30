@@ -250,7 +250,7 @@ type protectedListener struct {
 
 // Protect presents one versioned pairing stream before handing authenticated
 // reconnects to the existing managed voice listener.
-func (h *Host) Protect(listener net.Listener, ready func(func() string) string) net.Listener {
+func (h *Host) Protect(listener net.Listener, ready func(func() string) string) *protectedListener {
 	return &protectedListener{Listener: listener, host: h, ready: ready}
 }
 
@@ -328,6 +328,7 @@ func (l *protectedListener) authenticate(conn net.Conn) net.Conn {
 		bufferedConn: bufferedConn{Conn: protected, reader: reader, transport: conn},
 		host:         l.host,
 		id:           req.ID,
+		listener:     l,
 	}
 	status := l.ready(func() string { return l.host.admit(req, client) })
 	if writePairFrame(client, result{Type: req.Type, Status: status}) != nil || status != "ok" || req.Type != "reconnect" {

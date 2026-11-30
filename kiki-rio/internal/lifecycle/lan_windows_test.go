@@ -1,0 +1,278 @@
+//go:build windows
+
+package lifecycle
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/pairing"
+	"golang.org/x/sys/windows"
+)
+
+func TestProtectedLANSequentialVoice(t *testing.T) {
+	n := isolatedNative(t)
+	root, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		t.Fatal(err)
+	}
+	prefix := "fixture-lan-" + hex.EncodeToString(nonce[:])
+	names := []string{prefix + "-host", prefix + "-local", prefix + "-lan"}
+	t.Cleanup(func() {
+		for _, name := range names {
+			if err := os.RemoveAll(filepath.Join(root, "KikiRioPairing", name)); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+
+	const bind = "192.168.77.2:17323"
+	const loopback = "127.0.0.1:0"
+	config := Config{Provider: "deterministic", Listen: loopback, PairingProfile: names[0]}
+	var mappedAddress string
+	listen := func(network, address string) (net.Listener, error) {
+		if address == loopback {
+			return net.Listen(network, loopback)
+		}
+		if address != bind {
+			return nil, errors.New("unexpected bind address")
+		}
+		target := mappedAddress
+		if target == "" {
+			target = loopback
+		}
+		listener, err := net.Listen(network, target)
+		if err == nil {
+			mappedAddress = listener.Addr().String()
+		}
+		return listener, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	start := func() func() {
+		serviceCtx, stop := context.WithCancel(ctx)
+		ready := make(chan string, 1)
+		done := make(chan error, 1)
+		go func() {
+			done <- serveWithVoiceListener(serviceCtx, n, config, func(address string) { ready <- address }, listen)
+		}()
+		stopped := false
+		cleanup := func() {
+			if stopped {
+				return
+			}
+			stopped = true
+			stop()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Error(err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Error("fixture service did not stop")
+			}
+		}
+		t.Cleanup(cleanup)
+		select {
+		case <-ready:
+		case err := <-done:
+			stopped = true
+			t.Fatalf("fixture service startup: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		return cleanup
+	}
+	control := func(req request, reply any) {
+		t.Helper()
+		conn, _, err := n.dial(ctx, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		reader := bufio.NewReaderSize(conn, maxFrame)
+		status, err := query(conn, reader)
+		if err != nil || status.State != "ready" {
+			t.Fatal("fixture management is not ready")
+		}
+		req.Version, req.Instance = wireVersion, status.Instance
+		if err := writeFrame(conn, req); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readFrame(reader, reply); err != nil {
+			t.Fatal("missing fixture management response")
+		}
+	}
+	checkLAN := func(command, address, want string) {
+		t.Helper()
+		var got LANStatus
+		control(request{Type: command, Address: address}, &got)
+		if got.Result != want || (want == "enabled" && got.Address != bind) {
+			t.Fatalf("%s: got %s, want %s", command, got.Result, want)
+		}
+	}
+	enroll := func(name string, lan bool) pairing.Profile {
+		t.Helper()
+		var invite Invitation
+		control(request{Type: "paircode"}, &invite)
+		address := invite.Address
+		if lan {
+			address = mappedAddress
+		}
+		profile, err := pairing.OpenProfile(name)
+		if err != nil || profile.Enroll(ctx, address, invite.Code, "Fixture device", "Fixture client") != nil {
+			t.Fatal("protected enrollment failed")
+		}
+		return profile
+	}
+	type object = map[string]any
+	read := func(reader *json.Decoder, kind string) object {
+		t.Helper()
+		for {
+			var frame object
+			if err := reader.Decode(&frame); err != nil {
+				t.Fatalf("read %s: %v", kind, err)
+			}
+			if frame["type"] == kind {
+				return frame
+			}
+		}
+	}
+	connect := func(profile pairing.Profile) (net.Conn, *json.Encoder, *json.Decoder) {
+		t.Helper()
+		conn, err := profile.Connect(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		writer, reader := json.NewEncoder(conn), json.NewDecoder(conn)
+		if err := writer.Encode(object{"type": "hello", "version": 3, "request_id": 1}); err != nil {
+			t.Fatal(err)
+		}
+		if frame := read(reader, "hello_reply"); frame["result"] != "ok" {
+			t.Fatal("v3 hello rejected")
+		}
+		return conn, writer, reader
+	}
+
+	stop := start()
+	checkLAN("lanstatus", "", "disabled")
+	if mappedAddress != "" {
+		t.Fatal("fresh profile opened a LAN listener")
+	}
+	checkLAN("lanenable", bind, "enabled")
+	remote := enroll(names[2], true)
+	stop()
+
+	stop = start()
+	defer stop()
+	checkLAN("lanstatus", "", "enabled")
+	local := enroll(names[1], false)
+	remoteConn, writer, reader := connect(remote)
+	read(reader, "status")
+	if err := writer.Encode(object{"type": "media_ready", "request_id": 2, "ready": true}); err != nil {
+		t.Fatal(err)
+	}
+	read(reader, "reply")
+	read(reader, "status")
+	if err := writer.Encode(object{"type": "start", "request_id": 3}); err != nil {
+		t.Fatal(err)
+	}
+	op := read(reader, "reply")["operation_id"]
+	if op == nil || read(reader, "status")["operation_id"] != op {
+		t.Fatal("fixture could not open the General conversation")
+	}
+	pending, err := (&net.Dialer{}).DialContext(ctx, "tcp", mappedAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pending.Close()
+	checkLAN("landisable", "", "disabled")
+	_ = pending.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := pending.Read(make([]byte, 1)); err == nil {
+		t.Fatal("unauthenticated LAN transport survived cutoff")
+	} else if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+		t.Fatal("pending LAN transport was not closed")
+	}
+	if err := reader.Decode(new(object)); err == nil {
+		t.Fatal("LAN transport stayed readable after cutoff")
+	} else if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+		t.Fatal("LAN transport was not closed")
+	}
+	_ = remoteConn.Close()
+	localConn, localWriter, localReader := connect(local)
+	if read(localReader, "status")["operation_id"] != op {
+		t.Fatal("LAN cutoff lost the active conversation")
+	}
+	checkLAN("lanenable", bind, "enabled")
+	checkLAN("landisable", "", "disabled")
+	if err := localWriter.Encode(object{"type": "media_ready", "request_id": 2, "ready": true}); err != nil {
+		t.Fatal(err)
+	}
+	if read(localReader, "reply")["result"] != "ok" {
+		t.Fatal("local connection was affected by LAN cutoff")
+	}
+	if err := localConn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		status, err := inspect(ctx, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.Clients != nil && len(*status.Clients) == 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	checkLAN("lanenable", bind, "enabled")
+	_, writer, reader = connect(remote)
+	status := read(reader, "status")
+	if status["operation_id"] != op {
+		t.Fatal("saved LAN credential did not resume the same conversation")
+	}
+	send := func(frame object) {
+		t.Helper()
+		if err := writer.Encode(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	read(reader, "reply")
+	status = read(reader, "status")
+	id := status["next_utterance_id"]
+	if id == nil {
+		t.Fatal("reconnect did not provide the next utterance ID")
+	}
+	send(object{"type": "utterance_start", "request_id": 3, "operation_id": op, "utterance_id": id, "interruption": object{"kind": "none"}})
+	if read(reader, "reply")["result"] != "ok" {
+		t.Fatal("LAN utterance admission rejected")
+	}
+	send(object{"type": "input_audio", "operation_id": op, "utterance_id": id, "start_sample": 0, "pcm_base64": "AQACAA=="})
+	send(object{"type": "utterance_end", "request_id": 4, "operation_id": op, "utterance_id": id, "final_samples": 2})
+	if read(reader, "reply")["result"] != "ok" {
+		t.Fatal("LAN utterance did not finish")
+	}
+	if frame := read(reader, "output_audio"); frame["operation_id"] != op || frame["pcm_base64"] == "" {
+		t.Fatal("protected LAN voice did not deliver PCM to the resumed operation")
+	}
+}

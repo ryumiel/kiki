@@ -128,3 +128,25 @@ revoke exchange.
 {"type":"pairrevoke","version":1,"instance":"123456789abcdeffedcba98765432100","id":"AQEBAQEBAQEBAQEBAQEBAQ"}
 {"type":"pairrevoke","version":1,"instance":"123456789abcdeffedcba98765432100","id":"AQEBAQEBAQEBAQEBAQEBAQ","result":"revoked"}
 ```
+
+## Manage protected LAN access
+
+After querying ready status, a same-user controller can send `lanstatus`,
+`lanenable`, or `landisable` with the observed instance and version 1.
+`lanenable` also carries the explicit bind `address`, a canonical private IP
+literal with a nonzero port. Use a private IPv4 or unique-local IPv6 address on
+the host. The [local lifecycle schema](../../contracts/rio-local-lifecycle.schema.json)
+defines the replies. Only an `enabled` reply includes the bound address. Disable
+before changing an active binding.
+
+LAN is off for a new protected profile. Rio restores the selected binding
+when it restarts. If it cannot bind that address, the local listener remains
+available and LAN status reports `unavailable`. A LAN listener accepts only
+[protected pairing and v3 traffic](rio-voice-v3.md#protected-entry).
+Disabling LAN fences new LAN admission and retires its pending and active
+transports before confirming success. Pairings, the local listener, and the
+General conversation survive. A storage error or unconfirmed retirement
+cannot produce a successful response.
+
+The current protected voice service admits one voice attachment at a time.
+LAN control stays on the host-local management channel.
