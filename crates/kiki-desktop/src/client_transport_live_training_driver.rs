@@ -47,6 +47,24 @@ fn action(worker: &ClientTransport, op: &str) {
 #[test]
 #[ignore = "explicit private live cloud/CPAL qualification only"]
 fn live_desktop_training_driver() {
+    struct MediaLog;
+    impl log::Log for MediaLog {
+        fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+            metadata.target().contains("native_media")
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            if self.enabled(record.metadata()) {
+                eprintln!("{}", record.args());
+            }
+        }
+        fn flush(&self) {}
+    }
+    static MEDIA_LOG: MediaLog = MediaLog;
+    if std::env::var_os("KIKI_TEST_MEDIA_DIAGNOSTICS").is_some()
+        && log::set_logger(&MEDIA_LOG).is_ok()
+    {
+        log::set_max_level(log::LevelFilter::Info);
+    }
     let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
     let outputs = crate::native_media::available_devices(false);
     emit(json!({"event":"inventory", "outputs":outputs}));
@@ -65,8 +83,13 @@ fn live_desktop_training_driver() {
     let pcm_root = pcm_root.canonicalize().expect("canonical PCM root");
     let path = PathBuf::from(&endpoint);
     assert!(path.is_absolute(), "absolute private endpoint");
+    let selected = Endpoint::select(
+        path,
+        std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
+    )
+    .expect("valid explicit test endpoint");
     let snapshot = Arc::new(SnapshotSource::new(ClientSnapshot {
-        endpoint,
+        endpoint: selected.label(),
         service_ready: false,
         authorized: false,
         provider_ready: false,
@@ -88,7 +111,7 @@ fn live_desktop_training_driver() {
         recovery: String::new(),
         restart_required: false,
     }));
-    let worker = ClientTransport::spawn(path, Arc::clone(&snapshot));
+    let worker = ClientTransport::spawn(selected, Arc::clone(&snapshot));
     let deadline = Instant::now() + Duration::from_secs(15);
     while !snapshot.lock().recovery.contains("Start is available") {
         assert!(
@@ -169,8 +192,19 @@ fn live_desktop_training_driver() {
                     json!({"event":"released","id":id,"pcm24k_samples":bytes.len()/2,"source_rate":source_rate,"source_samples":samples.len(),"capture_ms":began.elapsed().as_secs_f64()*1000.0,"max_lateness_ms":max_lateness_ms,"release_ack_ms":release_ack_ms}),
                 );
                 let deadline = Instant::now() + Duration::from_secs(95);
+                let mut reported_handoff = false;
                 loop {
                     let observed = media(&worker);
+                    if !reported_handoff
+                        && observed["live"]["first_non_silent_handoff_ms"].is_number()
+                    {
+                        emit(json!({
+                            "event":"handoff", "id":id,
+                            "handoff_ms":observed["live"]["first_non_silent_handoff_ms"],
+                            "first_pcm_ms":observed["live"]["first_pcm_ms"],
+                        }));
+                        reported_handoff = true;
+                    }
                     if command["interrupt"] == true && observed["live"]["first_pcm_ms"].is_number()
                     {
                         thread::sleep(Duration::from_millis(30));
@@ -187,10 +221,11 @@ fn live_desktop_training_driver() {
                         );
                         break;
                     }
+                    let state = snapshot.lock().clone();
                     assert!(
-                        snapshot.lock().operation_active,
-                        "operation lost: {}",
-                        snapshot.lock().recovery
+                        state.operation_active && state.output_ready,
+                        "turn output became unavailable: {}",
+                        state.recovery
                     );
                     assert!(
                         Instant::now() < deadline,

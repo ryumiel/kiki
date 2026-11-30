@@ -42,6 +42,8 @@ const MEDIA_LIMIT: usize = 384 * 1024;
 const CONTROL_LIMIT: usize = 128 * 1024;
 const TOTAL_LIMIT: usize = 512 * 1024;
 const MAX_CONTROL: usize = 15;
+const V3_MAX_UTTERANCE_SAMPLES: u64 = 480_000;
+const V3_MAX_BUFFERED_OUTPUT: usize = 2_880_000;
 
 type Reply = oneshot::Sender<Result<ClientSnapshot, DesktopCommandError>>;
 type OwnedReply<T> = oneshot::Sender<Result<T, DesktopCommandError>>;
@@ -159,6 +161,7 @@ pub(crate) enum Command {
 }
 
 pub(crate) struct ClientTransport {
+    v3: bool,
     tx: mpsc::SyncSender<Command>,
     end_tx: mpsc::SyncSender<Command>,
     pub(crate) urgent_end: Arc<AtomicBool>,
@@ -175,6 +178,7 @@ impl ClientTransport {
         snapshot: Arc<SnapshotSource>,
     ) -> std::io::Result<Self> {
         let path = path.into();
+        let v3 = path.is_v3();
         let (tx, rx) = mpsc::sync_channel(32);
         let (end_tx, end_rx) = mpsc::sync_channel(1);
         let urgent_end = Arc::new(AtomicBool::new(false));
@@ -196,6 +200,7 @@ impl ClientTransport {
                 })
             })?;
         Ok(Self {
+            v3,
             tx,
             end_tx,
             urgent_end,
@@ -235,6 +240,7 @@ impl ClientTransport {
             thread::yield_now();
         }
         Self {
+            v3: false,
             tx,
             end_tx,
             urgent_end,
@@ -342,6 +348,10 @@ impl ClientTransport {
     }
     pub(crate) fn retire(&self) {
         self.owned.lock().retiring = true;
+        if self.v3 {
+            self.stop();
+            return;
+        }
         self.mark_end();
         let (send, mut receive) = oneshot::channel();
         let _ = self.send(Command::End(Some(send)));
@@ -417,6 +427,7 @@ struct Line {
     media: bool,
     end: bool,
     request_id: Option<i32>,
+    media_utterance: Option<i32>,
 }
 
 struct Pending {
@@ -452,6 +463,22 @@ struct Upload {
     next: u64,
 }
 
+#[derive(Default)]
+struct V3State {
+    status_seen: bool,
+    capture_id: i32,
+    captured: u64,
+    discard_pending: bool,
+    recover_end: Option<String>,
+    playback: V3Playback,
+}
+
+#[derive(Default)]
+struct V3Playback {
+    samples: VecDeque<i16>,
+    final_count: Option<u64>,
+}
+
 struct Worker {
     endpoint: Endpoint,
     snapshot: Arc<SnapshotSource>,
@@ -482,6 +509,7 @@ struct Worker {
     pressed: Option<i32>,
     desired_hold: bool,
     upload: Option<Upload>,
+    v3: V3State,
     output: Option<Output>,
     retired_outputs: HashSet<i32>,
     media: Option<DeviceMedia>,
@@ -507,6 +535,7 @@ struct LiveMetrics {
     first_pcm_ms: Option<f64>,
     first_non_silent_sample: Option<u64>,
     first_non_silent_played_ms: Option<f64>,
+    first_non_silent_handoff_ms: Option<f64>,
     completed: bool,
     played: u64,
     queued_while_held: u64,
@@ -575,6 +604,7 @@ impl Worker {
             pressed: None,
             desired_hold: false,
             upload: None,
+            v3: V3State::default(),
             output: None,
             retired_outputs: HashSet::new(),
             media: None,
@@ -628,6 +658,9 @@ impl Worker {
             self.check_deadlines();
             self.process_owned_cleanup();
             self.poll_media();
+            if self.endpoint.is_v3() {
+                self.pump_v3_playback();
+            }
             self.pump_upload();
             if self.hello && self.last_heartbeat.elapsed() >= Duration::from_secs(1) {
                 let _ = self.queue(json!({"type":"heartbeat"}), false);
@@ -644,6 +677,9 @@ impl Worker {
         self.media.is_none()
     }
     fn process_owned_cleanup(&mut self) {
+        if self.endpoint.is_v3() && self.owned.lock().retiring {
+            return;
+        }
         #[cfg(test)]
         {
             let mut records = self.owned.lock();
@@ -756,6 +792,16 @@ impl Worker {
                     continue;
                 }
                 let same_attachment = self.hello && record.attempt == self.attempt_id;
+                if self.endpoint.is_v3() && kind == OwnedEffectKind::Press {
+                    let exact = same_attachment
+                        && record.utterance.is_some()
+                        && record.utterance == self.pressed
+                        && record.operation == self.operation;
+                    drop(records);
+                    let confirmed = !exact || self.release_v3();
+                    self.retire_owned(kind, confirmed);
+                    continue;
+                }
                 let exact = match kind {
                     OwnedEffectKind::Start => {
                         record.request.is_some_and(|id| {
@@ -817,10 +863,11 @@ impl Worker {
         match self.endpoint.connect() {
             Ok(socket) => {
                 self.socket = Some(socket);
-                self.decoder = Decoder::new(Direction::Server).ok();
+                let v3 = self.endpoint.is_v3();
+                self.decoder = Decoder::new_for(Direction::Server, v3).ok();
                 self.last_received = Instant::now();
                 self.last_heartbeat = Instant::now();
-                let Ok(version) = crate::native_client::protocol_version() else {
+                let Ok(version) = crate::native_client::protocol_version(v3) else {
                     self.disconnect("Native client profile is invalid");
                     return;
                 };
@@ -926,6 +973,20 @@ impl Worker {
                     let _ = entered.send(());
                     let _ = resume.recv();
                 }
+                if kind == OwnedEffectKind::Press && self.endpoint.is_v3() {
+                    let result = self.press_v3();
+                    if result.is_ok() && self.pressed.is_some() {
+                        if let Some(record) = self.owned.lock().find(&token) {
+                            record.phase = OwnedPhase::Active;
+                            record.operation = self.operation.clone();
+                            record.utterance = self.pressed;
+                        }
+                    } else {
+                        self.retire_unused_owned(kind);
+                    }
+                    let _ = reply.send(result);
+                    return;
+                }
                 // A legacy no-op must never acquire ownership of a foreign effect.
                 let occupied = match kind {
                     OwnedEffectKind::Start => {
@@ -999,13 +1060,14 @@ impl Worker {
                         "first_pcm_ms": self.live_metrics.first_pcm_ms,
                         "first_non_silent_sample": self.live_metrics.first_non_silent_sample,
                         "first_non_silent_played_ms": self.live_metrics.first_non_silent_played_ms,
+                        "first_non_silent_handoff_ms": self.live_metrics.first_non_silent_handoff_ms,
                         "completed": self.live_metrics.completed,
                         "played": self.live_metrics.played,
                         "queued_while_held": self.live_metrics.queued_while_held,
                         "output_id": self.live_metrics.output_id,
                         "cursor_timeline": self.live_metrics.cursor_timeline,
                         "completed_pcm_base64": self.live_metrics.completed.then(|| STANDARD.encode(&self.live_metrics.pcm)),
-                        "qualification": "actual CPAL/CoreAudio accounted cursor, observed at 50 ms polling; not acoustic onset"
+                        "qualification": "handoff clock sampled in the output callback; played cursor observed at 50 ms polling"
                     }
                 }));
             }
@@ -1088,6 +1150,7 @@ impl Worker {
                 if self.end_in_flight
                     || (self.end_fenced && !self.end_completed)
                     || !self.hello
+                    || (self.endpoint.is_v3() && !self.v3.status_seen)
                     || !self.ready_sent
                     || self.pending.values().any(|p| p.kind == "start")
                 {
@@ -1099,6 +1162,23 @@ impl Worker {
                 let _ = self.issue("start", json!({}), Some(reply));
             }
             Command::Ptt(pressed, reply) => {
+                if self.endpoint.is_v3() {
+                    let result = if pressed {
+                        if self.owned.lock().press.is_some() {
+                            Err(unavailable("PTT is owned by another control"))
+                        } else {
+                            self.press_v3()
+                        }
+                    } else {
+                        let confirmed = self.release_v3();
+                        self.retire_owned(OwnedEffectKind::Press, confirmed);
+                        confirmed
+                            .then_some(())
+                            .ok_or_else(|| unavailable("capture release failed"))
+                    };
+                    let _ = reply.send(result.map(|()| self.snapshot.lock().clone()));
+                    return;
+                }
                 if pressed
                     && self.owned.lock().press.as_ref().is_some_and(|record| {
                         record.cleanup.is_some()
@@ -1235,7 +1315,13 @@ impl Worker {
         }
     }
     fn end_command(&mut self, reply: Option<Reply>, scoped: bool) {
-        let id = self.operation.clone();
+        let id = self
+            .operation
+            .clone()
+            .or_else(|| self.v3.recover_end.clone());
+        if self.endpoint.is_v3() && !self.end_in_flight && self.hello {
+            self.v3.recover_end = id.clone();
+        }
         let available = self.prepare_end();
         if !available {
             update_snapshot(&self.snapshot, |s| {
@@ -1316,12 +1402,23 @@ impl Worker {
             })
             .flatten();
         let mut value = fields;
-        value["type"] = json!(kind);
+        let wire_kind = if self.endpoint.is_v3() {
+            match kind {
+                "ptt_press" => "utterance_start",
+                "ptt_release" => "utterance_end",
+                _ => kind,
+            }
+        } else {
+            kind
+        };
+        value["type"] = json!(wire_kind);
         value["request_id"] = json!(id);
         let deadline = Instant::now()
             + match kind {
                 "hello" => Duration::from_secs(5),
                 "start" | "ptt_press" => Duration::from_secs(12),
+                // Go can wait up to ten seconds for the provider commit.
+                "ptt_release" if self.endpoint.is_v3() => Duration::from_secs(12),
                 "end" => Duration::from_secs(7),
                 _ => Duration::from_secs(2),
             };
@@ -1357,7 +1454,15 @@ impl Worker {
         let request_id = value["request_id"]
             .as_i64()
             .and_then(|id| id.try_into().ok());
-        let bytes = native_client::encode(Direction::Client, &value).map_err(|_| ())?;
+        let media_utterance = media
+            .then(|| {
+                value["utterance_id"]
+                    .as_i64()
+                    .and_then(|id| id.try_into().ok())
+            })
+            .flatten();
+        let bytes = native_client::encode_for(Direction::Client, &value, self.endpoint.is_v3())
+            .map_err(|_| ())?;
         let length = bytes.len();
         if self.media_bytes + self.control_bytes + length > TOTAL_LIMIT
             || (media && self.media_bytes + length > MEDIA_LIMIT)
@@ -1379,12 +1484,18 @@ impl Worker {
             media,
             end,
             request_id,
+            media_utterance,
         });
         Ok(())
     }
     fn write(&mut self) {
         #[cfg(unix)]
         loop {
+            if self.endpoint.is_v3()
+                && (self.stopped.load(Ordering::Acquire) || self.owned.lock().retiring)
+            {
+                break;
+            }
             self.process_owned_cleanup();
             let (Some(socket), Some(line)) = (self.socket.as_mut(), self.writer.front_mut()) else {
                 break;
@@ -1569,6 +1680,9 @@ impl Worker {
                     return;
                 }
                 let reason = value["reason"].as_str().unwrap_or("unknown");
+                if self.endpoint.is_v3() && !self.update_v3_status(&value) {
+                    return;
+                }
                 if self
                     .operation
                     .as_deref()
@@ -1702,6 +1816,18 @@ impl Worker {
                 }
             }
             "input_aborted" => {
+                if self.endpoint.is_v3() {
+                    let utterance = value["utterance_id"].as_f64().unwrap_or_default() as i32;
+                    if value["operation_id"].as_str() == self.operation.as_deref()
+                        && self
+                            .upload
+                            .as_ref()
+                            .is_some_and(|upload| upload.utterance == utterance)
+                    {
+                        self.retire_v3_input("Rio retired input", false);
+                    }
+                    return;
+                }
                 let owned_abort = self
                     .owned
                     .lock()
@@ -1745,6 +1871,15 @@ impl Worker {
         let Some(pending) = self.pending.remove(&id) else {
             if let Some(retired) = self.retired_requests.remove(&id) {
                 if retired.kind != "outcomes" {
+                    if self.endpoint.is_v3()
+                        && retired.kind == "start"
+                        && self.end_in_flight
+                        && self.v3.recover_end.is_none()
+                        && value["type"] == "reply"
+                        && value["result"] == "ok"
+                    {
+                        self.v3.recover_end = value["operation_id"].as_str().map(str::to_owned);
+                    }
                     return;
                 }
             }
@@ -1786,7 +1921,7 @@ impl Worker {
             return;
         }
         if pending.kind == "hello" {
-            let version_matches = crate::native_client::protocol_version()
+            let version_matches = crate::native_client::protocol_version(self.endpoint.is_v3())
                 .is_ok_and(|version| value["version"].as_f64() == Some(f64::from(version)));
             let mode = Self::wire_mode(&value);
             if !version_matches || mode.is_none() || result != "ok" {
@@ -1824,40 +1959,37 @@ impl Worker {
                 update_snapshot(&self.snapshot, |snapshot| {
                     snapshot.input_ready = true;
                     snapshot.output_ready = true;
-                    snapshot.recovery = "Rio media ready; Start is available".into();
+                    snapshot.recovery = if self.endpoint.is_v3() && snapshot.operation_active {
+                        "Voice operation ready"
+                    } else {
+                        "Rio media ready; Start is available"
+                    }
+                    .into();
                 });
             }
         } else if pending.kind == "start" && result == "ok" && !self.end_fenced {
             if let Some(op) = operation.clone() {
-                if self
-                    .media
-                    .as_mut()
-                    .is_some_and(|m| m.new_operation(&op).is_ok())
-                {
-                    self.operation = Some(op);
-                    self.retired_outputs.clear();
-                    self.next_utterance = 0;
-                    let changed = update_snapshot(&self.snapshot, |s| {
-                        let Some(generation) = s.operation_generation.checked_add(1) else {
-                            return false;
-                        };
-                        s.operation_generation = generation;
-                        s.operation_active = true;
-                        s.provider_ready = true;
-                        s.recovery = "Voice operation ready".into();
-                        true
-                    });
-                    if !changed {
-                        self.disconnect("operation generations exhausted");
-                        return;
-                    }
-                } else {
-                    self.local_end();
+                if !self.begin_operation(op, false) {
                     self.disconnect("device owner cannot begin voice operation");
+                    return;
                 }
             } else {
                 self.disconnect("Start lacked operation identity");
             }
+        } else if pending.kind == "ptt_press" && self.endpoint.is_v3() {
+            self.press_pending = None;
+            if result == "ok" && operation != self.operation {
+                self.disconnect("Rio admission reply had the wrong operation");
+                return;
+            }
+            if result != "ok" {
+                self.retire_v3_input("Rio declined input", false);
+            } else if self.v3.discard_pending {
+                self.abort_v3_lease(pending.utterance_id);
+            } else {
+                self.pending_transcript = None;
+            }
+            self.v3.discard_pending = false;
         } else if pending.kind == "ptt_press" {
             self.press_pending = None;
             if result == "ok" && operation.as_deref() != self.operation.as_deref() {
@@ -1873,17 +2005,7 @@ impl Worker {
                 self.pressed = Some(utterance);
                 if self.desired_hold {
                     let op = self.operation.clone().unwrap_or_default();
-                    if self.media.as_mut().is_some_and(|m| {
-                        #[cfg(all(test, target_os = "macos"))]
-                        if self.snapshot.lock().selected_input.as_deref() == Some("fixture mic") {
-                            let rate = match std::env::var("KIKI_TEST_CAPTURE_RATE").as_deref() {
-                                Ok("48000") => 48_000,
-                                _ => 24_000,
-                            };
-                            return m.admit_test(&op, &utterance.to_string(), rate, 1).is_ok();
-                        }
-                        m.admit(&op, &utterance.to_string()).is_ok()
-                    }) {
+                    if self.begin_capture(&op, utterance) {
                         #[cfg(test)]
                         {
                             self.owned.lock().capture_admissions += 1;
@@ -1908,25 +2030,32 @@ impl Worker {
                 }
             }
         } else if pending.kind == "ptt_release" {
-            if pending.empty_release
-                && result == "invalid"
-                && operation.is_none()
-                && value["reason"] == "input_invalid"
-                && self.operation.is_some()
-                && !self.end_fenced
-            {
+            if self.endpoint.is_v3() {
+                if result == "ok" && operation != pending.operation_id {
+                    self.disconnect("Rio input completion had the wrong operation");
+                    return;
+                }
+            } else {
+                if pending.empty_release
+                    && result == "invalid"
+                    && operation.is_none()
+                    && value["reason"] == "input_invalid"
+                    && self.operation.is_some()
+                    && !self.end_fenced
+                {
+                    self.retire_releasing(true);
+                    return;
+                }
+                if pending.empty_release
+                    || result != "ok"
+                    || operation.as_deref() != self.operation.as_deref()
+                {
+                    self.retire_releasing(false);
+                    self.disconnect("Rio rejected the input release");
+                    return;
+                }
                 self.retire_releasing(true);
-                return;
             }
-            if pending.empty_release
-                || result != "ok"
-                || operation.as_deref() != self.operation.as_deref()
-            {
-                self.retire_releasing(false);
-                self.disconnect("Rio rejected the input release");
-                return;
-            }
-            self.retire_releasing(true);
         } else if pending.kind == "input_abort" {
             let matched = self
                 .owned
@@ -1941,9 +2070,12 @@ impl Worker {
                 self.retire_owned(OwnedEffectKind::Press, confirmed);
             }
         } else if pending.kind == "end" && result == "ok" {
+            self.v3.recover_end = None;
             self.end_in_flight = false;
             self.end_completed = true;
-            if let Some(op) = self.ended_operation.clone() {
+            let retain_outcomes =
+                !self.endpoint.is_v3() || self.mode == Some(ConversationMode::Dcs);
+            if let Some(op) = self.ended_operation.clone().filter(|_| retain_outcomes) {
                 if self
                     .issue("outcomes", json!({"operation_id":op}), None)
                     .is_err()
@@ -1962,6 +2094,7 @@ impl Worker {
                 return;
             }
         } else if pending.kind == "end" {
+            self.v3.recover_end = None;
             self.end_in_flight = false;
             self.end_completed = false;
         }
@@ -2071,7 +2204,9 @@ impl Worker {
         else {
             return;
         };
-        if self.retired_outputs.contains(&id) || self.press_pending.is_some() {
+        if self.retired_outputs.contains(&id)
+            || (!self.endpoint.is_v3() && self.press_pending.is_some())
+        {
             return;
         }
         let Some(start) = value["start_sample"].as_u64() else {
@@ -2121,21 +2256,24 @@ impl Worker {
                 last_report: Instant::now(),
             });
         }
-        if self
-            .output
-            .as_ref()
-            .is_none_or(|o| o.id != id || o.count != start)
-            || self.media.as_mut().is_none_or(|m| {
-                m.queue_output(
-                    self.operation.as_deref().unwrap_or_default(),
-                    &id.to_string(),
-                    start,
-                    &pcm,
-                )
-                .is_err()
-            })
-        {
+        let v3 = self.endpoint.is_v3();
+        let buffered = self.v3.playback.samples.len();
+        let matches_output = self.output.as_ref().is_some_and(|output| {
+            output.id == id && output.count + buffered as u64 == start && !output.done
+        });
+        if !matches_output {
             self.output_fault("output sequence failed");
+            return;
+        }
+        if v3 {
+            if self.v3.playback.final_count.is_some()
+                || buffered + pcm.len() > V3_MAX_BUFFERED_OUTPUT
+            {
+                self.output_fault("v3 playback buffer capacity or sequence exceeded");
+                return;
+            }
+            self.v3.playback.samples.extend(pcm.iter().copied());
+        } else if !self.feed_output(id, start, &pcm) {
             return;
         }
         #[cfg(all(test, target_os = "macos"))]
@@ -2156,8 +2294,49 @@ impl Worker {
                     .map(|index| start + index as u64);
             }
         }
+        if v3 {
+            self.pump_v3_playback();
+        }
+    }
+    fn feed_output(&mut self, id: i32, start: u64, pcm: &[i16]) -> bool {
+        if self.media.as_mut().is_none_or(|media| {
+            media
+                .queue_output(
+                    self.operation.as_deref().unwrap_or_default(),
+                    &id.to_string(),
+                    start,
+                    pcm,
+                )
+                .is_err()
+        }) {
+            self.output_fault("output sequence failed");
+            return false;
+        }
         if let Some(output) = &mut self.output {
             output.count += pcm.len() as u64;
+        }
+        true
+    }
+    fn pump_v3_playback(&mut self) {
+        while let Some(output) = self.output.as_ref() {
+            let free = crate::media_policy::OUTPUT_CAP.saturating_sub(output.count - output.played)
+                as usize;
+            let count = free
+                .min(self.v3.playback.samples.len())
+                .min(crate::media_policy::FRAME);
+            let (id, start) = (output.id, output.count);
+            if count == 0 {
+                if self.v3.playback.samples.is_empty() {
+                    if let Some(final_count) = self.v3.playback.final_count.take() {
+                        self.finish_output_input(id, final_count);
+                    }
+                }
+                break;
+            }
+            let pcm: Vec<i16> = self.v3.playback.samples.drain(..count).collect();
+            if !self.feed_output(id, start, &pcm) {
+                break;
+            }
         }
     }
     fn output_done(&mut self, value: &Value) {
@@ -2170,12 +2349,32 @@ impl Worker {
         else {
             return;
         };
-        if self.retired_outputs.contains(&id) || self.press_pending.is_some() {
+        if self.retired_outputs.contains(&id)
+            || (!self.endpoint.is_v3() && self.press_pending.is_some())
+        {
             return;
         }
         let Some(count) = value["final_samples"].as_u64() else {
             return;
         };
+        if self.endpoint.is_v3() {
+            if self.v3.playback.final_count.is_some()
+                || self.output.as_ref().is_none_or(|output| {
+                    output.id != id
+                        || output.done
+                        || output.count + self.v3.playback.samples.len() as u64 != count
+                })
+            {
+                self.output_fault("output final count failed");
+                return;
+            }
+            self.v3.playback.final_count = Some(count);
+            self.pump_v3_playback();
+            return;
+        }
+        self.finish_output_input(id, count);
+    }
+    fn finish_output_input(&mut self, id: i32, count: u64) {
         if self
             .output
             .as_ref()
@@ -2201,10 +2400,12 @@ impl Worker {
             self.abort_input("capture device changed or failed");
             return;
         }
-        if let Some(since) = self.held_since {
-            if since.elapsed() >= Duration::from_secs(20) {
-                self.abort_input("held PTT expired");
-            }
+        if !self.endpoint.is_v3()
+            && self
+                .held_since
+                .is_some_and(|since| since.elapsed() >= Duration::from_secs(20))
+        {
+            self.abort_input("held PTT expired");
         }
         if self.output.is_none() || self.last_progress.elapsed() < Duration::from_millis(50) {
             return;
@@ -2235,6 +2436,15 @@ impl Worker {
                     }
                     self.live_metrics.played = progress.cursor;
                     self.live_metrics.completed = done;
+                    if self.live_metrics.first_non_silent_handoff_ms.is_none() {
+                        self.live_metrics.first_non_silent_handoff_ms = self
+                            .media
+                            .as_ref()
+                            .and_then(DeviceMedia::test_first_non_silent_handoff)
+                            .zip(self.live_metrics.released)
+                            .and_then(|(handoff, release)| handoff.checked_duration_since(release))
+                            .map(|duration| duration.as_secs_f64() * 1000.0);
+                    }
                     if self.live_metrics.first_non_silent_played_ms.is_none()
                         && self
                             .live_metrics
@@ -2285,6 +2495,7 @@ impl Worker {
         }
     }
     fn output_fault(&mut self, reason: &str) {
+        self.v3.playback = V3Playback::default();
         if let Some(output) = self.output.take() {
             let cursor = self
                 .media
@@ -2298,7 +2509,12 @@ impl Worker {
                 })
                 .unwrap_or(output.played);
             self.retired_outputs.insert(output.id);
-            if self.queue(json!({"type":"playback","operation_id":self.operation,"output_id":output.id,"played_samples":cursor,"state":"aborted"}), false).is_err() {
+            let value = if self.endpoint.is_v3() {
+                json!({"type":"playback","operation_id":self.operation,"state":"aborted","interruption":{"kind":"position_unavailable","output_id":output.id}})
+            } else {
+                json!({"type":"playback","operation_id":self.operation,"output_id":output.id,"played_samples":cursor,"state":"aborted"})
+            };
+            if self.queue(value, false).is_err() {
                 self.disconnect("cannot report aborted playback");
                 return;
             }
@@ -2307,6 +2523,7 @@ impl Worker {
         self.revoke_readiness();
     }
     fn interrupt_output(&mut self) -> Result<(Option<i32>, u64), ()> {
+        self.v3.playback = V3Playback::default();
         let Some(output) = self.output.take() else {
             return Ok((None, 0));
         };
@@ -2366,26 +2583,297 @@ impl Worker {
             }
         }
     }
-    fn pump_upload(&mut self) {
-        if let (Some(utterance), Some(operation)) = (self.pressed, self.operation.clone()) {
-            match self
-                .media
-                .as_mut()
-                .map(|media| media.drain_input(&operation, &utterance.to_string()))
-            {
-                Some(Ok(frames)) => {
-                    if let Some(upload) = self.upload.as_mut() {
-                        // Bound the second handoff as well as the capture worker queue.
-                        if upload.frames.len() + frames.len() > 64 {
-                            self.abort_input("capture upload capacity exhausted");
-                            return;
-                        }
-                        upload.frames.extend(frames);
-                    }
+    fn update_v3_status(&mut self, value: &Value) -> bool {
+        let operation = value["operation_id"].as_str();
+        let next = value["next_utterance_id"].as_f64().unwrap_or(1.0) as i32;
+        if !self.v3.status_seen {
+            self.v3.status_seen = true;
+            if let Some(op) = operation {
+                if !self.begin_operation(op.to_owned(), true) {
+                    self.disconnect("device owner cannot recover voice operation");
+                    return false;
                 }
-                _ => {
-                    self.abort_input("capture streaming failed");
-                    return;
+                self.next_utterance = next - 1;
+            }
+            if self
+                .v3
+                .recover_end
+                .take()
+                .as_deref()
+                .is_some_and(|op| Some(op) == operation)
+            {
+                self.end_command(None, false);
+                self.v3.recover_end = None;
+                return false;
+            }
+        } else if self.operation.as_deref() == operation {
+            self.next_utterance = self.next_utterance.max(next - 1);
+        }
+        true
+    }
+
+    fn begin_operation(&mut self, operation: String, recovering: bool) -> bool {
+        let media_ready = if let Some(media) = &mut self.media {
+            if media.new_operation(&operation).is_err() {
+                return false;
+            }
+            true
+        } else if recovering {
+            false
+        } else {
+            return false;
+        };
+        self.operation = Some(operation);
+        self.retired_outputs.clear();
+        self.next_utterance = 0;
+        self.v3.capture_id = 0;
+        update_snapshot(&self.snapshot, |s| {
+            let Some(generation) = s.operation_generation.checked_add(1) else {
+                return false;
+            };
+            s.operation_generation = generation;
+            s.operation_active = true;
+            s.provider_ready = true;
+            if media_ready {
+                s.recovery = "Voice operation ready".into();
+            }
+            true
+        })
+    }
+
+    fn press_v3(&mut self) -> Result<(), DesktopCommandError> {
+        let Some(operation) = self.operation.clone() else {
+            return Err(unavailable("no admitted operation"));
+        };
+        if self.pressed.is_some()
+            || self.end_fenced
+            || !self.ready_sent
+            || self.v3.discard_pending
+            || self
+                .pending
+                .values()
+                .any(|pending| pending.kind == "input_abort")
+            || (self.upload.is_some() && self.press_pending.is_none())
+        {
+            return Err(unavailable(
+                "input is still settling or devices are unavailable",
+            ));
+        }
+        let resuming = self.press_pending.is_some();
+        let utterance = if resuming {
+            self.next_utterance
+        } else {
+            self.next_utterance
+                .checked_add(1)
+                .ok_or_else(|| unavailable("utterance identifiers exhausted"))?
+        };
+        let capture_id = self
+            .v3
+            .capture_id
+            .checked_add(1)
+            .ok_or_else(|| unavailable("capture identifiers exhausted"))?;
+        if !self.begin_capture(&operation, capture_id) {
+            self.retire_v3_input("microphone admission failed", true);
+            return Err(unavailable("microphone admission failed"));
+        }
+        self.v3.capture_id = capture_id;
+        self.pressed = Some(utterance);
+        if resuming {
+            if let Some(upload) = &mut self.upload {
+                upload.count = None;
+            }
+        } else {
+            let (interrupted, played) = self.interrupt_output().map_err(|()| {
+                self.disconnect("device output interruption failed");
+                unavailable("device output interruption failed")
+            })?;
+            let interruption = match interrupted {
+                Some(output_id) => {
+                    json!({"kind":"position_estimated","output_id":output_id,"played_samples":played})
+                }
+                None => json!({"kind":"none"}),
+            };
+            self.next_utterance = utterance;
+            self.v3.captured = 0;
+            self.upload = Some(Upload {
+                utterance,
+                frames: VecDeque::new(),
+                count: None,
+                next: 0,
+            });
+            match self.issue(
+                "ptt_press",
+                json!({
+                    "operation_id":operation,"utterance_id":utterance,"interruption":interruption
+                }),
+                None,
+            ) {
+                Ok(id) => self.press_pending = Some(id),
+                Err(()) => {
+                    self.disconnect("cannot queue utterance admission");
+                    return Err(unavailable("cannot queue utterance admission"));
+                }
+            }
+        }
+        self.held_since = Some(Instant::now());
+        update_snapshot(&self.snapshot, |s| s.ptt_pressed = true);
+        Ok(())
+    }
+
+    fn begin_capture(&mut self, operation: &str, id: i32) -> bool {
+        self.media.as_mut().is_some_and(|media| {
+            #[cfg(all(test, target_os = "macos"))]
+            if self.snapshot.lock().selected_input.as_deref() == Some("fixture mic") {
+                let rate = match std::env::var("KIKI_TEST_CAPTURE_RATE").as_deref() {
+                    Ok("48000") => 48_000,
+                    _ => 24_000,
+                };
+                return media
+                    .admit_test(operation, &id.to_string(), rate, 1)
+                    .is_ok();
+            }
+            media.admit(operation, &id.to_string()).is_ok()
+        })
+    }
+
+    fn drain_v3_input(&mut self) {
+        let Some(operation) = self.operation.as_deref().filter(|_| self.pressed.is_some()) else {
+            return;
+        };
+        match self
+            .media
+            .as_mut()
+            .map(|media| media.drain_input(operation, &self.v3.capture_id.to_string()))
+        {
+            Some(Ok(frames)) => {
+                self.buffer_v3_input(frames);
+            }
+            _ => self.retire_v3_input("capture streaming failed", true),
+        }
+    }
+
+    fn buffer_v3_input(&mut self, frames: Vec<Vec<i16>>) -> bool {
+        self.v3.captured += frames.iter().map(|frame| frame.len() as u64).sum::<u64>();
+        if self.v3.captured > V3_MAX_UTTERANCE_SAMPLES {
+            self.retire_v3_input("capture sample limit exceeded", true);
+            return false;
+        }
+        if let Some(upload) = &mut self.upload {
+            upload.frames.extend(frames);
+        }
+        true
+    }
+
+    fn release_v3(&mut self) -> bool {
+        if self.pressed.take().is_none() {
+            return true;
+        }
+        #[cfg(all(test, target_os = "macos"))]
+        {
+            self.live_metrics = LiveMetrics {
+                released: Some(Instant::now()),
+                ..LiveMetrics::default()
+            };
+        }
+        self.held_since = None;
+        update_snapshot(&self.snapshot, |s| s.ptt_pressed = false);
+        let audio =
+            self.media
+                .as_mut()
+                .zip(self.operation.as_deref())
+                .and_then(|(media, operation)| {
+                    media
+                        .release(operation, &self.v3.capture_id.to_string())
+                        .ok()
+                });
+        let Some(audio) = audio else {
+            self.retire_v3_input("capture release failed", true);
+            return false;
+        };
+        if self.buffer_v3_input(audio.frames) {
+            if let Some(upload) = &mut self.upload {
+                upload.count = Some(self.v3.captured);
+            }
+        }
+        true
+    }
+
+    fn retire_v3_input(&mut self, reason: &str, abort: bool) {
+        let utterance = self.upload.take().map(|upload| upload.utterance);
+        self.pressed = None;
+        self.held_since = None;
+        if let Some((media, operation)) = self.media.as_mut().zip(self.operation.as_deref()) {
+            if media.is_capturing() {
+                let _ = media.release(operation, &self.v3.capture_id.to_string());
+            }
+        }
+        let ready = self.media.as_ref().is_some_and(DeviceMedia::is_ready);
+        self.retire_owned(OwnedEffectKind::Press, ready);
+        update_snapshot(&self.snapshot, |s| {
+            s.ptt_pressed = false;
+            s.recovery = reason.into();
+        });
+        if let Some(utterance) = utterance {
+            self.writer
+                .retain(|line| line.media_utterance != Some(utterance) || line.sent != 0);
+            self.media_bytes = self
+                .writer
+                .iter()
+                .filter(|line| line.media)
+                .map(|line| line.bytes.len() - line.sent)
+                .sum();
+            if self.press_pending.is_some() {
+                self.v3.discard_pending = true;
+            } else if abort {
+                self.abort_v3_lease(Some(utterance));
+            }
+        }
+        if !ready {
+            self.revoke_readiness();
+        }
+    }
+
+    fn abort_v3_lease(&mut self, utterance: Option<i32>) {
+        if let (Some(utterance), Some(operation)) = (utterance, self.operation.clone()) {
+            if self
+                .issue(
+                    "input_abort",
+                    json!({"operation_id":operation,"utterance_id":utterance}),
+                    None,
+                )
+                .is_err()
+            {
+                self.disconnect("cannot abort retired input");
+            }
+        }
+    }
+    fn pump_upload(&mut self) {
+        if self.endpoint.is_v3() {
+            self.drain_v3_input();
+            if self.press_pending.is_some() {
+                return;
+            }
+        } else {
+            if let (Some(utterance), Some(operation)) = (self.pressed, self.operation.clone()) {
+                match self
+                    .media
+                    .as_mut()
+                    .map(|media| media.drain_input(&operation, &utterance.to_string()))
+                {
+                    Some(Ok(frames)) => {
+                        if let Some(upload) = self.upload.as_mut() {
+                            // Bound the second handoff as well as the capture worker queue.
+                            if upload.frames.len() + frames.len() > 64 {
+                                self.abort_input("capture upload capacity exhausted");
+                                return;
+                            }
+                            upload.frames.extend(frames);
+                        }
+                    }
+                    _ => {
+                        self.abort_input("capture streaming failed");
+                        return;
+                    }
                 }
             }
         }
@@ -2551,6 +3039,10 @@ impl Worker {
         update_snapshot(&self.snapshot, |s| s.recovery = "Rio retired input".into());
     }
     fn abort_input(&mut self, reason: &str) {
+        if self.endpoint.is_v3() {
+            self.retire_v3_input(reason, true);
+            return;
+        }
         let utterance = self
             .pressed
             .or_else(|| self.upload.as_ref().map(|u| u.utterance));
@@ -2627,6 +3119,9 @@ impl Worker {
         available
     }
     fn prepare_end(&mut self) -> bool {
+        if self.endpoint.is_v3() && !self.end_in_flight && self.hello && self.operation.is_some() {
+            self.v3.recover_end = self.operation.clone();
+        }
         {
             let mut records = self.owned.lock();
             for kind in [OwnedEffectKind::Start, OwnedEffectKind::Press] {
@@ -2652,6 +3147,9 @@ impl Worker {
         available
     }
     fn local_end_inner(&mut self) -> bool {
+        self.v3.playback = V3Playback::default();
+        self.v3.discard_pending = false;
+        self.v3.captured = 0;
         self.readiness_request = None;
         let mut cleanup_confirmed = true;
         if let Some(media) = self.media.as_mut() {
@@ -2848,6 +3346,8 @@ impl Worker {
         self.retired_requests.clear();
         self.next_request = 0;
         self.next_utterance = 0;
+        self.v3.status_seen = false;
+        self.v3.capture_id = 0;
         self.writer.clear();
         self.end_writer_since = None;
         self.media_bytes = 0;
@@ -3065,6 +3565,7 @@ mod tests {
             true
         });
         let transport = ClientTransport {
+            v3: false,
             tx,
             end_tx,
             urgent_end: Arc::new(AtomicBool::new(false)),
@@ -3121,6 +3622,7 @@ mod tests {
             })
         });
         let transport = ClientTransport {
+            v3: false,
             tx,
             end_tx,
             urgent_end,
@@ -3182,6 +3684,7 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel(1);
         let (end_tx, _end_rx) = mpsc::sync_channel(1);
         let transport = ClientTransport {
+            v3: false,
             tx,
             end_tx,
             urgent_end: Arc::new(AtomicBool::new(false)),
@@ -3247,6 +3750,464 @@ mod tests {
             thread::sleep(TICK);
         }
         panic!("attachment was not ready: {}", state.lock().recovery);
+    }
+
+    fn v3_status(mode: &str, cursor: Option<i32>) -> Value {
+        let mut status = json!({
+            "type":"status", "mode":mode, "operation_id":null, "provider":"unavailable",
+            "core":if mode == "dcs" { "ready" } else { "not_applicable" },
+            "input_active":false, "output_active":false, "reason":"connected"
+        });
+        if let Some(next) = cursor {
+            status["operation_id"] = json!(OP);
+            status["provider"] = json!("ready");
+            status["next_utterance_id"] = json!(next);
+        }
+        status
+    }
+
+    #[test]
+    fn v3_loopback_recovers_mode_media_and_cursor_then_detaches_without_end() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for mode in ["general", "dcs", "training"] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let state = snapshot(Path::new("tcp-v3-fixture"));
+            state.lock().input_ready = false;
+            state.lock().output_ready = false;
+            let transport = ClientTransport::spawn(Endpoint::TcpV3(address), Arc::clone(&state));
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut peer = BufReader::new(socket);
+            let send = |peer: &mut BufReader<std::net::TcpStream>, message: Value| {
+                peer.get_mut()
+                    .write_all(
+                        &native_client::encode_for(Direction::Server, &message, true).unwrap(),
+                    )
+                    .unwrap();
+            };
+            let hello = read(&mut peer, "hello");
+            assert_eq!(hello["version"], 3);
+            send(
+                &mut peer,
+                json!({"type":"hello_reply","version":3,"mode":mode,"request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+            );
+            send(&mut peer, v3_status(mode, Some(7)));
+            let ready = read(&mut peer, "media_ready");
+            send(
+                &mut peer,
+                json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":OP,"reason":"media_updated"}),
+            );
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !state.lock().input_ready {
+                assert!(
+                    Instant::now() < deadline,
+                    "media did not become ready: {}",
+                    state.lock().recovery
+                );
+                thread::sleep(TICK);
+            }
+            assert!(state.lock().operation_active);
+            assert_eq!(state.lock().core_ready, mode == "dcs");
+            let next_utterance = if mode == "general" {
+                // Match the unsolicited status from Go Rio's spoken End.
+                let mut idle = v3_status(mode, None);
+                idle["reason"] = json!("operation_ended");
+                send(&mut peer, idle);
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while state.lock().operation_active {
+                    assert!(Instant::now() < deadline, "spoken End did not retire");
+                    thread::sleep(TICK);
+                }
+                {
+                    let snapshot = state.lock();
+                    assert!(snapshot.service_ready && snapshot.authorized);
+                    assert!(snapshot.input_ready && snapshot.output_ready);
+                    assert!(!snapshot.provider_ready && !snapshot.ptt_pressed);
+                }
+
+                let (start, reply) = oneshot::channel();
+                transport.send(Command::Start(start)).unwrap();
+                let request = read(&mut peer, "start");
+                send(
+                    &mut peer,
+                    json!({"type":"reply","request_id":request["request_id"],
+                        "result":"ok","operation_id":"fedcba9876543210fedcba9876543210",
+                        "reason":"operation_started"}),
+                );
+                let snapshot = reply.blocking_recv().unwrap().unwrap();
+                assert!(snapshot.operation_active && snapshot.provider_ready);
+                1
+            } else {
+                7
+            };
+            let (reserve, token) = oneshot::channel();
+            transport
+                .send(Command::OwnedReserve(OwnedEffectKind::Press, reserve))
+                .unwrap();
+            let token = token.blocking_recv().unwrap().unwrap();
+            let (begin, result) = oneshot::channel();
+            transport.send(Command::OwnedBegin(token, begin)).unwrap();
+            assert!(
+                result.blocking_recv().unwrap().is_ok(),
+                "physical press must settle before a grant"
+            );
+            let press = read(&mut peer, "utterance_start");
+            assert_eq!(press["utterance_id"], next_utterance);
+            assert_eq!(press["interruption"], json!({"kind":"none"}));
+            transport
+                .send(Command::InjectSamples(vec![0.25; 960]))
+                .unwrap();
+            #[cfg(not(target_os = "ios"))]
+            {
+                transport.close_for_restart();
+                assert!(state.lock().restart_required);
+            }
+            #[cfg(target_os = "ios")]
+            transport.retire();
+            assert!(transport.cleanup_complete());
+            loop {
+                let mut line = String::new();
+                if peer.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                let message: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(message["type"], "heartbeat");
+            }
+        }
+    }
+
+    fn v3_test_worker() -> Worker {
+        let endpoint = Endpoint::TcpV3("127.0.0.1:7202".parse().unwrap());
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (_end_tx, end_rx) = mpsc::sync_channel(1);
+        let mut worker = Worker::new(
+            endpoint,
+            snapshot(Path::new("v3-test")),
+            rx,
+            end_rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.hello = true;
+        worker.ready_sent = true;
+        worker.mode = Some(ConversationMode::General);
+        worker.media = Some(DeviceMedia::test_idle());
+        worker.receive(v3_status("general", Some(1)));
+        worker
+    }
+
+    fn take_v3_wire(worker: &mut Worker) -> Vec<Value> {
+        worker.control_bytes = 0;
+        worker.media_bytes = 0;
+        worker
+            .writer
+            .drain(..)
+            .map(|line| serde_json::from_slice(&line.bytes).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn v3_matching_repress_flushes_both_segments_once_and_ignores_stale_cleanup() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = v3_test_worker();
+        let begin = |worker: &mut Worker| {
+            let (reserve, token) = oneshot::channel();
+            worker.command(Command::OwnedReserve(OwnedEffectKind::Press, reserve));
+            let token = token.blocking_recv().unwrap().unwrap();
+            let (send, received) = oneshot::channel();
+            worker.command(Command::OwnedBegin(token.clone(), send));
+            received.blocking_recv().unwrap().unwrap();
+            token
+        };
+        let first = begin(&mut worker);
+        let start = take_v3_wire(&mut worker).pop().unwrap();
+        worker.command(Command::InjectSamples(vec![0.25; 960]));
+        let (clean, cleaned) = oneshot::channel();
+        worker.owned.lock().find(&first).unwrap().cleanup = Some(clean);
+        worker.process_owned_cleanup();
+        cleaned.blocking_recv().unwrap().unwrap();
+        let second = begin(&mut worker);
+        assert!(worker.owned.lock().find(&first).is_none());
+        assert_ne!(first, second);
+        worker.command(Command::InjectSamples(vec![-0.25; 960]));
+        worker.pump_upload();
+        assert!(take_v3_wire(&mut worker).is_empty());
+        worker.receive(json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":OP,"reason":"input_admitted"}));
+        assert!(worker.snapshot.lock().ptt_pressed);
+        let (clean, cleaned) = oneshot::channel();
+        worker.owned.lock().find(&second).unwrap().cleanup = Some(clean);
+        worker.process_owned_cleanup();
+        cleaned.blocking_recv().unwrap().unwrap();
+        worker.pump_upload();
+        let messages = take_v3_wire(&mut worker);
+        let mut samples = Vec::new();
+        for frame in &messages[..messages.len() - 1] {
+            assert_eq!(frame["type"], "input_audio");
+            assert_eq!(frame["utterance_id"], start["utterance_id"]);
+            assert_eq!(frame["start_sample"], samples.len());
+            let bytes = STANDARD
+                .decode(frame["pcm_base64"].as_str().unwrap())
+                .unwrap();
+            samples.extend(
+                bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(i16::from_le_bytes),
+            );
+        }
+        assert_eq!(samples.len(), 1920);
+        assert!(samples[..960].iter().all(|sample| *sample > 0));
+        assert!(samples[960..].iter().all(|sample| *sample < 0));
+        let end = messages.last().unwrap();
+        assert_eq!(end["type"], "utterance_end");
+        assert_eq!(end["utterance_id"], start["utterance_id"]);
+        assert_eq!(end["final_samples"], samples.len());
+    }
+
+    #[test]
+    fn v3_oversized_pending_capture_aborts_only_the_late_grant() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = v3_test_worker();
+        worker.press_v3().unwrap();
+        let start = take_v3_wire(&mut worker).pop().unwrap();
+        let frames = vec![vec![8; 480]; 1000];
+        assert!(worker.buffer_v3_input(frames));
+        assert!(!worker.buffer_v3_input(vec![vec![8]]));
+        worker.pump_upload();
+        assert!(take_v3_wire(&mut worker).is_empty());
+        worker.receive(json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":OP,"reason":"input_admitted"}));
+        worker.pump_upload();
+        let messages = take_v3_wire(&mut worker);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["type"], "input_abort");
+        assert_eq!(messages[0]["utterance_id"], start["utterance_id"]);
+        assert!(!worker.snapshot.lock().ptt_pressed);
+    }
+
+    #[test]
+    fn v3_end_discards_held_pcm_and_ignores_the_late_grant() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = v3_test_worker();
+        worker.press_v3().unwrap();
+        let start = take_v3_wire(&mut worker).pop().unwrap();
+        let request_id = worker.press_pending.unwrap();
+        worker.pending.get_mut(&request_id).unwrap().sent = true;
+        worker.command(Command::InjectSamples(vec![0.25; 960]));
+        worker.pump_upload();
+        assert!(take_v3_wire(&mut worker).is_empty());
+
+        worker.end_command(None, false);
+        worker.receive(json!({
+            "type":"reply","request_id":start["request_id"],
+            "result":"ok","operation_id":OP,"reason":"input_admitted"
+        }));
+        worker.pump_upload();
+
+        let messages = take_v3_wire(&mut worker);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["type"], "end");
+        assert_eq!(messages[0]["operation_id"], OP);
+        assert!(worker.upload.is_none());
+        assert!(!worker.snapshot.lock().ptt_pressed);
+    }
+
+    #[test]
+    fn v3_recovery_retries_explicit_end_once_for_the_same_operation() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = v3_test_worker();
+        worker.prepare_end();
+        worker.end_command(None, false);
+        let end = take_v3_wire(&mut worker).pop().unwrap();
+        assert_eq!(end["type"], "end");
+        assert_eq!(end["operation_id"], OP);
+
+        for retry in [true, false] {
+            worker.disconnect("test reconnect");
+            worker.hello = true;
+            worker.mode = Some(ConversationMode::General);
+            worker.media = Some(DeviceMedia::test_idle());
+            worker.receive(v3_status("general", Some(9)));
+            let messages = take_v3_wire(&mut worker);
+            if retry {
+                assert_eq!(messages.len(), 1);
+                assert_eq!(messages[0]["type"], "end");
+                assert_eq!(messages[0]["operation_id"], OP);
+            } else {
+                assert!(messages.is_empty());
+                assert!(worker.snapshot.lock().operation_active);
+            }
+        }
+    }
+
+    #[test]
+    fn v3_utterance_completion_can_wait_for_provider_commit() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = v3_test_worker();
+        worker.decoder = Some(Decoder::new_for(Direction::Server, true).unwrap());
+        let request = worker
+            .issue(
+                "ptt_release",
+                json!({"operation_id":OP,"utterance_id":1,"final_samples":480}),
+                None,
+            )
+            .unwrap();
+        let wire = take_v3_wire(&mut worker).pop().unwrap();
+        assert_eq!(wire["type"], "utterance_end");
+        worker.pending.get_mut(&request).unwrap().deadline -= Duration::from_secs(3);
+        worker.receive(json!({"type":"heartbeat"}));
+        worker.check_deadlines();
+        assert!(worker.hello);
+        assert!(worker.pending.contains_key(&request));
+        worker.receive(json!({
+            "type":"reply","request_id":request,"result":"ok",
+            "operation_id":OP,"reason":"input_committed"
+        }));
+        assert!(worker.hello);
+        assert!(!worker.pending.contains_key(&request));
+    }
+
+    #[test]
+    fn v3_end_queries_retained_outcomes_only_in_dcs() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for mode in [
+            ConversationMode::General,
+            ConversationMode::Training,
+            ConversationMode::Dcs,
+        ] {
+            let mut worker = v3_test_worker();
+            worker.mode = Some(mode);
+            worker.end_command(None, false);
+            let end = take_v3_wire(&mut worker).pop().unwrap();
+            worker.receive(json!({
+                "type":"reply","request_id":end["request_id"],"result":"ok",
+                "operation_id":null,"reason":"operation_ended"
+            }));
+            let next = take_v3_wire(&mut worker);
+            if mode == ConversationMode::Dcs {
+                assert_eq!(next[0]["type"], "outcomes");
+                assert_eq!(next[0]["operation_id"], OP);
+                continue;
+            }
+            assert!(next.iter().all(|line| line["type"] == "media_ready"));
+            for line in next {
+                worker.receive(json!({
+                    "type":"reply","request_id":line["request_id"],"result":"ok",
+                    "operation_id":null,"reason":"media_updated"
+                }));
+            }
+            let (send, mut receive) = oneshot::channel();
+            worker.command(Command::Start(send));
+            let start = take_v3_wire(&mut worker).pop().unwrap();
+            assert_eq!(start["type"], "start");
+            let successor = "fedcba9876543210fedcba9876543210";
+            worker.receive(json!({
+                "type":"reply","request_id":start["request_id"],"result":"ok",
+                "operation_id":successor,"reason":"operation_started"
+            }));
+            assert!(receive.try_recv().unwrap().unwrap().operation_active);
+            assert_eq!(worker.operation.as_deref(), Some(successor));
+        }
+    }
+
+    #[test]
+    fn v3_busy_press_preserves_unretired_output() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = v3_test_worker();
+        worker.press_v3().unwrap();
+        let press = take_v3_wire(&mut worker).pop().unwrap();
+        assert_eq!(press["interruption"], json!({"kind":"none"}));
+        let frame = STANDARD.encode([1u8; 960]);
+        worker.receive(json!({
+            "type":"output_audio","operation_id":OP,"output_id":1,
+            "start_sample":0,"pcm_base64":frame
+        }));
+        worker.receive(json!({
+            "type":"reply","request_id":press["request_id"],"result":"busy",
+            "operation_id":OP,"reason":"output_active"
+        }));
+        worker.receive(json!({
+            "type":"output_audio","operation_id":OP,"output_id":1,
+            "start_sample":480,"pcm_base64":frame
+        }));
+        worker.receive(json!({
+            "type":"output_done","operation_id":OP,"output_id":1,"final_samples":960
+        }));
+        let output = worker.output.as_ref().unwrap();
+        assert_eq!(output.count, 960);
+        assert!(output.done);
+        assert!(worker.media.as_ref().unwrap().is_ready());
+        assert!(!worker.snapshot.lock().ptt_pressed);
+    }
+
+    #[test]
+    fn v3_output_burst_drains_through_the_bounded_device_queue() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = v3_test_worker();
+        let frame = STANDARD.encode([1u8; 960]);
+        let total = crate::media_policy::OUTPUT_CAP + 960;
+        for start in (0..total).step_by(480) {
+            worker.receive(json!({
+                "type":"output_audio","operation_id":OP,"output_id":1,
+                "start_sample":start,"pcm_base64":frame,
+            }));
+        }
+        worker.receive(json!({
+            "type":"output_done","operation_id":OP,"output_id":1,"final_samples":total,
+        }));
+        let output = worker.output.as_ref().unwrap();
+        assert_eq!(output.count, crate::media_policy::OUTPUT_CAP);
+        assert!(!output.done);
+        assert_eq!(worker.v3.playback.samples.len(), 960);
+        worker.media.as_mut().unwrap().test_drain_output(4_000);
+        worker.last_progress = Instant::now() - Duration::from_millis(50);
+        worker.poll_media();
+        worker.pump_v3_playback();
+        let output = worker.output.as_ref().unwrap();
+        assert_eq!(output.count, total);
+        assert!(output.done);
+        assert!(worker.v3.playback.samples.is_empty());
+        assert!(worker.media.as_ref().unwrap().is_ready());
+    }
+
+    #[test]
+    fn v3_interruption_reports_only_played_audio_and_discards_the_backlog() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = v3_test_worker();
+        let frame = STANDARD.encode([1u8; 960]);
+        let total = crate::media_policy::OUTPUT_CAP + 480;
+        for start in (0..total).step_by(480) {
+            worker.receive(json!({
+                "type":"output_audio","operation_id":OP,"output_id":1,
+                "start_sample":start,"pcm_base64":frame,
+            }));
+        }
+        assert_eq!(worker.v3.playback.samples.len(), 480);
+        worker.media.as_mut().unwrap().test_drain_output(4_000);
+        worker.last_progress = Instant::now() - Duration::from_millis(50);
+        worker.poll_media();
+        let played = worker.output.as_ref().unwrap().played;
+        assert!(played > 0 && played < total);
+        take_v3_wire(&mut worker);
+
+        worker.press_v3().unwrap();
+        worker.receive(json!({
+            "type":"output_audio","operation_id":OP,"output_id":1,
+            "start_sample":total,"pcm_base64":frame,
+        }));
+        let messages = take_v3_wire(&mut worker);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["type"], "utterance_start");
+        assert_eq!(
+            messages[0]["interruption"],
+            json!({"kind":"position_estimated","output_id":1,"played_samples":played})
+        );
+        assert!(worker.output.is_none());
+        assert!(worker.v3.playback.samples.is_empty());
     }
 
     #[test]
@@ -3726,6 +4687,7 @@ mod tests {
         let (tx, _rx) = mpsc::sync_channel(1);
         let (end_tx, _end_rx) = mpsc::sync_channel(1);
         let transport = ClientTransport {
+            v3: false,
             tx,
             end_tx,
             urgent_end: worker.urgent_end.clone(),
@@ -3857,6 +4819,7 @@ mod tests {
         let (end_tx, _end_rx) = mpsc::sync_channel(1);
         tx.try_send(Command::Stop).unwrap();
         let transport = ClientTransport {
+            v3: false,
             tx,
             end_tx,
             urgent_end: Arc::new(AtomicBool::new(false)),
@@ -3910,6 +4873,7 @@ mod tests {
         let (tx, _rx) = mpsc::sync_channel(1);
         let (end_tx, _end_rx) = mpsc::sync_channel(1);
         let transport = ClientTransport {
+            v3: false,
             tx,
             end_tx,
             urgent_end: worker.urgent_end.clone(),
@@ -3955,6 +4919,7 @@ mod tests {
         let failure = Arc::new(AtomicBool::new(false));
         let stopped = worker.stopped.clone();
         let transport = ClientTransport {
+            v3: false,
             tx,
             end_tx,
             urgent_end: worker.urgent_end.clone(),
@@ -5082,6 +6047,7 @@ mod tests {
         let (tx, _rx) = mpsc::sync_channel(1);
         let (end_tx, _end_rx) = mpsc::sync_channel(1);
         let transport = ClientTransport {
+            v3: false,
             tx,
             end_tx,
             urgent_end: worker.urgent_end.clone(),

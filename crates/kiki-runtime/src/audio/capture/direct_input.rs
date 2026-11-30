@@ -12,19 +12,47 @@ pub(super) const PACKET_SAMPLES: usize = 480;
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Packet {
     Format {
+        #[cfg_attr(
+            not(windows),
+            expect(dead_code, reason = "Windows validates the producer identity")
+        )]
         producer: u64,
+        #[cfg_attr(
+            not(any(windows, test)),
+            expect(dead_code, reason = "read by the Windows consumer and packet tests")
+        )]
         rate: u32,
+        #[cfg_attr(
+            not(any(windows, test)),
+            expect(dead_code, reason = "read by the Windows consumer and packet tests")
+        )]
         channels: u16,
     },
     Boundary(u64),
     Samples {
         epoch: u64,
+        #[cfg_attr(
+            not(any(windows, test)),
+            expect(dead_code, reason = "read by the Windows consumer and packet tests")
+        )]
         sequence: u64,
+        #[cfg_attr(
+            not(any(windows, test)),
+            expect(dead_code, reason = "read by the Windows consumer and packet tests")
+        )]
         count: usize,
+        #[cfg_attr(
+            not(any(windows, test)),
+            expect(dead_code, reason = "read by the Windows consumer and packet tests")
+        )]
         samples: [f32; PACKET_SAMPLES],
     },
     Finished {
         epoch: u64,
+        #[cfg_attr(
+            not(any(windows, test)),
+            expect(dead_code, reason = "read by the Windows consumer and packet tests")
+        )]
         packets: u64,
     },
 }

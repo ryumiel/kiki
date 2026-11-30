@@ -34,6 +34,7 @@ export type ConversationViewProps = ConversationDisplay & {
   settingsBody: ReactNode;
   settings: number | null;
   dismissing: number | null;
+  preservePttOnConnect?: boolean;
   onEndpointChange: (endpoint: string) => void;
   onConnect: () => void;
   onStart: () => void;
@@ -59,6 +60,7 @@ export function ConversationView({
   settingsBody,
   settings,
   dismissing,
+  preservePttOnConnect,
   onEndpointChange,
   onConnect,
   onStart,
@@ -120,6 +122,9 @@ export function ConversationView({
             <IonButton
               type="submit"
               disabled={!eligible || connecting || !!restartRequired}
+              onMouseDown={(event) => {
+                if (preservePttOnConnect) event.preventDefault();
+              }}
             >
               {connecting ? "Connecting…" : "Connect / Recover"}
             </IonButton>
@@ -153,7 +158,7 @@ export function ConversationView({
                 aria-label="PTT"
                 // Ionic forwards dynamic ARIA attributes from string props.
                 aria-pressed={transmitting ? "true" : "false"}
-                disabled={!canTalk}
+                disabled={!canTalk && !preservePttOnConnect}
                 onPointerDown={(e) => {
                   if (canTalk) onPress(`pointer:${e.pointerId}`);
                 }}

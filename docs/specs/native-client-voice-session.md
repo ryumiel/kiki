@@ -12,12 +12,15 @@ broader qualification remains limited to the observations recorded below.
 
 A pilot needs a native Kiki client that can start, speak, interrupt and end a
 conversation while reporting cockpit actions truthfully. This specification owns
-that observable behavior for Kiki Frontend's native conversation and future compatible
-clients. Kiki's existing Rust/Tauri desktop is the first implementation target;
+that observable behavior for Kiki Frontend's native v2 conversation and compatible
+v2 clients. Kiki's existing Rust/Tauri desktop is the first implementation target;
 Airbridge is not a delivery or acceptance dependency.
 [ADR-021](../adr/conversation-provider-and-core-simulation.md) owns the decision;
 [Rio boundary](../arch/rio-boundary.md) owns topology and trust boundaries;
 [Rio architecture](../../rio/architecture.md) owns internal seams and current limits.
+
+For macOS Frontend v3, see the [Rio voice v3 lifecycle](../ipc/rio-voice-v3.md#provider-and-client-migration-requirements)
+for End, detachment and reconnect behavior by mode.
 
 The initial scope is one same-user client on the same Mac as Rio, one active
 input owner and one playback sink. The [local client protocol](../ipc/native-client.md)
@@ -219,9 +222,9 @@ Desktop client controls display Rio session, provider, client-device and Core-ac
 readiness without depending on a local Core bootstrap or its settings and state
 stores. Runtime controls belong to the separately launched Integration product.
 
-End or quitting Frontend closes the client operation, capture and playback. Rio
-and Core retain their own lifetimes. Any service management uses explicitly
-selected process ownership. See the [application roles spec](application-roles-and-lifecycle.md)
+In native v2, End or quitting Frontend closes the client operation, capture and
+playback. Rio and Core retain their own lifetimes. Any service management uses
+explicitly selected process ownership. See the [application roles spec](application-roles-and-lifecycle.md)
 and [desktop launch guide](../../desktop/README.md#rio-client-mode).
 
 ## Contract authority and implementation boundaries
@@ -268,7 +271,7 @@ fault injection first; real devices/provider qualification is a separate authori
 | Scenario | Required observable result | Requirements |
 | --- | --- | --- |
 | Frontend with no local Core, occupied local Core ports or remote Core | Visible client/session controls; no local runtime/DCS startup or implicit Rio supervision; unavailable-service recovery in Frontend | NC-01, NC-08 |
-| Frontend End or quit | Local media released and old operation closed; no stop/restart of external Rio/Core; no inherited session authority | NC-05, NC-08 |
+| Native v2 Frontend End or quit | Local media releases and the old operation closes. External Rio and Core keep running. A fresh attachment starts with its own session authority. | NC-05, NC-08 |
 | Launch, connect, Ready, Start, End, fresh Start | Useful unavailable-service recovery; Ready captures nothing; no duplicate session; fresh generation without process surgery | NC-01, NC-05, NC-07 |
 | Second client, stale attachment, wrong socket permissions/owner, incompatible version | Explicit rejection; no unauthorized input, output ownership or tool dispatch | NC-02 |
 | Duplicate release, noncontiguous media, missing final frame, empty input, held PTT | At most one complete commit; bounded abort/idle; no partial or replayed turn | NC-03 |

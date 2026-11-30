@@ -229,6 +229,7 @@ struct ShutdownState {
 
 fn close_rio_client(app: &AppHandle) {
     if let Some(client) = app.try_state::<client::ClientState>() {
+        #[cfg(not(target_os = "macos"))]
         client.end();
         client.close_for_restart();
     }

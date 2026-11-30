@@ -296,7 +296,21 @@ A timed process shutdown alone does not establish overlap with capture/playback.
 Actual-phone fixture runs can establish the observed LAN and native-media
 boundary, but not cloud dialogue, Training recovery or arbitrary Wi-Fi failures.
 
+## Run v3 on one Mac
+
+Start the [Go Rio listener](../../kiki-rio/README.md#build-and-run) on a numeric
+loopback address. In the macOS Frontend, enter `tcp+v3://127.0.0.1:7202` in
+**Rio Host**, using the address and port printed by Rio, then select
+**Connect / Recover**. Bracket an IPv6 loopback address, for example
+`tcp+v3://[::1]:7202`.
+
+Use **Start** for a new conversation and **End** to end it explicitly.
+Connect / Recover and quitting the app detach the v3 Frontend. See the
+[v3 lifecycle](rio-voice-v3.md) for recovery behavior by mode.
+
 ## Run on one Mac
+
+Use this setup for the TypeScript v2 route.
 
 Use Apple Silicon macOS, the existing [setup prerequisites](../getting-started.md#prerequisites)
 and [macOS preparation](../getting-started.md#offline-macos-preparation).

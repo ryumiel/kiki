@@ -164,19 +164,19 @@ pub(crate) struct Attachment {
 }
 
 impl Attachment {
-    #[cfg(feature = "audio-hardware")]
+    #[cfg(all(windows, feature = "audio-hardware"))]
     pub(crate) fn operation(&self) -> Option<&str> {
         self.operation.as_deref()
     }
-    #[cfg(feature = "audio-hardware")]
+    #[cfg(all(windows, feature = "audio-hardware"))]
     pub(crate) fn generation(&self) -> u64 {
         self.generation
     }
-    #[cfg(all(feature = "audio-hardware", any(windows, test)))]
+    #[cfg(all(windows, feature = "audio-hardware"))]
     pub(crate) fn accepts_start(&self) -> bool {
         self.operation.is_none() && !self.starting && !self.ending
     }
-    #[cfg(feature = "audio-hardware")]
+    #[cfg(all(windows, feature = "audio-hardware"))]
     pub(crate) fn pending_admission(&self) -> bool {
         self.pending
             .as_ref()
@@ -197,7 +197,7 @@ impl Attachment {
                 })
         })
     }
-    #[cfg(feature = "audio-hardware")]
+    #[cfg(all(windows, feature = "audio-hardware"))]
     pub(crate) fn after_handshake(generation: u64) -> Self {
         let mut attachment = Self::new(generation);
         attachment.next_request = 3;
