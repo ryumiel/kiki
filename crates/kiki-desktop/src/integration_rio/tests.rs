@@ -124,6 +124,25 @@ async fn openai_general_ready_status_is_accepted() {
     peer.await.unwrap();
 }
 
+#[tokio::test]
+async fn legacy_management_rejects_protected_general_profiles() {
+    for provider in ["deterministic", "openai", "grok"] {
+        let (client, server) = duplex(1024);
+        let peer = tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            assert_eq!(
+                read_json(&mut server).await,
+                json!({"type":"status","version":1})
+            );
+            let mut ready = ready_status(provider);
+            ready["profile"] = json!("protected");
+            send_json(&mut server, ready).await;
+        });
+        assert!(wire::inspect(&mut BufReader::new(client)).await.is_err());
+        peer.await.unwrap();
+    }
+}
+
 async fn read_json(stream: &mut BufReader<DuplexStream>) -> Value {
     let mut line = String::new();
     stream.read_line(&mut line).await.unwrap();

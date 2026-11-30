@@ -30,6 +30,8 @@ const fixtureEphemeral = "synthetic-temporary-816"
 
 type setupFixtureOptions struct {
 	configure       func(*serviceConfig)
+	wrapListener    func(net.Listener) net.Listener
+	lifecycle       *Lifecycle
 	read            sourceReader
 	now             func() time.Time
 	timeout         time.Duration
@@ -100,6 +102,9 @@ func newSetupFixture(t *testing.T, options setupFixtureOptions) *setupFixture {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if options.wrapListener != nil {
+		ln = options.wrapListener(ln)
 	}
 	f := &setupFixture{
 		t: t, deadlines: make(chan time.Time, 16),
@@ -229,7 +234,7 @@ func newSetupFixture(t *testing.T, options setupFixtureOptions) *setupFixture {
 		base: transport, deadlines: f.deadlines, lateUpgrade: options.lateUpgrade,
 	}, now)
 	f.stop = sync.OnceFunc(startTestVoice(t, ctx, func(ctx context.Context) error {
-		cfg := personalRealtimeServiceConfig(f.setup.connect, nil)
+		cfg := f.setup.serviceConfig(nil, options.lifecycle)
 		if options.timeout > 0 {
 			cfg.setupTimeout = options.timeout
 		}
