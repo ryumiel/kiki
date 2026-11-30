@@ -346,17 +346,23 @@ impl ClientState {
         std::fs::create_dir_all(parent)
             .map_err(|_| denied("Cannot create endpoint configuration directory"))?;
         #[cfg(target_os = "ios")]
-        let protected = matches!(selected, Endpoint::ProtectedV3(..));
-        let persist_endpoint = || {
-            let pending = path.with_extension("pending");
-            std::fs::write(&pending, selected.label())
-                .and_then(|()| std::fs::rename(&pending, path))
-                .map_err(|_| {
-                    denied("Cannot save endpoint configuration; check application storage")
-                })
-        };
+        let persist_endpoint = !matches!(selected, Endpoint::ProtectedV3(..));
+        #[cfg(target_os = "ios")]
+        let defer_endpoint_commit = persist_endpoint
+            && owner.as_ref().is_some_and(|old| {
+                Endpoint::protected_address(&old.snapshot_source().lock().endpoint).is_some()
+            });
         #[cfg(any(windows, target_os = "macos"))]
-        persist_endpoint()?;
+        let (persist_endpoint, defer_endpoint_commit) = (true, false);
+        let pending = path.with_extension("pending");
+        let storage_error =
+            |_| denied("Cannot save endpoint configuration; check application storage");
+        if persist_endpoint {
+            std::fs::write(&pending, selected.label()).map_err(storage_error)?;
+            if !defer_endpoint_commit {
+                std::fs::rename(&pending, path).map_err(storage_error)?;
+            }
+        }
         if let Some(old) = &owner {
             #[cfg(any(windows, target_os = "macos"))]
             if let Some(selected) = recovery.and_then(|expected| expected.attachment.as_ref()) {
@@ -374,11 +380,10 @@ impl ClientState {
                 ));
             }
         }
-        // A protected worker can still save its address while retirement waits
-        // for authentication to finish. Save the legacy choice after that join.
-        #[cfg(target_os = "ios")]
-        if !protected {
-            persist_endpoint()?;
+        // Only an old protected worker can finish authentication and save a
+        // competing address. Commit the staged choice after that worker joins.
+        if defer_endpoint_commit {
+            std::fs::rename(&pending, path).map_err(storage_error)?;
         }
         let fresh = Self::with_inventory(
             selected.label(),
@@ -393,14 +398,12 @@ impl ClientState {
             }
             snapshot.input_ready = false;
             snapshot.output_ready = false;
-            let recovery = "Connecting; grant microphone and local network access if requested";
-            #[cfg(target_os = "ios")]
-            let recovery = if protected {
-                "Connecting to protected Rio; allow Local Network access if requested"
+            snapshot.recovery = if persist_endpoint {
+                "Connecting; grant microphone and local network access if requested"
             } else {
-                recovery
-            };
-            snapshot.recovery = recovery.into();
+                "Connecting to protected Rio; allow Local Network access if requested"
+            }
+            .into();
         }
         let snapshot = Arc::clone(&fresh.inner);
         snapshot.set_target(self.target_id(&selected));
@@ -1469,7 +1472,7 @@ mod tests {
         let protected = "tls+v3://127.0.0.1:7202";
         let state = ClientState::ready_fixture(protected.into(), false);
         let retired_path = path.clone();
-        let old = ClientTransport::protected_retiring_for_test(state.inner.clone(), move || {
+        let old = ClientTransport::retiring_for_test(state.inner.clone(), true, move || {
             // Model the final successful authentication write before the worker exits.
             std::fs::write(retired_path, protected).unwrap();
         });
@@ -1480,6 +1483,41 @@ mod tests {
         state.transport.lock().as_ref().unwrap().retire();
         assert_eq!(selected.endpoint, legacy);
         assert_eq!(std::fs::read_to_string(path).unwrap(), legacy);
+    }
+
+    #[cfg(target_os = "ios")]
+    #[test]
+    fn legacy_connect_keeps_the_current_worker_when_endpoint_storage_fails() {
+        for (old_endpoint, protected, failed_rename) in [
+            ("tcp://127.0.0.1:7202", false, false),
+            ("tcp://127.0.0.1:7202", false, true),
+            ("tls+v3://127.0.0.1:7202", true, false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("rio-endpoint.txt");
+            let obstruction = if failed_rename {
+                path.clone()
+            } else {
+                path.with_extension("pending")
+            };
+            std::fs::create_dir(obstruction).unwrap();
+            let state = ClientState::ready_fixture(old_endpoint.into(), false);
+            let old = Arc::new(ClientTransport::retiring_for_test(
+                state.inner.clone(),
+                protected,
+                || {},
+            ));
+            *state.transport.lock() = Some(old.clone());
+
+            let result = state.connect("tcp://127.0.0.1:1", &path, None);
+            let retired = old.stopped.load(std::sync::atomic::Ordering::Acquire);
+            old.retire();
+            assert_eq!(
+                result.unwrap_err().message,
+                "Cannot save endpoint configuration; check application storage"
+            );
+            assert!(!retired, "storage failure retired {old_endpoint}");
+        }
     }
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]

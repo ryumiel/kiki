@@ -314,13 +314,14 @@ impl ClientTransport {
         }
     }
     #[cfg(all(test, target_os = "ios"))]
-    pub(crate) fn protected_retiring_for_test(
+    pub(crate) fn retiring_for_test(
         snapshot: Arc<SnapshotSource>,
-        finish_authentication: impl FnOnce() + Send + 'static,
+        v3: bool,
+        finish: impl FnOnce() + Send + 'static,
     ) -> Self {
         let mut transport = Self::finished_for_test(snapshot);
         assert!(transport.join.get_mut().take().unwrap().join().unwrap());
-        transport.v3 = true;
+        transport.v3 = v3;
         transport.stopped.store(false, Ordering::Release);
         let running = transport.stopped.clone();
         *transport.join.get_mut() = Some(thread::spawn(move || {
@@ -332,7 +333,7 @@ impl ClientTransport {
                 running.load(Ordering::Acquire),
                 "test worker was not retired"
             );
-            finish_authentication();
+            finish();
             true
         }));
         transport
