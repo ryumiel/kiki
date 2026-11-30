@@ -37,14 +37,14 @@ func serveRealtime(ctx context.Context, ln net.Listener, connect realtimeConnect
 }
 
 func realtimeServiceConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func())) serviceConfig {
-	return realtimeConfig(connect, deadline, false)
+	return realtimeConfig(connect, deadline, false, false)
 }
 
 func grokServiceConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func())) serviceConfig {
-	return realtimeConfig(connect, deadline, true)
+	return realtimeConfig(connect, deadline, true, false)
 }
 
-func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func()), grok bool) serviceConfig {
+func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func()), grok, generalEndTool bool) serviceConfig {
 	return serviceConfig{
 		truncateAnyPart:  grok,
 		respondsOnCommit: grok,
@@ -63,6 +63,7 @@ func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, 
 			}
 			provider := newRealtimeProvider(conn)
 			provider.grok = grok
+			provider.generalEndTool = generalEndTool
 			return provider, nil
 		},
 	}
@@ -73,6 +74,7 @@ func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, 
 type realtimeProvider struct {
 	conn                *websocket.Conn
 	grok                bool
+	generalEndTool      bool
 	trainingInput       bool
 	beforeResultHistory func()
 
@@ -91,6 +93,7 @@ type realtimeCreate struct {
 	token    uint64
 	dcsFirst bool
 	followup bool
+	endTool  bool
 }
 
 func (c realtimeCreate) eventID() string {
@@ -159,6 +162,11 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		id := strconv.FormatUint(a.turn, 10)
 		metadata := object{"turn": id}
 		response := object{"metadata": metadata}
+		if p.generalEndTool && a.dcs == nil {
+			create.endTool = true
+			response["tools"] = []object{endConversationTool}
+			response["tool_choice"] = "auto"
+		}
 		if a.instructions != "" {
 			response["instructions"] = a.instructions
 		}
@@ -961,6 +969,9 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				if err := grokReply.decode(raw, h, grokItems, inputHistory.items, &fact); err != nil {
 					fact.kind = factInvalid
 				}
+				break
+			}
+			if create.endTool && h.Type == "response.done" && decodeEndConversationTerminal(raw, &fact) {
 				break
 			}
 			lateAudio := dcs && settlement.terminal

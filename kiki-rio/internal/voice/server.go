@@ -2550,7 +2550,7 @@ func (s *voiceService) onProvider(f providerFact) {
 	}
 	p := s.current
 	if g.retired || p != g.origin || p.epoch != g.epoch {
-		if f.kind == factTerminal || f.kind == factDCSTool {
+		if f.kind == factTerminal || f.kind == factDCSTool || f.kind == factEndConversation {
 			if g.part.item != "" && g.part != f.part && (!f.cancelled || f.part.item != "") {
 				s.lose()
 			} else {
@@ -2565,6 +2565,16 @@ func (s *voiceService) onProvider(f providerFact) {
 		return
 	}
 	switch f.kind {
+	case factEndConversation:
+		if g.terminal || g.part.item != "" {
+			return
+		}
+		err := s.revoke(p, true)
+		s.end()
+		p.resetMedia()
+		if err != nil || p.status("operation_ended") != nil {
+			s.detach(p)
+		}
 	case factDCSObservationWithdrawn:
 		s.withdrawDCSOutput(p)
 	case factPCM:

@@ -22,9 +22,15 @@ const (
 	personalRate          = 24000
 )
 
-const generalInstructions = `You are Kiki, a general conversation companion.
-Keep responses brief and use English for push-to-talk conversation.
+const generalRole = `You are Kiki, a general conversation companion.
+Keep responses brief and use English for push-to-talk conversation.`
+
+const generalInstructions = generalRole + `
 You have no action tools or access to live cockpit state.
+Do not claim to perform external actions or access live systems.`
+
+const personalInstructions = generalRole + `
+You cannot act on external systems or access live cockpit state.
 Do not claim to perform external actions or access live systems.`
 
 var errPersonalSetup = errors.New("openai personal setup failed")
@@ -47,12 +53,16 @@ func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, route *D
 	transport := personalHTTPTransport()
 	defer transport.CloseIdleConnections()
 	setup := newPersonalSetup(authPath, readPlatformPersonalSource, transport, time.Now)
-	config := realtimeServiceConfig(setup.connect, nil)
+	return serveVoice(ctx, ln, personalRealtimeServiceConfig(setup.connect, route))
+}
+
+func personalRealtimeServiceConfig(connect realtimeConnect, route *DCSRoute) serviceConfig {
+	config := realtimeConfig(connect, nil, false, route == nil)
 	if route != nil {
 		config.mode = "dcs"
 		config.dcs = route
 	}
-	return serveVoice(ctx, ln, config)
+	return config
 }
 
 func personalHTTPTransport() *http.Transport {
@@ -184,7 +194,10 @@ type personalSessionConfig struct {
 }
 
 func standaloneInstructions(prompts object) string {
-	instructions := generalInstructions
+	return withPersonalPreferences(generalInstructions, prompts)
+}
+
+func withPersonalPreferences(instructions string, prompts object) string {
 	if profile, _ := prompts["user_profile"].(string); profile != "" {
 		instructions += "\n\nUser profile:\n" + profile
 	}
@@ -196,7 +209,7 @@ func standaloneInstructions(prompts object) string {
 
 func expectedPersonalSession(prompts object) personalSessionConfig {
 	cfg := personalSessionConfig{
-		Type: "realtime", Model: personalModel, Instructions: standaloneInstructions(prompts),
+		Type: "realtime", Model: personalModel, Instructions: withPersonalPreferences(personalInstructions, prompts),
 		Tools: []json.RawMessage{},
 	}
 	format := personalAudioFormat{Type: "audio/pcm", Rate: personalRate}

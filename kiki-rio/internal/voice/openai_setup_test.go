@@ -228,7 +228,7 @@ func newSetupFixture(t *testing.T, options setupFixtureOptions) *setupFixture {
 		base: transport, deadlines: f.deadlines, lateUpgrade: options.lateUpgrade,
 	}, now)
 	f.stop = sync.OnceFunc(startTestVoice(t, ctx, func(ctx context.Context) error {
-		cfg := realtimeServiceConfig(f.setup.connect, nil)
+		cfg := personalRealtimeServiceConfig(f.setup.connect, nil)
 		if options.timeout > 0 {
 			cfg.setupTimeout = options.timeout
 		}
@@ -266,7 +266,7 @@ func (f *setupFixture) confirm(prompts object) {
 func fixtureGeneralSession(prompts object) object {
 	text := "You are Kiki, a general conversation companion.\n" +
 		"Keep responses brief and use English for push-to-talk conversation.\n" +
-		"You have no action tools or access to live cockpit state.\n" +
+		"You cannot act on external systems or access live cockpit state.\n" +
 		"Do not claim to perform external actions or access live systems."
 	if value, ok := prompts["user_profile"].(string); ok && value != "" {
 		text = fmt.Sprintf("%s\n\nUser profile:\n%s", text, value)
