@@ -22,6 +22,11 @@ var endConversationTool = object{
 }
 
 func decodeEndConversationTerminal(raw []byte, f *providerFact) bool {
+	// Check General terminals before classification. A duplicate field
+	// could hide the End call and route ambiguous evidence to media handling.
+	if !endConversationIdentityIsUnambiguous(raw, f.response) {
+		return true
+	}
 	var event struct {
 		Response struct {
 			Status string `json:"status"`
@@ -50,11 +55,6 @@ func decodeEndConversationTerminal(raw []byte, f *providerFact) bool {
 	}
 	if callIndex < 0 {
 		return false
-	}
-	// Consume an ambiguous End terminal without emitting an authority or
-	// media fact. The reader can still settle the turn from a later terminal.
-	if !endConversationIdentityIsUnambiguous(raw, f.response) {
-		return true
 	}
 	seenIDs := make(map[string]struct{}, len(event.Response.Output))
 	for _, item := range event.Response.Output {

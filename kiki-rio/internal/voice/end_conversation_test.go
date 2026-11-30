@@ -100,10 +100,16 @@ func ambiguousEndTerminals(t *testing.T, responseID string) []ambiguousEndTermin
 	if err != nil {
 		t.Fatal(err)
 	}
+	audio := responseTerminal(responseID)["response"].(object)["output"]
+	ordinaryOutput, err := json.Marshal(audio)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return []ambiguousEndTerminal{
 		{"repeated response member", []byte(fmt.Sprintf(`{"type":"response.done","response":%s,"response":%s}`, response, response))},
 		{"repeated response identifier", []byte(fmt.Sprintf(`{"type":"response.done","response":{"ID":%q,%s}`, responseID, response[1:]))},
 		{"shared call and audio item identifier", collision},
+		{"repeated output before media fallback", []byte(fmt.Sprintf(`{"type":"response.done","response":{"id":%q,"status":"completed","output":%s,"output":%s}}`, responseID, ordinaryOutput, ordinaryOutput))},
 	}
 }
 
