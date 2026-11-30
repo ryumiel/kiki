@@ -335,6 +335,13 @@ mod tests {
     #[test]
     fn unsupported_direct_intents_report_failure() {
         let capture = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let capture =
+            if capture.local_addr().unwrap().port() == kiki_dcs::vaicom::VAICOM_DEFAULT_PORT {
+                // Hold the first socket until another port has been assigned.
+                UdpSocket::bind("127.0.0.1:0").unwrap()
+            } else {
+                capture
+            };
         capture.set_nonblocking(true).unwrap();
         let target = capture.local_addr().unwrap().to_string();
         let catalog =
@@ -379,7 +386,7 @@ mod tests {
         assert!(target.ip().is_loopback());
         assert_ne!(target.port(), kiki_dcs::vaicom::VAICOM_DEFAULT_PORT);
         let args = Args::parse_from(["vaicom-live-test", "--send-intent", &intent]);
-        let status = run(args, Some(target));
-        std::process::exit(i32::from(status != ExitCode::SUCCESS));
+        assert_eq!(run(args, Some(target)), ExitCode::from(1));
+        std::process::exit(1);
     }
 }
