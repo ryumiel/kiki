@@ -1,7 +1,8 @@
 # Kiki Rio
 
-The standalone Go v3 service listens on a loopback IP and accepts one active
-client. Omit `-provider` to use the CLI's deterministic development and
+The standalone Go v3 service accepts one active client and listens on loopback
+by default. The [protected deterministic profile](#protected-deterministic-rio)
+can add an explicit LAN listener. Omit `-provider` to use the CLI's deterministic development and
 verification provider. It needs no credentials and returns fixed PCM for each
 completed General Conversation input. Select a live provider explicitly.
 Use the configured DCS route for Core flight observations and actions.
@@ -130,6 +131,13 @@ one pairing and disconnect that installation. An unavailable or unknown
 installation makes the command fail. See the
 [local lifecycle contract](../docs/ipc/rio-local-lifecycle.md#list-or-revoke-a-paired-installation)
 for reply and storage failure behavior.
+
+Use `kiki-rio lan-enable <private-ip:port>` to expose that protected service on
+an explicit LAN address. `kiki-rio lan-status` reports the bound address.
+Use it with the one-time code from `kiki-rio pair-code` when enrolling from
+another device. LAN is off on a fresh profile. `kiki-rio lan-disable` disconnects
+LAN clients and preserves their pairings. See the
+[local lifecycle guide](../docs/ipc/rio-local-lifecycle.md#manage-protected-lan-access).
 
 Rio uses the named profile's persistent key on restart. Windows protects keys
 and client credentials with current-user DPAPI. macOS uses the current user's

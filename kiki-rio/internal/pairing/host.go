@@ -26,13 +26,14 @@ const (
 
 // Host owns the pairing DB and identity for one managed Rio profile.
 type Host struct {
-	mu          sync.Mutex
-	store       *store
-	db          *bolt.DB
-	path        string
-	pin         [32]byte
-	tls         *tls.Config
-	connections map[string]map[*installationConn]struct{}
+	mu              sync.Mutex
+	store           *store
+	db              *bolt.DB
+	path            string
+	pin             [32]byte
+	tls             *tls.Config
+	connections     map[string]map[*installationConn]struct{}
+	lanWriteUnknown bool
 }
 
 func OpenHost(profile Profile) (*Host, error) {
@@ -159,7 +160,7 @@ func (h *Host) available() bool {
 	if h.db == nil {
 		return false
 	}
-	if h.store.pending == nil {
+	if h.store.pending == nil && !h.lanWriteUnknown {
 		return true
 	}
 	if err := h.db.Close(); err != nil {
@@ -180,6 +181,7 @@ func (h *Host) available() bool {
 		return false
 	}
 	h.db = db
+	h.lanWriteUnknown = false
 	return true
 }
 
@@ -250,7 +252,7 @@ type protectedListener struct {
 
 // Protect presents one versioned pairing stream before handing authenticated
 // reconnects to the existing managed voice listener.
-func (h *Host) Protect(listener net.Listener, ready func(func() string) string) net.Listener {
+func (h *Host) Protect(listener net.Listener, ready func(func() string) string) *protectedListener {
 	return &protectedListener{Listener: listener, host: h, ready: ready}
 }
 
@@ -328,6 +330,7 @@ func (l *protectedListener) authenticate(conn net.Conn) net.Conn {
 		bufferedConn: bufferedConn{Conn: protected, reader: reader, transport: conn},
 		host:         l.host,
 		id:           req.ID,
+		listener:     l,
 	}
 	status := l.ready(func() string { return l.host.admit(req, client) })
 	if writePairFrame(client, result{Type: req.Type, Status: status}) != nil || status != "ok" || req.Type != "reconnect" {

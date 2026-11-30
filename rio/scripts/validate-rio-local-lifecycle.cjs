@@ -109,6 +109,28 @@ function validateRioLocalLifecycleContract(ajv) {
     assert.ok(!client({ ...revoke, [key]: "unexpected" }));
   }
 
+  const lanStatus = { type: "lanstatus", version: 1, instance };
+  const lanDisable = { ...lanStatus, type: "landisable" };
+  const address = "192.168.77.2:17323";
+  const lanEnable = { ...lanStatus, type: "lanenable", address };
+  for (const frame of [lanStatus, lanDisable, lanEnable]) {
+    assert.ok(client(frame) && !service(frame));
+    const unavailable = { ...frame, result: "unavailable" };
+    delete unavailable.address;
+    assert.ok(service(unavailable) && !client(unavailable));
+  }
+  assert.ok(service({ ...lanStatus, result: "enabled", address }));
+  assert.ok(service({ ...lanEnable, result: "enabled" }));
+  assert.ok(service({ ...lanDisable, result: "disabled" }));
+  assert.ok(!client({ ...lanStatus, address }));
+  assert.ok(!client({ ...lanDisable, address }));
+  assert.ok(!client({ ...lanStatus, type: "lanenable" }));
+  assert.ok(!service({ ...lanDisable, result: "enabled", address }));
+  assert.ok(!service({ ...lanStatus, result: "enabled" }));
+  assert.ok(!service({ ...lanStatus, result: "disabled", address }));
+  assert.ok(!service({ ...lanStatus, result: "unavailable", address }));
+  assert.ok(!service({ ...lanStatus, type: "lanenable", result: "disabled" }));
+
   ajv.addSchema(pairing);
   const request = ajv.getSchema(`${pairing.$id}#/$defs/client-to-rio`);
   const result = ajv.getSchema(`${pairing.$id}#/$defs/rio-to-client`);
