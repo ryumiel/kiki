@@ -204,6 +204,29 @@ impl FrontendPreferences {
         storage.replace(&bytes).map_err(|_| unavailable)
     }
 
+    fn read_conversation_prompts(paths: &AppPaths) -> Result<ConversationPrompts, &'static str> {
+        let bytes = ExclusiveConfigurationRoot::read_frontend_preferences(&paths.root)
+            .map_err(|_| "Could not read prompts")?;
+        let prompts = decode(bytes.as_deref())?.conversation_prompts;
+        prompts.validate()?;
+        Ok(prompts)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn prompt_source(&self) -> crate::client_transport::PromptSource {
+        use crate::client::ConversationMode;
+
+        let paths = self.paths.clone();
+        Arc::new(move |mode| {
+            let mode = match mode {
+                ConversationMode::General => "general",
+                ConversationMode::Dcs => "dcs",
+                ConversationMode::Training => return None,
+            };
+            Self::read_conversation_prompts(&paths).ok()?.snapshot(mode)
+        })
+    }
+
     pub(crate) fn conversation_prompts(
         &self,
         session: Uuid,
@@ -213,11 +236,7 @@ impl FrontendPreferences {
         current.settings_target(session)?;
 
         let Some(prompts) = update else {
-            let bytes = ExclusiveConfigurationRoot::read_frontend_preferences(&self.paths.root)
-                .map_err(|_| "Could not read prompts")?;
-            let prompts = decode(bytes.as_deref())?.conversation_prompts;
-            prompts.validate()?;
-            return Ok(prompts);
+            return Self::read_conversation_prompts(&self.paths);
         };
 
         prompts.validate()?;

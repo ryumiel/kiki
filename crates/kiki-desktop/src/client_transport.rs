@@ -172,10 +172,13 @@ pub(crate) struct ClientTransport {
     owned: Arc<Mutex<OwnedEffects>>,
 }
 
+pub(crate) type PromptSource = Arc<dyn Fn(ConversationMode) -> Option<Value> + Send + Sync>;
+
 impl ClientTransport {
     pub(crate) fn try_spawn(
         path: impl Into<Endpoint>,
         snapshot: Arc<SnapshotSource>,
+        prompt_source: Option<PromptSource>,
     ) -> std::io::Result<Self> {
         let path = path.into();
         let v3 = path.is_v3();
@@ -195,6 +198,7 @@ impl ClientTransport {
             .spawn(move || {
                 let mut worker = Worker::new(path, snapshot, rx, end_rx, end, stop);
                 worker.owned = worker_owned;
+                worker.prompt_source = prompt_source;
                 run_owned(&mut worker, &failure, || loop {
                     thread::park();
                 })
@@ -213,7 +217,7 @@ impl ClientTransport {
     }
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn spawn(path: impl Into<Endpoint>, snapshot: Arc<SnapshotSource>) -> Self {
-        Self::try_spawn(path, snapshot).expect("native client worker")
+        Self::try_spawn(path, snapshot, None).expect("native client worker")
     }
     #[cfg(test)]
     pub(crate) fn finished_for_test(snapshot: Arc<SnapshotSource>) -> Self {
@@ -515,6 +519,7 @@ struct Worker {
     media: Option<DeviceMedia>,
     hello: bool,
     mode: Option<ConversationMode>,
+    prompt_source: Option<PromptSource>,
     ready_sent: bool,
     readiness_request: Option<i32>,
     last_received: Instant,
@@ -610,6 +615,7 @@ impl Worker {
             media: None,
             hello: false,
             mode: None,
+            prompt_source: None,
             ready_sent: false,
             readiness_request: None,
             last_received: now,
@@ -1159,7 +1165,18 @@ impl Worker {
                 }
                 self.end_fenced = false;
                 self.end_completed = false;
-                let _ = self.issue("start", json!({}), Some(reply));
+                let prompts = if self.endpoint.is_v3() {
+                    self.mode
+                        .filter(|mode| {
+                            matches!(mode, ConversationMode::General | ConversationMode::Dcs)
+                        })
+                        .and_then(|mode| self.prompt_source.as_ref()?(mode))
+                } else {
+                    None
+                };
+                let fields =
+                    prompts.map_or_else(|| json!({}), |prompts| json!({"prompts": prompts}));
+                let _ = self.issue("start", fields, Some(reply));
             }
             Command::Ptt(pressed, reply) => {
                 if self.endpoint.is_v3() {
@@ -3767,6 +3784,78 @@ mod tests {
     }
 
     #[test]
+    fn v3_start_snapshots_prompts_for_general_and_dcs_only() {
+        let address = "127.0.0.1:7202".parse().unwrap();
+        for mode in [
+            ConversationMode::General,
+            ConversationMode::Dcs,
+            ConversationMode::Training,
+        ] {
+            let (_tx, rx) = mpsc::sync_channel(1);
+            let (_end_tx, end_rx) = mpsc::sync_channel(1);
+            let mut worker = Worker::new(
+                Endpoint::TcpV3(address),
+                snapshot(Path::new("prompt-fixture")),
+                rx,
+                end_rx,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            let saved = Arc::new(Mutex::new("initial"));
+            let reads = Arc::new(AtomicU64::new(0));
+            let (source, calls) = (saved.clone(), reads.clone());
+            worker.prompt_source = Some(Arc::new(move |mode| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Some(json!({"user_profile":format!("{mode:?} {}", *source.lock())}))
+            }));
+            worker.mode = Some(mode);
+            worker.hello = true;
+            worker.ready_sent = true;
+            let (reply, _) = oneshot::channel();
+            worker.command(Command::Start(reply));
+            assert!(worker.writer.is_empty());
+            assert_eq!(reads.load(Ordering::Relaxed), 0);
+
+            worker.v3.status_seen = true;
+            let (reply, _) = oneshot::channel();
+            worker.command(Command::Start(reply));
+            let first: Value = serde_json::from_slice(&worker.writer[0].bytes).unwrap();
+            *saved.lock() = "replacement";
+            let (reply, _) = oneshot::channel();
+            worker.command(Command::Start(reply));
+            assert_eq!(worker.writer.len(), 1);
+
+            worker.pending.clear();
+            worker.operation = Some(OP.into());
+            let (reply, _) = oneshot::channel();
+            worker.command(Command::Start(reply));
+            assert_eq!(worker.writer.len(), 1);
+            worker.operation = None;
+
+            let (reply, _) = oneshot::channel();
+            worker.command(Command::Start(reply));
+            let second: Value = serde_json::from_slice(&worker.writer[1].bytes).unwrap();
+            assert_eq!(first["type"], "start");
+            assert_eq!(second["type"], "start");
+            if mode == ConversationMode::Training {
+                assert!(first.get("prompts").is_none());
+                assert!(second.get("prompts").is_none());
+                assert_eq!(reads.load(Ordering::Relaxed), 0);
+            } else {
+                assert_eq!(
+                    first["prompts"]["user_profile"],
+                    format!("{mode:?} initial")
+                );
+                assert_eq!(
+                    second["prompts"]["user_profile"],
+                    format!("{mode:?} replacement")
+                );
+                assert_eq!(reads.load(Ordering::Relaxed), 2);
+            }
+        }
+    }
+
+    #[test]
     fn v3_loopback_recovers_mode_media_and_cursor_then_detaches_without_end() {
         let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         for mode in ["general", "dcs", "training"] {
@@ -3775,7 +3864,17 @@ mod tests {
             let state = snapshot(Path::new("tcp-v3-fixture"));
             state.lock().input_ready = false;
             state.lock().output_ready = false;
-            let transport = ClientTransport::spawn(Endpoint::TcpV3(address), Arc::clone(&state));
+            let reads = Arc::new(AtomicU64::new(0));
+            let calls = reads.clone();
+            let transport = ClientTransport::try_spawn(
+                Endpoint::TcpV3(address),
+                Arc::clone(&state),
+                Some(Arc::new(move |_| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    Some(json!({"user_profile": "Explicit Frontend start"}))
+                })),
+            )
+            .unwrap();
             let (socket, _) = listener.accept().unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(3)))
@@ -3810,6 +3909,7 @@ mod tests {
                 thread::sleep(TICK);
             }
             assert!(state.lock().operation_active);
+            assert_eq!(reads.load(Ordering::Relaxed), 0);
             assert_eq!(state.lock().core_ready, mode == "dcs");
             let next_utterance = if mode == "general" {
                 // Match the unsolicited status from Go Rio's spoken End.
@@ -3831,6 +3931,11 @@ mod tests {
                 let (start, reply) = oneshot::channel();
                 transport.send(Command::Start(start)).unwrap();
                 let request = read(&mut peer, "start");
+                assert_eq!(
+                    request["prompts"],
+                    json!({"user_profile": "Explicit Frontend start"})
+                );
+                assert_eq!(reads.load(Ordering::Relaxed), 1);
                 send(
                     &mut peer,
                     json!({"type":"reply","request_id":request["request_id"],

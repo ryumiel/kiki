@@ -33,6 +33,16 @@ impl ConversationPrompts {
         Ok(())
     }
 
+    pub fn snapshot(&self, mode: &str) -> Option<serde_json::Value> {
+        let pair = match mode {
+            "general" => &self.general,
+            "dcs" => &self.dcs,
+            _ => return None,
+        };
+        (!pair.user_profile.is_empty() || !pair.ai_persona.is_empty())
+            .then(|| serde_json::json!(pair))
+    }
+
     fn fields(&self) -> [&str; 4] {
         [
             &self.general.user_profile,
@@ -46,6 +56,23 @@ impl ConversationPrompts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conversation_prompts_snapshot_uses_only_the_bound_mode() {
+        let mut prompts = ConversationPrompts::default();
+        assert!(prompts.snapshot("general").is_none());
+        prompts.general.user_profile = "General profile".into();
+        prompts.dcs.ai_persona = "Cockpit persona".into();
+        assert_eq!(
+            prompts.snapshot("general").unwrap(),
+            serde_json::json!({"user_profile":"General profile","ai_persona":""})
+        );
+        assert_eq!(
+            prompts.snapshot("dcs").unwrap(),
+            serde_json::json!({"user_profile":"","ai_persona":"Cockpit persona"})
+        );
+        assert!(prompts.snapshot("training").is_none());
+    }
 
     #[test]
     fn conversation_prompts_measure_each_field_in_utf8_bytes() {

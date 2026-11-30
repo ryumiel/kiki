@@ -292,6 +292,10 @@ impl Fixture {
     }
 
     async fn read_media_ready(&self) -> (Framed, Value) {
+        self.read_media_ready_for_mode("general").await
+    }
+
+    async fn read_media_ready_for_mode(&self, mode: &str) -> (Framed, Value) {
         let (socket, _) = timeout(WAIT, self.listener.accept())
             .await
             .unwrap()
@@ -301,7 +305,7 @@ impl Fixture {
         send(
             &mut peer,
             json!({"type":"hello_reply","request_id":hello["request_id"],
-            "version":3,"result":"ok","mode":"general","reason":"version_accepted"}),
+            "version":3,"result":"ok","mode":mode,"reason":"version_accepted"}),
         )
         .await;
         let ready = next(&mut peer).await;
@@ -1627,6 +1631,117 @@ async fn guarded_integration_settles_end_and_replaces_the_peer() {
         timeout(WAIT, promoted.read()).await.unwrap().is_err(),
         "ordinary quit must detach without another End"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_snapshots_current_dcs_prompts_for_each_spoken_start() {
+    use kiki_core::conversation_prompts::ConversationPrompts;
+    use kiki_speech::RecognitionOutcome;
+
+    let backend = IntentReturningBackend::new(RecognitionOutcome::Intent {
+        id: "start conversation".into(),
+        confidence: 1.0,
+        raw_text: "start conversation".into(),
+    });
+    let mut fixture = Fixture::start_with_backend(Box::new(backend)).await;
+    let mut saved = ConversationPrompts::default();
+    saved.general.user_profile = "Other mode".into();
+    saved.dcs.user_profile = "Cockpit first".into();
+    saved.dcs.ai_persona = "Synthetic persona".into();
+    let mut saved = fixture
+        .host
+        .configuration
+        .conversation_prompts(Some(saved))
+        .unwrap();
+
+    let (mut peer, ready) = fixture.read_media_ready_for_mode("dcs").await;
+    fixture.ack_media_ready(&mut peer, ready, &[]).await;
+    let mut idle = status_frame(None, 1, "dcs_prompt_idle");
+    idle["mode"] = json!("dcs");
+    idle["core"] = json!("ready");
+    send(&mut peer, idle).await;
+    fixture
+        .observe(|value| value["reason"] == "dcs_prompt_idle")
+        .await;
+    quiet(&mut peer).await;
+    let wiring = fixture.app.wiring().unwrap();
+    let mut pcm = wiring
+        .audio_capture
+        .start_with_direct_test_callback()
+        .unwrap();
+    let handler = &wiring.ptt_handler;
+    let tx4 = bind_direct_tx4(handler);
+    let mut speak_start = || {
+        handler.on_joystick_button_down(&tx4).unwrap();
+        pcm(&[0.25; 4_800]);
+        handler.on_joystick_button_up(&tx4);
+        pcm(&[]);
+    };
+
+    speak_start();
+    let first = next(&mut peer).await;
+    assert_eq!(first["type"], "start");
+    assert_eq!(
+        first["prompts"],
+        json!({"user_profile":"Cockpit first","ai_persona":"Synthetic persona"})
+    );
+    send(
+        &mut peer,
+        json!({"type":"reply","request_id":first["request_id"],"result":"ok",
+        "operation_id":A,"reason":"operation_started"}),
+    )
+    .await;
+    let mut active = status_frame(Some(A), 1, "dcs_prompt_active");
+    active["mode"] = json!("dcs");
+    active["core"] = json!("ready");
+    send(&mut peer, active).await;
+    fixture
+        .observe(|value| value["reason"] == "dcs_prompt_active")
+        .await;
+
+    saved.dcs.user_profile = "Cockpit replacement".into();
+    fixture
+        .host
+        .configuration
+        .conversation_prompts(Some(saved))
+        .unwrap();
+    quiet(&mut peer).await;
+
+    fixture.reopen().await;
+    drop(peer);
+    let (mut peer, ready) = fixture.read_media_ready_for_mode("dcs").await;
+    fixture.ack_media_ready(&mut peer, ready, &[]).await;
+    let mut active = status_frame(Some(A), 1, "dcs_prompt_reattached");
+    active["mode"] = json!("dcs");
+    active["core"] = json!("ready");
+    send(&mut peer, active).await;
+    fixture
+        .observe(|value| value["reason"] == "dcs_prompt_reattached")
+        .await;
+    quiet(&mut peer).await;
+
+    fixture.commands.send(DirectTestCommand::End).await.unwrap();
+    let end = next(&mut peer).await;
+    assert_eq!(end["type"], "end");
+    assert_eq!(end["operation_id"], A);
+    let mut idle = status_frame(None, 1, "dcs_prompt_ended");
+    idle["mode"] = json!("dcs");
+    idle["core"] = json!("ready");
+    send(&mut peer, idle).await;
+    fixture
+        .observe(|value| value["reason"] == "dcs_prompt_ended")
+        .await;
+
+    speak_start();
+    let second = next(&mut peer).await;
+    assert_eq!(second["type"], "start");
+    assert_eq!(
+        second["prompts"],
+        json!({"user_profile":"Cockpit replacement","ai_persona":"Synthetic persona"})
+    );
+    quiet(&mut peer).await;
+    drop(wiring);
+    fixture.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

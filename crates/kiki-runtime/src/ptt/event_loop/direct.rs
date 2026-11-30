@@ -42,6 +42,7 @@ pub(crate) struct DirectDesktopInput {
     pub(crate) admission: Arc<DesktopAdmission>,
     pub(crate) capture: Arc<AudioCapture>,
     pub(crate) local_start: Option<LocalStartRecognizer>,
+    pub(crate) configuration: Arc<crate::configuration::ConfigurationOwner>,
     pub(crate) fallback: Option<mpsc::Receiver<FallbackRequest>>,
     pub(crate) lifecycle: Option<LifecycleInbox>,
     #[cfg(test)]
@@ -699,7 +700,15 @@ async fn run_selected(
                     if let Some(peer) = peer.as_mut().filter(|peer| {
                         peer.attachment.generation() == generation && peer.accepts_idle_epoch(epoch)
                     }) {
-                        ctx.ptt_handler.publish_local_start(epoch, || peer.attachment.start());
+                        let prompts = if matches!(peer.mode.as_str(), "general" | "dcs") {
+                            input.configuration.conversation_prompts(None)
+                                .ok().and_then(|prompts| prompts.snapshot(&peer.mode))
+                        } else {
+                            None
+                        };
+                        ctx.ptt_handler.publish_local_start(epoch, || {
+                            peer.attachment.start_with_prompts(prompts);
+                        });
                     }
                 }
                 #[cfg(test)]
@@ -1104,6 +1113,7 @@ struct Peer {
     socket: Framed,
     instance: Option<String>,
     attachment: Attachment,
+    mode: String,
     lease: Option<Lease>,
     capture: Option<Capture>,
     partial: Option<PartialWrite>,
@@ -1359,6 +1369,7 @@ impl Peer {
             socket,
             instance,
             attachment: Attachment::after_handshake(generation),
+            mode: reply["mode"].as_str().unwrap_or_default().to_owned(),
             lease: None,
             capture: None,
             partial: None,

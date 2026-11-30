@@ -3,6 +3,7 @@ package voice
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -10,13 +11,17 @@ import (
 func TestDCSGrokToolContinuation(t *testing.T) {
 	var requests atomic.Int32
 	core := newLifecycleFixture(t, &requests)
-	f := newGrokFixture(t, func(cfg *serviceConfig) {
+	instructions := generalInstructions + "\n\nUser profile:\nSynthetic cockpit profile" +
+		"\n\nAI persona:\nSynthetic cockpit persona"
+	f := newGrokFixtureWithInstructions(t, instructions, func(cfg *serviceConfig) {
 		cfg.mode, cfg.dcs = "dcs", core.route
 		permitFixtureDCSActions(cfg)
 	}, nil)
 	p := realPeer(t, f.ln)
 	readyPeer(p, nil)
-	p.send(object{"type": "start", "request_id": 3})
+	p.send(object{"type": "start", "request_id": 3, "prompts": object{
+		"user_profile": "Synthetic cockpit profile", "ai_persona": "Synthetic cockpit persona",
+	}})
 	op := p.reply(3)["operation_id"]
 	p.read("status")
 	f.watch(f.peers)
@@ -32,6 +37,11 @@ func TestDCSGrokToolContinuation(t *testing.T) {
 		sendTurn(p, op, request, index+1, input)
 		f.wsCommand("input_audio_buffer.append")
 		update := f.wsCommand("session.update")["session"].(object)
+		instructions, _ := update["instructions"].(string)
+		if !strings.Contains(instructions, "Synthetic cockpit profile") ||
+			!strings.Contains(instructions, "Synthetic cockpit persona") {
+			t.Fatal("cockpit preferences missing from Grok instructions")
+		}
 		var names []string
 		for _, tool := range update["tools"].([]any) {
 			names = append(names, tool.(object)["name"].(string))
