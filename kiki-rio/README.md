@@ -53,39 +53,46 @@ root:
 npm exec --prefix desktop -- tauri build
 ```
 
-On Apple Silicon macOS, the optional Rio sidecar configuration uses the native
-Rust toolchain and the Apple SDK with cgo enabled.
+On macOS, use the native Rust and Go toolchains and the Apple SDK. The package
+command builds the native Go executable with cgo and includes it at
+`Kiki.app/Contents/MacOS/kiki-rio`.
 
 ```sh
-(
-  cd kiki-rio && mkdir -p target/tauri &&
-    CGO_ENABLED=1 go build -o "target/tauri/kiki-rio-aarch64-apple-darwin" ./cmd/kiki-rio
-) && node desktop/node_modules/@tauri-apps/cli/tauri.js build --target aarch64-apple-darwin --config crates/kiki-desktop/tauri.rio-sidecar.conf.json
+npm --prefix desktop run package:macos
 ```
+
+For a local debug app bundle that skips distribution signing, pass
+`-- --debug --bundles app --no-sign`.
+
+For macOS Frontend voice over v3, use the
+[loopback v3 setup](../docs/ipc/remote-client.md#run-v3-on-one-mac). Connect /
+Recover uses the selected v3 address again after a connection failure.
 
 ### Windows Integration foreground selection
 
-When `kiki-rio.exe` is installed beside Windows Integration, the existing Rio
-controls default to the supervisor-owned Go DCS route after confirming that
-there is no managed Rio service. Integration keeps an existing verified
-managed connection and reports verification errors on that route. Provider
-setup begins on explicit conversation Start.
+The Windows integration candidate reuses a verified managed v3 connection.
+After confirming that managed Rio is absent, Integration selects the
+supervisor-owned Go DCS route. It reports managed verification errors, a
+missing Go executable, and foreground startup failures on the respective
+route. Provider setup begins on explicit conversation Start.
 
-Development builds without a sibling executable retain the existing selection.
-Use `KIKI_RIO_SUPERVISOR=v2`
-when launching Integration to restore the existing selection with a sidecar
-installed. Use `KIKI_RIO_SUPERVISOR=v3` to explicitly select the Go foreground
-route, including from a development checkout. The iPhone's
-[TCP v2 host setup](../docs/ipc/remote-client.md) is independent of this setting.
+The foreground route looks for `kiki-rio.exe` beside Integration, then for
+`kiki-rio/kiki-rio.exe` in the development checkout. Set
+`KIKI_RIO_SUPERVISOR=v3` to select the foreground route directly.
+The iPhone's [TCP v2 host setup](../docs/ipc/remote-client.md) is independent
+of this setting.
 
 ### Check macOS foreground socket ownership
 
-Build the macOS executable above, then run the focused proof from the repository
-root. It uses isolated Rio child processes on ephemeral IPv4 and IPv6 loopback
-ports. No provider credentials or managed Rio service are required.
+Run the focused proof from the repository root with a native standalone
+executable. The fixture uses isolated Rio child processes on ephemeral IPv4
+and IPv6 loopback ports. No provider credentials or managed Rio service are
+required.
 
 ```sh
-KIKI_TEST_MACOS_FOREGROUND_RIO="$PWD/kiki-rio/target/tauri/kiki-rio-aarch64-apple-darwin" \
+mkdir -p kiki-rio/target/macos-proof
+CGO_ENABLED=1 go -C kiki-rio build -o target/macos-proof/kiki-rio ./cmd/kiki-rio
+KIKI_TEST_MACOS_FOREGROUND_RIO="$PWD/kiki-rio/target/macos-proof/kiki-rio" \
   cargo test --locked -p kiki-runtime --no-default-features --lib \
   supervisor::process::foreground_output::macos:: -- --ignored
 ```

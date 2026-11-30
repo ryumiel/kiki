@@ -13,6 +13,11 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 - Shared runtime services for desktop and headless live under `crates/kiki-runtime/`.
 - Desktop-to-Rio audio transport is documented in [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md).
 
+## Package the macOS app
+
+Use the [Rio packaging command](../kiki-rio/README.md#package-rio-alongside-the-desktop-app)
+to include the native Go sidecar in `Kiki.app`.
+
 ## Local Rio in Windows Integration
 
 Use the window's **Integration** menu or the Integration tray icon menu. Select
