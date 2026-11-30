@@ -521,7 +521,7 @@ mod macos {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         manager
-            .spawn_owned_child(command, true, None, false)
+            .spawn_owned_child(command, true, None, false, None)
             .unwrap();
         let stdout = manager
             .rio_process
