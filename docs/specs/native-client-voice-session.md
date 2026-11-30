@@ -28,7 +28,7 @@ Existing Windows/local/Grok behavior remains governed by its current owners.
 
 [General voice chat](general-voice-chat.md) owns the separately qualified
 DCS-free conversation configuration. It reuses the shared native lifecycle
-while replacing Core-dependent readiness and excluding action tools; the
+while replacing Core-dependent readiness and excluding domain action tools. The
 qualification recorded here does not qualify that configuration.
 
 An **attachment** is an authenticated client connection. A **voice operation** begins

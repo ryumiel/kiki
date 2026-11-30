@@ -1,13 +1,16 @@
 package voice
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"slices"
+)
 
 const endConversationToolName = "end_conversation"
 
 var endConversationTool = object{
 	"type":        "function",
 	"name":        endConversationToolName,
-	"description": "End the current Rio conversation when the speaker explicitly asks to end it, such as saying 'end conversation'. Use this tool as the only output for that turn. Do not call for quoted, hypothetical, or ambiguous speech.",
+	"description": "End the current Rio conversation when the speaker explicitly asks to end it, such as saying 'end conversation'. Do not call for quoted, hypothetical, or ambiguous speech.",
 	"parameters": object{
 		"type":                 "object",
 		"properties":           object{},
@@ -30,25 +33,45 @@ func decodeEndConversationTerminal(raw []byte, f *providerFact) bool {
 			} `json:"output"`
 		} `json:"response"`
 	}
-	if json.Unmarshal(raw, &event) != nil || len(event.Response.Output) != 1 {
+	if json.Unmarshal(raw, &event) != nil {
 		return false
 	}
-	call := event.Response.Output[0]
-	if call.Type != "function_call" || call.Name != endConversationToolName {
+	callIndex := -1
+	for i, output := range event.Response.Output {
+		if output.Type != "function_call" {
+			continue
+		}
+		if callIndex >= 0 || output.Name != endConversationToolName {
+			return false
+		}
+		callIndex = i
+	}
+	if callIndex < 0 {
 		return false
 	}
-	if event.Response.Status == "cancelled" {
-		f.kind, f.cancelled = factTerminal, true
-		return true
+	cancelled := event.Response.Status == "cancelled"
+	if !cancelled {
+		call := event.Response.Output[callIndex]
+		var args object
+		if event.Response.Status != "completed" || call.Status != "completed" ||
+			!validRealtimeID(call.ID) || !validRealtimeID(call.CallID) ||
+			json.Unmarshal([]byte(call.Arguments), &args) != nil || args == nil || len(args) != 0 {
+			return false
+		}
 	}
-	if event.Response.Status != "completed" || call.Status != "completed" ||
-		!validRealtimeID(call.ID) || !validRealtimeID(call.CallID) {
+	var media realtimeEnvelope
+	if json.Unmarshal(raw, &media) != nil {
 		return false
 	}
-	var args object
-	if json.Unmarshal([]byte(call.Arguments), &args) != nil || args == nil || len(args) != 0 {
+	media.Response.Output = slices.Delete(media.Response.Output, callIndex, callIndex+1)
+	part, _, err := media.terminalAudio()
+	if err != nil {
 		return false
 	}
 	f.kind = factEndConversation
+	f.part = part
+	if cancelled {
+		f.kind, f.cancelled = factTerminal, true
+	}
 	return true
 }

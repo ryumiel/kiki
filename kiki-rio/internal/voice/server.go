@@ -2550,7 +2550,12 @@ func (s *voiceService) onProvider(f providerFact) {
 	}
 	p := s.current
 	if g.retired || p != g.origin || p.epoch != g.epoch {
-		if f.kind == factTerminal || f.kind == factDCSTool || f.kind == factEndConversation {
+		if f.kind == factEndConversation {
+			s.completeRetiredHistory(g, g.part)
+			s.finishGeneration()
+			return
+		}
+		if f.kind == factTerminal || f.kind == factDCSTool {
 			if g.part.item != "" && g.part != f.part && (!f.cancelled || f.part.item != "") {
 				s.lose()
 			} else {
@@ -2566,9 +2571,12 @@ func (s *voiceService) onProvider(f providerFact) {
 	}
 	switch f.kind {
 	case factEndConversation:
-		if g.terminal || g.part.item != "" {
+		if g.terminal {
 			return
 		}
+		// End uses the delivered playback state, even if the provider
+		// omits already streamed audio from the terminal.
+		g.terminal = true
 		err := s.revoke(p, true)
 		s.end()
 		p.resetMedia()

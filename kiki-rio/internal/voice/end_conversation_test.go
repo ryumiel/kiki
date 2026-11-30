@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"testing"
 )
@@ -14,7 +15,15 @@ func endConversationResponse(id string) object {
 	}}
 }
 
-func TestEndConversationCallRequiresCompletedToolOnlyResponse(t *testing.T) {
+func endConversationWithAudio(id string) object {
+	message := endConversationResponse(id)
+	response := message["response"].(object)
+	audio := responseTerminal(id)["response"].(object)["output"].([]object)
+	response["output"] = append(audio, response["output"].([]object)...)
+	return message
+}
+
+func TestEndConversationCallRequiresOneCompletedEndCall(t *testing.T) {
 	for _, tc := range []struct {
 		name, field string
 		value       any
@@ -29,7 +38,9 @@ func TestEndConversationCallRequiresCompletedToolOnlyResponse(t *testing.T) {
 		{name: "missing item ID", field: "id", value: ""},
 		{name: "incomplete item", field: "status", value: "in_progress"},
 		{name: "cancelled response"},
-		{name: "mixed output"},
+		{name: "assistant audio and End", valid: true},
+		{name: "unknown mixed output"},
+		{name: "two calls"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			message := endConversationResponse("reply")
@@ -37,8 +48,13 @@ func TestEndConversationCallRequiresCompletedToolOnlyResponse(t *testing.T) {
 			switch tc.name {
 			case "cancelled response":
 				response["status"] = "cancelled"
-			case "mixed output":
+			case "assistant audio and End":
+				message = endConversationWithAudio("reply")
+			case "unknown mixed output":
 				response["output"] = append(response["output"].([]object), object{"type": "message"})
+			case "two calls":
+				output := response["output"].([]object)
+				response["output"] = append(output, output[0])
 			default:
 				response["output"].([]object)[0][tc.field] = tc.value
 			}
@@ -54,11 +70,27 @@ func TestEndConversationCallRequiresCompletedToolOnlyResponse(t *testing.T) {
 			if tc.name == "cancelled response" && (fact.kind != factTerminal || !fact.cancelled) {
 				t.Fatal("cancelled call did not settle as a cancelled response")
 			}
+			if tc.name == "assistant audio and End" && fact.part != (assistantPart{"assistant-reply", 0}) {
+				t.Fatalf("mixed terminal lost its audio part: %v", fact.part)
+			}
 		})
 	}
 }
 
 func TestPersonalSetupVoiceEndRetiresOnlyCurrentConversation(t *testing.T) {
+	t.Run("tool only", func(t *testing.T) {
+		testPersonalSetupVoiceEnd(t, false, endConversationResponse)
+	})
+	t.Run("assistant audio and tool", func(t *testing.T) {
+		testPersonalSetupVoiceEnd(t, true, endConversationWithAudio)
+	})
+	t.Run("tool after streamed audio", func(t *testing.T) {
+		testPersonalSetupVoiceEnd(t, true, endConversationResponse)
+	})
+}
+
+func testPersonalSetupVoiceEnd(t *testing.T, streamedAudio bool, terminal func(string) object) {
+	t.Helper()
 	f := newSetupFixture(t, setupFixtureOptions{})
 	p := realPeer(t, f.ln)
 	readyPeer(p, nil)
@@ -97,7 +129,19 @@ func TestPersonalSetupVoiceEndRetiresOnlyCurrentConversation(t *testing.T) {
 	f.provider(responseCreated("first", oldToken))
 	p.reply(5)
 	heartbeat(p)
-	end := endConversationResponse("first")
+	readStreamedAudio := func(op any, response string) {
+		t.Helper()
+		pcm := testPCM(10, 14)
+		f.provider(responsePCM(response, pcm))
+		p.status(op, false, true)
+		if output := p.read("output_audio"); output["pcm_base64"] != base64.StdEncoding.EncodeToString(pcm) {
+			t.Fatalf("unexpected streamed audio: %v", output)
+		}
+	}
+	if streamedAudio {
+		readStreamedAudio(first, "first")
+	}
+	end := terminal("first")
 	f.provider(end)
 	idle := p.read("status")
 	if idle["operation_id"] != nil || idle["input_active"] != false || idle["output_active"] != false ||
@@ -126,13 +170,16 @@ func TestPersonalSetupVoiceEndRetiresOnlyCurrentConversation(t *testing.T) {
 	sendTurn(p, second, 9, 2, pcm)
 	f.provider(responseCreated("detached", f.create(pcm)))
 	p.reply(10)
+	if streamedAudio {
+		readStreamedAudio(second, "detached")
+	}
 	p.c.Close()
 	if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != "detached" {
 		t.Fatalf("unexpected cancellation: %v", cancel)
 	}
 	p = replacementPeer(t, f.ln, f.ctx)
 	readyPeer(p, second)
-	f.provider(endConversationResponse("detached"))
+	f.provider(terminal("detached"))
 	f.wsBarrier()
 	heartbeat(p)
 	p.send(object{"type": "end", "request_id": 3, "operation_id": second})
