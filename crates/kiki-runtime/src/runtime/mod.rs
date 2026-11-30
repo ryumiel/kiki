@@ -301,6 +301,30 @@ pub(crate) struct CriticalListeners {
     pub(crate) fixture_ipc_token_dir: Option<std::path::PathBuf>,
 }
 
+#[cfg(all(test, windows))]
+fn start_fixture_vaicom(
+    mut commands: mpsc::Receiver<DcsCommand>,
+    mut shutdown: broadcast::Receiver<()>,
+    handles: &mut Vec<JoinHandle<()>>,
+) -> mpsc::Receiver<DcsCommand> {
+    handles.push(tokio::spawn(async move {
+        loop {
+            let command = tokio::select! {
+                biased;
+                _ = shutdown.recv() => break,
+                command = commands.recv() => command,
+            };
+            if command.is_none() {
+                break;
+            }
+        }
+    }));
+    // VAICOM owns these commands in production, so keep them away from
+    // the Lua client in the fixture as well.
+    let (_, lua_commands) = mpsc::channel(1);
+    lua_commands
+}
+
 pub struct RuntimeHandles {
     pub(crate) runtime_instance_id: String,
     pub core_runtime: Arc<RwLock<CoreRuntime>>,
@@ -1205,10 +1229,11 @@ impl CoreRuntime {
     ) -> (RuntimeHandles, [tokio::task::AbortHandle; 2]) {
         let ipc_token_dir = config.data_dir.clone();
         #[cfg(all(test, windows))]
-        let ipc_token_dir = listeners
+        let guarded_fixture_token_dir = listeners
             .as_ref()
-            .and_then(|listeners| listeners.fixture_ipc_token_dir.clone())
-            .or(ipc_token_dir);
+            .and_then(|listeners| listeners.fixture_ipc_token_dir.as_ref());
+        #[cfg(all(test, windows))]
+        let ipc_token_dir = guarded_fixture_token_dir.cloned().or(ipc_token_dir);
 
         // Generate IPC auth token before spawning any server tasks.
         // Only enforce auth when the token can actually be distributed.
@@ -1331,8 +1356,14 @@ impl CoreRuntime {
             }
         }));
 
-        let dcs_lua_command_rx = if config.vaicom_mode {
-            match VaicomClient::new().await {
+        let dcs_lua_command_rx = match config.vaicom_mode {
+            false => command_rx,
+            // The per-instance token directory marks guarded Integration tests.
+            #[cfg(all(test, windows))]
+            true if guarded_fixture_token_dir.is_some() => {
+                start_fixture_vaicom(command_rx, shutdown_rx.resubscribe(), &mut handles)
+            }
+            true => match VaicomClient::new().await {
                 Ok(client) => {
                     let vaicom_client = Arc::new(client);
                     runtime
@@ -1406,9 +1437,7 @@ impl CoreRuntime {
                     );
                     command_rx
                 }
-            }
-        } else {
-            command_rx
+            },
         };
 
         let udp_runtime = runtime.clone();
@@ -1734,6 +1763,43 @@ mod tests {
     use crate::ux_events::CollectingEventSink;
     use kiki_api::world_model::WorldModel;
     use tokio::sync::{broadcast, mpsc};
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fixture_vaicom_drains_each_queue_and_stops_with_its_owner() {
+        async fn send_commands(tx: &mpsc::Sender<DcsCommand>) {
+            for id in ["first", "second"] {
+                tx.send(DcsCommand::Ping { id: id.into() }).await.unwrap();
+            }
+        }
+
+        let (stop_first, first_shutdown) = broadcast::channel(1);
+        let (stop_second, second_shutdown) = broadcast::channel(1);
+        let (first_tx, first_rx) = mpsc::channel(1);
+        let (second_tx, second_rx) = mpsc::channel(1);
+        let mut handles = Vec::new();
+        let mut first_lua = start_fixture_vaicom(first_rx, first_shutdown, &mut handles);
+        let mut second_lua = start_fixture_vaicom(second_rx, second_shutdown, &mut handles);
+        let [first_task, second_task]: [_; 2] = handles.try_into().unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            // Each capacity-one queue must drain to accept its second command.
+            tokio::join!(send_commands(&first_tx), send_commands(&second_tx));
+            assert!(first_lua.recv().await.is_none());
+            assert!(second_lua.recv().await.is_none());
+
+            stop_first.send(()).unwrap();
+            first_task.await.unwrap();
+            assert!(first_tx.is_closed());
+            send_commands(&second_tx).await;
+
+            stop_second.send(()).unwrap();
+            second_task.await.unwrap();
+            assert!(second_tx.is_closed());
+        })
+        .await
+        .expect("fixture VAICOM drains and retires each Core queue independently");
+    }
 
     fn checklist_gear_controls() -> HashMap<String, kiki_dcs::dcs_bios::ControlDef> {
         LANDING_GEAR_LAMP_IDS

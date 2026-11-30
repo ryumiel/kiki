@@ -9,6 +9,20 @@ cargo test -p kiki-runtime ptt::event_loop
 cargo check -p kiki-runtime --no-default-features
 ```
 
+## Guarded Windows Integration Voice Lifecycle
+
+The guarded fixtures start and retire real Core with per-fixture IPC tokens.
+Each Core drains its own VAICOM command queue in process. This path sends no
+VAICOM UDP packets and opens no VAICOM state or event sockets. Cases that need
+VAICOM state seed the fixture world model directly.
+
+```powershell
+cargo test --locked -p kiki-runtime --features audio-hardware --lib voice_lifecycle_tests -- --test-threads=4
+```
+
+VAICOM serialization and UDP transport are covered separately by tests that
+own their ephemeral loopback sockets.
+
 ## Windows Rio v3 Keyless Verification
 
 Build the keyless Go test executable from a clean source tree containing the
