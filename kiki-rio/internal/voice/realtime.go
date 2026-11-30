@@ -971,7 +971,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			if media.ambiguous && !media.namesCurrent || !media.ambiguous && media.id != "" && media.id != response {
 				continue
 			}
-			if media.ambiguous || grokReply.tools.observeArguments(raw, media.id == response) != nil {
+			if media.ambiguous || grokReply.tools.observeArguments(raw, media.id == response, seenCalls) != nil {
 				fact = providerFact{kind: factInvalid, token: token, response: response}
 			}
 		case "response.output_audio.delta", "response.output_audio.done", "response.audio.delta", "response.audio.done",

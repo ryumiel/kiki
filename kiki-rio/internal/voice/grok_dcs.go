@@ -27,12 +27,16 @@ type grokToolEvents struct {
 	scoped    bool
 }
 
-func (g *grokToolEvents) observeArguments(raw []byte, scoped bool) error {
+func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, seenCalls map[string]struct{}) error {
 	var event grokFunctionArguments
 	if json.Unmarshal(raw, &event) != nil || !validRealtimeID(event.CallID) ||
 		!validRealtimeID(event.Name) || len(event.Arguments) > 2048 ||
 		(event.ItemID != "" && !validRealtimeID(event.ItemID)) {
 		return errRealtime
+	}
+	// An unscoped replay can arrive after a later response has opened.
+	if _, seen := seenCalls[event.CallID]; !scoped && seen {
+		return nil
 	}
 	if g.arguments != nil && *g.arguments != event {
 		return errRealtime

@@ -21,61 +21,78 @@ func TestDCSGrokToolContinuation(t *testing.T) {
 	p.read("status")
 	f.watch(f.peers)
 
-	input := testPCM(8, 13)
-	sendTurn(p, op, 4, 1, input)
-	f.wsCommand("input_audio_buffer.append")
-	update := f.wsCommand("session.update")["session"].(object)
-	var names []string
-	for _, tool := range update["tools"].([]any) {
-		names = append(names, tool.(object)["name"].(string))
-	}
-	var want []string
+	var wantTools []string
 	for _, tool := range slices.Concat(dcsReadTools, dcsActions) {
-		want = append(want, tool["name"].(string))
+		wantTools = append(wantTools, tool["name"].(string))
 	}
-	if !slices.Equal(names, want) {
-		t.Fatalf("Grok advertised %v, want shared DCS tools %v", names, want)
+	input := testPCM(8, 13)
+	var previousArguments object
+	for index, turn := range []string{"first", "second"} {
+		request := 4 + 2*index
+		sendTurn(p, op, request, index+1, input)
+		f.wsCommand("input_audio_buffer.append")
+		update := f.wsCommand("session.update")["session"].(object)
+		var names []string
+		for _, tool := range update["tools"].([]any) {
+			names = append(names, tool.(object)["name"].(string))
+		}
+		if !slices.Equal(names, wantTools) {
+			t.Fatalf("Grok advertised %v, want shared DCS tools %v", names, wantTools)
+		}
+		f.wsCommand("input_audio_buffer.commit")
+		f.provider(f.committed("grok-pilot-" + turn))
+		p.reply(request + 1)
+
+		primary, callID := "grok-primary-"+turn, "grok-call-"+turn
+		f.provider(object{"type": "response.created", "response": object{"id": primary}})
+		if previousArguments != nil {
+			// The new response is open when the old unscoped packet arrives.
+			f.provider(previousArguments)
+		}
+		arguments := object{"type": "response.function_call_arguments.done", "call_id": callID, "name": "execute_comm",
+			"arguments": `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`}
+		terminal := object{"type": "response.done", "response_id": primary, "response": object{
+			"status": "completed", "output": []object{{"type": "function_call", "id": "grok-tool-" + turn, "call_id": callID}},
+		}}
+		f.provider(arguments)
+		f.provider(terminal)
+		if previousArguments == nil {
+			f.provider(arguments)
+			f.provider(terminal)
+		}
+		previousArguments = arguments
+
+		assertGrokDCSContinuation(f, p, op, callID, "grok-continuation-"+turn)
+		if count := requests.Load(); count != int32(index+1) {
+			t.Fatalf("Core received %d action requests after the %s turn, want %d", count, turn, index+1)
+		}
 	}
-	f.wsCommand("input_audio_buffer.commit")
-	f.provider(f.committed("grok-pilot"))
-	p.reply(5)
+}
 
-	f.provider(object{"type": "response.created", "response": object{"id": "grok-primary"}})
-	arguments := object{"type": "response.function_call_arguments.done", "call_id": "grok-call", "name": "execute_comm",
-		"arguments": `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`}
-	terminal := object{"type": "response.done", "response_id": "grok-primary", "response": object{
-		"status": "completed", "output": []object{{"type": "function_call", "id": "grok-tool", "call_id": "grok-call"}},
-	}}
-	f.provider(arguments)
-	f.provider(terminal)
-	f.provider(arguments)
-	f.provider(terminal)
-
+func assertGrokDCSContinuation(f *realtimeFixture, p peer, op any, callID, response string) {
+	f.t.Helper()
 	outcome := p.read("outcome")["record"].(object)
 	if tools := f.wsCommand("session.update")["session"].(object)["tools"].([]any); len(tools) != 0 {
-		t.Fatalf("Grok continuation advertised tools: %v", tools)
+		f.t.Fatalf("Grok continuation advertised tools: %v", tools)
 	}
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	var result object
 	if err := json.Unmarshal([]byte(item["output"].(string)), &result); err != nil {
-		t.Fatal(err)
+		f.t.Fatal(err)
 	}
-	if item["type"] != "function_call_output" || item["call_id"] != "grok-call" ||
+	if item["type"] != "function_call_output" || item["call_id"] != callID ||
 		result["outcome"] != "executed" || result["trace_id"] != outcome["trace_id"] || outcome["operation_id"] != op {
-		t.Fatalf("Grok result did not match the Core outcome: %v / %v", item, outcome)
+		f.t.Fatalf("Grok result did not match the Core outcome: %v / %v", item, outcome)
 	}
 	f.wsCommand("response.create")
-	f.provider(object{"type": "response.created", "response": object{"id": "grok-continuation"}})
-	pcm := grokAudio(f, "grok-continuation", 0)
+	f.provider(object{"type": "response.created", "response": object{"id": response}})
+	pcm := grokAudio(f, response, 0)
 	output := grokPlayback(p, op, pcm)
-	f.provider(object{"type": "response.audio.done", "response_id": "grok-continuation"})
-	grokTerminal(f, "grok-continuation", "completed")
+	f.provider(object{"type": "response.audio.done", "response_id": response})
+	grokTerminal(f, response, "completed")
 	if finished := p.read("output_done"); finished["output_id"] != output {
-		t.Fatalf("Grok continuation completed a different output: %v", finished)
+		f.t.Fatalf("Grok continuation completed a different output: %v", finished)
 	}
 	p.send(object{"type": "playback", "state": "complete", "operation_id": op, "output_id": output, "played_samples": len(pcm) / 2})
 	p.status(op, false, false)
-	if count := requests.Load(); count != 1 {
-		t.Fatalf("Core received %d action requests, want 1", count)
-	}
 }
