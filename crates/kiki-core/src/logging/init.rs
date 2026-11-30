@@ -77,15 +77,7 @@ fn ensure_log_destination(
 ) -> io::Result<()> {
     let dir = prospective_directory(dir)?;
     let root = prospective_directory(protected_root)?;
-    if dir.components().count() < root.components().count() {
-        return Ok(());
-    }
-    for (left, right) in dir.components().zip(root.components()) {
-        if !same_directory_name(left.as_os_str(), right.as_os_str())? {
-            return Ok(());
-        }
-    }
-    if !initialized()? {
+    if overlaps_protected_root(&dir, &root)? && !initialized()? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "diagnostic output overlaps the Integration directory before identity initialization",
@@ -94,8 +86,76 @@ fn ensure_log_destination(
     Ok(())
 }
 
+#[cfg(all(not(target_os = "macos"), any(windows, test)))]
+fn overlaps_protected_root(
+    dir: &ProspectiveDirectory,
+    root: &ProspectiveDirectory,
+) -> io::Result<bool> {
+    starts_with_directory(
+        &dir.existing.join(&dir.unresolved),
+        &root.existing.join(&root.unresolved),
+        false,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn overlaps_protected_root(
+    dir: &ProspectiveDirectory,
+    root: &ProspectiveDirectory,
+) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    let protected = fs::metadata(&root.existing)?;
+    for ancestor in dir.existing.ancestors() {
+        let actual = fs::metadata(ancestor)?;
+        if (actual.dev(), actual.ino()) != (protected.dev(), protected.ino()) {
+            continue;
+        }
+        if root.unresolved.as_os_str().is_empty() {
+            return Ok(true);
+        }
+        let suffix = dir
+            .existing
+            .strip_prefix(ancestor)
+            .map_err(io::Error::other)?;
+        return starts_with_directory(
+            &suffix.join(&dir.unresolved),
+            &root.unresolved,
+            darwin_case_sensitive(ancestor)?,
+        );
+    }
+    Ok(false)
+}
+
 #[cfg(any(windows, target_os = "macos", test))]
-fn same_directory_name(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> io::Result<bool> {
+fn starts_with_directory(dir: &Path, root: &Path, case_sensitive: bool) -> io::Result<bool> {
+    if dir.components().count() < root.components().count() {
+        return Ok(false);
+    }
+    for (left, right) in dir.components().zip(root.components()) {
+        if !same_directory_name(left.as_os_str(), right.as_os_str(), case_sensitive)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(target_os = "macos")]
+fn darwin_case_sensitive(ancestor: &Path) -> io::Result<bool> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    let path = CString::new(ancestor.as_os_str().as_bytes()).map_err(io::Error::other)?;
+    // SAFETY: the NUL-terminated path remains live for the filesystem query.
+    // Unknown case behavior retains the conservative case-insensitive comparison.
+    Ok(unsafe { libc::pathconf(path.as_ptr(), libc::_PC_CASE_SENSITIVE) } > 0)
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn same_directory_name(
+    left: &std::ffi::OsStr,
+    right: &std::ffi::OsStr,
+    case_sensitive: bool,
+) -> io::Result<bool> {
     if left == right {
         return Ok(true);
     }
@@ -104,16 +164,16 @@ fn same_directory_name(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> io::R
     };
     #[cfg(target_os = "macos")]
     {
-        darwin_names_match(left, right)
+        darwin_names_match(left, right, case_sensitive)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Ok(left.to_lowercase() == right.to_lowercase())
+        Ok(!case_sensitive && left.to_lowercase() == right.to_lowercase())
     }
 }
 
 #[cfg(target_os = "macos")]
-fn darwin_names_match(left: &str, right: &str) -> io::Result<bool> {
+fn darwin_names_match(left: &str, right: &str, case_sensitive: bool) -> io::Result<bool> {
     use std::{ffi::c_void, ptr};
 
     type Reference = *const c_void;
@@ -157,17 +217,24 @@ fn darwin_names_match(left: &str, right: &str) -> io::Result<bool> {
     }
 
     if left.is_ascii() && right.is_ascii() {
-        return Ok(left.eq_ignore_ascii_case(right));
+        return Ok(left == right || (!case_sensitive && left.eq_ignore_ascii_case(right)));
     }
     let left = Name::new(left)?;
     let right = Name::new(right)?;
+    let options = NONLITERAL | if case_sensitive { 0 } else { CASE_INSENSITIVE };
     // SAFETY: both retained strings remain live. Nonliteral comparison accounts
     // for canonically equivalent Unicode names even when the directory is absent.
-    Ok(unsafe { CFStringCompare(left.0, right.0, CASE_INSENSITIVE | NONLITERAL) } == 0)
+    Ok(unsafe { CFStringCompare(left.0, right.0, options) } == 0)
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
-fn prospective_directory(path: &Path) -> io::Result<std::path::PathBuf> {
+struct ProspectiveDirectory {
+    existing: std::path::PathBuf,
+    unresolved: std::path::PathBuf,
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn prospective_directory(path: &Path) -> io::Result<ProspectiveDirectory> {
     let absolute = std::path::absolute(path)?;
     for ancestor in absolute.ancestors() {
         match fs::canonicalize(ancestor) {
@@ -182,7 +249,10 @@ fn prospective_directory(path: &Path) -> io::Result<std::path::PathBuf> {
                         "cannot resolve a destination through a missing parent",
                     ));
                 }
-                return Ok(directory.join(suffix));
+                return Ok(ProspectiveDirectory {
+                    existing: directory,
+                    unresolved: suffix.to_path_buf(),
+                });
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -245,6 +315,17 @@ mod tests {
             panic!("external output must not inspect Integration storage")
         })
         .unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn darwin_name_comparison_respects_the_volume_case_rule() {
+        let protected = "Intégration";
+        let same_case = "Inte\u{301}gration";
+        let different_case = "inte\u{301}gration";
+        assert!(super::darwin_names_match(protected, same_case, true).unwrap());
+        assert!(!super::darwin_names_match(protected, different_case, true).unwrap());
+        assert!(super::darwin_names_match(protected, different_case, false).unwrap());
     }
 
     #[cfg(unix)]
