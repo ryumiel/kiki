@@ -82,12 +82,16 @@ test("Windows Frontend saves its local prompts through its own Settings grant", 
   });
   await conversation.click();
   const dcs = page.getByRole("group", { name: "DCS", exact: true });
+  const settings = page.getByRole("button", { name: "Conversation prompts" });
+  await expect(dcs).toHaveCount(0);
+  await settings.click();
   const persona = dcs.getByLabel("AI Persona");
   await persona.fill("Synthetic Frontend persona");
   await page.getByRole("button", { name: "Save prompts" }).click();
   await expect(page.getByText("Prompts saved.")).toBeVisible();
   await navigation.getByRole("button", { name: "DCS observation" }).click();
   await conversation.click();
+  await settings.click();
   await expect(persona).toHaveValue("Synthetic Frontend persona");
   await expectNoIntegrationEditor(page);
 });

@@ -379,17 +379,24 @@ function LocalIntegrationSelection() {
 }
 
 function WindowsFrontendPromptSettings() {
-  const { view } = useSettingsSession(true, true);
-  if (view?.presentation) {
-    return (
-      <ConversationPromptSettings
-        key={view.presentation}
-        session={view.presentation}
-      />
-    );
-  }
-  if (view?.error) return <p role="status">{view.error}</p>;
-  return null;
+  const [open, setOpen] = useState(false);
+  const { view } = useSettingsSession(open, true, open);
+  return (
+    <>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? "Close conversation prompts" : "Conversation prompts"}
+      </button>
+      {open && view?.presentation && (
+        <ConversationPromptSettings
+          key={view.presentation}
+          session={view.presentation}
+        />
+      )}
+      {open && view?.error && (
+        <p role="status">Local conversation settings are unavailable.</p>
+      )}
+    </>
+  );
 }
 
 function NativeConversation({
