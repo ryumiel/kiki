@@ -835,14 +835,16 @@ private final class DeviceOwner {
             guard setup.generation == generation else { lock.unlock(); retire(); return false }
             if let pending = setup.pending {
                 // A synchronous owned category notification may describe either
-                // the original hardware before activation or the final hardware.
+                // the original hardware, final hardware, or the same newly active
+                // built-in input before the preparation readback has caught up.
                 var configuring = setup.initial
                 configuring.configuration = .desired
                 guard pending.reason == AVAudioSession.RouteChangeReason.categoryChange.rawValue,
                       pending.previous == setup.initial.route,
                       pending.current.configuration == .desired,
                       facts.configuration == .desired,
-                      pending.current == configuring || pending.current == facts else {
+                      pending.current == configuring || pending.current == facts ||
+                      pending.current.matchesReactivatedInput(from: setup.initial, prepared: facts) else {
                     lock.unlock(); retire(); return false
                 }
                 initialSetupRoute = nil // Pending event consumes the same budget.
@@ -2336,20 +2338,23 @@ func runActivationPreparationRegression() {
     let reactivationCases = ["reactivated_input", "reactivated_active_input", "reactivated_other_mic", "reactivated_output", "reactivated_output_channels", "reactivated_rate"]
     let invalid = ["previous", "identity", "configuration", "rate", "channels", "missing", "duplicate", "unknown", "engine", "interruption", "background", "reset", "end", "capture_attempt", "output_attempt", "pending_mismatch", "failed_unavailable"]
     for categoryChange in [false, true] {
-        for scenario in validSetup + invalid + reactivationCases {
+        for scenario in validSetup + invalid + reactivationCases + reactivationCases.map({ "pending_\($0)" }) {
+            let pendingReactivation = scenario.hasPrefix("pending_reactivated_")
+            let routeCase = pendingReactivation ? String(scenario.dropFirst("pending_".count)) : scenario
+            let validReactivation = !categoryChange && routeCase == "reactivated_input"
             var initial = facts
             if categoryChange {
                 initial.configuration = SessionConfiguration(category: AVAudioSession.Category.ambient.rawValue,
                     mode: AVAudioSession.Mode.default.rawValue, options: 0)
                 initial.route = RouteIdentity(inputs: [], outputs: [.init(uid: "test-output", type: "Speaker", channels: 1)])
                 initial.inputChannels = 0; initial.outputChannels = 1; initial.inputAvailable = false
-            } else if reactivationCases.contains(scenario) {
+            } else if reactivationCases.contains(routeCase) {
                 initial.route.inputs = []
                 initial.inputChannels = 0
                 initial.inputAvailable = false
             }
             var prepared = facts
-            if reactivationCases.contains(scenario) && scenario != "reactivated_active_input" {
+            if reactivationCases.contains(routeCase) && routeCase != "reactivated_active_input" {
                 prepared.inputChannels = 0
             }
             let media = DeviceOwner(token: 930, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
@@ -2357,7 +2362,7 @@ func runActivationPreparationRegression() {
             precondition(media.initialSetupRoute != nil, "owned activation did not arm unchanged-category setup")
             precondition(!media.armInitialPreparation(initial, generation: 1), "preparation was armed twice")
             var event = RouteChangeFacts(reason: reason, previous: initial.route, current: facts)
-            switch scenario {
+            switch routeCase {
             case "previous": event.previous = nil
             case "identity": event.current.route.inputs[0] = .init(uid: "foreign", type: "MicrophoneBuiltIn", channels: 1)
             case "configuration": event.current.configuration.mode = AVAudioSession.Mode.default.rawValue
@@ -2382,7 +2387,7 @@ func runActivationPreparationRegression() {
             case "pending_pre_active": event.current = initial; event.current.configuration = .desired
             default: break
             }
-            if ["pending", "pending_pre_active", "pending_mismatch", "duplicate"].contains(scenario) {
+            if pendingReactivation || ["pending", "pending_pre_active", "pending_mismatch", "duplicate"].contains(scenario) {
                 media.consumeNotification(AVAudioSession.routeChangeNotification, route: event, began: ProcessInfo.processInfo.systemUptime)
                 precondition(!media.ready, "callback published readiness before complete preparation")
             }
@@ -2390,7 +2395,8 @@ func runActivationPreparationRegression() {
                 var unavailable = facts; unavailable.inputAvailable = false
                 precondition(!media.commitPreparation(unavailable, generation: 1))
                 precondition(!media.armInitialPreparation(initial, generation: 1), "failed first preparation was rearmed")
-            } else if scenario == "duplicate" || scenario == "pending_mismatch" {
+            } else if scenario == "duplicate" || scenario == "pending_mismatch" ||
+                        (pendingReactivation && !validReactivation) {
                 if scenario == "duplicate" { media.consumeNotification(AVAudioSession.routeChangeNotification, route: event, began: ProcessInfo.processInfo.systemUptime) }
                 precondition(!media.commitPreparation(prepared, generation: 1))
             } else {
@@ -2404,7 +2410,7 @@ func runActivationPreparationRegression() {
                     precondition((scenario == "capture_attempt" ? media.beginCapture() : media.beginOutput()) == -1)
                     media.graphForTest = nil
                 }
-                if scenario != "pending" && scenario != "pending_pre_active" {
+                if !pendingReactivation && scenario != "pending" && scenario != "pending_pre_active" {
                     let name: Notification.Name
                     switch scenario {
                     case "engine": name = .AVAudioEngineConfigurationChange
@@ -2417,7 +2423,7 @@ func runActivationPreparationRegression() {
                                               began: ProcessInfo.processInfo.systemUptime)
                 }
             }
-            let valid = validSetup.contains(scenario) || (!categoryChange && scenario == "reactivated_input")
+            let valid = validSetup.contains(scenario) || validReactivation
             precondition((media.ready && !media.fault) == valid, "activation setup mismatch: \(categoryChange)/\(scenario)")
             precondition(media.initialSetupRoute == nil)
             precondition(!media.armInitialPreparation(initial, generation: media.generation), "retired/consumed setup rearmed")
