@@ -1,6 +1,8 @@
 package lifecycle
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -158,5 +160,53 @@ func assertFullServiceClose(t *testing.T, lanLast bool) {
 		if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 			t.Fatalf("service close left a transport open: %v", err)
 		}
+	}
+}
+
+type lanControlFixture struct{ bytes.Buffer }
+
+func (*lanControlFixture) Close() error                { return nil }
+func (*lanControlFixture) SetDeadline(time.Time) error { return nil }
+
+func TestLANEnableRequiresAnExplicitPrivateBind(t *testing.T) {
+	for _, tc := range []struct {
+		address  string
+		wantBind bool
+	}{
+		{address: "192.168.77.2:17323", wantBind: true},
+		{address: "[fd00::1]:17323", wantBind: true},
+		{address: ""},
+		{address: "0.0.0.0:17323"},
+		{address: "[::]:17323"},
+		{address: "127.0.0.1:17323"},
+		{address: "[::1]:17323"},
+		{address: "198.51.100.7:17323"},
+		{address: "host.local:17323"},
+		{address: "[::ffff:192.168.77.2]:17323"},
+		{address: "[fd00::1%fixture]:17323"},
+		{address: "192.168.77.2:0"},
+		{address: "192.168.77.2:017323"},
+	} {
+		t.Run(tc.address, func(t *testing.T) {
+			const instance = "312150501010b5a81ddae174afab9650"
+			var bound []string
+			svc := &service{state: "ready", instance: instance, lan: &lanAccess{
+				listen: func(network, address string) (net.Listener, error) {
+					bound = append(bound, network, address)
+					return nil, errors.New("fixture never opens a socket")
+				},
+			}}
+			var control lanControlFixture
+			req := request{Type: "lanenable", Version: wireVersion, Instance: instance, Address: tc.address}
+			fields := map[string]json.RawMessage{"type": nil, "version": nil, "instance": nil, "address": nil}
+			svc.manageLAN(&control, req, fields)
+			if tc.wantBind {
+				if len(bound) != 2 || bound[0] != "tcp" || bound[1] != tc.address || control.Len() == 0 {
+					t.Fatalf("canonical address did not reach the expected bind: %v", bound)
+				}
+			} else if len(bound) != 0 || control.Len() != 0 {
+				t.Fatalf("address outside the explicit private bind policy reached the listener or received a response: %v", bound)
+			}
+		})
 	}
 }
