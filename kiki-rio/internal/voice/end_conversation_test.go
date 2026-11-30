@@ -158,6 +158,7 @@ func testPersonalSetupVoiceEnd(t *testing.T, streamedAudio bool, terminal func(s
 	f.expectClosed()
 	if streamedAudio {
 		p.send(object{"type": "playback", "operation_id": first, "state": "playing", "output_id": firstOutput, "played_samples": 1})
+		stopPlayback(p, first, estimatedStop(firstOutput, 1))
 	}
 	heartbeat(p)
 	if completions.Load() != 0 {
@@ -172,6 +173,7 @@ func testPersonalSetupVoiceEnd(t *testing.T, streamedAudio bool, terminal func(s
 	}
 	if streamedAudio {
 		p.send(object{"type": "playback", "operation_id": first, "state": "complete", "output_id": firstOutput, "played_samples": 10})
+		stopPlayback(p, first, estimatedStop(firstOutput, 10))
 		heartbeat(p)
 	}
 	token := sendTX4(second, 7)

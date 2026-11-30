@@ -91,6 +91,8 @@ func (p *voiceAttachment) rememberEndedPlayback() {
 
 func (p *voiceAttachment) matchesEndedPlayback(c command) bool {
 	r := p.endedPlayback
+	state := c.data["state"]
 	return r != nil && c.kind == "playback" && c.data["operation_id"] == r.operation &&
+		(state == "playing" || state == "complete") &&
 		c.num("output_id") == r.output && c.num("played_samples") <= r.samples
 }
