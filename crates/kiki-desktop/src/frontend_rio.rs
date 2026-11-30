@@ -1,8 +1,9 @@
-//! Frontend's private menu for the service on this computer.
+//! Frontend's menu for local service management and remote detach.
 mod cli;
 mod dialog;
 
 use crate::client::ClientState;
+use crate::client_transport::MANAGED_LABEL;
 use std::{
     io,
     path::Path,
@@ -11,6 +12,7 @@ use std::{
         Arc,
     },
 };
+use tauri::menu::{MenuItem, Submenu};
 use tauri::{
     menu::{Menu, SubmenuBuilder},
     AppHandle, Manager,
@@ -20,19 +22,24 @@ use tokio::sync::oneshot;
 
 const START: &str = "frontend-start-local-rio";
 const STOP: &str = "frontend-stop-local-rio";
+const DISCONNECT: &str = "frontend-disconnect-rio";
+#[cfg(windows)]
+const CONNECT: &str = "frontend-connect-managed-rio";
 
 struct LocalMenu {
     local_endpoint: String,
     retiring: AtomicBool,
     busy: AtomicBool,
+    menu: Submenu<tauri::Wry>,
 }
 
 impl LocalMenu {
     fn active(&self, app: &AppHandle) -> bool {
         !self.retiring.load(Ordering::Acquire)
-            && app
-                .try_state::<ClientState>()
-                .is_some_and(|state| state.snapshot().endpoint == self.local_endpoint)
+            && app.try_state::<ClientState>().is_some_and(|state| {
+                let endpoint = state.snapshot().endpoint;
+                endpoint == self.local_endpoint || endpoint == MANAGED_LABEL
+            })
     }
 }
 
@@ -45,22 +52,14 @@ impl Drop for Pending {
 }
 
 pub(super) fn install(app: &AppHandle, default_endpoint: &Path) -> tauri::Result<()> {
+    let local = SubmenuBuilder::new(app, "Local Rio").build()?;
     let control = Arc::new(LocalMenu {
         local_endpoint: default_endpoint.display().to_string(),
         retiring: AtomicBool::new(false),
         busy: AtomicBool::new(false),
+        menu: local.clone(),
     });
-    // Windows Frontend does not yet publish a configured v3 destination.
-    if cfg!(windows) && std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").is_some() {
-        return Ok(());
-    }
-    if !control.active(app) {
-        return Ok(());
-    }
-    let local = SubmenuBuilder::new(app, "Local Rio")
-        .text(START, "Start or reuse local Rio")
-        .text(STOP, "Stop local Rio…")
-        .build()?;
+    refresh_menu(app, &control)?;
     let menu = match app.menu() {
         Some(menu) => menu,
         None => Menu::new(app)?,
@@ -72,6 +71,44 @@ pub(super) fn install(app: &AppHandle, default_endpoint: &Path) -> tauri::Result
     Ok(())
 }
 
+fn refresh_menu(app: &AppHandle, control: &LocalMenu) -> tauri::Result<()> {
+    if control.retiring.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let menu = &control.menu;
+    while menu.remove_at(0)?.is_some() {}
+    if control.active(app) {
+        menu.set_text("Local Rio")?;
+        let start = MenuItem::with_id(app, START, "Start or reuse local Rio", true, None::<&str>)?;
+        let stop = MenuItem::with_id(app, STOP, "Stop local Rio…", true, None::<&str>)?;
+        let disconnect = MenuItem::with_id(app, DISCONNECT, "Disconnect", true, None::<&str>)?;
+        menu.append_items(&[&start, &stop, &disconnect])?;
+        #[cfg(windows)]
+        {
+            let connect = MenuItem::with_id(app, CONNECT, "Connect / Recover", true, None::<&str>)?;
+            menu.append(&connect)?;
+        }
+        Ok(())
+    } else {
+        menu.set_text("Rio")?;
+        let disconnect = MenuItem::with_id(app, DISCONNECT, "Disconnect", true, None::<&str>)?;
+        menu.append(&disconnect)
+    }
+}
+
+pub(super) fn schedule_menu_refresh(app: &AppHandle) {
+    let target = app.clone();
+    if let Err(error) = app.run_on_main_thread(move || {
+        if let Some(control) = target.try_state::<Arc<LocalMenu>>() {
+            if let Err(error) = refresh_menu(&target, &control) {
+                log::warn!("Rio menu refresh failed: {error}");
+            }
+        }
+    }) {
+        log::warn!("Rio menu refresh could not run: {error}");
+    }
+}
+
 pub(super) fn retire(app: &AppHandle) {
     if let Some(control) = app.try_state::<Arc<LocalMenu>>() {
         control.retiring.store(true, Ordering::Release);
@@ -79,6 +116,32 @@ pub(super) fn retire(app: &AppHandle) {
 }
 
 pub(super) fn dispatch(app: &AppHandle, id: &str) {
+    #[cfg(windows)]
+    if id == CONNECT {
+        if let Some(control) = app.try_state::<Arc<LocalMenu>>() {
+            if control.active(app) {
+                let current = app.state::<ClientState>().snapshot().endpoint;
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = crate::client::connect_target(
+                        MANAGED_LABEL.into(),
+                        app,
+                        Some(current),
+                        None,
+                    )
+                    .await
+                    {
+                        log::warn!("Local Rio connect failed: {error:?}");
+                    }
+                });
+            }
+        }
+        return;
+    }
+    if id == DISCONNECT {
+        disconnect(app);
+        return;
+    }
     let start = match id {
         START => true,
         STOP => false,
@@ -112,6 +175,30 @@ pub(super) fn dispatch(app: &AppHandle, id: &str) {
     });
 }
 
+fn disconnect(app: &AppHandle) {
+    let Some(control) = app
+        .try_state::<Arc<LocalMenu>>()
+        .map(|state| Arc::clone(state.inner()))
+    else {
+        return;
+    };
+    let endpoint = app.state::<ClientState>().snapshot().endpoint;
+    if control.retiring.load(Ordering::Acquire) || control.busy.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let pending = Pending(Arc::clone(&control));
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _pending = pending;
+        if control.retiring.load(Ordering::Acquire) {
+            return;
+        }
+        if let Err(error) = app.state::<ClientState>().disconnect(&endpoint) {
+            log::warn!("Rio disconnect failed: {error:?}");
+        }
+    });
+}
+
 async fn manage(
     app: &AppHandle,
     control: &Arc<LocalMenu>,
@@ -123,6 +210,17 @@ async fn manage(
     }
     if start {
         let ready = cli::start(&binary).await?;
+        let state = app.state::<ClientState>().snapshot();
+        if control.active(app) && (state.endpoint != MANAGED_LABEL || !state.service_ready) {
+            crate::client::connect_target(
+                MANAGED_LABEL.into(),
+                app.clone(),
+                Some(state.endpoint),
+                Some(ready.instance.clone()),
+            )
+            .await
+            .map_err(|error| io::Error::other(error.message))?;
+        }
         return Ok(Some(format!(
             "Local Rio is ready.\n\nInstance: {}\nAddress: {}",
             ready.instance, ready.address

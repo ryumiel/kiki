@@ -6,7 +6,7 @@ mod bootstrap_file;
 mod bridge;
 mod client;
 mod client_state;
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 mod client_transport;
 mod commands;
 mod env_config;
@@ -22,14 +22,20 @@ mod integration_lifecycle;
 #[cfg(windows)]
 mod integration_rio;
 #[cfg(target_os = "macos")]
+#[path = "frontend_rio/managed_darwin.rs"]
+mod managed_darwin;
+#[cfg(target_os = "macos")]
+#[path = "integration_rio/wire.rs"]
+mod managed_rio_wire;
+#[cfg(target_os = "macos")]
 mod macos_quit;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod media_policy;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod native_client;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod native_media;
-#[cfg(all(not(target_os = "macos"), not(test)))]
+#[cfg(not(any(windows, target_os = "macos", test)))]
 mod native_media {
     pub(crate) fn available_devices(_: bool) -> Vec<String> {
         Vec::new()
@@ -229,7 +235,7 @@ struct ShutdownState {
 
 fn close_rio_client(app: &AppHandle) {
     if let Some(client) = app.try_state::<client::ClientState>() {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         client.end();
         client.close_for_restart();
     }

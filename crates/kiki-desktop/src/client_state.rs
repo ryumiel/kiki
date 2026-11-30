@@ -90,14 +90,14 @@ impl SnapshotSource {
         }))
     }
 
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub(crate) fn set_target(&self, target: String) {
         let mut source = self.0.lock();
         source.identity.target = target;
         source.publish();
     }
 
-    #[cfg(any(test, target_os = "macos", target_os = "ios"))]
+    #[cfg(any(test, windows, target_os = "macos", target_os = "ios"))]
     pub(crate) fn deselect(&self) {
         self.0.lock().selected = None;
     }
@@ -122,7 +122,7 @@ pub(crate) struct SnapshotGuard<'a> {
 }
 
 impl SnapshotGuard<'_> {
-    #[cfg(any(test, target_os = "macos", target_os = "ios"))]
+    #[cfg(any(test, windows, target_os = "macos", target_os = "ios"))]
     pub(crate) fn revoke_attachment(&mut self) {
         self.service_ready = false;
         self.authorized = false;
@@ -433,7 +433,7 @@ impl Observation {
         }
     }
 
-    #[cfg(any(test, target_os = "macos", target_os = "ios"))]
+    #[cfg(any(test, windows, target_os = "macos", target_os = "ios"))]
     pub(crate) fn select(&self, old: &SnapshotSource, next: &SnapshotSource) {
         old.deselect();
         next.select(self.selected.clone());

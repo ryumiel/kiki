@@ -166,7 +166,7 @@ impl FrontendPreferences {
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn connect_preferences(&self) -> (std::path::PathBuf, InitialPreferences) {
         (
             crate::client::endpoint(&self.paths.root),
@@ -234,7 +234,7 @@ impl FrontendPreferences {
         decode(bytes)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn prompt_source(&self) -> crate::client_transport::PromptSource {
         use crate::client::ConversationMode;
 

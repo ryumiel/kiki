@@ -1,37 +1,37 @@
 //! Desktop projection of the bounded native Rio attachment.
 use crate::client_state::{Observation, SnapshotSource};
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 use crate::client_transport::{ClientTransport, Command, Endpoint, OwnedEffectKind};
 use crate::error::{DesktopCommandError, DesktopErrorCode};
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 use parking_lot::Mutex;
 use serde::Deserialize;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::State;
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 use kiki_desktop_contracts::client::NativeOwnedEffectKind;
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
 pub use kiki_desktop_contracts::client::NativeOwnedEffectReservation;
 pub use kiki_desktop_contracts::client::{
     ClientSnapshot, ConversationMode, NativeOwnedEffectRequest, NativeStateEnvelope,
     NativeStateIdentity, NativeStateInvalidation, NativeStateSubscription,
 };
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
 pub use kiki_desktop_contracts::client::{TranscriptEntry, TranscriptRole};
 
 pub struct ClientState {
     inner: Arc<SnapshotSource>,
     observation: Observation,
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     targets: Mutex<std::collections::HashMap<Endpoint, String>>,
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     transport: Mutex<Option<Arc<ClientTransport>>>,
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     connection_change: Mutex<()>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     prompt_source: Option<crate::client_transport::PromptSource>,
 }
 
@@ -44,6 +44,9 @@ impl ClientState {
         #[cfg(target_os = "ios")]
         let configured =
             Endpoint::select(PathBuf::new(), Some(std::ffi::OsStr::new(&endpoint))).ok();
+        #[cfg(windows)]
+        let state = Self::with_inventory(endpoint, vec![], vec![]);
+        #[cfg(not(windows))]
         let state = Self::with_inventory(
             endpoint,
             crate::native_media::available_devices(true),
@@ -55,32 +58,47 @@ impl ClientState {
         }
         state
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn attached_with_preferences(
         endpoint: PathBuf,
         preferences: crate::frontend_preferences::InitialPreferences,
         prompt_source: crate::client_transport::PromptSource,
     ) -> Self {
-        let mut state = Self::attach_with_devices(
-            endpoint,
-            std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
-            Some(preferences),
-        );
+        let configured = std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT");
+        let local = Endpoint::local(endpoint.clone());
+        let managed =
+            (configured.is_none() && matches!(local, Endpoint::Managed(_))).then(|| local.clone());
+        let mut state = Self::attach_with_devices(local, configured.as_deref(), Some(preferences));
         state.prompt_source = Some(prompt_source);
+        if let Some(endpoint) = managed {
+            match ClientTransport::try_spawn(
+                endpoint,
+                Arc::clone(&state.inner),
+                state.prompt_source.clone(),
+            ) {
+                Ok(worker) => *state.transport.lock() = Some(Arc::new(worker)),
+                Err(_) => {
+                    state.inner.lock().recovery = "Cannot start the native client worker".into()
+                }
+            }
+        }
         state
     }
 
     #[cfg(all(target_os = "macos", test))]
     fn attached_configured(endpoint: String, configured: Option<&std::ffi::OsStr>) -> Self {
-        Self::attach_with_devices(endpoint.into(), configured, None)
+        Self::attach_with_devices(Endpoint::from(PathBuf::from(endpoint)), configured, None)
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     fn attach_with_devices(
-        endpoint: PathBuf,
+        endpoint: Endpoint,
         configured: Option<&std::ffi::OsStr>,
         preferences: Option<crate::frontend_preferences::InitialPreferences>,
     ) -> Self {
-        let selected = Endpoint::select(endpoint, configured);
+        let selected = configured.map_or_else(
+            || Ok(endpoint),
+            |value| Endpoint::select(PathBuf::new(), Some(value)),
+        );
         let selected = match selected {
             Ok(selected) => selected,
             Err(reason) => {
@@ -91,10 +109,31 @@ impl ClientState {
                 return state;
             }
         };
-        if selected.is_v3() || preferences.as_ref().is_some_and(|prefs| !prefs.loaded) {
-            let state = Self::with_inventory(selected.label(), vec![], vec![]);
-            state.inner.lock().recovery =
-                "Select Connect / Recover to prepare native conversation".into();
+        if cfg!(windows)
+            || selected.is_v3()
+            || preferences.as_ref().is_some_and(|prefs| !prefs.loaded)
+        {
+            let state = if matches!(selected, Endpoint::Managed(_))
+                && preferences.as_ref().is_some_and(|prefs| prefs.loaded)
+            {
+                Self::with_inventory(
+                    selected.label(),
+                    crate::native_media::available_devices(true),
+                    crate::native_media::available_devices(false),
+                )
+            } else {
+                Self::with_inventory(selected.label(), vec![], vec![])
+            };
+            {
+                let mut snapshot = state.inner.lock();
+                if let Some(preferences) = preferences {
+                    Self::apply_device_preferences(&mut snapshot, preferences);
+                }
+                snapshot.input_ready = false;
+                snapshot.output_ready = false;
+                snapshot.recovery =
+                    "Select Connect / Recover to prepare native conversation".into();
+            }
             state.inner.set_target(state.target_id(&selected));
             return state;
         }
@@ -115,7 +154,7 @@ impl ClientState {
         )));
         state
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     fn apply_device_preferences(
         snapshot: &mut ClientSnapshot,
         preferences: crate::frontend_preferences::InitialPreferences,
@@ -168,24 +207,24 @@ impl ClientState {
         Self {
             observation: Observation::new(&inner),
             inner,
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
             targets: Default::default(),
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
             transport: Mutex::new(None),
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
             connection_change: Mutex::new(()),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             prompt_source: None,
         }
     }
     pub fn snapshot(&self) -> ClientSnapshot {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
         if let Some(transport) = self.transport.lock().as_ref() {
             return transport.snapshot();
         }
         self.inner.lock().clone()
     }
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     fn target_id(&self, endpoint: &Endpoint) -> String {
         self.targets
             .lock()
@@ -196,19 +235,46 @@ impl ClientState {
 
     /// Validate before configuration or attachment changes. A replacement owns a
     /// separate snapshot so an old worker can never publish into its successor.
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(all(test, any(target_os = "macos", target_os = "ios")))]
     pub fn connect(
         &self,
         endpoint: &str,
         path: &std::path::Path,
-        #[cfg(target_os = "macos")] frontend: Option<(
+        #[cfg(any(windows, target_os = "macos"))] frontend: Option<(
             PathBuf,
             crate::frontend_preferences::InitialPreferences,
         )>,
     ) -> Result<ClientSnapshot, DesktopCommandError> {
-        #[cfg(target_os = "macos")]
+        self.connect_selected(
+            endpoint,
+            path,
+            #[cfg(any(windows, target_os = "macos"))]
+            frontend,
+            None,
+            #[cfg(any(windows, target_os = "macos"))]
+            None,
+        )
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    fn connect_selected(
+        &self,
+        endpoint: &str,
+        path: &std::path::Path,
+        #[cfg(any(windows, target_os = "macos"))] frontend: Option<(
+            PathBuf,
+            crate::frontend_preferences::InitialPreferences,
+        )>,
+        current_endpoint: Option<&str>,
+        #[cfg(any(windows, target_os = "macos"))] expected_instance: Option<String>,
+    ) -> Result<ClientSnapshot, DesktopCommandError> {
+        #[cfg(any(windows, target_os = "macos"))]
         let local = frontend.as_ref().and_then(|(path, _)| {
-            (path.to_string_lossy() == endpoint).then(|| Endpoint::Unix(path.clone()))
+            if endpoint == crate::client_transport::MANAGED_LABEL {
+                Some(Endpoint::Managed(path.clone()))
+            } else {
+                (path.to_string_lossy() == endpoint).then(|| Endpoint::from(path.clone()))
+            }
         });
         #[cfg(target_os = "ios")]
         let local = None;
@@ -216,7 +282,7 @@ impl ClientState {
             Some(selected) => selected,
             None => Endpoint::select(PathBuf::new(), Some(std::ffi::OsStr::new(endpoint)))
                 .map_err(|_| {
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(windows, target_os = "macos"))]
                     let message = "Invalid Rio Host: use a numeric tcp:// endpoint with a nonzero port, or tcp+v3://127.0.0.1:7202 (v3 loopback only)";
                     #[cfg(target_os = "ios")]
                     let message = "Invalid Rio Host: use tcp://192.168.1.20:7202 or tcp://[::1]:7202 with a numeric address and nonzero port";
@@ -224,6 +290,9 @@ impl ClientState {
                 })?,
         };
         let _change = self.connection_change.lock();
+        if current_endpoint.is_some_and(|expected| self.snapshot().endpoint != expected) {
+            return Err(denied("The selected Rio endpoint changed"));
+        }
         // Keep the old worker reachable for exact Cleanup while Connect joins it.
         let owner = self.transport.lock().clone();
         let restart_required = owner.as_ref().map_or_else(
@@ -260,7 +329,7 @@ impl ClientState {
         );
         {
             let mut snapshot = fresh.inner.lock();
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             if let Some((_, preferences)) = frontend {
                 Self::apply_device_preferences(&mut snapshot, preferences);
             }
@@ -271,13 +340,15 @@ impl ClientState {
         }
         let snapshot = Arc::clone(&fresh.inner);
         snapshot.set_target(self.target_id(&selected));
-        let successor = ClientTransport::try_spawn(
+        let successor = ClientTransport::spawn_pinned(
             selected,
             snapshot.clone(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             self.prompt_source.clone(),
             #[cfg(target_os = "ios")]
             None,
+            #[cfg(any(windows, target_os = "macos"))]
+            expected_instance,
         )
         .map_err(|_| denied("Cannot start the native client worker"))?;
         let previous = owner
@@ -312,7 +383,7 @@ impl ClientState {
         Ok(s.clone())
     }
     pub fn end(&self) -> ClientSnapshot {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
         if let Some(transport) = self.transport.lock().as_ref() {
             transport.end_now();
         }
@@ -321,7 +392,43 @@ impl ClientState {
         s.ptt_pressed = false;
         s.clone()
     }
-    #[cfg(target_os = "macos")]
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn disconnect(&self, endpoint: &str) -> Result<(), DesktopCommandError> {
+        let _change = self.connection_change.lock();
+        let Some(owner) = self.transport.lock().clone() else {
+            return Ok(());
+        };
+        let previous = owner.snapshot();
+        if previous.endpoint != endpoint {
+            return Ok(());
+        }
+        let target = self
+            .targets
+            .lock()
+            .iter()
+            .find_map(|(configured, id)| (configured.label() == endpoint).then(|| id.clone()))
+            .ok_or_else(|| denied("Cannot identify the selected Rio target"))?;
+        owner.detach();
+        if !owner.cleanup_complete() {
+            return Err(denied("Client is still retiring; retry Disconnect"));
+        }
+
+        self.inner.set_target(target);
+        {
+            let mut snapshot = self.inner.lock();
+            snapshot.clone_from(&previous);
+            snapshot.revoke_attachment();
+            snapshot.recovery =
+                "Disconnected from Rio. Select Connect / Recover to reconnect.".into();
+        }
+        self.observation
+            .select(owner.snapshot_source(), &self.inner);
+        *self.transport.lock() = None;
+        Ok(())
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn cleanup_complete(&self) -> bool {
         self.transport
             .lock()
@@ -331,9 +438,9 @@ impl ClientState {
 
     #[cfg(not(target_os = "ios"))]
     pub fn close_for_restart(&self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         let _change = self.connection_change.lock();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let transport = self.transport.lock().clone();
             if let Some(transport) = transport {
@@ -386,7 +493,7 @@ impl ClientState {
         }
         Ok(s.clone())
     }
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     async fn dispatch(
         &self,
         command: impl FnOnce(
@@ -402,7 +509,7 @@ impl ClientState {
         transport.send(command(send))?;
         receive.await.map_err(|_| denied("client worker stopped"))?
     }
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub async fn start_attached(&self) -> Result<ClientSnapshot, DesktopCommandError> {
         if self.transport.lock().is_none() {
             return self.start();
@@ -412,7 +519,7 @@ impl ClientState {
         }
         self.dispatch(Command::Start).await
     }
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub async fn end_attached(&self) -> Result<ClientSnapshot, DesktopCommandError> {
         let Some(transport) = self.transport.lock().clone() else {
             return Ok(self.end());
@@ -437,7 +544,7 @@ impl ClientState {
             Ok(ended) => Ok(ended),
         }
     }
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub async fn ptt_attached(&self, pressed: bool) -> Result<ClientSnapshot, DesktopCommandError> {
         if self.transport.lock().is_none() {
             return self.ptt(pressed);
@@ -447,7 +554,7 @@ impl ClientState {
         }
         self.dispatch(|reply| Command::Ptt(pressed, reply)).await
     }
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub async fn select_attached(
         &self,
         kind: String,
@@ -464,19 +571,19 @@ impl ClientState {
         self.dispatch(|reply| Command::Select(kind, name, reply))
             .await
     }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
     pub async fn start_attached(&self) -> Result<ClientSnapshot, DesktopCommandError> {
         self.start()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
     pub async fn end_attached(&self) -> Result<ClientSnapshot, DesktopCommandError> {
         Ok(self.end())
     }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
     pub async fn ptt_attached(&self, pressed: bool) -> Result<ClientSnapshot, DesktopCommandError> {
         self.ptt(pressed)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
     pub async fn select_attached(
         &self,
         kind: String,
@@ -484,6 +591,12 @@ impl ClientState {
     ) -> Result<ClientSnapshot, DesktopCommandError> {
         self.select_device(&kind, &name)
     }
+    #[cfg(test)]
+    #[cfg(windows)]
+    pub(crate) fn transport_fixture(endpoint: String) -> Self {
+        Self::with_inventory(endpoint, vec![], vec![])
+    }
+
     #[cfg(test)]
     pub(crate) fn ready_fixture(endpoint: String, core_ready: bool) -> Self {
         let state = Self::unavailable(endpoint);
@@ -577,11 +690,28 @@ pub async fn unsubscribe_native_state(
         .await
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 #[tauri::command]
 pub async fn client_connect(
     endpoint: String,
     app: tauri::AppHandle,
+) -> Result<ClientSnapshot, DesktopCommandError> {
+    connect_target(
+        endpoint,
+        app,
+        None,
+        #[cfg(any(windows, target_os = "macos"))]
+        None,
+    )
+    .await
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+pub(crate) async fn connect_target(
+    endpoint: String,
+    app: tauri::AppHandle,
+    current_endpoint: Option<String>,
+    #[cfg(any(windows, target_os = "macos"))] expected_instance: Option<String>,
 ) -> Result<ClientSnapshot, DesktopCommandError> {
     use tauri::Manager;
     let path = app
@@ -589,27 +719,35 @@ pub async fn client_connect(
         .app_config_dir()
         .map_err(|_| denied("Cannot resolve endpoint configuration"))?
         .join("rio-endpoint.txt");
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     let (selection, preferred) = {
         let preferences = app.state::<crate::frontend_preferences::FrontendPreferences>();
         let selection = preferences.device_selection.clone().lock_owned().await;
         (selection, Some(preferences.connect_preferences()))
     };
     tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         let _selection = selection;
-        app.state::<ClientState>().connect(
+        let connected = app.state::<ClientState>().connect_selected(
             &endpoint,
             &path,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             preferred,
-        )
+            current_endpoint.as_deref(),
+            #[cfg(any(windows, target_os = "macos"))]
+            expected_instance,
+        );
+        #[cfg(any(windows, target_os = "macos"))]
+        if connected.is_ok() {
+            crate::frontend_rio::schedule_menu_refresh(&app);
+        }
+        connected
     })
     .await
     .map_err(|_| denied("Endpoint setup failed"))?
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
 #[tauri::command]
 pub async fn client_connect(endpoint: String) -> Result<ClientSnapshot, DesktopCommandError> {
     let _ = endpoint;
@@ -630,7 +768,7 @@ pub async fn client_owned_effect(
         ));
     }
     let request = parse_owned_effect_request(invocation.body())?;
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     {
         let transport = state.transport.lock().clone();
         match request {
@@ -670,7 +808,7 @@ pub async fn client_owned_effect(
             }
         }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
     {
         let _ = (request, state);
         Err(denied(
@@ -697,7 +835,7 @@ fn invalid_effect_request(message: &str) -> DesktopCommandError {
     DesktopCommandError::validation(DesktopErrorCode::ClientUnavailable, message)
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
 fn validate_effect_token(token: &str) -> Result<(), DesktopCommandError> {
     if token.strip_prefix("native-").is_some_and(|id| {
         !id.is_empty()
@@ -952,7 +1090,7 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
         let state = ClientState::attach_with_devices(
-            "unused".into(),
+            Endpoint::from(PathBuf::from("unused")),
             Some(std::ffi::OsStr::new(&endpoint)),
             Some(Default::default()),
         );
