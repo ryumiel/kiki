@@ -330,6 +330,24 @@ body {
   margin: 0.5rem 0;
 }
 
+.conversation-prompts fieldset {
+  min-inline-size: 0;
+  margin-block: 0.75rem;
+}
+
+.conversation-prompts label {
+  display: grid;
+  gap: 0.25rem;
+  margin-block: 0.5rem;
+}
+
+.conversation-prompts textarea {
+  min-height: 4rem;
+  resize: vertical;
+  color: var(--ion-text-color);
+  background: var(--ion-background-color);
+}
+
 .settings-module .settings-ptt-slot {
   margin-block: 0.5rem;
 }

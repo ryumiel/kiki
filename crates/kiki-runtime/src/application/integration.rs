@@ -315,6 +315,17 @@ impl IntegrationHost {
             .map(crate::application::settings_session::production_session)
     }
 
+    pub fn local_conversation_prompts(
+        &self,
+        session: Uuid,
+        update: Option<kiki_core::conversation_prompts::ConversationPrompts>,
+    ) -> Result<kiki_core::conversation_prompts::ConversationPrompts, &'static str> {
+        if !self.allows_settings() || !self.settings.local_active(session) {
+            return Err("Integration Settings is unavailable");
+        }
+        self.configuration.conversation_prompts(update)
+    }
+
     pub async fn settings_request(
         &self,
         session: Uuid,

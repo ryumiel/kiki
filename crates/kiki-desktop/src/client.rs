@@ -780,6 +780,7 @@ pub fn command_allowed(command: &str, has_client: bool) -> bool {
         | "close_frontend_settings"
         | "select_local_integration_target"
         | "get_settings_presentation_visibility"
+        | "conversation_prompt_settings"
         | "retire_settings_view" => has_client,
         _ => false,
     }

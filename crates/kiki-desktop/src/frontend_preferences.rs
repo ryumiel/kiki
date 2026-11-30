@@ -1,5 +1,6 @@
 use kiki_core::{
     configuration_storage::ExclusiveConfigurationRoot,
+    conversation_prompts::ConversationPrompts,
     frontend_preferences::{decode, Preferences, View},
     paths::AppPaths,
 };
@@ -201,6 +202,34 @@ impl FrontendPreferences {
         *device = selected;
         let bytes = serde_json::to_vec_pretty(&preferences).map_err(|_| unavailable)?;
         storage.replace(&bytes).map_err(|_| unavailable)
+    }
+
+    pub(crate) fn conversation_prompts(
+        &self,
+        session: Uuid,
+        update: Option<ConversationPrompts>,
+    ) -> Result<ConversationPrompts, &'static str> {
+        let current = self.current.lock();
+        current.settings_target(session)?;
+
+        let Some(prompts) = update else {
+            let bytes = ExclusiveConfigurationRoot::read_frontend_preferences(&self.paths.root)
+                .map_err(|_| "Could not read prompts")?;
+            let prompts = decode(bytes.as_deref())?.conversation_prompts;
+            prompts.validate()?;
+            return Ok(prompts);
+        };
+
+        prompts.validate()?;
+        let unavailable = "Could not save prompts";
+        let storage = ExclusiveConfigurationRoot::frontend_preferences(&self.paths.root)
+            .map_err(|_| unavailable)?;
+        let bytes = storage.read().map_err(|_| unavailable)?;
+        let mut preferences = decode(bytes.as_deref())?;
+        preferences.conversation_prompts = prompts;
+        let bytes = serde_json::to_vec_pretty(&preferences).map_err(|_| unavailable)?;
+        storage.replace(&bytes).map_err(|_| unavailable)?;
+        Ok(preferences.conversation_prompts)
     }
 
     fn open_settings(&self, generation: u32) -> Result<Uuid, &'static str> {

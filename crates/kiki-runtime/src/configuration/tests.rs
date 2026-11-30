@@ -2067,3 +2067,68 @@ fn storage_rejections_preserve_public_error_codes() {
     );
     assert_eq!(storage_error(StorageError::Busy).code, "busy");
 }
+
+#[test]
+fn conversation_prompts_survive_reopen_without_changing_frontend_preferences() {
+    use kiki_core::{
+        conversation_prompts::ConversationPrompts,
+        frontend_preferences::{decode, Preferences},
+    };
+
+    let frontend = storage_test_directory();
+    let integration = storage_test_directory();
+    #[cfg(windows)]
+    let paths = {
+        use crate::application::identity::{run_stopped_identity_action, IdentityAction};
+
+        let paths = windows_paths(integration.path().to_owned());
+        run_stopped_identity_action(&paths, IdentityAction::InitializeLegacy).unwrap();
+        paths
+    };
+
+    let open_integration = || {
+        #[cfg(windows)]
+        {
+            ConfigurationOwner::open_integration(&paths).unwrap().0
+        }
+        #[cfg(not(windows))]
+        Arc::new(ConfigurationOwner::open(integration.path()).unwrap())
+    };
+
+    let owner = open_integration();
+    assert!(owner
+        .conversation_prompts(None)
+        .unwrap()
+        .general
+        .user_profile
+        .is_empty());
+
+    let mut frontend_preferences = Preferences::default();
+    frontend_preferences
+        .conversation_prompts
+        .general
+        .user_profile = "Frontend example".into();
+    ExclusiveConfigurationRoot::frontend_preferences(frontend.path())
+        .unwrap()
+        .replace(&serde_json::to_vec(&frontend_preferences).unwrap())
+        .unwrap();
+
+    let mut prompts = ConversationPrompts::default();
+    prompts.general.user_profile = "Integration example".into();
+    prompts.dcs.ai_persona = "Synthetic DCS preference".into();
+    let mut prompts = owner.conversation_prompts(Some(prompts)).unwrap();
+    prompts.general.user_profile = "a".repeat(2049);
+    assert!(owner.conversation_prompts(Some(prompts)).is_err());
+    drop(owner);
+
+    let owner = open_integration();
+    let prompts = owner.conversation_prompts(None).unwrap();
+    assert_eq!(prompts.general.user_profile, "Integration example");
+    assert_eq!(prompts.dcs.ai_persona, "Synthetic DCS preference");
+    let bytes = ExclusiveConfigurationRoot::read_frontend_preferences(frontend.path()).unwrap();
+    let preferences = decode(bytes.as_deref()).unwrap();
+    assert_eq!(
+        preferences.conversation_prompts.general.user_profile,
+        "Frontend example"
+    );
+}
