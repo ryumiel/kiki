@@ -1585,7 +1585,13 @@ mod tests {
     fn apply_replaces_live_child_for_grok_only_change() {
         let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
         let owner = ConfigurationOwner::fixture();
-        let grok = RioPreferences::read(&owner).unwrap();
+        let grok = RioPreferences {
+            provider: rio_voice::RioProvider::Grok,
+            ..RioPreferences::default()
+        }
+        .with_default_auth_path();
+        let stored = serde_json::to_vec(&grok).unwrap();
+        owner.replace_rio_preferences(&stored).unwrap();
         start_test_child(&manager).unwrap();
         let old_pid = manager.get_status()[0].pid.unwrap();
         manager
@@ -1596,7 +1602,10 @@ mod tests {
             })
             .unwrap();
         assert_ne!(manager.get_status()[0].pid.unwrap(), old_pid);
-        assert!(owner.read_rio_preferences().unwrap().is_none());
+        assert_eq!(
+            owner.read_rio_preferences().unwrap().as_deref(),
+            Some(stored.as_slice())
+        );
         manager.stop_rio().unwrap();
     }
 
@@ -1605,7 +1614,11 @@ mod tests {
         use std::sync::mpsc::channel;
         let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
         let owner = ConfigurationOwner::fixture();
-        let grok = RioPreferences::read(&owner).unwrap();
+        let grok = RioPreferences {
+            provider: rio_voice::RioProvider::Grok,
+            ..RioPreferences::default()
+        }
+        .with_default_auth_path();
         RioPreferences {
             provider: rio_voice::RioProvider::OpenAi,
             ..grok.clone()

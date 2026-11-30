@@ -67,10 +67,8 @@ mod tests {
         let saved = br#"{"audio":{"output_volume":0.4},"ptt":{"binding":"fixture"}}"#;
         std::fs::write(&settings, saved).unwrap();
 
-        assert_eq!(
-            RioPreferences::read(&owner).unwrap().provider,
-            RioProvider::Grok
-        );
+        let inherited = RioPreferences::read(&other_owner).unwrap();
+        assert_eq!(RioPreferences::read(&owner).unwrap(), inherited);
         let synthetic_path = root.join("fixture auth.json");
         for provider in [RioProvider::OpenAi, RioProvider::Grok] {
             let preferences = RioPreferences {
@@ -80,11 +78,53 @@ mod tests {
             preferences.save(&owner).unwrap();
             assert_eq!(RioPreferences::read(&owner).unwrap(), preferences);
         }
-        assert_eq!(
-            RioPreferences::read(&other_owner).unwrap(),
-            RioPreferences::default().with_default_auth_path()
-        );
+        assert_eq!(RioPreferences::read(&other_owner).unwrap(), inherited);
         assert_eq!(std::fs::read(settings).unwrap(), saved);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_legacy_openai_environment_reaches_the_owned_command() {
+        const FIXTURE: &str = "KIKI_TEST_LEGACY_OPENAI_PREFERENCES";
+        const AUTH: &str = "/private/fixture/absent-auth.json";
+        if std::env::var_os(FIXTURE).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "supervisor::process::rio_voice::tests::macos_legacy_openai_environment_reaches_the_owned_command",
+                    "--test-threads=1",
+                ])
+                .env(FIXTURE, "1")
+                .env("RIO_PROVIDER", "openai")
+                .env("RIO_CODEX_AUTH_PATH", AUTH)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
+
+        use crate::supervisor::process::{owned_rio, RioForegroundMode};
+        let (_profile, root, owner) = profile();
+        assert!(owner.read_rio_preferences().unwrap().is_none());
+        let restored = RioPreferences::read(&owner).unwrap();
+        let command = owned_rio::command(
+            &root.join("fixture-go-rio"),
+            RioForegroundMode::Dcs,
+            &restored,
+            None,
+            Some("fixture-ipc-token"),
+        )
+        .unwrap();
+        let args = command.get_args().collect::<Vec<_>>();
+        assert!(args.windows(2).any(|pair| pair == ["-provider", "openai"]));
+        assert!(command.get_envs().any(|(key, value)| {
+            key == "RIO_CODEX_AUTH_PATH" && value == Some(std::ffi::OsStr::new(AUTH))
+        }));
+        assert!(owner.read_rio_preferences().unwrap().is_none());
     }
 
     #[test]
@@ -170,18 +210,19 @@ impl RioPreferencesExt for RioPreferences {
     }
 
     fn read(owner: &ConfigurationOwner) -> Result<Self, ProcessError> {
-        let bytes = owner
+        let stored = owner
             .read_rio_preferences()
-            .map_err(|_| ProcessError::RioPreferencesUnavailable)?;
-        bytes
-            .map_or_else(
-                || Ok(Self::default()),
-                |bytes| {
-                    serde_json::from_slice(&bytes)
-                        .map_err(|_| ProcessError::RioPreferencesUnavailable)
-                },
-            )
-            .map(Self::with_default_auth_path)
+            .map_err(|_| ProcessError::RioPreferencesUnavailable)?
+            .map(|bytes| {
+                serde_json::from_slice::<Self>(&bytes)
+                    .map_err(|_| ProcessError::RioPreferencesUnavailable)
+            })
+            .transpose()?;
+        #[cfg(target_os = "macos")]
+        let preferences = macos_preferences(stored, std::env::var_os::<&str>);
+        #[cfg(not(target_os = "macos"))]
+        let preferences = stored.unwrap_or_default();
+        Ok(preferences.with_default_auth_path())
     }
 
     fn save(&self, owner: &ConfigurationOwner) -> Result<(), ProcessError> {
@@ -204,6 +245,53 @@ struct VoiceLaunchSnapshot {
     launch: String,
     provider: RioProvider,
     state: Option<RioVoiceState>,
+}
+
+#[cfg(target_os = "macos")]
+fn macos_preferences(
+    stored: Option<RioPreferences>,
+    mut lookup: impl FnMut(&'static str) -> Option<std::ffi::OsString>,
+) -> RioPreferences {
+    stored.unwrap_or_else(|| {
+        if lookup("RIO_PROVIDER").as_deref() == Some(std::ffi::OsStr::new("openai")) {
+            RioPreferences {
+                provider: RioProvider::OpenAi,
+                openai_auth_path: lookup("RIO_CODEX_AUTH_PATH").map(PathBuf::from),
+            }
+        } else {
+            RioPreferences::default()
+        }
+    })
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn macos_saved_preferences_override_legacy_openai_environment() {
+    let read = |key| match key {
+        "RIO_PROVIDER" => Some("openai".into()),
+        "RIO_CODEX_AUTH_PATH" => Some("/private/fixture/auth.json".into()),
+        _ => panic!("unexpected Rio environment lookup"),
+    };
+    let effective = macos_preferences(None, read);
+    assert_eq!(effective.provider, RioProvider::OpenAi);
+    assert_eq!(
+        effective.openai_auth_path.as_deref(),
+        Some(std::path::Path::new("/private/fixture/auth.json"))
+    );
+    let saved = RioPreferences::default();
+    assert_eq!(
+        macos_preferences(Some(saved.clone()), |_| panic!(
+            "saved preferences are authoritative"
+        )),
+        saved
+    );
+    assert_eq!(
+        macos_preferences(None, |key| {
+            assert_eq!(key, "RIO_PROVIDER");
+            None
+        }),
+        RioPreferences::default()
+    );
 }
 
 /// The status cell lives with exactly one owned child. Its stream reader can
