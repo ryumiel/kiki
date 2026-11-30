@@ -138,6 +138,28 @@ describe("AppPaths resolution", () => {
     }
   });
 
+  it("validates APPDATA before appending the Windows application name", () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      delete process.env.KIKI_DATA_DIR;
+      delete process.env.KIKI_DEV;
+      process.env.APPDATA = "C:";
+      expect(() => resolveAppPaths()).toThrow(/Windows app data directory/);
+      process.env.APPDATA = "C:\\";
+      expect(resolveAppPaths().root).toBe("C:\\Kiki");
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform });
+    }
+  });
+
+  it("uses the same whitespace rule for a supplied override as Rust", () => {
+    process.env.KIKI_DATA_DIR = "\u0085";
+    expect(resolveCustomDataRoot()).toBeUndefined();
+    process.env.KIKI_DATA_DIR = "\ufeff";
+    expect(() => resolveCustomDataRoot()).toThrow(/KIKI_DATA_DIR/);
+  });
+
   it("preserves meaningful Unix spaces and rejects the filesystem root", () => {
     const originalPlatform = process.platform;
     Object.defineProperty(process, "platform", { value: "linux" });

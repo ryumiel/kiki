@@ -17,21 +17,29 @@ export interface AppPaths {
 /** Select the original custom root for settings and Core IPC files. */
 export function resolveCustomDataRoot(): string | undefined {
   const root = process.env.KIKI_DATA_DIR;
-  if (!root?.trim()) return undefined;
+  if (!isSuppliedPath(root)) return undefined;
 
   validateDataRoot(root, "KIKI_DATA_DIR");
   return root;
 }
 
+function isSuppliedPath(value: string | undefined): value is string {
+  return value !== undefined && /\P{White_Space}/u.test(value);
+}
+
+function windowsDrivePrefix(root: string): string | undefined {
+  return /^(?:[A-Za-z]:[\\/]|\\\\\?\\[A-Za-z]:\\)/.exec(root)?.[0];
+}
+
 function validateDataRoot(root: string, variable: string): void {
   if (process.platform === "win32") {
-    const localDrive = /^(?:[A-Za-z]:[\\/]|\\\\\?\\[A-Za-z]:\\)/.exec(root);
+    const localDrive = windowsDrivePrefix(root);
     if (!localDrive) {
       throw new Error(
         `${variable} must name a directory on an absolute local drive`,
       );
     }
-    const prefix = localDrive[0];
+    const prefix = localDrive;
     const verbatim = prefix.startsWith("\\\\?\\");
     const names = root.slice(prefix.length).split(verbatim ? /\\/ : /[\\/]/);
     const components = names.filter(
@@ -169,7 +177,7 @@ function findRepoRoot(startDir: string): string | null {
 function getInstalledRoot(): string {
   if (process.platform === "win32") {
     const appData = process.env.APPDATA;
-    if (!appData?.trim()) {
+    if (!isSuppliedPath(appData) || !windowsDrivePrefix(appData)) {
       throw new Error(
         "Unable to resolve an absolute Windows app data directory",
       );
@@ -180,14 +188,14 @@ function getInstalledRoot(): string {
   }
 
   const xdgDataHome = process.env.XDG_DATA_HOME;
-  if (xdgDataHome?.trim()) {
+  if (isSuppliedPath(xdgDataHome)) {
     const root = xdgDataHome + "/kiki";
     validateDataRoot(root, "XDG_DATA_HOME");
     return path.posix.normalize(root);
   }
 
   const home = process.env.HOME;
-  if (!home?.trim()) {
+  if (!isSuppliedPath(home)) {
     throw new Error(
       "Unable to resolve the Unix app data directory without HOME",
     );
