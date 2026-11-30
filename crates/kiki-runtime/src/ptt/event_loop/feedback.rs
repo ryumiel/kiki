@@ -63,6 +63,15 @@ pub(crate) fn emit_press_error_feedback_with_cooldown(
     }
 
     *last_error_feedback_at = Some(now);
+    emit_press_error_feedback(event_sink, overlay_tx, feedback_tx, error);
+}
+
+pub(crate) fn emit_press_error_feedback(
+    event_sink: &dyn UxEventSink,
+    overlay_tx: &broadcast::Sender<OverlayPayload>,
+    feedback_tx: &broadcast::Sender<PttFeedbackEvent>,
+    error: &str,
+) {
     let msg = format!("[Speech Error] {error}");
 
     let _ = overlay_tx.send(OverlayPayload::Subtitle {

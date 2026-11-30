@@ -165,6 +165,8 @@ Each desktop app saves its General and DCS **User Profile** and **AI Persona**
 with **Save prompts**. Leave fields blank to use the defaults. Saved edits take
 effect on the next supported explicit Start from that app. See the
 [v3 Start requirements](../docs/ipc/rio-voice-v3.md#provider-and-client-migration-requirements).
+If saved prompts cannot be read, the app reports an error and keeps the
+connection open. Restore the settings and try Start again.
 Session controls stay on the conversation screen. Device labels use system-provided
 names while selections retain stable IDs; unavailable names fall back to IDs.
 Device selection is

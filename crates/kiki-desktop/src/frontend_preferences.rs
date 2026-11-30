@@ -214,7 +214,7 @@ impl FrontendPreferences {
 
     fn read_conversation_prompts(paths: &AppPaths) -> Result<ConversationPrompts, &'static str> {
         let bytes = Self::read_preference_bytes(paths).map_err(|_| "Could not read prompts")?;
-        let prompts = decode(bytes.as_deref())?.conversation_prompts;
+        let prompts = decode(bytes.as_deref().filter(|bytes| !bytes.is_empty()))?.conversation_prompts;
         prompts.validate()?;
         Ok(prompts)
     }
@@ -228,9 +228,9 @@ impl FrontendPreferences {
             let mode = match mode {
                 ConversationMode::General => "general",
                 ConversationMode::Dcs => "dcs",
-                ConversationMode::Training => return None,
+                ConversationMode::Training => return Ok(None),
             };
-            Self::read_conversation_prompts(&paths).ok()?.snapshot(mode)
+            Self::read_conversation_prompts(&paths).map(|prompts| prompts.snapshot(mode))
         })
     }
 

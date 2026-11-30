@@ -1635,7 +1635,7 @@ async fn guarded_integration_settles_end_and_replaces_the_peer() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guarded_integration_snapshots_current_dcs_prompts_for_each_spoken_start() {
-    use kiki_core::conversation_prompts::ConversationPrompts;
+    use kiki_core::conversation_prompts::{ConversationPrompts, INTEGRATION_PATH};
     use kiki_speech::RecognitionOutcome;
 
     let backend = IntentReturningBackend::new(RecognitionOutcome::Intent {
@@ -1700,7 +1700,7 @@ async fn guarded_integration_snapshots_current_dcs_prompts_for_each_spoken_start
         .await;
 
     saved.dcs.user_profile = "Cockpit replacement".into();
-    fixture
+    let saved = fixture
         .host
         .configuration
         .conversation_prompts(Some(saved))
@@ -1732,6 +1732,26 @@ async fn guarded_integration_snapshots_current_dcs_prompts_for_each_spoken_start
         .observe(|value| value["reason"] == "dcs_prompt_ended")
         .await;
 
+    let saved_path = fixture._temp.path().join("Kiki").join(INTEGRATION_PATH);
+    let damaged = br#"{"general": {"user_profile": "Private synthetic profile"}, "dcs":"#;
+    std::fs::write(&saved_path, damaged).unwrap();
+    speak_start();
+    fixture
+        .observe(|value| value["test_local_start_matched"] == true)
+        .await;
+    assert!(fixture.local_events.events().iter().any(|(name, value)| {
+        name == "overlay-trigger"
+            && value["message"]
+                == "[Speech Error] Cannot start: saved conversation prompts could not be loaded"
+    }));
+    assert_eq!(std::fs::read(&saved_path).unwrap(), damaged);
+    quiet(&mut peer).await;
+
+    fixture
+        .host
+        .configuration
+        .conversation_prompts(Some(saved))
+        .unwrap();
     speak_start();
     let second = next(&mut peer).await;
     assert_eq!(second["type"], "start");

@@ -2071,7 +2071,7 @@ fn storage_rejections_preserve_public_error_codes() {
 #[test]
 fn conversation_prompts_survive_reopen_without_changing_frontend_preferences() {
     use kiki_core::{
-        conversation_prompts::ConversationPrompts,
+        conversation_prompts::{ConversationPrompts, INTEGRATION_PATH},
         frontend_preferences::{decode, Preferences},
     };
 
@@ -2102,6 +2102,15 @@ fn conversation_prompts_survive_reopen_without_changing_frontend_preferences() {
         .general
         .user_profile
         .is_empty());
+    for bytes in [b"".as_slice(), br#"{"dcs":{"ai_persona":""}}"#.as_slice()] {
+        owner
+            .storage
+            .replace(Path::new(INTEGRATION_PATH), bytes)
+            .unwrap();
+        let prompts = owner.conversation_prompts(None).unwrap();
+        assert!(prompts.snapshot("general").is_none());
+        assert!(prompts.snapshot("dcs").is_none());
+    }
 
     let mut frontend_preferences = Preferences::default();
     frontend_preferences

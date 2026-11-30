@@ -4,14 +4,14 @@ pub const INTEGRATION_PATH: &str = "config/conversation-prompts.json";
 const FIELD_BYTE_LIMIT: usize = 2048;
 
 #[derive(Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct ConversationPrompts {
     pub general: PromptPair,
     pub dcs: PromptPair,
 }
 
 #[derive(Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct PromptPair {
     pub user_profile: String,
     pub ai_persona: String,

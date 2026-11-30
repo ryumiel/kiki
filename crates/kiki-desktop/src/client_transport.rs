@@ -172,7 +172,8 @@ pub(crate) struct ClientTransport {
     owned: Arc<Mutex<OwnedEffects>>,
 }
 
-pub(crate) type PromptSource = Arc<dyn Fn(ConversationMode) -> Option<Value> + Send + Sync>;
+pub(crate) type PromptSource =
+    Arc<dyn Fn(ConversationMode) -> Result<Option<Value>, &'static str> + Send + Sync>;
 
 impl ClientTransport {
     pub(crate) fn try_spawn(
@@ -1163,17 +1164,23 @@ impl Worker {
                     let _ = reply.send(Err(unavailable("Rio attachment or devices are not ready")));
                     return;
                 }
+                let prompts = match (&self.prompt_source, self.mode) {
+                    (
+                        Some(read),
+                        Some(mode @ (ConversationMode::General | ConversationMode::Dcs)),
+                    ) if self.endpoint.is_v3() => match read(mode) {
+                        Ok(prompts) => prompts,
+                        Err(_) => {
+                            let _ = reply.send(Err(unavailable(
+                                "Cannot start: saved conversation prompts could not be loaded",
+                            )));
+                            return;
+                        }
+                    },
+                    _ => None,
+                };
                 self.end_fenced = false;
                 self.end_completed = false;
-                let prompts = if self.endpoint.is_v3() {
-                    self.mode
-                        .filter(|mode| {
-                            matches!(mode, ConversationMode::General | ConversationMode::Dcs)
-                        })
-                        .and_then(|mode| self.prompt_source.as_ref()?(mode))
-                } else {
-                    None
-                };
                 let fields =
                     prompts.map_or_else(|| json!({}), |prompts| json!({"prompts": prompts}));
                 let _ = self.issue("start", fields, Some(reply));
@@ -3801,12 +3808,14 @@ mod tests {
                 Arc::new(AtomicBool::new(false)),
                 Arc::new(AtomicBool::new(false)),
             );
-            let saved = Arc::new(Mutex::new("initial"));
+            let saved = Arc::new(Mutex::new(Ok(Some("initial"))));
             let reads = Arc::new(AtomicU64::new(0));
             let (source, calls) = (saved.clone(), reads.clone());
             worker.prompt_source = Some(Arc::new(move |mode| {
                 calls.fetch_add(1, Ordering::Relaxed);
-                Some(json!({"user_profile":format!("{mode:?} {}", *source.lock())}))
+                (*source.lock()).map(|profile| {
+                    profile.map(|profile| json!({"user_profile":format!("{mode:?} {profile}")}))
+                })
             }));
             worker.mode = Some(mode);
             worker.hello = true;
@@ -3820,7 +3829,7 @@ mod tests {
             let (reply, _) = oneshot::channel();
             worker.command(Command::Start(reply));
             let first: Value = serde_json::from_slice(&worker.writer[0].bytes).unwrap();
-            *saved.lock() = "replacement";
+            *saved.lock() = Ok(Some("replacement"));
             let (reply, _) = oneshot::channel();
             worker.command(Command::Start(reply));
             assert_eq!(worker.writer.len(), 1);
@@ -3851,6 +3860,36 @@ mod tests {
                     format!("{mode:?} replacement")
                 );
                 assert_eq!(reads.load(Ordering::Relaxed), 2);
+
+                worker.pending.clear();
+                worker.end_fenced = true;
+                worker.end_completed = true;
+                *saved.lock() = Err("private storage detail");
+                let (reserve, mut reservation) = oneshot::channel();
+                worker.command(Command::OwnedReserve(OwnedEffectKind::Start, reserve));
+                let token = reservation.try_recv().unwrap().unwrap();
+                let (reply, mut result) = oneshot::channel();
+                worker.command(Command::OwnedBegin(token, reply));
+                assert_eq!(
+                    result.try_recv().unwrap().unwrap_err().message,
+                    "Cannot start: saved conversation prompts could not be loaded"
+                );
+                assert_eq!(worker.writer.len(), 2);
+                assert!(worker.pending.is_empty());
+                assert!(worker.owned.lock().start.is_none());
+                assert!(worker.end_fenced && worker.end_completed);
+                assert_eq!(reads.load(Ordering::Relaxed), 3);
+
+                *saved.lock() = Ok(None);
+                let (reserve, mut reservation) = oneshot::channel();
+                worker.command(Command::OwnedReserve(OwnedEffectKind::Start, reserve));
+                let token = reservation.try_recv().unwrap().unwrap();
+                let (reply, _result) = oneshot::channel();
+                worker.command(Command::OwnedBegin(token, reply));
+                let recovered: Value = serde_json::from_slice(&worker.writer[2].bytes).unwrap();
+                assert_eq!(recovered["type"], "start");
+                assert!(recovered.get("prompts").is_none());
+                assert_eq!(reads.load(Ordering::Relaxed), 4);
             }
         }
     }
@@ -3871,7 +3910,7 @@ mod tests {
                 Arc::clone(&state),
                 Some(Arc::new(move |_| {
                     calls.fetch_add(1, Ordering::Relaxed);
-                    Some(json!({"user_profile": "Explicit Frontend start"}))
+                    Ok(Some(json!({"user_profile": "Explicit Frontend start"})))
                 })),
             )
             .unwrap();

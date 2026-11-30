@@ -24,6 +24,7 @@ use kiki_speech::resampler::{resample_24k_to_16k_stateful, ResamplerState};
 use kiki_speech::{FallbackRequest, RecipientClass, RecognitionResult};
 
 use super::super::handler::{DirectEdge, PttHandler};
+use super::feedback::emit_press_error_feedback;
 use super::local_start::LocalStartRecognizer;
 use super::release::emit_session_end;
 use super::session::{abort_all_session_tasks, mark_released, try_mark_timeout};
@@ -702,13 +703,27 @@ async fn run_selected(
                     }) {
                         let prompts = if matches!(peer.mode.as_str(), "general" | "dcs") {
                             input.configuration.conversation_prompts(None)
-                                .ok().and_then(|prompts| prompts.snapshot(&peer.mode))
+                                .map(|prompts| prompts.snapshot(&peer.mode))
                         } else {
-                            None
+                            Ok(None)
                         };
+                        let mut prompt_load_failed = false;
                         ctx.ptt_handler.publish_local_start(epoch, || {
-                            peer.attachment.start_with_prompts(prompts);
+                            match prompts {
+                                Ok(prompts) => {
+                                    peer.attachment.start_with_prompts(prompts);
+                                }
+                                Err(_) => prompt_load_failed = true,
+                            }
                         });
+                        if prompt_load_failed {
+                            emit_press_error_feedback(
+                                ctx.event_sink.as_ref(),
+                                &ctx.overlay_tx,
+                                &ctx.feedback_tx,
+                                "Cannot start: saved conversation prompts could not be loaded",
+                            );
+                        }
                     }
                 }
                 #[cfg(test)]

@@ -457,6 +457,7 @@ impl ConfigurationOwner {
             .storage
             .read(path)
             .map_err(|_| "Could not read prompts")?
+            .filter(|bytes| !bytes.is_empty())
         else {
             return Ok(ConversationPrompts::default());
         };
