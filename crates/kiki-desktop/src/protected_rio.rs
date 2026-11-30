@@ -37,11 +37,6 @@ pub(crate) enum PairingError {
     Unavailable,
     #[error("The Rio pairing profile is unavailable on this installation.")]
     Storage,
-    #[cfg(target_os = "ios")]
-    #[error(
-        "Pairing may already be complete. Select Connect / Recover to check the installation."
-    )]
-    Pending,
 }
 
 pub(super) struct Invitation {
@@ -116,7 +111,7 @@ impl SavedPairings {
 
     // Only explicit pairing that authenticated the active identity can retire a
     // different stage at this address. Ordinary reconnect still uses its pin.
-    pub(super) fn reselect_active(&mut self, address: String) {
+    fn reselect_active(&mut self, address: String) {
         if let Some(active) = self.active.as_mut() {
             if self
                 .staged
@@ -126,6 +121,70 @@ impl SavedPairings {
                 self.staged = None;
             }
             active.address = address;
+        }
+    }
+
+    pub(super) fn pair_explicitly(
+        &mut self,
+        address: SocketAddr,
+        invitation: &Invitation,
+        device: &str,
+        mut persist: impl FnMut(&Self) -> Result<(), PairingError>,
+    ) -> Result<(), PairingError> {
+        if let Some(staged) = self
+            .staged
+            .as_ref()
+            .filter(|staged| staged.pin == invitation.pin)
+        {
+            match reconnect(address, staged) {
+                Ok(stream) => {
+                    drop(stream);
+                    let mut confirmed = self.staged.take().ok_or(PairingError::Storage)?;
+                    confirmed.address = address.to_string();
+                    self.active = Some(confirmed);
+                    return persist(self);
+                }
+                Err(PairingError::CredentialRejected) => {
+                    self.staged = None;
+                    persist(self)?;
+                }
+                Err(error) => return Err(error),
+            }
+        } else if let Some(active) = self
+            .active
+            .as_ref()
+            .filter(|active| active.pin == invitation.pin)
+        {
+            match reconnect(address, active) {
+                Ok(stream) => {
+                    drop(stream);
+                    self.reselect_active(address.to_string());
+                    return persist(self);
+                }
+                Err(PairingError::CredentialRejected) => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        self.staged = Some(InstallationPairing {
+            pin: invitation.pin,
+            installation: random()?,
+            credential: random()?,
+            address: address.to_string(),
+        });
+        let candidate = self.staged.as_ref().ok_or(PairingError::Storage)?;
+        let result = enroll(address, candidate, invitation, device, || persist(self));
+        match result {
+            Ok(()) => {
+                self.active = self.staged.take();
+                persist(self)
+            }
+            Err(PairingError::CodeRejected) => {
+                self.staged = None;
+                persist(self)?;
+                result
+            }
+            Err(error) => Err(error),
         }
     }
 }
@@ -572,6 +631,52 @@ mod tests {
         }
     }
 
+    fn pairing_script(
+        config: Arc<ServerConfig>,
+        replies: &[(&'static str, &'static str)],
+    ) -> (SocketAddr, thread::JoinHandle<Vec<serde_json::Value>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let replies = replies.to_vec();
+        let join = thread::spawn(move || {
+            replies
+                .into_iter()
+                .map(|(kind, status)| {
+                    let deadline = Instant::now() + CONNECT_TIMEOUT;
+                    let socket = loop {
+                        match listener.accept() {
+                            Ok((socket, _)) => break socket,
+                            Err(error)
+                                if error.kind() == ErrorKind::WouldBlock
+                                    && Instant::now() < deadline =>
+                            {
+                                thread::sleep(Duration::from_millis(1))
+                            }
+                            Err(error) => panic!("missing fixture {kind}: {error}"),
+                        }
+                    };
+                    socket.set_nonblocking(false).unwrap();
+                    socket.set_read_timeout(Some(CONNECT_TIMEOUT)).unwrap();
+                    socket.set_write_timeout(Some(CONNECT_TIMEOUT)).unwrap();
+                    let mut stream = BufReader::new(StreamOwned::new(
+                        ServerConnection::new(config.clone()).unwrap(),
+                        socket,
+                    ));
+                    let mut frame = Vec::new();
+                    stream.read_until(b'\n', &mut frame).unwrap();
+                    let request: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+                    assert_eq!(request["type"], kind);
+                    let reply = format!("{{\"type\":\"{kind}\",\"status\":\"{status}\"}}\n");
+                    stream.get_mut().write_all(reply.as_bytes()).unwrap();
+                    stream.get_mut().flush().unwrap();
+                    request
+                })
+                .collect()
+        });
+        (address, join)
+    }
+
     #[test]
     fn reconnect_keeps_the_pin_across_addresses_and_hands_off_the_same_stream() {
         let (config, pin) = fixture();
@@ -710,5 +815,107 @@ mod tests {
             assert_eq!(active.address, original);
             assert_eq!(saved.staged.is_some(), staged_address == other);
         }
+    }
+
+    #[test]
+    fn explicit_pair_recovers_a_moved_stage_or_redeems_only_after_definitive_rejection() {
+        let (config, pin) = fixture();
+        let invite = Invitation {
+            pin,
+            sequence: 12,
+            secret: [3; 16],
+        };
+        let old_address = "127.0.0.1:1";
+        for (reconnect_status, enrollment_status, expected_result) in [
+            ("ok", None, Ok(())),
+            ("rejected", Some("ok"), Ok(())),
+            (
+                "rejected",
+                Some("rejected"),
+                Err(PairingError::CodeRejected),
+            ),
+            ("unavailable", None, Err(PairingError::Unavailable)),
+        ] {
+            let mut replies = vec![("reconnect", reconnect_status)];
+            if let Some(status) = enrollment_status {
+                replies.push(("enroll", status));
+            }
+            let (address, peer) = pairing_script(config.clone(), &replies);
+            let mut saved = SavedPairings {
+                active: Some(pairing([0; 32])),
+                staged: Some(pairing(pin)),
+            };
+            assert!(
+                !saved.recovering(&address.to_string()),
+                "ordinary Connect must still select the active pin"
+            );
+            let mut writes = Vec::new();
+            let result = saved.pair_explicitly(address, &invite, "iPhone", |profile| {
+                writes.push((
+                    profile.active.as_ref().unwrap().pin,
+                    profile.staged.as_ref().map(|stage| stage.pin),
+                ));
+                Ok(())
+            });
+            assert_eq!(result, expected_result);
+            let requests = peer.join().unwrap();
+            assert_eq!(requests[0]["installation"], URL_SAFE_NO_PAD.encode([1; 16]));
+            assert_eq!(requests[0]["credential"], URL_SAFE_NO_PAD.encode([2; 32]));
+            assert!(requests[0].get("secret").is_none());
+            let active = saved.active.as_ref().unwrap();
+            if let Some(status) = enrollment_status {
+                let enrolled = &requests[1];
+                assert_eq!(enrolled["sequence"], "12");
+                assert_eq!(enrolled["secret"], URL_SAFE_NO_PAD.encode([3; 16]));
+                assert_ne!(enrolled["credential"], requests[0]["credential"]);
+                assert_eq!(writes[..2], [([0; 32], None), ([0; 32], Some(pin))]);
+                assert!(saved.staged.is_none());
+                if status == "ok" {
+                    assert_eq!(writes[2], (pin, None));
+                    assert_eq!(active.address, address.to_string());
+                    assert_eq!(
+                        enrolled["credential"],
+                        URL_SAFE_NO_PAD.encode(active.credential)
+                    );
+                } else {
+                    assert_eq!(writes[2], ([0; 32], None));
+                    assert_eq!(active.address, old_address);
+                }
+            } else if reconnect_status == "ok" {
+                assert_eq!(writes, [(pin, None)]);
+                assert!(saved.staged.is_none());
+                assert_eq!(active.address, address.to_string());
+                assert_eq!(active.credential, [2; 32]);
+            } else {
+                assert!(writes.is_empty());
+                assert_eq!(active.pin, [0; 32]);
+                assert_eq!(saved.staged.as_ref().unwrap().address, old_address);
+            }
+        }
+    }
+
+    #[test]
+    fn moved_stage_keeps_its_pin_when_the_new_address_has_a_different_host() {
+        let (config, _) = fixture();
+        let (address, peer) = peer(config, None);
+        let pin = [5; 32];
+        let invite = Invitation {
+            pin,
+            sequence: 12,
+            secret: [3; 16],
+        };
+        let mut saved = SavedPairings {
+            active: Some(pairing([0; 32])),
+            staged: Some(pairing(pin)),
+        };
+        assert_eq!(
+            saved.pair_explicitly(address, &invite, "iPhone", |_| panic!(
+                "pin mismatch must preserve the profile"
+            )),
+            Err(PairingError::IdentityChanged)
+        );
+        assert!(peer.join().unwrap().is_none());
+        assert_eq!(saved.active.as_ref().unwrap().pin, [0; 32]);
+        assert_eq!(saved.staged.as_ref().unwrap().pin, pin);
     }
 }

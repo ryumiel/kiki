@@ -323,6 +323,11 @@ enter the new address. The app remembers it after authenticating the same Rio
 identity. An identity change stops the protected connection. Verify the new
 host before pairing again with a fresh code.
 
+If pairing was interrupted and Rio moved, enter its new address and choose
+**Pair with Rio** with a fresh code from that host. The app first tries to
+recover the pending registration. It uses the fresh code to register if Rio
+rejects the pending credential.
+
 Choose **Enable audio** when ready to use the microphone and speaker. The
 connection can report Rio's current operation before iOS audio is enabled.
 Use **Start** to open a new operation and **End** to close one explicitly.

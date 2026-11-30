@@ -1,7 +1,7 @@
 //! This-device Keychain state, scoped by a nonsecret app-container installation ID.
 use crate::protected_rio::{
-    self, account, random, AuthenticatedStream, InstallationPairing, Invitation, PairingError,
-    SavedPairings, INSTALLATION_MARKER,
+    self, account, AuthenticatedStream, Invitation, PairingError, SavedPairings,
+    INSTALLATION_MARKER,
 };
 use std::{
     ffi::{c_char, c_void, CString},
@@ -115,54 +115,14 @@ pub(super) fn enroll(folder: &Path, address: SocketAddr, code: &str) -> Result<(
         return Err(PairingError::Storage);
     }
     let existing = load(&account)?;
-    let replace = existing.is_some();
+    let mut replace = existing.is_some();
     let mut saved = existing.unwrap_or_default();
-    if saved
-        .staged
-        .as_ref()
-        .is_some_and(|pending| pending.pin == invitation.pin)
-    {
-        return Err(PairingError::Pending);
-    }
-    if let Some(active) = saved
-        .active
-        .as_ref()
-        .filter(|active| active.pin == invitation.pin)
-    {
-        match protected_rio::reconnect(address, active) {
-            Ok(stream) => {
-                drop(stream);
-                saved.reselect_active(address.to_string());
-                save(&account, &saved, true)?;
-                return remember_address(folder, address);
-            }
-            Err(PairingError::CredentialRejected) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    saved.staged = Some(InstallationPairing {
-        pin: invitation.pin,
-        installation: random()?,
-        credential: random()?,
-        address: address.to_string(),
-    });
-    let candidate = saved.staged.as_ref().ok_or(PairingError::Storage)?;
-    let result = protected_rio::enroll(address, candidate, &invitation, "iPhone", || {
-        save(&account, &saved, replace)
-    });
-    match result {
-        Ok(()) => {
-            saved.active = saved.staged.take();
-            save(&account, &saved, true)?;
-            remember_address(folder, address)
-        }
-        Err(PairingError::CodeRejected) => {
-            saved.staged = None;
-            save(&account, &saved, true)?;
-            result
-        }
-        Err(error) => Err(error),
-    }
+    saved.pair_explicitly(address, &invitation, "iPhone", |profile| {
+        save(&account, profile, replace)?;
+        replace = true;
+        Ok(())
+    })?;
+    remember_address(folder, address)
 }
 
 type PromptReply = tokio::sync::oneshot::Sender<Option<Zeroizing<String>>>;
