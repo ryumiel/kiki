@@ -732,7 +732,10 @@ mod tests {
         };
         let registry = RecipientRegistry::from_state(&state);
         let catalog = IntentCatalog::load_default().unwrap();
-        let client = VaicomClient::new().await.unwrap();
+        let capture = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client = VaicomClient::with_target(capture.local_addr().unwrap())
+            .await
+            .unwrap();
         let result = execute_comm_intent(
             &client,
             &catalog,
@@ -747,6 +750,16 @@ mod tests {
         assert!(
             matches!(result, CommResult::Blocked { ref reason, .. } if reason == "FREQ_MISMATCH"),
             "{result:?}"
+        );
+        let mut packet = [0; 2048];
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                capture.recv(&mut packet),
+            )
+            .await
+            .is_err(),
+            "a rejected frequency must not send a VAICOM packet"
         );
     }
 
