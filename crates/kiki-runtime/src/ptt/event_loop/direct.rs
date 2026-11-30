@@ -52,6 +52,32 @@ pub(crate) struct DirectDesktopInput {
 }
 
 impl DirectDesktopInput {
+    #[cfg(target_os = "macos")]
+    fn with_owned_capture<T>(
+        &self,
+        launch: &crate::supervisor::RioLaunchRetirement,
+        epoch: u64,
+        publish: impl FnOnce(u64) -> T,
+    ) -> Option<T> {
+        if !self.capture.is_running() && self.capture.start_for_owned_rio(launch).is_err() {
+            self.epochs.publish_retirement(epoch);
+            return None;
+        }
+        let result = self.admission.publish(|| {
+            let producer = self.epochs.current_producer();
+            launch.while_active(|| {
+                Ok(producer
+                    .filter(|_| !self.epochs.faulted(epoch))
+                    .map(publish))
+            })
+        });
+        let published = result.and_then(Result::ok).flatten();
+        if published.is_none() {
+            self.epochs.publish_retirement(epoch);
+        }
+        published
+    }
+
     fn owned_or_managed_target(&self) -> Option<DialTarget> {
         self.owned_foreground
             .clone()
@@ -348,7 +374,13 @@ async fn run_selected(
             }
             if peer.can_begin() {
                 if let Some(pending) = deferred.take() {
-                    peer.begin(ctx, &input.epochs, pending.press);
+                    peer.begin(
+                        ctx,
+                        &input.epochs,
+                        pending.press,
+                        #[cfg(target_os = "macos")]
+                        &input,
+                    );
                     if let Some(edge) = pending.release {
                         peer.edge(&edge);
                     }
@@ -530,7 +562,13 @@ async fn run_selected(
                 {
                     if let Some(peer) = peer.as_mut().filter(|peer| peer.allows_press(&edge)) {
                         if peer.can_begin() {
-                            peer.begin(ctx, &input.epochs, edge);
+                            peer.begin(
+                                ctx,
+                                &input.epochs,
+                                edge,
+                                #[cfg(target_os = "macos")]
+                                &input,
+                            );
                         } else if deferred.is_none() {
                             deferred = peer.attachment.operation().map(|operation| Deferred {
                                 operation: operation.to_owned(), press: edge, release: None,
@@ -574,13 +612,24 @@ async fn run_selected(
                         && !input.epochs.faulted(edge.id)
                         && ctx.audio_capture.allows_capture()
                         && matches!(*ctx.session_owner.lock(), SessionOwner::Idle)
-                        && (ctx.audio_capture.is_running() || ctx.audio_capture.start(None).is_ok())
                     {
-                        if let Some(producer) = input.epochs.current_producer() {
+                        let mut publish = |producer| {
                             idle_capture = Some(LocalCapture {
                                 tagged: TaggedCapture::new(edge.id, producer),
                                 pcm: Vec::new(),
                             });
+                        };
+                        #[cfg(target_os = "macos")]
+                        let owned = peer.as_ref().and_then(|peer| peer.socket.retirement()).is_some_and(|launch| {
+                            input.with_owned_capture(&launch, edge.id, &mut publish);
+                            true
+                        });
+                        #[cfg(not(target_os = "macos"))]
+                        let owned = false;
+                        if !owned && (ctx.audio_capture.is_running() || ctx.audio_capture.start(None).is_ok()) {
+                            if let Some(producer) = input.epochs.current_producer() {
+                                publish(producer);
+                            }
                         }
                     }
                 } else if local_capture_allowed && !input.epochs.faulted(edge.id) {
@@ -1471,7 +1520,13 @@ impl Peer {
         Ok(())
     }
 
-    fn begin(&mut self, ctx: &PttEventLoopContext, epochs: &Epochs, edge: DirectEdge) {
+    fn begin(
+        &mut self,
+        ctx: &PttEventLoopContext,
+        epochs: &Epochs,
+        edge: DirectEdge,
+        #[cfg(target_os = "macos")] input: &DirectDesktopInput,
+    ) {
         if self.closed
             || !self.accepts_epoch(edge.id)
             || epochs.faulted(edge.id)
@@ -1483,6 +1538,16 @@ impl Peer {
         let Some(operation) = self.attachment.operation().map(str::to_owned) else {
             return;
         };
+        #[cfg(target_os = "macos")]
+        if let Some(launch) = self.socket.retirement() {
+            if input.with_owned_capture(&launch, edge.id, |producer| {
+                self.bind_capture(edge, operation, producer)
+            }) == Some(true)
+            {
+                self.attachment.interrupt_output(self.sink.as_ref());
+            }
+            return;
+        }
         if !ctx.audio_capture.is_running() && ctx.audio_capture.start(None).is_err() {
             return;
         }
@@ -1492,6 +1557,12 @@ impl Peer {
         if epochs.faulted(edge.id) {
             return;
         }
+        if self.bind_capture(edge, operation, producer) {
+            self.attachment.interrupt_output(self.sink.as_ref());
+        }
+    }
+
+    fn bind_capture(&mut self, edge: DirectEdge, operation: String, producer: u64) -> bool {
         let press = Press {
             control: format!("{:?}", edge.button),
             context: json!({"ptt_channel":super::context::create_stub_channel_context(edge.slot)}),
@@ -1505,10 +1576,10 @@ impl Peer {
             .is_some_and(|lease| lease.epochs.len() >= 64)
             || !self.attachment.press(press.clone())
         {
-            return;
+            return false;
         }
         let Some((operation, utterance)) = self.attachment.pending_identity() else {
-            return;
+            return false;
         };
         let lease = self.lease.get_or_insert_with(|| Lease {
             operation: operation.clone(),
@@ -1532,7 +1603,7 @@ impl Peer {
             press,
             tagged: TaggedCapture::new(edge.id, producer),
         });
-        self.attachment.interrupt_output(self.sink.as_ref());
+        true
     }
 
     fn edge(&mut self, edge: &DirectEdge) {

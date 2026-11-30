@@ -1133,7 +1133,42 @@ impl AudioCapture {
         {
             return self.start_integration(owner, device_name.as_deref());
         }
-        self.restart_with(|| self.start_device(device_name))
+        self.restart_with(
+            #[cfg(target_os = "macos")]
+            None,
+            || {
+                self.start_device(
+                    device_name,
+                    #[cfg(target_os = "macos")]
+                    None,
+                )
+            },
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn start_for_owned_rio(
+        &self,
+        launch: &crate::supervisor::RioLaunchRetirement,
+    ) -> Result<(), RuntimeError> {
+        self.restart_with(Some(launch), || self.start_device(None, Some(launch)))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn with_owned_rio_admission<T>(
+        &self,
+        launch: &crate::supervisor::RioLaunchRetirement,
+        effect: impl FnOnce() -> T,
+    ) -> Result<T, RuntimeError> {
+        let publish = || launch.while_active(|| Ok(effect()));
+        let result = match &self.admission {
+            Some(AudioAdmission::Desktop(owner)) => owner.publish(publish),
+            None => Some(publish()),
+            Some(AudioAdmission::Headless(_)) => None,
+        };
+        result
+            .ok_or_else(|| AudioError::Hardware("capture admission closed".into()))?
+            .map_err(|error| AudioError::Hardware(error.to_string()).into())
     }
 
     #[cfg(windows)]
@@ -1166,10 +1201,15 @@ impl AudioCapture {
 
     fn restart_with(
         &self,
+        #[cfg(target_os = "macos")] launch: Option<&crate::supervisor::RioLaunchRetirement>,
         acquire: impl FnOnce() -> Result<(), RuntimeError>,
     ) -> Result<(), RuntimeError> {
         let _operation = self.operation.lock();
         self.check_admission()?;
+        #[cfg(target_os = "macos")]
+        if let Some(launch) = launch {
+            self.with_owned_rio_admission(launch, || ())?;
+        }
         if !self.stop_locked() {
             if self.admission.is_some() || self.stream_release_failed.load(Ordering::Acquire) {
                 return Err(AudioError::Hardware("capture cleanup failed".into()).into());
@@ -1185,7 +1225,11 @@ impl AudioCapture {
         &self,
         build: impl FnOnce() -> S,
     ) -> Result<(), RuntimeError> {
-        self.restart_with(|| self.acquire_stream(24_000, 1, |_, _| Ok(build()), |_| Ok(())))
+        self.restart_with(
+            #[cfg(target_os = "macos")]
+            None,
+            || self.acquire_stream(24_000, 1, |_, _| Ok(build()), |_| Ok(())),
+        )
     }
 
     #[cfg(all(test, windows))]
@@ -1213,25 +1257,33 @@ impl AudioCapture {
         impl NativeStream for SilentStream {}
         let mut callback = None;
         let mut failure = None;
-        self.restart_with(|| {
-            self.acquire_stream(
-                rate,
-                channels,
-                |samples, error| {
-                    callback = Some(samples);
-                    failure = Some(error);
-                    Ok(SilentStream)
-                },
-                |_| Ok(()),
-            )
-        })?;
+        self.restart_with(
+            #[cfg(target_os = "macos")]
+            None,
+            || {
+                self.acquire_stream(
+                    rate,
+                    channels,
+                    |samples, error| {
+                        callback = Some(samples);
+                        failure = Some(error);
+                        Ok(SilentStream)
+                    },
+                    |_| Ok(()),
+                )
+            },
+        )?;
         Ok((
             callback.expect("test stream acquired without a sample callback"),
             failure.expect("test stream acquired without an error callback"),
         ))
     }
 
-    fn start_device(&self, device_name: Option<String>) -> Result<(), RuntimeError> {
+    fn start_device(
+        &self,
+        device_name: Option<String>,
+        #[cfg(target_os = "macos")] launch: Option<&crate::supervisor::RioLaunchRetirement>,
+    ) -> Result<(), RuntimeError> {
         let host = cpal::default_host();
         let device = if let Some(ref name) = device_name {
             host.input_devices()
@@ -1247,10 +1299,18 @@ impl AudioCapture {
                 .ok_or(AudioError::NoDefaultInputDevice)?
         };
 
-        self.start_on_device(&device)
+        self.start_on_device(
+            &device,
+            #[cfg(target_os = "macos")]
+            launch,
+        )
     }
 
-    fn start_on_device(&self, device: &cpal::Device) -> Result<(), RuntimeError> {
+    fn start_on_device(
+        &self,
+        device: &cpal::Device,
+        #[cfg(target_os = "macos")] launch: Option<&crate::supervisor::RioLaunchRetirement>,
+    ) -> Result<(), RuntimeError> {
         let actual_device_name = device.description().ok().map(|d| d.name().to_string());
 
         let (supported_config, _needs_resampling) = select_device_config(device)?;
@@ -1258,9 +1318,11 @@ impl AudioCapture {
         let device_channels = supported_config.channels();
 
         let config: cpal::StreamConfig = supported_config.into();
-        self.acquire_stream(
+        self.acquire_stream_with_activation(
             device_rate,
             device_channels,
+            #[cfg(target_os = "macos")]
+            launch,
             |mut samples, error| {
                 device
                     .build_input_stream(&config, move |data, _| samples(data), error, None)
@@ -1276,10 +1338,50 @@ impl AudioCapture {
         Ok(())
     }
 
+    #[cfg(test)]
     fn acquire_stream<S: NativeStream>(
         &self,
         device_rate: u32,
         device_channels: u16,
+        build: impl FnOnce(
+            Box<dyn FnMut(&[f32]) + Send>,
+            Box<dyn FnMut(cpal::StreamError) + Send>,
+        ) -> Result<S, AudioError>,
+        play: impl FnOnce(&S) -> Result<(), RuntimeError>,
+    ) -> Result<(), RuntimeError> {
+        self.acquire_stream_with_activation(
+            device_rate,
+            device_channels,
+            #[cfg(target_os = "macos")]
+            None,
+            build,
+            play,
+        )
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn start_owned_test_stream<S: NativeStream>(
+        &self,
+        launch: &crate::supervisor::RioLaunchRetirement,
+        build: impl FnOnce(Box<dyn FnMut(&[f32]) + Send>) -> S,
+        play: impl FnOnce(&S) -> Result<(), RuntimeError>,
+    ) -> Result<(), RuntimeError> {
+        self.restart_with(Some(launch), || {
+            self.acquire_stream_with_activation(
+                24_000,
+                1,
+                Some(launch),
+                |samples, _| Ok(build(samples)),
+                play,
+            )
+        })
+    }
+
+    fn acquire_stream_with_activation<S: NativeStream>(
+        &self,
+        device_rate: u32,
+        device_channels: u16,
+        #[cfg(target_os = "macos")] launch: Option<&crate::supervisor::RioLaunchRetirement>,
         build: impl FnOnce(
             Box<dyn FnMut(&[f32]) + Send>,
             Box<dyn FnMut(cpal::StreamError) + Send>,
@@ -1505,8 +1607,19 @@ impl AudioCapture {
             self.stop_drain();
             return Err(error);
         }
-        // Some CPAL backends start callbacks during stream construction.
-        let active = Arc::new(AtomicBool::new(self.admission.is_none()));
+        // CoreAudio can start callbacks during construction. Admit the device
+        // here, then keep those callbacks dormant until activation is approved.
+        #[cfg(target_os = "macos")]
+        if let Some(launch) = launch {
+            if let Err(error) = self.with_owned_rio_admission(launch, || ()) {
+                self.stop_drain();
+                return Err(error);
+            }
+        }
+        let initially_active = self.admission.is_none();
+        #[cfg(target_os = "macos")]
+        let initially_active = initially_active && launch.is_none();
+        let active = Arc::new(AtomicBool::new(initially_active));
         let callback_active = active.clone();
         let desktop_gate = self
             .admission
@@ -1603,7 +1716,13 @@ impl AudioCapture {
             }),
         )
         .inspect_err(|_| self.stop_drain())?;
-        let stream = self.finish_acquisition(stream, &active, play)?;
+        let stream = self.finish_acquisition(
+            stream,
+            &active,
+            #[cfg(target_os = "macos")]
+            launch,
+            play,
+        )?;
         *self.stream.lock() = Some(ActiveCaptureStream {
             stream: Box::new(stream),
             rms_level,
@@ -1616,10 +1735,23 @@ impl AudioCapture {
         &self,
         stream: S,
         active: &AtomicBool,
+        #[cfg(target_os = "macos")] launch: Option<&crate::supervisor::RioLaunchRetirement>,
         play: impl FnOnce(&S) -> Result<(), RuntimeError>,
     ) -> Result<S, RuntimeError> {
-        let activated = self.check_admission().and_then(|()| play(&stream));
-        let activated = activated.and_then(|()| {
+        let ready = self.check_admission();
+        #[cfg(target_os = "macos")]
+        let ready = ready.and_then(|()| {
+            if let Some(launch) = launch {
+                self.with_owned_rio_admission(launch, || ())?;
+            }
+            Ok(())
+        });
+        let activated = ready.and_then(|()| play(&stream)).and_then(|()| {
+            #[cfg(target_os = "macos")]
+            if let Some(launch) = launch {
+                return self
+                    .with_owned_rio_admission(launch, || active.store(true, Ordering::Release));
+            }
             if self
                 .admission
                 .as_ref()
@@ -2148,10 +2280,16 @@ mod tests {
         let active = AtomicBool::new(false);
         let released = Arc::new(AtomicBool::new(false));
         assert!(capture
-            .finish_acquisition(TestStream(released.clone()), &active, |_| {
-                quit();
-                Ok(())
-            })
+            .finish_acquisition(
+                TestStream(released.clone()),
+                &active,
+                #[cfg(target_os = "macos")]
+                None,
+                |_| {
+                    quit();
+                    Ok(())
+                }
+            )
             .is_err());
         assert!(!active.load(Ordering::Acquire));
         assert!(released.load(Ordering::Acquire));
@@ -2237,7 +2375,11 @@ mod tests {
         assert!(!capture.stop_confirmed());
         assert!(!capture.stop_confirmed());
         assert!(capture
-            .restart_with(|| panic!("incomplete cleanup must block start"))
+            .restart_with(
+                #[cfg(target_os = "macos")]
+                None,
+                || panic!("incomplete cleanup must block start")
+            )
             .is_err());
     }
 
@@ -2249,14 +2391,18 @@ mod tests {
 
         let released = Arc::new(AtomicBool::new(false));
         capture
-            .restart_with(|| {
-                capture.acquire_stream(
-                    24_000,
-                    1,
-                    |_, _| Ok(TestStream(released.clone())),
-                    |_| Ok(()),
-                )
-            })
+            .restart_with(
+                #[cfg(target_os = "macos")]
+                None,
+                || {
+                    capture.acquire_stream(
+                        24_000,
+                        1,
+                        |_, _| Ok(TestStream(released.clone())),
+                        |_| Ok(()),
+                    )
+                },
+            )
             .unwrap();
         assert!(capture.is_running());
         assert!(capture.stop_confirmed());

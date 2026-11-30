@@ -364,7 +364,15 @@ impl ProcessManager {
         let previous = RioPreferences::read(owner)?;
         let next = next.with_default_auth_path();
         let changed = next != previous;
-        if changed {
+        #[cfg(target_os = "macos")]
+        let should_save = changed
+            || owner
+                .read_rio_preferences()
+                .map_err(|_| ProcessError::RioPreferencesUnavailable)?
+                .is_none();
+        #[cfg(not(target_os = "macos"))]
+        let should_save = changed;
+        if should_save {
             next.save(owner)?;
         }
         let restart = (changed
@@ -1538,6 +1546,96 @@ mod tests {
         assert_eq!(serde_json::to_vec(&result).unwrap(), bytes);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apply_persists_matching_inherited_openai_without_replacing_child() {
+        use rio_voice::RioProvider;
+        const PHASE: &str = "KIKI_TEST_RIO_APPLY_PHASE";
+        const PROFILE: &str = "KIKI_TEST_RIO_APPLY_PROFILE";
+        const AUTH: &str = "/private/fixture/absent-auth.json";
+
+        let Some(phase) = std::env::var_os(PHASE) else {
+            let profile = crate::configuration::test_fixture::storage_test_directory();
+            for phase in ["apply", "read"] {
+                let mut command = Command::new(std::env::current_exe().unwrap());
+                command
+                    .args([
+                        "--exact",
+                        "supervisor::process::tests::apply_persists_matching_inherited_openai_without_replacing_child",
+                        "--test-threads=1",
+                    ])
+                    .env(PHASE, phase)
+                    .env(PROFILE, profile.path());
+                if phase == "apply" {
+                    command
+                        .env("RIO_PROVIDER", "openai")
+                        .env("RIO_CODEX_AUTH_PATH", AUTH);
+                } else {
+                    command
+                        .env_remove("RIO_PROVIDER")
+                        .env_remove("RIO_CODEX_AUTH_PATH");
+                }
+                let output = command.output().unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stdout)
+                );
+            }
+            return;
+        };
+
+        let root = PathBuf::from(std::env::var_os(PROFILE).unwrap());
+        let owner = ConfigurationOwner::open(&root).unwrap();
+        let expected = RioPreferences {
+            provider: RioProvider::OpenAi,
+            openai_auth_path: Some(PathBuf::from(AUTH)),
+        };
+        if phase == "read" {
+            assert!(std::env::var_os("RIO_PROVIDER").is_none());
+            assert!(std::env::var_os("RIO_CODEX_AUTH_PATH").is_none());
+            assert_eq!(RioPreferences::read(&owner).unwrap(), expected);
+            return;
+        }
+
+        let manager = ProcessManager::new(root, NetworkConfig::default()).unwrap();
+        assert!(owner.read_rio_preferences().unwrap().is_none());
+        assert_eq!(RioPreferences::read(&owner).unwrap(), expected);
+        start_test_child(&manager).unwrap();
+        let pid = manager.get_status()[0].pid.unwrap();
+        let applied = manager
+            .apply_preferences_with(&owner, expected.clone(), false, |_| {
+                panic!("replaced child for unchanged effective OpenAI preferences")
+            })
+            .unwrap();
+        assert_eq!(applied, expected);
+        assert_eq!(manager.get_status()[0].pid, Some(pid));
+        assert!(owner.read_rio_preferences().unwrap().is_some());
+        manager.stop_rio().unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apply_propagates_preference_read_failure() {
+        let profile = crate::configuration::test_fixture::storage_test_directory();
+        let root = profile.path();
+        let owner = ConfigurationOwner::open(root).unwrap();
+        std::fs::create_dir_all(root.join("config/rio-provider.json")).unwrap();
+        assert!(owner.read_rio_preferences().is_err());
+
+        let manager = ProcessManager::new(root.into(), NetworkConfig::default()).unwrap();
+        let error = manager
+            .apply_preferences_with(&owner, RioPreferences::default(), true, |_| {
+                panic!("replaced child after preference read failure")
+            })
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            RuntimeError::Process(ProcessError::RioPreferencesUnavailable)
+        ));
+        assert!(root.join("config/rio-provider.json").is_dir());
+    }
+
     #[test]
     fn apply_skips_noop_exited_stopped_and_failed_save() {
         let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
@@ -1549,12 +1647,16 @@ mod tests {
         manager
             .apply_preferences_with(&owner, prefs.clone(), true, no_replace)
             .unwrap();
-        assert!(owner.read_rio_preferences().unwrap().is_none());
+        let stored = owner.read_rio_preferences().unwrap();
+        #[cfg(target_os = "macos")]
+        assert!(stored.is_some());
+        #[cfg(not(target_os = "macos"))]
+        assert!(stored.is_none());
         start_test_child(&manager).unwrap();
         manager
             .apply_preferences_with(&owner, prefs.clone(), false, no_replace)
             .unwrap();
-        assert!(owner.read_rio_preferences().unwrap().is_none());
+        assert_eq!(owner.read_rio_preferences().unwrap(), stored);
         let invalid = RioPreferences {
             openai_auth_path: Some(PathBuf::from("relative")),
             ..prefs.clone()

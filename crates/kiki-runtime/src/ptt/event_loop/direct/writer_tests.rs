@@ -524,25 +524,199 @@ fn voice_status_child() {
     }
 }
 
+fn start_voice_status_child(manager: &crate::supervisor::ProcessManager) {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "ptt::event_loop::direct::writer_tests::voice_status_child",
+            "--nocapture",
+        ])
+        .env("KIKI_TEST_OWNED_VOICE_STATUS_CHILD", "1");
+    manager.start_voice_test_fixture(command).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn owned_tx4_capture_fences_retirement_during_native_build() {
+    use crate::audio::capture::TaggedProducer;
+    use crate::audio::{AudioAdmission, NativeStream};
+    use crate::supervisor::ProcessManager;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::channel,
+    };
+    use std::thread;
+
+    struct Stream {
+        closing: std::sync::mpsc::Sender<()>,
+        allow_drop: std::sync::mpsc::Receiver<()>,
+    }
+    // The production stream is Sync. Keep the synthetic release barrier Sync too.
+    struct DelayedStream(parking_lot::Mutex<Stream>);
+    impl NativeStream for DelayedStream {}
+    impl Drop for DelayedStream {
+        fn drop(&mut self) {
+            let stream = self.0.get_mut();
+            stream.closing.send(()).unwrap();
+            stream.allow_drop.recv_timeout(WAIT).unwrap();
+        }
+    }
+
+    struct LiveStream;
+    impl NativeStream for LiveStream {}
+
+    let directory = tempfile::tempdir().unwrap();
+    let manager = ProcessManager::new(directory.path().into(), Default::default()).unwrap();
+    let admission = Arc::new(DesktopAdmission::default());
+    let capture = AudioCapture::with_admission(AudioAdmission::Desktop(admission));
+    let (epochs, mut packets) = capture.install_direct_input().unwrap();
+    epochs.desired.store(1, Ordering::Release);
+    epochs.latest.store(1, Ordering::Release);
+    let (callback_observer, mut callback_events) = TaggedProducer::new(8);
+    callback_observer.set_epoch(1);
+    assert!(capture.install_tagged_producer(Arc::new(callback_observer)));
+    let launched = async || {
+        start_voice_status_child(&manager);
+        let (_, _, launch) = manager.connect_foreground_rio().await.unwrap().into_parts();
+        launch
+    };
+
+    let launch = launched().await;
+    manager.stop_rio().unwrap();
+    assert!(capture
+        .start_owned_test_stream(
+            &launch,
+            |_| -> LiveStream { panic!("retired before admission: native build ran") },
+            |_| panic!("retired before admission: native play ran"),
+        )
+        .is_err());
+    assert!(packets.try_recv().is_err());
+
+    let launch = launched().await;
+    let (building, entered) = channel();
+    let (resume, return_stream) = channel();
+    let (closing, releasing) = channel();
+    let (finish_drop, allow_drop) = channel();
+    let (cleanup_started, cleanup_entered) = channel();
+    let (cleaned, cleanup_result) = channel();
+    let (retry_started, retry_entered) = channel();
+    let (retry_built, retry_build_result) = channel();
+    let (resume_retry, allow_retry) = channel();
+    let (retry_done, retry_result) = channel();
+    let play_called = AtomicBool::new(false);
+    let old_play = &play_called;
+    let current_capture = &capture;
+    thread::scope(|scope| {
+        let acquiring = scope.spawn(move || {
+            current_capture.start_owned_test_stream(
+                &launch,
+                |mut callback| {
+                    callback(&[0.5; 480]);
+                    callback(&[0.5; 480]);
+                    building.send(()).unwrap();
+                    return_stream.recv_timeout(WAIT).unwrap();
+                    callback(&[0.75; 480]);
+                    DelayedStream(parking_lot::Mutex::new(Stream {
+                        closing,
+                        allow_drop,
+                    }))
+                },
+                |_| {
+                    old_play.store(true, Ordering::Release);
+                    Ok(())
+                },
+            )
+        });
+        entered.recv_timeout(WAIT).unwrap();
+        manager.stop_rio().unwrap();
+        let successor =
+            tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(launched()));
+        scope.spawn(move || {
+            cleanup_started.send(()).unwrap();
+            cleaned.send(current_capture.stop_confirmed()).unwrap();
+        });
+        cleanup_entered.recv_timeout(WAIT).unwrap();
+        assert_eq!(
+            cleanup_result.recv_timeout(Duration::from_millis(50)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        resume.send(()).unwrap();
+        releasing.recv_timeout(WAIT).unwrap();
+
+        scope.spawn(move || {
+            retry_started.send(()).unwrap();
+            let result = current_capture.start_owned_test_stream(
+                &successor,
+                |_| {
+                    retry_built.send(()).unwrap();
+                    allow_retry.recv_timeout(WAIT).unwrap();
+                    LiveStream
+                },
+                |_| Ok(()),
+            );
+            retry_done.send(result).unwrap();
+        });
+        retry_entered.recv_timeout(WAIT).unwrap();
+        let cleanup_while_releasing = cleanup_result.recv_timeout(Duration::from_millis(50));
+        let retry_while_releasing = retry_build_result.recv_timeout(Duration::from_millis(50));
+        finish_drop.send(()).unwrap();
+        resume_retry.send(()).unwrap();
+
+        assert!(acquiring.join().unwrap().is_err());
+        assert_eq!(
+            cleanup_while_releasing,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        assert_eq!(
+            retry_while_releasing,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        assert!(cleanup_result.recv_timeout(WAIT).unwrap());
+        assert!(retry_result.recv_timeout(WAIT).unwrap().is_ok());
+    });
+    assert!(capture.stop_confirmed());
+    manager.stop_rio().unwrap();
+    assert!(!play_called.load(Ordering::Acquire));
+    assert!(callback_events.try_recv().is_err());
+    assert!(!capture.is_running());
+    assert_eq!(epochs.current_producer(), None);
+    assert_eq!(capture.get_rms_level(), 0.0);
+    while let Ok(packet) = packets.try_recv() {
+        assert!(
+            matches!(packet, Packet::Format { .. }),
+            "retired PCM reached the queue"
+        );
+    }
+
+    let launch = launched().await;
+    let mut callback = None;
+    capture
+        .start_owned_test_stream(
+            &launch,
+            |samples| {
+                callback = Some(samples);
+                LiveStream
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    callback.as_mut().unwrap()(&[1.0; 480]);
+    assert_eq!(capture.get_rms_level(), 1.0);
+    assert!(callback_events.try_recv().is_ok());
+    assert!(capture.is_running());
+    assert!(capture.stop_confirmed());
+    manager.stop_rio().unwrap();
+}
+
 #[tokio::test]
 async fn verified_voice_status_clears_after_context_denial_end_and_provider_loss() {
     use crate::supervisor::{ProcessManager, RioVoiceState};
-    use std::process::Command;
 
     let directory = tempfile::tempdir().unwrap();
     let manager =
         Arc::new(ProcessManager::new(directory.path().into(), Default::default()).unwrap());
-    let start = || {
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "--exact",
-                "ptt::event_loop::direct::writer_tests::voice_status_child",
-                "--nocapture",
-            ])
-            .env("KIKI_TEST_OWNED_VOICE_STATUS_CHILD", "1");
-        manager.start_voice_test_fixture(command).unwrap();
-    };
+    let start = || start_voice_status_child(&manager);
     start();
     let handler = PttHandler::new();
     let admission = DesktopAdmission::default();
