@@ -4,17 +4,59 @@ pub const INTEGRATION_PATH: &str = "config/conversation-prompts.json";
 const FIELD_BYTE_LIMIT: usize = 2048;
 
 #[derive(Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(from = "ConversationPromptsObject")]
 pub struct ConversationPrompts {
     pub general: PromptPair,
     pub dcs: PromptPair,
 }
 
 #[derive(Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(from = "PromptPairObject")]
 pub struct PromptPair {
     pub user_profile: String,
     pub ai_persona: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum ConversationPromptsObject {
+    Fields {
+        #[serde(default)]
+        general: PromptPair,
+        #[serde(default)]
+        dcs: PromptPair,
+    },
+}
+
+impl From<ConversationPromptsObject> for ConversationPrompts {
+    fn from(object: ConversationPromptsObject) -> Self {
+        let ConversationPromptsObject::Fields { general, dcs } = object;
+        Self { general, dcs }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum PromptPairObject {
+    Fields {
+        #[serde(default)]
+        user_profile: String,
+        #[serde(default)]
+        ai_persona: String,
+    },
+}
+
+impl From<PromptPairObject> for PromptPair {
+    fn from(object: PromptPairObject) -> Self {
+        let PromptPairObject::Fields {
+            user_profile,
+            ai_persona,
+        } = object;
+        Self {
+            user_profile,
+            ai_persona,
+        }
+    }
 }
 
 impl ConversationPrompts {
@@ -59,7 +101,7 @@ mod tests {
 
     #[test]
     fn conversation_prompts_snapshot_uses_only_the_bound_mode() {
-        let mut prompts = ConversationPrompts::default();
+        let mut prompts: ConversationPrompts = serde_json::from_str(r#"{"dcs":{}}"#).unwrap();
         assert!(prompts.snapshot("general").is_none());
         prompts.general.user_profile = "General profile".into();
         prompts.dcs.ai_persona = "Cockpit persona".into();
@@ -72,6 +114,9 @@ mod tests {
             serde_json::json!({"user_profile":"","ai_persona":"Cockpit persona"})
         );
         assert!(prompts.snapshot("training").is_none());
+        for invalid in ["[]", r#"{"dcs":[]}"#, r#"{"general":{"other":""}}"#] {
+            assert!(serde_json::from_str::<ConversationPrompts>(invalid).is_err());
+        }
     }
 
     #[test]

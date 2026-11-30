@@ -1733,7 +1733,7 @@ async fn guarded_integration_snapshots_current_dcs_prompts_for_each_spoken_start
         .await;
 
     let saved_path = fixture._temp.path().join("Kiki").join(INTEGRATION_PATH);
-    let damaged = br#"{"general": {"user_profile": "Private synthetic profile"}, "dcs":"#;
+    let damaged = br#"{"general":{"user_profile":"Private synthetic profile"},"dcs":[]}"#;
     std::fs::write(&saved_path, damaged).unwrap();
     speak_start();
     fixture
