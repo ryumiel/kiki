@@ -222,7 +222,7 @@ impl ClientState {
                     #[cfg(target_os = "macos")]
                     let message = "Invalid Rio Host: use a numeric tcp:// endpoint with a nonzero port, or tcp+v3://127.0.0.1:7202 (v3 loopback only)";
                     #[cfg(target_os = "ios")]
-                    let message = "Invalid Rio Host: use tls+v3://192.168.1.20:7202 for paired Rio or an existing numeric tcp:// endpoint";
+                    let message = "Invalid Rio Host: use a numeric address and nonzero port, such as tls+v3://192.168.1.20:7202 for paired Rio or an existing tcp:// endpoint";
                     denied(message)
                 })?,
         };
@@ -1000,6 +1000,10 @@ mod tests {
         std::fs::write(&path, "original configuration").unwrap();
         for invalid in [
             "",
+            #[cfg(target_os = "ios")]
+            "tls+v3://127.0.0.1:0",
+            #[cfg(target_os = "ios")]
+            "tls+v3://localhost:7202",
             "tcp://localhost:7202",
             "tcp://0.0.0.0:7202",
             "tcp://[::]:7202",
