@@ -66,7 +66,8 @@ fn table(family: u32) -> io::Result<Vec<u32>> {
     let mut table = Vec::<u32>::new();
     for _ in 0..3 {
         let buffer = (!table.is_empty()).then(|| table.as_mut_ptr().cast());
-        // The buffer is DWORD-aligned and sized to hold the last reported byte count.
+        // SAFETY: the output is null for the size query. Otherwise it points to
+        // DWORD-aligned storage covering the supplied writable byte count.
         let result = unsafe {
             GetExtendedTcpTable(
                 buffer,
@@ -100,7 +101,8 @@ fn rows<T>(table: &[u32], offset: usize) -> io::Result<&[T]> {
     if !ptr.is_aligned() {
         return Err(io::Error::other("misaligned TCP connection table"));
     }
-    // Both callers use the documented all-integer Windows table row layouts.
+    // SAFETY: bounds and alignment were checked. Callers use the matching
+    // all-integer Windows row layouts and the storage is initialized and live.
     Ok(unsafe { std::slice::from_raw_parts(ptr, count) })
 }
 

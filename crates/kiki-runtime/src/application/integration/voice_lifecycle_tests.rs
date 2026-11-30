@@ -425,18 +425,120 @@ async fn managed_cockpit_ordinary_tx4_audio_reaches_rio_after_local_recognition(
     assert_eq!(offer["type"], "utterance_start");
     assert_eq!(offer["operation_id"], A);
     grant(&mut peer, A, &offer).await;
-    for offset in (0..4_800).step_by(480) {
-        let media = next(&mut peer).await;
-        assert_eq!(media["type"], "input_audio");
-        assert_eq!(media["start_sample"], offset);
-        assert_eq!(
-            decode_pcm(media["pcm_base64"].as_str().unwrap()).unwrap(),
-            [8191; 480]
-        );
-    }
+    assert_managed_pcm(&mut peer, &offer["utterance_id"], 0, 8191).await;
     let committed = next(&mut peer).await;
     assert_eq!(committed["type"], "utterance_end");
     assert_eq!(committed["final_samples"], 4_800);
+    drop(wiring);
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_cockpit_repress_preserves_contiguous_audio_during_admission() {
+    check_managed_repress(true).await;
+    check_managed_repress(false).await;
+}
+
+async fn check_managed_repress(while_classifying: bool) {
+    let (backend, entered, resume) =
+        DelayedStartBackend::with_grammar(r#"["end conversation","[unk]"]"#);
+    let mut fixture = Fixture::start_at_with_instance(
+        Box::new(backend),
+        None,
+        None,
+        Some(Arc::new(Mutex::new(A.to_owned()))),
+    )
+    .await;
+    let mut peer = fixture.connect(Some(A), 1, "ready").await;
+    let wiring = fixture.app.wiring().unwrap();
+    let mut pcm = wiring
+        .audio_capture
+        .start_with_direct_test_callback()
+        .unwrap();
+    let handler = &wiring.ptt_handler;
+    let tx4 = bind_direct_tx4(handler);
+
+    handler.on_joystick_button_down(&tx4).unwrap();
+    pcm(&[0.25; 4_800]);
+    handler.on_joystick_button_up(&tx4);
+    pcm(&[]);
+    timeout(WAIT, entered).await.unwrap().unwrap();
+    if while_classifying {
+        handler.on_joystick_button_down(&tx4).unwrap();
+        pcm(&[0.5; 4_800]);
+        quiet(&mut peer).await;
+    }
+    resume.send(()).unwrap();
+
+    let offer = next(&mut peer).await;
+    assert_eq!(offer["type"], "utterance_start");
+    let id = offer["utterance_id"].clone();
+    if !while_classifying {
+        handler.on_joystick_button_down(&tx4).unwrap();
+        pcm(&[0.5; 4_800]);
+        let second = handler.latest_direct_epoch();
+        fixture
+            .observe(|message| message["test_edge_epoch"] == second)
+            .await;
+    }
+    grant(&mut peer, A, &offer).await;
+    assert_managed_pcm(&mut peer, &id, 0, 8191).await;
+    quiet(&mut peer).await;
+    handler.on_joystick_button_up(&tx4);
+    pcm(&[]);
+    assert_managed_pcm(&mut peer, &id, 4_800, 16383).await;
+    let committed = next(&mut peer).await;
+    assert_eq!(committed["type"], "utterance_end");
+    assert_eq!(committed["utterance_id"], id);
+    assert_eq!(committed["final_samples"], 9_600);
+    quiet(&mut peer).await;
+    drop(wiring);
+    fixture.finish().await;
+}
+
+async fn assert_managed_pcm(peer: &mut Framed, id: &Value, start: usize, sample: i16) {
+    for offset in (start..start + 4_800).step_by(480) {
+        let media = next(peer).await;
+        assert_eq!(media["type"], "input_audio");
+        assert_eq!(&media["utterance_id"], id);
+        assert_eq!(media["start_sample"], offset);
+        assert_eq!(
+            decode_pcm(media["pcm_base64"].as_str().unwrap()).unwrap(),
+            [sample; 480]
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_cockpit_recognizer_failure_drops_pcm_and_interrupts_on_press() {
+    let backend = IntentReturningBackend::new(kiki_speech::RecognitionOutcome::Error(
+        "fixture recognition failure".into(),
+    ));
+    let mut fixture = Fixture::start_at_with_instance(
+        Box::new(backend),
+        None,
+        None,
+        Some(Arc::new(Mutex::new(A.to_owned()))),
+    )
+    .await;
+    let mut peer = fixture.connect(Some(A), 1, "ready").await;
+    let wiring = fixture.app.wiring().unwrap();
+    let mut pcm = wiring
+        .audio_capture
+        .start_with_direct_test_callback()
+        .unwrap();
+    let handler = &wiring.ptt_handler;
+    let tx4 = bind_direct_tx4(handler);
+    output(&mut peer, 1, 19, 480).await;
+    until(|| fixture.device.has_output(1)).await;
+
+    handler.on_joystick_button_down(&tx4).unwrap();
+    until(|| !fixture.device.has_output(1)).await;
+    pcm(&[0.25; 4_800]);
+    quiet(&mut peer).await;
+    handler.on_joystick_button_up(&tx4);
+    pcm(&[]);
+    quiet(&mut peer).await;
     drop(wiring);
     fixture.finish().await;
 }

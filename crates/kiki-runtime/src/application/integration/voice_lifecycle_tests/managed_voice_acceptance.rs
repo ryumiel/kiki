@@ -6,7 +6,6 @@ use std::{
     process::Stdio,
 };
 use tokio::{
-    io::AsyncWriteExt,
     net::TcpStream,
     process::{Child, Command},
 };
@@ -89,24 +88,6 @@ impl ManagedFixture {
         .await
         .expect("expected fixture Rio client count")
     }
-
-    async fn stop(mut self) {
-        self.wait_for_clients(0).await;
-        let mut stop = Command::new(&self.binary)
-            .arg("stop")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        stop.stdin.take().unwrap().write_all(b"y\n").await.unwrap();
-        assert!(timeout(WAIT, stop.wait()).await.unwrap().unwrap().success());
-        assert!(timeout(WAIT, self.child.wait())
-            .await
-            .unwrap()
-            .unwrap()
-            .success());
-    }
 }
 
 async fn managed_status(binary: &Path) -> io::Result<Value> {
@@ -164,8 +145,16 @@ async fn fixture_voice_stream(
     Ok((stream, instance))
 }
 
-async fn observe_voice(endpoint: SocketAddr) -> (Framed, Value) {
-    let mut peer = Framed::connect(endpoint).await.unwrap();
+async fn observe_voice(rio: &ManagedFixture) -> (Framed, Value) {
+    let (stream, _) = fixture_voice_stream(
+        rio.binary.clone(),
+        rio.endpoint,
+        rio.instance.clone(),
+        rio.pid,
+    )
+    .await
+    .unwrap();
+    let mut peer = Framed::from_stream(stream);
     send(
         &mut peer,
         json!({"type":"hello","request_id":1,"version":3}),
@@ -206,7 +195,7 @@ async fn normal_integration_host_ends_managed_rio_conversation_with_vosk() {
         .collect::<Vec<_>>();
 
     let mut rio = ManagedFixture::start(binary).await;
-    let (mut seed, status) = observe_voice(rio.endpoint).await;
+    let (mut seed, status) = observe_voice(&rio).await;
     assert!(status["operation_id"].is_null());
     send(&mut seed, json!({"type":"start","request_id":3})).await;
     let started = next(&mut seed).await;
@@ -252,7 +241,7 @@ async fn normal_integration_host_ends_managed_rio_conversation_with_vosk() {
     assert_eq!(app.quit().wait().await, HeadlessRetirement::Complete);
     assert!(host.retire().await);
     rio.wait_for_clients(0).await;
-    let (observer, status) = observe_voice(rio.endpoint).await;
+    let (observer, status) = observe_voice(&rio).await;
     assert!(
         status["operation_id"].is_null(),
         "operation {operation} survived End: {status}"
@@ -264,5 +253,7 @@ async fn normal_integration_host_ends_managed_rio_conversation_with_vosk() {
         rio.instance, rio.pid
     );
     drop(observer);
-    rio.stop().await;
+    rio.wait_for_clients(0).await;
+    // Cleanup is limited to our child even if management is replaced.
+    rio.child.kill().await.unwrap();
 }

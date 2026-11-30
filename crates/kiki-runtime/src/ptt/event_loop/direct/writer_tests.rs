@@ -83,6 +83,7 @@ impl WriterFixture {
             peer: Peer {
                 socket,
                 instance: None,
+                managed_turn: None,
                 attachment,
                 lease: None,
                 capture: None,

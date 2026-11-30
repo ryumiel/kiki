@@ -7,6 +7,12 @@ const GRAMMAR: &str = r#"["start conversation","[unk]"]"#;
 const END_PHRASE: &str = "end conversation";
 const END_GRAMMAR: &str = r#"["end conversation","[unk]"]"#;
 
+pub(super) enum EndRecognition {
+    End,
+    OrdinarySpeech,
+    Unavailable,
+}
+
 #[cfg(windows)]
 #[derive(Clone)]
 pub(crate) struct LocalStartRecognizer {
@@ -31,10 +37,12 @@ impl LocalStartRecognizer {
             .is_some_and(|value| value.accepted(self.minimum))
     }
 
-    pub(super) async fn matches_end(&self, epoch: u64, pcm: &[i16]) -> bool {
-        recognize_command(self.backend.as_ref(), epoch, pcm, END_GRAMMAR)
-            .await
-            .is_some_and(|value| value.accepted_phrase(END_PHRASE, self.minimum))
+    pub(super) async fn classify_end(&self, epoch: u64, pcm: &[i16]) -> EndRecognition {
+        match recognize_command(self.backend.as_ref(), epoch, pcm, END_GRAMMAR).await {
+            Some(value) if value.accepted_phrase(END_PHRASE, self.minimum) => EndRecognition::End,
+            Some(value) if value.text != END_PHRASE => EndRecognition::OrdinarySpeech,
+            _ => EndRecognition::Unavailable,
+        }
     }
 }
 
@@ -148,6 +156,10 @@ async fn recognize_command(
         } if accepted_audio => Some(StartRecognition {
             text: raw_text,
             confidence,
+        }),
+        RecognitionOutcome::Unknown { raw_text } if accepted_audio => Some(StartRecognition {
+            text: raw_text,
+            confidence: f32::NAN,
         }),
         _ => None,
     }

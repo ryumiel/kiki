@@ -544,13 +544,14 @@ window after X or Hide; this does not start another runtime. Minimize/restore
 keeps the same window and runtime. Closing Frontend retires its own attachments
 and leaves Integration running.
 
-Windows Integration can attach to the same-account managed Rio service while
-Frontend is closed. Start Rio from Integration's **Local Rio** menu or the
+Windows Integration can attach to the same-account standalone deterministic
+Rio service while Frontend is closed. Choose **Start or reuse local Rio** from
+the **Integration** menu or start the service with the
 [managed Rio CLI](../kiki-rio/README.md). Hold the configured TX4 control, say
 “start conversation,” and release it. To end the conversation and keep Rio
 running, hold TX4, say “end conversation,” and release it. **Quit Integration**
-detaches its voice connection. Use the **Local Rio** menu's Stop action to stop
-the service.
+detaches its voice connection. Choose **Stop local Rio…** from the
+**Integration** menu to stop the service.
 
 ## Running the System
 

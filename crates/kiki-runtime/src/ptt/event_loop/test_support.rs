@@ -408,15 +408,23 @@ pub(crate) fn start_keyless_peer() -> Option<KeylessPeer> {
 }
 
 pub(crate) struct DelayedStartBackend {
+    grammar: &'static str,
     entered: TokioMutex<Option<oneshot::Sender<()>>>,
     release: TokioMutex<Option<oneshot::Receiver<()>>>,
 }
 impl DelayedStartBackend {
     pub(crate) fn new() -> (Self, oneshot::Receiver<()>, oneshot::Sender<()>) {
+        Self::with_grammar(r#"["start conversation","[unk]"]"#)
+    }
+
+    pub(crate) fn with_grammar(
+        grammar: &'static str,
+    ) -> (Self, oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (entered, wait) = oneshot::channel();
         let (release, held) = oneshot::channel();
         (
             Self {
+                grammar,
                 entered: TokioMutex::new(Some(entered)),
                 release: TokioMutex::new(Some(held)),
             },
@@ -428,7 +436,7 @@ impl DelayedStartBackend {
 #[async_trait]
 impl RecognizerBackend for DelayedStartBackend {
     async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, SpeechError> {
-        assert_eq!(config.grammar_json, r#"["start conversation","[unk]"]"#);
+        assert_eq!(config.grammar_json, self.grammar);
         Ok(SessionHandle::new(1))
     }
     fn push_audio(&self, _: &SessionHandle, _: &AudioChunk) -> Result<(), SpeechError> {

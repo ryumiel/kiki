@@ -220,14 +220,18 @@ impl ObservedProcess {
         let peer = stream.peer_addr()?;
         // Check the server half of this connection, while the verified pipe's
         // process handle stays live. A listener row does not identify this peer.
+        // SAFETY: ObservedProcess owns the handle with process query access.
         let pid = unsafe { GetProcessId(process) };
+        // SAFETY: the owned handle has SYNCHRONIZE access. A zero-duration wait
+        // observes its state without consuming the handle or blocking.
+        let running = || unsafe { WaitForSingleObject(process, 0) } == WAIT_TIMEOUT;
         if pid == 0
             || peer != advertised
             || !peer.ip().is_loopback()
             || !local.ip().is_loopback()
-            || unsafe { WaitForSingleObject(process, 0) } != WAIT_TIMEOUT
+            || !running()
             || !super::tcp_owner::matches(peer, local, pid)?
-            || unsafe { WaitForSingleObject(process, 0) } != WAIT_TIMEOUT
+            || !running()
         {
             return Err(refused());
         }
