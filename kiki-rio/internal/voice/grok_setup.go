@@ -24,7 +24,11 @@ var errGrokSetup = errors.New("grok realtime setup failed")
 
 // ServeGrok configures one provider session per admitted Start.
 func ServeGrok(ctx context.Context, ln net.Listener, key string) error {
-	return serveGrok(ctx, ln, key, nil)
+	return serveGrok(ctx, ln, key, nil, nil)
+}
+
+func ServeManagedGrok(ctx context.Context, ln net.Listener, key string, lifecycle Lifecycle) error {
+	return serveGrok(ctx, ln, key, nil, &lifecycle)
 }
 
 // ServeDCSGrok uses the configured simulator route for DCS voice turns.
@@ -32,10 +36,10 @@ func ServeDCSGrok(ctx context.Context, ln net.Listener, key string, route *DCSRo
 	if route == nil {
 		return errGrokSetup
 	}
-	return serveGrok(ctx, ln, key, route)
+	return serveGrok(ctx, ln, key, route, nil)
 }
 
-func serveGrok(ctx context.Context, ln net.Listener, key string, route *DCSRoute) error {
+func serveGrok(ctx context.Context, ln net.Listener, key string, route *DCSRoute, lifecycle *Lifecycle) error {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	defer transport.CloseIdleConnections()
@@ -46,11 +50,16 @@ func serveGrok(ctx context.Context, ln net.Listener, key string, route *DCSRoute
 		},
 	}
 	setup := grokSetup{key: strings.TrimSpace(key), url: grokURL, client: client}
-	config := grokServiceConfig(setup.connect, nil)
+	return serveVoice(ctx, ln, setup.serviceConfig(route, lifecycle))
+}
+
+func (s grokSetup) serviceConfig(route *DCSRoute, lifecycle *Lifecycle) serviceConfig {
+	config := grokServiceConfig(s.connect, nil)
 	if route != nil {
 		config.mode, config.dcs = "dcs", route
 	}
-	return serveVoice(ctx, ln, config)
+	config.lifecycle = lifecycle
+	return config
 }
 
 type grokSetup struct {
