@@ -37,9 +37,21 @@ const RETIREMENT_TIMEOUT: Duration = Duration::from_secs(10);
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(super) async fn connect_voice() -> io::Result<(tokio::net::TcpStream, String)> {
+    connect_voice_with(Connection::open).await
+}
+
+async fn connect_voice_with(
+    open: impl FnOnce() -> io::Result<Connection>,
+) -> io::Result<(tokio::net::TcpStream, String)> {
     // The voice runtime retries. Preserve a busy open as evidence of a pipe
     // so a later missing pipe cannot select legacy voice for this generation.
-    let mut connection = Connection::open().map_err(classify_voice_open_error)?;
+    let mut connection = open().map_err(|error| {
+        if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) {
+            io::Error::new(io::ErrorKind::NotFound, "No managed Rio management pipe")
+        } else {
+            io::Error::other(error)
+        }
+    })?;
     let (ready, _) = timed(IO_TIMEOUT, wire::inspect(&mut connection.stream))
         .await
         .map_err(io::Error::other)?;
@@ -56,14 +68,6 @@ pub(super) async fn connect_voice() -> io::Result<(tokio::net::TcpStream, String
         .verify_voice_stream(&stream, address)
         .map_err(io::Error::other)?;
     Ok((stream, ready.instance))
-}
-
-fn classify_voice_open_error(error: io::Error) -> io::Error {
-    if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) {
-        io::Error::new(io::ErrorKind::NotFound, "No managed Rio management pipe")
-    } else {
-        io::Error::other(error)
-    }
 }
 
 #[derive(Clone, Default)]

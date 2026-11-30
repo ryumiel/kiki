@@ -6,9 +6,15 @@ const INSTANCE: &str = "109dba87d71be98cba841038ea4c3108";
 const REPLACEMENT: &str = "209dba87d71be98cba841038ea4c3108";
 const REVISION: &str = "18446744073709551615";
 
-#[test]
-fn voice_pipe_busy_is_not_managed_absence() {
-    let busy = classify_voice_open_error(io::Error::from_raw_os_error(ERROR_PIPE_BUSY.0 as i32));
+#[tokio::test]
+async fn voice_probe_returns_busy_before_a_later_missing_pipe() {
+    let mut errors = [ERROR_PIPE_BUSY, ERROR_FILE_NOT_FOUND].into_iter();
+    let mut open = || {
+        let error = errors.next().expect("one pipe open per voice probe");
+        Err(io::Error::from_raw_os_error(error.0 as i32))
+    };
+
+    let busy = connect_voice_with(&mut open).await.unwrap_err();
     assert_eq!(busy.kind(), io::ErrorKind::Other);
     assert_eq!(
         busy.get_ref()
@@ -16,8 +22,7 @@ fn voice_pipe_busy_is_not_managed_absence() {
             .and_then(io::Error::raw_os_error),
         Some(ERROR_PIPE_BUSY.0 as i32)
     );
-    let missing =
-        classify_voice_open_error(io::Error::from_raw_os_error(ERROR_FILE_NOT_FOUND.0 as i32));
+    let missing = connect_voice_with(&mut open).await.unwrap_err();
     assert_eq!(missing.kind(), io::ErrorKind::NotFound);
 }
 
