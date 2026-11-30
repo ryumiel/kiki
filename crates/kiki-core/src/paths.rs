@@ -170,29 +170,26 @@ fn nonempty_path(key: &str) -> Option<PathBuf> {
 
 fn development_checkout(exe_path: &Path) -> io::Result<Option<PathBuf>> {
     if std::env::var_os("CARGO").is_some() {
-        if let Some(checkout) = nonempty_path("CARGO_MANIFEST_DIR").and_then(|manifest| {
-            manifest
-                .ancestors()
-                .find(|dir| {
-                    dir.join("Cargo.toml").is_file() && dir.join("rio/package.json").is_file()
-                })
-                .map(Path::to_path_buf)
-        }) {
+        if let Some(checkout) = nonempty_path("CARGO_MANIFEST_DIR")
+            .as_deref()
+            .and_then(find_development_checkout)
+        {
             return Ok(Some(checkout));
         }
     }
     let built_in_checkout = is_target_build_path(exe_path)
-        .then(|| find_repo_root_from(exe_path))
+        .then(|| find_development_checkout(exe_path))
         .flatten();
     if built_in_checkout.is_some() {
         return Ok(built_in_checkout);
     }
     if std::env::var("KIKI_DEV").as_deref() == Ok("1") {
-        return find_repo_root_from(exe_path)
+        return find_development_checkout(exe_path)
             .or_else(|| {
                 std::env::current_dir()
                     .ok()
-                    .and_then(|cwd| find_repo_root_from(&cwd))
+                    .as_deref()
+                    .and_then(find_development_checkout)
             })
             .map(Some)
             .ok_or_else(|| {
@@ -200,6 +197,13 @@ fn development_checkout(exe_path: &Path) -> io::Result<Option<PathBuf>> {
             });
     }
     Ok(None)
+}
+
+fn find_development_checkout(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .find(|dir| dir.join("Cargo.toml").is_file() && dir.join("rio/package.json").is_file())
+        .map(Path::to_path_buf)
 }
 
 fn development_root(checkout: &Path) -> io::Result<PathBuf> {
@@ -382,6 +386,12 @@ mod tests {
         path
     }
 
+    fn mark_development_checkout(root: &std::path::Path) {
+        std::fs::create_dir_all(root.join("rio")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]").unwrap();
+        std::fs::write(root.join("rio/package.json"), "{}").unwrap();
+    }
+
     #[test]
     #[serial]
     fn resolves_custom_dir_from_kiki_data_dir() {
@@ -450,9 +460,7 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let manifest = repo.path().join("crates/kiki-integration");
         std::fs::create_dir_all(&manifest).unwrap();
-        std::fs::create_dir(repo.path().join("rio")).unwrap();
-        std::fs::write(repo.path().join("Cargo.toml"), "[workspace]").unwrap();
-        std::fs::write(repo.path().join("rio/package.json"), "{}").unwrap();
+        mark_development_checkout(repo.path());
         let _manifest = EnvGuard::set("CARGO_MANIFEST_DIR", manifest.to_str().unwrap());
         let external = tempfile::tempdir().unwrap();
         let exe = external.path().join("debug/kiki-integration");
@@ -532,13 +540,12 @@ mod tests {
         // A fresh CARGO_TARGET_DIR may put this test binary outside the repo.
         // Supply the repo/executable precondition instead of relying on its location.
         let repo = tempfile::tempdir().expect("fixture repo should be allocated");
-        std::fs::write(
-            repo.path().join("Cargo.toml"),
-            "[package]\nname = \"fixture\"\n",
-        )
-        .expect("fixture manifest should be written");
-        let bin = repo.path().join("bin");
-        std::fs::create_dir(&bin).expect("fixture bin directory should be created");
+        mark_development_checkout(repo.path());
+        let member = repo.path().join("crates/fixture");
+        let bin = member.join("bin");
+        std::fs::create_dir_all(&bin).expect("fixture bin directory should be created");
+        std::fs::write(member.join("Cargo.toml"), "[package]\nname = \"fixture\"\n")
+            .expect("fixture manifest should be written");
         let exe = bin.join("kiki-core-test");
         std::fs::write(&exe, "fixture executable").expect("fixture executable should be written");
 
@@ -603,18 +610,17 @@ mod tests {
         let _custom = EnvGuard::remove("KIKI_DATA_DIR");
         let _dev = EnvGuard::remove("KIKI_DEV");
 
-        let repo_root = unique_temp_dir("repo-root");
-        std::fs::create_dir_all(repo_root.join("target").join("debug")).unwrap();
-        std::fs::write(repo_root.join("Cargo.toml"), "[package]\nname = \"tmp\"\n").unwrap();
-
-        let fake_exe = repo_root
-            .join("target")
-            .join("debug")
-            .join("naval-aviation-core");
+        let repo = tempfile::tempdir().unwrap();
+        mark_development_checkout(repo.path());
+        let member = repo.path().join("crates/fixture");
+        let target = member.join("target/debug");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(member.join("Cargo.toml"), "[package]\nname = \"fixture\"\n").unwrap();
+        let fake_exe = target.join("naval-aviation-core");
 
         let resolved = AppPaths::resolve_from_exe(&fake_exe).expect("resolve should work");
         assert_eq!(resolved.mode, AppMode::Dev);
-        assert_eq!(resolved.root, development_root(&repo_root).unwrap());
+        assert_eq!(resolved.root, development_root(repo.path()).unwrap());
     }
 
     #[test]

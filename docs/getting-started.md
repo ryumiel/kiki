@@ -42,8 +42,8 @@ administration socket and releases the three Core listeners.
 The process receipts record both PIDs and their `KIKI_DATA_DIR` values. The
 independent-root control gives Frontend a second disposable root and checks
 that local target selection refuses. Successful local administration requires
-the same target root for both processes. Frontend preferences and Integration
-configuration have separate files and writers within that root. The driver
+both processes to select the same Integration target root. Frontend writes its
+preferences in the sibling Frontend settings directory. The driver
 uses a disposable home for Frontend activation, disables joystick listening,
 and removes its roots while retaining per-process diagnostics in the requested
 output directory. Use a macOS test account with a short home path. The full

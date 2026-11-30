@@ -179,7 +179,16 @@ function findRepoRoot(startDir: string): string | null {
   let current = startDir;
 
   while (true) {
-    if (fs.existsSync(path.join(current, "Cargo.toml"))) {
+    if (
+      fs
+        .statSync(path.join(current, "Cargo.toml"), { throwIfNoEntry: false })
+        ?.isFile() &&
+      fs
+        .statSync(path.join(current, "rio", "package.json"), {
+          throwIfNoEntry: false,
+        })
+        ?.isFile()
+    ) {
       return current;
     }
 

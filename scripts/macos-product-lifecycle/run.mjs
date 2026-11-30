@@ -335,8 +335,12 @@ try {
   await receipt(frontend, "bootstrap", client);
   await step(frontend, "select", client);
   assert(
-    existsSync(join(shared, "config/frontend.json")),
-    "Frontend target choice was not persisted",
+    existsSync(join(`${shared}-frontend`, "config/frontend.json")),
+    "Frontend target choice was not persisted in Frontend settings",
+  );
+  assert(
+    !existsSync(join(shared, "config/frontend.json")),
+    "Frontend target choice reached the Integration settings directory",
   );
   await close(repair);
   await step(integration, "repair", owner, repairedPort);
