@@ -61,10 +61,11 @@ func (h *Host) Revoke(id string) ([]<-chan struct{}, error) {
 
 type installationConn struct {
 	bufferedConn
-	host    *Host
-	id      string
-	revoked atomic.Bool
-	retired chan struct{} // Set and closed under host.mu.
+	host     *Host
+	id       string
+	listener *protectedListener
+	revoked  atomic.Bool
+	retired  chan struct{} // Set and closed under host.mu.
 }
 
 func (h *Host) track(id string, conn *installationConn) {
@@ -80,17 +81,38 @@ func (h *Host) track(id string, conn *installationConn) {
 func (h *Host) disconnect(id string) []<-chan struct{} {
 	var retirements []<-chan struct{}
 	for conn := range h.connections[id] {
-		conn.revoked.Store(true)
-		_ = conn.bufferedConn.Close()
-		if conn.retired == nil {
-			h.untrack(conn)
-			continue
+		if ack := h.retire(conn); ack != nil {
+			retirements = append(retirements, ack)
 		}
-		// Recovery may preserve the installation after an uncertain commit.
-		// Keep waiting on the same voice owner if an explicit retry succeeds.
-		retirements = append(retirements, conn.retired)
 	}
 	return retirements
+}
+
+// Retire closes this listener and fences only connections accepted through it.
+func (l *protectedListener) Retire() []<-chan struct{} {
+	_ = l.Close()
+	l.host.mu.Lock()
+	defer l.host.mu.Unlock()
+	var retirements []<-chan struct{}
+	for _, connections := range l.host.connections {
+		for conn := range connections {
+			if conn.listener == l {
+				if ack := l.host.retire(conn); ack != nil {
+					retirements = append(retirements, ack)
+				}
+			}
+		}
+	}
+	return retirements
+}
+
+func (h *Host) retire(conn *installationConn) <-chan struct{} {
+	conn.revoked.Store(true)
+	_ = conn.bufferedConn.Close()
+	if conn.retired == nil {
+		h.untrack(conn)
+	}
+	return conn.retired
 }
 
 func (c *installationConn) ClaimPairingAttachment() bool {
