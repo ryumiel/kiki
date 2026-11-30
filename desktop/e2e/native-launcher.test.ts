@@ -133,9 +133,14 @@ setTimeout(() => process.exit(1), 2000);
       .catch(() => "deadline");
     if (result === "ready") return;
 
+    const { pid, signalCode } = child;
+    const spawnFailed = childError !== undefined && pid === undefined;
+    const exitCode = spawnFailed ? null : child.exitCode;
     let state = "running";
-    if (child.exitCode !== null || child.signalCode !== null) state = "exited";
-    else if (childError && child.pid === undefined) state = "spawn failed";
+    if (spawnFailed) state = "spawn failed";
+    else if (exitCode !== null || signalCode !== null) state = "exited";
+    const ready = launcherReady;
+    const error = childError ? `\nLauncher error: ${childError.message}` : "";
 
     const stderr = await readFile(stderrPath, "utf8").then(
       (output) => output.trim() || "(empty)",
@@ -145,10 +150,9 @@ setTimeout(() => process.exit(1), 2000);
       result === "deadline"
         ? "readiness deadline expired"
         : "stopped waiting early";
-    const error = childError ? `\nLauncher error: ${childError.message}` : "";
     throw new Error(
       `Waiting for ${description}: ${reason}. ` +
-        `Launcher ${state} (pid=${child.pid ?? "none"}, code=${child.exitCode}, signal=${child.signalCode}, ready=${launcherReady}).` +
+        `Launcher ${state} (pid=${pid ?? "none"}, code=${exitCode}, signal=${signalCode}, ready=${ready}).` +
         `${error}\nCaptured stderr:\n${stderr}`,
     );
   }
