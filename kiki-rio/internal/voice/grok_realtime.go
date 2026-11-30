@@ -24,6 +24,7 @@ type grokResponse struct {
 	transcript string
 	audioDone  bool
 	terminal   bool
+	tools      grokToolEvents
 }
 
 func (g *grokResponse) canObserveItem(owners map[string]string, pilotItems map[string]struct{}, response, item string) bool {
@@ -121,6 +122,10 @@ func (g *grokResponse) finish(raw []byte, owners map[string]string, pilotItems m
 	if json.Unmarshal(raw, &event) != nil {
 		return errRealtime
 	}
+	return g.finishMedia(event, owners, pilotItems, f)
+}
+
+func (g *grokResponse) finishMedia(event realtimeEnvelope, owners map[string]string, pilotItems map[string]struct{}, f *providerFact) error {
 	switch event.Response.Status {
 	case "completed":
 	case "cancelled":
@@ -163,7 +168,7 @@ func (g *grokResponse) finish(raw []byte, owners map[string]string, pilotItems m
 		}
 	} else if g.part.item == "" {
 		// Completed turns without PCM need explicit non-audio output.
-		if g.audioDone || event.Response.Output == nil || terminalPart.item != "" {
+		if g.audioDone || (event.Response.Output == nil && f.tool == nil) || terminalPart.item != "" {
 			return errRealtime
 		}
 	} else if !g.audioDone || (event.Response.Output != nil && terminalPart != g.part) {

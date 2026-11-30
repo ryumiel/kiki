@@ -35,8 +35,8 @@ that conflicts with the running instance returns an error. On Windows use
 `kiki-rio.exe`.
 Managed macOS builds use the installed Apple SDK through cgo. Without cgo,
 the deterministic provider is available through its unmanaged foreground launch.
-The OpenAI, Grok and configured DCS commands below use their foreground
-launch paths. See the [local lifecycle guide](../docs/ipc/rio-local-lifecycle.md).
+On Windows, OpenAI General also supports a detached managed launch. Grok,
+Training and configured DCS use their foreground launch paths. See the [local lifecycle guide](../docs/ipc/rio-local-lifecycle.md).
 
 ### Isolated deterministic Rio
 
@@ -100,15 +100,28 @@ local login Keychain.
 go test -count=1 -v ./cmd/kiki-rio -run '^TestProtectedPairingThroughCLI$'
 ```
 
+### Managed OpenAI General on Windows
+
+Set the private source described under [OpenAI personal route](#openai-personal-route)
+then run `kiki-rio.exe start -provider openai` from that environment. The
+service verifies source access before reporting Ready. Use the same `status`
+and `stop` commands as for deterministic Rio. A compatible start reuses the
+running instance. To change providers, stop the running service first.
+
 ### OpenAI personal route
 
 Select `-provider openai` and set `RIO_CODEX_AUTH_PATH` to the absolute path
 of a private credential source. Follow the
 [Rio personal-route recipe](../rio/README.md#personal-route-credential-recipe).
-The executable reads the source only when it admits a new Start. Wait for
+The executable reads the source when it admits a new voice Start. Wait for
 Start to report readiness before sending audio. In General Conversation, the
 same operation retains its provider session across client reconnects. End
 closes that session. Training has its own [reconnect behavior](#fallon-training).
+
+In standalone OpenAI General Conversation, say “end conversation” during
+push-to-talk to end the active operation. The service stays available for a
+new Start. The local provider fixture verifies the tool and operation status
+with synthetic PCM. Live spoken acceptance is pending.
 
 Local tests use synthetic HTTPS and WebSocket peers to verify setup, input and
 reply PCM, and final pilot and Rio transcripts without credentials. They also
@@ -134,7 +147,8 @@ access is required for the live endpoint. See the
 Wait for Start to report readiness before sending audio. Grok sends its
 response after the input commit. Rio binds one reply to the acknowledged
 commit and fences retired output. Grok gives the commit and response separate
-identifiers. Rio relies on Grok to generate one reply per commit in order.
+identifiers. Rio relies on Grok to generate one initial reply per commit in
+order. A DCS tool result can continue that turn with a second response.
 A client reconnect keeps the same provider conversation while its session is
 usable. Provider session loss returns Rio to idle and requires a new Start.
 
@@ -206,11 +220,13 @@ go test ./internal/voice -run '^TestTrainingMeasurement'
 
 Start Core or Integration with its normal control and state IPC. On the same
 host, set `CORE_WS_URL`, `CORE_HTTP_URL` and `KIKI_IPC_TOKEN` to that Integration's
-loopback endpoints and private IPC token. Use the existing [OpenAI personal
-configuration](#openai-personal-route), then start Rio with:
+loopback endpoints and private IPC token. Configure either the
+[OpenAI personal route](#openai-personal-route) or the
+[Grok API key](#grok-realtime-voice). Start the corresponding provider.
 
 ```sh
 go run ./cmd/kiki-rio -provider openai -dcs
+go run ./cmd/kiki-rio -provider grok -dcs
 ```
 
 The standalone v3 loopback client can query qualified flight readings and
@@ -218,6 +234,10 @@ mission summaries. Command dispatch requires independently verified client
 authority, which this TCP listener cannot supply. Rio uses one tool proposal
 per utterance. See the [tool allowlists and argument checks](internal/voice/dcs_turn.go)
 and the [v3 protocol lifecycle](../docs/ipc/rio-voice-v3.md).
+
+OpenAI may return a read-only call alongside a completed assistant audio item.
+Rio completes any streamed audio before dispatching the read and puts the
+continuation in a new playback output within the same operation.
 
 ### Verify with the native Core fixture
 

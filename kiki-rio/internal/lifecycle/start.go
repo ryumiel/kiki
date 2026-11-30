@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/pairing"
@@ -14,7 +15,12 @@ import (
 var ErrEnclosingJob = errors.New("Rio cannot run independently in an enclosing Windows job")
 var errUnsupported = errors.New("managed local Rio requires Windows or a native macOS build with the Apple SDK")
 
-const EnclosingJobExitCode = 3
+var ErrOpenAICredential = errors.New("managed OpenAI General requires a readable private credential source in RIO_CODEX_AUTH_PATH")
+
+const (
+	EnclosingJobExitCode     = 3
+	OpenAICredentialExitCode = 4
+)
 
 func Run(ctx context.Context, config Config, detached, child bool, executable string, onReady func(string)) error {
 	if err := ctx.Err(); err != nil {
@@ -22,6 +28,9 @@ func Run(ctx context.Context, config Config, detached, child bool, executable st
 	}
 	if config.PairingProfile != "" && !pairing.ValidProfile(config.PairingProfile) {
 		return pairing.ErrInvalidProfile
+	}
+	if config.Provider == "openai" && runtime.GOOS != "windows" {
+		return errors.New("managed OpenAI General is available on Windows")
 	}
 	n, err := newNative()
 	if errors.Is(err, errUnsupported) && !detached && !child && config.PairingProfile == "" {

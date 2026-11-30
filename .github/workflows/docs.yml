@@ -26,11 +26,30 @@ jobs:
       - name: Checkout public submodules
         run: git submodule update --init --depth 1 third_party/dcs-bios
 
+      - uses: ./.github/actions/setup-node
+
       - name: Link check with lychee
+        id: lychee
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2
         with:
           lycheeVersion: v0.24.2
-          args: --config lychee.toml --verbose '**/*.md'
+          args: --config lychee.toml --no-progress '**/*.md'
+          format: json
+          output: ${{ runner.temp }}/lychee-initial.json
+          checkbox: false
+          # The following step evaluates Lychee's exit code and retry results.
+          fail: false
+
+      - name: Resolve Link Check result
+        env:
+          LYCHEE_EXIT_CODE: ${{ steps.lychee.outputs.exit_code }}
+          LYCHEE_REPORT: ${{ runner.temp }}/lychee-initial.json
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/retry-link-check.mjs "$LYCHEE_EXIT_CODE" "$LYCHEE_REPORT"
+
+      - name: Test HTTP 503 retry and link exclusions
+        if: ${{ !cancelled() && steps.lychee.outcome == 'success' }}
+        run: node --test scripts/retry-link-check.test.mjs
 
   markdown-lint:
     name: Markdown Lint

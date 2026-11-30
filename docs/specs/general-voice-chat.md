@@ -50,7 +50,7 @@ state, or produce recovery instructions asking the user to start Core. The
 client either hides Core-action readiness in General or explicitly displays it
 as not applicable; it must not present absent Core as a fault.
 
-### GV-03 — General conversation without action tools
+### GV-03 — General conversation without domain actions
 
 General accepts ordinary conversation without requiring aviation phraseology,
 cockpit context, or an F-14 role. The initial live qualification target is the
@@ -62,11 +62,11 @@ This delivery reuses the existing media path; new providers, model selection UI,
 voice selection UI, and language configuration are not required. Qualification
 of this route does not establish other-provider or multilingual support.
 
-No action tools are advertised or executable in General. Unexpected provider
-tool proposals are rejected before domain dispatch, including proposals that
-resemble existing DCS commands. Merely connecting another service cannot grant
-General execution authority. General must not claim access to live cockpit
-state or claim that it performed an external action.
+General advertises no tools for Core, DCS, or external actions. Unexpected
+provider tool proposals are rejected before domain dispatch, including proposals
+that resemble existing DCS commands. Merely connecting another service cannot
+grant General execution authority. General must not claim access to live
+cockpit state or claim that it performed an external action.
 
 Conversation continuity within one active operation follows the existing native
 session behavior. Persistent memory and restoration of a prior operation's
@@ -84,6 +84,12 @@ Start or attachment alone does not activate microphone capture. End stops local
 capture and playback and retires the voice operation without stopping Rio.
 Fresh Start after End creates a new operation. Neither interruption nor a late
 provider callback may restore retired speech or dispatch authority.
+
+Standalone Go Rio on the OpenAI General route also accepts an explicit spoken
+End during PTT. Its conversation-local tool can end only the operation that
+owns the response. A valid call may accompany assistant audio. It uses the same
+End behavior as the client, including retiring playback and keeping Rio
+available for a new Start.
 
 ### GV-05 — Visible failure and explicit recovery
 
@@ -112,8 +118,8 @@ are not replayed. Reconnection alone does not resume a conversation.
 |---|---|
 | GV-01 | Configuration tests prove DCS remains the default, General requires explicit selection, and mode changes require restart; protocol/client tests prove authoritative mode display and explicit rejection of protocol-version mismatches. |
 | GV-02 | A startup integration test with Core absent proves General can become voice-ready and makes no Core connection/authentication attempts; client tests prove absent Core is not presented as a General fault. |
-| GV-03 | Tests verify General configuration on the native OpenAI route and offline deterministic fixtures; general instructions advertise no tools, and injected DCS and unknown tool proposals produce no domain dispatch. |
-| GV-04 | Existing native lifecycle fixtures exercise General through the production session/gateway path, including PTT, interruption, End, and fresh Start. |
+| GV-03 | Tests verify General configuration on the native OpenAI route and offline deterministic fixtures. General advertises no domain action tools, and injected DCS and unknown tool proposals produce no domain dispatch. |
+| GV-04 | Existing native lifecycle fixtures exercise General through the production session/gateway path, including PTT, interruption, End, and fresh Start. The [standalone provider fixture](../../kiki-rio/internal/voice/end_conversation_test.go) exercises the spoken End tool with synthetic PCM and confirms a fresh Start on the same service. |
 | GV-05 | Failure tests cover Rio absence, provider failure, and media readiness loss; recovery requires fresh Start and does not replay retired input/output. |
 | DCS regression | Existing DCS composition, tool dispatch, Core readiness, and unknown/no-replay regression tests pass. |
 | Physical usability | A same-Mac client/Rio journey using the native OpenAI route and current English profile, with no Core process, demonstrates multiple conversational turns, audible replies, interruption, End, and a fresh conversation. |

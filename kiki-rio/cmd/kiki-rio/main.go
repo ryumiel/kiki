@@ -33,7 +33,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	flags := flag.NewFlagSet("kiki-rio", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	dcs := flags.Bool("dcs", false, "enable the explicitly configured DCS route")
+	dcs := flags.Bool("dcs", false, "enable the explicitly configured DCS route (openai or grok)")
 	isolated := flags.Bool("isolated", false, "run a separate deterministic foreground Rio")
 	address := flags.String("listen", "127.0.0.1:0", "loopback TCP address")
 	mode := flags.String("mode", "general", "voice mode (general or training)")
@@ -76,14 +76,14 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return serveIsolated(ctx, *address, stdout)
 	}
 	var route *voice.DCSRoute
-	if *dcs && *provider != "openai" {
-		return errors.New("DCS mode requires -provider openai")
+	if *dcs && *provider == "deterministic" {
+		return errors.New("DCS mode requires -provider openai or -provider grok")
 	}
 	if *pairingProfile != "" && *provider != "deterministic" {
 		return errors.New("protected pairing requires managed deterministic Rio")
 	}
-	if command != "" && *provider != "deterministic" {
-		return errors.New("managed Rio lifecycle supports the deterministic provider")
+	if command != "" && (*provider == "grok" || *dcs || *mode != "general") {
+		return errors.New("managed Rio supports deterministic and OpenAI General")
 	}
 	if *dcs {
 		route, err = voice.NewDCSRoute(lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"), lookup("KIKI_IPC_TOKEN"))
@@ -91,7 +91,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return err
 		}
 	}
-	if *provider == "deterministic" {
+	if command != "" || *provider == "deterministic" {
 		listenExplicit := false
 		flags.Visit(func(f *flag.Flag) { listenExplicit = listenExplicit || f.Name == "listen" })
 		config := lifecycle.Config{Listen: *address, Provider: *provider, ListenExplicit: listenExplicit, PairingProfile: *pairingProfile}
@@ -113,6 +113,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return voice.ServeOpenAITraining(ctx, ln, credential)
 	}
 	if route != nil {
+		if *provider == "grok" {
+			return voice.ServeDCSGrok(ctx, ln, credential, route)
+		}
 		return voice.ServeDCSOpenAI(ctx, ln, credential, route)
 	}
 	return serve(ctx, ln, credential)
@@ -236,6 +239,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		if errors.Is(err, lifecycle.ErrEnclosingJob) {
 			os.Exit(lifecycle.EnclosingJobExitCode)
+		}
+		if len(os.Args) > 1 && os.Args[1] == "_serve" && errors.Is(err, lifecycle.ErrOpenAICredential) {
+			os.Exit(lifecycle.OpenAICredentialExitCode)
 		}
 		os.Exit(1)
 	}

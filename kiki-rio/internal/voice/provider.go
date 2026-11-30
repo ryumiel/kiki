@@ -60,6 +60,7 @@ const (
 	factDCSTool
 	factDCSObservationWithdrawn
 	factScopedMediaInvalid
+	factEndConversation
 )
 
 type voiceProvider interface {

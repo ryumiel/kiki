@@ -78,6 +78,10 @@ function validateRioLocalLifecycleContract(ajv) {
   };
   assert.ok(client(issue) && service(invitation));
   assert.ok(service({ ...preview, profile: "example-rio" }));
+  const openai = { ...preview, provider: "openai" };
+  assert.ok(service(openai));
+  assert.ok(!service({ ...openai, profile: "example-rio" }));
+  assert.ok(!service({ ...preview, provider: "grok" }));
   assert.ok(!client(invitation) && !service(issue));
 
   const pairList = { ...issue, type: "pairlist" };

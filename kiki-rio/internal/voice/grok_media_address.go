@@ -85,7 +85,7 @@ func readGrokMediaAddress(raw []byte, current string) (grokMediaAddress, bool) {
 	}
 	switch address.kind {
 	case "response.output_audio.delta", "response.output_audio.done", "response.audio.delta", "response.audio.done",
-		"response.output_audio_transcript.done", "response.audio_transcript.done", "response.done":
+		"response.output_audio_transcript.done", "response.audio_transcript.done", "response.done", "response.function_call_arguments.done":
 		address.ambiguous = address.ambiguous || top > 1 || wrappers > 1 || nested > 1
 		return address, true
 	default:
