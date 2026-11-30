@@ -658,6 +658,31 @@ fn read_startup_settings(
 }
 
 impl HeadlessResources {
+    fn uses_legacy_rio_audio(&self) -> bool {
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+        {
+            !self
+                .direct_inputs
+                .as_ref()
+                .is_some_and(|inputs| inputs.selected())
+        }
+        #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
+        {
+            true
+        }
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    async fn attach_legacy_rio_playback(
+        &self,
+        core: &RwLock<CoreRuntime>,
+        mixer: &Arc<MixerHandle>,
+    ) {
+        if self.uses_legacy_rio_audio() {
+            core.write().await.set_audio_playback(Some(mixer.clone()));
+        }
+    }
+
     pub(crate) fn start(
         &mut self,
         rt: tokio::runtime::Handle,
@@ -1148,14 +1173,7 @@ impl RuntimeWiring {
         {
             rt.block_on(async { bridge_client.lock().await.set_test_connect_url(url.clone()) });
         }
-        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-        let managed_capture = !resources
-            .direct_inputs
-            .as_ref()
-            .is_some_and(|inputs| inputs.selected());
-        #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
-        let managed_capture = true;
-        if !resources.headless && managed_capture {
+        if !resources.headless && resources.uses_legacy_rio_audio() {
             services
                 .process_manager
                 .attach_managed_capture(&bridge_client);
@@ -1170,15 +1188,10 @@ impl RuntimeWiring {
             });
         }
 
-        // Legacy Core audio feeds the mixer only when macOS has no direct Rio route.
         #[cfg(feature = "audio-hardware")]
-        if !cfg!(target_os = "macos") || managed_capture {
-            let playback_handle = services.mixer_handle.clone();
-            rt.block_on(async {
-                let mut core_rt = bootstrap.core_runtime.write().await;
-                core_rt.set_audio_playback(Some(playback_handle));
-            });
-        }
+        rt.block_on(
+            resources.attach_legacy_rio_playback(&bootstrap.core_runtime, &services.mixer_handle),
+        );
 
         let (feedback_tx, _feedback_rx) =
             broadcast::channel::<crate::ptt::feedback_event::PttFeedbackEvent>(64);
@@ -4152,6 +4165,60 @@ mod tests {
             assert_eq!(lifecycle.wait_for_retirement().await, succeed);
             assert!(initial_stopped.load(Ordering::Acquire));
             assert_eq!(replacement_stopped.load(Ordering::Acquire), replace);
+        }
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[tokio::test]
+    async fn legacy_core_playback_cannot_claim_the_selected_v3_mixer() {
+        use crate::application::{DirectInputs, ForegroundSelection, ManagedRioConnector};
+        use crate::error::PlaybackError;
+        use crate::runtime::AudioAbortReason;
+
+        let managed: ManagedRioConnector = Arc::new(|| panic!("the fixture must not dial Rio"));
+        let owned_v3 = DirectInputs {
+            foreground: ForegroundSelection::Owned,
+            endpoint: None,
+            managed: None,
+            controls: None,
+        };
+        let managed_v3 = DirectInputs {
+            foreground: ForegroundSelection::OnManagedAbsence,
+            managed: Some(managed),
+            ..owned_v3.clone()
+        };
+        for (direct_inputs, allows_legacy) in [
+            (None, true),
+            (Some(owned_v3), false),
+            (Some(managed_v3), false),
+        ] {
+            let resources = HeadlessResources {
+                direct_inputs,
+                ..HeadlessResources::default()
+            };
+            let (commands, _command_rx) = mpsc::channel(1);
+            let (overlay, _overlay_rx) = broadcast::channel(1);
+            let core = RwLock::new(CoreRuntime::new(commands, false, overlay, None, None, None));
+            let (_audio, writer) = AudioMixer::new_test(48_000);
+            let mixer = Arc::new(MixerHandle::new(writer));
+            resources.attach_legacy_rio_playback(&core, &mixer).await;
+
+            let legacy = core.read().await.audio_playback();
+            let legacy_owner = legacy.as_ref().map(|sink| sink.begin().unwrap());
+            let v3 = mixer.estimated_sink();
+            let direct_owner = v3.begin();
+            if allows_legacy {
+                let legacy = legacy.unwrap();
+                let legacy_owner = legacy_owner.unwrap();
+                assert!(matches!(direct_owner, Err(PlaybackError::AlreadyOpen)));
+                legacy.abort(legacy_owner, AudioAbortReason::Shutdown);
+                legacy.release(legacy_owner);
+            } else {
+                assert!(legacy.is_none(), "a legacy Core peer acquired the v3 mixer");
+                let direct_owner = direct_owner.expect("v3 must own playback");
+                v3.abort(direct_owner, AudioAbortReason::Shutdown);
+                v3.release(direct_owner);
+            }
         }
     }
 
