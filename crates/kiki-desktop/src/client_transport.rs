@@ -3705,10 +3705,24 @@ mod managed_windows_tests {
                 let frontend = crate::client::ClientState::transport_fixture(MANAGED_LABEL.into());
                 frontend.set_transport_fixture(test_transport(&worker, &send, &end, true));
                 let selected = frontend.selected_attachment().unwrap();
-                let detached = tokio::task::spawn_blocking(move || frontend.disconnect(selected));
+                let pending = frontend.managed_recovery();
+                let detached = tokio::task::spawn_blocking(move || {
+                    frontend.disconnect(selected).unwrap();
+                    assert_eq!(
+                        frontend.recover_fixture(&pending).message,
+                        "The selected Rio connection changed"
+                    );
+                    frontend
+                });
                 let command = worker.rx.recv_timeout(Duration::from_secs(1)).unwrap();
                 worker.command(command);
-                detached.await.unwrap().unwrap();
+                let frontend = detached.await.unwrap();
+                assert_eq!(
+                    frontend
+                        .recover_fixture(&frontend.managed_recovery())
+                        .message,
+                    "Cannot create endpoint configuration directory"
+                );
                 assert!(worker.stopped.load(Ordering::Acquire));
                 assert!(worker.writer.is_empty());
             }
@@ -3756,6 +3770,33 @@ mod managed_windows_tests {
             snapshot: worker.snapshot.clone(),
             owned: worker.owned.clone(),
         })
+    }
+
+    #[test]
+    fn queued_recovery_rejects_a_same_label_successor() {
+        let (send, commands) = mpsc::sync_channel(1);
+        let (end, ends) = mpsc::sync_channel(1);
+        let state = crate::client::ClientState::transport_fixture(MANAGED_LABEL.into());
+        let worker = Worker::new(
+            Endpoint::Managed(PathBuf::from("managed fixture")),
+            Arc::new(SnapshotSource::new(state.snapshot())),
+            commands,
+            ends,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        state.set_transport_fixture(test_transport(&worker, &send, &end, true));
+        let pending = state.managed_recovery();
+        state.set_transport_fixture(test_transport(&worker, &send, &end, true));
+        assert_eq!(
+            state.recover_fixture(&pending).message,
+            "The selected Rio connection changed"
+        );
+        assert_eq!(
+            state.recover_fixture(&state.managed_recovery()).message,
+            "Cannot create endpoint configuration directory"
+        );
+        assert!(worker.rx.try_recv().is_err());
     }
 
     async fn assert_voice_admission(

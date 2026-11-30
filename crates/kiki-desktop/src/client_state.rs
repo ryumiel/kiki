@@ -125,6 +125,13 @@ impl SnapshotSource {
     }
 
     #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn advance_detached_epoch(&self) {
+        let mut source = self.0.lock();
+        source.identity.attachment_epoch = fresh_id();
+        source.publish();
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn managed_instance(&self) -> Option<String> {
         self.0.lock().managed_instance.clone()
     }

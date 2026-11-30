@@ -3,6 +3,8 @@
 use crate::error::NativeMediaError as MediaError;
 #[cfg(test)]
 use crate::media_policy::FRAME;
+#[cfg(windows)]
+use crate::media_policy::PLAYBACK_STALL_TIMEOUT_NS;
 use crate::media_policy::{
     CaptureFrames, CapturePolicy, OperationPolicy, PlaybackPolicy, OUTPUT_CAP, WIRE_RATE,
 };
@@ -22,6 +24,8 @@ use std::sync::{
     Arc,
 };
 use std::thread::{self, JoinHandle};
+#[cfg(windows)]
+use std::time::{Duration, Instant};
 
 // Held by test bodies until their media owners and callback workers are dropped.
 #[cfg(test)]
@@ -421,13 +425,19 @@ impl PlaybackQueue {
         if self.last_device_sample.is_some() || delivery_observed {
             self.last_device_sample = Some(device_sample);
         }
-        self.poll_delivered(now_ns, self.last_device_sample.is_some(), true)
+        self.poll_delivered(now_ns, PlaybackClock::Observed(self.last_device_sample.is_some()))
     }
 
-    fn poll_delivered(&mut self, now_ns: u64, clock_valid: bool, include_deadline: bool) -> Result<Progress, MediaError> {
+    fn poll_delivered(&mut self, now_ns: u64, clock: PlaybackClock) -> Result<Progress, MediaError> {
         if self.policy.revoked {
             return Err(self.policy.fault.unwrap_or(MediaError::Retired));
         }
+        let (clock_valid, include_deadline) = match clock {
+            #[cfg(any(target_os = "macos", test))]
+            PlaybackClock::Observed(valid) => (valid, true),
+            #[cfg(windows)]
+            PlaybackClock::Estimated => (true, false),
+        };
         let mut cursor = self.policy.rendered;
         while clock_valid
             && self
@@ -443,7 +453,13 @@ impl PlaybackQueue {
         }
         let operation = self.policy.operation.clone();
         let output = self.policy.output.clone();
-        match self.policy.observe(&operation, &output, now_ns, cursor) {
+        let progress = match clock {
+            #[cfg(any(target_os = "macos", test))]
+            PlaybackClock::Observed(_) => self.policy.observe(&operation, &output, now_ns, cursor),
+            #[cfg(windows)]
+            PlaybackClock::Estimated => self.policy.observe_estimated(&operation, &output, now_ns, cursor),
+        };
+        match progress {
             Ok(mut progress) => {
                 progress.complete &= self.pending.is_empty() && self.ranges.is_empty();
                 Ok(progress)
@@ -457,6 +473,13 @@ impl PlaybackQueue {
         self.ranges.clear();
         Ok(cursor)
     }
+}
+
+enum PlaybackClock {
+    #[cfg(any(target_os = "macos", test))]
+    Observed(bool),
+    #[cfg(windows)]
+    Estimated,
 }
 
 const RAW_CALLBACK_CAP: usize = 8192;
@@ -1178,6 +1201,8 @@ pub(crate) struct PlaybackSession {
     cleanup_fault: bool,
     #[cfg(windows)]
     playback_clock: Option<Arc<AtomicU64>>,
+    #[cfg(windows)]
+    playback_watchdog: Option<(Instant, u64)>,
 }
 
 fn output_rings() -> (
@@ -1233,6 +1258,7 @@ impl PlaybackSession {
             route: Arc::new(timing::OutputWatch::selected(device_id, config.sample_rate)),
             cleanup_fault: false,
             playback_clock: Some(clock.clone()),
+            playback_watchdog: None,
         };
         let callback = session.callback();
         let stream_faulted = Arc::clone(&session.faulted);
@@ -1291,6 +1317,8 @@ impl PlaybackSession {
             cleanup_fault: false,
             #[cfg(windows)]
             playback_clock: None,
+            #[cfg(windows)]
+            playback_watchdog: None,
         })
     }
     fn callback(&self) -> PlaybackCallback {
@@ -1629,7 +1657,7 @@ impl PlaybackSession {
         #[cfg(windows)]
         if let Some(clock) = &self.playback_clock {
             let now = clock.load(Ordering::Acquire);
-            let result = self.poll_estimated(now);
+            let result = self.poll_windows_output(now, Instant::now());
             return match result {
                 Ok(progress) => Ok(progress),
                 Err(error) => Err(self.stop_fault(error)),
@@ -1648,6 +1676,26 @@ impl PlaybackSession {
             return Err(self.stop_fault(error));
         }
         result
+    }
+
+    #[cfg(windows)]
+    fn poll_windows_output(&mut self, callback_now: u64, now: Instant) -> Result<Progress, MediaError> {
+        let progress = self.poll_estimated(callback_now)?;
+        // Only CPAL delivery evidence advances the cursor. The independent
+        // watchdog can expire while that evidence clock is stalled.
+        let received = self.queue.lock().policy.received;
+        match self.playback_watchdog {
+            _ if received == progress.cursor => self.playback_watchdog = None,
+            Some((last_progress, cursor)) if cursor == progress.cursor => {
+                if now.saturating_duration_since(last_progress)
+                    >= Duration::from_nanos(PLAYBACK_STALL_TIMEOUT_NS)
+                {
+                    return Err(MediaError::NoProgress);
+                }
+            }
+            _ => self.playback_watchdog = Some((now, progress.cursor)),
+        }
+        Ok(progress)
     }
 
     #[cfg(windows)]
@@ -1673,7 +1721,7 @@ impl PlaybackSession {
         }
         let before = queue.ranges.len();
         let previous_cursor = queue.policy.rendered;
-        let progress = queue.poll_delivered(now, true, false)?;
+        let progress = queue.poll_delivered(now, PlaybackClock::Estimated)?;
         self.metadata_slots.fetch_sub(before - queue.ranges.len(), Ordering::AcqRel);
         if self.route.check().is_err() {
             queue.policy.rendered = previous_cursor;
@@ -2301,6 +2349,80 @@ mod tests {
             assert_eq!(session.poll_estimated(now), Ok(Progress { cursor: 0, complete: false }));
         }
         assert_eq!(session.poll_estimated(1_040_000_001), Ok(Progress { cursor: 480, complete: true }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_playback_without_a_callback_expires() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        let start = Instant::now();
+        assert_eq!(session.poll_windows_output(0, start).unwrap().cursor, 0);
+        let start = start + Duration::from_secs(5);
+        session.queue(OP, "1", 0, &[500; 480]).unwrap();
+        assert_eq!(session.poll_windows_output(0, start).unwrap().cursor, 0);
+        assert_eq!(
+            session
+                .poll_windows_output(0, start + Duration::from_millis(1999))
+                .unwrap()
+                .cursor,
+            0
+        );
+        assert_eq!(
+            session.poll_windows_output(0, start + Duration::from_secs(2)),
+            Err(MediaError::NoProgress)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_playback_with_a_frozen_callback_clock_expires() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let mut session = delivered_windows_output();
+        let start = Instant::now();
+        let callback_now = 1_019_999_999;
+        assert_eq!(session.poll_windows_output(callback_now, start).unwrap().cursor, 0);
+        assert_eq!(
+            session.poll_windows_output(callback_now, start + Duration::from_secs(2)),
+            Err(MediaError::NoProgress)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_playback_stall_timeout_uses_only_monotonic_elapsed_time() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.queue(OP, "1", 0, &[500; 480]).unwrap();
+        let start = Instant::now();
+        assert_eq!(session.poll_windows_output(1_000_000_000, start).unwrap().cursor, 0);
+        assert_eq!(
+            session
+                .poll_windows_output(5_000_000_000, start + Duration::from_secs(1))
+                .unwrap()
+                .cursor,
+            0
+        );
+        assert_eq!(
+            session.poll_windows_output(5_000_000_000, start + Duration::from_secs(2)),
+            Err(MediaError::NoProgress)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_playback_watchdog_does_not_qualify_completion() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let mut session = delivered_windows_output();
+        let start = Instant::now();
+        assert_eq!(
+            session.poll_windows_output(1_040_000_000, start),
+            Ok(Progress { cursor: 0, complete: false })
+        );
+        assert_eq!(
+            session.poll_windows_output(1_040_000_001, start + Duration::from_secs(1)),
+            Ok(Progress { cursor: 480, complete: true })
+        );
     }
 
     #[cfg(windows)]

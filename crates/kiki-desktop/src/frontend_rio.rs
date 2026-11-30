@@ -35,11 +35,13 @@ struct LocalMenu {
 
 impl LocalMenu {
     fn active(&self, app: &AppHandle) -> bool {
+        app.try_state::<ClientState>()
+            .is_some_and(|state| self.active_for(&state.snapshot().endpoint))
+    }
+
+    fn active_for(&self, endpoint: &str) -> bool {
         !self.retiring.load(Ordering::Acquire)
-            && app.try_state::<ClientState>().is_some_and(|state| {
-                let endpoint = state.snapshot().endpoint;
-                endpoint == self.local_endpoint || endpoint == MANAGED_LABEL
-            })
+            && (endpoint == self.local_endpoint || endpoint == MANAGED_LABEL)
     }
 }
 
@@ -119,14 +121,14 @@ pub(super) fn dispatch(app: &AppHandle, id: &str) {
     #[cfg(windows)]
     if id == CONNECT {
         if let Some(control) = app.try_state::<Arc<LocalMenu>>() {
-            if control.active(app) {
-                let current = app.state::<ClientState>().snapshot().endpoint;
+            let recovery = app.state::<ClientState>().managed_recovery();
+            if control.active_for(&recovery.endpoint) {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
                     if let Err(error) = crate::client::connect_target(
                         MANAGED_LABEL.into(),
                         app,
-                        Some(current),
+                        Some(recovery),
                         None,
                     )
                     .await
@@ -218,14 +220,17 @@ async fn manage(
     }
     if start {
         let ready = cli::start(&binary).await?;
-        let state = app.state::<ClientState>().snapshot();
+        let frontend = app.state::<ClientState>();
+        let recovery = frontend.managed_recovery();
+        let state = frontend.snapshot();
         if !control.retiring.load(Ordering::Acquire)
-            && should_recover_started_rio(&state.endpoint, state.service_ready)
+            && state.endpoint == recovery.endpoint
+            && should_recover_started_rio(&recovery.endpoint, state.service_ready)
         {
             crate::client::connect_target(
                 MANAGED_LABEL.into(),
                 app.clone(),
-                Some(state.endpoint),
+                Some(recovery),
                 Some(ready.instance.clone()),
             )
             .await

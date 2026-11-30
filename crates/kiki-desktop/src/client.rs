@@ -44,6 +44,13 @@ pub(crate) struct SelectedAttachment {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
+pub(crate) struct ManagedRecovery {
+    pub(crate) endpoint: String,
+    attachment: Option<SelectedAttachment>,
+    detached_epoch: String,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 impl SelectedAttachment {
     pub(crate) fn managed_instance(&self) -> Option<String> {
         self.owner.snapshot_source().managed_instance()
@@ -265,6 +272,7 @@ impl ClientState {
             path,
             #[cfg(any(windows, target_os = "macos"))]
             frontend,
+            #[cfg(any(windows, target_os = "macos"))]
             None,
             #[cfg(any(windows, target_os = "macos"))]
             None,
@@ -280,7 +288,7 @@ impl ClientState {
             PathBuf,
             crate::frontend_preferences::InitialPreferences,
         )>,
-        current_endpoint: Option<&str>,
+        #[cfg(any(windows, target_os = "macos"))] recovery: Option<&ManagedRecovery>,
         #[cfg(any(windows, target_os = "macos"))] expected_instance: Option<String>,
     ) -> Result<ClientSnapshot, DesktopCommandError> {
         #[cfg(any(windows, target_os = "macos"))]
@@ -301,8 +309,9 @@ impl ClientState {
                 })?,
         };
         let _change = self.connection_change.lock();
-        if current_endpoint.is_some_and(|expected| self.snapshot().endpoint != expected) {
-            return Err(denied("The selected Rio endpoint changed"));
+        #[cfg(any(windows, target_os = "macos"))]
+        if recovery.is_some_and(|expected| !self.recovery_is_current(expected)) {
+            return Err(denied("The selected Rio connection changed"));
         }
         // Keep the old worker reachable for exact Cleanup while Connect joins it.
         let owner = self.transport.lock().clone();
@@ -326,6 +335,15 @@ impl ClientState {
             .and_then(|()| std::fs::rename(&pending, path))
             .map_err(|_| denied("Cannot save endpoint configuration; check application storage"))?;
         if let Some(old) = &owner {
+            #[cfg(any(windows, target_os = "macos"))]
+            if let Some(selected) = recovery.and_then(|expected| expected.attachment.as_ref()) {
+                if !old.detach_selected(selected.epoch.clone())? {
+                    return Err(denied("The selected Rio connection changed"));
+                }
+            } else {
+                old.retire();
+            }
+            #[cfg(target_os = "ios")]
             old.retire();
             if !old.cleanup_complete() {
                 return Err(denied(
@@ -417,6 +435,31 @@ impl ClientState {
     }
 
     #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn managed_recovery(&self) -> ManagedRecovery {
+        let owner = self.transport.lock();
+        let source = owner
+            .as_ref()
+            .map_or(self.inner.as_ref(), |owner| owner.snapshot_source());
+        let endpoint = source.lock().endpoint.clone();
+        ManagedRecovery {
+            endpoint,
+            attachment: owner.as_ref().map(|owner| SelectedAttachment {
+                owner: owner.clone(),
+                epoch: source.attachment_epoch(),
+            }),
+            detached_epoch: self.inner.attachment_epoch(),
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn recovery_is_current(&self, recovery: &ManagedRecovery) -> bool {
+        self.snapshot().endpoint == recovery.endpoint
+            && self.attachment_is_current(recovery.attachment.as_ref())
+            && (recovery.attachment.is_some()
+                || self.inner.attachment_epoch() == recovery.detached_epoch)
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn attachment_is_current(&self, selected: Option<&SelectedAttachment>) -> bool {
         match (self.transport.lock().as_ref(), selected) {
             (Some(current), Some(selected)) => {
@@ -462,6 +505,7 @@ impl ClientState {
             snapshot.recovery =
                 "Disconnected from Rio. Select Connect / Recover to reconnect.".into();
         }
+        self.inner.advance_detached_epoch();
         self.observation
             .select(owner.snapshot_source(), &self.inner);
         *self.transport.lock() = None;
@@ -653,6 +697,28 @@ impl ClientState {
         *self.transport.lock() = Some(transport);
     }
 
+    #[cfg(all(test, windows))]
+    pub(crate) fn recover_fixture(&self, recovery: &ManagedRecovery) -> DesktopCommandError {
+        // A file in place of the config directory stops an admitted attempt
+        // before it can enumerate devices or start a worker.
+        let file = tempfile::NamedTempFile::new().unwrap();
+        self.connect_selected(
+            crate::client_transport::MANAGED_LABEL,
+            &file.path().join("rio-endpoint.txt"),
+            Some((
+                PathBuf::from("managed fixture"),
+                crate::frontend_preferences::InitialPreferences {
+                    loaded: false,
+                    input: None,
+                    output: None,
+                },
+            )),
+            Some(recovery),
+            None,
+        )
+        .unwrap_err()
+    }
+
     #[cfg(test)]
     pub(crate) fn ready_fixture(endpoint: String, core_ready: bool) -> Self {
         let state = Self::unavailable(endpoint);
@@ -756,6 +822,7 @@ pub async fn client_connect(
     connect_target(
         endpoint,
         app,
+        #[cfg(any(windows, target_os = "macos"))]
         None,
         #[cfg(any(windows, target_os = "macos"))]
         None,
@@ -767,7 +834,7 @@ pub async fn client_connect(
 pub(crate) async fn connect_target(
     endpoint: String,
     app: tauri::AppHandle,
-    current_endpoint: Option<String>,
+    #[cfg(any(windows, target_os = "macos"))] recovery: Option<ManagedRecovery>,
     #[cfg(any(windows, target_os = "macos"))] expected_instance: Option<String>,
 ) -> Result<ClientSnapshot, DesktopCommandError> {
     use tauri::Manager;
@@ -790,7 +857,8 @@ pub(crate) async fn connect_target(
             &path,
             #[cfg(any(windows, target_os = "macos"))]
             preferred,
-            current_endpoint.as_deref(),
+            #[cfg(any(windows, target_os = "macos"))]
+            recovery.as_ref(),
             #[cfg(any(windows, target_os = "macos"))]
             expected_instance,
         );
