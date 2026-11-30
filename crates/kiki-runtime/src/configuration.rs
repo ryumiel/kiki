@@ -436,6 +436,11 @@ static OWNERS: OnceLock<Mutex<HashMap<PathBuf, Weak<ConfigurationOwner>>>> = Onc
 const RIO_PREFERENCES_PATH: &str = "config/rio-provider.json";
 
 impl ConfigurationOwner {
+    #[cfg(all(test, windows))]
+    pub(crate) fn fixture_ipc_token_dir(&self) -> PathBuf {
+        self.storage.root().join("runtime")
+    }
+
     pub(crate) fn read_rio_preferences(&self) -> Result<Option<Vec<u8>>, StorageError> {
         self.storage.read(Path::new(RIO_PREFERENCES_PATH))
     }
