@@ -256,10 +256,18 @@ pub(crate) enum ForegroundSelection {
 
 #[cfg(all(windows, feature = "audio-hardware"))]
 impl ForegroundSelection {
-    pub(crate) fn from_preference(value: Option<&std::ffi::OsStr>, installed: bool) -> Self {
+    fn for_integration(
+        value: Option<&std::ffi::OsStr>,
+        executable: Option<&std::path::Path>,
+    ) -> Self {
         match value {
             Some(value) if value == "v3" => Self::Owned,
-            None if installed => Self::OnManagedAbsence,
+            None if executable
+                .map(ProcessManager::foreground_executable_beside)
+                .is_some_and(|path| path.is_file()) =>
+            {
+                Self::OnManagedAbsence
+            }
             _ => Self::Existing,
         }
     }
@@ -1008,21 +1016,24 @@ mod tests {
     #[tokio::test]
     async fn bundled_foreground_is_the_default_only_after_confirmed_managed_absence() {
         use std::ffi::OsStr;
+        let directory = tempfile::tempdir().unwrap();
+        let integration = directory.path().join("kiki-integration.exe");
 
         assert_eq!(
-            ForegroundSelection::from_preference(None, false),
+            ForegroundSelection::for_integration(None, Some(&integration)),
+            ForegroundSelection::Existing
+        );
+        std::fs::File::create(ProcessManager::foreground_executable_beside(&integration)).unwrap();
+        assert_eq!(
+            ForegroundSelection::for_integration(Some(OsStr::new("v2")), Some(&integration)),
             ForegroundSelection::Existing
         );
         assert_eq!(
-            ForegroundSelection::from_preference(Some(OsStr::new("v2")), true),
-            ForegroundSelection::Existing
-        );
-        assert_eq!(
-            ForegroundSelection::from_preference(Some(OsStr::new("v3")), false),
+            ForegroundSelection::for_integration(Some(OsStr::new("v3")), None),
             ForegroundSelection::Owned
         );
 
-        let preference = ForegroundSelection::from_preference(None, true);
+        let preference = ForegroundSelection::for_integration(None, Some(&integration));
         assert_eq!(preference, ForegroundSelection::OnManagedAbsence);
         for kind in [
             io::ErrorKind::NotFound,
@@ -1046,6 +1057,28 @@ mod tests {
                 assert_eq!(selected.managed.unwrap()().await.unwrap_err().kind(), kind);
             }
         }
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[test]
+    #[ignore = "requires a Windows NSIS payload extracted without running the installer"]
+    fn shipped_integration_defaults_to_bundled_rio_with_explicit_v2_available() {
+        let executable = std::path::PathBuf::from(
+            std::env::var_os("KIKI_TEST_WINDOWS_INTEGRATION_EXE")
+                .expect("provide the extracted Windows Integration executable"),
+        );
+        assert!(executable.is_file());
+        assert_eq!(
+            ForegroundSelection::for_integration(None, Some(&executable)),
+            ForegroundSelection::OnManagedAbsence
+        );
+        assert_eq!(
+            ForegroundSelection::for_integration(
+                Some(std::ffi::OsStr::new("v2")),
+                Some(&executable)
+            ),
+            ForegroundSelection::Existing
+        );
     }
 
     #[cfg(all(windows, feature = "audio-hardware"))]

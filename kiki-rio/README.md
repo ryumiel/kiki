@@ -43,27 +43,18 @@ paths. See the [local lifecycle guide](../docs/ipc/rio-local-lifecycle.md).
 
 ### Package Rio alongside the desktop app
 
-Use the optional Tauri configuration to stage the Go executable beside the
-desktop executable. The Windows Local Rio controls can find the staged file.
-This configuration only adds the executable to the bundle. Desktop launch
-routes and the iPhone's [TCP v2 host setup](../docs/ipc/remote-client.md)
-continue to use their existing configuration.
-
-Set up the [desktop build prerequisites](../docs/getting-started.md#prerequisites)
-and build on the desktop host for the target architecture. On Windows, run
-from the repository root in PowerShell.
+On Windows, the standard NSIS bundle builds Go Rio for the installer target
+and installs `kiki-rio.exe` beside the desktop executable. Set up the
+[desktop build prerequisites](../docs/getting-started.md#prerequisites), put the
+Go toolchain declared in [`go.mod`](go.mod) on `PATH`, and run from the repository
+root:
 
 ```powershell
-New-Item -ItemType Directory -Force kiki-rio/target/tauri | Out-Null
-$rioTarget = rustc --print host-tuple
-if ($LASTEXITCODE -ne 0) { throw "Could not read the Rust target" }
-go -C kiki-rio build -o "target/tauri/kiki-rio-$rioTarget.exe" ./cmd/kiki-rio
-if ($LASTEXITCODE -ne 0) { throw "Could not build Kiki Rio" }
-node desktop/node_modules/@tauri-apps/cli/tauri.js build --config crates/kiki-desktop/tauri.rio-sidecar.conf.json
+npm exec --prefix desktop -- tauri build
 ```
 
-On Apple Silicon macOS, use the native Rust toolchain and the Apple SDK with
-cgo enabled.
+On Apple Silicon macOS, the optional Rio sidecar configuration uses the native
+Rust toolchain and the Apple SDK with cgo enabled.
 
 ```sh
 (
@@ -80,12 +71,12 @@ there is no managed Rio service. Integration keeps an existing verified
 managed connection and reports verification errors on that route. Provider
 setup begins on explicit conversation Start.
 
-Build the sidecar above to package it beside Integration. Builds without a
-sibling executable retain the existing selection. Use `KIKI_RIO_SUPERVISOR=v2`
+Development builds without a sibling executable retain the existing selection.
+Use `KIKI_RIO_SUPERVISOR=v2`
 when launching Integration to restore the existing selection with a sidecar
 installed. Use `KIKI_RIO_SUPERVISOR=v3` to explicitly select the Go foreground
-route, including from a development checkout. The iPhone TCP v2 host setup is
-independent of this setting.
+route, including from a development checkout. The iPhone's
+[TCP v2 host setup](../docs/ipc/remote-client.md) is independent of this setting.
 
 ### Check macOS foreground socket ownership
 

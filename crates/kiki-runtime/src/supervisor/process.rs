@@ -535,7 +535,7 @@ impl ProcessManager {
     }
 
     fn foreground_executable(&self) -> std::io::Result<PathBuf> {
-        let adjacent = Self::adjacent_foreground_executable()?;
+        let adjacent = Self::foreground_executable_beside(&std::env::current_exe()?);
         let developer = self
             .workspace_path
             .join("kiki-rio")
@@ -551,8 +551,8 @@ impl ProcessManager {
             })
     }
 
-    pub(crate) fn adjacent_foreground_executable() -> std::io::Result<PathBuf> {
-        Ok(std::env::current_exe()?.with_file_name(FOREGROUND_RIO_BINARY))
+    pub(crate) fn foreground_executable_beside(app: &std::path::Path) -> PathBuf {
+        app.with_file_name(FOREGROUND_RIO_BINARY)
     }
 
     fn start_foreground_locked(&self, mut command: Command) -> Result<(), RuntimeError> {

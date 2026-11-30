@@ -252,16 +252,14 @@ impl IntegrationHost {
             + 'static,
     {
         let preference = std::env::var_os("KIKI_RIO_SUPERVISOR");
-        let bundled = preference.is_none()
-            && super::ProcessManager::adjacent_foreground_executable()
-                .is_ok_and(|path| path.is_file());
+        let executable = std::env::current_exe().ok();
         self.start_inner(
             sink,
             bus,
             Some(super::DirectInputs {
-                foreground: super::ForegroundSelection::from_preference(
+                foreground: super::ForegroundSelection::for_integration(
                     preference.as_deref(),
-                    bundled,
+                    executable.as_deref(),
                 ),
                 endpoint: None,
                 managed: Some(Arc::new(move || Box::pin(connect()))),

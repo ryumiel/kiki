@@ -530,6 +530,8 @@ Build both roles from the repository root with
 For VR draft preview, also build the sibling renderer with
 `cargo build --locked -p kiki-vr-compositor --bin preview`. The Windows NSIS
 bundle builds and installs that renderer alongside the desktop executable.
+The bundle also includes the
+[Go Rio sidecar](../kiki-rio/README.md#package-rio-alongside-the-desktop-app).
 Set the same absolute `KIKI_DATA_DIR` in both launch environments to select a
 custom context. See [App Data Directories](#app-data-directories) for the two
 protected roots and the output overrides.
