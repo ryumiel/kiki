@@ -46,6 +46,9 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, watch, Mutex as TokioMutex, RwLock};
 use tokio::task::{AbortHandle, JoinHandle};
 
+#[cfg(test)]
+const TEST_BOOTSTRAP_NETWORK_CHILD: &str = "KIKI_TEST_BOOTSTRAP_NETWORK_CHILD";
+
 /// Apply configuration through the owned runtime consumers.
 fn apply_configuration(
     ptt: &PttHandler,
@@ -1254,6 +1257,12 @@ impl RuntimeWiring {
         resources: &mut Option<CoreResources>,
         settings: Option<&crate::settings::Settings>,
     ) -> BootstrapStageOutputs {
+        // The Windows child supplies the guarded fake through its listeners.
+        // On other platforms this network-only child needs no VAICOM transport.
+        #[cfg(all(test, not(windows)))]
+        let vaicom_mode = std::env::var_os(TEST_BOOTSTRAP_NETWORK_CHILD).is_none();
+        #[cfg(not(all(test, not(windows))))]
+        let vaicom_mode = true;
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
         let (dcs_bios_dir, dcs_install_dir) = {
             let compatibility_settings;
@@ -1281,7 +1290,7 @@ impl RuntimeWiring {
         let (runtime_handles, critical) = rt.block_on(async {
             CoreRuntime::start_with_listeners(
                 CoreRuntimeConfig {
-                    vaicom_mode: true,
+                    vaicom_mode,
                     session_dir,
                     data_dir,
                     dcs_bios_dir,
@@ -4846,23 +4855,21 @@ mod tests {
     // `NetworkConfig` must reach `BootstrapStageOutputs.network` untouched.
     #[test]
     fn build_stage_bootstrap_threads_network_without_re_resolving_env() {
-        // Distinctive threaded port: far from any registered default so a
-        // re-resolve would overwrite it with `ENV_HTTP_PORT` below.
-        const DISTINCTIVE_HTTP_PORT: u16 = 12345;
-        // Boundary value distinct from `DISTINCTIVE_HTTP_PORT`. If any
-        // re-resolve path reads process env, the threaded port would be
-        // clobbered to this value.
-        const ENV_HTTP_PORT: &str = "65535";
-        const CHILD: &str = "KIKI_TEST_BOOTSTRAP_NETWORK_CHILD";
-        if std::env::var_os(CHILD).is_none() {
+        if std::env::var_os(TEST_BOOTSTRAP_NETWORK_CHILD).is_none() {
+            // Keep the environment's port reserved so it cannot be assigned
+            // to the listener that the child passes to bootstrap.
+            let env_http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
             command
                 .args([
                     "--exact",
                     "wiring::tests::build_stage_bootstrap_threads_network_without_re_resolving_env",
                 ])
-                .env(CHILD, "1")
-                .env("CORE_HTTP_PORT", ENV_HTTP_PORT)
+                .env(TEST_BOOTSTRAP_NETWORK_CHILD, "1")
+                .env(
+                    "CORE_HTTP_PORT",
+                    env_http.local_addr().unwrap().port().to_string(),
+                )
                 .kill_on_drop(true);
             let output = test_runtime().block_on(async {
                 tokio::time::timeout(std::time::Duration::from_secs(10), command.output())
@@ -4881,34 +4888,46 @@ mod tests {
             );
             return;
         }
-        assert_eq!(
-            std::env::var("CORE_HTTP_PORT").as_deref(),
-            Ok(ENV_HTTP_PORT)
-        );
-
-        let threaded = NetworkConfig {
-            http_port: DISTINCTIVE_HTTP_PORT,
-            ..NetworkConfig::default()
-        };
-
+        #[cfg(windows)]
+        let fixture = crate::configuration::test_fixture::storage_test_directory();
         let rt = test_runtime();
+        let (listeners, retire, threaded) = rt.block_on(async {
+            let (admission, retire) = crate::application::HeadlessAdmission::ready_for_test();
+            let listeners = CriticalListeners {
+                control: tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
+                http: tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
+                admission,
+                #[cfg(windows)]
+                fixture_ipc_token_dir: Some(fixture.path().to_path_buf()),
+            };
+            let threaded = NetworkConfig {
+                ws_port: listeners.control.local_addr().unwrap().port(),
+                http_port: listeners.http.local_addr().unwrap().port(),
+                audio_ws_port: 0,
+                ..NetworkConfig::default()
+            };
+            (listeners, retire, threaded)
+        });
+        let env_http_port = std::env::var("CORE_HTTP_PORT")
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        assert_ne!(threaded.http_port, env_http_port);
+        let mut settings = crate::settings::Settings::default();
+        settings.dcs.auto_detect = false;
         let bootstrap = RuntimeWiring::build_stage_bootstrap(
             rt.handle(),
             None,
             None,
             threaded.clone(),
-            None,
+            Some(listeners),
             &mut None,
-            None,
+            Some(&settings),
         );
 
         assert_eq!(
-            bootstrap.network.http_port, DISTINCTIVE_HTTP_PORT,
-            "BootstrapStageOutputs.network.http_port must be the distinctive \
-             threaded value ({DISTINCTIVE_HTTP_PORT}), not the process-env \
-             value ({ENV_HTTP_PORT}). If this assertion fires, a regression \
-             has reintroduced an internal NetworkConfig::from_env call below \
-             RuntimeWiring::new (docs/adr/network-configuration-resolution.md)."
+            bootstrap.network.http_port, threaded.http_port,
+            "bootstrap must preserve the threaded HTTP port despite CORE_HTTP_PORT={env_http_port}"
         );
         assert_eq!(
             bootstrap.network.bind_host, threaded.bind_host,
@@ -4917,5 +4936,6 @@ mod tests {
 
         // Clean shutdown so the test does not leak background tasks.
         let _ = bootstrap.shutdown_tx.send(());
+        retire();
     }
 }

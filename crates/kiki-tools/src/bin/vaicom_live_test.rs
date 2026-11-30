@@ -66,8 +66,14 @@ struct Args {
 }
 
 fn main() -> ExitCode {
-    let args = Args::parse();
+    run(
+        Args::parse(),
+        #[cfg(test)]
+        None,
+    )
+}
 
+fn run(args: Args, #[cfg(test)] fixture_target: Option<std::net::SocketAddr>) -> ExitCode {
     if args.list_intents {
         println!("Available VAICOM intents:");
         for (id, dcsid, wmsg_id) in INTENT_TO_VAICOM {
@@ -81,7 +87,11 @@ fn main() -> ExitCode {
     }
 
     if args.send_intent.is_some() {
-        return run_send_intent(args);
+        return run_send_intent(
+            args,
+            #[cfg(test)]
+            fixture_target,
+        );
     }
 
     if args.batch {
@@ -142,7 +152,10 @@ fn run_status(args: Args) -> ExitCode {
     }
 }
 
-fn run_send_intent(args: Args) -> ExitCode {
+fn run_send_intent(
+    args: Args,
+    #[cfg(test)] fixture_target: Option<std::net::SocketAddr>,
+) -> ExitCode {
     let intent_id = args.send_intent.as_ref().unwrap();
 
     let rt = match tokio::runtime::Runtime::new() {
@@ -156,9 +169,15 @@ fn run_send_intent(args: Args) -> ExitCode {
     let result = rt.block_on(async {
         let catalog =
             kiki_core::intents::IntentCatalog::load_default().map_err(|e| e.to_string())?;
-        let client = kiki_dcs::vaicom::VaicomClient::new()
-            .await
-            .map_err(|e| e.to_string())?;
+        use kiki_dcs::vaicom::VaicomClient;
+        #[cfg(test)]
+        let client = match fixture_target {
+            Some(target) => VaicomClient::with_target(target).await,
+            None => VaicomClient::new().await,
+        };
+        #[cfg(not(test))]
+        let client = VaicomClient::new().await;
+        let client = client.map_err(|e| e.to_string())?;
         kiki_dcs::vaicom::send_intent_direct(&client, &catalog, intent_id)
             .await
             .map_err(|e| format!("{}", e))
@@ -301,5 +320,66 @@ fn run_repl() {
     match LiveTestRepl::new() {
         Ok(mut repl) => repl.run(),
         Err(e) => eprintln!("Failed to start REPL: {}", e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{SocketAddr, UdpSocket};
+    use std::process::Command;
+
+    const TEST_INTENT: &str = "KIKI_TEST_UNSUPPORTED_VAICOM_INTENT";
+    const TEST_TARGET: &str = "KIKI_TEST_UNSUPPORTED_VAICOM_TARGET";
+
+    #[test]
+    fn unsupported_direct_intents_report_failure() {
+        let capture = UdpSocket::bind("127.0.0.1:0").unwrap();
+        capture.set_nonblocking(true).unwrap();
+        let target = capture.local_addr().unwrap().to_string();
+        let catalog =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/intents");
+        for intent in [
+            "COMMS.CARRIER_BOLTER",
+            "COMMS.CARRIER_WAVEOFF",
+            "COMMS.CARRIER_DECLARE_EMERGENCY",
+            "COMMS.CARRIER_REQUEST_TAXI_TO_CAT",
+        ] {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "tests::unsupported_direct_intent_child",
+                    "--nocapture",
+                ])
+                .env("INTENT_DEFINITIONS_DIR", &catalog)
+                .env(TEST_INTENT, intent)
+                .env(TEST_TARGET, &target)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{intent}: {stderr}");
+            assert!(stderr.contains("NOT_IMPLEMENTED"), "{intent}: {stderr}");
+            assert!(!String::from_utf8_lossy(&output.stdout).contains("Sent"));
+            let mut packet = [0; 2048];
+            assert!(matches!(
+                capture.recv(&mut packet),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+            ));
+        }
+    }
+
+    #[test]
+    #[ignore = "subprocess for the unsupported VAICOM intent fixture"]
+    fn unsupported_direct_intent_child() {
+        let Ok(intent) = std::env::var(TEST_INTENT) else {
+            return;
+        };
+        let target: SocketAddr = std::env::var(TEST_TARGET).unwrap().parse().unwrap();
+        assert!(target.ip().is_loopback());
+        assert_ne!(target.port(), kiki_dcs::vaicom::VAICOM_DEFAULT_PORT);
+        let args = Args::parse_from(["vaicom-live-test", "--send-intent", &intent]);
+        let status = run(args, Some(target));
+        std::process::exit(i32::from(status != ExitCode::SUCCESS));
     }
 }

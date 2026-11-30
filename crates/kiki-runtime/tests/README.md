@@ -27,6 +27,11 @@ The `smoke_core_runtime_initializes` test starts real Core with ephemeral Core
 listeners and checks that Rio starts disconnected. It uses the same in-process
 VAICOM fake on Windows and starts Core with VAICOM disabled on other platforms.
 
+The NetworkConfig bootstrap subprocess reserves its Core listeners and the
+conflicting environment port independently. The VAICOM frequency-mismatch
+and unsupported `vaicom-live-test --send-intent` cases each own an ephemeral
+loopback receiver and check that a rejected intent emits no datagram.
+
 ## Windows Rio v3 Keyless Verification
 
 Build the keyless Go test executable from a clean source tree containing the
