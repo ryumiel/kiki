@@ -141,7 +141,10 @@ fn rows<T>(table: &[u32], offset: usize) -> io::Result<&[T]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
+    use std::os::windows::io::AsHandle;
+    use std::process::{Command, Stdio};
 
     #[test]
     fn verifies_both_loopback_families_and_rejects_a_different_owner() -> io::Result<()> {
@@ -165,5 +168,72 @@ mod tests {
         assert!(!unique_owner([13, 14].into_iter(), 13));
         assert!(!unique_owner([13, 13].into_iter(), 13));
         assert!(!unique_owner([].into_iter(), 13));
+    }
+
+    #[tokio::test]
+    async fn rejects_reused_port_while_original_owner_is_alive() -> io::Result<()> {
+        let mut original = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "supervisor::process::windows_rio_peer::tests::port_release_child",
+                "--nocapture",
+            ])
+            .env("KIKI_TEST_WINDOWS_RIO_PORT_RELEASE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut control = original.stdin.take().unwrap();
+        let mut output = BufReader::new(original.stdout.take().unwrap());
+        let address = fixture_output(&mut output, "listener=")?
+            .parse::<SocketAddr>()
+            .map_err(io::Error::other)?;
+
+        control.write_all(b"r")?;
+        fixture_output(&mut output, "released=")?;
+        assert!(original.try_wait()?.is_none());
+        let replacement = tokio::net::TcpListener::bind(address).await?;
+        let stream = tokio::net::TcpStream::connect(address).await?;
+        let (replacement_stream, _) = replacement.accept().await?;
+
+        let error = verify_windows_rio_stream(original.as_handle(), address, &stream).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(original.try_wait()?.is_none());
+        assert_eq!(
+            replacement_stream.try_read(&mut [0]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+
+        drop(control);
+        assert!(original.wait()?.success());
+        Ok(())
+    }
+
+    #[test]
+    fn port_release_child() -> io::Result<()> {
+        if std::env::var_os("KIKI_TEST_WINDOWS_RIO_PORT_RELEASE").is_none() {
+            return Ok(());
+        }
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let mut output = io::stdout().lock();
+        let mut control = io::stdin().lock();
+        writeln!(output, "listener={}", listener.local_addr()?)?;
+        output.flush()?;
+        control.read_exact(&mut [0])?;
+        drop(listener);
+        writeln!(output, "released=")?;
+        output.flush()?;
+        assert_eq!(control.read(&mut [0])?, 0);
+        Ok(())
+    }
+
+    fn fixture_output(output: &mut impl BufRead, prefix: &str) -> io::Result<String> {
+        for line in output.lines().take(12) {
+            if let Some(value) = line?.strip_prefix(prefix) {
+                return Ok(value.to_owned());
+            }
+        }
+        Err(io::Error::other(format!(
+            "missing fixture output: {prefix}"
+        )))
     }
 }
