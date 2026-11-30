@@ -29,11 +29,14 @@ func Run(ctx context.Context, config Config, detached, child bool, executable st
 	if config.PairingProfile != "" && !pairing.ValidProfile(config.PairingProfile) {
 		return pairing.ErrInvalidProfile
 	}
-	if config.Provider == "openai" && runtime.GOOS != "windows" {
-		return errors.New("managed OpenAI General is available on Windows")
+	if !validManagedProvider(config.Provider, config.PairingProfile) {
+		return errors.New("unsupported managed General provider or pairing profile")
+	}
+	if config.Provider == "openai" && config.PairingProfile == "" && runtime.GOOS != "windows" {
+		return errors.New("managed OpenAI General without a pairing profile is available on Windows")
 	}
 	n, err := newNative()
-	if errors.Is(err, errUnsupported) && !detached && !child && config.PairingProfile == "" {
+	if errors.Is(err, errUnsupported) && !detached && !child && config.Provider == "deterministic" && config.PairingProfile == "" {
 		listener, err := net.Listen("tcp", config.Listen)
 		if err != nil {
 			return err

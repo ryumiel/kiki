@@ -131,6 +131,10 @@ func writeFrame(w io.Writer, value any) error {
 	return err
 }
 
+func validManagedProvider(provider, profile string) bool {
+	return provider == "deterministic" || provider == "openai" || (provider == "grok" && profile != "")
+}
+
 func readStatus(r *bufio.Reader) (Status, error) {
 	var s Status
 	fields, err := readFrame(r, &s)
@@ -147,12 +151,12 @@ func readStatus(r *bufio.Reader) (Status, error) {
 		count := 11
 		if _, present := fields["profile"]; present {
 			count++
-			if s.Provider != "deterministic" || !pairing.ValidProfile(s.PairingProfile) {
+			if !pairing.ValidProfile(s.PairingProfile) {
 				return Status{}, errors.New("invalid protected Rio profile")
 			}
 		}
 		if len(fields) != count || !validTextLength(s.Address, maxAddressLength) ||
-			!validTextLength(s.Listen, maxAddressLength) || (s.Provider != "deterministic" && s.Provider != "openai") {
+			!validTextLength(s.Listen, maxAddressLength) || !validManagedProvider(s.Provider, s.PairingProfile) {
 			return Status{}, errors.New("Rio ready status has no verified configuration")
 		}
 		if err := validateRoster(s, fields["clients"]); err != nil {

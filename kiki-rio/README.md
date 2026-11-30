@@ -1,7 +1,7 @@
 # Kiki Rio
 
 The standalone Go v3 service accepts one active client and listens on loopback
-by default. The [protected deterministic profile](#protected-deterministic-rio)
+by default. A [protected General profile](#protected-openai-and-grok-general)
 can add an explicit LAN listener. Omit `-provider` to use the CLI's deterministic development and
 verification provider. It needs no credentials and returns fixed PCM for each
 completed General Conversation input. Select a live provider explicitly.
@@ -36,8 +36,10 @@ that conflicts with the running instance returns an error. On Windows use
 `kiki-rio.exe`.
 Managed macOS builds use the installed Apple SDK through cgo. Without cgo,
 the deterministic provider is available through its unmanaged foreground launch.
-On Windows, OpenAI General also supports a detached managed launch. Grok,
-Training and configured DCS use their foreground launch paths. See the [local lifecycle guide](../docs/ipc/rio-local-lifecycle.md).
+OpenAI General also supports unpaired detached launch on Windows. On Windows
+and macOS, a protected General profile supports detached launch with OpenAI
+or Grok. Unpaired Grok, Training and configured DCS use their foreground launch
+paths. See the [local lifecycle guide](../docs/ipc/rio-local-lifecycle.md).
 
 ### Package Rio alongside the desktop app
 
@@ -174,10 +176,25 @@ local login Keychain.
 go test -count=1 -v ./cmd/kiki-rio -run '^TestProtectedPairingThroughCLI$'
 ```
 
+### Protected OpenAI and Grok General
+
+On Windows or a native macOS build, select one provider and a private pairing
+profile for the managed service. Supply the existing credential source to the
+host process before starting Rio.
+
+- OpenAI reads the private source selected by `RIO_CODEX_AUTH_PATH`.
+- Grok reads `XAI_API_KEY` from the host process environment.
+
+Run `kiki-rio start -provider openai -pairing-profile home-rio` for OpenAI.
+For Grok, select `-provider grok` with a pairing profile. The same
+[local pairing and LAN controls](#protected-deterministic-rio) apply. Each
+provider starts a session after an explicit General Start. The client uses
+the authenticated v3 stream and the provider credential stays on the host.
+
 ### Managed OpenAI General on Windows
 
-Set the private source described under [OpenAI personal route](#openai-personal-route)
-then run `kiki-rio.exe start -provider openai` from that environment. The
+For the unpaired loopback service, set the private source described under
+[OpenAI personal route](#openai-personal-route) then run `kiki-rio.exe start -provider openai` from that environment. The
 service verifies source access before reporting Ready. Use the same `status`
 and `stop` commands as for deterministic Rio. A compatible start reuses the
 running instance. To change providers, stop the running service first.

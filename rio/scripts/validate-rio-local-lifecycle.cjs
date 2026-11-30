@@ -32,6 +32,14 @@ function validateRioLocalLifecycleContract(ajv) {
       !service(query) &&
       !service(confirm),
   );
+  for (const provider of ["deterministic", "openai", "grok"]) {
+    const protectedReady = { ...preview, provider, profile: "fixture" };
+    assert.ok(service(protectedReady) && !client(protectedReady));
+    assert.ok(!service({ ...protectedReady, profile: "INVALID" }));
+  }
+  assert.ok(service({ ...preview, provider: "openai" }));
+  assert.ok(!service({ ...preview, provider: "grok" }));
+  assert.ok(!service({ ...preview, provider: "unknown", profile: "fixture" }));
   for (const revision of ["0", "18446744073709551615"]) {
     assert.ok(
       client({ ...confirm, revision }) && service({ ...preview, revision }),
@@ -77,11 +85,6 @@ function validateRioLocalLifecycleContract(ajv) {
     code: `kiki1.${Buffer.alloc(56, 1).toString("base64url")}`,
   };
   assert.ok(client(issue) && service(invitation));
-  assert.ok(service({ ...preview, profile: "example-rio" }));
-  const openai = { ...preview, provider: "openai" };
-  assert.ok(service(openai));
-  assert.ok(!service({ ...openai, profile: "example-rio" }));
-  assert.ok(!service({ ...preview, provider: "grok" }));
   assert.ok(!client(invitation) && !service(issue));
 
   const pairList = { ...issue, type: "pairlist" };

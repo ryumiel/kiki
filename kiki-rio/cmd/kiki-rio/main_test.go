@@ -165,6 +165,48 @@ func TestCommandExplicitGrokSelection(t *testing.T) {
 	}
 }
 
+func TestCommandProtectedProviderDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		args         []string
+		wantProvider string
+		wantError    string
+	}{
+		{"openai", []string{"start", "-provider", "openai", "-pairing-profile", "fixture"}, "openai", ""},
+		{"grok", []string{"-provider", "grok", "-pairing-profile", "fixture"}, "grok", ""},
+		{"detached grok", []string{"start", "-provider", "grok", "-pairing-profile", "fixture"}, "grok", ""},
+		{"empty foreground profile", []string{"-provider", "openai", "-pairing-profile", ""}, "", "pairing profile must not be empty"},
+		{"positional before profile", []string{"-provider", "openai", "extra", "-pairing-profile="}, "", "unexpected arguments"},
+		{"flag terminator before profile", []string{"-provider", "grok", "--", "-pairing-profile="}, "", "unexpected arguments"},
+		{"empty managed profile", []string{"start", "-provider", "openai", "-pairing-profile="}, "", "pairing profile must not be empty"},
+		{"managed grok without pairing", []string{"start", "-provider", "grok"}, "", "managed Grok General requires a pairing profile"},
+		{"protected DCS", []string{"-provider", "grok", "-dcs", "-pairing-profile", "fixture"}, "", "managed Rio requires General mode without DCS"},
+		{"protected Training", []string{"-provider", "openai", "-mode", "training", "-pairing-profile", "fixture"}, "", "managed Rio requires General mode without DCS"},
+		{"protected wildcard", []string{"-provider", "openai", "-listen", "0.0.0.0:0", "-pairing-profile", "fixture"}, "", "listen address must use a loopback IP"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			err := run(context.Background(), tc.args, strings.NewReader(""), io.Discard, io.Discard, func(string) string {
+				t.Fatal("protected CLI looked up a provider credential before managed dispatch")
+				return ""
+			}, nil, nil, func(_ context.Context, config lifecycle.Config, _ string, _ func(string)) error {
+				calls++
+				if config.PairingProfile != "fixture" || config.Provider != tc.wantProvider || config.Listen != "127.0.0.1:0" {
+					t.Errorf("unexpected managed configuration: %#v", config)
+				}
+				return nil
+			})
+			if tc.wantError != "" {
+				if err == nil || err.Error() != tc.wantError || calls != 0 {
+					t.Fatalf("unsupported launch reached managed service: %v", err)
+				}
+			} else if err != nil || calls != 1 {
+				t.Fatalf("protected launch did not reach managed service: %v", err)
+			}
+		})
+	}
+}
+
 func TestCommandRejectsUnknownProviderAndNonLoopback(t *testing.T) {
 	for _, args := range [][]string{{"-provider", "unknown"}, {"-provider", "openai", "-listen", "0.0.0.0:0"}} {
 		err := runTest(context.Background(), args, io.Discard, io.Discard, func(string) string {
@@ -257,13 +299,16 @@ func TestManagedStartProviderSelection(t *testing.T) {
 		io.Discard, io.Discard, lookup, nil, nil, launch); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{
-		{"start", "-provider", "grok"},
-		{"start", "-provider", "openai", "-mode", "training"},
-		{"_serve", "-provider", "openai", "-dcs"},
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"start", "-provider", "grok"}, "managed Grok General requires a pairing profile"},
+		{[]string{"start", "-provider", "openai", "-mode", "training"}, "managed Rio requires General mode without DCS"},
+		{[]string{"_serve", "-provider", "openai", "-dcs"}, "managed Rio requires General mode without DCS"},
 	} {
-		if err := run(t.Context(), args, strings.NewReader(""), io.Discard, io.Discard, lookup, nil, nil, launch); err == nil || !strings.Contains(err.Error(), "supports deterministic and OpenAI General") {
-			t.Fatalf("%v unexpectedly entered a managed live route: %v", args, err)
+		if err := run(t.Context(), tc.args, strings.NewReader(""), io.Discard, io.Discard, lookup, nil, nil, launch); err == nil || err.Error() != tc.want {
+			t.Fatalf("%v: got %v, want %q", tc.args, err, tc.want)
 		}
 	}
 	if strings.Join(launched, ",") != "deterministic,openai" {

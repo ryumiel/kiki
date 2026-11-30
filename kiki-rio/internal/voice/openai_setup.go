@@ -69,9 +69,13 @@ func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, route *D
 	transport := personalHTTPTransport()
 	defer transport.CloseIdleConnections()
 	setup := newPersonalSetup(authPath, readPlatformPersonalSource, transport, time.Now)
-	config := personalRealtimeServiceConfig(setup.connect, route)
+	return serveVoice(ctx, ln, setup.serviceConfig(route, lifecycle))
+}
+
+func (s personalSetup) serviceConfig(route *DCSRoute, lifecycle *Lifecycle) serviceConfig {
+	config := personalRealtimeServiceConfig(s.connect, route)
 	config.lifecycle = lifecycle
-	return serveVoice(ctx, ln, config)
+	return config
 }
 
 func personalRealtimeServiceConfig(connect realtimeConnect, route *DCSRoute) serviceConfig {

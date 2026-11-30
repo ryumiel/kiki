@@ -10,7 +10,10 @@ fn start_status_rejects_a_protected_replacement() {
     });
     assert!(standalone_ready(&serde_json::to_vec(&status).unwrap()).is_ok());
     status["profile"] = serde_json::json!("protected");
-    assert!(standalone_ready(&serde_json::to_vec(&status).unwrap()).is_err());
+    for provider in ["deterministic", "openai", "grok"] {
+        status["provider"] = serde_json::json!(provider);
+        assert!(standalone_ready(&serde_json::to_vec(&status).unwrap()).is_err());
+    }
 }
 
 #[tokio::test]
