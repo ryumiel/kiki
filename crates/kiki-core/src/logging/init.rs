@@ -77,24 +77,93 @@ fn ensure_log_destination(
 ) -> io::Result<()> {
     let dir = prospective_directory(dir)?;
     let root = prospective_directory(protected_root)?;
-    let overlaps_root = dir.components().count() >= root.components().count()
-        && dir
-            .components()
-            .zip(root.components())
-            .all(|(left, right)| {
-                left == right
-                    || matches!(
-                        (left.as_os_str().to_str(), right.as_os_str().to_str()),
-                        (Some(left), Some(right)) if left.to_lowercase() == right.to_lowercase()
-                    )
-            });
-    if overlaps_root && !initialized()? {
+    if dir.components().count() < root.components().count() {
+        return Ok(());
+    }
+    for (left, right) in dir.components().zip(root.components()) {
+        if !same_directory_name(left.as_os_str(), right.as_os_str())? {
+            return Ok(());
+        }
+    }
+    if !initialized()? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "diagnostic output overlaps the Integration directory before identity initialization",
         ));
     }
     Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn same_directory_name(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> io::Result<bool> {
+    if left == right {
+        return Ok(true);
+    }
+    let (Some(left), Some(right)) = (left.to_str(), right.to_str()) else {
+        return Ok(false);
+    };
+    #[cfg(target_os = "macos")]
+    {
+        darwin_names_match(left, right)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(left.to_lowercase() == right.to_lowercase())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn darwin_names_match(left: &str, right: &str) -> io::Result<bool> {
+    use std::{ffi::c_void, ptr};
+
+    type Reference = *const c_void;
+    const UTF8: u32 = 0x0800_0100;
+    const CASE_INSENSITIVE: usize = 1;
+    const NONLITERAL: usize = 16;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithBytes(
+            allocator: Reference,
+            bytes: *const u8,
+            count: isize,
+            encoding: u32,
+            external_representation: u8,
+        ) -> Reference;
+        fn CFStringCompare(left: Reference, right: Reference, options: usize) -> isize;
+        fn CFRelease(value: Reference);
+    }
+
+    struct Name(Reference);
+    impl Name {
+        fn new(value: &str) -> io::Result<Self> {
+            let len = isize::try_from(value.len()).map_err(io::Error::other)?;
+            // SAFETY: CoreFoundation copies the live UTF-8 bytes into a retained string.
+            let name =
+                unsafe { CFStringCreateWithBytes(ptr::null(), value.as_ptr(), len, UTF8, 0) };
+            if name.is_null() {
+                return Err(io::Error::other(
+                    "could not compare diagnostic directory names",
+                ));
+            }
+            Ok(Self(name))
+        }
+    }
+    impl Drop for Name {
+        fn drop(&mut self) {
+            // SAFETY: Name owns one retained reference.
+            unsafe { CFRelease(self.0) }
+        }
+    }
+
+    if left.is_ascii() && right.is_ascii() {
+        return Ok(left.eq_ignore_ascii_case(right));
+    }
+    let left = Name::new(left)?;
+    let right = Name::new(right)?;
+    // SAFETY: both retained strings remain live. Nonliteral comparison accounts
+    // for canonically equivalent Unicode names even when the directory is absent.
+    Ok(unsafe { CFStringCompare(left.0, right.0, CASE_INSENSITIVE | NONLITERAL) } == 0)
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
@@ -157,6 +226,22 @@ mod tests {
         ensure_log_destination(&root, &root, || Ok(false)).unwrap_err();
         ensure_log_destination(&logs, &root, || Ok(true)).unwrap();
         ensure_log_destination(&temp.path().join("diagnostics"), &root, || {
+            panic!("external output must not inspect Integration storage")
+        })
+        .unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn logs_reject_equivalent_unicode_names_for_a_missing_protected_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("intégration");
+        let alias = temp.path().join("inte\u{301}gration");
+        let error = ensure_log_destination(&alias.join("logs"), &root, || Ok(false)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!root.exists());
+        assert!(!alias.exists());
+        ensure_log_destination(&temp.path().join("diagnóstics"), &root, || {
             panic!("external output must not inspect Integration storage")
         })
         .unwrap();
