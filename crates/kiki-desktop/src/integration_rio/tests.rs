@@ -7,6 +7,21 @@ const REPLACEMENT: &str = "209dba87d71be98cba841038ea4c3108";
 const REVISION: &str = "18446744073709551615";
 
 #[test]
+fn voice_pipe_busy_is_not_managed_absence() {
+    let busy = classify_voice_open_error(io::Error::from_raw_os_error(ERROR_PIPE_BUSY.0 as i32));
+    assert_eq!(busy.kind(), io::ErrorKind::Other);
+    assert_eq!(
+        busy.get_ref()
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .and_then(io::Error::raw_os_error),
+        Some(ERROR_PIPE_BUSY.0 as i32)
+    );
+    let missing =
+        classify_voice_open_error(io::Error::from_raw_os_error(ERROR_FILE_NOT_FOUND.0 as i32));
+    assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+}
+
+#[test]
 fn launcher_search_stays_beside_integration_or_in_its_checkout() -> io::Result<()> {
     let checkout = tempfile::tempdir()?;
     let target = checkout.path().join("target").join("debug");
