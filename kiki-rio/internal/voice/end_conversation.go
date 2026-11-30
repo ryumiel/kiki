@@ -75,3 +75,22 @@ func decodeEndConversationTerminal(raw []byte, f *providerFact) bool {
 	}
 	return true
 }
+
+func (p *voiceAttachment) rememberEndedPlayback() {
+	if d := p.delivery; d != nil && p.output != 0 {
+		// The epoch has been revoked. Only a frame already written
+		// or in flight could still produce a playback report.
+		d.frames.Lock()
+		samples := max(d.sent, d.inFlightEnd)
+		d.frames.Unlock()
+		if samples > 0 {
+			p.endedPlayback = &playbackReceipt{operation: p.session.id, output: p.output, samples: samples}
+		}
+	}
+}
+
+func (p *voiceAttachment) matchesEndedPlayback(c command) bool {
+	r := p.endedPlayback
+	return r != nil && c.kind == "playback" && c.data["operation_id"] == r.operation &&
+		c.num("output_id") == r.output && c.num("played_samples") <= r.samples
+}

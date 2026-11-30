@@ -29,6 +29,7 @@ const fixtureAuthPath = "synthetic-source-location-816"
 const fixtureEphemeral = "synthetic-temporary-816"
 
 type setupFixtureOptions struct {
+	configure       func(*serviceConfig)
 	read            sourceReader
 	now             func() time.Time
 	timeout         time.Duration
@@ -231,6 +232,9 @@ func newSetupFixture(t *testing.T, options setupFixtureOptions) *setupFixture {
 		cfg := personalRealtimeServiceConfig(f.setup.connect, nil)
 		if options.timeout > 0 {
 			cfg.setupTimeout = options.timeout
+		}
+		if options.configure != nil {
+			options.configure(&cfg)
 		}
 		return serveVoice(ctx, ln, cfg)
 	}))

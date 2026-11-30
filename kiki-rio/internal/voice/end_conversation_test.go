@@ -3,6 +3,7 @@ package voice
 import (
 	"encoding/base64"
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 )
 
@@ -91,7 +92,10 @@ func TestPersonalSetupVoiceEndRetiresOnlyCurrentConversation(t *testing.T) {
 
 func testPersonalSetupVoiceEnd(t *testing.T, streamedAudio bool, terminal func(string) object) {
 	t.Helper()
-	f := newSetupFixture(t, setupFixtureOptions{})
+	var completions atomic.Int32
+	f := newSetupFixture(t, setupFixtureOptions{configure: func(cfg *serviceConfig) {
+		cfg.observeOutputCompletion = func(*deliveryState) { completions.Add(1) }
+	}})
 	p := realPeer(t, f.ln)
 	readyPeer(p, nil)
 	start := func(request int) any {
@@ -129,17 +133,20 @@ func testPersonalSetupVoiceEnd(t *testing.T, streamedAudio bool, terminal func(s
 	f.provider(responseCreated("first", oldToken))
 	p.reply(5)
 	heartbeat(p)
-	readStreamedAudio := func(op any, response string) {
+	readStreamedAudio := func(op any, response string) any {
 		t.Helper()
 		pcm := testPCM(10, 14)
 		f.provider(responsePCM(response, pcm))
 		p.status(op, false, true)
-		if output := p.read("output_audio"); output["pcm_base64"] != base64.StdEncoding.EncodeToString(pcm) {
+		output := p.read("output_audio")
+		if output["pcm_base64"] != base64.StdEncoding.EncodeToString(pcm) {
 			t.Fatalf("unexpected streamed audio: %v", output)
 		}
+		return output["output_id"]
 	}
+	var firstOutput any
 	if streamedAudio {
-		readStreamedAudio(first, "first")
+		firstOutput = readStreamedAudio(first, "first")
 	}
 	end := terminal("first")
 	f.provider(end)
@@ -149,13 +156,23 @@ func testPersonalSetupVoiceEnd(t *testing.T, streamedAudio bool, terminal func(s
 		t.Fatalf("expected an idle conversation after the tool call: %v", idle)
 	}
 	f.expectClosed()
+	if streamedAudio {
+		p.send(object{"type": "playback", "operation_id": first, "state": "playing", "output_id": firstOutput, "played_samples": 1})
+	}
 	heartbeat(p)
+	if completions.Load() != 0 {
+		t.Fatal("voice End queued an output completion for the retired response")
+	}
 	f.expectCounts(1, 1, 1)
 
 	f.commands = make(chan object, cap(f.commands))
 	second := start(6)
 	if second == first {
 		t.Fatal("second conversation reused the ended operation")
+	}
+	if streamedAudio {
+		p.send(object{"type": "playback", "operation_id": first, "state": "complete", "output_id": firstOutput, "played_samples": 10})
+		heartbeat(p)
 	}
 	token := sendTX4(second, 7)
 	f.provider(responseCreated("first", oldToken))
@@ -188,4 +205,32 @@ func testPersonalSetupVoiceEnd(t *testing.T, streamedAudio bool, terminal func(s
 	f.expectClosed()
 	heartbeat(p)
 	f.expectCounts(2, 2, 2)
+}
+
+func TestRetiredVoiceEndUsesConfirmedHistoryItem(t *testing.T) {
+	streamed := assistantPart{"pcm-address", 0}
+	for _, tc := range []struct {
+		name                     string
+		verified, terminal, want assistantPart
+	}{
+		{name: "no audio item"},
+		{name: "different audio item", terminal: assistantPart{"other-item", 0}},
+		{name: "exact terminal item", terminal: streamed, want: streamed},
+		{name: "previously confirmed item", verified: streamed, want: streamed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := &generation{token: 1, response: "reply", part: streamed, retired: true, stop: func() {}}
+			correction := &outputCorrection{
+				delivery: &deliveryState{token: g.token, part: streamed},
+				part:     tc.verified,
+			}
+			op := &voiceOperation{}
+			op.interrupt.current = correction
+			s := voiceService{generation: g, operation: op}
+			s.onProvider(providerFact{kind: factEndConversation, token: g.token, response: g.response, part: tc.terminal})
+			if s.generation != nil || s.operation != op || correction.part != tc.want {
+				t.Fatalf("retired End left generation %p, operation %p, history item %v", s.generation, s.operation, correction.part)
+			}
+		})
+	}
 }

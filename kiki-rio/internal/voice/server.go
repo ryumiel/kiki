@@ -143,7 +143,7 @@ type deliveryState struct {
 	dcsHistory          *dcsOutputHistory // service owner only
 	terminalClaimed     bool              // frames guards the writer claim and deadline retirement
 }
-type timedOutInstructorReceipt struct {
+type playbackReceipt struct {
 	operation       string
 	output, samples int
 }
@@ -193,7 +193,8 @@ type voiceAttachment struct {
 	managedClosed          bool
 	managedAdmitted        bool
 	managedHello           chan struct{}
-	timedOutInstructor     *timedOutInstructorReceipt
+	timedOutInstructor     *playbackReceipt
+	endedPlayback          *playbackReceipt
 }
 
 type acceptedPeer struct{ net.Conn }
@@ -749,7 +750,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 						s.detach(e.peer)
 						break
 					}
-					if e.peer.consumeTimedOutInstructor(e.cmd) {
+					if e.peer.consumeTimedOutInstructor(e.cmd) || e.peer.matchesEndedPlayback(e.cmd) {
 						if observe := s.config.afterVoiceCommand; observe != nil {
 							observe(e.cmd)
 						}
@@ -2369,7 +2370,7 @@ func (s *voiceService) rememberTimedOutInstructor() {
 		d := p.delivery
 		d.frames.Lock()
 		if d.terminalClaimed || d.complete.Load() {
-			p.timedOutInstructor = &timedOutInstructorReceipt{operation: op.state.id, output: p.output, samples: p.outputSamples}
+			p.timedOutInstructor = &playbackReceipt{operation: op.state.id, output: p.output, samples: p.outputSamples}
 		}
 		// Serialize retirement against the terminal writer claim.
 		p.epoch.revoked.Store(true)
@@ -2551,7 +2552,7 @@ func (s *voiceService) onProvider(f providerFact) {
 	p := s.current
 	if g.retired || p != g.origin || p.epoch != g.epoch {
 		if f.kind == factEndConversation {
-			s.completeRetiredHistory(g, g.part)
+			s.completeRetiredHistory(g, f.part)
 			s.finishGeneration()
 			return
 		}
@@ -2578,11 +2579,15 @@ func (s *voiceService) onProvider(f providerFact) {
 		// omits already streamed audio from the terminal.
 		g.terminal = true
 		err := s.revoke(p, true)
+		if err == nil {
+			p.rememberEndedPlayback()
+		}
 		s.end()
 		p.resetMedia()
 		if err != nil || p.status("operation_ended") != nil {
 			s.detach(p)
 		}
+		return
 	case factDCSObservationWithdrawn:
 		s.withdrawDCSOutput(p)
 	case factPCM:
