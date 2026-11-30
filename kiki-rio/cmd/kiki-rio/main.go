@@ -54,7 +54,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if profileExplicit && *pairingProfile == "" {
 		return errors.New("pairing profile must not be empty")
 	}
-	if command != "" && flags.NArg() != 0 {
+	if flags.NArg() != 0 && (command != "" || !*isolated) {
 		return errors.New("unexpected arguments")
 	}
 	if *mode != "general" && *mode != "training" {

@@ -110,8 +110,40 @@ import (
 	"unsafe"
 )
 
+var darwinACLSlot = make(chan struct{}, 1)
+
 func darwinSourceACLPrivate(ctx context.Context, path string, expected *syscall.Stat_t) bool {
-	deadline := time.Now().Add(500 * time.Millisecond)
+	return waitForDarwinACL(ctx, darwinACLSlot, func() bool { return inspectDarwinACL(path, expected) })
+}
+
+func waitForDarwinACL(ctx context.Context, slot chan struct{}, inspect func() bool) bool {
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	if setupExpiredAt(ctx, time.Now()) {
+		return false
+	}
+	// A Darwin metadata or account lookup can resist cancellation. Bound the
+	// caller's wait and keep its slot occupied until the native call returns.
+	select {
+	case slot <- struct{}{}:
+	default:
+		return false
+	}
+	result := make(chan bool, 1)
+	go func() {
+		private := !setupExpiredAt(ctx, time.Now()) && inspect()
+		<-slot
+		result <- private
+	}()
+	select {
+	case private := <-result:
+		return private && !setupExpiredAt(ctx, time.Now())
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func inspectDarwinACL(path string, expected *syscall.Stat_t) bool {
 	security := C.filesec_init()
 	if security == nil {
 		return false
@@ -133,9 +165,5 @@ func darwinSourceACLPrivate(ctx context.Context, path string, expected *syscall.
 		int64(actual.st_ctimespec.tv_nsec) != expected.Ctimespec.Nsec {
 		return false
 	}
-	if C.private_acl(security, isDir) != 1 {
-		return false
-	}
-	now := time.Now()
-	return now.Before(deadline) && !setupExpiredAt(ctx, now)
+	return C.private_acl(security, isDir) == 1
 }

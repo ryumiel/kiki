@@ -176,6 +176,8 @@ func TestCommandProtectedProviderDispatch(t *testing.T) {
 		{"grok", []string{"-provider", "grok", "-pairing-profile", "fixture"}, "grok", ""},
 		{"detached grok", []string{"start", "-provider", "grok", "-pairing-profile", "fixture"}, "grok", ""},
 		{"empty foreground profile", []string{"-provider", "openai", "-pairing-profile", ""}, "", "pairing profile must not be empty"},
+		{"positional before profile", []string{"-provider", "openai", "extra", "-pairing-profile="}, "", "unexpected arguments"},
+		{"flag terminator before profile", []string{"-provider", "grok", "--", "-pairing-profile="}, "", "unexpected arguments"},
 		{"empty managed profile", []string{"start", "-provider", "openai", "-pairing-profile="}, "", "pairing profile must not be empty"},
 		{"managed grok without pairing", []string{"start", "-provider", "grok"}, "", "managed Grok General requires a pairing profile"},
 		{"protected DCS", []string{"-provider", "grok", "-dcs", "-pairing-profile", "fixture"}, "", "managed Rio requires General mode without DCS"},
