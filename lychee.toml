@@ -20,10 +20,16 @@ exclude = [
   # DCS forum endpoints that timed out or returned HTTP 500 in Documentation CI.
   '^https://forum\.dcs\.world/topic/341264-which-lua-does-dcs-use/$',
   '^https://forum\.dcs\.world/topic/283198-two-degrees-from-dcs-me-recommendations-for-setting-up-an-ide-for-lua/$',
+  # Hoggit reference pages that repeatedly returned HTTP 503 in Documentation CI.
+  '^https://wiki\.hoggitworld\.com/view/Simulator_Scripting_Engine_Documentation$',
+  '^https://wiki\.hoggitworld\.com/view/Scripting_Engine_Introduction$',
   # Pinned source references that returned HTTP 503 in Documentation CI.
   '^https://github\.com/actions/checkout/blob/d23441a48e516b6c34aea4fa41551a30e30af803/src/git-auth-helper\.ts$',
   '^https://github\.com/Penecruz/VAICOM-Community/blob/4fecc4b5dd51269b2c3ee9c21f6eabf376ad23a4/VAICOM/Client/Message%20construction/ConstructMessage\.cs$',
-  '^https://github\.com/Penecruz/VAICOM-Community/blob/794416cd93082d0449b8592981a8dd01652312b0/VAICOM/Database/Aliases/Commands\.cs(#L498)?$'
+  '^https://github\.com/Penecruz/VAICOM-Community/blob/794416cd93082d0449b8592981a8dd01652312b0/VAICOM/Database/Aliases/Commands\.cs(#L498)?$',
+  '^https://github\.com/Penecruz/VAICOM-Community/blob/794416cd93082d0449b8592981a8dd01652312b0/VAICOM/Server/AuxMenu\.cs#L186$',
+  '^https://github\.com/Penecruz/VAICOM-Community/blob/4fecc4b5dd51269b2c3ee9c21f6eabf376ad23a4/VAICOM/Client/Message%20construction/SetParameters\.cs$',
+  '^https://github\.com/Penecruz/VAICOM-Community/blob/4fecc4b5dd51269b2c3ee9c21f6eabf376ad23a4/VAICOM/Database/DcsMessageTable\.cs$'
 ]
 
 # Accept these HTTP status codes

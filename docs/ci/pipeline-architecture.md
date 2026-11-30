@@ -801,7 +801,11 @@ and on every pull request. It has no path filter, so changes to every tracked
 input class can reach the documentation validators; the workflow file remains
 authoritative for the exact commands.
 
-- `link-check` (shown as "Link Check") runs lychee over every Markdown file.
+- `link-check` (shown as "Link Check") runs Lychee over Markdown files using
+  [`lychee.toml`](../../lychee.toml), which lists specific references excluded
+  after recurring upstream failures. It rescans each external HTTP(S) URL
+  that returned 503 once. An accepted retry clears the original 503. Persistent
+  503s and other link failures still fail the job and appear in its logs.
 - `markdown-lint` (shown as "Markdown Lint") runs the tracked-Markdown lint.
 - `validate-docs` (shown as "Validate Documentation") runs Mermaid validator unit tests
   (`npm run test:validate-mermaid`), Mermaid rendering, doc-port, and doc-path
