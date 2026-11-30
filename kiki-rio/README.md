@@ -70,16 +70,20 @@ cgo enabled.
 ) && node desktop/node_modules/@tauri-apps/cli/tauri.js build --target aarch64-apple-darwin --config crates/kiki-desktop/tauri.rio-sidecar.conf.json
 ```
 
-### Select the owned foreground route in Windows Integration
+### Windows Integration foreground selection
 
-Set `KIKI_RIO_SUPERVISOR=v3` in the Windows Integration launch environment to
-exercise the supervisor-owned Go DCS route from the existing Rio controls.
-Build the sidecar above or place the built executable beside Integration. The
-supervisor verifies the TCP connection against the child it started. Provider
-setup begins on explicit conversation Start, after the client has attached.
+When `kiki-rio.exe` is installed beside Windows Integration, the existing Rio
+controls default to the supervisor-owned Go DCS route after confirming that
+there is no managed Rio service. Integration keeps an existing verified
+managed connection and reports verification errors on that route. Provider
+setup begins on explicit conversation Start.
 
-Use `KIKI_RIO_SUPERVISOR=v2` or omit the variable for the existing Integration
-selection. The iPhone TCP v2 host setup is independent of this setting.
+Build the sidecar above to package it beside Integration. Builds without a
+sibling executable retain the existing selection. Use `KIKI_RIO_SUPERVISOR=v2`
+when launching Integration to restore the existing selection with a sidecar
+installed. Use `KIKI_RIO_SUPERVISOR=v3` to explicitly select the Go foreground
+route, including from a development checkout. The iPhone TCP v2 host setup is
+independent of this setting.
 
 ### Check macOS foreground socket ownership
 

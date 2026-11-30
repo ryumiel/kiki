@@ -247,9 +247,28 @@ pub(crate) struct DesktopAdapters {
 }
 
 #[cfg(all(windows, feature = "audio-hardware"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ForegroundSelection {
+    Existing,
+    OnManagedAbsence,
+    Owned,
+}
+
+#[cfg(all(windows, feature = "audio-hardware"))]
+impl ForegroundSelection {
+    pub(crate) fn from_preference(value: Option<&std::ffi::OsStr>, installed: bool) -> Self {
+        match value {
+            Some(value) if value == "v3" => Self::Owned,
+            None if installed => Self::OnManagedAbsence,
+            _ => Self::Existing,
+        }
+    }
+}
+
+#[cfg(all(windows, feature = "audio-hardware"))]
 #[derive(Clone)]
 pub(crate) struct DirectInputs {
-    pub(crate) owned_foreground: bool,
+    pub(crate) foreground: ForegroundSelection,
     pub endpoint: Option<std::net::SocketAddr>,
     pub(crate) managed: Option<ManagedRioConnector>,
     #[cfg(test)]
@@ -269,8 +288,12 @@ pub(crate) type ManagedRioConnector = Arc<
 
 #[cfg(all(windows, feature = "audio-hardware"))]
 impl DirectInputs {
+    pub(crate) fn uses_owned_foreground(&self) -> bool {
+        self.foreground == ForegroundSelection::Owned
+    }
+
     pub(crate) fn selected(&self) -> bool {
-        self.owned_foreground || self.managed.is_some() || self.endpoint.is_some()
+        self.uses_owned_foreground() || self.managed.is_some() || self.endpoint.is_some()
     }
 
     pub(crate) fn loopback_endpoint(&self) -> Option<std::net::SocketAddr> {
@@ -279,7 +302,7 @@ impl DirectInputs {
     }
 
     async fn select_for_generation(mut self) -> Option<Self> {
-        if self.owned_foreground {
+        if self.uses_owned_foreground() {
             self.managed = None;
             return Some(self);
         }
@@ -287,7 +310,14 @@ impl DirectInputs {
             return Some(self);
         };
         let first_attempt = match tokio::time::timeout(Duration::from_secs(1), connect()).await {
-            Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => return None,
+            Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => {
+                if self.foreground != ForegroundSelection::OnManagedAbsence {
+                    return None;
+                }
+                self.foreground = ForegroundSelection::Owned;
+                self.managed = None;
+                return Some(self);
+            }
             Ok(result) => result,
             Err(_) => Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -951,7 +981,7 @@ mod tests {
             ("0.0.0.0:1234", false),
         ] {
             let inputs = DirectInputs {
-                owned_foreground: false,
+                foreground: ForegroundSelection::Existing,
                 managed: None,
                 controls: None,
                 endpoint: Some(address.parse().unwrap()),
@@ -964,7 +994,7 @@ mod tests {
     #[tokio::test]
     async fn foreground_selection_never_probes_the_external_managed_instance() {
         let inputs = DirectInputs {
-            owned_foreground: true,
+            foreground: ForegroundSelection::Owned,
             endpoint: None,
             managed: Some(Arc::new(|| panic!("unexpected external managed probe"))),
             controls: None,
@@ -972,6 +1002,50 @@ mod tests {
         let selected = inputs.select_for_generation().await.unwrap();
         assert!(selected.selected());
         assert!(selected.managed.is_none());
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[tokio::test]
+    async fn bundled_foreground_is_the_default_only_after_confirmed_managed_absence() {
+        use std::ffi::OsStr;
+
+        assert_eq!(
+            ForegroundSelection::from_preference(None, false),
+            ForegroundSelection::Existing
+        );
+        assert_eq!(
+            ForegroundSelection::from_preference(Some(OsStr::new("v2")), true),
+            ForegroundSelection::Existing
+        );
+        assert_eq!(
+            ForegroundSelection::from_preference(Some(OsStr::new("v3")), false),
+            ForegroundSelection::Owned
+        );
+
+        let preference = ForegroundSelection::from_preference(None, true);
+        assert_eq!(preference, ForegroundSelection::OnManagedAbsence);
+        for kind in [
+            io::ErrorKind::NotFound,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::TimedOut,
+        ] {
+            let inputs = DirectInputs {
+                foreground: preference,
+                endpoint: None,
+                managed: Some(Arc::new(move || {
+                    Box::pin(std::future::ready(Err(kind.into())))
+                })),
+                controls: None,
+            };
+            let selected = inputs.select_for_generation().await.unwrap();
+            if kind == io::ErrorKind::NotFound {
+                assert!(selected.uses_owned_foreground());
+                assert!(selected.managed.is_none());
+            } else {
+                assert!(!selected.uses_owned_foreground());
+                assert_eq!(selected.managed.unwrap()().await.unwrap_err().kind(), kind);
+            }
+        }
     }
 
     #[cfg(all(windows, feature = "audio-hardware"))]
@@ -987,7 +1061,7 @@ mod tests {
         ] {
             let first = AtomicBool::new(true);
             let inputs = DirectInputs {
-                owned_foreground: false,
+                foreground: ForegroundSelection::Existing,
                 endpoint: None,
                 managed: Some(Arc::new(move || {
                     let error = if first.swap(false, Ordering::Relaxed) {
@@ -1021,7 +1095,7 @@ mod tests {
         let dials = Arc::new(AtomicUsize::new(0));
         let attempts = dials.clone();
         let inputs = DirectInputs {
-            owned_foreground: false,
+            foreground: ForegroundSelection::OnManagedAbsence,
             endpoint: None,
             managed: Some(Arc::new(move || {
                 attempts.fetch_add(1, Ordering::Relaxed);
@@ -1030,6 +1104,7 @@ mod tests {
             controls: None,
         };
         let selected = inputs.select_for_generation().await.unwrap();
+        assert!(!selected.uses_owned_foreground());
         let (_, accepted_client) = server.accept().await.unwrap();
         let connect = selected.managed.unwrap();
         let (stream, instance) = connect().await.unwrap();

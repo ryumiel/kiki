@@ -1106,7 +1106,7 @@ impl RuntimeWiring {
         if resources
             .direct_inputs
             .as_ref()
-            .is_some_and(|inputs| inputs.owned_foreground)
+            .is_some_and(|inputs| inputs.uses_owned_foreground())
         {
             services.process_manager.select_foreground_integration();
         }
@@ -2090,7 +2090,7 @@ impl RuntimeWiring {
                                 endpoint: inputs.loopback_endpoint(),
                                 managed: inputs.managed.clone(),
                                 owned_foreground: inputs
-                                    .owned_foreground
+                                    .uses_owned_foreground()
                                     .then(|| self.process_manager.clone()),
                                 epochs,
                                 packets,

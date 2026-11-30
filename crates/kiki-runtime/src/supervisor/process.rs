@@ -87,6 +87,11 @@ pub struct ProcessStatus {
 }
 
 const STOP_WAIT: Duration = Duration::from_secs(5);
+const FOREGROUND_RIO_BINARY: &str = if cfg!(windows) {
+    "kiki-rio.exe"
+} else {
+    "kiki-rio"
+};
 
 struct ManagedProcess {
     child: Child,
@@ -530,13 +535,11 @@ impl ProcessManager {
     }
 
     fn foreground_executable(&self) -> std::io::Result<PathBuf> {
-        let name = if cfg!(windows) {
-            "kiki-rio.exe"
-        } else {
-            "kiki-rio"
-        };
-        let adjacent = std::env::current_exe()?.with_file_name(name);
-        let developer = self.workspace_path.join("kiki-rio").join(name);
+        let adjacent = Self::adjacent_foreground_executable()?;
+        let developer = self
+            .workspace_path
+            .join("kiki-rio")
+            .join(FOREGROUND_RIO_BINARY);
         [adjacent, developer]
             .into_iter()
             .find(|path| path.is_file())
@@ -546,6 +549,10 @@ impl ProcessManager {
                     "build or install the standalone Kiki Rio executable",
                 )
             })
+    }
+
+    pub(crate) fn adjacent_foreground_executable() -> std::io::Result<PathBuf> {
+        Ok(std::env::current_exe()?.with_file_name(FOREGROUND_RIO_BINARY))
     }
 
     fn start_foreground_locked(&self, mut command: Command) -> Result<(), RuntimeError> {

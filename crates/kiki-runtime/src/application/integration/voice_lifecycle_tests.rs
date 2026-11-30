@@ -222,7 +222,7 @@ impl Fixture {
                 local_events.clone(),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
-                    owned_foreground: false,
+                    foreground: crate::application::ForegroundSelection::Existing,
                     endpoint: managed.is_none().then_some(endpoint),
                     managed,
                     controls: Some(Arc::new(DirectTestControls {

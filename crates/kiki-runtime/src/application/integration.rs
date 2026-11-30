@@ -236,8 +236,8 @@ impl IntegrationHost {
 
     /// Starts Windows cockpit voice with a connector that verifies each stream
     /// against the local management server before returning it and its instance ID.
-    /// Only return NotFound for confirmed service absence. Each new runtime
-    /// generation uses the legacy voice path in that case.
+    /// Only return NotFound for confirmed service absence. In that case startup
+    /// can select the bundled foreground child or the existing legacy route.
     #[cfg(all(windows, feature = "audio-hardware"))]
     pub fn start_with_managed_rio<F, Fut>(
         &self,
@@ -251,12 +251,18 @@ impl IntegrationHost {
             + Send
             + 'static,
     {
+        let preference = std::env::var_os("KIKI_RIO_SUPERVISOR");
+        let bundled = preference.is_none()
+            && super::ProcessManager::adjacent_foreground_executable()
+                .is_ok_and(|path| path.is_file());
         self.start_inner(
             sink,
             bus,
             Some(super::DirectInputs {
-                owned_foreground: std::env::var_os("KIKI_RIO_SUPERVISOR").as_deref()
-                    == Some(std::ffi::OsStr::new("v3")),
+                foreground: super::ForegroundSelection::from_preference(
+                    preference.as_deref(),
+                    bundled,
+                ),
                 endpoint: None,
                 managed: Some(Arc::new(move || Box::pin(connect()))),
                 #[cfg(test)]
@@ -541,7 +547,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
-                    owned_foreground: false,
+                    foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
                     endpoint: Some(endpoint),
                     controls: Some(Arc::new(DirectTestControls {
@@ -662,7 +668,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
-                    owned_foreground: false,
+                    foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
                     endpoint: Some("127.0.0.1:0".parse().unwrap()),
                     controls: Some(controls.clone()),
@@ -830,7 +836,7 @@ pub(crate) mod windows_tests {
                 sink.clone(),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
-                    owned_foreground: false,
+                    foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
                     endpoint: Some(selected.local_addr().unwrap()),
                     controls: Some(controls),
@@ -1207,7 +1213,7 @@ pub(crate) mod windows_tests {
                 sink.clone(),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
-                    owned_foreground: false,
+                    foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
                     endpoint: Some(endpoint),
                     controls: Some(Arc::new(DirectTestControls {
@@ -1879,7 +1885,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
-                    owned_foreground: false,
+                    foreground: crate::application::ForegroundSelection::Existing,
                     endpoint: None,
                     managed: None,
                     controls: Some(Arc::new(DirectTestControls {
@@ -1976,7 +1982,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
-                    owned_foreground: false,
+                    foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
                     endpoint: Some(listener.local_addr().unwrap()),
                     controls: Some(controls.clone()),
