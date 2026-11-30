@@ -14,6 +14,7 @@ use std::fs;
 use std::io::{Read, Write};
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
+#[cfg(unix)]
 use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
@@ -35,6 +36,8 @@ mod client_transport_live_training_driver;
 mod client_endpoint;
 use client_endpoint::ClientStream;
 pub(crate) use client_endpoint::Endpoint;
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) use client_endpoint::MANAGED_LABEL;
 
 const TICK: Duration = Duration::from_millis(10);
 const SILENCE: Duration = Duration::from_secs(5);
@@ -96,7 +99,7 @@ struct OwnedEffects {
     priority_checks: u64,
     #[cfg(test)]
     capture_admissions: u64,
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     abort_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     #[cfg(all(test, unix))]
     retirement_gate: Option<(mpsc::Sender<bool>, mpsc::Receiver<()>)>,
@@ -155,13 +158,21 @@ pub(crate) enum Command {
     FailInput,
     #[cfg(all(test, target_os = "macos"))]
     AbortInputForTest,
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     HoldWorker(mpsc::Sender<()>, mpsc::Receiver<()>),
     Stop,
+    #[cfg(any(windows, target_os = "macos"))]
+    DetachSelected {
+        epoch: String,
+        deadline: Instant,
+        reply: mpsc::Sender<bool>,
+    },
 }
 
 pub(crate) struct ClientTransport {
     v3: bool,
+    #[cfg(windows)]
+    managed: bool,
     tx: mpsc::SyncSender<Command>,
     end_tx: mpsc::SyncSender<Command>,
     pub(crate) urgent_end: Arc<AtomicBool>,
@@ -176,13 +187,31 @@ pub(crate) type PromptSource =
     Arc<dyn Fn(ConversationMode) -> Result<Option<Value>, &'static str> + Send + Sync>;
 
 impl ClientTransport {
+    #[cfg(any(windows, target_os = "macos", test))]
     pub(crate) fn try_spawn(
         path: impl Into<Endpoint>,
         snapshot: Arc<SnapshotSource>,
         prompt_source: Option<PromptSource>,
     ) -> std::io::Result<Self> {
+        Self::spawn_pinned(
+            path,
+            snapshot,
+            prompt_source,
+            #[cfg(any(windows, target_os = "macos"))]
+            None,
+        )
+    }
+
+    pub(crate) fn spawn_pinned(
+        path: impl Into<Endpoint>,
+        snapshot: Arc<SnapshotSource>,
+        prompt_source: Option<PromptSource>,
+        #[cfg(any(windows, target_os = "macos"))] expected_instance: Option<String>,
+    ) -> std::io::Result<Self> {
         let path = path.into();
         let v3 = path.is_v3();
+        #[cfg(windows)]
+        let managed = matches!(path, Endpoint::Managed(_));
         let (tx, rx) = mpsc::sync_channel(32);
         let (end_tx, end_rx) = mpsc::sync_channel(1);
         let urgent_end = Arc::new(AtomicBool::new(false));
@@ -194,6 +223,10 @@ impl ClientTransport {
         let owned = Arc::new(Mutex::new(OwnedEffects::default()));
         let worker_owned = owned.clone();
         let failure = cleanup_failed.clone();
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(instance) = expected_instance {
+            snapshot.pin_managed_instance(instance);
+        }
         let join = thread::Builder::new()
             .name("native-client".into())
             .spawn(move || {
@@ -206,6 +239,8 @@ impl ClientTransport {
             })?;
         Ok(Self {
             v3,
+            #[cfg(windows)]
+            managed,
             tx,
             end_tx,
             urgent_end,
@@ -216,11 +251,16 @@ impl ClientTransport {
             owned,
         })
     }
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(windows)]
+    pub(crate) fn is_managed(&self) -> bool {
+        self.managed
+    }
+
+    #[cfg(any(windows, target_os = "macos", test))]
     pub(crate) fn spawn(path: impl Into<Endpoint>, snapshot: Arc<SnapshotSource>) -> Self {
         Self::try_spawn(path, snapshot, None).expect("native client worker")
     }
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", target_os = "ios")))]
     pub(crate) fn finished_for_test(snapshot: Arc<SnapshotSource>) -> Self {
         // Run the actual worker shutdown path without connecting or creating media.
         let (tx, rx) = mpsc::sync_channel(32);
@@ -352,11 +392,11 @@ impl ClientTransport {
         update_snapshot(&self.snapshot, |s| s.restart_required = true);
     }
     pub(crate) fn retire(&self) {
-        self.owned.lock().retiring = true;
         if self.v3 {
-            self.stop();
+            self.detach();
             return;
         }
+        self.owned.lock().retiring = true;
         self.mark_end();
         let (send, mut receive) = oneshot::channel();
         let _ = self.send(Command::End(Some(send)));
@@ -368,6 +408,30 @@ impl ClientTransport {
             thread::sleep(TICK);
         }
         self.stop();
+    }
+    pub(crate) fn detach(&self) {
+        self.owned.lock().retiring = true;
+        self.stop();
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn detach_selected(&self, epoch: String) -> Result<bool, DesktopCommandError> {
+        if !self.stopped.load(Ordering::Acquire) {
+            let (reply, result) = mpsc::channel();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            self.send(Command::DetachSelected {
+                epoch,
+                deadline,
+                reply,
+            })?;
+            if !result
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| unavailable("Client did not confirm Disconnect"))?
+            {
+                return Ok(false);
+            }
+        }
+        self.stop();
+        Ok(true)
     }
     pub(crate) fn cleanup_complete(&self) -> bool {
         let owner = self.join.lock();
@@ -493,7 +557,6 @@ struct Worker {
     urgent_end: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
     owned: Arc<Mutex<OwnedEffects>>,
-    #[cfg(unix)]
     socket: Option<ClientStream>,
     decoder: Option<Decoder>,
     writer: VecDeque<Line>,
@@ -589,7 +652,6 @@ impl Worker {
             urgent_end,
             stopped,
             owned: Arc::new(Mutex::new(OwnedEffects::default())),
-            #[cfg(unix)]
             socket: None,
             decoder: None,
             writer: VecDeque::new(),
@@ -653,6 +715,9 @@ impl Worker {
             while let Ok(command) = self.rx.try_recv() {
                 self.process_owned_cleanup();
                 self.command(command);
+                if self.stopped.load(Ordering::Acquire) {
+                    break;
+                }
             }
             if self.stopped.load(Ordering::Acquire) {
                 break;
@@ -867,24 +932,8 @@ impl Worker {
             });
             return;
         }
-        match self.endpoint.connect() {
-            Ok(socket) => {
-                self.socket = Some(socket);
-                let v3 = self.endpoint.is_v3();
-                self.decoder = Decoder::new_for(Direction::Server, v3).ok();
-                self.last_received = Instant::now();
-                self.last_heartbeat = Instant::now();
-                let Ok(version) = crate::native_client::protocol_version(v3) else {
-                    self.disconnect("Native client profile is invalid");
-                    return;
-                };
-                if self
-                    .issue("hello", json!({"version":version}), None)
-                    .is_err()
-                {
-                    self.disconnect("cannot send hello");
-                }
-            }
+        match self.connect_socket() {
+            Ok(socket) => self.attach_socket(socket),
             Err(reason) => {
                 update_snapshot(&self.snapshot, |s| s.recovery = reason);
                 #[cfg(target_os = "ios")]
@@ -892,8 +941,77 @@ impl Worker {
             }
         }
     }
+
+    fn attach_socket(&mut self, socket: ClientStream) {
+        self.socket = Some(socket);
+        let v3 = self.endpoint.is_v3();
+        self.decoder = Decoder::new_for(Direction::Server, v3).ok();
+        self.last_received = Instant::now();
+        self.last_heartbeat = Instant::now();
+        let Ok(version) = crate::native_client::protocol_version(v3) else {
+            self.disconnect("Native client profile is invalid");
+            return;
+        };
+        if self
+            .issue("hello", json!({"version":version}), None)
+            .is_err()
+        {
+            self.disconnect("cannot send hello");
+        }
+    }
+
+    fn connect_socket(&mut self) -> Result<ClientStream, String> {
+        #[cfg(any(windows, target_os = "macos"))]
+        if matches!(self.endpoint, Endpoint::Managed(_)) {
+            #[cfg(windows)]
+            let connecting = crate::integration_rio::connect_voice;
+            #[cfg(target_os = "macos")]
+            let connecting = crate::managed_darwin::connect_voice;
+            let (socket, instance) = tauri::async_runtime::block_on(async {
+                tokio::time::timeout(Duration::from_secs(1), connecting()).await
+            })
+            .map_err(|_| "Timed out checking managed Rio".to_string())?
+            .map_err(|error| format!("Cannot verify managed Rio: {error}"))?;
+            let socket = socket.into_std().map_err(|error| error.to_string())?;
+            return self.pin_managed_socket(socket, instance);
+        }
+        self.endpoint.connect()
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn pin_managed_socket(
+        &mut self,
+        socket: std::net::TcpStream,
+        instance: String,
+    ) -> Result<ClientStream, String> {
+        socket
+            .set_nodelay(true)
+            .map_err(|error| error.to_string())?;
+        socket
+            .set_nonblocking(true)
+            .map_err(|error| error.to_string())?;
+        if !self.snapshot.pin_managed_instance(instance) {
+            return Err("Managed Rio changed. Select Connect / Recover to attach to it.".into());
+        }
+        Ok(ClientStream::Tcp(socket))
+    }
+
     fn command(&mut self, command: Command) {
         match command {
+            #[cfg(any(windows, target_os = "macos"))]
+            Command::DetachSelected {
+                epoch,
+                deadline,
+                reply,
+            } => {
+                let matched =
+                    Instant::now() < deadline && self.snapshot.attachment_epoch() == epoch;
+                if matched {
+                    self.owned.lock().retiring = true;
+                    self.stopped.store(true, Ordering::Release);
+                }
+                let _ = reply.send(matched);
+            }
             Command::OwnedReserve(kind, reply) => {
                 if !self.hello || self.snapshot.lock().clone().restart_required {
                     let _ = reply.send(Err(unavailable("Rio attachment is not authenticated")));
@@ -1041,7 +1159,7 @@ impl Worker {
                 }
             }
             Command::Stop => self.stopped.store(true, Ordering::Release),
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "macos"))]
             Command::HoldWorker(entered, resume) => {
                 let _ = entered.send(());
                 let _ = resume.recv();
@@ -1267,7 +1385,7 @@ impl Worker {
                     return;
                 };
                 self.next_utterance = utterance;
-                match self.issue("ptt_press", json!({"operation_id":operation,"utterance_id":utterance,"interrupted_output_id":interrupted,"played_samples":played}), Some(reply)) {
+                match self.issue("ptt_press", json!({"operation_id":operation,"utterance_id":utterance,"interrupted_output_id":interrupted,"played_samples":played.unwrap_or_default()}), Some(reply)) {
                     Ok(id) => self.press_pending = Some(id), Err(_) => self.desired_hold = false,
                 }
             }
@@ -1513,10 +1631,9 @@ impl Worker {
         Ok(())
     }
     fn write(&mut self) {
-        #[cfg(unix)]
         loop {
-            if self.endpoint.is_v3()
-                && (self.stopped.load(Ordering::Acquire) || self.owned.lock().retiring)
+            if self.stopped.load(Ordering::Acquire)
+                || (self.endpoint.is_v3() && self.owned.lock().retiring)
             {
                 break;
             }
@@ -1560,7 +1677,6 @@ impl Worker {
         }
     }
     fn read(&mut self) {
-        #[cfg(unix)]
         {
             let mut buffer = [0u8; 8192];
             for _ in 0..8 {
@@ -2546,20 +2662,21 @@ impl Worker {
         update_snapshot(&self.snapshot, |s| s.recovery = reason.into());
         self.revoke_readiness();
     }
-    fn interrupt_output(&mut self) -> Result<(Option<i32>, u64), ()> {
+    fn interrupt_output(&mut self) -> Result<(Option<i32>, Option<u64>), ()> {
         self.v3.playback = V3Playback::default();
         let Some(output) = self.output.take() else {
-            return Ok((None, 0));
+            return Ok((None, None));
         };
-        let cursor = self
-            .media
-            .as_mut()
-            .ok_or(())?
-            .interrupt(
-                self.operation.as_deref().unwrap_or_default(),
-                &output.id.to_string(),
-            )
-            .map_err(|_| ())?;
+        let result = self.media.as_mut().ok_or(())?.interrupt(
+            self.operation.as_deref().unwrap_or_default(),
+            &output.id.to_string(),
+        );
+        let cursor = match result {
+            Ok(cursor) => Some(cursor),
+            #[cfg(windows)]
+            Err(crate::error::NativeMediaError::Timing) if self.endpoint.is_v3() => None,
+            Err(_) => return Err(()),
+        };
         self.retired_outputs.insert(output.id);
         Ok((Some(output.id), cursor))
     }
@@ -2707,40 +2824,52 @@ impl Worker {
                 upload.count = None;
             }
         } else {
-            let (interrupted, played) = self.interrupt_output().map_err(|()| {
-                self.disconnect("device output interruption failed");
-                unavailable("device output interruption failed")
-            })?;
-            let interruption = match interrupted {
-                Some(output_id) => {
-                    json!({"kind":"position_estimated","output_id":output_id,"played_samples":played})
-                }
-                None => json!({"kind":"none"}),
-            };
-            self.next_utterance = utterance;
-            self.v3.captured = 0;
-            self.upload = Some(Upload {
-                utterance,
-                frames: VecDeque::new(),
-                count: None,
-                next: 0,
-            });
-            match self.issue(
+            self.issue_v3_press(&operation, utterance)?;
+        }
+        self.held_since = Some(Instant::now());
+        update_snapshot(&self.snapshot, |s| s.ptt_pressed = true);
+        Ok(())
+    }
+
+    fn issue_v3_press(
+        &mut self,
+        operation: &str,
+        utterance: i32,
+    ) -> Result<(), DesktopCommandError> {
+        let (interrupted, played) = self.interrupt_output().map_err(|()| {
+            self.disconnect("device output interruption failed");
+            unavailable("device output interruption failed")
+        })?;
+        let interruption = match (interrupted, played) {
+            (Some(output_id), Some(played)) => {
+                json!({"kind":"position_estimated","output_id":output_id,"played_samples":played})
+            }
+            (Some(output_id), None) => {
+                json!({"kind":"position_unavailable","output_id":output_id})
+            }
+            (None, _) => json!({"kind":"none"}),
+        };
+        self.next_utterance = utterance;
+        self.v3.captured = 0;
+        self.upload = Some(Upload {
+            utterance,
+            frames: VecDeque::new(),
+            count: None,
+            next: 0,
+        });
+        let id = self
+            .issue(
                 "ptt_press",
                 json!({
                     "operation_id":operation,"utterance_id":utterance,"interruption":interruption
                 }),
                 None,
-            ) {
-                Ok(id) => self.press_pending = Some(id),
-                Err(()) => {
-                    self.disconnect("cannot queue utterance admission");
-                    return Err(unavailable("cannot queue utterance admission"));
-                }
-            }
-        }
-        self.held_since = Some(Instant::now());
-        update_snapshot(&self.snapshot, |s| s.ptt_pressed = true);
+            )
+            .map_err(|()| {
+                self.disconnect("cannot queue utterance admission");
+                unavailable("cannot queue utterance admission")
+            })?;
+        self.press_pending = Some(id);
         Ok(())
     }
 
@@ -3345,10 +3474,7 @@ impl Worker {
             let _ = entered.send(self.socket.is_some());
             let _ = resume.recv();
         }
-        #[cfg(unix)]
-        {
-            self.socket = None;
-        }
+        self.socket = None;
         if let Some(mut decoder) = self.decoder.take() {
             let _had_partial_line = decoder.buffered_bytes() != 0;
             let _ = decoder.finish();
@@ -3420,6 +3546,7 @@ fn recovery_guidance(reason: &str) -> Option<String> {
     }
 }
 
+#[cfg(unix)]
 fn inspect_endpoint(path: &Path) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -3503,6 +3630,304 @@ fn inspect_endpoint(path: &Path) -> Result<(), String> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod managed_windows_tests {
+    use super::*;
+    use crate::{
+        bootstrap::ApplicationRole,
+        client::{command_allowed, dispatch_owned_effect, NativeOwnedEffectRequest},
+    };
+    use std::io::{BufRead, BufReader};
+    use std::net::{TcpListener, TcpStream};
+    use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn verified_instance_reconnects_without_start_or_device_readiness() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (send, commands) = mpsc::sync_channel(1);
+        let (end, ends) = mpsc::sync_channel(1);
+        let snapshot =
+            crate::client::ClientState::transport_fixture(MANAGED_LABEL.into()).snapshot();
+        let state = Arc::new(SnapshotSource::new(snapshot));
+        let mut worker = Worker::new(
+            Endpoint::Managed(PathBuf::from("managed fixture")),
+            state.clone(),
+            commands,
+            ends,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        let mut first_epoch = None;
+        for attach in 0..2 {
+            let socket = TcpStream::connect(address).unwrap();
+            let (peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut peer = BufReader::new(peer);
+            let verified = worker
+                .pin_managed_socket(socket, "same-instance".into())
+                .unwrap();
+            worker.attach_socket(verified);
+            worker.write();
+            let mut line = String::new();
+            peer.read_line(&mut line).unwrap();
+            let hello: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(hello["type"], "hello");
+            assert_eq!(hello["version"], 3);
+            let reply = json!({"type":"hello_reply","version":3,"mode":"general","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"});
+            let reply = native_client::encode_for(Direction::Server, &reply, true).unwrap();
+            peer.get_mut().write_all(&reply).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !state.lock().authorized && Instant::now() < deadline {
+                worker.read();
+                thread::sleep(TICK);
+            }
+            let snapshot = state.lock().clone();
+            assert!(snapshot.authorized);
+            assert!(!snapshot.input_ready && !snapshot.output_ready);
+            assert!(!snapshot.operation_active);
+            assert!(worker.media.is_none());
+            assert!(worker.writer.is_empty());
+            if attach == 0 {
+                first_epoch = Some(state.attachment_epoch());
+                assert_voice_admission(&mut worker, &send, &end).await;
+            } else {
+                assert!(!dispatch_disconnect(
+                    &mut worker,
+                    first_epoch.take().unwrap()
+                ));
+                assert!(!worker.stopped.load(Ordering::Acquire));
+                assert!(state.lock().authorized);
+                let frontend = crate::client::ClientState::transport_fixture(MANAGED_LABEL.into());
+                frontend.set_transport_fixture(test_transport(&worker, &send, &end, true));
+                let selected = frontend.selected_attachment().unwrap();
+                let pending = frontend.managed_recovery();
+                let detached = tokio::task::spawn_blocking(move || {
+                    frontend.disconnect(selected).unwrap();
+                    assert_eq!(
+                        frontend.recover_fixture(&pending).message,
+                        "The selected Rio connection changed"
+                    );
+                    frontend
+                });
+                let command = worker.rx.recv_timeout(Duration::from_secs(1)).unwrap();
+                worker.command(command);
+                let frontend = detached.await.unwrap();
+                assert_eq!(
+                    frontend
+                        .recover_fixture(&frontend.managed_recovery())
+                        .message,
+                    "Cannot create endpoint configuration directory"
+                );
+                assert!(worker.stopped.load(Ordering::Acquire));
+                assert!(worker.writer.is_empty());
+            }
+            worker.disconnect("Fixture closed Frontend");
+            line.clear();
+            assert_eq!(peer.read_line(&mut line).unwrap(), 0);
+        }
+
+        let socket = TcpStream::connect(address).unwrap();
+        let (mut replacement, _) = listener.accept().unwrap();
+        replacement
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        assert!(worker
+            .pin_managed_socket(socket, "replacement".into())
+            .is_err());
+        assert_eq!(replacement.read(&mut [0]).unwrap(), 0);
+    }
+
+    fn dispatch_disconnect(worker: &mut Worker, epoch: String) -> bool {
+        let (reply, result) = mpsc::channel();
+        worker.command(Command::DetachSelected {
+            epoch,
+            deadline: Instant::now() + Duration::from_secs(1),
+            reply,
+        });
+        result.try_recv().unwrap()
+    }
+
+    fn test_transport(
+        worker: &Worker,
+        send: &mpsc::SyncSender<Command>,
+        end: &mpsc::SyncSender<Command>,
+        managed: bool,
+    ) -> Arc<ClientTransport> {
+        Arc::new(ClientTransport {
+            v3: true,
+            managed,
+            tx: send.clone(),
+            end_tx: end.clone(),
+            urgent_end: worker.urgent_end.clone(),
+            stopped: worker.stopped.clone(),
+            join: Mutex::new(None),
+            cleanup_failed: Arc::new(AtomicBool::new(false)),
+            snapshot: worker.snapshot.clone(),
+            owned: worker.owned.clone(),
+        })
+    }
+
+    #[test]
+    fn queued_recovery_rejects_a_same_label_successor() {
+        let (send, commands) = mpsc::sync_channel(1);
+        let (end, ends) = mpsc::sync_channel(1);
+        let state = crate::client::ClientState::transport_fixture(MANAGED_LABEL.into());
+        let worker = Worker::new(
+            Endpoint::Managed(PathBuf::from("managed fixture")),
+            Arc::new(SnapshotSource::new(state.snapshot())),
+            commands,
+            ends,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        state.set_transport_fixture(test_transport(&worker, &send, &end, true));
+        let pending = state.managed_recovery();
+        state.set_transport_fixture(test_transport(&worker, &send, &end, true));
+        assert_eq!(
+            state.recover_fixture(&pending).message,
+            "The selected Rio connection changed"
+        );
+        assert_eq!(
+            state.recover_fixture(&state.managed_recovery()).message,
+            "Cannot create endpoint configuration directory"
+        );
+        assert!(worker.rx.try_recv().is_err());
+    }
+
+    async fn assert_voice_admission(
+        worker: &mut Worker,
+        send: &mpsc::SyncSender<Command>,
+        end: &mpsc::SyncSender<Command>,
+    ) {
+        for command in ["client_owned_effect", "client_start", "client_ptt"] {
+            assert!(command_allowed(command, true, ApplicationRole::Frontend));
+            assert!(!command_allowed(command, false, ApplicationRole::Frontend));
+            assert!(!command_allowed(
+                command,
+                true,
+                ApplicationRole::Integration
+            ));
+        }
+
+        let managed = test_transport(worker, send, end, true);
+        let raw = test_transport(worker, send, end, false);
+        let state = crate::client::ClientState::transport_fixture(MANAGED_LABEL.into());
+        assert!(state.start_attached().await.is_err());
+        assert!(state.ptt_attached(true).await.is_err());
+        state.set_transport_fixture(raw.clone());
+        assert!(state.start_attached().await.is_err());
+        assert!(state.ptt_attached(true).await.is_err());
+        assert!(worker.rx.try_recv().is_err());
+        let old = state.selected_attachment().unwrap();
+        state.set_transport_fixture(managed.clone());
+        state.disconnect(old).unwrap();
+        assert!(!worker.stopped.load(Ordering::Acquire));
+        assert!(worker.rx.try_recv().is_err());
+        // Device readiness can reject the command only after the worker receives it.
+        let (start, ()) = tokio::join!(state.start_attached(), async {
+            let command = worker.rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert!(matches!(command, Command::Start(_)));
+            worker.command(command);
+        });
+        assert!(start.is_err());
+        let (ptt, ()) = tokio::join!(state.ptt_attached(true), async {
+            let command = worker.rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert!(matches!(command, Command::Ptt(true, _)));
+            worker.command(command);
+        });
+        assert!(ptt.is_err());
+
+        for effect in ["start", "press"] {
+            let request = || {
+                serde_json::from_value::<NativeOwnedEffectRequest>(json!({
+                    "action": "reserve",
+                    "effect": effect
+                }))
+                .unwrap()
+            };
+            assert!(dispatch_owned_effect(request(), Some(raw.clone()))
+                .await
+                .is_err());
+            assert!(worker.rx.try_recv().is_err());
+            let reserve = dispatch_owned_effect(request(), Some(managed.clone()));
+            let run = async {
+                let command = worker.rx.recv_timeout(Duration::from_secs(1)).unwrap();
+                worker.command(command);
+            };
+            let (reservation, ()) = tokio::join!(reserve, run);
+            assert!(reservation.unwrap()["token"]
+                .as_str()
+                .unwrap()
+                .starts_with("native-"));
+        }
+        assert!(!worker.snapshot.lock().operation_active);
+        assert!(worker.media.is_none());
+        assert!(worker.writer.is_empty());
+    }
+
+    #[test]
+    fn windows_timing_only_interruption_keeps_ptt_live_through_worker_poll() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        const OP: &str = "0123456789abcdef0123456789abcdef";
+        for cleanup_fails in [false, true] {
+            let (_send, commands) = mpsc::sync_channel(1);
+            let (_end, ends) = mpsc::sync_channel(1);
+            let snapshot =
+                crate::client::ClientState::transport_fixture(MANAGED_LABEL.into()).snapshot();
+            let mut worker = Worker::new(
+                Endpoint::Managed(PathBuf::from("managed fixture")),
+                Arc::new(SnapshotSource::new(snapshot)),
+                commands,
+                ends,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            worker.operation = Some(OP.into());
+            let mut media = DeviceMedia::test_ready();
+            media.begin_output_test(OP, "1", 48_000).unwrap();
+            media.admit_test(OP, "1", 24_000, 1).unwrap();
+            media.test_invalidate_output_timing();
+            if cleanup_fails {
+                media.test_fail_output_cleanup();
+            }
+            worker.media = Some(media);
+            worker.output = Some(Output {
+                id: 1,
+                count: 480,
+                played: 240,
+                done: false,
+                last_report: Instant::now(),
+            });
+            worker.v3.capture_id = 1;
+            worker.pressed = Some(1);
+
+            let press = worker.issue_v3_press(OP, 1);
+            worker.poll_media();
+            if cleanup_fails {
+                assert!(press.is_err());
+                assert!(worker.pressed.is_none());
+                assert!(worker.writer.is_empty());
+                continue;
+            }
+
+            press.unwrap();
+            assert_eq!(worker.pressed, Some(1));
+            assert!(worker.retired_outputs.contains(&1));
+            assert!(worker.media.as_ref().unwrap().is_capturing());
+            assert!(worker.press_pending.is_some() && !worker.v3.discard_pending);
+            assert_eq!(worker.writer.len(), 1);
+            let frame: Value = serde_json::from_slice(&worker.writer[0].bytes).unwrap();
+            assert_eq!(frame["type"], "utterance_start");
+            assert_eq!(
+                frame["interruption"],
+                json!({"kind":"position_unavailable","output_id":1})
+            );
+        }
     }
 }
 
@@ -4383,6 +4808,50 @@ mod tests {
         assert!(!state.lock().input_ready);
         assert!(!state.lock().operation_active);
         transport.stop();
+    }
+
+    #[test]
+    fn detach_closes_remote_socket_without_ending_the_conversation() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let state = snapshot(Path::new("detach-fixture"));
+        let transport =
+            ClientTransport::spawn(Endpoint::Tcp(listener.local_addr().unwrap()), state.clone());
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut peer = BufReader::new(socket);
+        let hello = read(&mut peer, "hello");
+        send(
+            &mut peer,
+            json!({"type":"hello_reply","version":2,"mode":"general","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+        );
+        let ready = read(&mut peer, "media_ready");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":null,"reason":"media_updated"}),
+        );
+        wait_ready(&state);
+        let (reply, result) = oneshot::channel();
+        transport.send(Command::Start(reply)).unwrap();
+        let start = read(&mut peer, "start");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":OP,"reason":"operation_started"}),
+        );
+        assert!(result.blocking_recv().unwrap().unwrap().operation_active);
+
+        transport.detach();
+
+        let mut line = String::new();
+        while peer.read_line(&mut line).unwrap() != 0 {
+            let message: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(message["type"], "heartbeat");
+            line.clear();
+        }
+        assert!(transport.cleanup_complete());
+        assert!(!state.lock().operation_active);
     }
 
     #[test]
