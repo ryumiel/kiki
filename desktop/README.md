@@ -97,15 +97,20 @@ keep their assigned roles.
 ## Rio client mode
 
 On Windows and macOS, Frontend's **Local Rio** menu offers **Start or reuse
-local Rio** and **Stop local Rio** for the host service. Put the
+local Rio**, **Disconnect**, and **Stop local Rio**. Put the
 [Rio CLI](../kiki-rio/README.md) beside the Frontend executable or build it in
 the `kiki-rio/` directory of the same development checkout. The Start action
-uses the standalone deterministic configuration. The menu manages the service
-process. Conversation attachment uses its own connection controls.
+uses the standalone deterministic configuration. Frontend verifies the local
+managed Rio instance before attaching over v3. Reopening Frontend attaches to
+the running instance and waits for an explicit **Start** before starting a new
+conversation. **End** ends the conversation, **Disconnect** drops Frontend's
+attachment, and **Stop local Rio** stops the service. Remote connections offer
+**Disconnect** in the Rio menu.
 
-On macOS, a Frontend with no readable preferences waits for **Connect /
-Recover** before preparing native conversation media. The product's local Rio
-socket and a configured numeric `tcp://` endpoint select v2. Set
+On macOS, the legacy local Rio socket and a configured numeric `tcp://`
+endpoint select v2. A Frontend with no readable preferences using the legacy
+socket waits for **Connect / Recover** before preparing native conversation
+media. For a separately configured standalone listener, set
 **Rio Host** to an [explicit v3 loopback endpoint](../docs/ipc/remote-client.md#run-v3-on-one-mac)
 such as `tcp+v3://127.0.0.1:7202` to attach to standalone Go Rio.
 Connect / Recover reapplies the saved device choices that are still available.
@@ -126,7 +131,8 @@ describes Kiki Integration and Kiki Frontend voice. Client mode uses the shared
 Frontend gateway without Integration PCM or Core audio.
 The [remote guide](../docs/ipc/remote-client.md) owns optional TCP destination
 configuration, Mac invocation, plaintext trust and its separate acoustic
-qualification record. The default remains private Unix.
+qualification record. On macOS the private Unix route is used when the default
+local target has no managed service.
 
 The Rust/Tauri Frontend is Kiki's first native Rio client under
 [ADR-021](../docs/adr/conversation-provider-and-core-simulation.md). Its Rust
@@ -157,9 +163,8 @@ hold-to-talk remain below the independently scrolling transcript; mode, session
 status and recovery stay above it. Settings contains device selection, endpoint,
 readiness details, local Integration selection and DCS observed-action feedback.
 Done closes Settings; recovery information remains visible in its footer.
-In macOS Frontend, open **Settings** → **Conversation prompts**. In Windows
-Frontend, open **Native conversation** → **Conversation prompts** to edit the
-local Frontend settings.
+In the Windows or macOS Frontend, open **Settings** → **Conversation prompts**
+to edit the local Frontend settings.
 
 Each desktop app saves its General and DCS **User Profile** and **AI Persona**
 with **Save prompts**. Leave fields blank to use the defaults. Saved edits take

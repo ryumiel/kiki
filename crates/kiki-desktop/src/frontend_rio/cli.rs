@@ -1,6 +1,7 @@
 //! Invoke the existing same-account Rio management client without opening a voice connection.
 use serde::Deserialize;
 use std::{
+    future::Future,
     io,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -56,17 +57,48 @@ fn standalone_ready(stdout: &[u8]) -> io::Result<Ready> {
         || ready.profile.is_some()
         || !ready.address.ip().is_loopback()
         || ready.address.port() == 0
-        || ready.instance.len() != 32
-        || !ready
-            .instance
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        || !valid_instance(&ready.instance)
     {
         return Err(io::Error::other(
             "Local Rio did not report compatible readiness",
         ));
     }
     Ok(ready)
+}
+
+#[derive(Deserialize)]
+struct StopStatus {
+    #[serde(rename = "type")]
+    kind: String,
+    version: u8,
+    state: String,
+    instance: String,
+}
+
+fn stop_instance(stdout: &[u8]) -> io::Result<String> {
+    let status: StopStatus = serde_json::from_slice(stdout).map_err(io::Error::other)?;
+    if status.kind != "status"
+        || status.version != 1
+        || status.state != "ready"
+        || !valid_instance(&status.instance)
+    {
+        return Err(io::Error::other(
+            "Local Rio did not identify a ready Stop target",
+        ));
+    }
+    Ok(status.instance)
+}
+
+async fn inspect_stop(binary: &Path) -> io::Result<String> {
+    let output = succeeded(command(binary, "status").output()).await?;
+    stop_instance(&output.stdout)
+}
+
+fn valid_instance(instance: &str) -> bool {
+    instance.len() == 32
+        && instance
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
 pub(super) fn binary_from(executable: &Path) -> io::Result<PathBuf> {
@@ -129,7 +161,14 @@ pub(super) struct StopPreview {
 }
 
 impl StopPreview {
-    pub(super) async fn open(binary: &Path) -> io::Result<Self> {
+    pub(super) async fn open_selected(binary: &Path, selected: Option<&str>) -> io::Result<Self> {
+        let (mut preview, instance) =
+            bind_stop_preview(selected, || inspect_stop(binary), || Self::open(binary)).await?;
+        preview.text = format!("Rio instance: {instance}\n\n{}", preview.text);
+        Ok(preview)
+    }
+
+    async fn open(binary: &Path) -> io::Result<Self> {
         let mut child = command(binary, "stop")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -172,6 +211,33 @@ impl StopPreview {
         })
         .await
     }
+}
+
+async fn bind_stop_preview<T, Inspect, Open>(
+    selected: Option<&str>,
+    mut inspect: impl FnMut() -> Inspect,
+    open: impl FnOnce() -> Open,
+) -> io::Result<(T, String)>
+where
+    Inspect: Future<Output = io::Result<String>>,
+    Open: Future<Output = io::Result<T>>,
+{
+    let original = inspect().await?;
+    if selected.is_some_and(|instance| instance != original) {
+        return Err(changed_instance());
+    }
+    let preview = open().await?;
+    // The account lease gives each service one unique instance for its
+    // lifetime. Seeing the same instance on both sides of the CLI's held
+    // preview excludes a replacement. The CLI still confirms that same stream.
+    if inspect().await? != original {
+        return Err(changed_instance());
+    }
+    Ok((preview, original))
+}
+
+fn changed_instance() -> io::Error {
+    io::Error::other("Managed Rio changed. Select Connect / Recover before stopping it.")
 }
 
 async fn read_preview(output: &mut (impl AsyncBufReadExt + Unpin)) -> io::Result<String> {

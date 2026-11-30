@@ -1,20 +1,50 @@
 //! The selected destination is configuration, never voice authority.
+#[cfg(any(windows, target_os = "macos"))]
+use std::path::Path;
 use std::path::PathBuf;
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) const MANAGED_LABEL: &str = "managed://local-rio";
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum Endpoint {
+    #[cfg(unix)]
     Unix(PathBuf),
+    #[cfg(any(windows, target_os = "macos"))]
+    Managed(PathBuf),
     Tcp(std::net::SocketAddr),
     TcpV3(std::net::SocketAddr),
 }
 
 impl Endpoint {
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn local(path: PathBuf) -> Self {
+        #[cfg(target_os = "macos")]
+        if crate::managed_darwin::control_absent() {
+            return Self::Unix(path);
+        }
+        Self::Managed(path)
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn select_frontend_local(
+        default: &Path,
+        requested: &str,
+        discover: impl FnOnce(PathBuf) -> Self,
+    ) -> Option<Self> {
+        if requested == MANAGED_LABEL {
+            Some(Self::Managed(default.to_path_buf()))
+        } else {
+            (default.to_string_lossy() == requested).then(|| discover(default.to_path_buf()))
+        }
+    }
+
     pub(crate) fn select(
         path: PathBuf,
         configured: Option<&std::ffi::OsStr>,
     ) -> Result<Self, String> {
         let Some(configured) = configured else {
-            return Ok(Self::Unix(path));
+            return Ok(Self::from(path));
         };
         let invalid = || {
             let v3 = if cfg!(target_os = "macos") {
@@ -45,12 +75,19 @@ impl Endpoint {
     }
 
     pub(crate) fn is_v3(&self) -> bool {
+        #[cfg(any(windows, target_os = "macos"))]
+        if matches!(self, Self::Managed(_)) {
+            return true;
+        }
         matches!(self, Self::TcpV3(_))
     }
 
     pub(crate) fn label(&self) -> String {
         match self {
+            #[cfg(unix)]
             Self::Unix(path) => path.display().to_string(),
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Managed(_) => MANAGED_LABEL.into(),
             Self::Tcp(address) => format!("tcp://{address}"),
             Self::TcpV3(address) => format!("tcp+v3://{address}"),
         }
@@ -58,6 +95,7 @@ impl Endpoint {
 
     pub(crate) fn connect(&self) -> Result<ClientStream, String> {
         let socket = match self {
+            #[cfg(unix)]
             Self::Unix(path) => {
                 super::inspect_endpoint(path)?;
                 ClientStream::Unix(std::os::unix::net::UnixStream::connect(path).map_err(|_| {
@@ -65,6 +103,8 @@ impl Endpoint {
                         .to_string()
                 })?)
             }
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Managed(_) => return Err("Managed Rio requires a verified voice socket".into()),
             Self::Tcp(address) | Self::TcpV3(address) => {
                 let socket = std::net::TcpStream::connect_timeout(address, std::time::Duration::from_secs(5))
                     .map_err(|_| {
@@ -81,6 +121,7 @@ impl Endpoint {
             }
         };
         match &socket {
+            #[cfg(unix)]
             ClientStream::Unix(s) => s.set_nonblocking(true),
             ClientStream::Tcp(s) => s.set_nonblocking(true),
         }
@@ -91,16 +132,20 @@ impl Endpoint {
 
 impl From<PathBuf> for Endpoint {
     fn from(path: PathBuf) -> Self {
-        Self::Unix(path)
+        #[cfg(unix)]
+        return Self::Unix(path);
+        #[cfg(windows)]
+        return Self::Managed(path);
     }
 }
 
 pub(crate) enum ClientStream {
+    #[cfg(unix)]
     Unix(std::os::unix::net::UnixStream),
     Tcp(std::net::TcpStream),
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl From<std::os::unix::net::UnixStream> for ClientStream {
     fn from(stream: std::os::unix::net::UnixStream) -> Self {
         Self::Unix(stream)
@@ -110,6 +155,7 @@ impl From<std::os::unix::net::UnixStream> for ClientStream {
 impl std::io::Read for ClientStream {
     fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
         match self {
+            #[cfg(unix)]
             Self::Unix(s) => s.read(bytes),
             Self::Tcp(s) => s.read(bytes),
         }
@@ -118,12 +164,14 @@ impl std::io::Read for ClientStream {
 impl std::io::Write for ClientStream {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         match self {
+            #[cfg(unix)]
             Self::Unix(s) => s.write(bytes),
             Self::Tcp(s) => s.write(bytes),
         }
     }
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
+            #[cfg(unix)]
             Self::Unix(s) => s.flush(),
             Self::Tcp(s) => s.flush(),
         }
@@ -135,12 +183,41 @@ mod tests {
     use super::*;
     use std::ffi::OsStr;
 
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn frontend_recovers_the_default_local_target_without_rediscovering_remote_targets() {
+        let local = Path::new("/private/tmp/runtime/rio-client/control.sock");
+        let default = local.to_string_lossy();
+        assert!(matches!(
+            Endpoint::select_frontend_local(local, &default, Endpoint::Managed),
+            Some(Endpoint::Managed(path)) if path == local
+        ));
+        #[cfg(target_os = "macos")]
+        assert!(matches!(
+            Endpoint::select_frontend_local(local, &default, Endpoint::Unix),
+            Some(Endpoint::Unix(path)) if path == local
+        ));
+        assert!(matches!(
+            Endpoint::select_frontend_local(local, MANAGED_LABEL, |_| panic!("explicit managed target")),
+            Some(Endpoint::Managed(path)) if path == local
+        ));
+        let remote = "tcp://192.0.2.1:7202";
+        assert!(Endpoint::select_frontend_local(local, remote, |_| panic!(
+            "explicit remote target"
+        ))
+        .is_none());
+        assert!(matches!(
+            Endpoint::select(local.to_path_buf(), Some(OsStr::new(remote))),
+            Ok(Endpoint::Tcp(_))
+        ));
+    }
+
     #[test]
     fn explicit_tcp_accepts_numeric_addresses_and_absence_preserves_unix() {
         let path = PathBuf::from("/private/tmp/runtime/rio-client/control.sock");
         assert_eq!(
             Endpoint::select(path.clone(), None).unwrap(),
-            Endpoint::Unix(path.clone())
+            Endpoint::from(path.clone())
         );
         for address in ["127.0.0.1:7202", "[::1]:7202", "192.0.2.1:7202"] {
             assert_eq!(
@@ -151,6 +228,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn non_utf8_endpoint_is_invalid_instead_of_absent() {
         use std::os::unix::ffi::OsStrExt;

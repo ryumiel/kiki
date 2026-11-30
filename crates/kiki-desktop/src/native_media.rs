@@ -3,12 +3,14 @@
 use crate::error::NativeMediaError as MediaError;
 #[cfg(test)]
 use crate::media_policy::FRAME;
+#[cfg(windows)]
+use crate::media_policy::PLAYBACK_STALL_TIMEOUT_NS;
 use crate::media_policy::{
     CaptureFrames, CapturePolicy, OperationPolicy, PlaybackPolicy, OUTPUT_CAP, WIRE_RATE,
 };
 pub(crate) use crate::media_policy::{FinalAudio, Progress};
 use cpal::traits::StreamTrait;
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 use cpal::traits::{DeviceTrait, HostTrait};
 use parking_lot::Mutex;
 use ringbuf::{
@@ -22,6 +24,8 @@ use std::sync::{
     Arc,
 };
 use std::thread::{self, JoinHandle};
+#[cfg(windows)]
+use std::time::{Duration, Instant};
 
 // Held by test bodies until their media owners and callback workers are dropped.
 #[cfg(test)]
@@ -124,6 +128,7 @@ impl CaptureConversion {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Accounting {
     uid: String,
@@ -135,6 +140,7 @@ struct Accounting {
     stream_ids: Vec<u32>,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl Accounting {
     fn delay_frames(&self) -> Result<u64, MediaError> {
         if self.uid.is_empty() || self.sample_rate == 0 || self.buffer_frames == 0 {
@@ -181,8 +187,11 @@ struct PlaybackQueue {
     device_consumed: u64,
     pending: VecDeque<f32>,
     ranges: VecDeque<SubmittedRange>,
+    #[cfg(any(target_os = "macos", test))]
     accounting: Option<Accounting>,
+    #[cfg(any(target_os = "macos", test))]
     last_clock: Option<u64>,
+    #[cfg(any(target_os = "macos", test))]
     last_device_sample: Option<f64>,
     last_callback_ns: Option<u64>,
 }
@@ -200,8 +209,11 @@ impl PlaybackQueue {
             device_consumed: 0,
             pending: VecDeque::new(),
             ranges: VecDeque::with_capacity(RANGE_CAP),
+            #[cfg(any(target_os = "macos", test))]
             accounting: None,
+            #[cfg(any(target_os = "macos", test))]
             last_clock: None,
+            #[cfg(any(target_os = "macos", test))]
             last_device_sample: None,
             last_callback_ns: None,
         })
@@ -282,6 +294,7 @@ impl PlaybackQueue {
             accounting,
         )
     }
+    #[cfg(any(target_os = "macos", test))]
     fn record_delivery(
         &mut self,
         delivery: Delivery,
@@ -301,8 +314,29 @@ impl PlaybackQueue {
         {
             return self.fail(MediaError::Timing);
         }
-        self.last_callback_ns = Some(delivery.callback_ns);
         self.accounting = Some(accounting.clone());
+        let delay = accounting
+            .delay_frames()?
+            .checked_add(u64::from(delivery.buffer_frames))
+            .ok_or(MediaError::Timing)?;
+        self.record_delivery_deadline(delivery, delay)
+    }
+
+    #[cfg(windows)]
+    fn record_estimated_delivery(&mut self, delivery: Delivery) -> Result<(), MediaError> {
+        // Match the cockpit's EstimatedPlayback deadline for the last
+        // delivered frame. The timestamp is CPAL's estimated playback start.
+        self.record_delivery_deadline(delivery, u64::from(delivery.frames))
+    }
+
+    fn record_delivery_deadline(&mut self, delivery: Delivery, delay: u64) -> Result<(), MediaError> {
+        if self.policy.revoked {
+            return Err(self.policy.fault.unwrap_or(MediaError::Retired));
+        }
+        if self.last_callback_ns.is_some_and(|last| delivery.callback_ns < last) {
+            return self.fail(MediaError::Timing);
+        }
+        self.last_callback_ns = Some(delivery.callback_ns);
         self.device_consumed = self
             .device_consumed
             .checked_add(u64::from(delivery.frames))
@@ -324,10 +358,6 @@ impl PlaybackQueue {
             if self.ranges.len() == RANGE_CAP {
                 return self.fail(MediaError::Overflow);
             }
-            let delay = accounting
-                .delay_frames()?
-                .checked_add(u64::from(delivery.buffer_frames))
-                .ok_or(MediaError::Timing)?;
             let ns = delay
                 .checked_mul(1_000_000_000)
                 .ok_or(MediaError::Timing)?
@@ -364,6 +394,7 @@ impl PlaybackQueue {
             self.last_callback_ns.is_some(),
         )
     }
+    #[cfg(any(target_os = "macos", test))]
     fn poll_observed(
         &mut self,
         now_ns: u64,
@@ -394,12 +425,25 @@ impl PlaybackQueue {
         if self.last_device_sample.is_some() || delivery_observed {
             self.last_device_sample = Some(device_sample);
         }
+        self.poll_delivered(now_ns, PlaybackClock::Observed(self.last_device_sample.is_some()))
+    }
+
+    fn poll_delivered(&mut self, now_ns: u64, clock: PlaybackClock) -> Result<Progress, MediaError> {
+        if self.policy.revoked {
+            return Err(self.policy.fault.unwrap_or(MediaError::Retired));
+        }
+        let (clock_valid, include_deadline) = match clock {
+            #[cfg(any(target_os = "macos", test))]
+            PlaybackClock::Observed(valid) => (valid, true),
+            #[cfg(windows)]
+            PlaybackClock::Estimated => (true, false),
+        };
         let mut cursor = self.policy.rendered;
-        while self.last_device_sample.is_some()
+        while clock_valid
             && self
                 .ranges
                 .front()
-                .is_some_and(|range| range.deadline_ns <= now_ns)
+                .is_some_and(|range| range.deadline_ns < now_ns || (include_deadline && range.deadline_ns == now_ns))
         {
             let range = self.ranges.pop_front().ok_or(MediaError::Timing)?;
             if range.end_wire < cursor {
@@ -409,7 +453,13 @@ impl PlaybackQueue {
         }
         let operation = self.policy.operation.clone();
         let output = self.policy.output.clone();
-        match self.policy.observe(&operation, &output, now_ns, cursor) {
+        let progress = match clock {
+            #[cfg(any(target_os = "macos", test))]
+            PlaybackClock::Observed(_) => self.policy.observe(&operation, &output, now_ns, cursor),
+            #[cfg(windows)]
+            PlaybackClock::Estimated => self.policy.observe_estimated(&operation, &output, now_ns, cursor),
+        };
+        match progress {
             Ok(mut progress) => {
                 progress.complete &= self.pending.is_empty() && self.ranges.is_empty();
                 Ok(progress)
@@ -423,6 +473,13 @@ impl PlaybackQueue {
         self.ranges.clear();
         Ok(cursor)
     }
+}
+
+enum PlaybackClock {
+    #[cfg(any(target_os = "macos", test))]
+    Observed(bool),
+    #[cfg(windows)]
+    Estimated,
 }
 
 const RAW_CALLBACK_CAP: usize = 8192;
@@ -626,7 +683,7 @@ impl CaptureSession {
     fn callback(&self) -> CaptureCallback {
         self.test_callback.clone()
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     fn start(operation: &str, utterance: &str, device_id: &str) -> Result<Self, MediaError> {
         let device = find_device(device_id, true)?;
         let supported = device
@@ -634,15 +691,22 @@ impl CaptureSession {
             .map_err(|_| MediaError::Device)?;
         let format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
-        let uid = device.id().map_err(|_| MediaError::Device)?.1;
-        let watch = timing::InputWatch::start(&uid, config.sample_rate, config.channels as usize)?;
+        #[cfg(target_os = "macos")]
+        let watch = timing::InputWatch::start(
+            &device.id().map_err(|_| MediaError::Device)?.1,
+            config.sample_rate,
+            config.channels as usize,
+        )?;
         let (mut session, callback) = Self::spawn(
             operation,
             utterance,
             config.sample_rate,
             config.channels as usize,
         )?;
-        session.input_watch = Some(watch);
+        #[cfg(target_os = "macos")]
+        {
+            session.input_watch = Some(watch);
+        }
         let fault = Arc::clone(&session.failed);
         let stream = match format {
             cpal::SampleFormat::F32 => device.build_input_stream(
@@ -818,7 +882,7 @@ impl Drop for CaptureSession {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 fn find_device(id: &str, input: bool) -> Result<cpal::Device, MediaError> {
     let parsed: cpal::DeviceId = id.parse().map_err(|_| MediaError::Device)?;
     let host = cpal::default_host();
@@ -840,7 +904,7 @@ pub(crate) fn device_names(
     inputs: &[String],
     outputs: &[String],
 ) -> std::collections::BTreeMap<String, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         inputs
             .iter()
@@ -857,7 +921,7 @@ pub(crate) fn device_names(
             })
             .collect()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (inputs, outputs);
         std::collections::BTreeMap::new()
@@ -865,7 +929,7 @@ pub(crate) fn device_names(
 }
 
 pub(crate) fn available_devices(input: bool) -> Vec<String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let host = cpal::default_host();
         let devices = if input {
@@ -891,6 +955,7 @@ pub(crate) fn available_devices(input: bool) -> Vec<String> {
                 if input {
                     CaptureConversion::new(config.sample_rate(), config.channels() as usize)
                         .ok()?;
+                    #[cfg(target_os = "macos")]
                     timing::check_input(
                         &device.id().ok()?.1,
                         config.sample_rate(),
@@ -898,13 +963,14 @@ pub(crate) fn available_devices(input: bool) -> Vec<String> {
                     )
                     .ok()?;
                 } else {
+                    #[cfg(target_os = "macos")]
                     timing::properties(&device.id().ok()?.1, config.sample_rate()).ok()?;
                 }
                 device.id().ok().map(|id| id.to_string())
             })
             .collect()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = input;
         Vec::new()
@@ -914,10 +980,12 @@ pub(crate) fn available_devices(input: bool) -> Vec<String> {
 #[derive(Clone, Copy)]
 struct Delivery {
     frames: u32,
+    #[cfg(any(target_os = "macos", test))]
     buffer_frames: u32,
     callback_ns: u64,
 }
 
+#[cfg(any(target_os = "macos", test))]
 struct ClockReading {
     now: u64,
     sample: f64,
@@ -1070,6 +1138,7 @@ impl PlaybackCallback {
                 || deliveries
                     .try_push(Delivery {
                         frames: frames as u32,
+                        #[cfg(any(target_os = "macos", test))]
                         buffer_frames: (buffer.len() / channels) as u32,
                         callback_ns,
                     })
@@ -1130,6 +1199,10 @@ pub(crate) struct PlaybackSession {
     metadata_slots: Arc<AtomicUsize>,
     route: Arc<timing::OutputWatch>,
     cleanup_fault: bool,
+    #[cfg(windows)]
+    playback_clock: Option<Arc<AtomicU64>>,
+    #[cfg(windows)]
+    playback_watchdog: Option<(Instant, u64)>,
 }
 
 fn output_rings() -> (
@@ -1158,6 +1231,67 @@ fn output_rings() -> (
 }
 
 impl PlaybackSession {
+    #[cfg(windows)]
+    fn start(operation: &str, output: &str, device_id: &str) -> Result<Self, MediaError> {
+        let device = find_device(device_id, false)?;
+        let supported = device.default_output_config().map_err(|_| MediaError::Device)?;
+        if supported.sample_format() != cpal::SampleFormat::F32 {
+            return Err(MediaError::Device);
+        }
+        let config: cpal::StreamConfig = supported.into();
+        let channels = config.channels as usize;
+        let (samples, callback_rings, deliveries) = output_rings();
+        let clock = Arc::new(AtomicU64::new(0));
+        let session = Self {
+            queue: Arc::new(Mutex::new(PlaybackQueue::new(operation, output, config.sample_rate)?)),
+            stream: Arc::new(Mutex::new(None)),
+            generation: Arc::new(AtomicU64::new(1)),
+            monitor_stop: Arc::new(AtomicBool::new(false)),
+            monitor: None,
+            latest: Arc::new(Mutex::new(Ok(Progress { cursor: 0, complete: false }))),
+            faulted: Arc::new(AtomicBool::new(false)),
+            fault_code: Arc::new(AtomicU8::new(0)),
+            samples,
+            deliveries,
+            callback_rings,
+            metadata_slots: Arc::new(AtomicUsize::new(0)),
+            route: Arc::new(timing::OutputWatch::selected(device_id, config.sample_rate)),
+            cleanup_fault: false,
+            playback_clock: Some(clock.clone()),
+            playback_watchdog: None,
+        };
+        let callback = session.callback();
+        let stream_faulted = Arc::clone(&session.faulted);
+        let stream_code = Arc::clone(&session.fault_code);
+        let stream = device.build_output_stream(
+            &config,
+            move |data: &mut [f32], info| {
+                let stamp = info.timestamp();
+                let zero = cpal::StreamInstant::new(0, 0);
+                let observed = stamp.callback.duration_since(&zero)
+                    .and_then(|d| u64::try_from(d.as_nanos()).ok());
+                let playback = stamp.playback.duration_since(&zero)
+                    .and_then(|d| u64::try_from(d.as_nanos()).ok());
+                match (observed, playback) {
+                    (Some(observed), Some(playback)) if playback >= observed && observed > clock.load(Ordering::Acquire) => {
+                        callback.render(data, channels, playback);
+                        clock.store(observed, Ordering::Release);
+                    }
+                    _ => {
+                        data.fill(0.0);
+                        mark_callback_error(&callback.faulted, &callback.fault_code, MediaError::Timing);
+                    }
+                }
+            },
+            move |_| mark_callback_error(&stream_faulted, &stream_code, MediaError::Stream),
+            None,
+        ).map_err(|_| MediaError::Stream)?;
+        session.route.check()?;
+        stream.play().map_err(|_| MediaError::Stream)?;
+        *session.stream.lock() = Some(stream);
+        Ok(session)
+    }
+
     #[cfg(test)]
     fn test_started(operation: &str, output: &str, rate: u32) -> Result<Self, MediaError> {
         let (samples, callback_rings, deliveries) = output_rings();
@@ -1181,6 +1315,10 @@ impl PlaybackSession {
             metadata_slots: Arc::new(AtomicUsize::new(0)),
             route: Arc::new(timing::OutputWatch::fixture()),
             cleanup_fault: false,
+            #[cfg(windows)]
+            playback_clock: None,
+            #[cfg(windows)]
+            playback_watchdog: None,
         })
     }
     fn callback(&self) -> PlaybackCallback {
@@ -1430,6 +1568,7 @@ impl PlaybackSession {
             Ok(())
         }
     }
+    #[cfg(any(target_os = "macos", test))]
     fn step(
         queue: &Arc<Mutex<PlaybackQueue>>,
         deliveries: &Arc<Mutex<HeapCons<Delivery>>>,
@@ -1515,6 +1654,15 @@ impl PlaybackSession {
         self.callback_rings
             .report_starvation(self.queue.lock().rate);
         self.ensure_callback_healthy()?;
+        #[cfg(windows)]
+        if let Some(clock) = &self.playback_clock {
+            let now = clock.load(Ordering::Acquire);
+            let result = self.poll_windows_output(now, Instant::now());
+            return match result {
+                Ok(progress) => Ok(progress),
+                Err(error) => Err(self.stop_fault(error)),
+            };
+        }
         if self.faulted.load(Ordering::Acquire) {
             return Err(self
                 .queue
@@ -1528,6 +1676,62 @@ impl PlaybackSession {
             return Err(self.stop_fault(error));
         }
         result
+    }
+
+    #[cfg(windows)]
+    fn poll_windows_output(&mut self, callback_now: u64, now: Instant) -> Result<Progress, MediaError> {
+        let progress = self.poll_estimated(callback_now)?;
+        // Only CPAL delivery evidence advances the cursor. The independent
+        // watchdog can expire while that evidence clock is stalled.
+        let received = self.queue.lock().policy.received;
+        match self.playback_watchdog {
+            _ if received == progress.cursor => self.playback_watchdog = None,
+            Some((last_progress, cursor)) if cursor == progress.cursor => {
+                if now.saturating_duration_since(last_progress)
+                    >= Duration::from_nanos(PLAYBACK_STALL_TIMEOUT_NS)
+                {
+                    return Err(MediaError::NoProgress);
+                }
+            }
+            _ => self.playback_watchdog = Some((now, progress.cursor)),
+        }
+        Ok(progress)
+    }
+
+    #[cfg(windows)]
+    fn poll_estimated(&self, now: u64) -> Result<Progress, MediaError> {
+        if self.monitor_stop.load(Ordering::Acquire) {
+            return Err(MediaError::Retired);
+        }
+        self.route.check()?;
+        if now == 0 {
+            return Ok(Progress { cursor: 0, complete: false });
+        }
+        let mut queue = self.queue.lock();
+        if let Some(error) = queue.policy.fault {
+            return Err(error);
+        }
+        let mut deliveries = self.deliveries.lock();
+        while let Some(delivery) = deliveries.try_pop() {
+            let before = queue.ranges.len();
+            queue.record_estimated_delivery(delivery)?;
+            if before == queue.ranges.len() {
+                self.metadata_slots.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        let before = queue.ranges.len();
+        let previous_cursor = queue.policy.rendered;
+        let progress = queue.poll_delivered(now, PlaybackClock::Estimated)?;
+        self.metadata_slots.fetch_sub(before - queue.ranges.len(), Ordering::AcqRel);
+        if self.route.check().is_err() {
+            queue.policy.rendered = previous_cursor;
+            return queue.fail(MediaError::Device);
+        }
+        if self.faulted.load(Ordering::Acquire) {
+            queue.policy.rendered = previous_cursor;
+            return queue.fail(callback_error(&self.fault_code));
+        }
+        Ok(progress)
     }
     fn interrupt(&mut self, operation: &str, output: &str) -> Result<u64, MediaError> {
         let route_fault = self.route.check().is_err();
@@ -1625,16 +1829,16 @@ impl Drop for PlaybackSession {
 /// actual CPAL sessions and cannot create input while only Ready.
 pub(crate) struct DeviceMedia {
     policy: OperationPolicy,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     input_id: String,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     output_id: String,
     input: Option<CaptureSession>,
     output: Option<PlaybackSession>,
 }
 
 impl DeviceMedia {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn ready(input_id: &str, output_id: &str) -> Result<Self, MediaError> {
         if !available_devices(true).iter().any(|id| id == input_id)
             || !available_devices(false).iter().any(|id| id == output_id)
@@ -1646,19 +1850,20 @@ impl DeviceMedia {
             .default_input_config()
             .map_err(|_| MediaError::Device)?;
         CaptureConversion::new(input_config.sample_rate(), input_config.channels() as usize)?;
-        timing::check_input(
-            &input.id().map_err(|_| MediaError::Device)?.1,
-            input_config.sample_rate(),
-            input_config.channels() as usize,
-        )?;
-        let output = find_device(output_id, false)?;
-        let output_config = output
-            .default_output_config()
-            .map_err(|_| MediaError::Device)?;
-        timing::properties(
-            &output.id().map_err(|_| MediaError::Device)?.1,
-            output_config.sample_rate(),
-        )?;
+        #[cfg(target_os = "macos")]
+        {
+            timing::check_input(
+                &input.id().map_err(|_| MediaError::Device)?.1,
+                input_config.sample_rate(),
+                input_config.channels() as usize,
+            )?;
+            let output = find_device(output_id, false)?;
+            let output_config = output.default_output_config().map_err(|_| MediaError::Device)?;
+            timing::properties(
+                &output.id().map_err(|_| MediaError::Device)?.1,
+                output_config.sample_rate(),
+            )?;
+        }
         Ok(Self {
             input_id: input_id.into(),
             output_id: output_id.into(),
@@ -1670,9 +1875,9 @@ impl DeviceMedia {
     #[cfg(test)]
     pub(crate) fn test_ready() -> Self {
         let mut media = Self {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             input_id: "fixture input".into(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             output_id: "fixture output".into(),
             policy: OperationPolicy::ready(),
             input: None,
@@ -1727,7 +1932,7 @@ impl DeviceMedia {
         self.policy
             .new_operation(operation, self.input.is_some() || self.output.is_some())
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn admit(&mut self, operation: &str, utterance: &str) -> Result<(), MediaError> {
         if !self.is_ready() {
             return Err(MediaError::Device);
@@ -1785,7 +1990,7 @@ impl DeviceMedia {
             .failed
             .store(true, Ordering::Release);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn drain_input(
         &mut self,
         operation: &str,
@@ -1817,7 +2022,7 @@ impl DeviceMedia {
         }
         result
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn begin_output(&mut self, operation: &str, output: &str) -> Result<(), MediaError> {
         self.validate_new_output(operation, output)?;
         match PlaybackSession::start(operation, output, &self.output_id) {
@@ -1861,13 +2066,18 @@ impl DeviceMedia {
             .get()
             .copied()
     }
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     pub(crate) fn test_fail_output_cleanup(&mut self) {
         self.output
             .as_ref()
             .expect("test output admitted")
             .route
             .test_fail_remove();
+    }
+    #[cfg(all(test, windows))]
+    pub(crate) fn test_invalidate_output_timing(&self) {
+        let callback = self.output.as_ref().expect("test output admitted").callback();
+        callback.render(&mut [0.0; 2], 0, 1_050_000_000);
     }
     fn validate_new_output(&self, operation: &str, output: &str) -> Result<(), MediaError> {
         self.policy
@@ -1892,7 +2102,7 @@ impl DeviceMedia {
         }
         result
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn done_output(
         &mut self,
         operation: &str,
@@ -1952,13 +2162,27 @@ impl DeviceMedia {
         let actual = session.queue.lock().policy.output.clone();
         let result = session.interrupt(operation, output);
         self.policy.retire_output(&actual);
-        if faulted_before_stop || session.faulted.load(Ordering::Acquire) || result.is_err() {
+        // A Windows timing fault racing admitted capture invalidates the cursor.
+        // Preserve that capture only after successful output cleanup.
+        let timing_during_capture = cfg!(windows)
+            && self.is_capturing()
+            && result.is_ok()
+            && !session.cleanup_fault
+            && session.faulted.load(Ordering::Acquire)
+            && callback_error(&session.fault_code) == MediaError::Timing;
+        if !timing_during_capture
+            && (faulted_before_stop || session.faulted.load(Ordering::Acquire) || result.is_err())
+        {
             self.policy.ready = false;
         }
         if session.cleanup_fault {
             self.output = Some(session);
         }
-        result
+        if timing_during_capture {
+            Err(MediaError::Timing)
+        } else {
+            result
+        }
     }
     fn retire_faulted_output(&mut self) {
         if let Some(mut session) = self.output.take() {
@@ -2013,8 +2237,20 @@ mod timing {
         default_id: u32,
         remove_failed: AtomicBool,
         trip_check: AtomicUsize,
+        #[cfg(windows)]
+        selected: Option<(String, u32)>,
     }
     impl OutputWatch {
+        #[cfg(windows)]
+        pub(super) fn selected(id: &str, rate: u32) -> Self {
+            Self {
+                revision: output_revision(),
+                default_id: 0,
+                remove_failed: AtomicBool::new(false),
+                trip_check: AtomicUsize::new(0),
+                selected: Some((id.into(), rate)),
+            }
+        }
         #[cfg(test)]
         pub(super) fn fixture() -> Self {
             Self {
@@ -2022,12 +2258,21 @@ mod timing {
                 default_id: TEST_DEFAULT_OUTPUT.load(Ordering::Acquire),
                 remove_failed: AtomicBool::new(false),
                 trip_check: AtomicUsize::new(0),
+                #[cfg(windows)]
+                selected: None,
             }
         }
         pub(super) fn revision(&self) -> u64 {
             self.revision
         }
         pub(super) fn check(&self) -> Result<(), MediaError> {
+            #[cfg(windows)]
+            if let Some((id, rate)) = &self.selected {
+                use cpal::traits::DeviceTrait;
+                let config = super::find_device(id, false)?.default_output_config().map_err(|_| MediaError::Device)?;
+                return (config.sample_rate() == *rate && config.sample_format() == cpal::SampleFormat::F32)
+                    .then_some(()).ok_or(MediaError::Device);
+            }
             if self
                 .trip_check
                 .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
@@ -2080,6 +2325,140 @@ mod timing {
 mod tests {
     use super::*;
     const OP: &str = "0123456789abcdef0123456789abcdef";
+
+    #[cfg(windows)]
+    fn delivered_windows_output() -> PlaybackSession {
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        deliver_windows_output(&mut session);
+        session
+    }
+
+    #[cfg(windows)]
+    fn deliver_windows_output(session: &mut PlaybackSession) {
+        session.queue(OP, "1", 0, &[500; 480]).unwrap();
+        session.done(OP, "1", 480).unwrap();
+        session.callback().render(&mut [0.0; 960], 1, 1_020_000_000);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_estimated_playback_waits_for_the_last_delivered_frame() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let session = delivered_windows_output();
+        for now in [0, 1_019_999_999, 1_039_999_999, 1_040_000_000] {
+            assert_eq!(session.poll_estimated(now), Ok(Progress { cursor: 0, complete: false }));
+        }
+        assert_eq!(session.poll_estimated(1_040_000_001), Ok(Progress { cursor: 480, complete: true }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_playback_without_a_callback_expires() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        let start = Instant::now();
+        assert_eq!(session.poll_windows_output(0, start).unwrap().cursor, 0);
+        let start = start + Duration::from_secs(5);
+        session.queue(OP, "1", 0, &[500; 480]).unwrap();
+        assert_eq!(session.poll_windows_output(0, start).unwrap().cursor, 0);
+        assert_eq!(
+            session
+                .poll_windows_output(0, start + Duration::from_millis(1999))
+                .unwrap()
+                .cursor,
+            0
+        );
+        assert_eq!(
+            session.poll_windows_output(0, start + Duration::from_secs(2)),
+            Err(MediaError::NoProgress)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_playback_with_a_frozen_callback_clock_expires() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let mut session = delivered_windows_output();
+        let start = Instant::now();
+        let callback_now = 1_019_999_999;
+        assert_eq!(session.poll_windows_output(callback_now, start).unwrap().cursor, 0);
+        assert_eq!(
+            session.poll_windows_output(callback_now, start + Duration::from_secs(2)),
+            Err(MediaError::NoProgress)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_playback_stall_timeout_uses_only_monotonic_elapsed_time() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        session.queue(OP, "1", 0, &[500; 480]).unwrap();
+        let start = Instant::now();
+        assert_eq!(session.poll_windows_output(1_000_000_000, start).unwrap().cursor, 0);
+        assert_eq!(
+            session
+                .poll_windows_output(5_000_000_000, start + Duration::from_secs(1))
+                .unwrap()
+                .cursor,
+            0
+        );
+        assert_eq!(
+            session.poll_windows_output(5_000_000_000, start + Duration::from_secs(2)),
+            Err(MediaError::NoProgress)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_playback_watchdog_does_not_qualify_completion() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let mut session = delivered_windows_output();
+        let start = Instant::now();
+        assert_eq!(
+            session.poll_windows_output(1_040_000_000, start),
+            Ok(Progress { cursor: 0, complete: false })
+        );
+        assert_eq!(
+            session.poll_windows_output(1_040_000_001, start + Duration::from_secs(1)),
+            Ok(Progress { cursor: 480, complete: true })
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_estimated_playback_ignores_retired_and_replaced_routes() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let mut retired = delivered_windows_output();
+        let stale = retired.callback();
+        assert!(retired.stop_stream().is_none());
+        let mut audio = [1.0; 960];
+        stale.render(&mut audio, 1, 1_050_000_000);
+        assert!(audio.iter().all(|&sample| sample == 0.0));
+        assert_eq!(retired.poll_estimated(1_060_000_000), Err(MediaError::Retired));
+        assert_eq!(retired.queue.lock().policy.rendered, 0);
+
+        let replaced = delivered_windows_output();
+        replaced.route.test_change_on_check(2);
+        assert_eq!(replaced.poll_estimated(1_060_000_000), Err(MediaError::Device));
+        assert_eq!(replaced.queue.lock().policy.rendered, 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_interrupt_rejects_a_cursor_invalidated_after_capture_admission() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        let playback = media.output.as_mut().unwrap();
+        deliver_windows_output(playback);
+        assert_eq!(playback.poll_estimated(1_040_000_001).unwrap().cursor, 480);
+        media.admit_test(OP, "1", 24_000, 1).unwrap();
+        media.test_invalidate_output_timing();
+        assert_eq!(media.interrupt(OP, "1"), Err(MediaError::Timing));
+        assert!(media.output.is_none());
+        assert!(media.is_ready() && media.is_capturing());
+    }
     const NEXT_OP: &str = "fedcba9876543210fedcba9876543210";
 
     #[test]

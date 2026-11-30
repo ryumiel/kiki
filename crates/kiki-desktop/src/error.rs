@@ -5,7 +5,7 @@ use serde::Serialize;
 pub use kiki_desktop_contracts::error::{DesktopErrorCode, DesktopErrorKind};
 
 /// Private native-client device faults, mapped to operation abort and recovery.
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum NativeMediaError {
     #[error("device identity or format is unavailable")]

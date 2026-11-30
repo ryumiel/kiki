@@ -310,7 +310,7 @@ pub(crate) enum CodecError {
     Terminal,
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 pub(crate) fn protocol_version(v3: bool) -> Result<u32, CodecError> {
     let profile: Value = serde_json::from_str(if v3 { V3_PROFILE } else { PROFILE })
         .map_err(|_| CodecError::Contract)?;
