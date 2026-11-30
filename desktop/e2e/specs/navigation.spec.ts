@@ -104,6 +104,26 @@ test.describe("Kiki Launcher - Tab Navigation", () => {
     await expect(settingsHeader).toBeVisible();
 
     await expect(settingsButton).toHaveClass(/active/);
+    if (process.env.KIKI_E2E_BROWSER === "1") {
+      const provider = tauriPage.getByRole("button", {
+        name: "AI provider",
+        exact: true,
+      });
+      await provider.click();
+      const profile = tauriPage
+        .getByRole("group", { name: "General Conversation" })
+        .getByLabel("User Profile");
+      await expect(profile).toHaveValue("");
+      await profile.fill("Synthetic portable profile");
+      await tauriPage.getByRole("button", { name: "Save prompts" }).click();
+      await expect(tauriPage.getByText("Prompts saved.")).toBeVisible();
+      await tauriPage
+        .getByRole("button", { name: "Comms & Transcripts", exact: true })
+        .click();
+      await expect(profile).toHaveCount(0);
+      await provider.click();
+      await expect(profile).toHaveValue("Synthetic portable profile");
+    }
   });
 
   test("should navigate to Comms & Transcripts tab", async ({ tauriPage }) => {
