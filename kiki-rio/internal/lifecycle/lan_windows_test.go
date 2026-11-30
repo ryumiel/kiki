@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,7 +43,9 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 	const bind = "192.168.77.2:17323"
 	const loopback = "127.0.0.1:0"
 	config := Config{Provider: "deterministic", Listen: loopback, PairingProfile: names[0]}
-	var mappedAddress string
+	var mappedAddress atomic.Value
+	mappedAddress.Store("")
+	addressOfLAN := func() string { return mappedAddress.Load().(string) }
 	listen := func(network, address string) (net.Listener, error) {
 		if address == loopback {
 			return net.Listen(network, loopback)
@@ -50,13 +53,13 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 		if address != bind {
 			return nil, errors.New("unexpected bind address")
 		}
-		target := mappedAddress
+		target := addressOfLAN()
 		if target == "" {
 			target = loopback
 		}
 		listener, err := net.Listen(network, target)
 		if err == nil {
-			mappedAddress = listener.Addr().String()
+			mappedAddress.Store(listener.Addr().String())
 		}
 		return listener, err
 	}
@@ -133,7 +136,7 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 		control(request{Type: "paircode"}, &invite)
 		address := invite.Address
 		if lan {
-			address = mappedAddress
+			address = addressOfLAN()
 		}
 		profile, err := pairing.OpenProfile(name)
 		if err != nil || profile.Enroll(ctx, address, invite.Code, "Fixture device", "Fixture client") != nil {
@@ -176,7 +179,7 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 
 	stop := start()
 	checkLAN("lanstatus", "", "disabled")
-	if mappedAddress != "" {
+	if addressOfLAN() != "" {
 		t.Fatal("fresh profile opened a LAN listener")
 	}
 	checkLAN("lanenable", bind, "enabled")
@@ -201,7 +204,7 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 	if op == nil || read(reader, "status")["operation_id"] != op {
 		t.Fatal("fixture could not open the General conversation")
 	}
-	pending, err := (&net.Dialer{}).DialContext(ctx, "tcp", mappedAddress)
+	pending, err := (&net.Dialer{}).DialContext(ctx, "tcp", addressOfLAN())
 	if err != nil {
 		t.Fatal(err)
 	}

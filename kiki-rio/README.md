@@ -80,6 +80,13 @@ installation makes the command fail. See the
 [local lifecycle contract](../docs/ipc/rio-local-lifecycle.md#list-or-revoke-a-paired-installation)
 for reply and storage failure behavior.
 
+Use `kiki-rio lan-enable <private-ip:port>` to expose that protected service on
+an explicit LAN address. `kiki-rio lan-status` reports the bound address.
+Use it with the one-time code from `kiki-rio pair-code` when enrolling from
+another device. LAN is off on a fresh profile. `kiki-rio lan-disable` disconnects
+LAN clients and preserves their pairings. See the
+[local lifecycle guide](../docs/ipc/rio-local-lifecycle.md#manage-protected-lan-access).
+
 Rio uses the named profile's persistent key on restart. Windows protects keys
 and client credentials with current-user DPAPI. macOS uses the current user's
 local login Keychain and requires the item to be accessible to the executable
@@ -215,13 +222,6 @@ Ordinary Go tests skip the opt-in connection; the fixture checks run with:
 ```sh
 go test ./internal/voice -run '^TestTrainingMeasurement'
 ```
-
-Use `kiki-rio lan-enable <private-ip:port>` to expose that protected service on
-an explicit LAN address. `kiki-rio lan-status` reports the bound address.
-Use it with the one-time code from `kiki-rio pair-code` when enrolling from
-another device. LAN is off on a fresh profile. `kiki-rio lan-disable` disconnects
-LAN clients and preserves their pairings. See the
-[local lifecycle guide](../docs/ipc/rio-local-lifecycle.md#manage-protected-lan-access).
 
 ## Configured DCS route
 

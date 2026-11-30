@@ -77,21 +77,23 @@ line is a separate frame on the same connection.
 ## Current application scope
 
 The standalone roster can represent an empty roster or one admitted voice
-attachment. The voice path is loopback-only. A protected deterministic instance
-includes its pairing profile in the ready status and labels its admitted voice
-attachment as paired. The migrated app entry points, shared roster and LAN
-attach and detach follow the [shared-service delivery sequence](../roadmap/kiki-rio.md).
+attachment. Voice listens on loopback by default. A protected deterministic
+instance supports [explicit LAN access](#manage-protected-lan-access), reports
+its pairing profile in ready status, and labels its admitted attachment as
+paired. The migrated app entry points and shared roster follow the
+[shared-service delivery sequence](../roadmap/kiki-rio.md).
 
 ## Issue a pairing code
 
 On the verified same-user connection, query status and send the schema's
 pair-code request with the ready instance observed on that connection. A ready
-protected Rio returns its bound address and a newly issued code. Rio closes the
+protected Rio returns its bound loopback address and a newly issued code. Rio closes the
 management exchange after the reply. An absent profile, stale instance or
 unavailable store closes the exchange without a code. Treat the reply as secret.
 
-The code starts a [protected entry](rio-voice-v3.md#protected-entry) on the
-voice address. Stop still requires the local authority and sequence above.
+The code starts a [protected entry](rio-voice-v3.md#protected-entry). For a
+remote client, use the address from `lan-status` with the code from `pair-code`.
+Stop still requires the local authority and sequence above.
 
 See the [standalone run guide](../../kiki-rio/README.md) for the host commands.
 
@@ -146,7 +148,10 @@ available and LAN status reports `unavailable`. A LAN listener accepts only
 Disabling LAN fences new LAN admission and retires its pending and active
 transports before confirming success. Pairings, the local listener, and the
 General conversation survive. A storage error or unconfirmed retirement
-cannot produce a successful response.
+cannot produce a successful response. Status remains unavailable during
+retirement or until Rio can confirm the stored LAN policy. If a failed enable
+committed the address, the current listener stays closed until an explicit
+enable or service restart.
 
 The current protected voice service admits one voice attachment at a time.
 LAN control stays on the host-local management channel.

@@ -174,14 +174,12 @@ func (s *store) commit(next snapshot, check func() error) error {
 	return err
 }
 
-// reopen resolves an uncertain commit on a freshly opened handle for the same
-// authoritative DB. The old handle must be closed before calling this method.
+// reopen rebinds the store to a freshly opened handle for the same authoritative
+// DB. The pairing snapshot must match the accepted state or an uncertain write.
+// The old handle must be closed before calling this method.
 func (s *store) reopen(backend snapshotBackend) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.pending == nil {
-		return errRejected
-	}
 	state, err := backend.load()
 	if err != nil {
 		return err
@@ -189,7 +187,7 @@ func (s *store) reopen(backend snapshotBackend) error {
 	if !state.valid() {
 		return errInvalidSnapshot
 	}
-	if !state.equal(s.state) && !state.equal(*s.pending) {
+	if !state.equal(s.state) && (s.pending == nil || !state.equal(*s.pending)) {
 		return errUnexpectedSnapshot
 	}
 	s.backend, s.state, s.pending = backend, state, nil

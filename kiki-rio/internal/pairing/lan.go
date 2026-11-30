@@ -27,14 +27,28 @@ func (h *Host) SetLANAddress(address string) error {
 	if !h.available() {
 		return ErrUnavailable
 	}
-	return h.db.Update(func(tx *bolt.Tx) error {
+	return h.setLANAddress(address, h.db.Update)
+}
+
+// setLANAddress runs under the host lock after the current handle is verified.
+func (h *Host) setLANAddress(address string, update func(func(*bolt.Tx) error) error) error {
+	readyToCommit := false
+	err := update(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket([]byte(snapshotBucket))
 		if bucket == nil {
 			return ErrUnavailable
 		}
+		var err error
 		if address == "" {
-			return bucket.Delete([]byte(lanAddressKey))
+			err = bucket.Delete([]byte(lanAddressKey))
+		} else {
+			err = bucket.Put([]byte(lanAddressKey), []byte(address))
 		}
-		return bucket.Put([]byte(lanAddressKey), []byte(address))
+		readyToCommit = err == nil
+		return err
 	})
+	if err != nil && readyToCommit {
+		h.lanWriteUnknown = true
+	}
+	return err
 }

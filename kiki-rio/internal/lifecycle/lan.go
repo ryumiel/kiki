@@ -25,7 +25,9 @@ type lanIngress struct {
 		net.Listener
 		Retire() []<-chan struct{}
 	}
-	done chan struct{}
+	address  string
+	done     chan struct{}
+	finished chan struct{}
 }
 
 type lanAccess struct {
@@ -37,10 +39,9 @@ type lanAccess struct {
 	done       chan struct{}
 	closeOnce  sync.Once
 
-	// The service lock owns the selected ingress and stored address.
-	configured string
-	active     *lanIngress
-	retiring   []<-chan struct{}
+	// The service lock owns the active and retiring ingress state.
+	active   *lanIngress
+	retiring []<-chan struct{}
 }
 
 func validLANAddress(value string) bool {
@@ -55,14 +56,14 @@ func (s *service) startLAN(local net.Listener, listen func(string, string) (net.
 		return nil, pairing.ErrUnavailable
 	}
 	lan := &lanAccess{Listener: local, listen: listen, service: s, accepted: make(chan net.Conn),
-		localError: make(chan error, 1), done: make(chan struct{}), configured: address}
+		localError: make(chan error, 1), done: make(chan struct{})}
 	s.mu.Lock()
 	s.lan = lan
 	if address != "" {
 		// A previously selected interface can be absent at startup. Keep the
 		// local service available and report that LAN is unavailable.
 		if raw, err := listen("tcp", address); err == nil {
-			s.startIngress(raw)
+			s.startIngress(raw, address)
 		}
 	}
 	s.mu.Unlock()
@@ -113,9 +114,9 @@ func (l *lanAccess) Close() error {
 	return err
 }
 
-func (s *service) startIngress(raw net.Listener) {
+func (s *service) startIngress(raw net.Listener, address string) {
 	lan := s.lan
-	ingress := &lanIngress{done: make(chan struct{})}
+	ingress := &lanIngress{address: address, done: make(chan struct{}), finished: make(chan struct{})}
 	ingress.listener = s.host.Protect(raw, func(run func() string) string {
 		return s.withPairing(func() string {
 			if lan.active != ingress {
@@ -125,13 +126,16 @@ func (s *service) startIngress(raw net.Listener) {
 		})
 	})
 	lan.active = ingress
-	go lan.forward(ingress.listener, ingress.done, func(error) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if lan.active == ingress {
-			lan.stopIngress()
-		}
-	})
+	go func() {
+		defer close(ingress.finished)
+		lan.forward(ingress.listener, ingress.done, func(error) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if lan.active == ingress {
+				lan.stopIngress()
+			}
+		})
+	}()
 }
 
 func (l *lanAccess) stopIngress() {
@@ -139,6 +143,9 @@ func (l *lanAccess) stopIngress() {
 		ingress := l.active
 		l.active = nil
 		close(ingress.done)
+		// Accept can own a raw socket that is not yet in the protected
+		// listener's pending slot. Join the forwarding worker as well.
+		l.retiring = append(l.retiring, ingress.finished)
 		l.retiring = append(l.retiring, ingress.listener.Retire()...)
 	}
 }
@@ -196,8 +203,11 @@ func (s *service) changeLAN(req request) (LANStatus, []<-chan struct{}) {
 	}
 	switch req.Type {
 	case "lanenable":
+		if len(lan.pendingRetirements()) != 0 {
+			return reply, nil
+		}
 		if lan.active != nil {
-			if req.Address != lan.configured {
+			if req.Address != lan.active.address {
 				return reply, nil
 			}
 			break
@@ -210,21 +220,22 @@ func (s *service) changeLAN(req request) (LANStatus, []<-chan struct{}) {
 			_ = raw.Close()
 			return reply, nil
 		}
-		lan.configured = req.Address
-		s.startIngress(raw)
+		s.startIngress(raw, req.Address)
 	case "landisable":
 		// Fence immediately even if persistence cannot be confirmed.
 		lan.stopIngress()
 		retirements := lan.pendingRetirements()
 		if s.host.SetLANAddress("") == nil {
-			lan.configured = ""
 			reply.Result = "disabled"
 		}
 		return reply, retirements
 	}
+	if len(lan.pendingRetirements()) != 0 {
+		return reply, nil
+	}
 	if lan.active != nil {
-		reply.Result, reply.Address = "enabled", lan.configured
-	} else if lan.configured == "" {
+		reply.Result, reply.Address = "enabled", lan.active.address
+	} else if address, err := s.host.LANAddress(); err == nil && address == "" {
 		reply.Result = "disabled"
 	}
 	return reply, nil
