@@ -16,7 +16,10 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 ## Package the macOS app
 
 Use the [Rio packaging command](../kiki-rio/README.md#package-rio-alongside-the-desktop-app)
-to include the native Go sidecar in `Kiki.app`.
+to include the native Go sidecar in `Kiki.app`. For cockpit voice use
+**Start Rio** in Kiki Integration. See the
+[macOS Integration launch path](../kiki-rio/README.md#macos-integration-foreground-selection)
+for the development binary location and recovery behavior.
 
 ## Local Rio in Windows Integration
 

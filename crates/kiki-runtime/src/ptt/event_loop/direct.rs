@@ -62,7 +62,7 @@ impl DirectDesktopInput {
 
 pub(crate) type QualifiedDrain = dyn Fn(u64, u64) -> Option<u64> + Send + Sync;
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(all(test, windows)), allow(dead_code))]
 pub(crate) enum DirectLifecycleCommand {
     #[cfg(test)]
     Start,
@@ -81,9 +81,12 @@ pub(crate) struct DirectTestControls {
     pub(crate) allow_edges: watch::Receiver<bool>,
     pub(crate) allow_packets: watch::Receiver<bool>,
     pub(crate) allow_admission: watch::Receiver<bool>,
+    #[cfg(windows)]
     pub(crate) fallback_requests:
         parking_lot::Mutex<Option<mpsc::Sender<kiki_speech::FallbackRequest>>>,
+    #[cfg(windows)]
     pub(crate) fallback_url: String,
+    #[cfg(windows)]
     pub(crate) bridge_url: Option<String>,
     pub(crate) local_cancel: Option<Arc<LocalCancelTestControls>>,
 }
@@ -96,7 +99,9 @@ pub(crate) struct DirectTestPlayback {
 
 #[cfg(test)]
 pub(crate) struct LocalCancelTestControls {
+    #[cfg(windows)]
     pub(crate) backend: parking_lot::Mutex<Option<Box<dyn kiki_speech::RecognizerBackend>>>,
+    #[cfg(windows)]
     pub(crate) session_timeout: Duration,
     pub(crate) allow_timeout_watcher: watch::Receiver<bool>,
     pub(crate) before_edge:

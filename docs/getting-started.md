@@ -563,7 +563,10 @@ conversation. **Quit Integration** detaches its voice connection. Choose **Stop 
 
 ## Running the System
 
-Start all three services in separate terminals:
+For macOS Integration cockpit voice, [package the app with Go Rio](../kiki-rio/README.md#package-rio-alongside-the-desktop-app)
+or [place the Go executable in the development checkout](../kiki-rio/README.md#macos-integration-foreground-selection).
+Start Rio from Integration. The terminal instructions below cover the standalone
+CLI and headless workflows with the legacy TypeScript service.
 
 ### Terminal 1: Runtime-backed CLI (`kiki-cli`)
 
@@ -643,7 +646,7 @@ YAML-enabled/disabled and same-binary fallback assertions, reports collection on
 and cannot establish unverified captured compatibility or native/RC qualification.
 Retain Windows responsibilities until a specific current replacement is accepted.
 
-### Terminal 2: Rio
+### Terminal 2: Legacy TypeScript Rio
 
 ```bash
 cd rio

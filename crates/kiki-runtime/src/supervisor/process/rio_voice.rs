@@ -147,7 +147,12 @@ pub(super) trait RioPreferencesExt: Sized {
 impl RioPreferencesExt for RioPreferences {
     fn with_default_auth_path(mut self) -> Self {
         if self.openai_auth_path.is_none() {
-            self.openai_auth_path = std::env::var_os("USERPROFILE")
+            let home_variable = if cfg!(target_os = "macos") {
+                "HOME"
+            } else {
+                "USERPROFILE"
+            };
+            self.openai_auth_path = std::env::var_os(home_variable)
                 .map(PathBuf::from)
                 .filter(|home| home.is_absolute())
                 .map(|home| home.join(".codex").join("auth.json"));

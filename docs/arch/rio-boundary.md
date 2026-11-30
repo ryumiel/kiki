@@ -10,8 +10,11 @@ fixed PCM for development and verification. The standalone service supports
 two live General Conversation routes. Setup and verification are documented
 for [Grok Realtime Voice](../../kiki-rio/README.md#grok-realtime-voice) and the
 [OpenAI personal route](../../kiki-rio/README.md#openai-personal-route).
-The TypeScript service still provides the supported
-product routes and uses Grok as its default live provider.
+For local macOS Integration, the supervisor owns the Go DCS process and
+verifies the same v3 stream used for PTT, audio and retirement. The
+[Go Rio runbook](../../kiki-rio/README.md#macos-integration-foreground-selection)
+describes launch and recovery. TypeScript retains the legacy deployments shown
+in the [matrix](#deployment-and-resource-matrix).
 
 The deterministic standalone route owns its lifetime independently of its
 voice attachments. Its [local lifecycle channel](../ipc/rio-local-lifecycle.md)
@@ -141,7 +144,7 @@ General and Training require explicit selection and Kiki Frontend voice.
 
 | Composition | Selectors | Rio resources | Retained consumers |
 |-------------|-----------|---------------|--------------------|
-| DCS / Kiki Integration voice | `RIO_CLOUD_SOURCE=kiki_integration` (default), `RIO_PROVIDER=grok` (default), `openai` or `deterministic` | PCM listener/output and Core control/state/audio | Local-runtime desktop and Windows Integration |
+| DCS / Kiki Integration voice | `RIO_CLOUD_SOURCE=kiki_integration` (default), `RIO_PROVIDER=grok` (default), `openai` or `deterministic` | PCM listener/output and Core control/state/audio | Legacy local-runtime desktop |
 | DCS / Kiki Frontend voice | `RIO_CLOUD_SOURCE=kiki_frontend`, `RIO_PROVIDER=openai` or `deterministic` | Selected Unix/TCP gateway and Core control/state; no Integration PCM listener/output or Core audio socket | Rust/Tauri client; deterministic native adapter for offline verification |
 | General / Kiki Frontend voice | `RIO_CONVERSATION_MODE=general`, `RIO_CLOUD_SOURCE=kiki_frontend`, `RIO_PROVIDER=openai` or `deterministic` | Selected Unix/TCP gateway, neutral policy, no tools or Core resources/token access | Same-Mac client and deterministic component fixtures; physical General qualification remains separate |
 | Training / Kiki Frontend voice | `RIO_CONVERSATION_MODE=training`, `RIO_CLOUD_SOURCE=kiki_frontend`, `RIO_PROVIDER=openai` or test-only `deterministic` | Selected Unix/TCP gateway, Scenario Director context and role dialogue, persistent Realtime Flight Instructor, private advisory grading, and MLX-backed Role Voice Provider; no Core resources/token access | Same-Mac client; actual-peer fixtures and physical qualification have separate evidence |

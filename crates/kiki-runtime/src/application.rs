@@ -242,14 +242,14 @@ pub(crate) struct DesktopAdapters {
     pub bus: Arc<dyn RuntimeEventBus>,
     #[cfg(all(windows, feature = "audio-hardware"))]
     pub audio: Option<Arc<crate::audio::IntegrationAudio>>,
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub direct_inputs: Option<DirectInputs>,
 }
 
-#[cfg(all(windows, feature = "audio-hardware"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ForegroundSelection {
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     Existing,
     OnManagedAbsence,
     Owned,
@@ -266,7 +266,7 @@ impl ForegroundSelection {
     }
 }
 
-#[cfg(all(windows, feature = "audio-hardware"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 #[derive(Clone)]
 pub(crate) struct DirectInputs {
     pub(crate) foreground: ForegroundSelection,
@@ -276,7 +276,7 @@ pub(crate) struct DirectInputs {
     pub(crate) controls: Option<Arc<crate::ptt::event_loop::DirectTestControls>>,
 }
 
-#[cfg(all(windows, feature = "audio-hardware"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 pub(crate) type ManagedRioConnector = Arc<
     dyn Fn() -> std::pin::Pin<
             Box<
@@ -287,7 +287,7 @@ pub(crate) type ManagedRioConnector = Arc<
         + Sync,
 >;
 
-#[cfg(all(windows, feature = "audio-hardware"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 impl DirectInputs {
     pub(crate) fn uses_owned_foreground(&self) -> bool {
         self.foreground == ForegroundSelection::Owned
@@ -297,6 +297,7 @@ impl DirectInputs {
         self.uses_owned_foreground() || self.managed.is_some() || self.endpoint.is_some()
     }
 
+    #[cfg(windows)]
     pub(crate) fn integration_rio_path(
         &self,
     ) -> Option<crate::supervisor::process::IntegrationRioPath> {
@@ -590,7 +591,7 @@ impl DesktopApplication {
                     bus,
                     #[cfg(all(windows, feature = "audio-hardware"))]
                     audio: None,
-                    #[cfg(all(windows, feature = "audio-hardware"))]
+                    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
                     direct_inputs: None,
                 }),
             ),
@@ -604,7 +605,8 @@ impl DesktopApplication {
         settings: Arc<settings_session::SettingsSessionOwner>,
         sink: Arc<dyn UxEventSink>,
         bus: Arc<dyn RuntimeEventBus>,
-        #[cfg(all(windows, feature = "audio-hardware"))] direct_inputs: Option<DirectInputs>,
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+        direct_inputs: Option<DirectInputs>,
     ) -> Self {
         Self(
             Application::start(
@@ -615,7 +617,7 @@ impl DesktopApplication {
                     bus,
                     #[cfg(all(windows, feature = "audio-hardware"))]
                     audio: settings.audio(),
-                    #[cfg(all(windows, feature = "audio-hardware"))]
+                    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
                     direct_inputs,
                 }),
             ),
@@ -885,7 +887,7 @@ async fn acquire(
             }
         }
     };
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     let desktop = if let Some(mut adapters) = desktop {
         if let Some(inputs) = adapters.direct_inputs.take() {
             let mut retiring = admission.clone();

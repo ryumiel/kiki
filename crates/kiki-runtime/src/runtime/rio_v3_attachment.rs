@@ -133,7 +133,10 @@ impl Interruption {
     }
 }
 
-#[cfg(any(test, all(windows, feature = "audio-hardware")))]
+#[cfg(any(
+    test,
+    all(any(windows, target_os = "macos"), feature = "audio-hardware")
+))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum EndTarget {
     Operation(String),
@@ -152,7 +155,7 @@ pub(crate) struct Attachment {
     start_request: Option<u32>,
     #[cfg(any(
         all(test, any(windows, target_os = "macos")),
-        all(windows, feature = "audio-hardware")
+        all(any(windows, target_os = "macos"), feature = "audio-hardware")
     ))]
     assigned_start_operation: Option<String>,
     ending: bool,
@@ -162,30 +165,33 @@ pub(crate) struct Attachment {
     retired: std::collections::HashSet<(String, u32)>,
     #[cfg(test)]
     end_after_reconnect: bool,
-    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+    #[cfg(any(
+        test,
+        all(any(windows, target_os = "macos"), feature = "audio-hardware")
+    ))]
     end_target: Option<EndTarget>,
 }
 
 impl Attachment {
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn operation(&self) -> Option<&str> {
         self.operation.as_deref()
     }
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn generation(&self) -> u64 {
         self.generation
     }
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn accepts_start(&self) -> bool {
         self.operation.is_none() && !self.starting && !self.ending
     }
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn pending_admission(&self) -> bool {
         self.pending
             .as_ref()
             .is_some_and(|capture| !capture.admitted && !capture.discarded)
     }
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn is_pending_grant(&self, message: &Value) -> bool {
         self.pending.as_ref().is_some_and(|pending| {
             !pending.admitted
@@ -200,7 +206,7 @@ impl Attachment {
                 })
         })
     }
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn after_handshake(generation: u64) -> Self {
         let mut attachment = Self::new(generation);
         attachment.next_request = 3;
@@ -215,7 +221,10 @@ impl Attachment {
             pending: None,
             starting: false,
             start_request: None,
-            #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+            #[cfg(any(
+                test,
+                all(any(windows, target_os = "macos"), feature = "audio-hardware")
+            ))]
             assigned_start_operation: None,
             ending: false,
             outgoing: Vec::new(),
@@ -224,7 +233,10 @@ impl Attachment {
             retired: std::collections::HashSet::new(),
             #[cfg(test)]
             end_after_reconnect: false,
-            #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+            #[cfg(any(
+                test,
+                all(any(windows, target_os = "macos"), feature = "audio-hardware")
+            ))]
             end_target: None,
         }
     }
@@ -237,7 +249,10 @@ impl Attachment {
     pub(crate) fn start(&mut self) {
         self.start_with_prompts(None);
     }
-    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+    #[cfg(any(
+        test,
+        all(any(windows, target_os = "macos"), feature = "audio-hardware")
+    ))]
     pub(crate) fn start_with_prompts(&mut self, prompts: Option<Value>) -> bool {
         if self.operation.is_some() || self.starting || self.ending {
             return false;
@@ -285,7 +300,10 @@ impl Attachment {
         };
         self.starting = false;
         self.start_request = None;
-        #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+        #[cfg(any(
+            test,
+            all(any(windows, target_os = "macos"), feature = "audio-hardware")
+        ))]
         {
             self.assigned_start_operation = None;
             self.end_target = None;
@@ -430,7 +448,10 @@ impl Attachment {
             p.down = false;
         }
     }
-    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+    #[cfg(any(
+        test,
+        all(any(windows, target_os = "macos"), feature = "audio-hardware")
+    ))]
     fn promote_end_target_from_reply(&mut self, message: &Value) {
         let Some(EndTarget::PendingStart(request)) = self.end_target else {
             return;
@@ -498,7 +519,10 @@ impl Attachment {
         let request = self.request();
         self.outgoing.push(json!({"type":"input_abort","request_id":request,"operation_id":p.operation,"utterance_id":p.id}));
     }
-    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+    #[cfg(any(
+        test,
+        all(any(windows, target_os = "macos"), feature = "audio-hardware")
+    ))]
     pub(crate) fn end(&mut self, sink: &dyn super::AudioPlaybackSink) {
         if self.ending {
             return;
@@ -526,7 +550,10 @@ impl Attachment {
             .push(json!({"type":"end","request_id":request,"operation_id":target}));
         self.operation = None;
     }
-    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+    #[cfg(any(
+        test,
+        all(any(windows, target_os = "macos"), feature = "audio-hardware")
+    ))]
     fn current_target(&self) -> EndTarget {
         if let Some(op) = &self.operation {
             EndTarget::Operation(op.clone())
@@ -538,7 +565,7 @@ impl Attachment {
             EndTarget::Idle
         }
     }
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn take_unsettled_end(&mut self) -> Option<String> {
         match self.end_target.take() {
             Some(EndTarget::Operation(operation)) if self.ending => Some(operation),
@@ -546,7 +573,10 @@ impl Attachment {
         }
     }
 
-    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+    #[cfg(any(
+        test,
+        all(any(windows, target_os = "macos"), feature = "audio-hardware")
+    ))]
     pub(crate) fn settle_reconnected_end(
         &mut self,
         sink: &dyn super::AudioPlaybackSink,
@@ -583,16 +613,16 @@ impl Attachment {
         self.assigned_start_operation = None;
         self.ending = false;
     }
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn pending_identity(&self) -> Option<(String, u32)> {
         self.pending.as_ref().map(|p| (p.operation.clone(), p.id))
     }
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn outgoing_front(&self) -> Option<&Value> {
         self.outgoing.first()
     }
 
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn acknowledge_write(&mut self) {
         self.outgoing.remove(0);
     }
@@ -604,7 +634,10 @@ impl Attachment {
             Some(self.outgoing.remove(0))
         }
     }
-    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+    #[cfg(any(
+        test,
+        all(any(windows, target_os = "macos"), feature = "audio-hardware")
+    ))]
     pub(crate) fn retire_queued(&mut self, operation: &str, id: u32) {
         let end = self.outgoing.iter().any(|m| {
             m["operation_id"] == operation
@@ -830,7 +863,10 @@ impl Framed {
             retirement: None,
         }
     }
-    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+    #[cfg(any(
+        test,
+        all(any(windows, target_os = "macos"), feature = "audio-hardware")
+    ))]
     pub(crate) fn from_owned_stream(
         stream: tokio::net::TcpStream,
         retirement: crate::supervisor::RioLaunchRetirement,
@@ -839,11 +875,11 @@ impl Framed {
         framed.retirement = Some(retirement);
         framed
     }
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn retirement(&self) -> Option<crate::supervisor::RioLaunchRetirement> {
         self.retirement.clone()
     }
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn is_retired(&self) -> bool {
         self.retirement
             .as_ref()
@@ -912,7 +948,7 @@ impl Framed {
         let line = std::mem::take(incoming);
         serde_json::from_slice(&line).map_err(std::io::Error::other)
     }
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) async fn writable(&self) -> std::io::Result<()> {
         tokio::select! {
             biased;
@@ -921,7 +957,7 @@ impl Framed {
         }
     }
 
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) async fn read_or_write_ready(&mut self) -> std::io::Result<Option<Value>> {
         tokio::select! {
             biased;
@@ -931,7 +967,7 @@ impl Framed {
         }
     }
 
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn try_write(&self, bytes: &[u8]) -> std::io::Result<usize> {
         let write = || self.writer.try_write(bytes);
         match &self.retirement {
@@ -994,7 +1030,7 @@ mod transport_tests {
         }
         let mut child = Child(
             Command::new(executable)
-                .args(["-provider", "deterministic", "-listen", "127.0.0.1:0"])
+                .args(["-isolated", "-listen", "127.0.0.1:0"])
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap(),
@@ -1185,7 +1221,7 @@ mod transport_tests {
         }
         let mut child = Child(
             Command::new(executable)
-                .args(["-provider", "deterministic", "-listen", "127.0.0.1:0"])
+                .args(["-isolated", "-listen", "127.0.0.1:0"])
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap(),
@@ -1307,7 +1343,10 @@ mod transport_tests {
     }
 }
 
-#[cfg(any(test, all(windows, feature = "audio-hardware")))]
+#[cfg(any(
+    test,
+    all(any(windows, target_os = "macos"), feature = "audio-hardware")
+))]
 #[derive(Clone, Debug)]
 pub(crate) struct DeviceDrain {
     pub generation: u64,
@@ -1321,7 +1360,7 @@ struct Output {
     operation: String,
     id: u32,
     owner: u64,
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     route: Option<u64>,
     interruption_route: Option<u64>,
     next_sample: usize,
@@ -1359,7 +1398,7 @@ impl Attachment {
                 operation: operation.into(),
                 id,
                 owner,
-                #[cfg(all(windows, feature = "audio-hardware"))]
+                #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
                 route: sink
                     .route()
                     .filter(|route| route.healthy)
@@ -1416,23 +1455,23 @@ impl Attachment {
         o.done = true;
         true
     }
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn settle_retiring_output(&mut self, sink: &dyn super::AudioPlaybackSink) {
         if self.output.as_ref().is_some_and(|output| output.retiring) {
             self.retire_output(sink);
         }
     }
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn has_output(&self) -> bool {
         self.output.is_some()
     }
 
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn interrupt_output(&mut self, sink: &dyn super::AudioPlaybackSink) {
         self.retire_output(sink);
     }
 
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn drain_ticket(&self) -> Option<(DeviceDrain, u64)> {
         let output = self.output.as_ref()?;
         if output.done && !output.retiring {
@@ -1541,7 +1580,10 @@ impl Attachment {
             )
     }
 
-    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+    #[cfg(any(
+        test,
+        all(any(windows, target_os = "macos"), feature = "audio-hardware")
+    ))]
     pub(crate) fn complete_drain(
         &mut self,
         sink: &dyn super::AudioPlaybackSink,
@@ -1759,7 +1801,10 @@ impl Attachment {
         };
         match kind {
             "reply" => {
-                #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+                #[cfg(any(
+                    test,
+                    all(any(windows, target_os = "macos"), feature = "audio-hardware")
+                ))]
                 self.promote_end_target_from_reply(message);
                 let request = number("request_id")?;
                 let ok = message["result"].as_str().ok_or("missing result")? == "ok";
@@ -1771,7 +1816,10 @@ impl Attachment {
                         return Ok(());
                     }
                 }
-                #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+                #[cfg(any(
+                    test,
+                    all(any(windows, target_os = "macos"), feature = "audio-hardware")
+                ))]
                 if self.start_request == Some(request) {
                     self.assigned_start_operation = if ok {
                         message["operation_id"].as_str().map(str::to_string)

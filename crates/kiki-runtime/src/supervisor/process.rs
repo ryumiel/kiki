@@ -397,14 +397,21 @@ impl ProcessManager {
         &self,
         preferences: &RioPreferences,
     ) -> Result<(), RuntimeError> {
-        #[cfg(all(windows, feature = "audio-hardware"))]
+        #[cfg(target_os = "macos")]
         {
-            self.require_supervised_integration_rio()?;
-            if self.integration_rio_path.get() == Some(&IntegrationRioPath::Foreground) {
-                return self.start_configured_foreground(RioForegroundMode::Dcs, preferences);
-            }
+            self.start_configured_foreground(RioForegroundMode::Dcs, preferences)
         }
-        self.start_rio_locked(Some(preferences))
+        #[cfg(not(target_os = "macos"))]
+        {
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            {
+                self.require_supervised_integration_rio()?;
+                if self.integration_rio_path.get() == Some(&IntegrationRioPath::Foreground) {
+                    return self.start_configured_foreground(RioForegroundMode::Dcs, preferences);
+                }
+            }
+            self.start_rio_locked(Some(preferences))
+        }
     }
 
     fn start_rio_locked(&self, preferences: Option<&RioPreferences>) -> Result<(), RuntimeError> {

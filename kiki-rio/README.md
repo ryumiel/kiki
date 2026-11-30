@@ -6,9 +6,9 @@ can add an explicit LAN listener. Omit `-provider` to use the CLI's deterministi
 verification provider. It needs no credentials and returns fixed PCM for each
 completed General Conversation input. Select a live provider explicitly.
 Use the configured DCS route for Core flight observations and actions.
-TypeScript v2 in `../rio/` remains the default
-product service. See the [TypeScript provider setup](../rio/README.md) for its
-defaults.
+Integration voice uses Go v3 on [Windows](#windows-integration-foreground-selection)
+and [macOS](#macos-integration-foreground-selection). See the
+[TypeScript provider setup](../rio/README.md) for legacy Rio deployments.
 
 ## Build and run
 
@@ -81,6 +81,15 @@ The foreground route looks for `kiki-rio.exe` beside Integration, then for
 `KIKI_RIO_SUPERVISOR=v3` to select the foreground route directly.
 The iPhone's [TCP v2 host setup](../docs/ipc/remote-client.md) is independent
 of this setting.
+
+### macOS Integration foreground selection
+
+Integration Start and Restart use the supervisor-owned Go DCS route. The
+supervisor looks for `kiki-rio` beside Integration, then for
+`kiki-rio/kiki-rio` in the development checkout. PTT and audio use the
+supervisor-verified v3 connection. A missing executable, failed launch, or
+failed connection leaves that route unavailable until it can recover over v3.
+Provider setup begins on explicit conversation Start.
 
 ### Check macOS foreground socket ownership
 

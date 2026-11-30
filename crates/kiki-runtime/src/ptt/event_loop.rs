@@ -2,27 +2,28 @@
 //! capture, speech recognition, bridge streaming, and intent dispatch.
 
 pub(super) mod context;
-#[cfg(all(windows, feature = "audio-hardware"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 mod direct;
 mod feedback;
-#[cfg(all(feature = "audio-hardware", windows))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 mod local_start;
 mod press;
 mod release;
 mod session;
 mod tasks;
-#[cfg(all(windows, feature = "audio-hardware"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 pub(crate) use context::resolve_committed_press;
 #[cfg(all(test, windows, feature = "audio-hardware"))]
 pub(crate) use context::resolve_press_context_from_model;
-#[cfg(all(windows, feature = "audio-hardware"))]
+#[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
+pub(crate) use direct::DirectTestControls;
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 pub(crate) use direct::{run_selected_desktop_ptt_event_loop, DirectDesktopInput, QualifiedDrain};
 #[cfg(all(test, windows, feature = "audio-hardware"))]
 pub(crate) use direct::{
-    DirectLifecycleCommand as DirectTestCommand, DirectTestControls, DirectTestPlayback,
-    LocalCancelTestControls,
+    DirectLifecycleCommand as DirectTestCommand, DirectTestPlayback, LocalCancelTestControls,
 };
-#[cfg(all(windows, feature = "audio-hardware"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 pub(crate) use local_start::LocalStartRecognizer;
 #[cfg(all(test, windows, feature = "audio-hardware"))]
 pub(crate) use tasks::PartialBarrier;

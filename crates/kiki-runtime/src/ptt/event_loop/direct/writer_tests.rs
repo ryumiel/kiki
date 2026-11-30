@@ -90,7 +90,7 @@ impl WriterFixture {
                 partial: None,
                 test_write_limit: None,
                 closed: false,
-                sink: Arc::new(crate::audio::MixerHandle::new(writer)),
+                sink: Arc::new(crate::audio::MixerHandle::new(writer)).estimated_sink(),
                 operation_floor: 0,
                 held_grant: None,
                 first_status_operation: Some(Some(OPERATION.into())),
@@ -366,7 +366,7 @@ async fn writer_preserves_a_busy_radio_prefix_and_closes_only_on_withdrawal() {
     for withdraw in [false, true] {
         let mut fixture = WriterFixture::connect().await;
         let mut world = WorldModel::default();
-        world.update_from_vaicom(&crate::ptt::event_loop::jester_radio_snapshot(1));
+        world.update_from_vaicom(&crate::ptt::event_loop::test_support::jester_radio_snapshot(1));
         let radio = world
             .committed_radio_reader()
             .get(RadioTxSlot::Tx1)

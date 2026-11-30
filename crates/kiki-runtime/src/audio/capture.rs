@@ -140,7 +140,7 @@ fn pcm16(sample: f64) -> i16 {
 
 /// Converts a single tagged microphone press without substituting samples for
 /// the sinc filter's pending output.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) struct TaggedAudioResampler {
     converter: AudioResampler,
     pending: Vec<f32>,
@@ -148,7 +148,7 @@ pub(crate) struct TaggedAudioResampler {
     emitted: usize,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl TaggedAudioResampler {
     pub(crate) fn new(rate: u32, channels: u16) -> Option<Self> {
         if rate == 0 || channels == 0 {
@@ -618,7 +618,7 @@ struct LegacyCutoff {
 }
 
 impl LegacyCutoff {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn request(&self) -> oneshot::Receiver<()> {
         let (done, receiver) = oneshot::channel();
         let mut pending = self.pending.lock();
@@ -999,7 +999,7 @@ mod tagged_producer_tests {
 impl AudioCapture {
     /// Install before the native stream is acquired. The receiver is owned by
     /// the direct input owner; callback and drain never wait on it.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     pub(crate) fn install_direct_input(
         &self,
     ) -> Option<(
@@ -1022,7 +1022,7 @@ impl AudioCapture {
 
     /// Request a selected local capture cutoff after lowering PTT. The drain
     /// resolves it only after older sends finish and the generation switches.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn request_local_cutoff(&self) -> Option<oneshot::Receiver<()>> {
         let direct = self.direct_input.lock();
         if self.stream.lock().is_none() {
@@ -1035,14 +1035,14 @@ impl AudioCapture {
         Some(result)
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn offer_tagged_local_audio(&self, samples: &[i16]) -> bool {
         samples
             .chunks(CHUNK_SAMPLES_16K)
             .all(|chunk| self.chunk_tx_16k.try_send(chunk.to_vec()).is_ok())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn local_audio_queue_is_empty(&self) -> bool {
         self.chunk_tx_16k.capacity() == self.chunk_tx_16k.max_capacity()
     }

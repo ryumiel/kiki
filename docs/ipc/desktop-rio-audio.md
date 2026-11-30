@@ -2,7 +2,11 @@
 
 ## Purpose
 
-Kiki Desktop streams PTT-gated audio from the pilot's microphone to Rio for voice recognition. Each steady-state PTT session begins with a `ptt_start` JSON frame that carries channel context (radio, frequency, recipient) sourced from the `WorldModel`; subsequent binary audio frames reuse that session context on the Rio side.
+macOS Integration uses the [Rio v3 voice protocol](rio-voice-v3.md) for its
+supervisor-verified connection. The legacy WebSocket protocol below serves
+the [remaining TypeScript deployments](../arch/rio-boundary.md#deployment-and-resource-matrix).
+
+On the legacy route, Kiki Desktop streams PTT-gated audio from the pilot's microphone to Rio for voice recognition. Each steady-state PTT session begins with a `ptt_start` JSON frame that carries channel context (radio, frequency, recipient) sourced from the `WorldModel`; subsequent binary audio frames reuse that session context on the Rio side.
 
 The same audio WebSocket is also used by the runtime fallback sender when local Vosk recognition
 fails or is unavailable. That fallback path sends metadata first, then the same binary
@@ -225,7 +229,7 @@ matched-route capture and the observations above are still needed.
 Rio now forwards accepted PCM through the optional media surface of its selected provider
 adapter. `ConversationSession` owns first-press/release handling, a bounded held-PTT deadline,
 and interruption requests; the provider adapter owns wire response creation and cancellation.
-Kiki Integration voice retains the fallback/SystemAgent routing.
+On this legacy route, Integration voice retains the fallback/SystemAgent routing.
 Channel metadata remains bound to the PTT session. Rio captures the latest
 synchronized cockpit baseline at nonempty release, then installs the captured
 instructions before provider input commit and response creation. A long hold

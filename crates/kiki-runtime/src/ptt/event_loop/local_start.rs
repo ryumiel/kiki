@@ -5,14 +5,14 @@ use kiki_speech::{
 const PHRASE: &str = "start conversation";
 const GRAMMAR: &str = r#"["start conversation","[unk]"]"#;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[derive(Clone)]
 pub(crate) struct LocalStartRecognizer {
     backend: std::sync::Arc<dyn RecognizerBackend>,
     minimum: f32,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl LocalStartRecognizer {
     pub(crate) fn share(
         backend: Box<dyn RecognizerBackend>,
@@ -30,10 +30,10 @@ impl LocalStartRecognizer {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 struct SharedBackend(std::sync::Arc<dyn RecognizerBackend>);
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[async_trait::async_trait]
 impl RecognizerBackend for SharedBackend {
     async fn start_session(

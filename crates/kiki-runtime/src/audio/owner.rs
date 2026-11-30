@@ -50,14 +50,14 @@ pub(super) enum OwnerState {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(super) struct OwnerTable {
     words: [AtomicU64; OWNER_CAPACITY],
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     estimated_complete: [AtomicU64; OWNER_CAPACITY],
     progress: AtomicU64,
     queued: AtomicU64,
     route_healthy: AtomicBool,
     #[cfg(windows)]
     checkpoint_route_invalid: AtomicBool,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     playback_volume_epoch: AtomicU64,
     route_id: u64,
     route_origin: Instant,
@@ -115,13 +115,14 @@ impl OwnerTable {
         self.checkpoint_route_invalid.store(true, Ordering::Release);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn estimated_route_healthy(&self) -> bool {
         self.check_route_at(self.elapsed_ns())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn set_playback_muted(&self, muted: bool) {
+        #[cfg(windows)]
         if muted {
             self.invalidate_checkpoint_route();
         }
@@ -134,7 +135,7 @@ impl OwnerTable {
                 });
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn eligible_playback_epoch(&self) -> Option<u64> {
         let epoch = self.playback_volume_epoch.load(Ordering::Acquire);
         (epoch & 1 == 0).then_some(epoch)
@@ -143,14 +144,14 @@ impl OwnerTable {
     pub fn new() -> Self {
         Self {
             words: std::array::from_fn(|_| AtomicU64::new(0)),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             estimated_complete: std::array::from_fn(|_| AtomicU64::new(0)),
             progress: AtomicU64::new(0),
             queued: AtomicU64::new(0),
             route_healthy: AtomicBool::new(true),
             #[cfg(windows)]
             checkpoint_route_invalid: AtomicBool::new(false),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             playback_volume_epoch: AtomicU64::new(0),
             route_origin: Instant::now(),
             last_callback_ns: AtomicU64::new(0),
@@ -285,21 +286,21 @@ impl OwnerTable {
         self.transition(owner, SEALED, DRAINED, true)
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn publish_estimated_completion(&self, owner: Owner) {
         if self.state(owner) == Some(OwnerState::Drained) && self.estimated_route_healthy() {
             self.estimated_complete[owner.slot].store(owner.epoch, Ordering::Release);
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn invalidate_estimated_completions(&self) {
         for completion in &self.estimated_complete {
             completion.store(0, Ordering::Release);
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn has_estimated_completion(&self, owner: Owner) -> bool {
         self.estimated_complete[owner.slot].load(Ordering::Acquire) == owner.epoch
             && self.state(owner) == Some(OwnerState::Drained)

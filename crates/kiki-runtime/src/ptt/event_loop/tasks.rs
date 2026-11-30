@@ -27,13 +27,13 @@ enum BackpressureMonitorSignal {
 
 pub(super) struct PartialPublication {
     pub(super) open: Option<Arc<Mutex<bool>>>,
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(super) epoch: Option<(Arc<crate::audio::capture::direct_input::Epochs>, u64)>,
-    #[cfg(all(test, windows, feature = "audio-hardware"))]
+    #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(super) before_partial: Option<PartialBarrier>,
 }
 
-#[cfg(all(test, windows, feature = "audio-hardware"))]
+#[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
 pub(crate) struct PartialBarrier {
     pub(crate) entered: tokio::sync::oneshot::Sender<String>,
     pub(crate) resume: tokio::sync::oneshot::Receiver<()>,
@@ -46,7 +46,7 @@ impl PartialPublication {
         if open.as_ref().is_some_and(|open| !**open) {
             return false;
         }
-        #[cfg(all(windows, feature = "audio-hardware"))]
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
         if let Some((epochs, id)) = &self.epoch {
             return epochs
                 .with_write_permit(&[*id], |retired| (!retired).then(emit))
@@ -66,13 +66,13 @@ pub(super) fn spawn_partials_task(
     session_id: String,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        #[cfg(all(test, windows, feature = "audio-hardware"))]
+        #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
         let mut publication = publication;
         let mut partial_rx = speech_handle.subscribe_partials();
         while let Ok(()) = partial_rx.changed().await {
             let text_opt = partial_rx.borrow().clone();
             if let Some(text) = text_opt {
-                #[cfg(all(test, windows, feature = "audio-hardware"))]
+                #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
                 let handled = if let Some(barrier) = publication.before_partial.take() {
                     let _ = barrier.entered.send(text.clone());
                     let _ = barrier.resume.await;
@@ -94,7 +94,7 @@ pub(super) fn spawn_partials_task(
                         text,
                     });
                 });
-                #[cfg(all(test, windows, feature = "audio-hardware"))]
+                #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
                 if let Some(handled) = handled {
                     let _ = handled.send(sent);
                 }
