@@ -180,23 +180,30 @@ func TestCommandRejectsUnknownProviderAndNonLoopback(t *testing.T) {
 	}
 }
 func TestCommandDCSRejectsUnsupportedProviderBeforeLookup(t *testing.T) {
-	for _, args := range [][]string{{"-dcs"}, {"-provider", "grok", "-dcs"}} {
-		if err := runTest(context.Background(), args, io.Discard, io.Discard, func(key string) string {
-			t.Fatalf("unsupported DCS launch looked up %s", key)
-			return ""
-		}, nil, nil); err == nil || !strings.Contains(err.Error(), "-provider openai") {
-			t.Fatalf("unsupported DCS launch returned %v", err)
-		}
+	if err := runTest(context.Background(), []string{"-dcs"}, io.Discard, io.Discard, func(key string) string {
+		t.Fatalf("unsupported DCS launch looked up %s", key)
+		return ""
+	}, nil, nil); err == nil || !strings.Contains(err.Error(), "-provider openai or -provider grok") {
+		t.Fatalf("unsupported DCS launch returned %v", err)
 	}
 }
 
 func TestCommandConfiguredDCSKeepsItsVoiceMode(t *testing.T) {
+	for _, provider := range []string{"openai", "grok"} {
+		t.Run(provider, func(t *testing.T) {
+			testCommandConfiguredDCSMode(t, provider)
+		})
+	}
+}
+
+func testCommandConfiguredDCSMode(t *testing.T, provider string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	output := make(launchAnnouncement, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- runTest(ctx, []string{"-provider", "openai", "-dcs"}, output, io.Discard, func(key string) string {
+		done <- runTest(ctx, []string{"-provider", provider, "-dcs"}, output, io.Discard, func(key string) string {
 			return map[string]string{
 				"RIO_CODEX_AUTH_PATH": "synthetic-auth-path",
 				"CORE_WS_URL":         "ws://127.0.0.1:1",
