@@ -417,19 +417,30 @@ describe("deployment composition", () => {
     const detached = new Promise<void>((resolve) => {
       detach = resolve;
     });
+    let resumeObservation!: () => void;
+    const observationResumed = new Promise<void>((resolve) => {
+      resumeObservation = resolve;
+    });
+    let delayObservation = false;
     invoke.mockImplementation(
       async (command: string, args?: { request: NativeOwnedEffectRequest }) => {
         if (command === "get_bootstrap")
           return { ...bootstrap, config_path: "/test/config/frontend.json" };
         if (command === "get_frontend_selection") return { last_view: null };
-        if (command === "read_native_state") return snapshot;
+        if (command === "read_native_state") {
+          if (delayObservation) await observationResumed;
+          return snapshot;
+        }
         if (command === "client_owned_effect")
           return args?.request.action === "reserve"
             ? { token: "v3-press" }
             : null;
         if (command === "client_connect") {
           await detached;
-          if (outcome !== "detached") throw new Error("Invalid Rio Host");
+          if (outcome !== "detached") {
+            delayObservation = outcome === "held on failure";
+            throw new Error("Invalid Rio Host");
+          }
           snapshot = {
             ...active,
             operation_active: false,
@@ -443,6 +454,7 @@ describe("deployment composition", () => {
     render(<App />);
     const ptt = await screen.findByRole("button", { name: "PTT" });
     await waitFor(() => expect(ptt).toBeEnabled());
+    ptt.focus();
     fireEvent.keyDown(ptt, { key: " " });
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
@@ -451,6 +463,11 @@ describe("deployment composition", () => {
     );
     const form = screen.getByLabelText("Rio Host").closest("form");
     if (!form) throw new Error("Missing Rio Host form");
+    expect(
+      fireEvent.mouseDown(
+        screen.getByRole("button", { name: "Connect / Recover" }),
+      ),
+    ).toBe(false);
     fireEvent.submit(form);
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("client_connect", {
@@ -478,7 +495,10 @@ describe("deployment composition", () => {
       );
       if (outcome === "held on failure") {
         expect(cleanups()).toHaveLength(0);
+        expect(ptt).toBeEnabled();
+        expect(ptt).toHaveFocus();
         fireEvent.keyUp(ptt, { key: " " });
+        resumeObservation();
       }
       await waitFor(() =>
         expect(cleanups()).toEqual([
@@ -492,6 +512,77 @@ describe("deployment composition", () => {
     expect(invoke.mock.calls.some(([name]) => name === "client_end")).toBe(
       false,
     );
+  });
+
+  it("releases a rejected v3 Start after a failed Connect", async () => {
+    const idle = {
+      ...client,
+      endpoint: "tcp+v3://127.0.0.1:7202",
+      service_ready: true,
+      authorized: true,
+      provider_ready: true,
+      input_ready: true,
+      output_ready: true,
+      conversation_mode: "general",
+      core_applicable: false,
+      operation_active: false,
+    };
+    let rejectStart!: (cause: Error) => void;
+    const starting = new Promise<never>((_, reject) => {
+      rejectStart = reject;
+    });
+    let rejectConnect!: (cause: Error) => void;
+    const connecting = new Promise<never>((_, reject) => {
+      rejectConnect = reject;
+    });
+    invoke.mockImplementation(
+      async (command: string, args?: { request: NativeOwnedEffectRequest }) => {
+        if (command === "get_bootstrap")
+          return { ...bootstrap, config_path: "/test/config/frontend.json" };
+        if (command === "get_frontend_selection") return { last_view: null };
+        if (command === "read_native_state") return idle;
+        if (command === "client_connect") return connecting;
+        if (command === "client_owned_effect") {
+          switch (args?.request.action) {
+            case "reserve":
+              return { token: "v3-start" };
+            case "begin":
+              return starting;
+            case "cleanup":
+              return null;
+          }
+        }
+        throw new Error(`unexpected command: ${command}`);
+      },
+    );
+    render(<App />);
+    const start = await screen.findByRole("button", { name: "Start" });
+    await waitFor(() => expect(start).toBeEnabled());
+    fireEvent.click(start);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
+        request: { action: "begin", token: "v3-start" },
+      }),
+    );
+    const form = screen.getByLabelText("Rio Host").closest("form");
+    if (!form) throw new Error("Missing Rio Host form");
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_connect", {
+        endpoint: idle.endpoint,
+      }),
+    );
+    await act(async () => rejectStart(new Error("Rio declined Start")));
+    expect(invoke).not.toHaveBeenCalledWith("client_owned_effect", {
+      request: { action: "cleanup", token: "v3-start" },
+    });
+    await act(async () => rejectConnect(new Error("Invalid Rio Host")));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Start" })).toBeEnabled(),
+    );
+    expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
+      request: { action: "cleanup", token: "v3-start" },
+    });
   });
 
   it("keeps a pending Connect and its failure across remount after a visible cleanup failure", async () => {

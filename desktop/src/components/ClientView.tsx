@@ -197,7 +197,7 @@ export function ClientView({
   const mounted = useRef(true);
   const startIntent = useRef<VoiceIntent | null>(null);
   const pressIntent = useRef<VoiceIntent | null>(null);
-  const detachingV3 = useRef<{ released: VoiceIntent | null } | null>(null);
+  const detachingV3 = useRef<Set<VoiceIntent> | null>(null);
   const attachedV3 = useRef(false);
   if (client) {
     attachedV3.current =
@@ -248,7 +248,7 @@ export function ClientView({
       }
       const held = pressIntent.current;
       if (held && (gesture === undefined || held.gesture === gesture))
-        transition.released = held;
+        transition.add(held);
     },
     [cancelIntent],
   );
@@ -296,7 +296,9 @@ export function ClientView({
       })
       .catch((cause) => {
         if (slot.current !== intent) return;
-        void cancelIntent(kind);
+        const transition = detachingV3.current;
+        if (transition) transition.add(intent);
+        else void cancelIntent(kind);
         if (
           mounted.current &&
           commandId.current === current &&
@@ -437,7 +439,7 @@ export function ClientView({
         commandId.current++;
         setError(null);
         const detach = attachedV3.current;
-        const transition = detach ? { released: null } : null;
+        const transition = detach ? new Set<VoiceIntent>() : null;
         detachingV3.current = transition;
         void onConnect(endpoint ?? client?.endpoint ?? "", async () => {
           if (detach) return;
@@ -448,11 +450,13 @@ export function ClientView({
           if (connected) {
             forgetIntent("press");
             forgetIntent("start");
-          } else if (
-            transition.released &&
-            transition.released === pressIntent.current
-          ) {
-            void cancelIntent("press");
+          } else {
+            for (const [kind, intent] of [
+              ["press", pressIntent.current],
+              ["start", startIntent.current],
+            ] as const) {
+              if (intent && transition.has(intent)) void cancelIntent(kind);
+            }
           }
         });
       }}

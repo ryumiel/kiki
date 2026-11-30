@@ -158,7 +158,7 @@ export function ConversationView({
                 aria-label="PTT"
                 // Ionic forwards dynamic ARIA attributes from string props.
                 aria-pressed={transmitting ? "true" : "false"}
-                disabled={!canTalk && !(connecting && preservePttOnConnect)}
+                disabled={!canTalk && !preservePttOnConnect}
                 onPointerDown={(e) => {
                   if (canTalk) onPress(`pointer:${e.pointerId}`);
                 }}
