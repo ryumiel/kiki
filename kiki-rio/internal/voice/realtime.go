@@ -790,6 +790,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	var token uint64
 	var response string
 	var isFollowup bool
+	var endAssistantItems map[string]struct{}
 	var settlement realtimeDCSSettlement
 	seenCalls := make(map[string]struct{})
 	seenResponses := make(map[string]struct{})
@@ -930,6 +931,9 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				}
 			}
 			token, response = expected, id
+			if create.endTool {
+				endAssistantItems = make(map[string]struct{})
+			}
 			fact = providerFact{kind: factCreated, token: token, response: response}
 		case "response.output_item.added", "response.output_item.done":
 			id := h.ResponseID
@@ -1025,6 +1029,11 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				break
 			}
 			if create.endTool && h.Type == "response.done" && decodeEndConversationTerminal(raw, &fact) {
+				// A function cannot reclaim an ID already observed as assistant media.
+				if _, reused := endAssistantItems[fact.item]; reused ||
+					(fact.item != "" && len(endAssistantItems) == maxRealtimeResponses) {
+					continue
+				}
 				break
 			}
 			lateAudio := dcs && settlement.terminal
@@ -1120,6 +1129,14 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			fact = providerFact{kind: factInvalid, token: origin}
 		default:
 			continue
+		}
+		if create.endTool && len(endAssistantItems) < maxRealtimeResponses {
+			switch fact.kind {
+			case factAssistantItem:
+				endAssistantItems[fact.item] = struct{}{}
+			case factPCM, factPartDone:
+				endAssistantItems[fact.part.item] = struct{}{}
+			}
 		}
 		if fact.kind != 0 && !emit(fact) {
 			return ctx.Err()

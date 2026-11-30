@@ -86,6 +86,7 @@ func decodeEndConversationTerminal(raw []byte, f *providerFact) bool {
 		return false
 	}
 	f.kind = factEndConversation
+	f.item = event.Response.Output[callIndex].ID
 	f.part = part
 	if cancelled {
 		f.kind, f.cancelled = factTerminal, true
@@ -104,14 +105,14 @@ func endConversationIdentityIsUnambiguous(raw []byte, expected string) bool {
 		return false
 	}
 	if topID, present := event["response_id"]; present {
-		var address string
-		if json.Unmarshal(topID, &address) != nil || address != id {
+		var address *string
+		if json.Unmarshal(topID, &address) != nil || (address != nil && *address != id) {
 			return false
 		}
 	}
 	var items []json.RawMessage
 	if json.Unmarshal(response["output"], &items) != nil {
-		return false
+		return true // The ordinary media decoder handles malformed output.
 	}
 	for _, item := range items {
 		fields, ok := uniqueEndFields(item, "id", "type", "status", "name", "call_id", "arguments", "role", "content")
@@ -121,7 +122,7 @@ func endConversationIdentityIsUnambiguous(raw []byte, expected string) bool {
 		if content, present := fields["content"]; present {
 			var parts []json.RawMessage
 			if json.Unmarshal(content, &parts) != nil {
-				return false
+				continue
 			}
 			for _, part := range parts {
 				if _, ok := uniqueEndFields(part, "type"); !ok {
@@ -138,8 +139,12 @@ func endConversationIdentityIsUnambiguous(raw []byte, expected string) bool {
 // the decoded response and item identities.
 func uniqueEndFields(raw []byte, names ...string) (map[string]json.RawMessage, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
-	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
+	start, err := decoder.Token()
+	if err != nil {
 		return nil, false
+	}
+	if start != json.Delim('{') {
+		return nil, true // A non-object has no duplicate fields.
 	}
 	fields := make(map[string]json.RawMessage, len(names))
 	for decoder.More() {

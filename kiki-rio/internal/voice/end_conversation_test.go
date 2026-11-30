@@ -178,6 +178,14 @@ func testPersonalSetupVoiceEnd(t *testing.T, streamedAudio bool, terminal func(s
 	oldToken := sendTX4(first, 4)
 	f.provider(responseCreated("first", oldToken))
 	p.reply(5)
+	rejectConflictingEnd := func(assistantID string) {
+		t.Helper()
+		end := endConversationResponse("first")
+		end["response"].(object)["output"].([]object)[0]["id"] = assistantID
+		f.provider(end)
+		f.wsBarrier()
+		heartbeat(p)
+	}
 	if streamedAudio {
 		for _, ambiguous := range ambiguousEndTerminals(t, "first") {
 			if err := f.wire.Write(f.ctx, websocket.MessageText, ambiguous.raw); err != nil {
@@ -185,6 +193,8 @@ func testPersonalSetupVoiceEnd(t *testing.T, streamedAudio bool, terminal func(s
 			}
 		}
 		f.wsBarrier()
+		f.provider(assistantItem("first", "announced-assistant"))
+		rejectConflictingEnd("announced-assistant")
 	}
 	heartbeat(p)
 	readStreamedAudio := func(op any, response string) any {
@@ -201,6 +211,7 @@ func testPersonalSetupVoiceEnd(t *testing.T, streamedAudio bool, terminal func(s
 	var firstOutput any
 	if streamedAudio {
 		firstOutput = readStreamedAudio(first, "first")
+		rejectConflictingEnd("assistant-first")
 	}
 	end := terminal("first")
 	f.provider(end)
@@ -261,6 +272,28 @@ func testPersonalSetupVoiceEnd(t *testing.T, streamedAudio bool, terminal func(s
 	f.expectClosed()
 	heartbeat(p)
 	f.expectCounts(2, 2, 2)
+}
+
+func TestVoiceEndRouteKeepsUnambiguousMediaFailure(t *testing.T) {
+	f := newSetupFixture(t, setupFixtureOptions{})
+	p := realPeer(t, f.ln)
+	readyPeer(p, nil)
+	p.send(object{"type": "start", "request_id": 3})
+	f.watch(f.peers)
+	f.expectEffectiveUpdate(nil)
+	f.confirm(nil)
+	op := p.reply(3)["operation_id"]
+	p.status(op, false, false)
+	pcm := testPCM(12, 7)
+	sendTurn(p, op, 4, 1, pcm)
+	f.provider(responseCreated("reply", f.create(pcm)))
+	p.reply(5)
+	f.provider(object{"type": "response.done", "response": object{"id": "reply", "status": "completed"}})
+	status := p.read("status")
+	if status["operation_id"] != nil || status["reason"] != "provider_lost" {
+		t.Fatalf("expected the ordinary media failure transition: %v", status)
+	}
+	heartbeat(p)
 }
 
 func TestRetiredVoiceEndUsesConfirmedHistoryItem(t *testing.T) {
