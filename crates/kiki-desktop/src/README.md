@@ -178,10 +178,11 @@ mkdir -p target
 xcrun --sdk iphonesimulator swiftc -D KIKI_MEDIA_TESTS \
   -target arm64-apple-ios26.0-simulator \
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
-  crates/kiki-desktop/ios/DeviceMedia.swift crates/kiki-desktop/ios/MediaTests.swift \
+  crates/kiki-desktop/ios/{DeviceMedia,ProtectedRio,MediaTests}.swift \
   -o target/kiki-ios-media-tests
 xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests"
 xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests" ingress-gates
+xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests" preparation-authority
 xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests" shared-graph
 for scenario in positive gap overlap timestamp rate frames format capacity late; do
   xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests" "$scenario"
@@ -230,7 +231,7 @@ PY
 xcrun --sdk iphonesimulator swiftc -D KIKI_MEDIA_TESTS \
   -D KIKI_RUST_FINALIZATION_TESTS -target arm64-apple-ios26.0-simulator \
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
-  crates/kiki-desktop/ios/DeviceMedia.swift crates/kiki-desktop/ios/MediaTests.swift \
+  crates/kiki-desktop/ios/{DeviceMedia,ProtectedRio,MediaTests}.swift \
   "$KIKI_FINALIZATION_PROOF/libkiki_media_finalization_proof.a" \
   -o "$KIKI_FINALIZATION_PROOF/finalization-tests"
 xcrun simctl spawn booted "$KIKI_FINALIZATION_PROOF/finalization-tests" rust-finalization

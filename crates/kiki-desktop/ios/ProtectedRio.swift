@@ -70,7 +70,11 @@ func rioPairingPrompt(_ context: UnsafeMutableRawPointer, _ reply: @escaping Rio
 
 @_cdecl("kiki_rio_observe_activity")
 func rioObserveActivity(_ notify: @escaping @convention(c) (Bool) -> Void) {
-    for name in [UIApplication.didEnterBackgroundNotification, UIScene.didEnterBackgroundNotification] {
+    let inactive: [Notification.Name] = [
+        UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+        UIScene.willDeactivateNotification, UIScene.didEnterBackgroundNotification,
+    ]
+    for name in inactive {
         NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in notify(false) }
     }
     for name in [UIApplication.didBecomeActiveNotification, UIScene.didActivateNotification] {

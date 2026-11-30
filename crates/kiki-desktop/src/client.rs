@@ -346,18 +346,17 @@ impl ClientState {
         std::fs::create_dir_all(parent)
             .map_err(|_| denied("Cannot create endpoint configuration directory"))?;
         #[cfg(target_os = "ios")]
-        let persist_before_connect = !matches!(selected, Endpoint::ProtectedV3(..));
-        #[cfg(any(windows, target_os = "macos"))]
-        let persist_before_connect = true;
-        // The protected connector remembers an address only after authentication.
-        if persist_before_connect {
+        let protected = matches!(selected, Endpoint::ProtectedV3(..));
+        let persist_endpoint = || {
             let pending = path.with_extension("pending");
             std::fs::write(&pending, selected.label())
                 .and_then(|()| std::fs::rename(&pending, path))
                 .map_err(|_| {
                     denied("Cannot save endpoint configuration; check application storage")
-                })?;
-        }
+                })
+        };
+        #[cfg(any(windows, target_os = "macos"))]
+        persist_endpoint()?;
         if let Some(old) = &owner {
             #[cfg(any(windows, target_os = "macos"))]
             if let Some(selected) = recovery.and_then(|expected| expected.attachment.as_ref()) {
@@ -375,6 +374,12 @@ impl ClientState {
                 ));
             }
         }
+        // A protected worker can still save its address while retirement waits
+        // for authentication to finish. Save the legacy choice after that join.
+        #[cfg(target_os = "ios")]
+        if !protected {
+            persist_endpoint()?;
+        }
         let fresh = Self::with_inventory(
             selected.label(),
             crate::native_media::available_devices(true),
@@ -388,12 +393,14 @@ impl ClientState {
             }
             snapshot.input_ready = false;
             snapshot.output_ready = false;
-            snapshot.recovery = if persist_before_connect {
-                "Connecting; grant microphone and local network access if requested"
-            } else {
+            let recovery = "Connecting; grant microphone and local network access if requested";
+            #[cfg(target_os = "ios")]
+            let recovery = if protected {
                 "Connecting to protected Rio; allow Local Network access if requested"
-            }
-            .into();
+            } else {
+                recovery
+            };
+            snapshot.recovery = recovery.into();
         }
         let snapshot = Arc::clone(&fresh.inner);
         snapshot.set_target(self.target_id(&selected));
@@ -1452,6 +1459,27 @@ mod tests {
         for peer in joins {
             peer.join().unwrap();
         }
+    }
+
+    #[cfg(target_os = "ios")]
+    #[test]
+    fn legacy_connect_saves_endpoint_after_retiring_protected_worker() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("rio-endpoint.txt");
+        let protected = "tls+v3://127.0.0.1:7202";
+        let state = ClientState::ready_fixture(protected.into(), false);
+        let retired_path = path.clone();
+        let old = ClientTransport::protected_retiring_for_test(state.inner.clone(), move || {
+            // Model the final successful authentication write before the worker exits.
+            std::fs::write(retired_path, protected).unwrap();
+        });
+        *state.transport.lock() = Some(Arc::new(old));
+
+        let legacy = "tcp://127.0.0.1:1";
+        let selected = state.connect(legacy, &path, None).unwrap();
+        state.transport.lock().as_ref().unwrap().retire();
+        assert_eq!(selected.endpoint, legacy);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), legacy);
     }
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]

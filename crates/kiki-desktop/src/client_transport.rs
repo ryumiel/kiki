@@ -313,6 +313,30 @@ impl ClientTransport {
             owned: Arc::new(Mutex::new(OwnedEffects::default())),
         }
     }
+    #[cfg(all(test, target_os = "ios"))]
+    pub(crate) fn protected_retiring_for_test(
+        snapshot: Arc<SnapshotSource>,
+        finish_authentication: impl FnOnce() + Send + 'static,
+    ) -> Self {
+        let mut transport = Self::finished_for_test(snapshot);
+        assert!(transport.join.get_mut().take().unwrap().join().unwrap());
+        transport.v3 = true;
+        transport.stopped.store(false, Ordering::Release);
+        let running = transport.stopped.clone();
+        *transport.join.get_mut() = Some(thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !running.load(Ordering::Acquire) && Instant::now() < deadline {
+                thread::sleep(TICK);
+            }
+            assert!(
+                running.load(Ordering::Acquire),
+                "test worker was not retired"
+            );
+            finish_authentication();
+            true
+        }));
+        transport
+    }
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn test_set_endpoint(&self, endpoint: &str) {
         update_snapshot(&self.snapshot, |s| s.endpoint = endpoint.into());

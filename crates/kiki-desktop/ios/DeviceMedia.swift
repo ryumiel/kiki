@@ -2354,29 +2354,55 @@ func runRustFinalizationRegression() {
 }
 #endif
 
+private enum TestForegroundActivity {
+    static var generation = 0
+    static var active = false
+
+    static func changed(_ active: Bool) {
+        if self.active != active { generation += 1 }
+        self.active = active
+    }
+}
+
 func runPreparationAuthorityRegression() {
-    let media = DeviceOwner(token: 929, rate: 24000, frame: 480, inputCap: 480000,
+    rioObserveActivity { TestForegroundActivity.changed($0) }
+    let notifications = NotificationCenter.default
+    let transitions: [(Notification.Name, Notification.Name)] = [
+        (UIApplication.didEnterBackgroundNotification, UIApplication.didBecomeActiveNotification),
+        (UIApplication.willResignActiveNotification, UIApplication.didBecomeActiveNotification),
+        (UIScene.willDeactivateNotification, UIScene.didActivateNotification),
+    ]
+    notifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    for (offset, transition) in transitions.enumerated() {
+        let (deactivate, activate) = transition
+        assertRetiredPreparation(token: UInt64(929 + 2 * offset)) {
+            notifications.post(name: deactivate, object: nil)
+            notifications.post(name: activate, object: nil)
+        }
+    }
+    print("PASS: queued stale media preparation cannot reach native audio setup after background or inactive-only re-entry")
+}
+
+private func assertRetiredPreparation(token: UInt64, cycleActivity: () -> Void) {
+    let media = DeviceOwner(token: token, rate: 24000, frame: 480, inputCap: 480000,
                             outputCap: 48000, rangeCap: 256)
-    var foreground = 1
-    let originatingForeground = foreground
+    let originatingForeground = TestForegroundActivity.generation
     var queued: (() -> Void)?
     var preparationCount = 0
     media.reachedPreparationForTest = { preparationCount += 1 }
-    media.prepare(authorized: { foreground == originatingForeground }, schedule: { queued = $0 })
+    media.prepare(authorized: { TestForegroundActivity.generation == originatingForeground }, schedule: { queued = $0 })
     precondition(queued != nil && preparationCount == 0)
-    foreground = 2
-    foreground = 3
+    cycleActivity()
     queued?()
     precondition(preparationCount == 0 && media.fault && !media.ready && media.observers.isEmpty)
 
-    let successor = DeviceOwner(token: 930, rate: 24000, frame: 480, inputCap: 480000,
+    let successor = DeviceOwner(token: token + 1, rate: 24000, frame: 480, inputCap: 480000,
                                 outputCap: 48000, rangeCap: 256)
-    let currentForeground = foreground
+    let currentForeground = TestForegroundActivity.generation
     successor.reachedPreparationForTest = { preparationCount += 1 }
-    successor.prepare(authorized: { foreground == currentForeground }, schedule: { queued = $0 })
+    successor.prepare(authorized: { TestForegroundActivity.generation == currentForeground }, schedule: { queued = $0 })
     queued?()
     precondition(preparationCount == 1 && !successor.fault && !successor.ready)
-    print("PASS: queued stale media preparation cannot reach native audio setup after foreground re-entry")
 }
 
 func runActivationPreparationRegression() {
