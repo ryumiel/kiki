@@ -30,24 +30,22 @@ describe("AppPaths resolution", () => {
     expect(paths.runtime).toBe(path.join(customRoot, "runtime"));
   });
 
-  it("Tier 2: KIKI_DEV=1 walks up to find package.json and uses .kiki-dev", () => {
+  it("Tier 2: KIKI_DEV=1 uses per-checkout data beside the installed root", () => {
     delete process.env.KIKI_DATA_DIR;
     process.env.KIKI_DEV = "1";
 
     const paths = resolveAppPaths();
 
     expect(paths.mode).toBe("dev");
-    expect(paths.root).toContain(".kiki-dev");
-    // Should find repo root by walking up from __dirname
-    expect(fs.existsSync(path.join(paths.root, "..", "package.json"))).toBe(
-      true,
-    );
+    expect(path.basename(path.dirname(paths.root))).toBe("kiki-dev");
+    expect(path.basename(paths.root)).toMatch(/^[0-9a-f]{16}$/);
   });
 
   it("Tier 3: Fallback to platform-specific installed root (Windows)", () => {
     delete process.env.KIKI_DATA_DIR;
     delete process.env.KIKI_DEV;
 
+    process.env.APPDATA = path.join(os.tmpdir(), "app-data");
     // Mock Windows platform
     const originalPlatform = process.platform;
     Object.defineProperty(process, "platform", { value: "win32" });
@@ -55,9 +53,7 @@ describe("AppPaths resolution", () => {
     const paths = resolveAppPaths();
 
     expect(paths.mode).toBe("installed");
-    if (process.env.APPDATA) {
-      expect(paths.root).toBe(path.join(process.env.APPDATA, "Kiki"));
-    }
+    expect(paths.root).toBe(path.join(process.env.APPDATA, "Kiki"));
 
     // Restore platform
     Object.defineProperty(process, "platform", { value: originalPlatform });

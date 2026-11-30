@@ -16,21 +16,43 @@ export interface AppPaths {
 }
 
 export function resolveAppPaths(): AppPaths {
-  const customRoot = process.env.KIKI_DATA_DIR?.trim();
-  if (customRoot) {
-    return fromRoot(customRoot, "custom");
+  const customRoot = process.env.KIKI_DATA_DIR;
+  if (customRoot?.trim()) {
+    return fromRoot(path.resolve(customRoot), "custom");
   }
 
   if (process.env.KIKI_DEV === "1") {
     const repoRoot = findRepoRoot(__dirname);
-    if (repoRoot) {
-      const devRoot = path.join(repoRoot, ".kiki-dev");
-      return fromRoot(devRoot, "dev");
+    if (!repoRoot) {
+      throw new Error("KIKI_DEV requires a checkout");
     }
+    const name =
+      process.platform === "win32"
+        ? repoRoot.replaceAll("\\", "/").toLowerCase()
+        : repoRoot;
+    const checkout = checkoutFingerprint(name);
+    const root = path.join(
+      path.dirname(getInstalledRoot()),
+      "kiki-dev",
+      checkout,
+    );
+    return {
+      ...fromRoot(root, "dev"),
+      dcsBackups: path.join(repoRoot, ".kiki-dev", "dcs-backups"),
+    };
   }
 
   const installedRoot = getInstalledRoot();
   return fromRoot(installedRoot, "installed");
+}
+
+// Match kiki_core::paths so standalone and managed Rio agree on the dev root.
+function checkoutFingerprint(name: string): string {
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of Buffer.from(name, "utf8")) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+  }
+  return hash.toString(16).padStart(16, "0");
 }
 
 export function ensureDirs(paths: AppPaths): void {
@@ -92,8 +114,7 @@ function findRepoRoot(startDir: string): string | null {
   let current = startDir;
 
   while (true) {
-    const packageJsonPath = path.join(current, "package.json");
-    if (fs.existsSync(packageJsonPath)) {
+    if (fs.existsSync(path.join(current, "Cargo.toml"))) {
       return current;
     }
 
@@ -107,12 +128,20 @@ function findRepoRoot(startDir: string): string | null {
 
 function getInstalledRoot(): string {
   if (process.platform === "win32") {
-    const appData = process.env.APPDATA || ".";
+    const appData = process.env.APPDATA;
+    if (!appData?.trim() || !path.isAbsolute(appData)) {
+      throw new Error(
+        "Unable to resolve an absolute Windows app data directory",
+      );
+    }
     return path.join(appData, "Kiki");
   }
 
-  const xdgDataHome = process.env.XDG_DATA_HOME?.trim();
-  if (xdgDataHome) {
+  const xdgDataHome = process.env.XDG_DATA_HOME;
+  if (xdgDataHome?.trim()) {
+    if (!path.isAbsolute(xdgDataHome)) {
+      throw new Error("XDG_DATA_HOME must be an absolute directory");
+    }
     return path.join(xdgDataHome, "kiki");
   }
 

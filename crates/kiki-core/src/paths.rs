@@ -10,9 +10,16 @@ pub enum AppMode {
     Custom(PathBuf),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsApp {
+    Frontend,
+    Integration,
+}
+
 #[derive(Clone, Debug)]
 pub struct AppPaths {
     pub root: PathBuf,
+    pub frontend_settings_root: PathBuf,
     pub config: PathBuf,
     pub logs: PathBuf,
     pub dcs_backups: PathBuf,
@@ -29,29 +36,47 @@ impl AppPaths {
     }
 
     fn resolve_from_exe(exe_path: &Path) -> io::Result<Self> {
-        if let Ok(custom_root) = std::env::var("KIKI_DATA_DIR") {
-            if !custom_root.trim().is_empty() {
-                let root = PathBuf::from(custom_root);
-                return Ok(Self::from_root(root.clone(), AppMode::Custom(root)));
-            }
-        }
+        let mut paths = if let Some(root) = nonempty_path("KIKI_DATA_DIR") {
+            let root = std::path::absolute(root)?;
+            Self::from_root(root.clone(), AppMode::Custom(root))
+        } else if let Some(repo) = development_checkout(exe_path)? {
+            let mut paths = Self::from_root(development_root(&repo)?, AppMode::Dev);
+            let checkout_data = repo.join(".kiki-dev");
+            paths.dcs_backups = checkout_data.join("dcs-backups");
+            paths.dcs_patcher = checkout_data.join("dcs-patcher");
+            paths
+        } else {
+            Self::from_root(installed_root()?, AppMode::Installed)
+        };
 
-        if std::env::var("KIKI_DEV").as_deref() == Ok("1") {
-            if let Some(repo_root) = find_repo_root_from(exe_path) {
-                let root = repo_root.join(".kiki-dev");
-                return Ok(Self::from_root(root, AppMode::Dev));
-            }
+        paths.protected_settings_root(SettingsApp::Integration)?;
+        if let Some(logs) = Self::log_directory_override() {
+            paths.logs = logs;
         }
-
-        if is_target_build_path(exe_path) {
-            if let Some(repo_root) = find_repo_root_from(exe_path) {
-                let root = repo_root.join(".kiki-dev");
-                return Ok(Self::from_root(root, AppMode::Dev));
-            }
+        if let Some(sessions) = nonempty_path("KIKI_SESSION_DIR") {
+            paths.sessions = sessions;
         }
+        Ok(paths)
+    }
 
-        let root = installed_root()?;
-        Ok(Self::from_root(root, AppMode::Installed))
+    /// Return the base directory supplied to the app's guarded storage owner.
+    /// The owner validates the namespace and chooses its files and lock.
+    pub fn protected_settings_root(&self, app: SettingsApp) -> io::Result<&Path> {
+        let root = match app {
+            SettingsApp::Frontend => &self.frontend_settings_root,
+            SettingsApp::Integration => &self.root,
+        };
+        if !root.is_absolute() || root.file_name().is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "protected settings require an absolute application directory",
+            ));
+        }
+        Ok(root)
+    }
+
+    pub fn log_directory_override() -> Option<PathBuf> {
+        nonempty_path("KIKI_LOG_DIR")
     }
 
     pub fn ensure_dirs(&self) -> io::Result<()> {
@@ -83,7 +108,10 @@ impl AppPaths {
     }
 
     fn from_root(root: PathBuf, mode: AppMode) -> Self {
+        let mut frontend_name = root.file_name().unwrap_or_default().to_os_string();
+        frontend_name.push("-frontend");
         Self {
+            frontend_settings_root: root.with_file_name(frontend_name),
             config: root.join("config"),
             logs: root.join("logs"),
             dcs_backups: root.join("dcs-backups"),
@@ -94,6 +122,50 @@ impl AppPaths {
             mode,
         }
     }
+}
+
+fn nonempty_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .filter(|value| !value.to_string_lossy().trim().is_empty())
+        .map(PathBuf::from)
+}
+
+fn development_checkout(exe_path: &Path) -> io::Result<Option<PathBuf>> {
+    if std::env::var("KIKI_DEV").as_deref() == Ok("1") {
+        return find_repo_root_from(exe_path)
+            .or_else(|| {
+                std::env::current_dir()
+                    .ok()
+                    .and_then(|cwd| find_repo_root_from(&cwd))
+            })
+            .map(Some)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "KIKI_DEV requires a checkout")
+            });
+    }
+    Ok(is_target_build_path(exe_path)
+        .then(|| find_repo_root_from(exe_path))
+        .flatten())
+}
+
+fn development_root(checkout: &Path) -> io::Result<PathBuf> {
+    let checkout = std::path::absolute(checkout)?;
+    let name = checkout.to_string_lossy();
+    #[cfg(windows)]
+    let name = name.replace('\\', "/").to_lowercase();
+    Ok(installed_root()?
+        .with_file_name("kiki-dev")
+        .join(fnv1a_64_hex(&name)))
+}
+
+/// A stable fingerprint for path names, independent of the process hash seed.
+pub fn fnv1a_64_hex(input: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in input.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
 }
 
 pub fn find_repo_root_from(start: &Path) -> Option<PathBuf> {
@@ -156,38 +228,23 @@ pub fn resolve_intent_definitions_dir() -> PathBuf {
 
 fn installed_root() -> io::Result<PathBuf> {
     #[cfg(windows)]
-    {
-        let app_data = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
-        Ok(PathBuf::from(app_data).join("Kiki"))
-    }
-
+    let root = nonempty_path("APPDATA").map(|base| base.join("Kiki"));
     #[cfg(unix)]
-    {
-        if let Ok(xdg_data_home) = std::env::var("XDG_DATA_HOME") {
-            if !xdg_data_home.trim().is_empty() {
-                return Ok(PathBuf::from(xdg_data_home).join("kiki"));
-            }
-        }
+    let root = nonempty_path("XDG_DATA_HOME")
+        .map(|base| base.join("kiki"))
+        .or_else(|| nonempty_path("HOME").map(|base| base.join(".local/share/kiki")));
 
-        if let Ok(home) = std::env::var("HOME") {
-            if !home.trim().is_empty() {
-                return Ok(PathBuf::from(home)
-                    .join(".local")
-                    .join("share")
-                    .join("kiki"));
-            }
-        }
-
-        Err(io::Error::new(
+    root.filter(|path| path.is_absolute()).ok_or_else(|| {
+        io::Error::new(
             io::ErrorKind::NotFound,
-            "Unable to resolve installed data directory: HOME is not set",
-        ))
-    }
+            "unable to resolve an absolute per-user application directory",
+        )
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AppMode, AppPaths};
+    use super::{development_root, AppMode, AppPaths, SettingsApp};
     use serial_test::serial;
     use std::env;
     use std::path::PathBuf;
@@ -276,9 +333,31 @@ mod tests {
         std::fs::write(&exe, "fixture executable").expect("fixture executable should be written");
 
         let resolved = AppPaths::resolve_from_exe(&exe).expect("resolve should work");
-        assert!(resolved.root.ends_with(".kiki-dev"));
-        assert_eq!(resolved.root, repo.path().join(".kiki-dev"));
+        assert_eq!(resolved.root, development_root(repo.path()).unwrap());
         assert_eq!(resolved.mode, AppMode::Dev);
+        let _installed_mode = EnvGuard::remove("KIKI_DEV");
+        let installed = AppPaths::resolve_from_exe(&repo.path().join("installed.exe")).unwrap();
+        for app in [SettingsApp::Frontend, SettingsApp::Integration] {
+            let development = resolved.protected_settings_root(app).unwrap();
+            assert!(development.is_absolute());
+            assert_ne!(development, installed.protected_settings_root(app).unwrap());
+        }
+        assert_ne!(
+            resolved.integration_admin_endpoint(),
+            installed.integration_admin_endpoint()
+        );
+        assert_ne!(
+            resolved
+                .protected_settings_root(SettingsApp::Frontend)
+                .unwrap(),
+            resolved
+                .protected_settings_root(SettingsApp::Integration)
+                .unwrap()
+        );
+        assert_eq!(
+            resolved.dcs_backups,
+            repo.path().join(".kiki-dev/dcs-backups")
+        );
     }
 
     #[test]
@@ -323,7 +402,49 @@ mod tests {
 
         let resolved = AppPaths::resolve_from_exe(&fake_exe).expect("resolve should work");
         assert_eq!(resolved.mode, AppMode::Dev);
-        assert_eq!(resolved.root, repo_root.join(".kiki-dev"));
+        assert_eq!(resolved.root, development_root(&repo_root).unwrap());
+    }
+
+    #[test]
+    #[serial]
+    fn output_overrides_are_independent_of_the_protected_namespace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("integration");
+        let logs = tmp.path().join("logs");
+        let sessions = tmp.path().join("sessions");
+        let _custom = EnvGuard::set("KIKI_DATA_DIR", root.to_str().unwrap());
+        let _logs = EnvGuard::set("KIKI_LOG_DIR", logs.to_str().unwrap());
+        let _sessions = EnvGuard::set("KIKI_SESSION_DIR", sessions.to_str().unwrap());
+
+        let original = AppPaths::resolve().unwrap();
+        assert_eq!(original.logs, logs);
+        assert_eq!(original.sessions, sessions);
+        assert_eq!(original.runtime, root.join("runtime"));
+        assert_eq!(original.dcs_backups, root.join("dcs-backups"));
+
+        for (variable, change_logs) in [("KIKI_LOG_DIR", true), ("KIKI_SESSION_DIR", false)] {
+            let replacement = tmp.path().join(variable);
+            let _override = EnvGuard::set(variable, replacement.to_str().unwrap());
+            let reopened = AppPaths::resolve().unwrap();
+            assert_eq!(
+                reopened.logs,
+                if change_logs { &replacement } else { &logs }.as_path()
+            );
+            assert_eq!(
+                reopened.sessions,
+                if change_logs { &sessions } else { &replacement }.as_path()
+            );
+            for app in [SettingsApp::Frontend, SettingsApp::Integration] {
+                assert_eq!(
+                    reopened.protected_settings_root(app).unwrap(),
+                    original.protected_settings_root(app).unwrap()
+                );
+            }
+            assert_eq!(
+                reopened.integration_admin_endpoint(),
+                original.integration_admin_endpoint()
+            );
+        }
     }
 
     #[test]

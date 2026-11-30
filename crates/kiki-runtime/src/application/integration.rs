@@ -405,6 +405,7 @@ pub(crate) mod windows_tests {
         let root = temp.path().join("Kiki");
         let paths = AppPaths {
             config: root.join("config"),
+            frontend_settings_root: root.join("frontend"),
             logs: root.join("logs"),
             dcs_backups: root.join("dcs-backups"),
             dcs_patcher: root.join("dcs-patcher"),
@@ -2550,12 +2551,175 @@ pub(crate) mod windows_tests {
         assert!(host.retire().await);
     }
 
+    #[tokio::test]
+    async fn output_placement_child() {
+        let Some(label) = std::env::var_os("KIKI_OUTPUT_PLACEMENT_TEST") else {
+            return;
+        };
+        use crate::configuration::ConfigurationUpdate;
+        use kiki_core::{
+            configuration_storage::ExclusiveConfigurationRoot, frontend_preferences::decode,
+            logging::EventLogger, paths::SettingsApp,
+        };
+
+        let paths = AppPaths::resolve().unwrap();
+        if identity::inspect_identity(&paths)
+            .unwrap()
+            .observed_target
+            .is_none()
+        {
+            identity::run_stopped_identity_action(
+                &paths,
+                identity::IdentityAction::InitializeLegacy,
+            )
+            .unwrap();
+        }
+        kiki_core::logging::init_logging();
+        log::info!("integration output placement probe");
+        let logger = EventLogger::new(Some(paths.sessions.clone()));
+        logger.record_error("fixture session event");
+
+        let frontend_root = paths
+            .protected_settings_root(SettingsApp::Frontend)
+            .unwrap();
+        let storage = ExclusiveConfigurationRoot::frontend_preferences(frontend_root).unwrap();
+        let mut preferences = decode(storage.read().unwrap().as_deref()).unwrap();
+        let label = label.into_string().unwrap();
+        if let Some(saved) = preferences.input_device {
+            assert_eq!(saved, label);
+        } else {
+            preferences.input_device = Some(label.clone());
+            storage
+                .replace(&serde_json::to_vec(&preferences).unwrap())
+                .unwrap();
+        }
+
+        let IntegrationAdmission::Primary(host) =
+            IntegrationHost::admit(&paths, || Box::pin(async { false }))
+                .await
+                .unwrap()
+        else {
+            panic!("expected primary");
+        };
+        let snapshot = host
+            .configuration
+            .read(ConfigurationResource::RuntimeEnvironment)
+            .unwrap();
+        let ConfigurationDocument::RuntimeEnvironment(mut values) = snapshot.document else {
+            panic!("expected Integration environment settings");
+        };
+        let key = "core.http-port";
+        let expected_port = if label == "installed" {
+            "17321"
+        } else {
+            "17322"
+        };
+        if paths.env_file().is_file() {
+            assert_eq!(
+                values.get(key).and_then(|value| value.as_deref()),
+                Some(expected_port)
+            );
+        } else {
+            values.insert(key.into(), Some(expected_port.into()));
+            let commit = host.configuration.update(ConfigurationUpdate {
+                resource: snapshot.resource,
+                expected_revision: snapshot.revision,
+                document: ConfigurationDocument::RuntimeEnvironment(values),
+            });
+            assert_eq!(commit.status, "committed");
+        }
+        let (target, client) = connect_lifecycle(&paths).await.unwrap();
+        client.unwrap().close().await.unwrap();
+        println!("output-placement-target={target}");
+        assert!(host.retire().await);
+    }
+
+    #[test]
+    fn integration_keeps_live_admin_identity_when_output_paths_move() {
+        use std::{fs, path::Path};
+
+        let profile = crate::configuration::test_fixture::storage_test_directory();
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let output = tempfile::tempdir_in(&workspace).unwrap();
+        let development_exe = std::env::current_exe().unwrap();
+        let installed_exe = output.path().join("installed.exe");
+        if fs::hard_link(&development_exe, &installed_exe).is_err() {
+            fs::copy(&development_exe, &installed_exe).unwrap();
+        }
+        let run = |exe: &Path, label: &str, log_name: &str, session_name: &str| {
+            let logs = output.path().join(log_name);
+            let sessions = output.path().join(session_name);
+            let file_count = |dir: &Path| fs::read_dir(dir).map_or(0, |files| files.count());
+            let previous_logs = file_count(&logs);
+            let previous_sessions = file_count(&sessions);
+            let mut command = std::process::Command::new(exe);
+            command.env_clear();
+            for name in ["SystemRoot", "SystemDrive", "WINDIR", "PATH"] {
+                if let Some(value) = std::env::var_os(name) {
+                    command.env(name, value);
+                }
+            }
+            command
+                .current_dir(&workspace)
+                .args([
+                    "--exact",
+                    "application::integration::windows_tests::output_placement_child",
+                    "--nocapture",
+                ])
+                .env("KIKI_OUTPUT_PLACEMENT_TEST", label)
+                .env("KIKI_LOG_DIR", &logs)
+                .env("KIKI_SESSION_DIR", &sessions)
+                .env("APPDATA", profile.path())
+                .env("LOCALAPPDATA", profile.path())
+                .env("USERPROFILE", profile.path())
+                .env("TEMP", output.path())
+                .env("TMP", output.path());
+            if label == "development" {
+                command.env("KIKI_DEV", "1");
+            }
+            let result = command.output().unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success(),
+                "{label} ({log_name}, {session_name}): {stdout}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(file_count(&logs), previous_logs + 1);
+            assert_eq!(file_count(&sessions), previous_sessions + 1);
+            stdout
+                .lines()
+                .find_map(|line| line.strip_prefix("output-placement-target="))
+                .unwrap()
+                .to_owned()
+        };
+
+        let installed = run(&installed_exe, "installed", "log-a", "session-a");
+        let development = run(&development_exe, "development", "dev-log", "dev-session");
+        assert_ne!(installed, development);
+        assert_eq!(
+            installed,
+            run(&installed_exe, "installed", "log-b", "session-a")
+        );
+        assert_eq!(
+            installed,
+            run(&installed_exe, "installed", "log-b", "session-b")
+        );
+        assert!(profile
+            .path()
+            .join("Kiki/config/integration-target.json")
+            .is_file());
+        let root = profile.path().join("Kiki");
+        assert!(!root.join("logs").exists());
+        assert!(!root.join("sessions").exists());
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn lifecycle_discovery_distinguishes_absence_from_retiring_custody() {
         let temp = crate::configuration::test_fixture::storage_test_directory();
         let root = temp.path().join("Kiki");
         let paths = AppPaths {
             config: root.join("config"),
+            frontend_settings_root: root.join("frontend"),
             logs: root.join("logs"),
             dcs_backups: root.join("dcs-backups"),
             dcs_patcher: root.join("dcs-patcher"),
@@ -2621,6 +2785,7 @@ pub(crate) mod windows_tests {
         let root = temp.path().join("Kiki");
         let paths = AppPaths {
             config: root.join("config"),
+            frontend_settings_root: root.join("frontend"),
             logs: root.join("logs"),
             dcs_backups: root.join("backups"),
             dcs_patcher: root.join("patcher"),
@@ -2903,6 +3068,7 @@ pub(crate) mod windows_tests {
             let root = temp.path().join("Kiki");
             let paths = AppPaths {
                 config: root.join("config"),
+                frontend_settings_root: root.join("frontend"),
                 logs: root.join("logs"),
                 dcs_backups: root.join("dcs-backups"),
                 dcs_patcher: root.join("dcs-patcher"),
@@ -3044,6 +3210,7 @@ pub(crate) mod windows_tests {
         let root = temp.path().join("Kiki");
         let paths = AppPaths {
             config: root.join("config"),
+            frontend_settings_root: root.join("frontend"),
             logs: root.join("logs"),
             dcs_backups: root.join("dcs-backups"),
             dcs_patcher: root.join("dcs-patcher"),
@@ -3132,6 +3299,7 @@ mod tests {
     fn paths_at(root: std::path::PathBuf) -> AppPaths {
         AppPaths {
             config: root.join("config"),
+            frontend_settings_root: root.join("frontend"),
             logs: root.join("logs"),
             dcs_backups: root.join("dcs-backups"),
             dcs_patcher: root.join("dcs-patcher"),

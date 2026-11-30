@@ -1,7 +1,7 @@
 use kiki_core::{
-    configuration_storage::ExclusiveConfigurationRoot,
+    configuration_storage::{ExclusiveConfigurationRoot, FrontendPreferenceStorage, StorageError},
     frontend_preferences::{decode, Preferences, View},
-    paths::AppPaths,
+    paths::{AppPaths, SettingsApp},
 };
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -138,8 +138,19 @@ impl FrontendPreferences {
     }
 
     fn read_preferences(paths: &AppPaths) -> Option<Preferences> {
-        let bytes = ExclusiveConfigurationRoot::read_frontend_preferences(&paths.root).ok()??;
+        let bytes = ExclusiveConfigurationRoot::read_frontend_preferences(
+            paths.protected_settings_root(SettingsApp::Frontend).ok()?,
+        )
+        .ok()??;
         decode(Some(&bytes)).ok()
+    }
+
+    fn storage(&self) -> Result<FrontendPreferenceStorage, StorageError> {
+        let root = self
+            .paths
+            .protected_settings_root(SettingsApp::Frontend)
+            .map_err(StorageError::Io)?;
+        ExclusiveConfigurationRoot::frontend_preferences(root)
     }
 
     fn initial_devices(preferences: Option<Preferences>) -> InitialPreferences {
@@ -163,7 +174,8 @@ impl FrontendPreferences {
         if matches!(view, View::Observation) {
             current.settings_session = None;
         }
-        let storage = ExclusiveConfigurationRoot::frontend_preferences(&self.paths.root)
+        let storage = self
+            .storage()
             .map_err(|_| "Frontend preferences could not be saved")?;
         let bytes = storage
             .read()
@@ -186,8 +198,7 @@ impl FrontendPreferences {
     ) -> Result<(), &'static str> {
         let _current = self.current.lock();
         let unavailable = "Frontend preferences could not be saved";
-        let storage = ExclusiveConfigurationRoot::frontend_preferences(&self.paths.root)
-            .map_err(|_| unavailable)?;
+        let storage = self.storage().map_err(|_| unavailable)?;
         let bytes = storage.read().map_err(|_| unavailable)?;
         let mut preferences = decode(bytes.as_deref())?;
         let device = if input {
@@ -262,8 +273,9 @@ impl FrontendPreferences {
         let target = kiki_runtime::application::integration::local_target(&self.paths)
             .map_err(|_| "Local Integration target is unavailable")?;
         let unavailable = |_| "Local Integration target is unavailable";
-        let storage = ExclusiveConfigurationRoot::frontend_preferences(&self.paths.root)
-            .map_err(unavailable)?;
+        let storage = self
+            .storage()
+            .map_err(|_| "Frontend preferences could not be saved")?;
         let bytes = storage.read().map_err(unavailable)?;
         let mut preferences = decode(bytes.as_deref())?;
         let confirmed = kiki_runtime::application::integration::local_target(&self.paths)
@@ -495,9 +507,10 @@ mod tests {
             .prefix(".k549prefs")
             .tempdir_in(std::env::var_os("HOME").unwrap())
             .unwrap();
-        let root = directory.path().to_owned();
+        let root = directory.path().join("i");
         let paths = AppPaths {
             config: root.join("config"),
+            frontend_settings_root: directory.path().join("f"),
             logs: root.join("logs"),
             dcs_backups: root.join("dcs-backups"),
             dcs_patcher: root.join("dcs-patcher"),
@@ -589,7 +602,7 @@ mod tests {
         assert_eq!(stale["type"], "error");
         assert_eq!(stale["code"], "target_mismatch");
         assert!(integration.retire().await);
-        let file = paths.config.join("frontend.json");
+        let file = paths.frontend_settings_root.join("config/frontend.json");
         let malformed = br#"{"format_version":1,"format_version":2}"#;
         std::fs::write(&file, malformed).unwrap();
         assert!(preferences.select(current).is_err());

@@ -383,7 +383,7 @@ fn run_product_with_runtime(
     };
     let integration_setup = integration.clone();
     let _runtime_context = runtime.enter();
-    let bootstrap = BootstrapState::fixed(role, &paths);
+    let bootstrap = BootstrapState::fixed(role, &paths)?;
     let client_endpoint = client::endpoint(&paths.root);
     let frontend_setup = frontend.clone();
     #[cfg(windows)]
