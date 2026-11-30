@@ -6,7 +6,8 @@
 
 This contract governs both clients as they migrate. The standalone service
 accepts General Conversation, explicitly configured DCS with OpenAI or Grok,
-and Fallon Training on loopback.
+and Fallon Training on loopback. A protected deterministic General profile
+can also accept [explicitly enabled LAN connections](rio-local-lifecycle.md#manage-protected-lan-access).
 The provider setup and verification scope are documented for
 [Grok Realtime Voice](../../kiki-rio/README.md#grok-realtime-voice) and the
 [OpenAI personal route](../../kiki-rio/README.md#openai-personal-route).

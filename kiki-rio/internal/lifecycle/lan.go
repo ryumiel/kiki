@@ -38,6 +38,7 @@ type lanAccess struct {
 	localError chan error
 	done       chan struct{}
 	closeOnce  sync.Once
+	forwarders sync.WaitGroup
 
 	// The service lock owns the active and retiring ingress state.
 	active   *lanIngress
@@ -66,9 +67,15 @@ func (s *service) startLAN(local net.Listener, listen func(string, string) (net.
 			s.startIngress(raw, address)
 		}
 	}
+	lan.startLocal()
 	s.mu.Unlock()
-	go lan.forward(local, lan.done, func(err error) { lan.localError <- err })
 	return lan, nil
+}
+
+func (l *lanAccess) startLocal() {
+	l.forwarders.Go(func() {
+		l.forward(l.Listener, l.done, func(err error) { l.localError <- err })
+	})
 }
 
 func (l *lanAccess) forward(listener net.Listener, stopped <-chan struct{}, ended func(error)) {
@@ -110,6 +117,9 @@ func (l *lanAccess) Close() error {
 		l.service.lan = nil
 		l.service.mu.Unlock()
 		err = l.Listener.Close()
+		// Only wait for listener forwarding here. The voice owner
+		// retires the current attachment after Close returns.
+		l.forwarders.Wait()
 	})
 	return err
 }
@@ -126,7 +136,7 @@ func (s *service) startIngress(raw net.Listener, address string) {
 		})
 	})
 	lan.active = ingress
-	go func() {
+	lan.forwarders.Go(func() {
 		defer close(ingress.finished)
 		lan.forward(ingress.listener, ingress.done, func(error) {
 			s.mu.Lock()
@@ -135,7 +145,7 @@ func (s *service) startIngress(raw net.Listener, address string) {
 				lan.stopIngress()
 			}
 		})
-	}()
+	})
 }
 
 func (l *lanAccess) stopIngress() {

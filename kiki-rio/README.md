@@ -1,7 +1,8 @@
 # Kiki Rio
 
-The standalone Go v3 service listens on a loopback IP and accepts one active
-client. Omit `-provider` to use the CLI's deterministic development and
+The standalone Go v3 service accepts one active client and listens on loopback
+by default. The [protected deterministic profile](#protected-deterministic-rio)
+can add an explicit LAN listener. Omit `-provider` to use the CLI's deterministic development and
 verification provider. It needs no credentials and returns fixed PCM for each
 completed General Conversation input. Select a live provider explicitly.
 Use the configured DCS route for Core flight observations and actions.

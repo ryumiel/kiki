@@ -278,4 +278,9 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 	if frame := read(reader, "output_audio"); frame["operation_id"] != op || frame["pcm_base64"] == "" {
 		t.Fatal("protected LAN voice did not deliver PCM to the resumed operation")
 	}
+	checkLAN("landisable", "", "disabled")
+	stop()
+	stop = start()
+	defer stop()
+	checkLAN("lanstatus", "", "disabled")
 }

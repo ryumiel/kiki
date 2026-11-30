@@ -83,3 +83,80 @@ func TestLANRetirementWaitsForUnregisteredAccept(t *testing.T) {
 		t.Fatalf("retired worker left its transport open: %v", err)
 	}
 }
+
+func TestFullServiceCloseWaitsForBothForwarders(t *testing.T) {
+	t.Run("local", func(t *testing.T) { assertFullServiceClose(t, false) })
+	t.Run("LAN", func(t *testing.T) { assertFullServiceClose(t, true) })
+}
+
+func assertFullServiceClose(t *testing.T, lanLast bool) {
+	t.Helper()
+	fixture := func() (*acceptedLANFixture, net.Conn) {
+		t.Helper()
+		host, remote := net.Pipe()
+		t.Cleanup(func() { _ = host.Close(); _ = remote.Close() })
+		raw := &acceptedLANFixture{conn: host, accepting: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{})}
+		t.Cleanup(func() {
+			select {
+			case <-raw.release:
+			default:
+				close(raw.release)
+			}
+		})
+		return raw, remote
+	}
+	rawLocal, localPeer := fixture()
+	rawLAN, lanPeer := fixture()
+	svc := &service{host: &pairing.Host{}, state: "ready", instance: "fixture"}
+	lan := &lanAccess{
+		Listener: svc.host.Protect(rawLocal, svc.withPairing), service: svc,
+		accepted: make(chan net.Conn), localError: make(chan error, 1), done: make(chan struct{}),
+	}
+	svc.lan = lan
+	lan.startLocal()
+	svc.startIngress(rawLAN, "192.168.77.2:17323")
+
+	wait := func(done <-chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatalf("missing %s", what)
+		}
+	}
+	wait(rawLocal.accepting, "local accept")
+	wait(rawLAN.accepting, "LAN accept")
+	for _, conn := range []net.Conn{localPeer, lanPeer} {
+		if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- lan.Close() }()
+	wait(rawLocal.closed, "local listener close")
+	wait(rawLAN.closed, "LAN listener close")
+	first, last := rawLAN, rawLocal
+	if lanLast {
+		first, last = last, first
+	}
+	close(first.release)
+	select {
+	case err := <-stopped:
+		t.Fatalf("service close finished with an accept outstanding: %v", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(last.release)
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("service close did not join its forwarding workers")
+	}
+	for _, conn := range []net.Conn{localPeer, lanPeer} {
+		if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Fatalf("service close left a transport open: %v", err)
+		}
+	}
+}
