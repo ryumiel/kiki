@@ -650,7 +650,7 @@ impl ClientState {
             return self.start();
         };
         #[cfg(windows)]
-        ensure_managed_voice(&transport)?;
+        ensure_verified_voice_route(&transport)?;
         if transport.snapshot().restart_required {
             return Err(denied("restart Kiki before starting a new operation"));
         }
@@ -691,7 +691,7 @@ impl ClientState {
             return self.ptt(pressed);
         };
         #[cfg(windows)]
-        ensure_managed_voice(&transport)?;
+        ensure_verified_voice_route(&transport)?;
         if transport.snapshot().restart_required {
             return Err(denied("restart Kiki before using PTT"));
         }
@@ -1051,7 +1051,7 @@ pub(crate) async fn dispatch_owned_effect(
 ) -> Result<serde_json::Value, DesktopCommandError> {
     #[cfg(windows)]
     if let Some(owner) = &transport {
-        ensure_managed_voice(owner)?;
+        ensure_verified_voice_route(owner)?;
     }
     match request {
         NativeOwnedEffectRequest::Reserve { effect } => {
@@ -1092,10 +1092,10 @@ pub(crate) async fn dispatch_owned_effect(
 }
 
 #[cfg(windows)]
-fn ensure_managed_voice(transport: &ClientTransport) -> Result<(), DesktopCommandError> {
-    if !transport.is_managed() {
+fn ensure_verified_voice_route(transport: &ClientTransport) -> Result<(), DesktopCommandError> {
+    if !transport.has_verified_voice_route() {
         return Err(denied(
-            "Native voice controls require a managed Rio attachment",
+            "Native voice controls require a verified local or paired Rio attachment",
         ));
     }
     Ok(())

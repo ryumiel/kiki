@@ -102,7 +102,8 @@ unavailable store closes the exchange without a code. Treat the reply as secret.
 The desktop apps use the same-user endpoint for local pairing controls. **Add
 client** checks LAN status and requests the code from the same verified Rio
 instance. When LAN is enabled, it displays that listener's address. Otherwise,
-it displays the loopback address. Revocation uses the instance and installation
+it displays the loopback address. It also uses loopback when Rio reports that
+the saved LAN listener is unavailable. Revocation uses the instance and installation
 ID from the displayed list. A paired remote connection cannot use these
 host-local controls.
 

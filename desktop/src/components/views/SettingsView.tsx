@@ -76,7 +76,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {view?.error && <p role="status">{view.error}</p>}
       {(!settings || settings.section === "Services & startup") && (
         <>
-          {/^Win/.test(navigator.platform) && (
+          {/^(Win|Mac)/.test(navigator.platform) && (
             <HostRioPairing active={active} />
           )}
           <button

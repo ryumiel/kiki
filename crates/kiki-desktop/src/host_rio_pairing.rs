@@ -4,13 +4,7 @@ use crate::integration_rio::{native::Connection, wire as managed_wire};
 #[cfg(target_os = "macos")]
 use crate::{managed_darwin, managed_rio_wire as managed_wire};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashSet,
-    future::Future,
-    io,
-    net::SocketAddr,
-    time::Duration,
-};
+use std::{collections::HashSet, future::Future, io, net::SocketAddr, time::Duration};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -35,6 +29,16 @@ struct LANReply {
     result: String,
     #[serde(default)]
     address: Option<SocketAddr>,
+}
+
+impl LANReply {
+    fn bound_address(&self) -> io::Result<Option<SocketAddr>> {
+        match (self.result.as_str(), self.address) {
+            ("enabled", Some(address)) if valid_lan(address) => Ok(Some(address)),
+            ("disabled" | "unavailable", None) => Ok(None),
+            _ => Err(invalid()),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -91,7 +95,10 @@ struct RevokeReply {
 }
 
 fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "Local Rio pairing response could not be verified")
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "Local Rio pairing response could not be verified",
+    )
 }
 
 fn response(kind: &str, version: u8, instance: &str, request: &Request<'_>) -> bool {
@@ -101,7 +108,9 @@ fn response(kind: &str, version: u8, instance: &str, request: &Request<'_>) -> b
 fn valid_installation(id: &str) -> bool {
     // A canonical raw URL-safe base64 encoding of a 16-byte installation ID.
     id.len() == 22
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         && id.ends_with(['A', 'Q', 'g', 'w'])
 }
 
@@ -112,7 +121,9 @@ fn valid_text(label: &str) -> bool {
 fn valid_code(code: &str) -> bool {
     code.strip_prefix("kiki1.").is_some_and(|value| {
         value.len() == 75
-            && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     })
 }
 
@@ -136,9 +147,16 @@ where
 {
     let ready = managed_wire::inspect_protected(stream).await?;
     if expected.is_some_and(|value| value != ready.instance) {
-        return Err(io::Error::other("Local Rio changed. Refresh its pairing list and try again."));
+        return Err(io::Error::other(
+            "Local Rio changed. Refresh its pairing list and try again.",
+        ));
     }
-    let request = Request { kind, version: 1, instance: &ready.instance, id };
+    let request = Request {
+        kind,
+        version: 1,
+        instance: &ready.instance,
+        id,
+    };
     managed_wire::write_frame(stream, &request).await?;
     read(stream, &request, &ready).await
 }
@@ -160,8 +178,11 @@ async fn exchange_local<T>(
     kind: &str,
     expected: Option<&str>,
     id: Option<&str>,
-    read: impl AsyncFnOnce(&mut BufReader<ControlStream>, &Request<'_>, &managed_wire::Ready)
-        -> io::Result<T>,
+    read: impl AsyncFnOnce(
+        &mut BufReader<ControlStream>,
+        &Request<'_>,
+        &managed_wire::Ready,
+    ) -> io::Result<T>,
 ) -> io::Result<T> {
     #[cfg(windows)]
     let mut control = Connection::open()?;
@@ -177,29 +198,36 @@ async fn exchange_local<T>(
 #[tauri::command]
 pub(super) async fn host_rio_pair_code() -> Result<Invitation, String> {
     bounded(async {
-        let (lan, instance) = exchange_local("lanstatus", None, None, async |stream, request, _| {
-            let reply: LANReply = managed_wire::read_frame(stream).await?;
-            if !response(&reply.kind, reply.version, &reply.instance, request) {
-                return Err(invalid());
-            }
-            let address = match (reply.result.as_str(), reply.address) {
-                ("enabled", Some(address)) if valid_lan(address) => Some(address),
-                ("disabled", None) => None,
-                _ => return Err(invalid()),
-            };
-            Ok((address, reply.instance))
-        }).await?;
-        exchange_local("paircode", Some(&instance), None, async |stream, request, ready| {
-            let reply: InvitationReply = managed_wire::read_frame(stream).await?;
-            if !response(&reply.kind, reply.version, &reply.instance, request)
-                || ready.address.parse::<SocketAddr>().ok() != Some(reply.address)
-                || !valid_code(&reply.code)
-            {
-                return Err(invalid());
-            }
-            Ok(Invitation { address: lan.unwrap_or(reply.address), code: reply.code })
-        }).await
-    }).await
+        let (lan, instance) =
+            exchange_local("lanstatus", None, None, async |stream, request, _| {
+                let reply: LANReply = managed_wire::read_frame(stream).await?;
+                if !response(&reply.kind, reply.version, &reply.instance, request) {
+                    return Err(invalid());
+                }
+                Ok((reply.bound_address()?, reply.instance))
+            })
+            .await?;
+        exchange_local(
+            "paircode",
+            Some(&instance),
+            None,
+            async |stream, request, ready| {
+                let reply: InvitationReply = managed_wire::read_frame(stream).await?;
+                if !response(&reply.kind, reply.version, &reply.instance, request)
+                    || ready.address.parse::<SocketAddr>().ok() != Some(reply.address)
+                    || !valid_code(&reply.code)
+                {
+                    return Err(invalid());
+                }
+                Ok(Invitation {
+                    address: lan.unwrap_or(reply.address),
+                    code: reply.code,
+                })
+            },
+        )
+        .await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -211,15 +239,22 @@ pub(super) async fn host_rio_pair_list() -> Result<InstallationList, String> {
             if !response(&reply.kind, reply.version, &reply.instance, request)
                 || reply.result != "listed"
                 || !reply.installations.iter().all(|entry| {
-                    valid_installation(&entry.id) && valid_text(&entry.device)
-                        && valid_text(&entry.app) && seen.insert(&entry.id)
+                    valid_installation(&entry.id)
+                        && valid_text(&entry.device)
+                        && valid_text(&entry.app)
+                        && seen.insert(&entry.id)
                 })
             {
                 return Err(invalid());
             }
-            Ok(InstallationList { instance: reply.instance, installations: reply.installations })
-        }).await
-    }).await
+            Ok(InstallationList {
+                instance: reply.instance,
+                installations: reply.installations,
+            })
+        })
+        .await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -228,17 +263,24 @@ pub(super) async fn host_rio_pair_revoke(instance: String, id: String) -> Result
         return Err("Refresh the pairing list and select an installation.".into());
     }
     bounded(async {
-        exchange_local("pairrevoke", Some(&instance), Some(&id), async |stream, request, _| {
-            let reply: RevokeReply = managed_wire::read_frame(stream).await?;
-            if !response(&reply.kind, reply.version, &reply.instance, request)
-                || Some(reply.id.as_str()) != request.id
-                || reply.result != "revoked"
-            {
-                return Err(invalid());
-            }
-            Ok(())
-        }).await
-    }).await
+        exchange_local(
+            "pairrevoke",
+            Some(&instance),
+            Some(&id),
+            async |stream, request, _| {
+                let reply: RevokeReply = managed_wire::read_frame(stream).await?;
+                if !response(&reply.kind, reply.version, &reply.instance, request)
+                    || Some(reply.id.as_str()) != request.id
+                    || reply.result != "revoked"
+                {
+                    return Err(invalid());
+                }
+                Ok(())
+            },
+        )
+        .await
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -258,31 +300,59 @@ mod tests {
             "profile":"fixture","roster":"standalone","revision":"0","clients":[],
             "impact":"Stopping Rio ends the conversation for everyone."
         });
-        managed_wire::write_frame(&mut request, &ready).await.unwrap();
+        managed_wire::write_frame(&mut request, &ready)
+            .await
+            .unwrap();
         if next {
             let value: serde_json::Value = managed_wire::read_frame(&mut request).await.unwrap();
-            assert_eq!(value, serde_json::json!({
-                "type":"pairrevoke","version":1,"instance":INSTANCE,
-                "id":"AAAAAAAAAAAAAAAAAAAAAA"
-            }));
+            assert_eq!(
+                value,
+                serde_json::json!({
+                    "type":"pairrevoke","version":1,"instance":INSTANCE,
+                    "id":"AAAAAAAAAAAAAAAAAAAAAA"
+                })
+            );
         } else {
             assert_eq!(request.read(&mut [0]).await.unwrap(), 0);
         }
     }
 
+    #[test]
+    fn unavailable_lan_allows_only_the_verified_local_address() {
+        let mut reply = LANReply {
+            kind: "lanstatus".into(),
+            version: 1,
+            instance: INSTANCE.into(),
+            result: "unavailable".into(),
+            address: None,
+        };
+        assert!(reply.bound_address().unwrap().is_none());
+        reply.address = Some("192.168.1.2:4321".parse().unwrap());
+        assert!(reply.bound_address().is_err());
+        reply.result = "enabled".into();
+        assert_eq!(reply.bound_address().unwrap(), reply.address);
+    }
+
     #[tokio::test]
     async fn revoke_preflight_binds_the_displayed_instance() {
-        for (expected, sends) in [(INSTANCE, true), ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", false)] {
+        for (expected, sends) in [
+            (INSTANCE, true),
+            ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", false),
+        ] {
             let (client, server) = tokio::io::duplex(4096);
             let mut client = BufReader::new(client);
             let peer = tokio::spawn(ready_peer(server, sends));
             let sent = exchange(
-                &mut client, "pairrevoke", Some(expected), Some("AAAAAAAAAAAAAAAAAAAAAA"),
+                &mut client,
+                "pairrevoke",
+                Some(expected),
+                Some("AAAAAAAAAAAAAAAAAAAAAA"),
                 async |stream, _, _| {
                     stream.shutdown().await?;
                     Ok(())
                 },
-            ).await;
+            )
+            .await;
             assert_eq!(sent.is_ok(), sends);
             drop(client);
             peer.await.unwrap();

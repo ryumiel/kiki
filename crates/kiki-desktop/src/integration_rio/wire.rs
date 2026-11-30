@@ -149,7 +149,9 @@ impl Ready {
         self.profile.as_deref().is_some_and(|name| {
             (1..=48).contains(&name.len())
                 && !name.starts_with('-')
-                && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         }) && matches!(self.provider.as_str(), "deterministic" | "openai" | "grok")
             && self.valid_ready_shape()
     }
