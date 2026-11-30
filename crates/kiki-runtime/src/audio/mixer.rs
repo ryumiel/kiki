@@ -29,7 +29,15 @@ const RING_BUFFER_SAMPLES: usize = 48_000;
 const PASSTHROUGH_RING_BUFFER_SAMPLES: usize = 144_000;
 const DEFAULT_SOURCE_RATE: u32 = 24_000;
 const DEFAULT_PLAYBACK_CHUNK: usize = 480;
+const RIO_SINC_LENGTH: usize = 256;
 const FAULT_CAPACITY: usize = 8;
+type TimedOutput = Box<dyn FnMut(&mut [f32], Option<cpal::OutputStreamTimestamp>) + Send>;
+
+#[cfg(all(windows, test))]
+pub(crate) struct TimedTestOutput {
+    pub(crate) samples: TimedOutput,
+    pub(crate) fault: Box<dyn FnMut(cpal::StreamError) + Send>,
+}
 
 // The native error callback owns the producer. Accepted errors are moved into
 // preallocated storage; only overflow destroys an error on that thread.
@@ -107,6 +115,8 @@ pub enum AudioLane {
 enum RioEntry {
     Sample(Owner, f32),
     End(Owner),
+    #[cfg(windows)]
+    EstimatedEnd(Owner),
     Marker(Owner, u32),
 }
 
@@ -114,6 +124,8 @@ impl RioEntry {
     fn owner(self) -> Owner {
         match self {
             Self::Sample(owner, _) | Self::End(owner) | Self::Marker(owner, _) => owner,
+            #[cfg(windows)]
+            Self::EstimatedEnd(owner) => owner,
         }
     }
 }
@@ -193,6 +205,9 @@ impl CheckpointMaturity {
                     .is_none_or(|gap| gap > profile.max_gap)
             })
         {
+            #[cfg(windows)]
+            owners.invalidate_checkpoint_route();
+            #[cfg(not(windows))]
             owners.revoke_route();
             self.profile = None;
             self.entries.fill(None);
@@ -232,6 +247,9 @@ impl CheckpointMaturity {
             .and_then(|n| Duration::from_nanos(n).checked_mul(2))
             .and_then(|duration| now.checked_add(duration));
         if duration.is_none() {
+            #[cfg(windows)]
+            owners.invalidate_checkpoint_route();
+            #[cfg(not(windows))]
             owners.revoke_route();
             self.profile = None;
         }
@@ -247,21 +265,135 @@ impl CheckpointMaturity {
     }
 }
 
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+struct EstimatedOwner {
+    owner: Owner,
+    last_frame: Option<usize>,
+    expires: Option<cpal::StreamInstant>,
+    ended: bool,
+    invalid: bool,
+}
+
+#[cfg(windows)]
+struct EstimatedPlayback {
+    owners: [Option<EstimatedOwner>; super::owner::OWNER_CAPACITY],
+    previous: Option<cpal::StreamInstant>,
+    timestamp: Option<cpal::OutputStreamTimestamp>,
+}
+
+#[cfg(windows)]
+impl EstimatedPlayback {
+    fn new() -> Self {
+        Self {
+            owners: [None; super::owner::OWNER_CAPACITY],
+            previous: None,
+            timestamp: None,
+        }
+    }
+
+    fn begin(&mut self, timestamp: Option<cpal::OutputStreamTimestamp>, table: &OwnerTable) {
+        self.timestamp = timestamp.filter(|value| {
+            value.playback >= value.callback
+                && self
+                    .previous
+                    .is_none_or(|previous| value.callback > previous)
+        });
+        if let Some(value) = timestamp {
+            self.previous = Some(value.callback);
+        }
+        if self.timestamp.is_none() {
+            table.invalidate_estimated_completions();
+        }
+        for slot in &mut self.owners {
+            let Some(entry) = slot else { continue };
+            match self.timestamp {
+                Some(now)
+                    if entry.ended
+                        && !entry.invalid
+                        && entry.expires.is_some_and(|end| now.callback > end) =>
+                {
+                    table.publish_estimated_completion(entry.owner);
+                    *slot = None;
+                }
+                None => entry.invalid = true,
+                _ => {}
+            }
+        }
+    }
+
+    fn frame(&mut self, owner: Owner, frame: usize) {
+        let slot = &mut self.owners[owner.slot];
+        let entry = match slot {
+            Some(entry) if entry.owner == owner => entry,
+            slot => slot.insert(EstimatedOwner {
+                owner,
+                last_frame: None,
+                expires: None,
+                ended: false,
+                invalid: self.timestamp.is_none(),
+            }),
+        };
+        entry.last_frame = Some(frame);
+    }
+
+    fn end(&mut self, owner: Owner, estimated: bool) {
+        let slot = &mut self.owners[owner.slot];
+        if let Some(entry) = slot.as_mut().filter(|entry| entry.owner == owner) {
+            if estimated {
+                entry.ended = true;
+            } else {
+                *slot = None;
+            }
+        }
+    }
+
+    fn finish(&mut self, rate: u32) {
+        for entry in self.owners.iter_mut().flatten() {
+            let Some(index) = entry.last_frame.take() else {
+                continue;
+            };
+            if entry.invalid || rate == 0 {
+                entry.invalid = true;
+                continue;
+            }
+            let nanos = ((index as u128 + 1) * 1_000_000_000).div_ceil(u128::from(rate));
+            let expires = u64::try_from(nanos)
+                .ok()
+                .and_then(|nanos| self.timestamp?.playback.add(Duration::from_nanos(nanos)));
+            if expires.is_none() || expires < entry.expires {
+                entry.invalid = true;
+            } else {
+                entry.expires = expires;
+            }
+        }
+    }
+}
+
 // Selection is bounded by a callback-wide budget, including discarded entries.
 fn select_rio_sample(
     consumer: &mut HeapCons<RioEntry>,
     owners: &OwnerTable,
     budget: &mut usize,
     #[cfg(any(windows, test))] maturity: &mut CheckpointMaturity,
-) -> Option<f32> {
+    mut end: impl FnMut(Owner, bool),
+) -> Option<(Owner, f32)> {
     while *budget > 0 {
         let entry = consumer.try_pop()?;
         owners.removed(true);
         *budget -= 1;
         match entry {
-            RioEntry::Sample(owner, sample) if owners.selects_sample(owner) => return Some(sample),
+            RioEntry::Sample(owner, sample) if owners.selects_sample(owner) => {
+                return Some((owner, sample))
+            }
             RioEntry::End(owner) => {
                 owners.drain(owner);
+                end(owner, false);
+            }
+            #[cfg(windows)]
+            RioEntry::EstimatedEnd(owner) => {
+                let drained = owners.drain(owner);
+                end(owner, drained);
             }
             RioEntry::Marker(_owner, _ticks) => {
                 #[cfg(any(windows, test))]
@@ -308,6 +440,8 @@ pub struct RioWriteState {
     target: RioWriteTarget,
     owners: Arc<OwnerTable>,
     current: Option<Owner>,
+    #[cfg(windows)]
+    estimated: Option<EstimatedWrite>,
     produced: bool,
     checkpoint_candidate: bool,
     checkpoint_valid: bool,
@@ -327,6 +461,109 @@ pub struct RioWriteState {
     finalization_error: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
+#[cfg(windows)]
+#[derive(Default)]
+struct EstimatedWrite {
+    source_frames: usize,
+    phase: ResamplePhase,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+struct ResamplePhase {
+    index: f64,
+    block_start: usize,
+}
+
+#[cfg(windows)]
+impl Default for ResamplePhase {
+    fn default() -> Self {
+        Self {
+            index: -((RIO_SINC_LENGTH / 2) as f64),
+            block_start: 0,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl ResamplePhase {
+    fn record_block(&mut self, frames: usize, block: usize, step: f64) {
+        // Mirror the fixed-rate SincFixedIn index from the pinned Rubato version.
+        // Multiplying the frame count by step changes rounding at the input end.
+        for _ in 0..frames {
+            self.index += step;
+        }
+        self.next_block(block);
+    }
+
+    fn next_block(&mut self, block: usize) {
+        self.index -= block as f64;
+        self.block_start += block;
+    }
+
+    fn source_end(&self, source_frames: usize) -> f64 {
+        source_frames as f64 - self.block_start as f64
+    }
+}
+
+#[cfg(windows)]
+fn resampler_step(rate: u32) -> f64 {
+    1.0 / (f64::from(rate) / f64::from(DEFAULT_SOURCE_RATE))
+}
+
+#[cfg(windows)]
+fn flush_estimated_tail(
+    resampler: &mut SincFixedIn<f64>,
+    write: &EstimatedWrite,
+    rate: u32,
+    leftover: &[f64],
+) -> Result<Vec<f32>, PlaybackError> {
+    fn invalid_tail() -> PlaybackError {
+        PlaybackError::Finalization {
+            source: Box::new(std::io::Error::other(
+                "could not track resampler playback extent",
+            )),
+        }
+    }
+    if write.source_frames == 0 {
+        return Ok(Vec::new());
+    }
+    let mut phase = write.phase;
+    let step = resampler_step(rate);
+    let block = resampler.input_frames_next();
+    let mut tail = Vec::new();
+    let mut input = (!leftover.is_empty()).then_some([leftover]);
+    let chunks = 1 + usize::from(input.is_some());
+    for _ in 0..chunks {
+        let source_end = phase.source_end(write.source_frames);
+        if phase.index + step >= source_end {
+            break;
+        }
+        let output = resampler
+            .process_partial(input.take().as_ref().map(|channels| &channels[..]), None)
+            .map_err(|source| PlaybackError::Finalization {
+                source: Box::new(source),
+            })?;
+        let samples = output.first().ok_or_else(invalid_tail)?;
+        // The first linear interpolation window starts at floor(index).
+        // When both windows start beyond the source, this frame is padding.
+        for &sample in samples {
+            phase.index += step;
+            if phase.index < source_end {
+                tail.push(sample as f32);
+            } else if sample != 0.0 {
+                return Err(invalid_tail());
+            }
+        }
+        phase.next_block(block);
+    }
+    if phase.index + step >= phase.source_end(write.source_frames) {
+        Ok(tail)
+    } else {
+        Err(invalid_tail())
+    }
+}
+
 impl RioWriteState {
     #[cfg(test)]
     fn enable_checkpoint_candidate(&mut self) {
@@ -343,12 +580,30 @@ impl RioWriteState {
         }
         self.owners.assign(owner);
         self.current = Some(owner);
+        #[cfg(windows)]
+        {
+            self.estimated = None;
+        }
         self.produced = false;
         self.checkpoint_valid = true;
         self.real_processed = 0;
         self.output_frames = 0;
         self.last_marker_source = 0;
         Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn begin_estimated(&mut self, owner: Owner) -> Result<(), PlaybackError> {
+        self.begin(owner)?;
+        self.estimated = Some(EstimatedWrite::default());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn estimated_source_samples(&self) -> Option<u64> {
+        self.estimated
+            .as_ref()
+            .map(|write| write.source_frames as u64)
     }
 
     pub(super) fn is_current(&self, owner: Owner) -> bool {
@@ -391,6 +646,10 @@ impl RioWriteState {
         if self.current.is_none() {
             return Err("no owned audio writer".into());
         }
+        #[cfg(windows)]
+        if self.estimated.is_some() && !pcm16.len().is_multiple_of(2) {
+            return Err("incomplete PCM sample".into());
+        }
         if pcm16.len() < 2 {
             return Ok(());
         }
@@ -418,6 +677,14 @@ impl RioWriteState {
                     .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })?;
                 processed += chunk_size;
                 if let Some(channel) = resampled.first() {
+                    #[cfg(windows)]
+                    if let Some(write) = &mut self.estimated {
+                        write.phase.record_block(
+                            channel.len(),
+                            chunk_size,
+                            resampler_step(self.device_sample_rate),
+                        );
+                    }
                     resampled_f32.extend(channel.iter().map(|&s| s as f32));
                 }
             }
@@ -429,6 +696,13 @@ impl RioWriteState {
             let f32_samples: Vec<f32> = samples_i16.iter().map(|&s| s as f32 / 32768.0).collect();
             self.push_f32(&f32_samples);
             self.account_checkpoint(f32_samples.len(), f32_samples.len());
+        }
+        #[cfg(windows)]
+        if let Some(write) = &mut self.estimated {
+            write.source_frames = write
+                .source_frames
+                .checked_add(samples_i16.len())
+                .ok_or("too many source samples")?;
         }
 
         self.diagnostics
@@ -446,6 +720,16 @@ impl RioWriteState {
         let final_real = self.leftover.len();
         let final_samples = if let Some(resampler) = self.resampler.as_mut() {
             let mut result = Vec::new();
+            #[cfg(windows)]
+            if let Some(write) = self.estimated.as_ref() {
+                result = flush_estimated_tail(
+                    resampler,
+                    write,
+                    self.device_sample_rate,
+                    &self.leftover,
+                )?;
+                self.leftover.clear();
+            }
             if !self.leftover.is_empty() {
                 let chunk_size = self.playback_chunk;
                 self.leftover.resize(chunk_size, 0.0);
@@ -470,7 +754,14 @@ impl RioWriteState {
             self.account_checkpoint(final_real, final_samples.len());
         }
         if let Some(owner) = self.current.take() {
-            if !self.owners.seal(owner) || !self.push_entry(RioEntry::End(owner)) {
+            let end = RioEntry::End(owner);
+            #[cfg(windows)]
+            let end = if self.estimated.is_some() {
+                RioEntry::EstimatedEnd(owner)
+            } else {
+                end
+            };
+            if !self.owners.seal(owner) || !self.push_entry(end) {
                 return Err(PlaybackError::EndQueue);
             }
         }
@@ -880,7 +1171,12 @@ impl AudioMixer {
             cleanup_failed,
             |mut samples, error| {
                 device
-                    .build_output_stream(&config, move |data, _| samples(data), error, None)
+                    .build_output_stream(
+                        &config,
+                        move |data, info| samples(data, Some(info.timestamp())),
+                        error,
+                        None,
+                    )
                     .map_err(|error| AudioError::Hardware(error.to_string()))
             },
             |stream| {
@@ -909,7 +1205,7 @@ impl AudioMixer {
             None,
             admission,
             cleanup_failed,
-            build,
+            |mut samples, error| build(Box::new(move |data| samples(data, None)), error),
             play,
         )
     }
@@ -921,7 +1217,7 @@ impl AudioMixer {
         admission: Option<&AudioAdmission>,
         cleanup_failed: &mut bool,
         build: impl FnOnce(
-            Box<dyn FnMut(&mut [f32]) + Send>,
+            TimedOutput,
             Box<dyn FnMut(cpal::StreamError) + Send>,
         ) -> Result<S, AudioError>,
         play: impl FnOnce(&S) -> Result<(), AudioError>,
@@ -999,6 +1295,8 @@ impl AudioMixer {
                 diagnostics: parts.diagnostics.clone(),
                 owners: parts.owners.clone(),
                 current: None,
+                #[cfg(windows)]
+                estimated: None,
                 produced: false,
                 #[cfg(windows)]
                 checkpoint_candidate: profile.is_some(),
@@ -1042,6 +1340,8 @@ impl AudioMixer {
             #[cfg(windows)]
             let mut maturity =
                 profile.map_or_else(CheckpointMaturity::new, CheckpointMaturity::candidate);
+            #[cfg(windows)]
+            let mut estimated = EstimatedPlayback::new();
             #[cfg(all(not(windows), test))]
             let mut maturity = CheckpointMaturity::new();
             check_admission()?;
@@ -1050,7 +1350,9 @@ impl AudioMixer {
             let callback_active = active.clone();
             let desktop_gate = admission.and_then(AudioAdmission::desktop_callback_gate);
             let output_stream = build(
-                Box::new(move |data: &mut [f32]| {
+                Box::new(move |data: &mut [f32], timestamp| {
+                    #[cfg(not(windows))]
+                    let _ = timestamp;
                     #[cfg(windows)]
                     sample_callback.begin();
                     if !callback_active.load(Ordering::Acquire)
@@ -1060,12 +1362,17 @@ impl AudioMixer {
                     {
                         data.fill(0.0);
                         #[cfg(windows)]
-                        sample_callback.finish();
+                        {
+                            estimated.begin(None, &cb_owners);
+                            sample_callback.finish();
+                        }
                         return;
                     }
                     let now = Instant::now();
                     #[cfg(windows)]
                     cb_owners.callback();
+                    #[cfg(windows)]
+                    estimated.begin(timestamp, &cb_owners);
                     let gap_us = previous_callback
                         .map_or(0, |last| now.duration_since(last).as_micros() as u64);
                     previous_callback = Some(now);
@@ -1082,7 +1389,12 @@ impl AudioMixer {
                     let mut rio_budget = 2 * (data.len() / channels) + 64;
                     #[cfg(windows)]
                     let mut sample_budget = 2 * (data.len() / channels) + 64;
-                    for frame in data.chunks_mut(channels) {
+                    let frames = data.chunks_mut(channels);
+                    #[cfg(windows)]
+                    let frames = frames.enumerate();
+                    for frame in frames {
+                        #[cfg(windows)]
+                        let (frame_index, frame) = frame;
                         let mut mixed = 0.0f32;
                         let rio_sample = match select_rio_sample(
                             &mut rio_consumer,
@@ -1090,8 +1402,14 @@ impl AudioMixer {
                             &mut rio_budget,
                             #[cfg(any(windows, test))]
                             &mut maturity,
+                            |_owner, _completed| {
+                                #[cfg(windows)]
+                                estimated.end(_owner, _completed);
+                            },
                         ) {
-                            Some(sample) => {
+                            Some((_owner, sample)) => {
+                                #[cfg(windows)]
+                                estimated.frame(_owner, frame_index);
                                 rio_consumed += 1;
                                 sample
                             }
@@ -1126,6 +1444,8 @@ impl AudioMixer {
                             *ch = mixed;
                         }
                     }
+                    #[cfg(windows)]
+                    estimated.finish(device_sample_rate);
                     #[cfg(windows)]
                     maturity.finish(
                         Instant::now(),
@@ -1175,6 +1495,27 @@ impl AudioMixer {
         }
     }
 
+    #[cfg(all(windows, test))]
+    pub(crate) fn new_with_timed_test_output(rate: u32) -> (Self, RioWriteState, TimedTestOutput) {
+        struct TestStream;
+        impl NativeStream for TestStream {}
+        let mut output = None;
+        let (mixer, writer) = Self::acquire_mixer_profiled(
+            rate,
+            2,
+            None,
+            None,
+            &mut false,
+            |samples, fault| {
+                output = Some(TimedTestOutput { samples, fault });
+                Ok(TestStream)
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        (mixer, writer, output.unwrap())
+    }
+
     #[cfg(test)]
     pub(crate) fn new_with_test_stream<S: NativeStream>(
         admission: Option<&AudioAdmission>,
@@ -1211,6 +1552,8 @@ impl AudioMixer {
             diagnostics: parts.diagnostics.clone(),
             owners: parts.owners.clone(),
             current: None,
+            #[cfg(windows)]
+            estimated: None,
             produced: false,
             checkpoint_candidate: false,
             checkpoint_valid: false,
@@ -1312,11 +1655,15 @@ impl AudioMixer {
 
         #[cfg(windows)]
         if matches!(lane, AudioLane::Rio) && clamped == 0.0 {
-            self.route.revoke_route();
+            self.route.set_playback_muted(true);
         }
         self.lane(lane)
             .volume
             .store(clamped.to_bits(), Ordering::Relaxed);
+        #[cfg(windows)]
+        if matches!(lane, AudioLane::Rio) && clamped > 0.0 {
+            self.route.set_playback_muted(false);
+        }
     }
 
     pub fn device_sample_rate(&self) -> u32 {
@@ -1415,7 +1762,7 @@ impl AudioMixer {
         }
 
         let params = SincInterpolationParameters {
-            sinc_len: 256,
+            sinc_len: RIO_SINC_LENGTH,
             f_cutoff: 0.95,
             interpolation: SincInterpolationType::Linear,
             oversampling_factor: 256,
@@ -1462,9 +1809,13 @@ impl AudioMixer {
         let mut rio = self.test_rio_consumer.as_ref().unwrap().lock();
         for _ in 0..frames {
             let mut mixed = 0.0f32;
-            if let Some(sample) =
-                select_rio_sample(&mut rio, &self.test_owners, &mut budget, &mut maturity)
-            {
+            if let Some((_, sample)) = select_rio_sample(
+                &mut rio,
+                &self.test_owners,
+                &mut budget,
+                &mut maturity,
+                |_, _| {},
+            ) {
                 mixed += sample * f32::from_bits(self.lanes[0].volume.load(Ordering::Relaxed));
             }
             for lane_idx in 1..3 {
@@ -2199,6 +2550,8 @@ mod tests {
             },
             owners: owners.clone(),
             current: None,
+            #[cfg(windows)]
+            estimated: None,
             produced: false,
             checkpoint_candidate: false,
             checkpoint_valid: false,
@@ -2249,9 +2602,13 @@ mod tests {
         let mut budget = 20_000;
         let mut selected = Vec::new();
         let mut maturity = CheckpointMaturity::new();
-        while let Some(sample) =
-            select_rio_sample(&mut consumer, &owners, &mut budget, &mut maturity)
-        {
+        while let Some((_, sample)) = select_rio_sample(
+            &mut consumer,
+            &owners,
+            &mut budget,
+            &mut maturity,
+            |_, _| {},
+        ) {
             selected.push(sample);
         }
         assert!(selected.iter().any(|sample| *sample > 0.3));
@@ -2329,6 +2686,76 @@ mod tests {
             handle.terminal(old),
             Some(AudioTerminal::Aborted(AudioAbortReason::DeviceReset))
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lost_mixer_samples_disqualify_an_elapsed_estimate() {
+        use crate::runtime::AudioTerminal;
+
+        let (mixer, writer) = AudioMixer::new_test(24_000);
+        let table = writer.owner_table();
+        let handle = Arc::new(crate::audio::MixerHandle::new(writer));
+        let sink = handle.estimated_sink();
+        let epoch = sink.begin().unwrap();
+        let owner = super::Owner { slot: 0, epoch };
+        sink.write_samples(epoch, &pcm16_bytes(&vec![73; 48_001]))
+            .unwrap();
+        mixer.mix_for_test(1_000);
+        sink.finish(epoch).unwrap();
+        mixer.mix_for_test(48_001);
+        assert_eq!(sink.terminal(epoch), Some(AudioTerminal::Drained));
+        table.publish_estimated_completion(owner);
+        assert!(table.has_estimated_completion(owner));
+        assert_eq!(
+            handle.take_estimated_completion(epoch, table.route_id()),
+            None
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resampled_silence_keeps_the_source_dependent_tail() {
+        let (_mixer, writer) = AudioMixer::new_test(44_100);
+        let handle = Arc::new(crate::audio::MixerHandle::new(writer));
+        let sink = handle.estimated_sink();
+        let owner = sink.begin().unwrap();
+        sink.write_samples(owner, &pcm16_bytes(&[0; 512])).unwrap();
+        sink.finish(owner).unwrap();
+        assert_eq!(sink.pending(), 1_176 + 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn missing_timing_revokes_unclaimed_completion() {
+        use super::{EstimatedPlayback, Owner, OwnerTable};
+        use cpal::{OutputStreamTimestamp, StreamInstant};
+        let table = OwnerTable::new();
+        let owner = Owner { slot: 0, epoch: 1 };
+        table.assign(owner);
+        assert!(table.seal(owner));
+        let mut estimated = EstimatedPlayback::new();
+        estimated.begin(
+            Some(OutputStreamTimestamp {
+                callback: StreamInstant::new(1, 0),
+                playback: StreamInstant::new(2, 0),
+            }),
+            &table,
+        );
+        estimated.frame(owner, 0);
+        assert!(table.drain(owner));
+        estimated.end(owner, true);
+        estimated.finish(24_000);
+        estimated.begin(
+            Some(OutputStreamTimestamp {
+                callback: StreamInstant::new(2, 42_000),
+                playback: StreamInstant::new(2, 43_000),
+            }),
+            &table,
+        );
+        assert!(table.has_estimated_completion(owner));
+        estimated.begin(None, &table);
+        assert!(!table.has_estimated_completion(owner));
     }
 
     #[test]

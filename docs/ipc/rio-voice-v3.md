@@ -48,9 +48,10 @@ utterance. Count decoded UTF-8 bytes for each prompt field.
 Use version 3 in the opening `hello`. Clients translate a local PTT press into
 `utterance_start`. Rio rejects unsupported versions and message types.
 
-On reconnect, Rio publishes the result of any outstanding Start or End before
-its first authoritative status. For an open operation, that status reports the
-next available utterance ID.
+On reconnect, Rio sends a first authoritative status for the new connection.
+For an open operation, that status reports the next available utterance ID.
+Delivery of a Start or End reply sent on the previous connection is not
+guaranteed.
 
 Both clients keep one pending utterance. Capture begins on PTT press within an open
 conversation. Admission releases contiguous samples from offset zero exactly once, even
@@ -73,9 +74,22 @@ live at the next offset until release. A different PTT, channel or recipient is 
 while the first request is pending. Discard a delayed fallback without appending or
 queuing it.
 
-The playback guard lasts through device drain, including the interval after
-`output_done` and before `playback.complete`. Integration discards a fallback rejected
+The playback guard remains active after `output_done` until the client reports
+`playback.complete` or retires the output. Integration discards a fallback rejected
 as `busy` and never retries it on playback completion.
+
+Windows Integration reports normal `playback.complete` once after CPAL's estimated
+playback time for the end of the last valid device frame has passed. It adds the
+frame's offset at the device sample rate to the buffer's first-frame playback
+estimate and checks the result on the same stream clock. The same output owner
+and route must carry all original PCM to the callback, including the resampler
+tail. Padding does not increase the original sample count or extend the valid
+device frames. An observed output error, loss, interruption, owner or route
+replacement, or unavailable timing invalidates a pending completion. The client
+resolves completion while the matching owner and route are current. A later
+route change does not revoke that result, and the existing operation and
+connection checks still govern its delivery. This is an estimate of playback on
+the selected device. The interrupted-playback position rules still apply.
 
 A press after the client has sent `utterance_end` starts a new utterance with a fresh
 ID. End, rejection and connection loss discard the pending audio. End invalidates a
@@ -150,9 +164,16 @@ sends End before receiving the new operation ID, it uses `operation_id: null`.
 Rio closes the operation, or succeeds if already idle. An explicit stale ID
 leaves the current operation open. Releasing PTT ends the utterance. Closing
 the app detaches the client.
-On reconnect, use Rio's current operation and next utterance ID. If Rio is
-idle, wait for the user to select Start. Never resubmit prompts,
-audio or commands during recovery.
+
+On reconnect, use Rio's current operation and next utterance ID. Integration
+reapplies a pending explicit End once when its target was already known or
+was established by reading the matching successful Start reply on the old
+connection, and the first authoritative status names that same operation.
+An idle status needs no further End, including when Rio already processed it.
+If the target is unknown or the status names a different operation, show the
+current state and allow a new explicit End. Never send a recovery End with a
+null target. In idle, wait for explicit Start. Do not replay prompts, audio,
+or other commands during recovery.
 
 An interruption describes the previous output. Use `none` when there was no
 output to interrupt. For `position_estimated`, count response samples handed

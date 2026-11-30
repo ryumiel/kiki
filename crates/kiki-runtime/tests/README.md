@@ -9,6 +9,31 @@ cargo test -p kiki-runtime ptt::event_loop
 cargo check -p kiki-runtime --no-default-features
 ```
 
+## Windows Rio v3 Keyless Verification
+
+Build the keyless Go test executable from a clean source tree containing the
+selected Rio base and the fixture test. Each child binds its own loopback
+listener and runs the existing deterministic Go test server. This exercises
+the voice transport. Product CLI lifecycle verification has its own gate.
+
+Set the fixture path explicitly for the three Windows Integration cases. An
+invalid configured path fails the run. Use the two-thread grouping for
+connection readiness and transport verification.
+
+```powershell
+$fixture = Join-Path $env:TEMP 'kiki-rio-keyless.test.exe'
+go -C kiki-rio test -tags kiki_keyless_fixture -c -o $fixture ./cmd/kiki-rio
+if ($LASTEXITCODE) { throw 'Could not build the keyless Rio fixture' }
+$env:KIKI_TEST_KEYLESS_RIO = (Resolve-Path -LiteralPath $fixture -ErrorAction Stop).Path
+cargo test -p kiki-runtime --features audio-hardware --lib keyless_rio -- --nocapture --test-threads=2
+cargo test -p kiki-runtime --features audio-hardware --lib keyless_fixture_children_have_independent_listeners
+```
+
+On readiness failure the harness reports the connection stage, error or
+deadline, endpoint, and the Rio child's PID and status before cleanup. General
+test runs without an explicit path can use the optional local fixture when it
+exists.
+
 ## Parked F-14B Taxi Command Bench
 
 Run from the repository root; DCS and VoiceAttack may remain running:

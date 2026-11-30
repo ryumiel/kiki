@@ -7,15 +7,17 @@ use rubato::{
 };
 use serde::{Deserialize, Serialize};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::AudioAdmission;
 use super::{release_native_stream, NativeStream};
 use crate::{AudioError, RuntimeError};
+
+pub(crate) mod direct_input;
 
 pub const CHUNK_SAMPLES: usize = 480;
 pub const TARGET_SAMPLE_RATE: u32 = 24000;
@@ -30,6 +32,12 @@ pub struct AudioResampler {
     source_rate: u32,
     target_rate: u32,
 }
+
+#[cfg(all(test, windows))]
+type DirectTestCallback = Box<dyn FnMut(&[f32]) + Send>;
+
+#[cfg(all(test, windows))]
+type DirectTestErrorCallback = Box<dyn FnMut(cpal::StreamError) + Send>;
 
 impl AudioResampler {
     pub fn new(
@@ -85,19 +93,10 @@ impl AudioResampler {
             let mut output = Vec::new();
             let mut offset = 0;
             while frames - offset >= CHUNK_SAMPLES {
-                let mut mono = Vec::with_capacity(CHUNK_SAMPLES);
-                for frame in 0..CHUNK_SAMPLES {
-                    let mut sum = 0.0f32;
-                    let base = (offset + frame) * channels;
-                    for ch in 0..channels {
-                        sum += input[base + ch];
-                    }
-                    mono.push(sum / channels as f32);
-                }
-
-                let mono_f64: Vec<f64> = mono.into_iter().map(f64::from).collect();
+                let block = &input[offset * channels..(offset + CHUNK_SAMPLES) * channels];
+                let mono = mono_samples(block, channels).collect::<Vec<_>>();
                 let mut resampled = resampler
-                    .process(&[mono_f64], None)
+                    .process(&[mono], None)
                     .unwrap_or_else(|_| vec![Vec::new()]);
                 if let Some(channel) = resampled.first_mut() {
                     let expected_out = ((CHUNK_SAMPLES as f64)
@@ -115,29 +114,116 @@ impl AudioResampler {
 
             output
         } else {
-            let mut mono = Vec::with_capacity(frames);
-            for frame in 0..frames {
-                let mut sum = 0.0f32;
-                let base = frame * channels;
-                for ch in 0..channels {
-                    sum += input[base + ch];
-                }
-                mono.push(sum / channels as f32);
-            }
-
-            mono.into_iter().map(f64::from).collect()
+            return mono_samples(input, channels).map(pcm16).collect();
         }
         .into_iter()
-        .map(|sample| {
-            if sample <= -1.0 {
-                -32768
-            } else if sample >= 1.0 {
-                32767
-            } else {
-                (sample * 32767.0) as i16
-            }
-        })
+        .map(pcm16)
         .collect()
+    }
+}
+
+fn mono_samples(input: &[f32], channels: usize) -> impl Iterator<Item = f64> + '_ {
+    input
+        .chunks_exact(channels)
+        .map(move |frame| f64::from(frame.iter().copied().sum::<f32>() / channels as f32))
+}
+
+fn pcm16(sample: f64) -> i16 {
+    if sample <= -1.0 {
+        i16::MIN
+    } else if sample >= 1.0 {
+        i16::MAX
+    } else {
+        (sample * f64::from(i16::MAX)) as i16
+    }
+}
+
+/// Converts a single tagged microphone press without substituting samples for
+/// the sinc filter's pending output.
+#[cfg(windows)]
+pub(crate) struct TaggedAudioResampler {
+    converter: AudioResampler,
+    pending: Vec<f32>,
+    source_frames: usize,
+    emitted: usize,
+}
+
+#[cfg(windows)]
+impl TaggedAudioResampler {
+    pub(crate) fn new(rate: u32, channels: u16) -> Option<Self> {
+        if rate == 0 || channels == 0 {
+            return None;
+        }
+        Some(Self {
+            converter: AudioResampler::new(rate, channels, TARGET_SAMPLE_RATE).ok()?,
+            pending: Vec::new(),
+            source_frames: 0,
+            emitted: 0,
+        })
+    }
+
+    pub(crate) fn push(&mut self, input: &[f32]) -> Option<Vec<i16>> {
+        self.pending.extend_from_slice(input);
+        let channels = usize::from(self.converter.source_channels);
+        let block_samples = CHUNK_SAMPLES * channels;
+        let mut pcm = Vec::new();
+        let mut blocks = self.pending.chunks_exact(block_samples);
+        for block in blocks.by_ref() {
+            let mono = mono_samples(block, channels);
+            if let Some(resampler) = &mut self.converter.resampler {
+                let output = resampler.process(&[mono.collect::<Vec<_>>()], None).ok()?;
+                pcm.extend(output.first()?.iter().copied().map(pcm16));
+            } else {
+                pcm.extend(mono.map(pcm16));
+            }
+        }
+        let consumed = self.pending.len() - blocks.remainder().len();
+        self.pending.drain(..consumed);
+        self.source_frames = self.source_frames.checked_add(consumed / channels)?;
+        self.emitted = self.emitted.checked_add(pcm.len())?;
+        Some(pcm)
+    }
+
+    pub(crate) fn finish(mut self) -> Option<Vec<i16>> {
+        let channels = usize::from(self.converter.source_channels);
+        if !self.pending.len().is_multiple_of(channels) {
+            return None;
+        }
+        let frames = self
+            .source_frames
+            .checked_add(self.pending.len() / channels)? as u64;
+        let rate = u64::from(self.converter.source_rate);
+        // Round the duration once using only real source frames.
+        let target = frames
+            .checked_mul(u64::from(TARGET_SAMPLE_RATE))?
+            .checked_add(rate / 2)?
+            / rate;
+        if target == 0 {
+            return None;
+        }
+        let remaining = usize::try_from(target).ok()?.checked_sub(self.emitted)?;
+        let mono = mono_samples(&self.pending, channels);
+        let Some(resampler) = &mut self.converter.resampler else {
+            return Some(mono.map(pcm16).collect());
+        };
+        let mut partial = (!self.pending.is_empty()).then(|| [mono.collect::<Vec<_>>()]);
+        let mut pcm = Vec::with_capacity(remaining);
+        while pcm.len() < remaining {
+            // Padding is only input to the filter. Even a whole final block
+            // can leave real signal waiting for filter lookahead.
+            let output = resampler
+                .process_partial(partial.take().as_ref().map(|block| &block[..]), None)
+                .ok()?;
+            let samples = output.first().filter(|samples| !samples.is_empty())?;
+            pcm.extend(
+                samples
+                    .iter()
+                    .take(remaining - pcm.len())
+                    .copied()
+                    .map(pcm16),
+            );
+        }
+        Some(pcm)
     }
 }
 
@@ -261,6 +347,19 @@ impl DrainPipeline {
     /// Read-only snapshot of the 16 kHz accumulator for flush-flag sync.
     pub(crate) fn acc_16k_snapshot(&self) -> &[i16] {
         &self.acc_16k
+    }
+
+    fn clear_retired_audio(&mut self) {
+        self.leftover_24k.clear();
+        self.leftover_16k.clear();
+        self.acc_24k.clear();
+        self.acc_16k.clear();
+        if let Some(resampler) = &mut self.resampler_24k.resampler {
+            resampler.reset();
+        }
+        if let Some(resampler) = &mut self.resampler_16k.resampler {
+            resampler.reset();
+        }
     }
 
     /// Test-only: inspect leftover carry-over buffer sizes.
@@ -451,6 +550,7 @@ const UNMEASURED_RMS: u32 = u32::MAX;
 struct ActiveCaptureStream {
     stream: Box<dyn NativeStream>,
     rms_level: Arc<AtomicU32>,
+    direct_stream: Option<direct_input::Producer>,
 }
 
 impl ActiveCaptureStream {
@@ -462,6 +562,9 @@ impl ActiveCaptureStream {
 
 pub struct AudioCapture {
     operation: Mutex<()>,
+    direct_input: Mutex<Option<DirectInput>>,
+    #[cfg(test)]
+    tagged_producer: Mutex<Option<Arc<TaggedProducer>>>,
     admission: Option<AudioAdmission>,
     #[cfg(windows)]
     claim: Mutex<Option<super::AudioClaim>>,
@@ -501,13 +604,483 @@ pub struct AudioCapture {
     stream_release_failed: AtomicBool,
 }
 
+#[derive(Clone)]
+struct DirectInput {
+    epochs: Arc<direct_input::Epochs>,
+    sender: mpsc::Sender<direct_input::Packet>,
+    legacy_cutoff: Arc<LegacyCutoff>,
+}
+
+#[derive(Default)]
+struct LegacyCutoff {
+    generation: AtomicU64,
+    pending: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+impl LegacyCutoff {
+    #[cfg(windows)]
+    fn request(&self) -> oneshot::Receiver<()> {
+        let (done, receiver) = oneshot::channel();
+        let mut pending = self.pending.lock();
+        *pending = Some(done);
+        self.generation.fetch_add(1, Ordering::Release);
+        receiver
+    }
+
+    fn accept(&self, current: &mut u64, reset: impl FnOnce()) {
+        if self.generation.load(Ordering::Acquire) == *current {
+            return;
+        }
+        let mut pending = self.pending.lock();
+        *current = self.generation.load(Ordering::Acquire);
+        reset();
+        if let Some(done) = pending.take() {
+            let _ = done.send(());
+        }
+    }
+}
+
+struct RawSample {
+    generation: u64,
+    value: f32,
+}
+
+fn collect_current_raw(
+    consumer: &mut impl Consumer<Item = RawSample>,
+    generation: u64,
+    output: &mut Vec<f32>,
+) {
+    output.clear();
+    while let Some(sample) = consumer.try_pop() {
+        if sample.generation == generation {
+            output.push(sample.value);
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TaggedBatch {
+    Boundary(u64),
+    Samples(u64, u64, Vec<f32>),
+    Finished(u64, bool, u64),
+}
+
+#[cfg(test)]
+pub(crate) struct TaggedProducer {
+    sender: mpsc::Sender<TaggedBatch>,
+    desired: std::sync::atomic::AtomicU64,
+    state: Mutex<(u64, u64, bool)>,
+    invalid_epochs: [std::sync::atomic::AtomicU64; 64],
+}
+
+#[cfg(test)]
+pub(crate) struct TaggedDrain {
+    epoch: u64,
+    next: u64,
+    active: bool,
+    valid: bool,
+    pipeline: DrainPipeline,
+    samples: Vec<i16>,
+    total_samples: usize,
+}
+
+#[cfg(test)]
+impl TaggedDrain {
+    pub(crate) fn take_ready(&mut self) -> Vec<i16> {
+        std::mem::take(&mut self.samples)
+    }
+    pub(crate) fn new(epoch: u64, rate: u32, channels: u16) -> Self {
+        Self {
+            epoch,
+            next: 0,
+            active: false,
+            valid: true,
+            pipeline: DrainPipeline::new(
+                AudioResampler::new(rate, channels, 24_000).unwrap(),
+                AudioResampler::new(rate, channels, 16_000).unwrap(),
+                channels as usize,
+            ),
+            samples: Vec::new(),
+            total_samples: 0,
+        }
+    }
+    pub(crate) fn push(&mut self, batch: TaggedBatch) -> Option<Vec<i16>> {
+        if !self.active {
+            let epoch = match &batch {
+                TaggedBatch::Boundary(epoch)
+                | TaggedBatch::Samples(epoch, _, _)
+                | TaggedBatch::Finished(epoch, _, _) => *epoch,
+            };
+            if epoch != self.epoch {
+                return None;
+            }
+        }
+        match batch {
+            TaggedBatch::Boundary(epoch) if epoch == self.epoch && !self.active => {
+                self.active = true
+            }
+            TaggedBatch::Samples(epoch, sequence, raw)
+                if self.active && epoch == self.epoch && sequence == self.next && self.valid =>
+            {
+                self.next += 1;
+                let output = self.pipeline.process_raw(&raw, true);
+                for chunk in output.chunks_24k {
+                    self.total_samples = self.total_samples.saturating_add(chunk.len());
+                    self.samples.extend(chunk);
+                }
+                if self.total_samples > 480_000 {
+                    self.valid = false;
+                    self.samples.clear();
+                }
+            }
+            TaggedBatch::Finished(epoch, valid, total) if self.active && epoch == self.epoch => {
+                self.active = false;
+                if !valid
+                    || !self.valid
+                    || self.next != total
+                    || !self.pipeline.leftover_24k.is_empty()
+                {
+                    self.valid = false;
+                    return None;
+                }
+                self.samples
+                    .extend_from_slice(self.pipeline.acc_24k_snapshot());
+                if self
+                    .total_samples
+                    .saturating_add(self.pipeline.acc_24k_snapshot().len())
+                    > 480_000
+                {
+                    self.valid = false;
+                    return None;
+                }
+                return Some(std::mem::take(&mut self.samples));
+            }
+            _ => self.valid = false,
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+impl TaggedProducer {
+    pub(crate) fn invalid(&self, epoch: u64) -> bool {
+        epoch != 0 && self.invalid_epochs[epoch as usize % 64].load(Ordering::Acquire) >= epoch
+    }
+    fn invalidate(&self, epoch: u64) {
+        if epoch != 0 {
+            self.invalid_epochs[epoch as usize % 64].fetch_max(epoch, Ordering::AcqRel);
+        }
+    }
+    pub(crate) fn new(capacity: usize) -> (Self, mpsc::Receiver<TaggedBatch>) {
+        let (sender, receiver) = mpsc::channel(capacity);
+        (
+            Self {
+                sender,
+                desired: std::sync::atomic::AtomicU64::new(0),
+                state: Mutex::new((0, 0, false)),
+                invalid_epochs: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
+            },
+            receiver,
+        )
+    }
+    pub(crate) fn set_epoch(&self, epoch: u64) {
+        self.desired.store(epoch, Ordering::Release);
+    }
+    pub(crate) fn valid(&self, epoch: u64) -> bool {
+        let state = self.state.lock();
+        state.0 == epoch && !state.2
+    }
+    pub(crate) fn callback(&self, data: &[f32]) {
+        let before = self.desired.load(Ordering::Acquire);
+        let mut state = self.state.lock();
+        if data.len() > 12_000 {
+            *state = (before, 0, true);
+            self.invalidate(before);
+            return;
+        }
+        let samples = data.to_vec();
+        let after = self.desired.load(Ordering::Acquire);
+        if before != after {
+            state.2 = true;
+            self.invalidate(before);
+            return;
+        }
+        if state.0 != after {
+            if state.0 != 0
+                && self
+                    .sender
+                    .try_send(TaggedBatch::Finished(state.0, !state.2, state.1))
+                    .is_err()
+            {
+                state.2 = true;
+                self.invalidate(state.0);
+            }
+            *state = (after, 0, false);
+            if self.sender.try_send(TaggedBatch::Boundary(after)).is_err() {
+                state.2 = true;
+                self.invalidate(after);
+            }
+            if self.desired.load(Ordering::Acquire) != after {
+                state.2 = true;
+                self.invalidate(after);
+            }
+            return;
+        }
+        if after != 0 && !state.2 {
+            if self
+                .sender
+                .try_send(TaggedBatch::Samples(after, state.1, samples))
+                .is_err()
+            {
+                state.2 = true;
+                self.invalidate(after);
+            }
+            state.1 += 1;
+        }
+        if self.desired.load(Ordering::Acquire) != after {
+            state.2 = true;
+            self.invalidate(after);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tagged_producer_tests {
+    use super::*;
+
+    #[test]
+    fn boundary_ack_precedes_new_epoch_samples() {
+        let (producer, mut receiver) = TaggedProducer::new(8);
+        producer.callback(&[0.1]);
+        producer.set_epoch(7);
+        producer.callback(&[0.2]);
+        producer.callback(&[0.3]);
+        assert_eq!(receiver.try_recv().unwrap(), TaggedBatch::Boundary(7));
+        assert_eq!(
+            receiver.try_recv().unwrap(),
+            TaggedBatch::Samples(7, 0, vec![0.3])
+        );
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn queue_overflow_invalidates_whole_epoch() {
+        let (producer, _receiver) = TaggedProducer::new(1);
+        producer.set_epoch(7);
+        producer.callback(&[0.2]);
+        producer.callback(&[0.3]);
+        assert!(!producer.valid(7));
+    }
+
+    #[test]
+    fn overflow_is_visible_before_release_boundary() {
+        let (producer, _receiver) = TaggedProducer::new(1);
+        producer.set_epoch(7);
+        producer.callback(&[0.0]);
+        producer.callback(&[0.5]);
+        assert!(producer.invalid(7));
+        assert!(!producer.invalid(8));
+    }
+
+    #[test]
+    fn oversized_callback_invalidates_epoch_without_emitting_samples() {
+        let (producer, mut receiver) = TaggedProducer::new(4);
+        producer.set_epoch(7);
+        producer.callback(&[0.0]);
+        producer.callback(&vec![0.0; 12_001]);
+        assert!(!producer.valid(7));
+        assert_eq!(receiver.try_recv().unwrap(), TaggedBatch::Boundary(7));
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn release_ack_follows_all_epoch_samples() {
+        let (producer, mut receiver) = TaggedProducer::new(8);
+        producer.set_epoch(7);
+        producer.callback(&[0.0]);
+        producer.callback(&[0.4]);
+        producer.set_epoch(0);
+        producer.callback(&[0.5]);
+        assert_eq!(receiver.try_recv().unwrap(), TaggedBatch::Boundary(7));
+        assert_eq!(
+            receiver.try_recv().unwrap(),
+            TaggedBatch::Samples(7, 0, vec![0.4])
+        );
+        assert_eq!(
+            receiver.try_recv().unwrap(),
+            TaggedBatch::Finished(7, true, 1)
+        );
+        assert_eq!(receiver.try_recv().unwrap(), TaggedBatch::Boundary(0));
+    }
+
+    #[test]
+    fn drain_requires_boundary_contiguous_samples_and_valid_finish() {
+        let mut drain = TaggedDrain::new(7, 24_000, 1);
+        assert!(drain.push(TaggedBatch::Boundary(7)).is_none());
+        assert!(drain
+            .push(TaggedBatch::Samples(7, 0, vec![0.5; CHUNK_SAMPLES]))
+            .is_none());
+        let pcm = drain.push(TaggedBatch::Finished(7, true, 1)).unwrap();
+        assert_eq!(pcm.len(), CHUNK_SAMPLES);
+        assert!(pcm.iter().all(|sample| *sample > 0));
+    }
+
+    #[test]
+    fn drain_rejects_sequence_gaps_and_unfinished_raw_frames() {
+        let mut gap = TaggedDrain::new(7, 24_000, 1);
+        gap.push(TaggedBatch::Boundary(7));
+        gap.push(TaggedBatch::Samples(7, 1, vec![0.5; CHUNK_SAMPLES]));
+        assert!(gap.push(TaggedBatch::Finished(7, true, 1)).is_none());
+
+        let mut tail = TaggedDrain::new(8, 24_000, 1);
+        tail.push(TaggedBatch::Boundary(8));
+        tail.push(TaggedBatch::Samples(8, 0, vec![0.5; CHUNK_SAMPLES + 1]));
+        assert!(tail.push(TaggedBatch::Finished(8, true, 1)).is_none());
+    }
+
+    #[test]
+    fn drain_rejects_missing_final_batch() {
+        let mut drain = TaggedDrain::new(7, 24_000, 1);
+        drain.push(TaggedBatch::Boundary(7));
+        drain.push(TaggedBatch::Samples(7, 0, vec![0.5; CHUNK_SAMPLES]));
+        assert!(drain.push(TaggedBatch::Finished(7, true, 2)).is_none());
+    }
+
+    #[test]
+    fn direct_drain_exposes_contiguous_frames_before_release() {
+        let mut drain = TaggedDrain::new(7, 24_000, 1);
+        drain.push(TaggedBatch::Boundary(7));
+        drain.push(TaggedBatch::Samples(7, 0, vec![0.5; CHUNK_SAMPLES]));
+        assert_eq!(drain.take_ready().len(), CHUNK_SAMPLES);
+        assert!(drain
+            .push(TaggedBatch::Finished(7, true, 1))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn new_epoch_excludes_queued_old_samples() {
+        let (producer, mut receiver) = TaggedProducer::new(8);
+        producer.set_epoch(1);
+        producer.callback(&[0.0]);
+        producer.callback(&vec![0.1; CHUNK_SAMPLES]);
+        producer.set_epoch(2);
+        producer.callback(&[0.0]);
+        producer.callback(&vec![0.8; CHUNK_SAMPLES]);
+        producer.set_epoch(0);
+        producer.callback(&[0.0]);
+        let mut drain = TaggedDrain::new(2, 24_000, 1);
+        let mut result = None;
+        while let Ok(batch) = receiver.try_recv() {
+            match &batch {
+                TaggedBatch::Boundary(2)
+                | TaggedBatch::Samples(2, _, _)
+                | TaggedBatch::Finished(2, _, _) => result = drain.push(batch).or(result),
+                _ => {}
+            }
+        }
+        let samples = result.unwrap();
+        assert_eq!(samples.len(), CHUNK_SAMPLES);
+        assert!(samples.iter().all(|sample| *sample > 20_000));
+    }
+
+    #[test]
+    fn tagged_drain_converts_stereo_48khz_to_24khz() {
+        let mut drain = TaggedDrain::new(7, 48_000, 2);
+        drain.push(TaggedBatch::Boundary(7));
+        drain.push(TaggedBatch::Samples(7, 0, vec![0.5; 1_920]));
+        let samples = drain.push(TaggedBatch::Finished(7, true, 1)).unwrap();
+        assert_eq!(samples.len(), 480);
+    }
+}
+
 #[allow(clippy::new_without_default)]
 impl AudioCapture {
+    /// Install before the native stream is acquired. The receiver is owned by
+    /// the direct input owner; callback and drain never wait on it.
+    #[cfg(any(windows, test))]
+    pub(crate) fn install_direct_input(
+        &self,
+    ) -> Option<(
+        Arc<direct_input::Epochs>,
+        mpsc::Receiver<direct_input::Packet>,
+    )> {
+        let _operation = self.operation.lock();
+        if self.stream.lock().is_some() || self.direct_input.lock().is_some() {
+            return None;
+        }
+        let (sender, receiver) = mpsc::channel(128);
+        let epochs = Arc::new(direct_input::Epochs::default());
+        *self.direct_input.lock() = Some(DirectInput {
+            epochs: epochs.clone(),
+            sender,
+            legacy_cutoff: Arc::new(LegacyCutoff::default()),
+        });
+        Some((epochs, receiver))
+    }
+
+    /// Request a selected local capture cutoff after lowering PTT. The drain
+    /// resolves it only after older sends finish and the generation switches.
+    #[cfg(windows)]
+    pub(crate) fn request_local_cutoff(&self) -> Option<oneshot::Receiver<()>> {
+        let direct = self.direct_input.lock();
+        if self.stream.lock().is_none() {
+            return None;
+        }
+        let result = direct.as_ref()?.legacy_cutoff.request();
+        if let Some(drain) = self.drain_thread.lock().as_ref() {
+            drain.thread().unpark();
+        }
+        Some(result)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn offer_tagged_local_audio(&self, samples: &[i16]) -> bool {
+        samples
+            .chunks(CHUNK_SAMPLES_16K)
+            .all(|chunk| self.chunk_tx_16k.try_send(chunk.to_vec()).is_ok())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn local_audio_queue_is_empty(&self) -> bool {
+        self.chunk_tx_16k.capacity() == self.chunk_tx_16k.max_capacity()
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn inject_tagged_pcm_for_test(&self, epoch: u64, sample: f32) {
+        self.direct_input
+            .lock()
+            .as_ref()
+            .expect("selected capture")
+            .sender
+            .try_send(direct_input::Packet::Samples {
+                epoch,
+                sequence: 1,
+                count: direct_input::PACKET_SAMPLES,
+                samples: [sample; direct_input::PACKET_SAMPLES],
+            })
+            .expect("test late PCM");
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_tagged_producer(&self, producer: Arc<TaggedProducer>) -> bool {
+        let _operation = self.operation.lock();
+        if self.stream.lock().is_some() {
+            return false;
+        }
+        *self.tagged_producer.lock() = Some(producer);
+        true
+    }
+
     pub fn new() -> Self {
         let (chunk_tx, chunk_rx) = mpsc::channel(100);
         let (chunk_tx_16k, chunk_rx_16k) = mpsc::channel(100);
         Self {
             operation: Mutex::new(()),
+            direct_input: Mutex::new(None),
+            #[cfg(test)]
+            tagged_producer: Mutex::new(None),
             admission: None,
             #[cfg(windows)]
             claim: Mutex::new(None),
@@ -615,6 +1188,49 @@ impl AudioCapture {
         self.restart_with(|| self.acquire_stream(24_000, 1, |_, _| Ok(build()), |_| Ok(())))
     }
 
+    #[cfg(all(test, windows))]
+    pub(crate) fn start_with_direct_test_callback(
+        &self,
+    ) -> Result<DirectTestCallback, RuntimeError> {
+        self.start_with_direct_test_callbacks()
+            .map(|(samples, _)| samples)
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn start_with_direct_test_callbacks(
+        &self,
+    ) -> Result<(DirectTestCallback, DirectTestErrorCallback), RuntimeError> {
+        self.start_with_direct_test_format(24_000, 1)
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn start_with_direct_test_format(
+        &self,
+        rate: u32,
+        channels: u16,
+    ) -> Result<(DirectTestCallback, DirectTestErrorCallback), RuntimeError> {
+        struct SilentStream;
+        impl NativeStream for SilentStream {}
+        let mut callback = None;
+        let mut failure = None;
+        self.restart_with(|| {
+            self.acquire_stream(
+                rate,
+                channels,
+                |samples, error| {
+                    callback = Some(samples);
+                    failure = Some(error);
+                    Ok(SilentStream)
+                },
+                |_| Ok(()),
+            )
+        })?;
+        Ok((
+            callback.expect("test stream acquired without a sample callback"),
+            failure.expect("test stream acquired without an error callback"),
+        ))
+    }
+
     fn start_device(&self, device_name: Option<String>) -> Result<(), RuntimeError> {
         let host = cpal::default_host();
         let device = if let Some(ref name) = device_name {
@@ -686,11 +1302,44 @@ impl AudioCapture {
         let cb_error_flag = self.error_flag.clone();
         let cb_last_error = self.last_error.clone();
         let spsc_drop_counter = self.dropped_spsc_samples.clone();
+        #[cfg(test)]
+        let tagged_producer = self.tagged_producer.lock().clone();
 
         // Lock-free SPSC ring buffer between the cpal callback and the drain thread.
         // ~125 ms at 48 kHz stereo, ~250 ms mono.
-        let raw_rb = HeapRb::<f32>::new(12000);
+        let raw_rb = HeapRb::<RawSample>::new(12000);
         let (mut raw_producer, raw_consumer) = raw_rb.split();
+        let direct_input = self.direct_input.lock().clone();
+        let (mut direct_producer, mut direct_consumer) = if direct_input.is_some() {
+            let (producer, consumer) = HeapRb::<direct_input::Packet>::new(128).split();
+            (Some(producer), Some(consumer))
+        } else {
+            (None, None)
+        };
+        let callback_epochs = direct_input.as_ref().map(|input| input.epochs.clone());
+        let callback_cutoff = direct_input
+            .as_ref()
+            .map(|input| input.legacy_cutoff.clone());
+        let direct_stream = callback_epochs
+            .as_ref()
+            .map(|epochs| epochs.open_producer());
+        let error_producer = callback_epochs
+            .clone()
+            .zip(direct_stream.as_ref().map(|producer| producer.id));
+        let direct_format_ready = direct_input
+            .as_ref()
+            .zip(direct_stream.as_ref())
+            .is_none_or(|(input, producer)| {
+                input
+                    .sender
+                    .try_send(direct_input::Packet::Format {
+                        producer: producer.id,
+                        rate: device_rate,
+                        channels: device_channels,
+                    })
+                    .is_ok()
+            });
+        let drain_input = direct_input;
 
         // Drain thread: resamples raw f32 frames from the SPSC buffer, feeds the
         // preroll ring buffer, and accumulates recognition chunks while PTT is active.
@@ -734,6 +1383,7 @@ impl AudioCapture {
 
                     let mut pipeline = DrainPipeline::new(resampler, resampler_16k, channels);
                     let mut raw_buf: Vec<f32> = Vec::with_capacity(4096);
+                    let mut legacy_generation = 0;
 
                     // Helper closure: flush internal accumulators into Arc<Mutex>
                     // on PTT release edge. Cost: one Acquire load per call (free
@@ -760,10 +1410,31 @@ impl AudioCapture {
                             break;
                         }
 
-                        raw_buf.clear();
-                        while let Some(sample) = consumer.try_pop() {
-                            raw_buf.push(sample);
+                        if let Some(input) = &drain_input {
+                            input.legacy_cutoff.accept(&mut legacy_generation, || {
+                                pipeline.clear_retired_audio();
+                                drain_rb.lock().clear();
+                                drain_acc.lock().clear();
+                                drain_acc_16k.lock().clear();
+                                drain_flush_flag.store(false, Ordering::Release);
+                            });
                         }
+
+                        if let (Some(consumer), Some(input)) = (&mut direct_consumer, &drain_input)
+                        {
+                            input.epochs.publish_callback_faults();
+                            while let Some(packet) = consumer.try_pop() {
+                                let epoch = packet.epoch();
+                                if input.sender.try_send(packet).is_err() {
+                                    if let Some(epoch) = epoch {
+                                        input.epochs.publish_retirement(epoch);
+                                    }
+                                }
+                            }
+                            input.epochs.publish_callback_faults();
+                        }
+
+                        collect_current_raw(&mut consumer, legacy_generation, &mut raw_buf);
 
                         if raw_buf.is_empty() {
                             // Check flush flag even when no new audio is available,
@@ -841,8 +1512,12 @@ impl AudioCapture {
             .admission
             .as_ref()
             .and_then(AudioAdmission::desktop_callback_gate);
+        let mut direct_packetizer = direct_input::Packetizer::default();
         let stream = build(
             Box::new(move |data: &[f32]| {
+                let legacy_generation = callback_cutoff
+                    .as_ref()
+                    .map_or(0, |cutoff| cutoff.generation.load(Ordering::Acquire));
                 if !callback_active.load(Ordering::Acquire)
                     || desktop_gate
                         .as_ref()
@@ -857,6 +1532,19 @@ impl AudioCapture {
                 // sole-owner SPSC producer — no shared mutable state can be observed
                 // in an inconsistent state after partial unwind.
                 let result = catch_unwind(AssertUnwindSafe(|| {
+                    if let (Some(producer), Some(epochs)) = (&mut direct_producer, &callback_epochs)
+                    {
+                        if direct_format_ready {
+                            direct_packetizer
+                                .callback(epochs, data, |packet| producer.try_push(packet).is_ok());
+                        } else {
+                            epochs.fault(epochs.desired.load(Ordering::Acquire));
+                        }
+                    }
+                    #[cfg(test)]
+                    if let Some(producer) = &tagged_producer {
+                        producer.callback(data);
+                    }
                     // Zero mutex acquisitions on the hot audio thread.
                     if !data.is_empty() {
                         let rms = compute_rms(data);
@@ -866,7 +1554,13 @@ impl AudioCapture {
                     }
 
                     for &sample in data {
-                        if raw_producer.try_push(sample).is_err() {
+                        if raw_producer
+                            .try_push(RawSample {
+                                generation: legacy_generation,
+                                value: sample,
+                            })
+                            .is_err()
+                        {
                             spsc_drop_counter.fetch_add(1, Ordering::Relaxed);
                         }
                     }
@@ -877,6 +1571,10 @@ impl AudioCapture {
                     drain_thread_handle.unpark();
                 }));
                 if let Err(panic_info) = result {
+                    if let Some(epochs) = &callback_epochs {
+                        epochs.fault(epochs.latest.load(Ordering::Acquire));
+                        drain_thread_handle.unpark();
+                    }
                     // Only record/log the first panic to avoid repeated
                     // allocations and logging on the real-time audio thread.
                     // Write message before flag so observers never see
@@ -896,6 +1594,9 @@ impl AudioCapture {
                 }
             }),
             Box::new(move |err| {
+                if let Some((epochs, id)) = &error_producer {
+                    epochs.retire_producer(*id);
+                }
                 log::error!("[audio] input stream error: {}", err);
                 *last_error.lock() = Some(err.to_string());
                 error_flag.store(true, Ordering::Release);
@@ -906,6 +1607,7 @@ impl AudioCapture {
         *self.stream.lock() = Some(ActiveCaptureStream {
             stream: Box::new(stream),
             rms_level,
+            direct_stream,
         });
         Ok(())
     }
@@ -970,7 +1672,10 @@ impl AudioCapture {
 
     fn stop_locked(&self) -> bool {
         let stream = self.stream.lock().take();
-        self.release_stream_and_drain(stream.map(|capture| capture.stream));
+        self.release_stream_and_drain(stream.map(|capture| {
+            drop(capture.direct_stream);
+            capture.stream
+        }));
         *self.current_device.lock() = None;
         self.ptt_active.store(false, Ordering::Release);
         self.flush_accumulators.store(false, Ordering::Release);
@@ -1303,6 +2008,88 @@ mod tests {
         assert!(capture.stop_confirmed());
         assert!(released.load(Ordering::Acquire));
         assert!(capture.drain_thread.lock().is_none());
+    }
+
+    #[test]
+    fn tagged_observer_runs_on_acquired_stream_callback() {
+        let capture = AudioCapture::new();
+        let (producer, mut receiver) = TaggedProducer::new(8);
+        let producer = Arc::new(producer);
+        assert!(capture.install_tagged_producer(producer.clone()));
+        let mut callback = None;
+        capture
+            .acquire_stream(
+                24_000,
+                1,
+                |samples, _| {
+                    callback = Some(samples);
+                    Ok(TestStream(Arc::new(AtomicBool::new(false))))
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        producer.set_epoch(2);
+        callback.as_mut().unwrap()(&[0.1]);
+        callback.as_mut().unwrap()(&[0.2]);
+        assert_eq!(receiver.try_recv().unwrap(), TaggedBatch::Boundary(2));
+        assert_eq!(
+            receiver.try_recv().unwrap(),
+            TaggedBatch::Samples(2, 0, vec![0.2])
+        );
+        assert!(capture.stop_confirmed());
+    }
+
+    #[tokio::test]
+    async fn direct_input_uses_acquired_callback_and_drain() {
+        use direct_input::Packet;
+        let capture = AudioCapture::new();
+        let (epochs, mut packets) = capture.install_direct_input().unwrap();
+        let mut callback = None;
+        capture
+            .acquire_stream(
+                24_000,
+                1,
+                |samples, _| {
+                    callback = Some(samples);
+                    Ok(TestStream(Arc::new(AtomicBool::new(false))))
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        epochs.desired.store(7, Ordering::Release);
+        callback.as_mut().unwrap()(&[0.1]);
+        callback.as_mut().unwrap()(&[0.2, 0.3]);
+        epochs.desired.store(0, Ordering::Release);
+        callback.as_mut().unwrap()(&[0.4]);
+        let read = async {
+            assert!(matches!(
+                packets.recv().await,
+                Some(Packet::Format {
+                    rate: 24_000,
+                    channels: 1,
+                    ..
+                })
+            ));
+            assert!(matches!(packets.recv().await, Some(Packet::Boundary(7))));
+            assert!(
+                matches!(packets.recv().await, Some(Packet::Samples { epoch: 7, sequence: 0, count: 1, samples }) if samples[0] == 0.1)
+            );
+            assert!(
+                matches!(packets.recv().await, Some(Packet::Samples { epoch: 7, sequence: 1, count: 2, samples }) if samples[..2] == [0.2, 0.3])
+            );
+            assert!(matches!(
+                packets.recv().await,
+                Some(Packet::Finished {
+                    epoch: 7,
+                    packets: 2
+                })
+            ));
+        };
+        tokio::time::timeout(Duration::from_secs(2), read)
+            .await
+            .unwrap();
+        assert!(!epochs.faulted(7));
+        assert!(capture.stop_confirmed());
     }
 
     #[test]

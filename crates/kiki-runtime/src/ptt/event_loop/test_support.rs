@@ -213,6 +213,248 @@ impl AudioSource for MockAudioSource {
 
 pub(crate) struct StubRecognizerBackend;
 
+#[cfg(all(windows, feature = "audio-hardware"))]
+pub(crate) struct KeylessPeer {
+    child: std::process::Child,
+    endpoint: Option<std::net::SocketAddr>,
+}
+
+#[cfg(all(windows, feature = "audio-hardware"))]
+impl KeylessPeer {
+    pub(crate) fn new(child: std::process::Child) -> Self {
+        Self {
+            child,
+            endpoint: None,
+        }
+    }
+
+    pub(crate) fn set_endpoint(&mut self, endpoint: std::net::SocketAddr) {
+        self.endpoint = Some(endpoint);
+    }
+
+    pub(crate) fn endpoint(&self) -> std::net::SocketAddr {
+        self.endpoint.expect("announced keyless Rio endpoint")
+    }
+
+    fn readiness_failure(&mut self, detail: serde_json::Value) -> String {
+        let process = self.child.try_wait();
+        self.format_readiness_failure(detail, process)
+    }
+
+    fn format_readiness_failure(
+        &self,
+        detail: serde_json::Value,
+        status: std::io::Result<Option<std::process::ExitStatus>>,
+    ) -> String {
+        let pid = self.child.id();
+        let process = match status {
+            Ok(None) => serde_json::json!({"status": "running"}),
+            Ok(Some(status)) => serde_json::json!({"status": "exited", "code": status.code()}),
+            Err(error) => {
+                serde_json::json!({"status": "query_failed", "kind": format!("{:?}", error.kind()),
+                "message": error.to_string(), "os_error": error.raw_os_error()})
+            }
+        };
+        format!(
+            "keyless Rio readiness failed: {}",
+            serde_json::json!({
+                "endpoint": self.endpoint.map(|endpoint| endpoint.to_string()),
+                "child_pid": pid, "child_before_cleanup": process, "handshake": detail,
+            })
+        )
+    }
+
+    pub(crate) fn require_running(&mut self) -> Result<(), String> {
+        match self.child.try_wait() {
+            Ok(None) => Ok(()),
+            status => Err(self.format_readiness_failure(
+                serde_json::json!({"stage": "media_ready_response", "error": {"kind": "owner_not_running"}}),
+                status,
+            )),
+        }
+    }
+
+    pub(crate) async fn wait_until_ready(
+        &mut self,
+        observations: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+        wait: std::time::Duration,
+    ) -> Result<(), String> {
+        let endpoint = self.endpoint().to_string();
+        let outcome = tokio::time::timeout(wait, async {
+            while let Some(observation) = observations.recv().await {
+                if observation["test_peer_endpoint"] != endpoint {
+                    continue;
+                }
+                if let Some(ready) = observation["test_peer_ready"].as_bool() {
+                    return Some((ready, observation["test_peer_failure"].clone()));
+                }
+            }
+            None
+        })
+        .await;
+        let detail = match outcome {
+            Ok(Some((true, _))) => return self.require_running(),
+            Ok(Some((false, detail))) if !detail.is_null() => detail,
+            Ok(Some((false, _))) => {
+                serde_json::json!({"stage": "unobserved", "error": {"kind":"unexpected_missing_failure"}})
+            }
+            Ok(None) => {
+                serde_json::json!({"stage": "unobserved", "error": {"kind":"observer_closed"}})
+            }
+            Err(error) => {
+                serde_json::json!({"stage": "unobserved", "deadline_ms": wait.as_millis(),
+                "error": {"kind": "observer_deadline", "message": error.to_string()}})
+            }
+        };
+        Err(self.readiness_failure(detail))
+    }
+}
+
+#[cfg(all(windows, feature = "audio-hardware"))]
+impl Drop for KeylessPeer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(all(windows, feature = "audio-hardware"))]
+pub(crate) fn start_keyless_peer() -> Option<KeylessPeer> {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+    let executable = match std::env::var_os("KIKI_TEST_KEYLESS_RIO") {
+        Some(path) => {
+            let path = std::path::PathBuf::from(path);
+            assert!(
+                path.is_file(),
+                "KIKI_TEST_KEYLESS_RIO must name an existing file for keyless verification: {}",
+                path.display()
+            );
+            path
+        }
+        None => {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/debug/kiki-rio-keyless.test.exe");
+            if !path.is_file() {
+                eprintln!("SKIP: optional keyless Go fixture absent; required runs must set KIKI_TEST_KEYLESS_RIO");
+                return None;
+            }
+            path
+        }
+    };
+    eprintln!("keyless Rio fixture: {}", executable.display());
+    let mut child = KeylessPeer::new(
+        Command::new(&executable)
+            .arg("-test.run=^TestKeylessFixtureChild$")
+            .env("KIKI_RIO_TEST_KEYLESS_CHILD", "1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let stdout = child.child.stdout.take().expect("keyless Rio stdout");
+    let (ready, announcement) = std::sync::mpsc::sync_channel(1);
+    let reader = std::thread::spawn(move || {
+        let mut line = String::new();
+        let result = std::io::BufReader::new(stdout)
+            .read_line(&mut line)
+            .map(|_| line);
+        let _ = ready.send(result);
+    });
+    let line = match announcement.recv_timeout(std::time::Duration::from_secs(5)) {
+        Ok(Ok(line)) => line,
+        result => {
+            let detail = match result {
+                Ok(Err(error)) => {
+                    serde_json::json!({"stage":"announce", "error": {"kind":format!("{:?}",error.kind()), "message":error.to_string(), "os_error":error.raw_os_error()}})
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    serde_json::json!({"stage":"announce", "deadline_ms":5000, "error":{"kind":"deadline"}})
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    serde_json::json!({"stage":"announce", "error":{"kind":"observer_closed"}})
+                }
+                Ok(Ok(_)) => unreachable!(),
+            };
+            let failure = child.readiness_failure(detail);
+            drop(child);
+            let _ = reader.join();
+            panic!("{failure}");
+        }
+    };
+    reader.join().expect("keyless Rio readiness reader");
+    let address = line
+        .trim()
+        .strip_prefix("Kiki Rio v3 listening on ")
+        .and_then(|value| value.parse::<std::net::SocketAddr>().ok())
+        .filter(|endpoint| endpoint.ip().is_loopback() && endpoint.port() != 0);
+    let Some(address) = address else {
+        let (kind, message) = if line.is_empty() {
+            (
+                "UnexpectedEof",
+                "child stdout closed before the listen announcement",
+            )
+        } else {
+            (
+                "invalid_announcement",
+                "expected a numeric loopback listen announcement",
+            )
+        };
+        let failure = child.readiness_failure(serde_json::json!({"stage":"announce",
+            "error":{"kind":kind,"message":message}}));
+        panic!("{failure}");
+    };
+    child.set_endpoint(address);
+    Some(child)
+}
+
+pub(crate) struct DelayedStartBackend {
+    entered: TokioMutex<Option<oneshot::Sender<()>>>,
+    release: TokioMutex<Option<oneshot::Receiver<()>>>,
+}
+impl DelayedStartBackend {
+    pub(crate) fn new() -> (Self, oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, wait) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        (
+            Self {
+                entered: TokioMutex::new(Some(entered)),
+                release: TokioMutex::new(Some(held)),
+            },
+            wait,
+            release,
+        )
+    }
+}
+#[async_trait]
+impl RecognizerBackend for DelayedStartBackend {
+    async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, SpeechError> {
+        assert_eq!(config.grammar_json, r#"["start conversation","[unk]"]"#);
+        Ok(SessionHandle::new(1))
+    }
+    fn push_audio(&self, _: &SessionHandle, _: &AudioChunk) -> Result<(), SpeechError> {
+        Ok(())
+    }
+    async fn swap_grammar(&self, _: &SessionHandle, _: &str) -> Result<(), SpeechError> {
+        Ok(())
+    }
+    async fn partial_result(&self, _: &SessionHandle) -> Result<String, SpeechError> {
+        Ok(String::new())
+    }
+    async fn end_session(&self, _: SessionHandle) -> Result<RecognitionOutcome, SpeechError> {
+        if let Some(entered) = self.entered.lock().await.take() {
+            let _ = entered.send(());
+        }
+        if let Some(release) = self.release.lock().await.take() {
+            let _ = release.await;
+        }
+        Ok(RecognitionOutcome::Intent {
+            id: "start conversation".into(),
+            raw_text: "start conversation".into(),
+            confidence: 1.0,
+        })
+    }
+}
+
 #[async_trait]
 impl RecognizerBackend for StubRecognizerBackend {
     async fn start_session(&self, config: SessionConfig) -> Result<SessionHandle, SpeechError> {
@@ -298,17 +540,58 @@ impl RecognizerBackend for FailableStubBackend {
     }
 }
 
+#[cfg(all(windows, feature = "audio-hardware"))]
+type RecognitionEndGate = Arc<
+    parking_lot::Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
+>;
+
 pub(crate) struct IntentReturningBackend {
     next_handle: std::sync::atomic::AtomicU64,
-    outcome: std::sync::Mutex<RecognitionOutcome>,
+    outcome: Arc<std::sync::Mutex<RecognitionOutcome>>,
+    observed_audio: Option<tokio::sync::mpsc::UnboundedSender<Vec<i16>>>,
+    partial: String,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    end_gate: RecognitionEndGate,
 }
 
 impl IntentReturningBackend {
     pub(crate) fn new(outcome: RecognitionOutcome) -> Self {
         Self {
             next_handle: std::sync::atomic::AtomicU64::new(1),
-            outcome: std::sync::Mutex::new(outcome),
+            outcome: Arc::new(std::sync::Mutex::new(outcome)),
+            observed_audio: None,
+            partial: String::new(),
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            end_gate: Arc::default(),
         }
+    }
+    pub(crate) fn outcome_handle(&self) -> Arc<std::sync::Mutex<RecognitionOutcome>> {
+        self.outcome.clone()
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn observe_audio(
+        mut self,
+        sender: tokio::sync::mpsc::UnboundedSender<Vec<i16>>,
+    ) -> Self {
+        self.observed_audio = Some(sender);
+        self
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn with_partial(mut self, partial: &str) -> Self {
+        self.partial = partial.to_owned();
+        self
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn end_gate(&self) -> RecognitionEndGate {
+        self.end_gate.clone()
     }
 }
 
@@ -320,7 +603,10 @@ impl RecognizerBackend for IntentReturningBackend {
         ))
     }
 
-    fn push_audio(&self, _session: &SessionHandle, _chunk: &AudioChunk) -> Result<(), SpeechError> {
+    fn push_audio(&self, _session: &SessionHandle, chunk: &AudioChunk) -> Result<(), SpeechError> {
+        if let Some(observed) = &self.observed_audio {
+            let _ = observed.send(chunk.samples.clone());
+        }
         Ok(())
     }
 
@@ -333,13 +619,21 @@ impl RecognizerBackend for IntentReturningBackend {
     }
 
     async fn partial_result(&self, _session: &SessionHandle) -> Result<String, SpeechError> {
-        Ok(String::new())
+        Ok(self.partial.clone())
     }
 
     async fn end_session(
         &self,
         _session: SessionHandle,
     ) -> Result<RecognitionOutcome, SpeechError> {
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        {
+            let gate = self.end_gate.lock().take();
+            if let Some((entered, resume)) = gate {
+                let _ = entered.send(());
+                let _ = resume.await;
+            }
+        }
         Ok(self
             .outcome
             .lock()
@@ -414,6 +708,7 @@ impl RecognizerBackend for PartialEmittingBackend {
 }
 
 pub(crate) struct TestHandles {
+    pub(crate) fallback_rx: Option<mpsc::Receiver<FallbackRequest>>,
     #[allow(dead_code)]
     pub(crate) audio_chunk_tx: mpsc::Sender<Vec<i16>>,
     #[allow(dead_code)]
@@ -493,7 +788,7 @@ pub(crate) fn make_test_context_with_config(
         IntentCatalog::load_default().expect("IntentCatalog::load_default failed in test"),
     );
     let grammar_manager = Arc::new(GrammarManager::new(catalog.clone()));
-    let (fallback_tx, _fallback_rx) = mpsc::channel::<FallbackRequest>(8);
+    let (fallback_tx, fallback_rx) = mpsc::channel::<FallbackRequest>(8);
     let orchestrator = RecognitionOrchestrator::new(
         catalog,
         config.backend,
@@ -529,6 +824,7 @@ pub(crate) fn make_test_context_with_config(
     };
 
     let handles = TestHandles {
+        fallback_rx: Some(fallback_rx),
         audio_chunk_tx,
         audio_chunk_16k_tx: audio_tx_16k,
         audio_source,
@@ -546,7 +842,27 @@ pub(crate) fn make_dispatcher(ctx: &PttEventLoopContext) -> PttDispatcher {
 }
 
 pub(crate) async fn setup_comms_for_jester(ctx: &PttEventLoopContext) {
-    use kiki_api::world_model::{CommsRadio, CommsState};
+    setup_jester_world(ctx.world_model.as_ref()).await;
+}
+
+pub(crate) async fn setup_jester_world(
+    world_model: &tokio::sync::RwLock<kiki_api::world_model::WorldModel>,
+) {
+    setup_jester_radios(world_model, 1).await;
+}
+
+pub(crate) async fn setup_jester_radios(
+    world_model: &tokio::sync::RwLock<kiki_api::world_model::WorldModel>,
+    radios: usize,
+) {
+    world_model
+        .write()
+        .await
+        .update_from_vaicom(&jester_radio_snapshot(radios));
+}
+
+pub(crate) fn jester_radio_snapshot(radios: usize) -> kiki_api::world_model::VaicomSnapshot {
+    use kiki_api::world_model::{CommsRadio, VaicomSnapshot};
     use kiki_core::comms::CommsRecipient;
     use std::collections::HashMap;
 
@@ -563,22 +879,22 @@ pub(crate) async fn setup_comms_for_jester(ctx: &PttEventLoopContext) {
     );
     recipients_map.insert("Jester".to_string(), jester_map);
 
-    let comms = CommsState {
-        radios: vec![CommsRadio {
-            name: "UHF".to_string(),
-            frequency_mhz: 251.0,
-            modulation: None,
-            volume: None,
-            guard: None,
-            intercom: None,
-            device_id: None,
-        }],
+    VaicomSnapshot {
+        radios: vec![
+            CommsRadio {
+                name: "UHF".to_string(),
+                frequency_mhz: 251.0,
+                modulation: None,
+                volume: None,
+                guard: None,
+                intercom: None,
+                device_id: None,
+            };
+            radios
+        ],
         recipients: recipients_map,
         ..Default::default()
-    };
-
-    let mut model = ctx.world_model.write().await;
-    model.comms = Some(comms);
+    }
 }
 
 pub(crate) fn ux_events_by_kind(

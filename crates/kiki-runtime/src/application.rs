@@ -242,6 +242,28 @@ pub(crate) struct DesktopAdapters {
     pub bus: Arc<dyn RuntimeEventBus>,
     #[cfg(all(windows, feature = "audio-hardware"))]
     pub audio: Option<Arc<crate::audio::IntegrationAudio>>,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub direct_inputs: Option<DirectInputs>,
+}
+
+#[cfg(all(windows, feature = "audio-hardware"))]
+#[derive(Clone)]
+pub(crate) struct DirectInputs {
+    pub endpoint: Option<std::net::SocketAddr>,
+    #[cfg(test)]
+    pub(crate) controls: Option<Arc<crate::ptt::event_loop::DirectTestControls>>,
+}
+
+#[cfg(all(windows, feature = "audio-hardware"))]
+impl DirectInputs {
+    pub(crate) fn selected(&self) -> bool {
+        self.endpoint.is_some()
+    }
+
+    pub(crate) fn loopback_endpoint(&self) -> Option<std::net::SocketAddr> {
+        self.endpoint
+            .filter(|endpoint| endpoint.ip().is_loopback() && endpoint.port() != 0)
+    }
 }
 
 #[derive(Clone)]
@@ -475,6 +497,8 @@ impl DesktopApplication {
                     bus,
                     #[cfg(all(windows, feature = "audio-hardware"))]
                     audio: None,
+                    #[cfg(all(windows, feature = "audio-hardware"))]
+                    direct_inputs: None,
                 }),
             ),
             None,
@@ -487,6 +511,7 @@ impl DesktopApplication {
         settings: Arc<settings_session::SettingsSessionOwner>,
         sink: Arc<dyn UxEventSink>,
         bus: Arc<dyn RuntimeEventBus>,
+        #[cfg(all(windows, feature = "audio-hardware"))] direct_inputs: Option<DirectInputs>,
     ) -> Self {
         Self(
             Application::start(
@@ -497,6 +522,8 @@ impl DesktopApplication {
                     bus,
                     #[cfg(all(windows, feature = "audio-hardware"))]
                     audio: settings.audio(),
+                    #[cfg(all(windows, feature = "audio-hardware"))]
+                    direct_inputs,
                 }),
             ),
             Some(settings),
@@ -808,6 +835,24 @@ async fn acquire(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[test]
+    fn private_direct_endpoint_requires_nonzero_loopback() {
+        for (address, accepted) in [
+            ("127.0.0.1:1234", true),
+            ("[::1]:1234", true),
+            ("127.0.0.1:0", false),
+            ("192.0.2.1:1234", false),
+            ("0.0.0.0:1234", false),
+        ] {
+            let inputs = DirectInputs {
+                controls: None,
+                endpoint: Some(address.parse().unwrap()),
+            };
+            assert_eq!(inputs.loopback_endpoint().is_some(), accepted, "{address}");
+        }
+    }
     use tokio::sync::oneshot;
 
     #[tokio::test]

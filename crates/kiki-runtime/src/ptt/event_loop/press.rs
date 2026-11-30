@@ -11,7 +11,9 @@ use kiki_speech::PttPressOutcome;
 use super::context::{active_tx_for_slot, resolve_press_context};
 use super::feedback::emit_press_error_feedback_with_cooldown;
 use super::session::{PttMutableState, PttSession, PttSessionTerminalState};
-use super::tasks::{spawn_backpressure_task, spawn_partials_task, spawn_timeout_feedback_task};
+use super::tasks::{
+    spawn_backpressure_task, spawn_partials_task, spawn_timeout_feedback_task, PartialPublication,
+};
 use super::{utc_timestamp_epoch_ms, utc_timestamp_ms, PttEventLoopContext, PttTxSlot};
 
 pub(crate) async fn handle_pressed(
@@ -101,7 +103,15 @@ pub(crate) async fn handle_pressed(
         utc_timestamp_ms()
     );
 
-    let preroll_samples = ctx.audio_capture.on_ptt_press();
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    let tagged_radio = state.tagged_radio.is_some();
+    #[cfg(not(all(windows, feature = "audio-hardware")))]
+    let tagged_radio = false;
+    let preroll_samples = if tagged_radio {
+        Vec::new()
+    } else {
+        ctx.audio_capture.on_ptt_press()
+    };
     if !ctx.audio_capture.allows_capture() {
         return;
     }
@@ -122,7 +132,19 @@ pub(crate) async fn handle_pressed(
     );
 
     let previous_active_tx = *ctx.active_tx_tx.borrow();
-    let next_active_tx: ActiveTx = active_tx_for_slot(channel, ctx.world_model.as_ref()).await;
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    let committed_tx = state.tagged_radio.as_ref().and_then(|press| {
+        press
+            .committed
+            .as_ref()
+            .map(|radio| ActiveTx::Radio(radio.radio().radio_index))
+    });
+    #[cfg(not(all(windows, feature = "audio-hardware")))]
+    let committed_tx = None;
+    let next_active_tx = match committed_tx {
+        Some(tx) => tx,
+        None => active_tx_for_slot(channel, ctx.world_model.as_ref()).await,
+    };
     if let Err(error) = ctx.active_tx_tx.send(next_active_tx) {
         log::warn!(
             "[{}] ActiveTx update failed {:?} -> {:?}: {}",
@@ -140,7 +162,14 @@ pub(crate) async fn handle_pressed(
         );
     }
 
-    let press_context = resolve_press_context(channel, ctx.world_model.as_ref()).await;
+    let resolve = resolve_press_context(channel, ctx.world_model.as_ref());
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    let press_context = match &state.tagged_radio {
+        Some(snapshot) => snapshot.clone(),
+        None => resolve.await,
+    };
+    #[cfg(not(all(windows, feature = "audio-hardware")))]
+    let press_context = resolve.await;
     let bridge_context = press_context.bridge_context;
     let radio_ctx = press_context.radio_ctx;
     let has_listener = press_context.has_listener;
@@ -198,9 +227,18 @@ pub(crate) async fn handle_pressed(
                 let terminal_state =
                     std::sync::Arc::new(parking_lot::Mutex::new(PttSessionTerminalState::Active));
 
+                let partials_open = state
+                    .local_only
+                    .then(|| std::sync::Arc::new(parking_lot::Mutex::new(true)));
                 let partials_task = spawn_partials_task(
                     ctx.speech_handle.clone(),
-                    ctx.event_sink.clone(),
+                    PartialPublication {
+                        open: partials_open.clone(),
+                        #[cfg(all(windows, feature = "audio-hardware"))]
+                        epoch: state.partial_epoch.clone(),
+                        #[cfg(all(test, windows, feature = "audio-hardware"))]
+                        before_partial: state.before_partial.take(),
+                    },
                     ctx.session_event_coordinator.clone(),
                     ctx.overlay_tx.clone(),
                     ctx.feedback_tx.clone(),
@@ -223,6 +261,8 @@ pub(crate) async fn handle_pressed(
                     ctx.feedback_tx.clone(),
                     session_id,
                     terminal_state.clone(),
+                    #[cfg(test)]
+                    state.allow_timeout_watcher.clone(),
                 );
 
                 state.active_session = Some(PttSession {
@@ -231,6 +271,7 @@ pub(crate) async fn handle_pressed(
                     channel,
                     ptt_start_ms,
                     partials_task,
+                    partials_open,
                     backpressure_task,
                     timeout_feedback_task,
                     terminal_state,
@@ -253,6 +294,37 @@ pub(crate) async fn handle_pressed(
                 );
             }
         }
+    }
+
+    if tagged_radio {
+        return;
+    }
+    if state.local_only {
+        if radio_ctx.is_some() && !preroll_samples.is_empty() {
+            let _ = ctx.speech_handle.push_audio_chunk_24k(&preroll_samples);
+        }
+        if let Some(mut chunks) = ctx.audio_capture.take_chunk_receiver() {
+            let (stop, mut stopped) = tokio::sync::oneshot::channel();
+            let capture = ctx.audio_capture.clone();
+            let speech = ctx.speech_handle.clone();
+            let task = tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut stopped => break,
+                        samples = chunks.recv() => match samples {
+                            Some(samples) if capture.allows_capture() => {
+                                let _ = speech.push_audio_chunk_24k(&samples);
+                            }
+                            _ => break,
+                        },
+                    }
+                }
+                capture.return_chunk_receiver(chunks);
+            });
+            state.local_capture = Some((Some(stop), task));
+        }
+        return;
     }
 
     {
@@ -538,6 +610,7 @@ mod tests {
                 channel: PttTxSlot::TX1,
                 ptt_start_ms: 0,
                 partials_task: stale_partials,
+                partials_open: None,
                 backpressure_task: stale_backpressure,
                 timeout_feedback_task: stale_timeout,
                 terminal_state: Arc::new(ParkingMutex::new(PttSessionTerminalState::Active)),

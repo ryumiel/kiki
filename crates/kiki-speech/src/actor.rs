@@ -47,6 +47,14 @@ pub struct SessionTerminalEvent {
     pub occurred_at: Instant,
 }
 
+/// Decision made by the speech actor for a session-matched cancellation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionCancellation {
+    Cancelled,
+    TimedOut,
+    NotCurrent,
+}
+
 enum ControlCommand {
     Press {
         context: RadioContext,
@@ -54,6 +62,11 @@ enum ControlCommand {
     },
     Release {
         reply: oneshot::Sender<RecognitionResult>,
+    },
+    Cancel {
+        session_id: String,
+        quiescence: oneshot::Receiver<bool>,
+        reply: oneshot::Sender<SessionCancellation>,
     },
     SetCaptureDrops {
         count: u32,
@@ -200,6 +213,29 @@ impl SpeechHandle {
         reply_rx
             .await
             .unwrap_or_else(|_| RecognitionResult::Error("speech actor offline".to_string()))
+    }
+
+    /// Cancel only the named session. Claim it before awaiting the producer's
+    /// bounded quiescence signal. A prior matching timeout remains authoritative.
+    pub async fn cancel_session(
+        &self,
+        session_id: &str,
+        quiescence: oneshot::Receiver<bool>,
+    ) -> SessionCancellation {
+        let (reply, result) = oneshot::channel();
+        if self
+            .control_tx
+            .send(ControlCommand::Cancel {
+                session_id: session_id.to_owned(),
+                quiescence,
+                reply,
+            })
+            .await
+            .is_err()
+        {
+            return SessionCancellation::NotCurrent;
+        }
+        result.await.unwrap_or(SessionCancellation::NotCurrent)
     }
 
     /// Report the number of audio chunks dropped by the cpal drain thread during
@@ -373,7 +409,7 @@ async fn run_actor(
     // Stores the recognition result when a session is auto-finalized by timeout.
     // The subsequent Release command will return this stored result instead of
     // calling `on_ptt_release_async` again, preventing silent result loss.
-    let mut timeout_result: Option<RecognitionResult> = None;
+    let mut timeout_result: Option<(Option<String>, RecognitionResult)> = None;
     // Session id tracked for authoritative terminal-cause signaling.
     let mut active_session_id: Option<String> = None;
 
@@ -447,7 +483,7 @@ async fn run_actor(
                     }
                     ControlCommand::Release { reply } => {
                         timeout_deadline = None;
-                        let outcome = if let Some(stored) = timeout_result.take() {
+                        let outcome = if let Some((_, stored)) = timeout_result.take() {
                             // Session already finalized by timeout; return the stored result.
                             stored
                         } else if !session_active.swap(false, Ordering::SeqCst) {
@@ -459,6 +495,28 @@ async fn run_actor(
                         };
                         active_session_id = None;
                         let _ = reply.send(outcome);
+                    }
+                    ControlCommand::Cancel { session_id, quiescence, reply } => {
+                        let decision = if active_session_id.as_deref() == Some(session_id.as_str())
+                            && session_active.swap(false, Ordering::SeqCst)
+                        {
+                            timeout_deadline = None;
+                            active_session_id = None;
+                            let _ = partial_tx.send(None);
+                            orchestrator.abort_active_session_async().await;
+                            SessionCancellation::Cancelled
+                        } else if active_session_id.is_none()
+                            && timeout_result.as_ref().is_some_and(|(id, _)| id.as_deref() == Some(session_id.as_str()))
+                        {
+                            SessionCancellation::TimedOut
+                        } else {
+                            SessionCancellation::NotCurrent
+                        };
+                        if decision != SessionCancellation::NotCurrent && quiescence.await == Ok(true) {
+                            while audio_rx.try_recv().is_ok() {}
+                            while audio_rx_16k.try_recv().is_ok() {}
+                        }
+                        let _ = reply.send(decision);
                     }
                     ControlCommand::SetCaptureDrops { count, count_16k } => {
                         orchestrator.set_active_session_capture_drops(count);
@@ -543,7 +601,7 @@ async fn run_actor(
                     }
                     let result = orchestrator.on_ptt_release_async(true).await;
                     let _ = partial_tx.send(None);
-                    timeout_result = Some(result);
+                    timeout_result = Some((active_session_id.clone(), result));
                 }
                 active_session_id = None;
                 timeout_deadline = None;
@@ -910,6 +968,86 @@ mod tests {
     }
 
     // ── Timeout behavioral tests ──────────────────────────────────────────────
+
+    async fn start_cancel_test_session(speech: &super::SpeechHandle) -> String {
+        let context = RadioContext {
+            radio_index: 0,
+            radio_name: None,
+            frequency_mhz: None,
+            player_callsign: None,
+            recipient: None,
+            recipient_category: Some("Flight".into()),
+            recipients_on_frequency: vec![],
+            is_intercom: false,
+        };
+        match speech.press(context).await {
+            PttPressOutcome::SessionStarted { session_id, .. } => session_id,
+            other => panic!("expected active session, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_current_session_claims_before_quiescence_and_preserves_new_session() {
+        use super::{oneshot, SessionCancellation};
+        let speech = make_speech_handle(Duration::ZERO);
+        let old = start_cancel_test_session(&speech).await;
+        let (producer, quiescence) = oneshot::channel();
+        let cancel = speech.cancel_session(&old, quiescence);
+        tokio::pin!(cancel);
+        tokio::select! {
+            decision = &mut cancel => panic!("cancel finished before producer ACK: {decision:?}"),
+            result = tokio::time::timeout(Duration::from_secs(2), async {
+                while speech.is_session_active() {
+                    tokio::task::yield_now().await;
+                }
+            }) => result.unwrap(),
+        }
+        producer.send(true).unwrap();
+        assert_eq!(cancel.await, SessionCancellation::Cancelled);
+        let current = start_cancel_test_session(&speech).await;
+        assert_ne!(old, current);
+        let (_producer, quiescence) = oneshot::channel();
+        assert_eq!(
+            speech.cancel_session(&old, quiescence).await,
+            SessionCancellation::NotCurrent
+        );
+        assert!(speech.is_session_active());
+        assert!(!matches!(
+            speech.release().await,
+            RecognitionResult::Error(_)
+        ));
+        speech.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn cancel_matching_timeout_leaves_cached_result_for_normal_release() {
+        use super::{oneshot, SessionCancellation};
+        let backend = Box::new(ConfigurableBackend::new(RecognitionOutcome::Unknown {
+            raw_text: String::new(),
+        }));
+        let speech =
+            make_speech_handle_with_backend_and_timeout(backend, Duration::from_millis(50));
+        let mut terminal = speech.subscribe_session_terminal_events();
+        let id = start_cancel_test_session(&speech).await;
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            terminal.wait_for(|event| event.as_ref().is_some_and(|event| event.session_id == id)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let (producer, quiescence) = oneshot::channel();
+        producer.send(true).unwrap();
+        assert_eq!(
+            speech.cancel_session(&id, quiescence).await,
+            SessionCancellation::TimedOut
+        );
+        assert!(matches!(
+            speech.release().await,
+            RecognitionResult::Fallback
+        ));
+        speech.shutdown().await;
+    }
 
     /// When a session times out, the stored result is returned by the subsequent
     /// release() call rather than the "no active recognition session" error.

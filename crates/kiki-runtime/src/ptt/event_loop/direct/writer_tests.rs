@@ -1,0 +1,422 @@
+use super::*;
+use crate::ptt::{JoystickButton, PttBinding};
+use crate::runtime::rio_v3_attachment::{decode_pcm, encode_pcm};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+
+const OPERATION: &str = "0123456789abcdef0123456789abcdef";
+const WAIT: Duration = Duration::from_secs(3);
+
+struct WriterFixture {
+    _mixer: crate::audio::AudioMixer,
+    peer: Peer,
+    receiver: BufReader<TcpStream>,
+    handler: PttHandler,
+    epochs: Arc<Epochs>,
+    edges: mpsc::Receiver<DirectEdge>,
+    button: JoystickButton,
+    admission: DesktopAdmission,
+}
+
+impl WriterFixture {
+    async fn connect() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socket = Framed::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (receiver, _) = listener.accept().await.unwrap();
+        let (mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+        let mut attachment = Attachment::after_handshake(1);
+        attachment.status(Some(OPERATION.into()), Some(1));
+
+        let handler = PttHandler::new();
+        let epochs = Arc::new(Epochs::default());
+        let edges = handler
+            .install_direct_admission(epochs.clone(), None)
+            .unwrap();
+        let button = JoystickButton {
+            device_uuid: Some("writer-tx4".into()),
+            device_name: "Writer test TX4".into(),
+            button_code: 14,
+        };
+        handler.set_binding(
+            PttTxSlot::TX4,
+            Some(PttBinding {
+                button: button.clone(),
+                display_name: button.device_name.clone(),
+            }),
+        );
+        Self {
+            _mixer: mixer,
+            peer: Peer {
+                socket,
+                attachment,
+                lease: None,
+                capture: None,
+                partial: None,
+                test_write_limit: None,
+                closed: false,
+                sink: Arc::new(crate::audio::MixerHandle::new(writer)),
+                operation_floor: 0,
+                held_grant: None,
+                first_status_operation: Some(Some(OPERATION.into())),
+                unsettled_end: None,
+            },
+            receiver: BufReader::new(receiver),
+            handler,
+            epochs,
+            edges,
+            button,
+            admission: DesktopAdmission::default(),
+        }
+    }
+
+    async fn queue_press(&mut self) -> Press {
+        self.queue_press_with_context(json!({"ptt_channel":{"channel":"TX4","radio_name":null,
+            "frequency_mhz":null,"recipient":null,"recipient_type":"SystemAgent","recipient_category":null}})).await
+    }
+
+    async fn queue_press_with_context(&mut self, context: Value) -> Press {
+        self.handler.on_joystick_button_down(&self.button).unwrap();
+        let edge = timeout(WAIT, self.edges.recv()).await.unwrap().unwrap();
+        assert!(!edge.release && !edge.forced);
+        assert_eq!(edge.slot, PttTxSlot::TX4);
+        let press = Press {
+            control: format!("{:?}", edge.button),
+            edge: edge.id,
+            generation: 1,
+            operation: OPERATION.into(),
+            context,
+        };
+        assert!(self.peer.attachment.press(press.clone()));
+        let (operation, utterance) = self.peer.attachment.pending_identity().unwrap();
+        self.peer.lease = Some(Lease {
+            operation,
+            utterance,
+            epochs: vec![press.edge],
+            last_press: press.clone(),
+            radio: None,
+        });
+        press
+    }
+
+    async fn force_release(&mut self, press: &Press) {
+        self.handler.release_all();
+        let edge = timeout(WAIT, self.edges.recv()).await.unwrap().unwrap();
+        assert!(edge.forced);
+        assert_eq!(edge.id, press.edge);
+        assert!(self.epochs.faulted(press.edge));
+    }
+
+    async fn flush(&mut self) {
+        timeout(WAIT, async {
+            while self.peer.attachment.outgoing_front().is_some() {
+                self.peer.socket.writable().await.unwrap();
+                self.peer.write_one(&self.handler, &self.admission).unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(self.peer.partial.is_none());
+    }
+
+    async fn read_frame(&mut self) -> Value {
+        let mut bytes = Vec::new();
+        timeout(WAIT, self.receiver.read_until(b'\n', &mut bytes))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn admit(&mut self, id: u32) {
+        self.flush().await;
+        let start = self.read_frame().await;
+        assert_eq!(start["type"], "utterance_start");
+        assert_eq!(start["utterance_id"], id);
+        let reply = json!({"type":"reply","request_id":start["request_id"],"result":"ok",
+            "operation_id":OPERATION,"reason":"input_admitted"});
+        self.receiver
+            .get_mut()
+            .write_all(&Framed::encode_line(&reply).unwrap())
+            .await
+            .unwrap();
+        let reply = timeout(WAIT, self.peer.socket.read())
+            .await
+            .unwrap()
+            .unwrap();
+        self.peer
+            .attachment
+            .receive(self.peer.sink.as_ref(), 1, &reply)
+            .unwrap();
+    }
+
+    async fn send_prefix(&mut self, kind: &str, id: u32) -> Vec<u8> {
+        let frame = self.peer.attachment.outgoing_front().unwrap().clone();
+        assert_eq!(frame["type"], kind);
+        let identity = if kind == "playback" {
+            "output_id"
+        } else {
+            "utterance_id"
+        };
+        assert_eq!(frame[identity], id);
+        let bytes = Framed::encode_line(&frame).unwrap();
+        // Force a real short write through the production writer.
+        self.peer.test_write_limit = Some(17);
+        timeout(WAIT, async {
+            while self.peer.partial.is_none() {
+                self.peer.socket.writable().await.unwrap();
+                self.peer.write_one(&self.handler, &self.admission).unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        self.peer.test_write_limit = None;
+        let offset = self.peer.partial.as_ref().unwrap().offset;
+        let mut prefix = vec![0; offset];
+        timeout(WAIT, self.receiver.read_exact(&mut prefix))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(prefix, bytes[..offset]);
+        assert!(!prefix.contains(&b'\n'));
+        prefix
+    }
+}
+
+#[tokio::test]
+async fn writer_completes_prior_abort_when_a_different_press_is_retired() {
+    let mut fixture = WriterFixture::connect().await;
+    let a = fixture.queue_press().await;
+    fixture.admit(1).await;
+    fixture.force_release(&a).await;
+    fixture.peer.reap(&fixture.epochs).unwrap();
+
+    let b = fixture.queue_press().await;
+    assert_eq!(fixture.peer.attachment.pending_identity().unwrap().1, 2);
+    let mut complete_abort = fixture.send_prefix("input_abort", 1).await;
+    let expected_abort = fixture.peer.attachment.outgoing_front().unwrap().clone();
+    fixture.force_release(&b).await;
+    fixture.peer.reap(&fixture.epochs).unwrap();
+    fixture.flush().await;
+    timeout(
+        WAIT,
+        fixture.receiver.read_until(b'\n', &mut complete_abort),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        complete_abort,
+        Framed::encode_line(&expected_abort).unwrap()
+    );
+
+    // The next complete frame must belong to C on this same TCP connection.
+    let c = fixture.queue_press().await;
+    fixture.admit(3).await;
+    fixture.peer.attachment.capture(&c, &[401, 402, 403]);
+    fixture.handler.on_joystick_button_up(&fixture.button);
+    let release = timeout(WAIT, fixture.edges.recv()).await.unwrap().unwrap();
+    assert!(release.release && !release.forced);
+    assert_eq!(release.id, c.edge);
+    fixture.peer.attachment.release(&c);
+    fixture.flush().await;
+
+    let audio = fixture.read_frame().await;
+    assert_eq!(audio["type"], "input_audio");
+    assert_eq!(audio["utterance_id"], 3);
+    assert_eq!(audio["start_sample"], 0);
+    assert_eq!(
+        decode_pcm(audio["pcm_base64"].as_str().unwrap()).unwrap(),
+        [401, 402, 403]
+    );
+    let end = fixture.read_frame().await;
+    assert_eq!(end["type"], "utterance_end");
+    assert_eq!(end["utterance_id"], 3);
+    assert_eq!(end["final_samples"], 3);
+}
+
+#[tokio::test]
+async fn writer_closes_before_more_bytes_of_its_retired_partial_media() {
+    let mut fixture = WriterFixture::connect().await;
+    let b = fixture.queue_press().await;
+    fixture.admit(1).await;
+    fixture.peer.attachment.capture(&b, &[301, 302, 303]);
+    fixture.peer.attachment.release(&b);
+    let _prefix = fixture.send_prefix("input_audio", 1).await;
+    fixture.force_release(&b).await;
+    let error = fixture
+        .peer
+        .write_one(&fixture.handler, &fixture.admission)
+        .unwrap_err();
+    assert_eq!(error.to_string(), "retired partial v3 frame");
+    let error = fixture.peer.reap(&fixture.epochs).unwrap_err();
+    assert_eq!(error.to_string(), "retired partial v3 frame");
+    // The event loop closes and drops the peer on this reaping error.
+    fixture.peer.close();
+    drop(fixture.peer);
+    let bytes = timeout(WAIT, fixture.receiver.read(&mut [0u8; 1]))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes, 0, "the retired frame must send no suffix before EOF");
+}
+
+#[tokio::test]
+async fn writer_finishes_committed_interruption_line_before_reading_output_abort() {
+    for aborted_output in [1, 9] {
+        let mut fixture = WriterFixture::connect().await;
+        let peer = &mut fixture.peer;
+        let audio = json!({"type":"output_audio","operation_id":OPERATION,"output_id":1,
+        "start_sample":0,"pcm_base64":encode_pcm(&[321])});
+        peer.attachment
+            .receive(peer.sink.as_ref(), 1, &audio)
+            .unwrap();
+        let press = fixture.queue_press().await;
+        let peer = &mut fixture.peer;
+        peer.attachment.interrupt_output(peer.sink.as_ref());
+        let start = peer.attachment.outgoing_front().unwrap().clone();
+        assert_eq!(start["interruption"]["output_id"], 1);
+        let expected = Framed::encode_line(&start).unwrap();
+        let mut submitted = fixture.send_prefix("utterance_start", 1).await;
+
+        let abort = json!({"type":"output_abort","operation_id":OPERATION,
+        "output_id":aborted_output,"reason":"cancelled"});
+        fixture
+            .receiver
+            .get_mut()
+            .write_all(&Framed::encode_line(&abort).unwrap())
+            .await
+            .unwrap();
+        assert!(matches!(
+            timeout(WAIT, Peer::next(Some(&mut fixture.peer)))
+                .await
+                .unwrap(),
+            SocketStep::Write(Ok(()))
+        ));
+        fixture.flush().await;
+        timeout(WAIT, fixture.receiver.read_until(b'\n', &mut submitted))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(submitted, expected);
+
+        let peer = &mut fixture.peer;
+        let abort = timeout(WAIT, peer.socket.read()).await.unwrap().unwrap();
+        peer.attachment
+            .receive(peer.sink.as_ref(), 1, &abort)
+            .unwrap();
+        assert_eq!(peer.attachment.pending_identity().unwrap().1, 1);
+        fixture.force_release(&press).await;
+        fixture.peer.reap(&fixture.epochs).unwrap();
+        let busy = json!({"type":"reply","request_id":start["request_id"],"result":"busy",
+        "operation_id":OPERATION,"reason":"media_active"});
+        fixture
+            .peer
+            .attachment
+            .receive(fixture.peer.sink.as_ref(), 1, &busy)
+            .unwrap();
+        fixture.queue_press().await;
+        fixture.flush().await;
+        let next = fixture.read_frame().await;
+        assert_eq!(next["utterance_id"], 2);
+        assert_eq!(next["interruption"], json!({"kind":"none"}));
+    }
+}
+
+#[tokio::test]
+async fn writer_preserves_a_busy_radio_prefix_and_closes_only_on_withdrawal() {
+    use kiki_api::world_model::{RadioTxSlot, WorldModel};
+
+    for withdraw in [false, true] {
+        let mut fixture = WriterFixture::connect().await;
+        let mut world = WorldModel::default();
+        world.update_from_vaicom(&crate::ptt::event_loop::jester_radio_snapshot(1));
+        let radio = world
+            .committed_radio_reader()
+            .get(RadioTxSlot::Tx1)
+            .unwrap();
+        fixture
+            .queue_press_with_context(json!({"recipient_class":"Jester"}))
+            .await;
+        fixture.peer.lease.as_mut().unwrap().radio = Some(radio);
+        let original =
+            Framed::encode_line(fixture.peer.attachment.outgoing_front().unwrap()).unwrap();
+        let mut observed = fixture.send_prefix("utterance_start", 1).await;
+        {
+            let _busy = world.context.dispatch_fence.lock().unwrap();
+            fixture.peer.reap(&fixture.epochs).unwrap();
+            fixture
+                .peer
+                .write_one(&fixture.handler, &fixture.admission)
+                .unwrap();
+            assert_eq!(
+                fixture.peer.partial.as_ref().unwrap().offset,
+                observed.len()
+            );
+            assert_eq!(
+                fixture
+                    .receiver
+                    .get_ref()
+                    .try_read(&mut [0])
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::WouldBlock
+            );
+        }
+
+        if withdraw {
+            world.withdraw_context(false);
+            assert!(fixture.peer.reap(&fixture.epochs).is_err());
+            fixture.peer.close();
+            drop(fixture.peer);
+            assert_eq!(
+                timeout(WAIT, fixture.receiver.read(&mut [0]))
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                0
+            );
+        } else {
+            fixture.flush().await;
+            timeout(WAIT, fixture.receiver.read_until(b'\n', &mut observed))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(observed, original);
+            assert!(fixture.peer.lease.is_some());
+        }
+    }
+}
+
+#[tokio::test]
+async fn end_closes_a_partial_playback_report_and_retains_the_exact_target() {
+    let mut fixture = WriterFixture::connect().await;
+    let peer = &mut fixture.peer;
+    for frame in [
+        json!({"type":"output_audio","operation_id":OPERATION,"output_id":1,
+            "start_sample":0,"pcm_base64":encode_pcm(&[321])}),
+        json!({"type":"output_done","operation_id":OPERATION,"output_id":1,"final_samples":1}),
+    ] {
+        peer.attachment
+            .receive(peer.sink.as_ref(), 1, &frame)
+            .unwrap();
+    }
+    let (fact, _) = peer.attachment.drain_ticket().unwrap();
+    assert!(peer.attachment.complete_drain(peer.sink.as_ref(), &fact, 1));
+    fixture.send_prefix("playback", 1).await;
+
+    fixture.peer.end();
+    assert!(fixture.peer.closed);
+    assert_eq!(fixture.peer.unsettled_end.as_deref(), Some(OPERATION));
+    drop(fixture.peer);
+    assert_eq!(
+        timeout(WAIT, fixture.receiver.read(&mut [0u8; 1]))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+}

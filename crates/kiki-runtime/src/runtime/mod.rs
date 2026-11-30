@@ -582,7 +582,19 @@ impl CoreRuntime {
             .map(|fence| fence.lock().expect("context dispatch fence"));
         let requires_binding = request.context_id == "rio-context-v1"
             || audience == Some(kiki_core::routing::CommAudience::OwnFlight);
-        if (requires_binding && request.expected_context.is_none())
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        let stale_radio = PTT_COMMITTED_RADIO
+            .try_with(|radio| {
+                admission.as_ref().is_none_or(|fence| {
+                    radio.with_dispatch_context(fence, || ())
+                        != kiki_api::world_model::RadioAccess::Current(())
+                })
+            })
+            .unwrap_or(false);
+        #[cfg(not(all(windows, feature = "audio-hardware")))]
+        let stale_radio = false;
+        if stale_radio
+            || (requires_binding && request.expected_context.is_none())
             || request.expected_context.as_ref().is_some_and(|expected| {
                 admission
                     .as_ref()
@@ -897,22 +909,39 @@ impl CoreRuntime {
             },
             None => cmd,
         };
+        let try_send = || self.command_tx.try_send(cmd);
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        let radio = PTT_COMMITTED_RADIO.try_with(Clone::clone).ok();
+        #[cfg(not(all(windows, feature = "audio-hardware")))]
+        let radio: Option<kiki_api::world_model::CommittedRadioContext> = None;
         let admission = self
             .context_fence
             .as_ref()
             .map(|fence| fence.lock().expect("context dispatch fence"));
-        if expected.is_some_and(|expected| {
-            admission
-                .as_ref()
-                .is_none_or(|current| !current.permits(expected))
-        }) {
+        let queued = match (radio, &admission) {
+            (Some(radio), Some(fence)) if radio.binding() == expected => {
+                match radio.with_dispatch_context(fence, try_send) {
+                    kiki_api::world_model::RadioAccess::Current(result) => Some(result),
+                    _ => None,
+                }
+            }
+            (Some(_), _) => None,
+            (None, _) => {
+                let permitted = expected.is_none_or(|expected| {
+                    admission
+                        .as_ref()
+                        .is_some_and(|current| current.permits(expected))
+                });
+                permitted.then(try_send)
+            }
+        };
+        drop(admission);
+        let Some(queued) = queued else {
             response.executed = false;
             response.outcome = Some(ToolOutcome::Blocked);
             response.blocked_reason = Some("context_changed".into());
             return;
-        }
-        let queued = self.command_tx.try_send(cmd);
-        drop(admission);
+        };
         match queued {
             Ok(()) => {
                 response.outcome = Some(ToolOutcome::Queued);
@@ -1666,6 +1695,10 @@ impl ApiRuntime for CoreRuntime {
 tokio::task_local! {
     pub(crate) static PTT_FLIGHT_BINDING: kiki_core::mission_context::Binding;
 }
+#[cfg(all(windows, feature = "audio-hardware"))]
+tokio::task_local! {
+    pub(crate) static PTT_COMMITTED_RADIO: kiki_api::world_model::CommittedRadioContext;
+}
 
 impl kiki_speech::dispatch::IntentExecutor for CoreRuntime {
     fn execute(
@@ -1675,6 +1708,10 @@ impl kiki_speech::dispatch::IntentExecutor for CoreRuntime {
         audience: Option<kiki_core::routing::CommAudience>,
     ) -> kiki_core::contracts::ToolResponse {
         let mut request = request;
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        if let Ok(binding) = PTT_COMMITTED_RADIO.try_with(|radio| radio.binding().cloned()) {
+            request.expected_context = binding;
+        }
         if audience == Some(kiki_core::routing::CommAudience::OwnFlight) {
             request.expected_context = PTT_FLIGHT_BINDING.try_with(Clone::clone).ok();
         }
@@ -2728,3 +2765,6 @@ mod tests {
         ));
     }
 }
+
+#[cfg(any(test, all(windows, feature = "audio-hardware")))]
+pub(crate) mod rio_v3_attachment;

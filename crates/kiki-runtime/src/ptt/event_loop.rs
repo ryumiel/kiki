@@ -1,12 +1,36 @@
 //! PTT event loop — receives PTT press/release events and orchestrates audio
 //! capture, speech recognition, bridge streaming, and intent dispatch.
 
-mod context;
+pub(super) mod context;
+#[cfg(all(windows, feature = "audio-hardware"))]
+mod direct;
 mod feedback;
+#[cfg(all(feature = "audio-hardware", windows))]
+mod local_start;
 mod press;
 mod release;
 mod session;
 mod tasks;
+#[cfg(all(windows, feature = "audio-hardware"))]
+pub(crate) use context::resolve_committed_press;
+#[cfg(all(test, windows, feature = "audio-hardware"))]
+pub(crate) use context::resolve_press_context_from_model;
+#[cfg(all(windows, feature = "audio-hardware"))]
+pub(crate) use direct::{run_selected_desktop_ptt_event_loop, DirectDesktopInput, QualifiedDrain};
+#[cfg(all(test, windows, feature = "audio-hardware"))]
+pub(crate) use direct::{
+    DirectLifecycleCommand as DirectTestCommand, DirectTestControls, DirectTestPlayback,
+    LocalCancelTestControls,
+};
+#[cfg(all(windows, feature = "audio-hardware"))]
+pub(crate) use local_start::LocalStartRecognizer;
+#[cfg(all(test, windows, feature = "audio-hardware"))]
+pub(crate) use tasks::PartialBarrier;
+#[cfg(all(test, windows, feature = "audio-hardware"))]
+pub(crate) use test_support::{
+    jester_radio_snapshot, setup_jester_radios, setup_jester_world, start_keyless_peer,
+    DelayedStartBackend, IntentReturningBackend, KeylessPeer,
+};
 
 use crate::application::HeadlessAdmission;
 use crate::audio::{AudioMixer, AudioSource, SfxBank};

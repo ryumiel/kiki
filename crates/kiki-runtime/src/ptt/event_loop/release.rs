@@ -113,10 +113,15 @@ pub(crate) async fn handle_released(
     }
 
     let remaining_samples = {
-        let mut client = ctx.bridge_client.lock().await;
-        let samples = client.stop_capture();
-        client.send_final_frame(&samples);
-        samples
+        if state.local_only {
+            state.stop_local_capture().await;
+            ctx.audio_capture.on_ptt_release()
+        } else {
+            let mut client = ctx.bridge_client.lock().await;
+            let samples = client.stop_capture();
+            client.send_final_frame(&samples);
+            samples
+        }
     };
 
     if !remaining_samples.is_empty() {
@@ -150,6 +155,18 @@ pub(crate) async fn handle_released(
         return;
     }
 
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    let tagged_radio = state.tagged_radio.take();
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    let committed = tagged_radio
+        .as_ref()
+        .and_then(|press| press.committed.clone());
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    let release_ctx = match &committed {
+        Some(radio) => Some((radio.radio().clone(), radio.flight_units())),
+        None => resolve_release_radio_context(channel, ctx.world_model.as_ref()).await,
+    };
+    #[cfg(not(all(windows, feature = "audio-hardware")))]
     let release_ctx = resolve_release_radio_context(channel, ctx.world_model.as_ref()).await;
 
     if let Some((rctx, _)) = &release_ctx {
@@ -174,23 +191,44 @@ pub(crate) async fn handle_released(
         ctx.speech_handle
             .set_capture_drops(capture_drops, capture_drops_16k);
 
-        let result = ctx.speech_handle.release().await;
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        let ready = state.tagged_release.take();
+        #[cfg(not(all(windows, feature = "audio-hardware")))]
+        let ready = None;
+        let result = match ready {
+            Some(result) => result,
+            None => ctx.speech_handle.release().await,
+        };
         release_had_error = matches!(result, RecognitionResult::Error(_));
         let t1 = release_start.elapsed();
 
         let dispatch = dispatcher.dispatch_with_flight_units(&result, &radio_ctx, &flight_units);
-        let outcome = match state
-            .active_session
-            .as_ref()
-            .and_then(|s| s.press_binding.clone())
-        {
-            Some(binding) => {
-                crate::runtime::PTT_FLIGHT_BINDING
-                    .scope(binding, dispatch)
-                    .await
+        let dispatch = async {
+            match state
+                .active_session
+                .as_ref()
+                .and_then(|s| s.press_binding.clone())
+            {
+                Some(binding) => {
+                    crate::runtime::PTT_FLIGHT_BINDING
+                        .scope(binding, dispatch)
+                        .await
+                }
+                None => dispatch.await,
             }
-            None => dispatch.await,
         };
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        let dispatch = async {
+            match committed {
+                Some(radio) => {
+                    crate::runtime::PTT_COMMITTED_RADIO
+                        .scope(radio, dispatch)
+                        .await
+                }
+                None => dispatch.await,
+            }
+        };
+        let outcome = dispatch.await;
         let t2 = release_start.elapsed();
         log::info!(
             "[{}] PTT dispatch outcome: {:?}",
@@ -268,19 +306,7 @@ pub(crate) async fn handle_released(
     }
 
     if let Some(session) = state.active_session.take() {
-        let payload =
-            derive_end_event_payload(&session, ptt_end_ms, &ctx.audio_capture, total_release_ms);
-        ctx.session_event_coordinator
-            .emit_voice_session_end(VoiceSessionEndPayload::new(
-                payload.session_id.clone(),
-                payload.channel.clone(),
-                payload.ptt_end_ms,
-                payload.timed_out,
-                payload.dropped_chunks,
-                payload.dropped_16k_chunks,
-                payload.release_to_completion_ms,
-                payload.latency_budget_exceeded,
-            ));
+        emit_session_end(ctx, &session, ptt_end_ms, total_release_ms);
         state.retire_session(session);
     }
 
@@ -306,6 +332,27 @@ pub(crate) async fn handle_released(
         "[{}] BridgeClient: stop_capture + final_frame complete",
         utc_timestamp_ms()
     );
+}
+
+pub(super) fn emit_session_end(
+    ctx: &PttEventLoopContext,
+    session: &super::session::PttSession,
+    ptt_end_ms: u64,
+    total_release_ms: Option<u64>,
+) {
+    let payload =
+        derive_end_event_payload(session, ptt_end_ms, &ctx.audio_capture, total_release_ms);
+    ctx.session_event_coordinator
+        .emit_voice_session_end(VoiceSessionEndPayload::new(
+            payload.session_id,
+            payload.channel,
+            payload.ptt_end_ms,
+            payload.timed_out,
+            payload.dropped_chunks,
+            payload.dropped_16k_chunks,
+            payload.release_to_completion_ms,
+            payload.latency_budget_exceeded,
+        ));
 }
 
 #[cfg(test)]
