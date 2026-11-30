@@ -42,6 +42,18 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	var listenExplicit, profileExplicit bool
+	flags.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "listen":
+			listenExplicit = true
+		case "pairing-profile":
+			profileExplicit = true
+		}
+	})
+	if profileExplicit && *pairingProfile == "" {
+		return errors.New("pairing profile must not be empty")
+	}
 	if command != "" && flags.NArg() != 0 {
 		return errors.New("unexpected arguments")
 	}
@@ -93,8 +105,6 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	if managed {
-		listenExplicit := false
-		flags.Visit(func(f *flag.Flag) { listenExplicit = listenExplicit || f.Name == "listen" })
 		config := lifecycle.Config{Listen: *address, Provider: *provider, ListenExplicit: listenExplicit, PairingProfile: *pairingProfile}
 		return standalone(ctx, config, command, func(addr string) {
 			fmt.Fprintf(stdout, "Kiki Rio v3 listening on %s\n", addr)

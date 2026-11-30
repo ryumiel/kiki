@@ -36,8 +36,10 @@ that conflicts with the running instance returns an error. On Windows use
 `kiki-rio.exe`.
 Managed macOS builds use the installed Apple SDK through cgo. Without cgo,
 the deterministic provider is available through its unmanaged foreground launch.
-On Windows, OpenAI General also supports a detached managed launch. Grok,
-Training and configured DCS use their foreground launch paths. See the [local lifecycle guide](../docs/ipc/rio-local-lifecycle.md).
+OpenAI General also supports unpaired detached launch on Windows. On Windows
+and macOS, a protected General profile supports detached launch with OpenAI
+or Grok. Unpaired Grok, Training and configured DCS use their foreground launch
+paths. See the [local lifecycle guide](../docs/ipc/rio-local-lifecycle.md).
 
 ### Isolated deterministic Rio
 
