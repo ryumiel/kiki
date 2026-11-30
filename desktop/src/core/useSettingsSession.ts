@@ -121,6 +121,7 @@ export function useSettingsSession(
         await settingsLifecycle.closeSession(session.session_id);
         return;
       }
+      opening.presentation = session.session_id;
       opening.adapter = settingsAdapter(
         session.session_id,
         () => isCurrent() && opening.adapter !== null,

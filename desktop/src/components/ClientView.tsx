@@ -32,6 +32,7 @@ import { AudioStatusPanel } from "./AudioStatusPanel";
 import { ConversationView } from "./ConversationView";
 import { conversationDisplay } from "./conversationDisplay";
 import { DeploymentSettings } from "./DeploymentSettings";
+import { ConversationPromptSettings } from "./settings/ConversationPromptSettings";
 
 type VoiceIntent = {
   reservation: Promise<string>;
@@ -593,6 +594,12 @@ export function ClientView({
               </pre>
             </section>
           ) : null}
+          {desktopFrontend && view?.presentation && (
+            <ConversationPromptSettings
+              key={view.presentation}
+              session={view.presentation}
+            />
+          )}
           {desktopFrontend && (
             <section aria-label="Integration">
               <h2>Selected Integration</h2>

@@ -58,6 +58,11 @@ const sidebarSettings: Settings = {
 export function installBrowserState() {
   const unexpected: string[] = [];
   Object.assign(window, { __KIKI_E2E_UNEXPECTED_COMMANDS__: unexpected });
+  let settingsView: { generation: number; session: string } | undefined;
+  let savedPrompts: unknown = {
+    general: { user_profile: "", ai_persona: "" },
+    dcs: { user_profile: "", ai_persona: "" },
+  };
   // Opt-in navigation scenario: every required hydration read is held until
   // the test has selected Telemetry and chosen the manual expansion state.
   const sidebarScenario = new URLSearchParams(location.search).has(
@@ -150,13 +155,41 @@ export function installBrowserState() {
           return true;
         case "get_settings_presentation_visibility":
           return { visible: true, revision: 0 };
-        case "open_settings_session":
+        case "open_settings_session": {
+          const { viewGeneration } = args as { viewGeneration: number };
+          settingsView = {
+            generation: viewGeneration,
+            session: `browser-settings-${viewGeneration}`,
+          };
           return {
-            session_id: "browser-settings",
+            session_id: settingsView.session,
             temporary: "unsupported",
           };
+        }
         case "retire_settings_view":
+          if (
+            settingsView?.generation ===
+            (args as { viewGeneration: number }).viewGeneration
+          ) {
+            settingsView = undefined;
+          }
           return undefined;
+        case "close_settings_session":
+          if (settingsView?.session === (args as { session: string }).session) {
+            settingsView = undefined;
+          }
+          return undefined;
+        case "conversation_prompt_settings": {
+          const { session, update } = args as {
+            session?: string;
+            update?: unknown;
+          };
+          if (!settingsView || session !== settingsView.session) {
+            throw new Error("Unknown browser prompt settings session");
+          }
+          if (update !== undefined) savedPrompts = structuredClone(update);
+          return savedPrompts;
+        }
         case "settings_action": {
           const request = (
             args as { action?: { action?: string; category?: string } }

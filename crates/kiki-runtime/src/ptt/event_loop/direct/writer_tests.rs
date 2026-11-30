@@ -84,6 +84,7 @@ impl WriterFixture {
                 socket,
                 instance: None,
                 attachment,
+                mode: "general".into(),
                 lease: None,
                 capture: None,
                 partial: None,

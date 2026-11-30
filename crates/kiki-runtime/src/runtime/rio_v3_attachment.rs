@@ -230,12 +230,12 @@ impl Attachment {
         self.next_request += 1;
         id
     }
-    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+    #[cfg(test)]
     pub(crate) fn start(&mut self) {
         self.start_with_prompts(None);
     }
     #[cfg(any(test, all(windows, feature = "audio-hardware")))]
-    pub(super) fn start_with_prompts(&mut self, prompts: Option<Value>) -> bool {
+    pub(crate) fn start_with_prompts(&mut self, prompts: Option<Value>) -> bool {
         if self.operation.is_some() || self.starting || self.ending {
             return false;
         }

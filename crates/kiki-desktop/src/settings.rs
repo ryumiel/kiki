@@ -1,5 +1,6 @@
 //! Direct host adapter for the shared Integration-owned configuration authority.
 use crate::error::DesktopCommandError;
+use kiki_core::conversation_prompts::ConversationPrompts;
 use kiki_runtime::configuration::*;
 pub use kiki_runtime::settings::{PttBindingConfig, Settings};
 
@@ -148,6 +149,22 @@ pub async fn settings_action(
     } else {
         Err(unavailable())
     }
+}
+
+#[tauri::command]
+pub fn conversation_prompt_settings(
+    window: WebviewWindow,
+    session: Uuid,
+    update: Option<ConversationPrompts>,
+) -> Result<ConversationPrompts, &'static str> {
+    require_settings_window(&window, None)?;
+    if let Some(frontend) = window.try_state::<FrontendPreferences>() {
+        return frontend.conversation_prompts(session, update);
+    }
+    let integration = window
+        .try_state::<Arc<IntegrationHost>>()
+        .ok_or("Settings is unavailable")?;
+    integration.local_conversation_prompts(session, update)
 }
 
 pub(crate) fn retire_active_view(app: &tauri::AppHandle) {

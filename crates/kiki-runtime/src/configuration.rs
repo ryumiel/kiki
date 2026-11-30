@@ -436,6 +436,37 @@ static OWNERS: OnceLock<Mutex<HashMap<PathBuf, Weak<ConfigurationOwner>>>> = Onc
 const RIO_PREFERENCES_PATH: &str = "config/rio-provider.json";
 
 impl ConfigurationOwner {
+    pub(crate) fn conversation_prompts(
+        &self,
+        update: Option<kiki_core::conversation_prompts::ConversationPrompts>,
+    ) -> Result<kiki_core::conversation_prompts::ConversationPrompts, &'static str> {
+        use kiki_core::conversation_prompts::{ConversationPrompts, INTEGRATION_PATH};
+
+        let _admission = self.admission.lock();
+        let path = Path::new(INTEGRATION_PATH);
+        if let Some(prompts) = update {
+            prompts.validate()?;
+            let bytes = serde_json::to_vec(&prompts).map_err(|_| "Could not save prompts")?;
+            self.storage
+                .replace(path, &bytes)
+                .map_err(|_| "Could not save prompts")?;
+            return Ok(prompts);
+        }
+
+        let Some(bytes) = self
+            .storage
+            .read(path)
+            .map_err(|_| "Could not read prompts")?
+            .filter(|bytes| !bytes.is_empty())
+        else {
+            return Ok(ConversationPrompts::default());
+        };
+        let prompts: ConversationPrompts =
+            serde_json::from_slice(&bytes).map_err(|_| "Saved prompts are invalid")?;
+        prompts.validate()?;
+        Ok(prompts)
+    }
+
     #[cfg(all(test, windows))]
     pub(crate) fn fixture_ipc_token_dir(&self) -> PathBuf {
         self.storage.root().join("runtime")

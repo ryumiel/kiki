@@ -63,12 +63,13 @@ impl FrontendLifecycle {
         #[cfg(windows)] setup_stage: &mut &'static str,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (preferences, initial) = frontend_preferences::FrontendPreferences::load(paths);
-        app.manage(preferences);
         #[cfg(target_os = "macos")]
         app.manage(client::ClientState::attached_with_preferences(
             client_endpoint.clone(),
             initial,
+            preferences.prompt_source(),
         ));
+        app.manage(preferences);
         #[cfg(not(target_os = "macos"))]
         {
             let _ = (initial.loaded, initial.input, initial.output);

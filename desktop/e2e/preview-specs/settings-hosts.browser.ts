@@ -51,6 +51,75 @@ test("section navigation retains drafts and saves only the named resource", asyn
   );
 });
 
+test("Windows Integration preserves prompt drafts and reopens saved prompts", async ({
+  page,
+}) => {
+  await page.goto("/hosts.html?host=integration&scenario=healthy");
+  const nav = page.locator(".sidebar-nav");
+  const provider = nav.getByRole("button", {
+    name: "AI provider",
+    exact: true,
+  });
+  await provider.click();
+  const general = page.getByRole("group", { name: "General Conversation" });
+  const profile = general.getByLabel("User Profile");
+  await expect(profile).toHaveValue("");
+  await profile.fill("Synthetic unsaved profile");
+  await nav
+    .getByRole("button", { name: "Audio & speech", exact: true })
+    .click();
+  await expect(profile).not.toBeVisible();
+  await provider.click();
+  await expect(profile).toHaveValue("Synthetic unsaved profile");
+  await page.getByRole("button", { name: "Save prompts" }).click();
+  await expect(page.getByText("Prompts saved.")).toBeVisible();
+  await nav
+    .getByRole("button", { name: "Comms & Transcripts", exact: true })
+    .click();
+  await expect(profile).toHaveCount(0);
+  await provider.click();
+  await expect(profile).toHaveValue("Synthetic unsaved profile");
+});
+
+test("Windows Frontend saves its local prompts through its own Settings grant", async ({
+  page,
+}) => {
+  await page.goto("/hosts.html?host=windows&scenario=healthy");
+  const navigation = page.getByRole("navigation", { name: "Kiki surfaces" });
+  const conversation = navigation.getByRole("button", {
+    name: "Native conversation",
+  });
+  await conversation.click();
+  const dcs = page.getByRole("group", { name: "DCS", exact: true });
+  const settings = page.getByRole("button", { name: "Conversation prompts" });
+  const openedGrants = () =>
+    page.evaluate(
+      () =>
+        window.__KIKI_SETTINGS_HOST__.calls.filter(
+          ({ command }) => command === "open_frontend_settings",
+        ).length,
+    );
+  await expect(dcs).toHaveCount(0);
+  expect(await openedGrants()).toBe(0);
+  await settings.click();
+  const persona = dcs.getByLabel("AI Persona");
+  await persona.fill("Synthetic Frontend persona");
+  await page.getByRole("button", { name: "Save prompts" }).click();
+  await expect(page.getByText("Prompts saved.")).toBeVisible();
+  expect(await openedGrants()).toBe(1);
+  await page
+    .getByRole("button", { name: "Close conversation prompts" })
+    .click();
+  await settings.click();
+  await expect(persona).toHaveValue("Synthetic Frontend persona");
+  expect(await openedGrants()).toBe(2);
+  await navigation.getByRole("button", { name: "DCS observation" }).click();
+  await conversation.click();
+  await settings.click();
+  await expect(persona).toHaveValue("Synthetic Frontend persona");
+  await expectNoIntegrationEditor(page);
+});
+
 test("keyboard walkthrough retains cross-section drafts and retires the VR preview", async ({
   page,
 }) => {

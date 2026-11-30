@@ -1,4 +1,5 @@
 //! Frontend preference record shared by its writer and Integration admission.
+use crate::conversation_prompts::ConversationPrompts;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -30,6 +31,8 @@ pub struct Preferences {
     #[serde(deserialize_with = "nullable")]
     pub output_device: Option<String>,
     pub presentation: Presentation,
+    #[serde(default, skip_serializing_if = "ConversationPrompts::is_empty")]
+    pub conversation_prompts: ConversationPrompts,
 }
 
 fn serialize_target<S: serde::Serializer>(
@@ -61,6 +64,7 @@ impl Default for Preferences {
             input_device: None,
             output_device: None,
             presentation: Presentation::default(),
+            conversation_prompts: ConversationPrompts::default(),
         }
     }
 }
@@ -75,4 +79,30 @@ pub fn decode(bytes: Option<&[u8]>) -> Result<Preferences, &'static str> {
         return Err("Frontend preferences have an unsupported format");
     }
     Ok(preferences)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conversation_prompts_default_for_existing_frontend_preferences() {
+        let original = br#"{
+            "format_version": 1,
+            "selected_target_id": null,
+            "input_device": "Headset",
+            "output_device": null,
+            "presentation": {"last_view": "native"}
+        }"#;
+        let mut preferences = decode(Some(original)).unwrap();
+        assert!(preferences.conversation_prompts.is_empty());
+        preferences.conversation_prompts.dcs.user_profile = "Synthetic preference".into();
+        let bytes = serde_json::to_vec(&preferences).unwrap();
+        let saved = decode(Some(&bytes)).unwrap();
+        assert_eq!(saved.input_device.as_deref(), Some("Headset"));
+        assert_eq!(
+            saved.conversation_prompts.dcs.user_profile,
+            "Synthetic preference"
+        );
+    }
 }

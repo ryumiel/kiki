@@ -434,6 +434,7 @@ impl ExclusiveConfigurationRoot {
         if let Some(root) = &self.identity_root {
             if migration_recovery_for_authority(relative).is_some()
                 || relative == Path::new("config/rio-provider.json")
+                || relative == Path::new(crate::conversation_prompts::INTEGRATION_PATH)
             {
                 return root.0.read_migration_resource(self, relative);
             }
@@ -450,6 +451,7 @@ impl ExclusiveConfigurationRoot {
         if let Some(root) = &self.identity_root {
             if migration_recovery_for_authority(relative).is_some()
                 || relative == Path::new("config/rio-provider.json")
+                || relative == Path::new(crate::conversation_prompts::INTEGRATION_PATH)
             {
                 return root.0.replace_guarded(self, relative, bytes).map(|_| ());
             }

@@ -1,5 +1,6 @@
 use kiki_core::{
     configuration_storage::{ExclusiveConfigurationRoot, FrontendPreferenceStorage, StorageError},
+    conversation_prompts::ConversationPrompts,
     frontend_preferences::{decode, Preferences, View},
     paths::{AppPaths, SettingsApp},
 };
@@ -137,11 +138,15 @@ impl FrontendPreferences {
         )
     }
 
+    fn read_preference_bytes(paths: &AppPaths) -> Result<Option<Vec<u8>>, StorageError> {
+        let root = paths
+            .protected_settings_root(SettingsApp::Frontend)
+            .map_err(StorageError::Io)?;
+        ExclusiveConfigurationRoot::read_frontend_preferences(root)
+    }
+
     fn read_preferences(paths: &AppPaths) -> Option<Preferences> {
-        let bytes = ExclusiveConfigurationRoot::read_frontend_preferences(
-            paths.protected_settings_root(SettingsApp::Frontend).ok()?,
-        )
-        .ok()??;
+        let bytes = Self::read_preference_bytes(paths).ok()??;
         decode(Some(&bytes)).ok()
     }
 
@@ -212,6 +217,60 @@ impl FrontendPreferences {
         *device = selected;
         let bytes = serde_json::to_vec_pretty(&preferences).map_err(|_| unavailable)?;
         storage.replace(&bytes).map_err(|_| unavailable)
+    }
+
+    fn read_conversation_prompts(paths: &AppPaths) -> Result<ConversationPrompts, &'static str> {
+        let bytes = Self::read_preference_bytes(paths).map_err(|_| "Could not read prompts")?;
+        let prompts = Self::decode_prompt_preferences(bytes.as_deref())?.conversation_prompts;
+        prompts.validate()?;
+        Ok(prompts)
+    }
+
+    fn decode_prompt_preferences(bytes: Option<&[u8]>) -> Result<Preferences, &'static str> {
+        let bytes = bytes.filter(|bytes| !bytes.is_empty());
+        if bytes.is_some_and(|record| !record.trim_ascii_start().starts_with(b"{")) {
+            return Err("Frontend preferences are invalid");
+        }
+        decode(bytes)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn prompt_source(&self) -> crate::client_transport::PromptSource {
+        use crate::client::ConversationMode;
+
+        let paths = self.paths.clone();
+        Arc::new(move |mode| {
+            let mode = match mode {
+                ConversationMode::General => "general",
+                ConversationMode::Dcs => "dcs",
+                ConversationMode::Training => return Ok(None),
+            };
+            Self::read_conversation_prompts(&paths).map(|prompts| prompts.snapshot(mode))
+        })
+    }
+
+    pub(crate) fn conversation_prompts(
+        &self,
+        session: Uuid,
+        update: Option<ConversationPrompts>,
+    ) -> Result<ConversationPrompts, &'static str> {
+        let current = self.current.lock();
+        current.settings_target(session)?;
+
+        let Some(prompts) = update else {
+            return Self::read_conversation_prompts(&self.paths);
+        };
+
+        prompts.validate()?;
+        let unavailable = "Could not save prompts";
+        let storage = self.storage()
+            .map_err(|_| unavailable)?;
+        let bytes = storage.read().map_err(|_| unavailable)?;
+        let mut preferences = Self::decode_prompt_preferences(bytes.as_deref())?;
+        preferences.conversation_prompts = prompts;
+        let bytes = serde_json::to_vec_pretty(&preferences).map_err(|_| unavailable)?;
+        storage.replace(&bytes).map_err(|_| unavailable)?;
+        Ok(preferences.conversation_prompts)
     }
 
     fn open_settings(&self, generation: u32) -> Result<Uuid, &'static str> {
@@ -765,5 +824,69 @@ mod receipt_tests {
             };
         }
         assert!(uncertain.load(Ordering::Acquire));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod prompt_storage_tests {
+    use super::*;
+    use kiki_core::paths::AppMode;
+
+    #[test]
+    fn frontend_prompt_storage_initializes_only_empty_files() {
+        let profile = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+        let root = profile.path().join("integration");
+        let frontend_root = profile.path().join("frontend");
+        let paths = AppPaths {
+            config: root.join("config"),
+            frontend_settings_root: frontend_root.clone(),
+            logs: root.join("logs"),
+            dcs_backups: root.join("dcs-backups"),
+            dcs_patcher: root.join("dcs-patcher"),
+            runtime: root.join("runtime"),
+            sessions: root.join("sessions"),
+            mode: AppMode::Custom(root.clone()),
+            root,
+        };
+        let (preferences, _) = FrontendPreferences::load(paths.clone());
+        preferences.storage().unwrap().replace(b"").unwrap();
+        let session = preferences.open_settings(1).unwrap();
+        let mut prompts = preferences.conversation_prompts(session, None).unwrap();
+        assert!(prompts.snapshot("general").is_none());
+        prompts.general.user_profile = "Synthetic profile".into();
+        preferences
+            .conversation_prompts(session, Some(prompts))
+            .unwrap();
+        assert!(frontend_root.join("config/frontend.json").is_file());
+        assert!(!paths.config.join("frontend.json").exists());
+        drop(preferences);
+
+        let (preferences, _) = FrontendPreferences::load(paths);
+        let session = preferences.open_settings(1).unwrap();
+        let prompts = preferences.conversation_prompts(session, None).unwrap();
+        assert_eq!(prompts.general.user_profile, "Synthetic profile");
+
+        for invalid in [
+            br#"[1,null,null,null,{"last_view":"native"},{}]"#.as_slice(),
+            br#"{
+                "format_version":1,
+                "selected_target_id":null,
+                "input_device":null,
+                "output_device":null,
+                "presentation":{"last_view":"native"},
+                "conversation_prompts":[]
+            }"#
+            .as_slice(),
+        ] {
+            preferences.storage().unwrap().replace(invalid).unwrap();
+            assert!(preferences.conversation_prompts(session, None).is_err());
+            assert!(preferences
+                .conversation_prompts(session, Some(ConversationPrompts::default()))
+                .is_err());
+            assert_eq!(
+                preferences.storage().unwrap().read().unwrap().as_deref(),
+                Some(invalid)
+            );
+        }
     }
 }

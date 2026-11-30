@@ -172,7 +172,9 @@ func TestDCSNativeFixture(t *testing.T) {
 			})
 			p := realPeer(t, f.ln)
 			readyPeer(p, nil)
-			p.send(object{"type": "start", "request_id": 3})
+			p.send(object{"type": "start", "request_id": 3, "prompts": object{
+				"user_profile": "Synthetic DCS profile", "ai_persona": "Synthetic DCS persona",
+			}})
 			op := p.reply(3)["operation_id"]
 			if status := p.read("status"); status["core"] != "ready" || status["mode"] != "dcs" {
 				t.Fatalf("Core did not become ready at Start: %v", status)
@@ -181,7 +183,12 @@ func TestDCSNativeFixture(t *testing.T) {
 			route := object{"ptt_channel": object{"channel": "TX2", "radio_name": "SIMULATED UHF", "frequency_mhz": 265, "recipient": "UnverifiedReceiver", "recipient_type": "Radio", "recipient_category": "Tanker"}}
 
 			create := dcsTestTurn(f, p, op, 4, 1, route)
-			if strings.Contains(create["instructions"].(string), "UnverifiedReceiver") {
+			instructions := create["instructions"].(string)
+			if !strings.Contains(instructions, "Synthetic DCS profile") ||
+				!strings.Contains(instructions, "Synthetic DCS persona") {
+				t.Fatal("DCS preferences missing from provider instructions")
+			}
+			if strings.Contains(instructions, "UnverifiedReceiver") {
 				t.Fatal("client recipient hint reached an action-capable provider turn")
 			}
 			token := create["metadata"].(object)["turn"].(string)

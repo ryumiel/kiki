@@ -17,6 +17,7 @@ import { GlobalStatusBar } from "./components/layout/GlobalStatusBar";
 import { MainLayout } from "./components/layout/MainLayout";
 import { Sidebar } from "./components/layout/Sidebar";
 import { StateViewerModal } from "./components/StateViewerModal";
+import { ConversationPromptSettings } from "./components/settings/ConversationPromptSettings";
 import {
   createProviderApplyStore,
   SettingsNavigation,
@@ -377,6 +378,27 @@ function LocalIntegrationSelection() {
   );
 }
 
+function WindowsFrontendPromptSettings() {
+  const [open, setOpen] = useState(false);
+  const { view } = useSettingsSession(open, true);
+  return (
+    <>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? "Close conversation prompts" : "Conversation prompts"}
+      </button>
+      {open && view?.presentation && (
+        <ConversationPromptSettings
+          key={view.presentation}
+          session={view.presentation}
+        />
+      )}
+      {open && view?.error && (
+        <p role="status">Local conversation settings are unavailable.</p>
+      )}
+    </>
+  );
+}
+
 function NativeConversation({
   bootstrap,
   onBootstrap,
@@ -551,8 +573,12 @@ function App({
         />
       )}
       unavailableSettings={
-        clientMode && !appleClient && !(windowsClient && fixedFrontend) ? (
-          <DeploymentSettings bootstrap={bootstrap} onChange={setBootstrap} />
+        clientMode && !appleClient ? (
+          windowsClient && fixedFrontend ? (
+            <WindowsFrontendPromptSettings />
+          ) : (
+            <DeploymentSettings bootstrap={bootstrap} onChange={setBootstrap} />
+          )
         ) : undefined
       }
       runtimeTools={

@@ -24,6 +24,7 @@ use kiki_speech::resampler::{resample_24k_to_16k_stateful, ResamplerState};
 use kiki_speech::{FallbackRequest, RecipientClass, RecognitionResult};
 
 use super::super::handler::{DirectEdge, PttHandler};
+use super::feedback::emit_press_error_feedback;
 use super::local_start::LocalStartRecognizer;
 use super::release::emit_session_end;
 use super::session::{abort_all_session_tasks, mark_released, try_mark_timeout};
@@ -42,6 +43,7 @@ pub(crate) struct DirectDesktopInput {
     pub(crate) admission: Arc<DesktopAdmission>,
     pub(crate) capture: Arc<AudioCapture>,
     pub(crate) local_start: Option<LocalStartRecognizer>,
+    pub(crate) configuration: Arc<crate::configuration::ConfigurationOwner>,
     pub(crate) fallback: Option<mpsc::Receiver<FallbackRequest>>,
     pub(crate) lifecycle: Option<LifecycleInbox>,
     #[cfg(test)]
@@ -699,7 +701,29 @@ async fn run_selected(
                     if let Some(peer) = peer.as_mut().filter(|peer| {
                         peer.attachment.generation() == generation && peer.accepts_idle_epoch(epoch)
                     }) {
-                        ctx.ptt_handler.publish_local_start(epoch, || peer.attachment.start());
+                        let prompts = if matches!(peer.mode.as_str(), "general" | "dcs") {
+                            input.configuration.conversation_prompts(None)
+                                .map(|prompts| prompts.snapshot(&peer.mode))
+                        } else {
+                            Ok(None)
+                        };
+                        let mut prompt_load_failed = false;
+                        ctx.ptt_handler.publish_local_start(epoch, || {
+                            match prompts {
+                                Ok(prompts) => {
+                                    peer.attachment.start_with_prompts(prompts);
+                                }
+                                Err(_) => prompt_load_failed = true,
+                            }
+                        });
+                        if prompt_load_failed {
+                            emit_press_error_feedback(
+                                ctx.event_sink.as_ref(),
+                                &ctx.overlay_tx,
+                                &ctx.feedback_tx,
+                                "Cannot start: saved conversation prompts could not be loaded",
+                            );
+                        }
                     }
                 }
                 #[cfg(test)]
@@ -1104,6 +1128,7 @@ struct Peer {
     socket: Framed,
     instance: Option<String>,
     attachment: Attachment,
+    mode: String,
     lease: Option<Lease>,
     capture: Option<Capture>,
     partial: Option<PartialWrite>,
@@ -1359,6 +1384,7 @@ impl Peer {
             socket,
             instance,
             attachment: Attachment::after_handshake(generation),
+            mode: reply["mode"].as_str().unwrap_or_default().to_owned(),
             lease: None,
             capture: None,
             partial: None,

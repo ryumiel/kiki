@@ -31,6 +31,8 @@ pub struct ClientState {
     transport: Mutex<Option<Arc<ClientTransport>>>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     connection_change: Mutex<()>,
+    #[cfg(target_os = "macos")]
+    prompt_source: Option<crate::client_transport::PromptSource>,
 }
 
 impl ClientState {
@@ -57,12 +59,15 @@ impl ClientState {
     pub(crate) fn attached_with_preferences(
         endpoint: PathBuf,
         preferences: crate::frontend_preferences::InitialPreferences,
+        prompt_source: crate::client_transport::PromptSource,
     ) -> Self {
-        Self::attach_with_devices(
+        let mut state = Self::attach_with_devices(
             endpoint,
             std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
             Some(preferences),
-        )
+        );
+        state.prompt_source = Some(prompt_source);
+        state
     }
 
     #[cfg(all(target_os = "macos", test))]
@@ -169,6 +174,8 @@ impl ClientState {
             transport: Mutex::new(None),
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             connection_change: Mutex::new(()),
+            #[cfg(target_os = "macos")]
+            prompt_source: None,
         }
     }
     pub fn snapshot(&self) -> ClientSnapshot {
@@ -264,8 +271,15 @@ impl ClientState {
         }
         let snapshot = Arc::clone(&fresh.inner);
         snapshot.set_target(self.target_id(&selected));
-        let successor = ClientTransport::try_spawn(selected, snapshot.clone())
-            .map_err(|_| denied("Cannot start the native client worker"))?;
+        let successor = ClientTransport::try_spawn(
+            selected,
+            snapshot.clone(),
+            #[cfg(target_os = "macos")]
+            self.prompt_source.clone(),
+            #[cfg(target_os = "ios")]
+            None,
+        )
+        .map_err(|_| denied("Cannot start the native client worker"))?;
         let previous = owner
             .as_ref()
             .map_or(self.inner.as_ref(), |old| old.snapshot_source());
@@ -780,6 +794,7 @@ pub fn command_allowed(command: &str, has_client: bool) -> bool {
         | "close_frontend_settings"
         | "select_local_integration_target"
         | "get_settings_presentation_visibility"
+        | "conversation_prompt_settings"
         | "retire_settings_view" => has_client,
         _ => false,
     }

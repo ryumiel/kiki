@@ -2086,6 +2086,7 @@ impl RuntimeWiring {
                                 admission: audio.admission(),
                                 capture: self.audio_capture.clone(),
                                 local_start,
+                                configuration: self.configuration_owner.clone(),
                                 fallback,
                                 #[cfg(test)]
                                 lifecycle: inputs

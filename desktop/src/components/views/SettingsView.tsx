@@ -7,6 +7,7 @@ import {
 import { useSettingsSession } from "../../core/useSettingsSession";
 import { useUiStore } from "../../stores/uiStore";
 import { DeploymentSettings } from "../DeploymentSettings";
+import { ConversationPromptSettings } from "../settings/ConversationPromptSettings";
 import { IntegrationSettingsHost } from "../settings/SettingsModule";
 import { useSettingsNavigation } from "../settings/SettingsNavigation";
 
@@ -63,6 +64,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <DeploymentSettings bootstrap={bootstrap} onChange={onBootstrap} />
       )}
       {view?.adapter && <IntegrationSettingsHost adapter={view.adapter} />}
+      {view?.presentation && (
+        <div hidden={!!settings && settings.section !== "AI provider"}>
+          <ConversationPromptSettings
+            key={view.presentation}
+            session={view.presentation}
+          />
+        </div>
+      )}
       {view?.error && <p role="status">{view.error}</p>}
       {(!settings || settings.section === "Services & startup") && (
         <button

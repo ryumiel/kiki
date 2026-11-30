@@ -17,6 +17,11 @@ import (
 
 func newGrokFixture(t *testing.T, configure func(*serviceConfig), changeSession func(object), prelude ...string) *realtimeFixture {
 	t.Helper()
+	return newGrokFixtureWithInstructions(t, generalInstructions, configure, changeSession, prelude...)
+}
+
+func newGrokFixtureWithInstructions(t *testing.T, instructions string, configure func(*serviceConfig), changeSession func(object), prelude ...string) *realtimeFixture {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	t.Cleanup(cancel)
 	peers := make(chan *websocket.Conn, 2)
@@ -57,7 +62,7 @@ func newGrokFixture(t *testing.T, configure func(*serviceConfig), changeSession 
 			return
 		}
 		update.Session["model"] = grokModel
-		if !matchesGrokSession(update.Session, generalInstructions) {
+		if !matchesGrokSession(update.Session, instructions) {
 			t.Error("Grok session update must request manual PCM24 without tools")
 			return
 		}
