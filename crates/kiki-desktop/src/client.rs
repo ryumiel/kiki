@@ -197,7 +197,11 @@ impl ClientState {
         let selected_input = inputs.first().cloned();
         let selected_output = outputs.first().cloned();
         let recovery = if cfg!(target_os = "ios") {
-            "Enter the numeric Rio Host address and Connect / Recover. Grant microphone and local network access, then explicitly Start."
+            if endpoint.starts_with("tcp://") {
+                "Select Connect / Recover for the saved legacy TCP host, then Start."
+            } else {
+                "Enter the Rio Host address and select Pair with Rio for a new host. For a saved pairing, select Connect / Recover. Select Enable audio before Start."
+            }
         } else if cfg!(target_os = "macos") {
             "Rio is unavailable. Start the separately configured native Rio service, then explicitly Start a new operation."
         } else {
