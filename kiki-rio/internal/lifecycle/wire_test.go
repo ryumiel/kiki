@@ -59,6 +59,39 @@ func TestMalformedStatusCannotAuthorizeReuseOrStop(t *testing.T) {
 	}
 }
 
+func TestReadyStatusProtectedGeneralProviders(t *testing.T) {
+	for _, tc := range []struct {
+		provider, profile string
+		want              bool
+	}{
+		{"deterministic", "", true},
+		{"deterministic", "fixture", true},
+		{"openai", "", true},
+		{"openai", "fixture", true},
+		{"grok", "fixture", true},
+		{"grok", "", false},
+		{"grok", "INVALID", false},
+		{"unknown", "fixture", false},
+	} {
+		t.Run(tc.provider+"/"+tc.profile, func(t *testing.T) {
+			s := service{
+				instance: "123456789abcdeffedcba98765432100",
+				state:    "ready",
+				address:  "127.0.0.1:7312",
+				config:   Config{Provider: tc.provider, PairingProfile: tc.profile, Listen: "127.0.0.1:0"},
+			}
+			var frame bytes.Buffer
+			if err := writeFrame(&frame, s.snapshot()); err != nil {
+				t.Fatal(err)
+			}
+			status, err := readStatus(bufio.NewReader(&frame))
+			if (err == nil) != tc.want || (tc.want && (status.Provider != tc.provider || status.PairingProfile != tc.profile)) {
+				t.Fatalf("unexpected provider/profile status result: %v", err)
+			}
+		})
+	}
+}
+
 type failureStream struct {
 	bytes.Buffer
 }

@@ -193,6 +193,11 @@ func realPeer(t *testing.T, ln net.Listener) peer {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return connectedPeer(t, c)
+}
+
+func connectedPeer(t *testing.T, c net.Conn) peer {
+	t.Helper()
 	t.Cleanup(func() { c.Close() })
 	c.SetDeadline(time.Now().Add(4 * time.Second))
 	p := peer{t, c, bufio.NewReaderSize(c, maxLine)}

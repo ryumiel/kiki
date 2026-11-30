@@ -3,8 +3,8 @@
 ## Delivery boundary
 
 These requirements apply to the planned shared service. The current standalone
-deterministic service accepts one voice client at a time and defaults to
-loopback. A protected profile can also accept
+General service accepts one voice client at a time and defaults to loopback.
+A protected deterministic, OpenAI, or Grok profile can also accept
 [explicitly enabled LAN connections](../ipc/rio-local-lifecycle.md#manage-protected-lan-access).
 During client migration, the initiating app sends its configured prompt pair
 once at Start. In a shared conversation, the selected voice client supplies both

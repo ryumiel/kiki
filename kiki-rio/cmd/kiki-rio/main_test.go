@@ -165,6 +165,43 @@ func TestCommandExplicitGrokSelection(t *testing.T) {
 	}
 }
 
+func TestCommandProtectedProviderDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		args         []string
+		wantProvider string
+	}{
+		{"openai", []string{"start", "-provider", "openai", "-pairing-profile", "fixture"}, "openai"},
+		{"grok", []string{"-provider", "grok", "-pairing-profile", "fixture"}, "grok"},
+		{"detached grok", []string{"start", "-provider", "grok", "-pairing-profile", "fixture"}, "grok"},
+		{"managed grok without pairing", []string{"start", "-provider", "grok"}, ""},
+		{"protected DCS", []string{"-provider", "grok", "-dcs", "-pairing-profile", "fixture"}, ""},
+		{"protected Training", []string{"-provider", "openai", "-mode", "training", "-pairing-profile", "fixture"}, ""},
+		{"protected wildcard", []string{"-provider", "openai", "-listen", "0.0.0.0:0", "-pairing-profile", "fixture"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			err := run(context.Background(), tc.args, strings.NewReader(""), io.Discard, io.Discard, func(string) string {
+				t.Fatal("protected CLI looked up a provider credential before managed dispatch")
+				return ""
+			}, nil, nil, func(_ context.Context, config lifecycle.Config, _ string, _ func(string)) error {
+				calls++
+				if config.PairingProfile != "fixture" || config.Provider != tc.wantProvider || config.Listen != "127.0.0.1:0" {
+					t.Errorf("unexpected managed configuration: %#v", config)
+				}
+				return nil
+			})
+			if tc.wantProvider == "" {
+				if err == nil || calls != 0 {
+					t.Fatalf("unsupported launch reached managed service: %v", err)
+				}
+			} else if err != nil || calls != 1 {
+				t.Fatalf("protected launch did not reach managed service: %v", err)
+			}
+		})
+	}
+}
+
 func TestCommandRejectsUnknownProviderAndNonLoopback(t *testing.T) {
 	for _, args := range [][]string{{"-provider", "unknown"}, {"-provider", "openai", "-listen", "0.0.0.0:0"}} {
 		err := runTest(context.Background(), args, io.Discard, io.Discard, func(string) string {

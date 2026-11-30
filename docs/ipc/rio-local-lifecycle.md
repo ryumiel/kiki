@@ -77,11 +77,17 @@ line is a separate frame on the same connection.
 ## Current application scope
 
 The standalone roster can represent an empty roster or one admitted voice
-attachment. Voice listens on loopback by default. A protected deterministic
-instance supports [explicit LAN access](#manage-protected-lan-access), reports
-its pairing profile in ready status, and labels its admitted attachment as
-paired. The migrated app entry points and shared roster follow the
+attachment. Voice listens on loopback by default. A protected General instance
+supports [explicit LAN access](#manage-protected-lan-access), reports its pairing
+profile in ready status, and labels its admitted attachment as paired. The migrated app entry points and shared roster follow the
 [shared-service delivery sequence](../roadmap/kiki-rio.md).
+
+A ready status reports the selected provider. A protected General profile can
+select `deterministic`, `openai`, or `grok`. Managed Grok requires a protected
+profile. The status contains neither the provider credential nor its source
+selector. Desktop clients that only manage an unpaired loopback launch
+continue to reject protected profiles. The CLI controls all supported
+protected profiles through the same-user management channel.
 
 ## Issue a pairing code
 
