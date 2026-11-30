@@ -343,7 +343,7 @@ impl ClientState {
             .map_err(|_| denied("Cannot create endpoint configuration directory"))?;
         #[cfg(target_os = "ios")]
         let persist_before_connect = !matches!(selected, Endpoint::ProtectedV3(..));
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         let persist_before_connect = true;
         // The protected connector remembers an address only after authentication.
         if persist_before_connect {
