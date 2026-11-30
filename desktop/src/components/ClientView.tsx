@@ -272,6 +272,13 @@ export function ClientView({
     void intent.reservation
       .then(async (token) => {
         if (slot.current !== intent) return;
+        const transition = detachingV3.current;
+        // A reservation that finishes during detachment never starts media.
+        // If Connect fails, settle the unused token on the surviving worker.
+        if (transition) {
+          transition.add(intent);
+          return;
+        }
         if (!sourceIsCurrent(source)) {
           void cancelIntent(kind);
           return;
@@ -280,7 +287,11 @@ export function ClientView({
         await beginOwnedEffect(token);
       })
       .then(() => {
-        if (kind === "start" && slot.current === intent) {
+        if (
+          kind === "start" &&
+          slot.current === intent &&
+          intent.beginSubmitted
+        ) {
           // A read already in flight may describe the state before admission.
           intent.cancelRefresh = nativeStateObservation.refresh((snapshot) => {
             if (startIntent.current !== intent || !sourceIsCurrent(source))

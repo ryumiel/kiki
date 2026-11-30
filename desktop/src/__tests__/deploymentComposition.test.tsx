@@ -399,6 +399,7 @@ describe("deployment composition", () => {
     "detached",
     "held on failure",
     "released on failure",
+    "released before reservation",
   ] as const)("settles v3 Connect with PTT %s", async (outcome) => {
     const active = {
       ...client,
@@ -422,6 +423,10 @@ describe("deployment composition", () => {
       resumeObservation = resolve;
     });
     let delayObservation = false;
+    let finishReservation!: (token: { token: string }) => void;
+    const delayedReservation = new Promise<{ token: string }>((resolve) => {
+      finishReservation = resolve;
+    });
     invoke.mockImplementation(
       async (command: string, args?: { request: NativeOwnedEffectRequest }) => {
         if (command === "get_bootstrap")
@@ -431,10 +436,12 @@ describe("deployment composition", () => {
           if (delayObservation) await observationResumed;
           return snapshot;
         }
-        if (command === "client_owned_effect")
-          return args?.request.action === "reserve"
-            ? { token: "v3-press" }
-            : null;
+        if (command === "client_owned_effect") {
+          if (args?.request.action !== "reserve") return null;
+          return outcome === "released before reservation"
+            ? delayedReservation
+            : { token: "v3-press" };
+        }
         if (command === "client_connect") {
           await detached;
           if (outcome !== "detached") {
@@ -456,11 +463,18 @@ describe("deployment composition", () => {
     await waitFor(() => expect(ptt).toBeEnabled());
     ptt.focus();
     fireEvent.keyDown(ptt, { key: " " });
-    await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
-        request: { action: "begin", token: "v3-press" },
-      }),
-    );
+    const begin = { request: { action: "begin", token: "v3-press" } };
+    if (outcome === "released before reservation") {
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
+          request: { action: "reserve", effect: "press" },
+        }),
+      );
+    } else {
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("client_owned_effect", begin),
+      );
+    }
     const form = screen.getByLabelText("Rio Host").closest("form");
     if (!form) throw new Error("Missing Rio Host form");
     expect(
@@ -475,6 +489,10 @@ describe("deployment composition", () => {
       }),
     );
     if (outcome !== "held on failure") fireEvent.keyUp(ptt, { key: " " });
+    if (outcome === "released before reservation") {
+      await act(async () => finishReservation({ token: "v3-press" }));
+      expect(invoke).not.toHaveBeenCalledWith("client_owned_effect", begin);
+    }
     const cleanups = () =>
       invoke.mock.calls.filter(
         ([name, args]) =>
