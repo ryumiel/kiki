@@ -38,6 +38,21 @@ the deterministic provider is available through its unmanaged foreground launch.
 The OpenAI, Grok and configured DCS commands below use their foreground
 launch paths. See the [local lifecycle guide](../docs/ipc/rio-local-lifecycle.md).
 
+### Isolated deterministic Rio
+
+Run `kiki-rio --isolated -provider deterministic -listen 127.0.0.1:0` to start
+an independent development instance. On Windows use `kiki-rio.exe`. Connect
+your v3 test client to the exact loopback address printed by that process. Port
+zero lets the OS choose a free port for each invocation. A fixed port that is
+already in use fails to bind.
+
+Use Ctrl+C in the launching terminal to stop that instance. Conversation state
+lives in the foreground process. This mode opens no management endpoint and
+uses no pairing, Core settings, or provider credentials. `kiki-rio status`
+and `kiki-rio stop` continue to address the same-account managed service.
+
+### Go caches
+
 From `kiki-rio/`, inspect Go's effective build and module cache directories.
 
 ```sh
