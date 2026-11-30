@@ -42,7 +42,7 @@ parking_lot = { workspace = true }
 log = { workspace = true }
 thiserror = { workspace = true }
 
-[target.'cfg(target_os = "ios")'.dependencies]
+[target.'cfg(any(target_os = "ios", windows, target_os = "macos"))'.dependencies]
 getrandom = "0.3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 sha2 = "0.10"
@@ -76,6 +76,7 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
@@ -92,12 +93,6 @@ windows = { version = "0.58", features = [
 async-trait = { workspace = true }
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-getrandom = "0.3"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-sha2 = "0.10"
-zeroize = { version = "1.8", features = ["alloc"] }
 
 [target.'cfg(target_os = "ios")'.dev-dependencies]
 kiki-desktop-contracts = { workspace = true, features = ["typegen"] }

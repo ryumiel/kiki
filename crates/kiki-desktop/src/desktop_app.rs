@@ -16,6 +16,12 @@ mod frontend_lifecycle;
 #[cfg(any(windows, target_os = "macos"))]
 mod frontend_rio;
 mod frontend_preferences;
+#[cfg(any(windows, target_os = "macos"))]
+mod host_rio_pairing;
+#[cfg(any(windows, target_os = "macos"))]
+mod desktop_rio_profile;
+#[cfg(any(windows, target_os = "macos"))]
+mod protected_rio;
 #[cfg(windows)]
 mod integration_cli;
 mod integration_lifecycle;
@@ -636,6 +642,14 @@ fn run_product_with_runtime(
                 commands::test_recognition::test_recognition_with_wav,
                 commands::diagnostics::log_frontend_error,
             ];
+            #[cfg(any(windows, target_os = "macos"))]
+            let pairing_handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
+                host_rio_pairing::host_rio_pair_code,
+                host_rio_pairing::host_rio_pair_list,
+                host_rio_pairing::host_rio_pair_revoke,
+                desktop_rio_profile::desktop_pair_protected_rio,
+                desktop_rio_profile::desktop_reconnect_protected_rio,
+            ];
             move |invoke: tauri::ipc::Invoke| {
                 let mode = invoke
                     .message
@@ -644,6 +658,24 @@ fn run_product_with_runtime(
                     .state::<BootstrapState>()
                     .mode();
                 let command = invoke.message.command();
+                #[cfg(any(windows, target_os = "macos"))]
+                if matches!(command, "host_rio_pair_code" | "host_rio_pair_list" | "host_rio_pair_revoke"
+                        | "desktop_pair_protected_rio" | "desktop_reconnect_protected_rio") {
+                    if mode == Some(role.mode())
+                        && invoke.message.webview_ref().label() == "main"
+                        && invoke.message.webview_ref().try_state::<client_state::DocumentGate>()
+                            .is_some_and(|gate| gate.settings_epoch().is_ok())
+                        && !invoke.message.webview_ref().try_state::<Arc<IntegrationHost>>()
+                            .is_some_and(|host| !host.allows_settings())
+                    {
+                        return pairing_handler(invoke);
+                    }
+                    invoke.resolver.reject(error::DesktopCommandError::state(
+                        error::DesktopErrorCode::CommandUnavailable,
+                        "Local Rio pairing controls are unavailable in this view.",
+                    ));
+                    return true;
+                }
                 let client_only = matches!(
                     command,
                     "get_client_snapshot"
