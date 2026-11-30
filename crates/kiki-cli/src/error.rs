@@ -63,11 +63,6 @@ pub enum CliError {
         #[source]
         source: io::Error,
     },
-    #[error("failed to create app directories")]
-    AppDirsEnsure {
-        #[source]
-        source: io::Error,
-    },
     #[error("{action} at {path:?}")]
     Io {
         action: &'static str,

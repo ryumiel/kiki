@@ -2,7 +2,7 @@ use kiki_core::{
     configuration_storage::{ExclusiveConfigurationRoot, FrontendPreferenceStorage, StorageError},
     conversation_prompts::ConversationPrompts,
     frontend_preferences::{decode, Preferences, View},
-    paths::AppPaths,
+    paths::{AppPaths, SettingsApp},
 };
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -139,16 +139,23 @@ impl FrontendPreferences {
     }
 
     fn read_preference_bytes(paths: &AppPaths) -> Result<Option<Vec<u8>>, StorageError> {
-        ExclusiveConfigurationRoot::read_frontend_preferences(&paths.root)
-    }
-
-    fn storage(&self) -> Result<FrontendPreferenceStorage, StorageError> {
-        ExclusiveConfigurationRoot::frontend_preferences(&self.paths.root)
+        let root = paths
+            .protected_settings_root(SettingsApp::Frontend)
+            .map_err(StorageError::Io)?;
+        ExclusiveConfigurationRoot::read_frontend_preferences(root)
     }
 
     fn read_preferences(paths: &AppPaths) -> Option<Preferences> {
         let bytes = Self::read_preference_bytes(paths).ok()??;
         decode(Some(&bytes)).ok()
+    }
+
+    fn storage(&self) -> Result<FrontendPreferenceStorage, StorageError> {
+        let root = self
+            .paths
+            .protected_settings_root(SettingsApp::Frontend)
+            .map_err(StorageError::Io)?;
+        ExclusiveConfigurationRoot::frontend_preferences(root)
     }
 
     fn initial_devices(preferences: Option<Preferences>) -> InitialPreferences {
@@ -172,7 +179,8 @@ impl FrontendPreferences {
         if matches!(view, View::Observation) {
             current.settings_session = None;
         }
-        let storage = self.storage()
+        let storage = self
+            .storage()
             .map_err(|_| "Frontend preferences could not be saved")?;
         let bytes = storage
             .read()
@@ -195,8 +203,7 @@ impl FrontendPreferences {
     ) -> Result<(), &'static str> {
         let _current = self.current.lock();
         let unavailable = "Frontend preferences could not be saved";
-        let storage = self.storage()
-            .map_err(|_| unavailable)?;
+        let storage = self.storage().map_err(|_| unavailable)?;
         let bytes = storage.read().map_err(|_| unavailable)?;
         let mut preferences = decode(bytes.as_deref())?;
         let device = if input {
@@ -325,8 +332,9 @@ impl FrontendPreferences {
         let target = kiki_runtime::application::integration::local_target(&self.paths)
             .map_err(|_| "Local Integration target is unavailable")?;
         let unavailable = |_| "Local Integration target is unavailable";
-        let storage = self.storage()
-            .map_err(unavailable)?;
+        let storage = self
+            .storage()
+            .map_err(|_| "Frontend preferences could not be saved")?;
         let bytes = storage.read().map_err(unavailable)?;
         let mut preferences = decode(bytes.as_deref())?;
         let confirmed = kiki_runtime::application::integration::local_target(&self.paths)
@@ -558,9 +566,10 @@ mod tests {
             .prefix(".k549prefs")
             .tempdir_in(std::env::var_os("HOME").unwrap())
             .unwrap();
-        let root = directory.path().to_owned();
+        let root = directory.path().join("i");
         let paths = AppPaths {
             config: root.join("config"),
+            frontend_settings_root: directory.path().join("f"),
             logs: root.join("logs"),
             dcs_backups: root.join("dcs-backups"),
             dcs_patcher: root.join("dcs-patcher"),
@@ -652,7 +661,7 @@ mod tests {
         assert_eq!(stale["type"], "error");
         assert_eq!(stale["code"], "target_mismatch");
         assert!(integration.retire().await);
-        let file = paths.config.join("frontend.json");
+        let file = paths.frontend_settings_root.join("config/frontend.json");
         let malformed = br#"{"format_version":1,"format_version":2}"#;
         std::fs::write(&file, malformed).unwrap();
         assert!(preferences.select(current).is_err());
@@ -826,9 +835,11 @@ mod prompt_storage_tests {
     #[test]
     fn frontend_prompt_storage_initializes_only_empty_files() {
         let profile = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
-        let root = profile.path().to_owned();
+        let root = profile.path().join("integration");
+        let frontend_root = profile.path().join("frontend");
         let paths = AppPaths {
             config: root.join("config"),
+            frontend_settings_root: frontend_root.clone(),
             logs: root.join("logs"),
             dcs_backups: root.join("dcs-backups"),
             dcs_patcher: root.join("dcs-patcher"),
@@ -846,6 +857,8 @@ mod prompt_storage_tests {
         preferences
             .conversation_prompts(session, Some(prompts))
             .unwrap();
+        assert!(frontend_root.join("config/frontend.json").is_file());
+        assert!(!paths.config.join("frontend.json").exists());
         drop(preferences);
 
         let (preferences, _) = FrontendPreferences::load(paths);

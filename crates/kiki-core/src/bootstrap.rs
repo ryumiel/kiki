@@ -95,6 +95,7 @@ mod tests {
         AppPaths {
             root: root.clone(),
             config: root.join("config"),
+            frontend_settings_root: root.join("frontend"),
             logs: root.join("logs"),
             dcs_backups: root.join("dcs-backups"),
             dcs_patcher: root.join("dcs-patcher"),

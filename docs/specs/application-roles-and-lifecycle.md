@@ -65,7 +65,13 @@ the Windows Frontend fences local work before releasing custody.
 
 ### APP-02 — One configuration authority
 
-The existing [AppPaths](../../crates/kiki-core/src/paths.rs) resolves storage.
+[AppPaths](../../crates/kiki-core/src/paths.rs) resolves a protected settings
+root for each app in the selected installation context. Development and
+installed contexts use separate roots, including separate Integration
+administration identities. The operator can set diagnostic and history
+destinations independently through the
+[app data settings](../getting-started.md#app-data-directories).
+
 Integration owns runtime settings, DCS/audio/PTT/applied VR configuration,
 per-aircraft bindings including automatic updates, and the existing runtime
 environment/legacy xAI credential store. Frontend owns its distinct

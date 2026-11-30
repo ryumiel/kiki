@@ -334,9 +334,21 @@ try {
   const client = launch("kiki-frontend", shared);
   await receipt(frontend, "bootstrap", client);
   await step(frontend, "select", client);
+  const preferences = JSON.parse(
+    readFileSync(join(`${shared}-frontend`, "config/frontend.json"), "utf8"),
+  );
+  const target = JSON.parse(
+    readFileSync(join(shared, "config/integration-target.json"), "utf8"),
+  );
+  assert.equal(typeof target.target_id, "string");
+  assert.equal(
+    preferences.selected_target_id,
+    target.target_id,
+    "Frontend settings did not retain the selected Integration target",
+  );
   assert(
-    existsSync(join(shared, "config/frontend.json")),
-    "Frontend target choice was not persisted",
+    !existsSync(join(shared, "config/frontend.json")),
+    "Frontend target choice reached the Integration settings directory",
   );
   await close(repair);
   await step(integration, "repair", owner, repairedPort);

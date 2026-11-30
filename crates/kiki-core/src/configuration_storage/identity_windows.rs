@@ -333,13 +333,6 @@ impl RenameInfo {
     }
 }
 
-fn safe_component(name: &std::ffi::OsStr) -> bool {
-    use std::os::windows::ffi::OsStrExt;
-    let units: Vec<_> = name.encode_wide().collect();
-    !units.iter().any(|unit| matches!(*unit, 0 | 47 | 58))
-        && units.last().is_some_and(|unit| !matches!(*unit, 32 | 46))
-}
-
 fn absolute_root(root: &Path) -> Result<PathBuf, StorageError> {
     if root.is_absolute() {
         return Ok(root.to_path_buf());
@@ -377,11 +370,7 @@ impl WindowsIdentityRoot {
     fn open_inner(root: &Path, create: bool) -> Result<Option<Self>, StorageError> {
         let root = absolute_root(root)?;
         let root = root.as_path();
-        let mut components = root.components();
-        if !matches!(components.next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
-            || !matches!(components.next(), Some(Component::RootDir))
-            || !components.all(|c| matches!(c, Component::Normal(name) if safe_component(name)))
-        {
+        if !crate::paths::has_windows_protected_components(root) {
             return Err(unsafe_path());
         }
         let mut path = PathBuf::new();

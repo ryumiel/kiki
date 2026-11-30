@@ -27,6 +27,7 @@ mod tests {
         let root = temp.path().join("Kiki");
         let paths = AppPaths {
             config: root.join("config"),
+            frontend_settings_root: root.join("frontend"),
             logs: root.join("logs"),
             dcs_backups: root.join("dcs-backups"),
             dcs_patcher: root.join("dcs-patcher"),

@@ -21,16 +21,12 @@ environment explicitly.
    owns typed settings defaults and loading behavior. A missing registry default does not
    imply that the corresponding typed setting has no default.
 
-3. **App data uses a 4-tier resolution chain.**
-   Implemented in `crates/kiki-core/src/paths.rs` via `AppPaths::resolve()`:
-   1. `KIKI_DATA_DIR` env var (custom override)
-   2. `KIKI_DEV=1` env var or executable inside a `target/` tree -> dev directory
-   3. Platform fallback: `%APPDATA%/Kiki/` on Windows, `~/.local/share/kiki` on Linux
-   4. Errors fall back gracefully with a descriptive message
-
-   Reads do not migrate legacy paths. General migration/recovery uses the
+3. **Each app resolves its own protected settings.**
+   [AppPaths](../../kiki-core/src/paths.rs) resolves the selected installation
+   context. The [app data guide](../../../docs/getting-started.md#app-data-directories)
+   describes the protected roots and independent output overrides.
+   Reads do not migrate legacy paths. General migration and recovery use the
    [application configuration authority](../../../docs/specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority).
-   `AppMode` variants are `Dev`, `Installed`, and `Custom(PathBuf)`.
 
 4. **All settings writers use one runtime owner.**
    `configuration_read/update` and credential commands delegate to

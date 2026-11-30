@@ -329,6 +329,7 @@ async fn actual_lifecycle_faults_retain_custody() {
         let root = temp.path().join("Kiki");
         let paths = kiki_core::paths::AppPaths {
             config: root.join("config"),
+            frontend_settings_root: root.join("frontend"),
             logs: root.join("logs"),
             dcs_backups: root.join("backups"),
             dcs_patcher: root.join("patcher"),

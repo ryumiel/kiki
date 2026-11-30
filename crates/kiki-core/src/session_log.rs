@@ -82,6 +82,61 @@ impl SessionLog {
     }
 }
 
+/// Open a history entry without following a final-component link or waiting on a
+/// special file. Recheck the actual handle because the entry can change after enumeration.
+pub fn open_history_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
+    }
+
+    let file = options.open(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{GetFileType, FILE_TYPE_DISK},
+        };
+
+        // SAFETY: `file` owns an open handle throughout the call.
+        if unsafe { GetFileType(HANDLE(file.as_raw_handle())) } != FILE_TYPE_DISK {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "session history entry is not a disk file",
+            ));
+        }
+    }
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "session history entry is not a regular file",
+        ));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "session history entry is a reparse point",
+            ));
+        }
+    }
+    Ok(file)
+}
+
 /// Open a file with `create_new`, falling back to a counter suffix on collision.
 fn open_unique(dir: &Path, base_name: &str) -> io::Result<File> {
     let primary = dir.join(format!("{base_name}.jsonl"));
@@ -129,6 +184,47 @@ mod tests {
     /// Bind the return value to a named local; `let _ = ...` drops (and deletes) it immediately.
     fn make_temp_dir() -> TempDir {
         TempDir::with_prefix("kiki-session-log-test-").unwrap()
+    }
+
+    #[test]
+    fn history_opens_a_regular_file_and_rejects_a_directory() {
+        use std::io::Read;
+
+        let dir = make_temp_dir();
+        let entry = dir.path().join("history.jsonl");
+        std::fs::write(&entry, b"{}\n").unwrap();
+        let mut contents = String::new();
+        open_history_file(&entry)
+            .unwrap()
+            .read_to_string(&mut contents)
+            .unwrap();
+        assert_eq!(contents, "{}\n");
+        assert!(open_history_file(dir.path()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn history_does_not_follow_links_or_wait_for_a_fifo_writer() {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt, sync::mpsc, time::Duration};
+
+        let dir = make_temp_dir();
+        let entry = dir.path().join("history.jsonl");
+        std::fs::write(&entry, b"{}\n").unwrap();
+        let link = dir.path().join("alias.jsonl");
+        std::os::unix::fs::symlink(&entry, &link).unwrap();
+        assert!(open_history_file(&link).is_err());
+
+        let fifo = dir.path().join("pipe.jsonl");
+        let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a valid null-terminated path to an unused fixture entry.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (finished, result) = mpsc::channel();
+        std::thread::spawn(move || finished.send(open_history_file(&fifo)).unwrap());
+        let error = result
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
     #[cfg(windows)]

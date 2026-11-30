@@ -1,6 +1,6 @@
 use super::markers::MarkerFormat;
 use fs2::FileExt;
-use kiki_core::paths::AppPaths;
+use kiki_core::paths::{fnv1a_64_hex, AppPaths};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::fs::File;
@@ -295,15 +295,6 @@ fn normalize_branch(branch: &str) -> String {
     } else {
         out
     }
-}
-
-fn fnv1a_64_hex(input: &str) -> String {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in input.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{hash:016x}")
 }
 
 fn write_temp_state_file(path: &Path, contents: &[u8]) -> io::Result<()> {

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -97,6 +97,44 @@ describe("loadIpcToken", () => {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("rejects traversal before reading the normalized neighbor token", async () => {
+    delete process.env.KIKI_IPC_TOKEN;
+    const tmpDir = mkdtempSync(join(tmpdir(), "kiki-token-path-test-"));
+    try {
+      writeFileSync(join(tmpDir, "ipc-token"), "wrong-neighbor-token");
+      process.env.KIKI_DATA_DIR = tmpDir + "/missing/..";
+      const { loadIpcToken, reloadIpcToken } = await import("./token");
+      expect(loadIpcToken).toThrow(/KIKI_DATA_DIR/);
+      expect(reloadIpcToken).toThrow(/KIKI_DATA_DIR/);
+      process.env.KIKI_IPC_TOKEN = "explicit-token";
+      expect(loadIpcToken()).toBe("explicit-token");
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "preserves a trailing space in the Unix token directory",
+    async () => {
+      delete process.env.KIKI_IPC_TOKEN;
+      const tmpDir = mkdtempSync(join(tmpdir(), "kiki-token-space-test-"));
+      try {
+        const real = join(tmpDir, "protected ");
+        const neighbor = join(tmpDir, "protected");
+        mkdirSync(real);
+        mkdirSync(neighbor);
+        writeFileSync(join(real, "ipc-token"), "correct-token");
+        writeFileSync(join(neighbor, "ipc-token"), "wrong-neighbor-token");
+        process.env.KIKI_DATA_DIR = real;
+        const { loadIpcToken, reloadIpcToken } = await import("./token");
+        expect(loadIpcToken()).toBe("correct-token");
+        expect(reloadIpcToken()).toBe("correct-token");
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("env var takes precedence over file", async () => {
     process.env.KIKI_IPC_TOKEN = "env-wins";

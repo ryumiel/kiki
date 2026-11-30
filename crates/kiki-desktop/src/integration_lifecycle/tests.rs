@@ -39,6 +39,7 @@ async fn product_admission_preserves_all_temporary_settings_capabilities() {
     let root = temp.path().join("Kiki");
     let paths = AppPaths {
         config: root.join("config"),
+        frontend_settings_root: root.join("frontend"),
         logs: root.join("logs"),
         dcs_backups: root.join("backups"),
         dcs_patcher: root.join("patcher"),
@@ -88,6 +89,7 @@ async fn failed_partial_integration_setup_fences_and_rebinds() {
     let root = temp.path().join("Kiki");
     let paths = AppPaths {
         config: root.join("config"),
+        frontend_settings_root: root.join("frontend"),
         logs: root.join("logs"),
         dcs_backups: root.join("backups"),
         dcs_patcher: root.join("patcher"),

@@ -1,4 +1,4 @@
-import { ensureDirs, loadApiKeyFromEnvFile, resolveAppPaths } from "../paths";
+import { loadApiKeyFromEnvFile, resolveAppPaths } from "../paths";
 import { loadXaiConfig } from "../realtime/config";
 import { loadXaiSettingsFromSettingsJson } from "../settings";
 import {
@@ -45,7 +45,6 @@ export function configuredProvider(
   if (selection !== "grok")
     throw new Error(`Unsupported RIO_PROVIDER: ${selection}`);
   const paths = resolveAppPaths();
-  ensureDirs(paths);
   loadApiKeyFromEnvFile(paths);
   const config = loadXaiConfig(loadXaiSettingsFromSettingsJson(paths));
   return config ? GrokProvider.create(config) : null;

@@ -50,6 +50,7 @@ fn windows_paths(root: std::path::PathBuf) -> kiki_core::paths::AppPaths {
     use kiki_core::paths::{AppMode, AppPaths};
     AppPaths {
         config: root.join("config"),
+        frontend_settings_root: root.join("frontend"),
         logs: root.join("logs"),
         dcs_backups: root.join("dcs-backups"),
         dcs_patcher: root.join("dcs-patcher"),
@@ -189,6 +190,7 @@ fn guarded_windows_migration_retains_and_reconfirms_without_replay() {
     let root = temp.path().join("Kiki");
     let paths = AppPaths {
         config: root.join("config"),
+        frontend_settings_root: root.join("frontend"),
         logs: root.join("logs"),
         dcs_backups: root.join("dcs-backups"),
         dcs_patcher: root.join("dcs-patcher"),

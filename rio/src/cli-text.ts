@@ -7,11 +7,10 @@
  */
 
 import { createLogger } from "./logging";
-import { ensureDirs, loadApiKeyFromEnvFile, resolveAppPaths } from "./paths";
+import { loadApiKeyFromEnvFile, resolveAppPaths } from "./paths";
 import { loadXaiSettingsFromSettingsJson } from "./settings";
 
 const appPaths = resolveAppPaths();
-ensureDirs(appPaths);
 loadApiKeyFromEnvFile(appPaths);
 
 import * as readline from "node:readline";
