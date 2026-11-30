@@ -4,7 +4,8 @@
 
 The macOS and iOS Rust/Tauri clients can attach to Rio over a TCP byte stream carrying the
 unchanged native-client v2 NDJSON protocol. This guide owns network setup and
-access. The [message schema](../../contracts/native-client.schema.json) owns
+access, including the [protected iPhone v3 route](#iphone-v3-on-a-paired-rio-host).
+The [message schema](../../contracts/native-client.schema.json) owns v2
 messages; the [shared profile](../../contracts/native-client-v2.json) owns version,
 audio and wire limits. Its transport/path fields apply only to Unix. The
 [remote binding metadata](../../contracts/remote-client-v2.json) references that
@@ -15,7 +16,7 @@ owns behavior and remaining physical qualification.
 
 ## Access and configuration
 
-TCP is plaintext with no peer authentication or encryption. A configured
+The v2 TCP route uses plaintext without peer authentication or encryption. A configured
 address identifies a destination, not an authenticated Host. Matching version
 and mode prove compatibility only. Unix filesystem ownership, permissions and
 ACL checks do not apply to TCP. Use trusted loopback, or explicitly opt into a
@@ -51,7 +52,8 @@ Rio selects DCS, General or Training at startup. Client controls cannot change i
 
 The existing Tauri client targets iOS 26.0 or later and builds with the selected
 Xcode iPhoneOS/iPhoneSimulator SDK. Missing SDK/compiler inputs are build errors.
-Its mobile entry allocates no desktop runtime services.
+Its mobile entry allocates no desktop runtime services. The following legacy
+behavior describes the v2 route.
 Connect/Recover accepts a numeric TCP endpoint, saves configuration and creates
 a fresh idle attachment; it never issues Start. Invalid endpoints leave the
 current attachment untouched. Capture begins only after acknowledged PTT.
@@ -307,6 +309,25 @@ loopback address. In the macOS Frontend, enter `tcp+v3://127.0.0.1:7202` in
 Use **Start** for a new conversation and **End** to end it explicitly.
 Connect / Recover and quitting the app detach the v3 Frontend. See the
 [v3 lifecycle](rio-voice-v3.md) for recovery behavior by mode.
+
+## iPhone v3 on a paired Rio host
+
+Use a Rio host that supports protected LAN pairing and voice. In **Rio Host**,
+enter the numeric address and port shown by Rio, such as `192.168.1.20:7202`,
+then choose **Pair with Rio**. Enter the one-time code in the native prompt.
+The client uses the [protected v3 entry](rio-voice-v3.md#protected-entry).
+
+After initial pairing, use **Connect / Recover**. If Rio changes address,
+enter the new address. The app remembers it after authenticating the same Rio
+identity. An identity change stops the protected connection. Verify the new
+host before pairing again with a fresh code.
+
+Choose **Enable audio** when ready to use the microphone and speaker. The
+connection can report Rio's current operation before iOS audio is enabled.
+Use **Start** to open a new operation and **End** to close one explicitly.
+Leaving the foreground retires local media and detaches. On return, choose
+**Connect / Recover** to see Rio's current state. The v3 lifecycle defines
+which modes retain their operation across detachment.
 
 ## Run on one Mac
 

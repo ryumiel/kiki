@@ -106,6 +106,15 @@ observers, native memory and independent PCM/event retention bounds; Rust never
 lends a pointer beyond a synchronous call. JavaScript receives snapshots, never
 microphone PCM.
 
+For [protected iPhone v3](../../../docs/ipc/remote-client.md#iphone-v3-on-a-paired-rio-host),
+the [iOS profile](ios_rio_profile.rs) owns staged and active pairing state. Its
+[native bridge](../ios/ProtectedRio.swift) receives the one-time code and keeps
+credentials in the non-synchronizing, device-bound Keychain. An app-container
+installation ID scopes the Keychain item. A fresh installation creates its own
+ID and an app update reuses the existing ID. The [connector](protected_rio.rs)
+hands the same authenticated TLS stream to the common v3 worker. The WebView
+passes the host address and presents explicit pairing and audio actions.
+
 Capture keeps one converter through release and checks callback format, sample
 time continuity, capture epoch and capacity before admitting samples. Stop
 capture fences its epoch separately from output completion generations. Playback

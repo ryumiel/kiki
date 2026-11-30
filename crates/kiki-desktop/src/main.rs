@@ -12,6 +12,9 @@ fn main() -> std::process::ExitCode {
 #[cfg(any(test, target_os = "ios"))]
 include!("desktop_app.rs");
 
+#[cfg(all(test, target_os = "macos"))]
+mod protected_rio;
+
 #[cfg(any(test, target_os = "ios"))]
 fn build_tauri_context() -> tauri::Context<tauri::Wry> {
     tauri::tauri_build_context!()

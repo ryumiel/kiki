@@ -338,6 +338,61 @@ describe("deployment composition", () => {
     ).toBeNull();
   });
 
+  it("sends only the address to native pairing and enables protected audio explicitly", async () => {
+    const address = "192.0.2.1:7202";
+    let snapshot: ClientSnapshot = client;
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_bootstrap")
+        return Promise.resolve({
+          ...bootstrap,
+          config_path: "ios-client-only",
+        });
+      if (command === "read_native_state") return Promise.resolve(snapshot);
+      if (command === "client_pair_protected_rio") return Promise.resolve(true);
+      if (command === "client_connect") {
+        snapshot = {
+          ...snapshot,
+          endpoint: `tls+v3://${address}`,
+          service_ready: true,
+          authorized: true,
+          input_ready: false,
+          output_ready: false,
+          conversation_mode: "general",
+          core_applicable: false,
+        };
+        return Promise.resolve(snapshot);
+      }
+      if (command === "client_enable_audio") return Promise.resolve(snapshot);
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    await screen.findByText(client.recovery);
+    fireEvent.change(screen.getByLabelText("Rio Host"), {
+      target: { value: address },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Pair with Rio" }));
+    expect(invoke).toHaveBeenCalledWith("client_pair_protected_rio", {
+      endpoint: address,
+    });
+    const enable = await screen.findByRole("button", { name: "Enable audio" });
+    expect(invoke).toHaveBeenCalledWith("client_connect", {
+      endpoint: address,
+    });
+    expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
+    expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
+      "client_enable_audio",
+    );
+    expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
+      "client_owned_effect",
+    );
+    fireEvent.click(enable);
+    await waitFor(() =>
+      expect(invoke.mock.calls.map(([name]) => name)).toContain(
+        "client_enable_audio",
+      ),
+    );
+  });
+
   it("settles held PTT when Connect fails without replacing the attachment", async () => {
     let active = {
       ...client,

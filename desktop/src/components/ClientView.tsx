@@ -16,9 +16,10 @@ import type { NativeStateEnvelope } from "../contracts/NativeStateEnvelope";
 import {
   type BootstrapSnapshot,
   beginOwnedEffect,
-  type ClientSnapshot,
   cleanupOwnedEffect,
+  enableClientAudio,
   endClient,
+  pairProtectedRio,
   reserveOwnedEffect,
   selectClientDevice,
   selectLocalIntegrationTarget,
@@ -95,6 +96,8 @@ export function ClientView({
   const client = paused ? null : (envelope?.snapshot ?? null);
   const transcriptSource = attachmentIdentity(envelope);
   const [endpoint, setEndpoint] = useState<string | null>(null);
+  const [pairing, setPairing] = useState(false);
+  const ios = bootstrap.config_path === "ios-client-only";
   const connecting = connection.pending;
   const [settings, setSettings] = useState<number | null>(null);
   const [dismissing, setDismissing] = useState<number | null>(null);
@@ -202,7 +205,8 @@ export function ClientView({
   const attachedV3 = useRef(false);
   if (client) {
     attachedV3.current =
-      desktopFrontend && client.endpoint.startsWith("tcp+v3://");
+      (desktopFrontend && client.endpoint.startsWith("tcp+v3://")) ||
+      (ios && client.endpoint.startsWith("tls+v3://"));
   }
   const [starting, setStarting] = useState(false);
   const forgetIntent = useCallback(
@@ -353,7 +357,7 @@ export function ClientView({
     void cancelIntent("start");
   }, [transcriptSource, cancelIntent]);
   async function run(
-    action: () => Promise<ClientSnapshot>,
+    action: () => Promise<unknown>,
     { retainAcrossObservationClear = false } = {},
   ) {
     const current = ++commandId.current;
@@ -429,12 +433,47 @@ export function ClientView({
     if (!startIntent.current?.beginSubmitted) void cancelIntent("start");
     void run(endClient, { retainAcrossObservationClear: true });
   };
+  async function connect(destination: string) {
+    if (!eligible || connecting || restartRequired || detachingV3.current)
+      return;
+    commandId.current++;
+    setError(null);
+    const detach = attachedV3.current;
+    const transition = detach ? new Set<VoiceIntent>() : null;
+    detachingV3.current = transition;
+    const connected = await onConnect(destination, async () => {
+      if (detach) return;
+      await Promise.all([cancelIntent("press"), cancelIntent("start")]);
+    });
+    if (!transition) return;
+    detachingV3.current = null;
+    if (connected) {
+      forgetIntent("press");
+      forgetIntent("start");
+    } else {
+      for (const [kind, intent] of [
+        ["press", pressIntent.current],
+        ["start", startIntent.current],
+      ] as const) {
+        if (intent && transition.has(intent)) void cancelIntent(kind);
+      }
+    }
+  }
+  const destination = endpoint ?? client?.endpoint ?? "";
+  const canEnableAudio =
+    ios &&
+    attachedV3.current &&
+    eligible &&
+    !connecting &&
+    client?.authorized &&
+    client.service_ready &&
+    !(client.input_ready && client.output_ready);
   return (
     <ConversationView
       {...display}
       transcript={envelope?.snapshot.transcript}
       transcriptSource={transcriptSource}
-      endpoint={endpoint ?? client?.endpoint ?? ""}
+      endpoint={destination}
       eligible={eligible}
       connecting={connecting}
       starting={starting}
@@ -444,33 +483,26 @@ export function ClientView({
       settings={settings}
       dismissing={dismissing}
       preservePttOnConnect={attachedV3.current && pressIntent.current !== null}
+      iosProtectedRio={ios}
+      pairing={pairing}
+      onPair={
+        ios
+          ? () => {
+              if (pairing || connecting || !eligible) return;
+              setPairing(true);
+              void run(async () => {
+                if (await pairProtectedRio(destination))
+                  await connect(destination);
+              }).finally(() => setPairing(false));
+            }
+          : undefined
+      }
+      onEnableAudio={
+        canEnableAudio ? () => void run(enableClientAudio) : undefined
+      }
       onEndpointChange={setEndpoint}
       onConnect={() => {
-        if (!eligible || connecting || restartRequired || detachingV3.current)
-          return;
-        commandId.current++;
-        setError(null);
-        const detach = attachedV3.current;
-        const transition = detach ? new Set<VoiceIntent>() : null;
-        detachingV3.current = transition;
-        void onConnect(endpoint ?? client?.endpoint ?? "", async () => {
-          if (detach) return;
-          await Promise.all([cancelIntent("press"), cancelIntent("start")]);
-        }).then((connected) => {
-          if (!transition) return;
-          detachingV3.current = null;
-          if (connected) {
-            forgetIntent("press");
-            forgetIntent("start");
-          } else {
-            for (const [kind, intent] of [
-              ["press", pressIntent.current],
-              ["start", startIntent.current],
-            ] as const) {
-              if (intent && transition.has(intent)) void cancelIntent(kind);
-            }
-          }
-        });
+        if (!pairing) void connect(destination);
       }}
       onStart={() => beginIntent("start")}
       onEnd={end}

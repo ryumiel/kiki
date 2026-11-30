@@ -211,7 +211,9 @@ impl ClientState {
             (path.to_string_lossy() == endpoint).then(|| Endpoint::Unix(path.clone()))
         });
         #[cfg(target_os = "ios")]
-        let local = None;
+        let local = Endpoint::protected_address(endpoint)
+            .zip(path.parent())
+            .map(|(address, folder)| Endpoint::ProtectedV3(address, folder.to_path_buf()));
         let selected = match local {
             Some(selected) => selected,
             None => Endpoint::select(PathBuf::new(), Some(std::ffi::OsStr::new(endpoint)))
@@ -219,7 +221,7 @@ impl ClientState {
                     #[cfg(target_os = "macos")]
                     let message = "Invalid Rio Host: use a numeric tcp:// endpoint with a nonzero port, or tcp+v3://127.0.0.1:7202 (v3 loopback only)";
                     #[cfg(target_os = "ios")]
-                    let message = "Invalid Rio Host: use tcp://192.168.1.20:7202 or tcp://[::1]:7202 with a numeric address and nonzero port";
+                    let message = "Invalid Rio Host: use tls+v3://192.168.1.20:7202 for paired Rio or an existing numeric tcp:// endpoint";
                     denied(message)
                 })?,
         };
@@ -240,11 +242,19 @@ impl ClientState {
             .ok_or_else(|| denied("Cannot resolve endpoint configuration directory"))?;
         std::fs::create_dir_all(parent)
             .map_err(|_| denied("Cannot create endpoint configuration directory"))?;
-        // Atomic replacement; a write/rename error leaves current authority intact.
-        let pending = path.with_extension("pending");
-        std::fs::write(&pending, selected.label())
-            .and_then(|()| std::fs::rename(&pending, path))
-            .map_err(|_| denied("Cannot save endpoint configuration; check application storage"))?;
+        #[cfg(target_os = "ios")]
+        let persist_before_connect = !matches!(selected, Endpoint::ProtectedV3(..));
+        #[cfg(target_os = "macos")]
+        let persist_before_connect = true;
+        // The protected connector remembers an address only after authentication.
+        if persist_before_connect {
+            let pending = path.with_extension("pending");
+            std::fs::write(&pending, selected.label())
+                .and_then(|()| std::fs::rename(&pending, path))
+                .map_err(|_| {
+                    denied("Cannot save endpoint configuration; check application storage")
+                })?;
+        }
         if let Some(old) = &owner {
             old.retire();
             if !old.cleanup_complete() {
@@ -266,8 +276,12 @@ impl ClientState {
             }
             snapshot.input_ready = false;
             snapshot.output_ready = false;
-            snapshot.recovery =
-                "Connecting; grant microphone and local network access if requested".into();
+            snapshot.recovery = if persist_before_connect {
+                "Connecting; grant microphone and local network access if requested"
+            } else {
+                "Connecting to protected Rio; allow Local Network access if requested"
+            }
+            .into();
         }
         let snapshot = Arc::clone(&fresh.inner);
         snapshot.set_target(self.target_id(&selected));
@@ -607,6 +621,46 @@ pub async fn client_connect(
     })
     .await
     .map_err(|_| denied("Endpoint setup failed"))?
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn client_pair_protected_rio(
+    endpoint: String,
+    window: tauri::WebviewWindow,
+) -> Result<bool, DesktopCommandError> {
+    use tauri::Manager;
+    if window.label() != "main" {
+        return Err(denied("Rio pairing is unavailable to this webview"));
+    }
+    let address = Endpoint::protected_address(&endpoint)
+        .ok_or_else(|| denied("Enter the protected Rio address as tls+v3://HOST:PORT"))?;
+    let folder = window
+        .path()
+        .app_config_dir()
+        .map_err(|_| denied("Cannot resolve app configuration"))?;
+    let Some(code) = crate::ios_rio_profile::prompt().await else {
+        return Ok(false);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::ios_rio_profile::enroll(&folder, address, &code)
+            .map(|()| true)
+            .map_err(|error| denied(&error.to_string()))
+    })
+    .await
+    .map_err(|_| denied("Rio pairing could not run"))?
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn client_enable_audio(
+    window: tauri::WebviewWindow,
+    state: State<'_, ClientState>,
+) -> Result<ClientSnapshot, DesktopCommandError> {
+    if window.label() != "main" {
+        return Err(denied("Rio audio is unavailable to this webview"));
+    }
+    state.dispatch(Command::EnableAudio).await
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]

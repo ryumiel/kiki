@@ -29,6 +29,10 @@ export const selectClientDevice = (kind: "input" | "output", name: string) =>
 
 export const connectClient = (endpoint: string) =>
   invokeCommand<ClientSnapshot>("client_connect", { endpoint });
+export const pairProtectedRio = (endpoint: string) =>
+  invokeCommand<boolean>("client_pair_protected_rio", { endpoint });
+export const enableClientAudio = () =>
+  invokeCommand<ClientSnapshot>("client_enable_audio");
 
 export const selectLocalIntegrationTarget = (session: string) =>
   invokeCommand<{ selected: boolean; changed: boolean }>(

@@ -145,6 +145,8 @@ pub(crate) enum Command {
     ScopedEnd(Reply),
     ScopedRelease(Reply),
     Select(String, String, Reply),
+    #[cfg(target_os = "ios")]
+    EnableAudio(Reply),
     #[cfg(all(test, target_os = "macos"))]
     InjectSamples(Vec<f32>),
     #[cfg(all(test, target_os = "macos"))]
@@ -518,6 +520,7 @@ struct Worker {
     output: Option<Output>,
     retired_outputs: HashSet<i32>,
     media: Option<DeviceMedia>,
+    prepare_media_on_attach: bool,
     hello: bool,
     mode: Option<ConversationMode>,
     prompt_source: Option<PromptSource>,
@@ -580,8 +583,12 @@ impl Worker {
     ) -> Self {
         let now = Instant::now();
         let attempt_id = fresh_effect_id();
+        let endpoint = path.into();
+        // On iOS, preparing the device activates AVAudioSession. A v3
+        // attachment can recover Rio's operation and cursor without audio.
+        let prepare_media_on_attach = !(cfg!(target_os = "ios") && endpoint.is_v3());
         Self {
-            endpoint: path.into(),
+            endpoint,
             snapshot,
             attempt_id,
             rx,
@@ -614,6 +621,7 @@ impl Worker {
             output: None,
             retired_outputs: HashSet::new(),
             media: None,
+            prepare_media_on_attach,
             hello: false,
             mode: None,
             prompt_source: None,
@@ -631,12 +639,15 @@ impl Worker {
         }
     }
     fn run(&mut self) -> bool {
+        #[cfg(target_os = "ios")]
+        let foreground = crate::ios_rio_profile::foreground_generation();
         while !self.stopped.load(Ordering::Acquire) {
             #[cfg(target_os = "ios")]
-            if self.media.as_ref().is_some_and(DeviceMedia::retired) {
-                self.command(Command::End(None));
-                self.write();
-                self.disconnect("iOS media or foreground authority retired; explicitly Connect / Recover, then Start");
+            if self.media.as_ref().is_some_and(DeviceMedia::retired)
+                || (self.endpoint.is_v3()
+                    && foreground != crate::ios_rio_profile::foreground_generation())
+            {
+                self.retire_ios_media();
                 break;
             }
 
@@ -683,6 +694,19 @@ impl Worker {
         self.disconnect(&reason);
         self.media.is_none()
     }
+
+    #[cfg(any(target_os = "ios", all(test, target_os = "macos")))]
+    fn retire_ios_media(&mut self) {
+        let recovery = if self.endpoint.is_v3() {
+            "iOS media or foreground authority retired; explicitly Connect / Recover"
+        } else {
+            self.command(Command::End(None));
+            self.write();
+            "iOS media or foreground authority retired; explicitly Connect / Recover, then Start"
+        };
+        self.disconnect(recovery);
+    }
+
     fn process_owned_cleanup(&mut self) {
         if self.endpoint.is_v3() && self.owned.lock().retiring {
             return;
@@ -1147,6 +1171,27 @@ impl Worker {
                     return;
                 }
                 self.disconnect("Reconnecting with selected devices");
+                let _ = reply.send(Ok(self.snapshot.lock().clone()));
+            }
+            #[cfg(target_os = "ios")]
+            Command::EnableAudio(reply) => {
+                if !self.endpoint.is_v3()
+                    || !self.hello
+                    || !self.v3.status_seen
+                    || self.end_in_flight
+                {
+                    let _ = reply.send(Err(unavailable(
+                        "Connect to protected Rio before enabling audio",
+                    )));
+                    return;
+                }
+                if !self.ready_sent && self.readiness_request.is_none() {
+                    if self.media.is_none() {
+                        self.prepare_media();
+                    } else {
+                        let _ = self.issue("media_ready", json!({"ready":true}), None);
+                    }
+                }
                 let _ = reply.send(Ok(self.snapshot.lock().clone()));
             }
             Command::Start(reply) => {
@@ -1964,12 +2009,16 @@ impl Worker {
                 update_snapshot(&self.snapshot, |s| {
                     s.conversation_mode = self.mode;
                     s.core_applicable = Some(mode == Some(ConversationMode::Dcs));
-                    s.service_ready = true;
-                    s.authorized = true;
-                    s.recovery = "Connected; check devices, then Start".into();
+                    if self.prepare_media_on_attach {
+                        s.service_ready = true;
+                        s.authorized = true;
+                        s.recovery = "Connected; check devices, then Start".into();
+                    }
                 });
             }
-            self.prepare_media();
+            if self.prepare_media_on_attach {
+                self.prepare_media();
+            }
         } else if pending.kind == "media_ready" {
             self.readiness_request = None;
             self.ready_sent = result == "ok"
@@ -2198,21 +2247,30 @@ impl Worker {
             }
         }
         match (input, output) {
-            (Some(input), Some(output)) => match DeviceMedia::ready(&input, &output) {
-                Ok(media) => {
-                    self.media = Some(media);
-                    let _ = self.issue("media_ready", json!({"ready":true}), None);
+            (Some(input), Some(output)) => {
+                match DeviceMedia::ready(&input, &output).and_then(|mut media| {
+                    if let Some(operation) = self.operation.as_deref() {
+                        media.new_operation(operation)?;
+                    }
+                    Ok(media)
+                }) {
+                    Ok(media) => {
+                        self.media = Some(media);
+                        let _ = self.issue("media_ready", json!({"ready":true}), None);
+                    }
+                    Err(error) => {
+                        update_snapshot(&self.snapshot, |s| {
+                            s.recovery = if !self.prepare_media_on_attach {
+                                format!("Device media unavailable: {error}. Allow Microphone in iOS Settings, return to Kiki with a usable audio route, then select Enable audio")
+                            } else if cfg!(target_os = "ios") {
+                                format!("Device media unavailable: {error}. Allow Microphone in iOS Settings, return foreground with a usable audio route, then explicitly Connect / Recover and Start")
+                            } else {
+                                format!("Device media unavailable: {error}")
+                            }
+                        });
+                    }
                 }
-                Err(error) => {
-                    update_snapshot(&self.snapshot, |s| {
-                        s.recovery = if cfg!(target_os = "ios") {
-                            format!("Device media unavailable: {error}. Allow Microphone in iOS Settings, return foreground with a usable audio route, then explicitly Connect / Recover and Start")
-                        } else {
-                            format!("Device media unavailable: {error}")
-                        }
-                    });
-                }
-            },
+            }
             _ => update_snapshot(&self.snapshot, |s| {
                 s.recovery = "Choose available input and output devices".into()
             }),
@@ -2618,6 +2676,13 @@ impl Worker {
                     return false;
                 }
                 self.next_utterance = next - 1;
+            }
+            if !self.prepare_media_on_attach {
+                update_snapshot(&self.snapshot, |s| {
+                    s.service_ready = true;
+                    s.authorized = true;
+                    s.recovery = "Connected; select Enable audio".into();
+                });
             }
             if self
                 .v3
@@ -3424,7 +3489,7 @@ fn inspect_endpoint(path: &Path) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = path;
-        return Err("Native client socket trust requires macOS".into());
+        Err("Native client socket trust requires macOS".into())
     }
     #[cfg(target_os = "macos")]
     {
@@ -4051,6 +4116,61 @@ mod tests {
             .drain(..)
             .map(|line| serde_json::from_slice(&line.bytes).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn ios_v3_foreground_loss_detaches_without_sending_end() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = v3_test_worker();
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        worker.socket = Some(socket.into());
+
+        worker.press_v3().unwrap();
+        assert!(worker.media.as_ref().unwrap().is_capturing());
+        worker.retire_ios_media();
+
+        let mut byte = [0];
+        assert_eq!(peer.read(&mut byte).unwrap(), 0);
+        assert!(worker.media.is_none() && worker.upload.is_none());
+        let state = worker.snapshot.lock();
+        assert!(!state.authorized && !state.operation_active && !state.ptt_pressed);
+        assert!(!state.input_ready && !state.output_ready);
+    }
+
+    #[test]
+    fn ios_v3_rejoin_observes_status_without_acquiring_media_or_replaying_commands() {
+        for (mode, cursor) in [("general", Some(7)), ("dcs", Some(7)), ("training", None)] {
+            let (_tx, rx) = mpsc::sync_channel(1);
+            let (_end_tx, end_rx) = mpsc::sync_channel(1);
+            let state = snapshot(Path::new("v3-ios-test"));
+            state.lock().input_ready = false;
+            state.lock().output_ready = false;
+            let mut worker = Worker::new(
+                Endpoint::TcpV3("127.0.0.1:7202".parse().unwrap()),
+                state,
+                rx,
+                end_rx,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            worker.prepare_media_on_attach = false;
+            let request = worker.issue("hello", json!({"version":3}), None).unwrap();
+            assert_eq!(take_v3_wire(&mut worker)[0]["type"], "hello");
+            worker.receive(json!({"type":"hello_reply","version":3,"mode":mode,
+                "request_id":request,"result":"ok","reason":"version_accepted"}));
+            worker.receive(v3_status(mode, cursor));
+
+            assert!(take_v3_wire(&mut worker).is_empty());
+            assert!(worker.media.is_none() && !worker.ready_sent);
+            assert_eq!(worker.operation.as_deref(), cursor.map(|_| OP));
+            assert_eq!(worker.next_utterance, cursor.map_or(0, |id| id - 1));
+            let state = worker.snapshot.lock();
+            assert!(state.authorized);
+            assert_eq!(state.operation_active, cursor.is_some());
+            assert!(!state.input_ready && !state.output_ready && !state.ptt_pressed);
+        }
     }
 
     #[test]

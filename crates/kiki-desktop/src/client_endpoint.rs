@@ -6,9 +6,22 @@ pub(crate) enum Endpoint {
     Unix(PathBuf),
     Tcp(std::net::SocketAddr),
     TcpV3(std::net::SocketAddr),
+    #[cfg(target_os = "ios")]
+    ProtectedV3(std::net::SocketAddr, PathBuf),
 }
 
 impl Endpoint {
+    #[cfg(target_os = "ios")]
+    pub(crate) fn protected_address(value: &str) -> Option<std::net::SocketAddr> {
+        let address: std::net::SocketAddr = value
+            .strip_prefix("tls+v3://")
+            .unwrap_or(value)
+            .parse()
+            .ok()?;
+        (address.port() != 0 && !address.ip().is_unspecified() && !address.ip().is_multicast())
+            .then_some(address)
+    }
+
     pub(crate) fn select(
         path: PathBuf,
         configured: Option<&std::ffi::OsStr>,
@@ -45,7 +58,12 @@ impl Endpoint {
     }
 
     pub(crate) fn is_v3(&self) -> bool {
-        matches!(self, Self::TcpV3(_))
+        match self {
+            Self::TcpV3(_) => true,
+            #[cfg(target_os = "ios")]
+            Self::ProtectedV3(..) => true,
+            _ => false,
+        }
     }
 
     pub(crate) fn label(&self) -> String {
@@ -53,11 +71,19 @@ impl Endpoint {
             Self::Unix(path) => path.display().to_string(),
             Self::Tcp(address) => format!("tcp://{address}"),
             Self::TcpV3(address) => format!("tcp+v3://{address}"),
+            #[cfg(target_os = "ios")]
+            Self::ProtectedV3(address, _) => format!("tls+v3://{address}"),
         }
     }
 
     pub(crate) fn connect(&self) -> Result<ClientStream, String> {
         let socket = match self {
+            #[cfg(target_os = "ios")]
+            Self::ProtectedV3(address, folder) => {
+                return crate::ios_rio_profile::connect(folder, *address)
+                    .map(|stream| ClientStream::Protected(Box::new(stream)))
+                    .map_err(|error| error.to_string());
+            }
             Self::Unix(path) => {
                 super::inspect_endpoint(path)?;
                 ClientStream::Unix(std::os::unix::net::UnixStream::connect(path).map_err(|_| {
@@ -83,6 +109,8 @@ impl Endpoint {
         match &socket {
             ClientStream::Unix(s) => s.set_nonblocking(true),
             ClientStream::Tcp(s) => s.set_nonblocking(true),
+            #[cfg(target_os = "ios")]
+            ClientStream::Protected(_) => Ok(()),
         }
         .map_err(|_| "Cannot configure Rio client socket".to_string())?;
         Ok(socket)
@@ -98,6 +126,8 @@ impl From<PathBuf> for Endpoint {
 pub(crate) enum ClientStream {
     Unix(std::os::unix::net::UnixStream),
     Tcp(std::net::TcpStream),
+    #[cfg(target_os = "ios")]
+    Protected(Box<crate::protected_rio::AuthenticatedStream>),
 }
 
 #[cfg(test)]
@@ -112,6 +142,8 @@ impl std::io::Read for ClientStream {
         match self {
             Self::Unix(s) => s.read(bytes),
             Self::Tcp(s) => s.read(bytes),
+            #[cfg(target_os = "ios")]
+            Self::Protected(s) => s.read(bytes),
         }
     }
 }
@@ -120,12 +152,16 @@ impl std::io::Write for ClientStream {
         match self {
             Self::Unix(s) => s.write(bytes),
             Self::Tcp(s) => s.write(bytes),
+            #[cfg(target_os = "ios")]
+            Self::Protected(s) => s.write(bytes),
         }
     }
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
             Self::Unix(s) => s.flush(),
             Self::Tcp(s) => s.flush(),
+            #[cfg(target_os = "ios")]
+            Self::Protected(s) => s.flush(),
         }
     }
 }
