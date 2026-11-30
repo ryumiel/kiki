@@ -5,6 +5,7 @@ use std::path::PathBuf;
 pub(crate) enum Endpoint {
     Unix(PathBuf),
     Tcp(std::net::SocketAddr),
+    TcpV3(std::net::SocketAddr),
 }
 
 impl Endpoint {
@@ -16,21 +17,42 @@ impl Endpoint {
             return Ok(Self::Unix(path));
         };
         let invalid = || {
-            "Invalid KIKI_RIO_CLIENT_ENDPOINT: use tcp://127.0.0.1:7202 or tcp://[::1]:7202 with a numeric address and nonzero port; omit it for private Unix transport".to_string()
+            let v3 = if cfg!(target_os = "macos") {
+                ", or tcp+v3://127.0.0.1:7202 for a v3 loopback listener"
+            } else {
+                ""
+            };
+            format!("Invalid KIKI_RIO_CLIENT_ENDPOINT: use tcp://127.0.0.1:7202 or tcp://[::1]:7202 with a numeric address and nonzero port{v3}; omit it for private Unix transport")
         };
         let value = configured.to_str().ok_or_else(invalid)?;
-        let address = value.strip_prefix("tcp://").ok_or_else(invalid)?;
+        let (address, v3) = match value.strip_prefix("tcp+v3://") {
+            Some(address) if cfg!(target_os = "macos") => (address, true),
+            _ => (value.strip_prefix("tcp://").ok_or_else(invalid)?, false),
+        };
         let address: std::net::SocketAddr = address.parse().map_err(|_| invalid())?;
-        if value.len() > 256 || address.port() == 0 || address.ip().is_unspecified() {
+        if value.len() > 256
+            || address.port() == 0
+            || address.ip().is_unspecified()
+            || (v3 && !address.ip().is_loopback())
+        {
             return Err(invalid());
         }
-        Ok(Self::Tcp(address))
+        Ok(if v3 {
+            Self::TcpV3(address)
+        } else {
+            Self::Tcp(address)
+        })
+    }
+
+    pub(crate) fn is_v3(&self) -> bool {
+        matches!(self, Self::TcpV3(_))
     }
 
     pub(crate) fn label(&self) -> String {
         match self {
             Self::Unix(path) => path.display().to_string(),
             Self::Tcp(address) => format!("tcp://{address}"),
+            Self::TcpV3(address) => format!("tcp+v3://{address}"),
         }
     }
 
@@ -43,9 +65,15 @@ impl Endpoint {
                         .to_string()
                 })?)
             }
-            Self::Tcp(address) => {
+            Self::Tcp(address) | Self::TcpV3(address) => {
                 let socket = std::net::TcpStream::connect_timeout(address, std::time::Duration::from_secs(5))
-                    .map_err(|_| format!("Rio is unavailable at tcp://{address}; check the numeric Host endpoint (KIKI_RIO_CLIENT_ENDPOINT on desktop), Rio TCP listener and iOS Settings Local Network permission; explicitly Connect / Recover after restoring access"))?;
+                    .map_err(|_| {
+                        if self.is_v3() {
+                            format!("Rio v3 is unavailable at {}; check the loopback listener and select Connect / Recover", self.label())
+                        } else {
+                            format!("Rio is unavailable at tcp://{address}; check the numeric Host endpoint (KIKI_RIO_CLIENT_ENDPOINT on desktop), Rio TCP listener and iOS Settings Local Network permission; explicitly Connect / Recover after restoring access")
+                        }
+                    })?;
                 socket
                     .set_nodelay(true)
                     .map_err(|_| "Cannot configure Rio TCP socket".to_string())?;
@@ -152,6 +180,35 @@ mod tests {
             assert!(
                 result.unwrap_err().contains("KIKI_RIO_CLIENT_ENDPOINT"),
                 "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn v3_requires_macos_and_a_numeric_loopback_endpoint() {
+        for address in ["127.0.0.1:7202", "[::1]:7202"] {
+            let label = format!("tcp+v3://{address}");
+            let selected = Endpoint::select(PathBuf::new(), Some(OsStr::new(&label)));
+            if cfg!(target_os = "macos") {
+                let endpoint = selected.unwrap();
+                assert_eq!(endpoint.label(), label);
+                assert!(endpoint.is_v3());
+            } else {
+                assert!(selected.is_err());
+            }
+        }
+        for address in [
+            "192.0.2.1:7202",
+            "0.0.0.0:7202",
+            "localhost:7202",
+            "[::1]:0",
+            "[::ffff:127.0.0.1]:7202",
+            "127.0.0.1:7202/",
+        ] {
+            let label = format!("tcp+v3://{address}");
+            assert!(
+                Endpoint::select(PathBuf::new(), Some(OsStr::new(&label))).is_err(),
+                "{label}"
             );
         }
     }

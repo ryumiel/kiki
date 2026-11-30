@@ -197,9 +197,16 @@ export function ClientView({
   const mounted = useRef(true);
   const startIntent = useRef<VoiceIntent | null>(null);
   const pressIntent = useRef<VoiceIntent | null>(null);
+  const detachingV3 = useRef(false);
+  const attachedV3 = useRef(false);
+  if (client) {
+    attachedV3.current =
+      desktopFrontend && client.endpoint.startsWith("tcp+v3://");
+  }
   const [starting, setStarting] = useState(false);
   const cancelIntent = useCallback(
     (kind: "start" | "press", gesture?: string) => {
+      if (detachingV3.current) return Promise.resolve();
       const slot = kind === "start" ? startIntent : pressIntent;
       const intent = slot.current;
       if (!intent || (gesture !== undefined && gesture !== intent.gesture))
@@ -293,8 +300,10 @@ export function ClientView({
       commandId.current++;
       window.removeEventListener("blur", release);
       document.removeEventListener("visibilitychange", visibility);
-      release();
-      void cancelIntent("start");
+      if (!attachedV3.current) {
+        release();
+        void cancelIntent("start");
+      }
     };
   }, [cancelIntent]);
   const lastSource = useRef(transcriptSource);
@@ -379,7 +388,7 @@ export function ClientView({
     </div>
   );
   const end = () => {
-    void cancelIntent("press");
+    if (!attachedV3.current) void cancelIntent("press");
     // Once Begin is submitted, the legacy End owns this click's acknowledgement.
     // Cancel an earlier reservation so a late token cannot dispatch Begin.
     if (!startIntent.current?.beginSubmitted) void cancelIntent("start");
@@ -404,8 +413,17 @@ export function ClientView({
         if (!eligible || connecting || restartRequired) return;
         commandId.current++;
         setError(null);
+        const detach = attachedV3.current;
+        detachingV3.current = detach;
         void onConnect(endpoint ?? client?.endpoint ?? "", async () => {
+          if (detach) return;
           await Promise.all([cancelIntent("press"), cancelIntent("start")]);
+        }).finally(() => {
+          if (!detach) return;
+          detachingV3.current = false;
+          void cancelIntent("press");
+          // A failed destination check can leave the original operation active.
+          // Its Start token remains current until native observation changes.
         });
       }}
       onStart={() => beginIntent("start")}

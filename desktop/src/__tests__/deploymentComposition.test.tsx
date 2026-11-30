@@ -395,6 +395,74 @@ describe("deployment composition", () => {
     expect(active.ptt_pressed).toBe(false);
   });
 
+  it("lets native Connect detach a v3 Frontend before cleaning up its held PTT token", async () => {
+    const active = {
+      ...client,
+      endpoint: "tcp+v3://127.0.0.1:7202",
+      service_ready: true,
+      authorized: true,
+      provider_ready: true,
+      input_ready: true,
+      output_ready: true,
+      conversation_mode: "general",
+      core_applicable: false,
+      operation_active: true,
+    };
+    let snapshot = active;
+    let detach!: () => void;
+    const detached = new Promise<void>((resolve) => {
+      detach = resolve;
+    });
+    invoke.mockImplementation(
+      async (command: string, args?: { request: NativeOwnedEffectRequest }) => {
+        if (command === "get_bootstrap")
+          return { ...bootstrap, config_path: "/test/config/frontend.json" };
+        if (command === "get_frontend_selection") return { last_view: null };
+        if (command === "read_native_state") return snapshot;
+        if (command === "client_owned_effect")
+          return args?.request.action === "reserve"
+            ? { token: "v3-press" }
+            : null;
+        if (command === "client_connect") {
+          await detached;
+          snapshot = { ...active, operation_active: false, ptt_pressed: false };
+          return snapshot;
+        }
+        throw new Error(`unexpected command: ${command}`);
+      },
+    );
+    render(<App />);
+    const ptt = await screen.findByRole("button", { name: "PTT" });
+    await waitFor(() => expect(ptt).toBeEnabled());
+    fireEvent.keyDown(ptt, { key: " " });
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
+        request: { action: "begin", token: "v3-press" },
+      }),
+    );
+    const form = screen.getByLabelText("Rio Host").closest("form");
+    if (!form) throw new Error("Missing Rio Host form");
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_connect", {
+        endpoint: active.endpoint,
+      }),
+    );
+    fireEvent.keyUp(ptt, { key: " " });
+    expect(invoke).not.toHaveBeenCalledWith("client_owned_effect", {
+      request: { action: "cleanup", token: "v3-press" },
+    });
+    detach();
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
+        request: { action: "cleanup", token: "v3-press" },
+      }),
+    );
+    expect(invoke.mock.calls.some(([name]) => name === "client_end")).toBe(
+      false,
+    );
+  });
+
   it("keeps a pending Connect and its failure across remount after a visible cleanup failure", async () => {
     let rejectConnect!: (cause: Error) => void;
     const connectOutcome = new Promise<never>((_, reject) => {

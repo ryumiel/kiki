@@ -934,6 +934,8 @@ struct OutputRings {
     reported_starvation_events: AtomicU64,
     samples: UnsafeCell<HeapCons<f32>>,
     deliveries: UnsafeCell<HeapProd<Delivery>>,
+    #[cfg(all(test, target_os = "macos"))]
+    first_non_silent_handoff: std::sync::OnceLock<std::time::Instant>,
 }
 impl OutputRings {
     fn report_starvation(&self, rate: u32) {
@@ -1085,6 +1087,17 @@ impl PlaybackCallback {
                 mark_callback_error(&self.faulted, &self.fault_code, MediaError::Device);
             }
         } else {
+            #[cfg(all(test, target_os = "macos"))]
+            if self.rings.first_non_silent_handoff.get().is_none()
+                && buffer[..frames * channels]
+                    .iter()
+                    .any(|sample| *sample != 0.0)
+            {
+                let _ = self
+                    .rings
+                    .first_non_silent_handoff
+                    .set(std::time::Instant::now());
+            }
             // Held startup and final tail silence are not starvation. Count
             // device frames only for a still-current, healthy callback buffer.
             // Formatting/logging stays outside this callback.
@@ -1137,6 +1150,8 @@ fn output_rings() -> (
             reported_starvation_events: AtomicU64::new(0),
             samples: UnsafeCell::new(sample_consumer),
             deliveries: UnsafeCell::new(delivery_producer),
+            #[cfg(all(test, target_os = "macos"))]
+            first_non_silent_handoff: std::sync::OnceLock::new(),
         }),
         Arc::new(Mutex::new(deliveries)),
     )
@@ -1836,6 +1851,15 @@ impl DeviceMedia {
         session
             .monitor_step(1_100_000_000, 2.0, Accounting::fixture(1))
             .unwrap();
+    }
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn test_first_non_silent_handoff(&self) -> Option<std::time::Instant> {
+        self.output
+            .as_ref()?
+            .callback_rings
+            .first_non_silent_handoff
+            .get()
+            .copied()
     }
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn test_fail_output_cleanup(&mut self) {
