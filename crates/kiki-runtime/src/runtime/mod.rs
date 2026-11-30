@@ -1356,14 +1356,24 @@ impl CoreRuntime {
             }
         }));
 
+        #[cfg(all(test, windows))]
+        let guarded_fixture = guarded_fixture_token_dir.is_some();
+        let installed_vaicom = async move {
+            #[cfg(all(test, windows))]
+            assert!(
+                !guarded_fixture,
+                "guarded Core fixture attempted to start installed VAICOM"
+            );
+            VaicomClient::new().await
+        };
         let dcs_lua_command_rx = match config.vaicom_mode {
             false => command_rx,
             // The per-instance token directory marks guarded Integration tests.
             #[cfg(all(test, windows))]
-            true if guarded_fixture_token_dir.is_some() => {
+            true if guarded_fixture => {
                 start_fixture_vaicom(command_rx, shutdown_rx.resubscribe(), &mut handles)
             }
-            true => match VaicomClient::new().await {
+            true => match installed_vaicom.await {
                 Ok(client) => {
                     let vaicom_client = Arc::new(client);
                     runtime
