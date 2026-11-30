@@ -541,9 +541,18 @@ Integration menu both offer **Show Integration window** and **Hide Integration
 window** for the running instance. Select **Quit Integration** to stop it. If the notification area is unavailable, Integration opens its window
 with the menu available. Launch `kiki-integration.exe` again to show the existing
 window after X or Hide; this does not start another runtime. Minimize/restore
-keeps the same window and runtime. Closing
-Frontend retires its own attachments and leaves Integration running. Windows
-native conversation media is not enabled by this workflow.
+keeps the same window and runtime. Closing Frontend retires its own attachments
+and leaves Integration running.
+
+Windows Integration can attach to the same-account standalone deterministic
+Rio service while Frontend is closed. Choose **Start or reuse local Rio** from
+the **Integration** menu or start the service with the
+[managed Rio CLI](../kiki-rio/README.md). Integration selects its voice path
+when the runtime starts. If you start managed Rio later, restart the runtime
+or quit and reopen Integration to attach. Hold the configured TX4 control, say
+“start conversation,” and release it. Use TX4 to speak to Rio during the
+conversation. **Quit Integration** detaches its voice connection. Choose **Stop local Rio…** from the
+**Integration** menu to stop the service.
 
 ## Running the System
 

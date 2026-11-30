@@ -2077,6 +2077,7 @@ impl RuntimeWiring {
                                 .unwrap_or((sink, qualified_drain));
                             Some(crate::ptt::event_loop::DirectDesktopInput {
                                 endpoint: inputs.loopback_endpoint(),
+                                managed: inputs.managed.clone(),
                                 epochs,
                                 packets,
                                 edges,

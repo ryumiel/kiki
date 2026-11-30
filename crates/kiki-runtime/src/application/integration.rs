@@ -234,6 +234,35 @@ impl IntegrationHost {
         )
     }
 
+    /// Starts Windows cockpit voice with a connector that verifies each stream
+    /// against the local management server before returning it and its instance ID.
+    /// Only return NotFound for confirmed service absence. Each new runtime
+    /// generation uses the legacy voice path in that case.
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub fn start_with_managed_rio<F, Fut>(
+        &self,
+        sink: Arc<dyn UxEventSink>,
+        bus: Arc<dyn RuntimeEventBus>,
+        connect: F,
+    ) -> Result<Arc<DesktopApplication>, kiki_api::integration_admin::AdminError>
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = std::io::Result<(tokio::net::TcpStream, String)>>
+            + Send
+            + 'static,
+    {
+        self.start_inner(
+            sink,
+            bus,
+            Some(super::DirectInputs {
+                endpoint: None,
+                managed: Some(Arc::new(move || Box::pin(connect()))),
+                #[cfg(test)]
+                controls: None,
+            }),
+        )
+    }
+
     fn start_inner(
         &self,
         sink: Arc<dyn UxEventSink>,
@@ -498,6 +527,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    managed: None,
                     endpoint: Some(endpoint),
                     controls: Some(Arc::new(DirectTestControls {
                         commands: Arc::new(Mutex::new(command_rx)),
@@ -617,6 +647,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    managed: None,
                     endpoint: Some("127.0.0.1:0".parse().unwrap()),
                     controls: Some(controls.clone()),
                 }),
@@ -783,6 +814,7 @@ pub(crate) mod windows_tests {
                 sink.clone(),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    managed: None,
                     endpoint: Some(selected.local_addr().unwrap()),
                     controls: Some(controls),
                 }),
@@ -1158,6 +1190,7 @@ pub(crate) mod windows_tests {
                 sink.clone(),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    managed: None,
                     endpoint: Some(endpoint),
                     controls: Some(Arc::new(DirectTestControls {
                         commands: Arc::new(tokio::sync::Mutex::new(commands)),
@@ -1829,6 +1862,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
                     endpoint: None,
+                    managed: None,
                     controls: Some(Arc::new(DirectTestControls {
                         commands: Arc::new(tokio::sync::Mutex::new(command_rx)),
                         playback_sink: None,
@@ -1923,6 +1957,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    managed: None,
                     endpoint: Some(listener.local_addr().unwrap()),
                     controls: Some(controls.clone()),
                 }),

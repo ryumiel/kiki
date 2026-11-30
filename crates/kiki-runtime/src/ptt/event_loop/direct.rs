@@ -10,6 +10,7 @@ use kiki_api::world_model::{ActiveTx, CommittedRadioContext, RadioAccess};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::application::ManagedRioConnector;
 use crate::audio::capture::direct_input::{Epochs, Packet};
 use crate::audio::capture::TaggedAudioResampler;
 use crate::audio::{AudioCapture, DesktopAdmission};
@@ -32,6 +33,7 @@ use super::{
 
 pub(crate) struct DirectDesktopInput {
     pub(crate) endpoint: Option<SocketAddr>,
+    pub(crate) managed: Option<ManagedRioConnector>,
     pub(crate) epochs: Arc<Epochs>,
     pub(crate) packets: mpsc::Receiver<Packet>,
     pub(crate) edges: mpsc::Receiver<DirectEdge>,
@@ -139,11 +141,16 @@ async fn run_selected(
     }
     let mut generation = 1;
     let mut opening = input
-        .endpoint
-        .map(|endpoint| dial_peer(endpoint, input.sink.clone(), generation));
+        .managed
+        .clone()
+        .map(DialTarget::Managed)
+        .or_else(|| input.endpoint.map(DialTarget::Loopback))
+        .map(|target| dial_peer(target, input.sink.clone(), generation));
+    let mut retry_at = tokio::time::Instant::now();
+    let mut reported_connect_failure = false;
     let mut reconnect = None;
     let mut retired_output = None::<Attachment>;
-    let mut unsettled_end = None::<String>;
+    let mut unsettled_end = None;
     let mut peer = None::<Peer>;
     let events = ctx.ptt_handler.get_event_rx();
     let speech_terminal = ctx.speech_handle.subscribe_session_terminal_events();
@@ -293,8 +300,8 @@ async fn run_selected(
         }
         if let Some(peer) = peer.as_mut().filter(|peer| !peer.closed) {
             if let Some(first_operation) = &peer.first_status_operation {
-                if let Some(operation) = unsettled_end.take() {
-                    if first_operation.as_deref() == Some(operation.as_str()) {
+                if let Some((instance, operation)) = unsettled_end.take() {
+                    if peer.instance == instance && first_operation.as_ref() == Some(&operation) {
                         peer.attachment
                             .settle_reconnected_end(peer.sink.as_ref(), &operation);
                     }
@@ -347,8 +354,9 @@ async fn run_selected(
         if peer.as_ref().is_some_and(|peer| peer.closed) {
             let mut old = peer.take().expect("closed peer");
             if let Some(operation) = old.unsettled_end.take() {
-                unsettled_end = Some(operation);
+                unsettled_end = Some((old.instance.take(), operation));
             }
+            retry_at = tokio::time::Instant::now();
             if old.attachment.has_output() {
                 retired_output = Some(std::mem::replace(
                     &mut old.attachment,
@@ -361,10 +369,17 @@ async fn run_selected(
                 let _ = controls.observed.send(json!({"test_disconnected":true}));
             }
         }
-        if retired_output.is_none() && opening.is_none() {
-            if let Some(endpoint) = reconnect.take() {
+        if retired_output.is_none() && opening.is_none() && peer.is_none() {
+            let target = reconnect.take().map(DialTarget::Loopback).or_else(|| {
+                if tokio::time::Instant::now() >= retry_at {
+                    input.managed.clone().map(DialTarget::Managed)
+                } else {
+                    None
+                }
+            });
+            if let Some(target) = target {
                 generation += 1;
-                opening = Some(dial_peer(endpoint, input.sink.clone(), generation));
+                opening = Some(dial_peer(target, input.sink.clone(), generation));
             }
         }
         #[cfg(test)]
@@ -453,15 +468,24 @@ async fn run_selected(
                 opening.as_mut().expect("dialing Rio").await
             }, if opening.is_some() => {
                 opening = None;
+                retry_at = tokio::time::Instant::now() + Duration::from_secs(1);
                 peer = ready.peer.map(|mut connection| {
                     connection.operation_floor = ctx.ptt_handler.latest_direct_epoch();
                     connection
                 });
+                if peer.is_some() {
+                    reported_connect_failure = false;
+                } else if !reported_connect_failure {
+                    if let Some(error) = ready.diagnostic {
+                        log::warn!("Managed Rio voice attachment failed: {error}");
+                        reported_connect_failure = true;
+                    }
+                }
                 #[cfg(test)]
                 if let Some(controls) = &input.controls {
                     let _ = controls.observed.send(json!({
                         "test_peer_ready": peer.is_some(),
-                        "test_peer_endpoint": ready.endpoint.to_string(),
+                        "test_peer_endpoint": ready.endpoint.map(|endpoint| endpoint.to_string()),
                         "test_peer_failure": ready.failure,
                     }));
                 }
@@ -1078,6 +1102,7 @@ struct Pcm {
 
 struct Peer {
     socket: Framed,
+    instance: Option<String>,
     attachment: Attachment,
     lease: Option<Lease>,
     capture: Option<Capture>,
@@ -1094,10 +1119,16 @@ struct Peer {
 
 type DialPeer = Pin<Box<dyn Future<Output = PeerDial> + Send>>;
 
+enum DialTarget {
+    Managed(ManagedRioConnector),
+    Loopback(SocketAddr),
+}
+
 struct PeerDial {
     peer: Option<Peer>,
+    diagnostic: Option<String>,
     #[cfg(test)]
-    endpoint: SocketAddr,
+    endpoint: Option<SocketAddr>,
     #[cfg(test)]
     failure: Option<Value>,
 }
@@ -1125,15 +1156,24 @@ impl HandshakeStage {
     }
 }
 
-fn dial_peer(endpoint: SocketAddr, sink: Arc<dyn AudioPlaybackSink>, generation: u64) -> DialPeer {
+fn dial_peer(target: DialTarget, sink: Arc<dyn AudioPlaybackSink>, generation: u64) -> DialPeer {
     Box::pin(async move {
-        let deadline = Duration::from_secs(1);
+        let managed = matches!(&target, DialTarget::Managed(_));
+        let deadline = match target {
+            DialTarget::Managed(_) => Duration::from_secs(6),
+            DialTarget::Loopback(_) => Duration::from_secs(1),
+        };
+        #[cfg(test)]
+        let endpoint = match &target {
+            DialTarget::Loopback(endpoint) => Some(*endpoint),
+            DialTarget::Managed(_) => None,
+        };
         #[cfg(test)]
         let mut stage = HandshakeStage::TcpConnect;
         let result = tokio::time::timeout(
             deadline,
             Peer::open(
-                endpoint,
+                target,
                 sink,
                 generation,
                 #[cfg(test)]
@@ -1141,20 +1181,32 @@ fn dial_peer(endpoint: SocketAddr, sink: Arc<dyn AudioPlaybackSink>, generation:
             ),
         )
         .await;
+        let diagnostic = if managed {
+            match &result {
+                Ok(Err(error)) if error.kind() != io::ErrorKind::NotFound => {
+                    Some(error.to_string())
+                }
+                Err(_) => Some("connection or handshake timed out".into()),
+                _ => None,
+            }
+        } else {
+            None
+        };
         #[cfg(test)]
         let failure = match &result {
             Ok(Ok(_)) => None,
             Ok(Err(error)) => Some(
-                json!({"endpoint": endpoint.to_string(), "stage": stage.name(),
+                json!({"endpoint": endpoint.map(|endpoint| endpoint.to_string()), "stage": stage.name(),
                 "error": {"kind": format!("{:?}", error.kind()), "message": error.to_string(), "os_error": error.raw_os_error()}}),
             ),
             Err(error) => Some(
-                json!({"endpoint": endpoint.to_string(), "stage": stage.name(),
+                json!({"endpoint": endpoint.map(|endpoint| endpoint.to_string()), "stage": stage.name(),
                 "deadline_ms": deadline.as_millis(), "error": {"kind": "deadline", "message": error.to_string()}}),
             ),
         };
         PeerDial {
             peer: result.ok().and_then(Result::ok),
+            diagnostic,
             #[cfg(test)]
             endpoint,
             #[cfg(test)]
@@ -1260,12 +1312,18 @@ impl Peer {
     }
 
     async fn open(
-        endpoint: SocketAddr,
+        target: DialTarget,
         sink: Arc<dyn AudioPlaybackSink>,
         generation: u64,
         #[cfg(test)] stage: &mut HandshakeStage,
     ) -> io::Result<Self> {
-        let mut socket = Framed::connect(endpoint).await?;
+        let (mut socket, instance) = match target {
+            DialTarget::Managed(connect) => {
+                let (stream, instance) = connect().await?;
+                (Framed::from_stream(stream), Some(instance))
+            }
+            DialTarget::Loopback(endpoint) => (Framed::connect(endpoint).await?, None),
+        };
         #[cfg(test)]
         {
             *stage = HandshakeStage::HelloWrite;
@@ -1299,6 +1357,7 @@ impl Peer {
         }
         let mut peer = Self {
             socket,
+            instance,
             attachment: Attachment::after_handshake(generation),
             lease: None,
             capture: None,
