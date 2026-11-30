@@ -51,7 +51,7 @@ test("section navigation retains drafts and saves only the named resource", asyn
   );
 });
 
-test("Integration keeps the prompt draft while visiting another Settings section", async ({
+test("Windows Integration preserves prompt drafts and reopens saved prompts", async ({
   page,
 }) => {
   await page.goto("/hosts.html?host=integration&scenario=healthy");
@@ -63,11 +63,20 @@ test("Integration keeps the prompt draft while visiting another Settings section
   await provider.click();
   const general = page.getByRole("group", { name: "General Conversation" });
   const profile = general.getByLabel("User Profile");
+  await expect(profile).toHaveValue("");
   await profile.fill("Synthetic unsaved profile");
   await nav
     .getByRole("button", { name: "Audio & speech", exact: true })
     .click();
   await expect(profile).not.toBeVisible();
+  await provider.click();
+  await expect(profile).toHaveValue("Synthetic unsaved profile");
+  await page.getByRole("button", { name: "Save prompts" }).click();
+  await expect(page.getByText("Prompts saved.")).toBeVisible();
+  await nav
+    .getByRole("button", { name: "Comms & Transcripts", exact: true })
+    .click();
+  await expect(profile).toHaveCount(0);
   await provider.click();
   await expect(profile).toHaveValue("Synthetic unsaved profile");
 });
