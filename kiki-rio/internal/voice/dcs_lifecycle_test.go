@@ -987,6 +987,64 @@ func TestDCSMixedReadOnlyResponse(t *testing.T) {
 	}
 }
 
+func TestDCSMixedResponsePreservesDrainedDiscussionOnSeatChange(t *testing.T) {
+	core := newLifecycleFixture(t)
+	terminalHandled := make(chan struct{}, 1)
+	const followupID = "mixed-followup"
+	f, p, op := lifecycleVoice(t, core.route, func(c *serviceConfig) {
+		c.afterProviderFact = func(fact providerFact) {
+			if fact.kind == factTerminal && fact.response == followupID {
+				terminalHandled <- struct{}{}
+			}
+		}
+	})
+	create := dcsTestTurn(f, p, op, 4, 1, nil)
+	const id = "drained-read"
+	const response = "first-" + id
+	f.provider(responseCreated(response, create["metadata"].(object)["turn"].(string)))
+	f.provider(responsePCM(response, testPCM(4, 3)))
+	p.status(op, false, true)
+	output := p.read("output_audio")
+	f.provider(responsePartDone(response))
+	mixed := dcsToolTerminal(id, "query_flight_state", "{}")
+	terminal := mixed["response"].(object)
+	audio := responseTerminal(response)["response"].(object)["output"].([]object)[0]
+	terminal["output"] = append(terminal["output"].([]object), audio)
+	f.provider(mixed)
+	p.read("output_done")
+	p.send(object{"type": "playback", "state": "complete", "operation_id": op, "output_id": output["output_id"], "played_samples": 4})
+	p.status(op, false, false)
+	result := f.wsCommand("conversation.item.create")["item"].(object)
+	followup := f.wsCommand("response.create")["response"].(object)
+	f.provider(object{"type": "response.created", "response": object{"id": followupID, "metadata": followup["metadata"]}})
+	f.wsBarrier()
+	select {
+	case disconnect := <-core.streams:
+		core.seat.Store(true)
+		disconnect()
+	case <-f.ctx.Done():
+		t.Fatal("Core context stream unavailable")
+	}
+	status := p.read("status")
+	if status["operation_id"] != op || status["reason"] != "context_changed" {
+		t.Fatalf("seat retirement ended the discussion: %v", status)
+	}
+	if stop := f.wsCommand("response.cancel"); stop["response_id"] != followupID {
+		t.Fatalf("unexpected response cancellation: %v", stop)
+	}
+	f.provider(object{"type": "response.done", "response": object{"id": followupID, "status": "cancelled", "output": []object{}}})
+	waitSignal(t, f.ctx, terminalHandled)
+	if status["core"] != "ready" {
+		status = p.read("status")
+	}
+	if status["operation_id"] != op || status["core"] != "ready" {
+		t.Fatalf("seat did not resynchronize: %v", status)
+	}
+	assertDCSHistoryBeforeCommit(f, p, op,
+		historyEdit{kind: providerDelete, part: assistantPart{item: "call-item-" + id}},
+		historyEdit{kind: providerDelete, part: assistantPart{item: result["id"].(string)}})
+}
+
 func TestDCSMixedResponseRejectsInvalidCalls(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

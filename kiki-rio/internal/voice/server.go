@@ -2703,6 +2703,8 @@ func (s *voiceService) resumeDCSAfterAudio(p *voiceAttachment) {
 	// so its response and part remain available for interruption and retirement.
 	call := g.dcsPendingCall
 	g.dcsPendingCall = nil
+	// The pilot item belongs to the discussion already heard in the first output.
+	g.dcsInputItem = ""
 	g.part, g.donePart, g.terminalPart = assistantPart{}, assistantPart{}, assistantPart{}
 	g.terminal, g.dcsTerminalItems, g.finalTranscript = false, nil, ""
 	p.delivery = nil
