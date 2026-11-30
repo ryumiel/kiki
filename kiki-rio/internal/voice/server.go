@@ -595,6 +595,7 @@ func (s *voiceService) retireTrainingDraft(op *voiceOperation) bool {
 type generation struct {
 	dcs              *dcsTurn
 	dcsToolUsed      bool
+	dcsPendingCall   *dcsToolCall
 	dcsActionItem    string
 	dcsInputItem     string
 	dcsUnanswered    bool
@@ -967,8 +968,14 @@ func (s *voiceService) attach(conn net.Conn) {
 		end:        s.end,
 		statusHeld: func() bool { return s.operation != nil && s.operation.provider == nil },
 		busy:       s.admissionBlocked,
-		completing: func() bool { return s.generation != nil },
-		onDrain:    func() { s.positiveDrain(p) },
+		completing: func() bool {
+			g := s.generation
+			return g != nil && (g.dcsPendingCall == nil || !g.terminal || g.donePart != g.terminalPart)
+		},
+		onDrain: func() {
+			s.positiveDrain(p)
+			s.resumeDCSAfterAudio(p)
+		},
 		validateDrain: func(n int) bool {
 			d := p.delivery
 			if d == nil || (!d.role && !d.instructor) {
@@ -2560,34 +2567,6 @@ func (s *voiceService) onProvider(f providerFact) {
 	switch f.kind {
 	case factDCSObservationWithdrawn:
 		s.withdrawDCSOutput(p)
-	case factDCSTool:
-		if g.dcs == nil || g.dcsToolUsed || g.part.item != "" || f.tool == nil {
-			s.lose()
-			return
-		}
-		g.dcsToolUsed = true
-		if !f.tool.readOnly() {
-			g.dcsActionItem = f.tool.ItemID
-		}
-		g.response = ""
-		g.createDispatch = &providerDispatch{}
-		op := s.operation
-		reserved := f.tool.Name == "execute_comm" || f.tool.Name == "execute_checklist" || f.tool.Name == "execute_jester"
-		s.expireOutcomes(time.Now())
-		if reserved && s.pendingOutcomes+len(s.outcomes) >= maxDCSOutcomes {
-			s.operation.writes <- providerAction{
-				providerActionID: providerActionID{kind: providerCreate, turn: g.token},
-				dispatch:         g.createDispatch, dcs: g.dcs, tool: f.tool, toolResult: dcsOutcome("rejected", "outcomes_capacity"),
-			}
-			return
-		}
-		if reserved {
-			s.pendingOutcomes++
-		}
-		s.launch(func() {
-			result := g.dcs.handle(s.ctx, *f.tool)
-			s.post(s.ctx, dcsToolResult{operation: op, generation: g, call: f.tool, result: result, reserved: reserved})
-		})
 	case factPCM:
 		if g.instructor {
 			if _, ok := g.assistantItems[f.part.item]; !ok {
@@ -2611,6 +2590,23 @@ func (s *voiceService) onProvider(f providerFact) {
 			return
 		}
 		g.donePart = f.part
+	case factDCSTool:
+		if g.dcs == nil || g.dcsToolUsed || f.tool == nil ||
+			(f.part.item != "" && !f.tool.readOnly()) ||
+			(g.part.item != "" && g.part != f.part) {
+			s.lose()
+			return
+		}
+		g.dcsToolUsed = true
+		if g.part.item != "" {
+			g.dcsPendingCall = f.tool
+		} else {
+			// The terminal identifies the item but supplies no PCM.
+			s.rememberRetiredDCSItem(f.part.item)
+			s.dispatchDCSTool(g, f.tool)
+			return
+		}
+		fallthrough
 	case factTerminal:
 		if g.terminal {
 			return
@@ -2667,8 +2663,50 @@ func (s *voiceService) onProvider(f providerFact) {
 		} else if observe := s.config.observeOutputCompletion; observe != nil {
 			observe(p.delivery)
 		}
-		s.finishGeneration()
+		if g.dcsPendingCall == nil {
+			s.finishGeneration()
+		}
 	}
+}
+
+func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
+	if !call.readOnly() {
+		g.dcsActionItem = call.ItemID
+	}
+	g.response = ""
+	g.createDispatch = &providerDispatch{}
+	op := s.operation
+	reserved := call.Name == "execute_comm" || call.Name == "execute_checklist" || call.Name == "execute_jester"
+	s.expireOutcomes(time.Now())
+	if reserved && s.pendingOutcomes+len(s.outcomes) >= maxDCSOutcomes {
+		s.operation.writes <- providerAction{
+			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
+			dispatch:         g.createDispatch, dcs: g.dcs, tool: call, toolResult: dcsOutcome("rejected", "outcomes_capacity"),
+		}
+		return
+	}
+	if reserved {
+		s.pendingOutcomes++
+	}
+	s.launch(func() {
+		result := g.dcs.handle(s.ctx, *call)
+		s.post(s.ctx, dcsToolResult{operation: op, generation: g, call: call, result: result, reserved: reserved})
+	})
+}
+
+func (s *voiceService) resumeDCSAfterAudio(p *voiceAttachment) {
+	g := s.generation
+	if g == nil || g.origin != p || g.epoch != p.epoch || g.dcsPendingCall == nil {
+		return
+	}
+	// The continuation owns a new output. Wait for the previous output to drain
+	// so its response and part remain available for interruption and retirement.
+	call := g.dcsPendingCall
+	g.dcsPendingCall = nil
+	g.part, g.donePart, g.terminalPart = assistantPart{}, assistantPart{}, assistantPart{}
+	g.terminal, g.dcsTerminalItems, g.finalTranscript = false, nil, ""
+	p.delivery = nil
+	s.dispatchDCSTool(g, call)
 }
 
 func (s *voiceService) prepareDCSOutputRetirement(p *voiceAttachment) {

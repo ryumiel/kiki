@@ -26,6 +26,7 @@ type lifecycleFixture struct {
 	fixtureSnapshots  chan object
 	querySeatMode     atomic.Int32
 	queryCount        atomic.Int32
+	stateReads        atomic.Int32
 	referenceRevision uint64
 	route             *DCSRoute
 	selected          atomic.Int32
@@ -151,6 +152,9 @@ func bridgeFixtureDCSControl(w http.ResponseWriter, r *http.Request, endpoint st
 
 func (f *lifecycleFixture) shiftSeat(response *http.Response) error {
 	path := response.Request.URL.Path
+	if path == "/v1/state" {
+		f.stateReads.Add(1)
+	}
 	if path == "/v1/context/query" && f.querySeatMode.Load() != 0 && response.StatusCode == http.StatusOK {
 		return f.shiftMissionQuery(response)
 	}
@@ -893,6 +897,153 @@ func assertDCSRejectsPriorActionResultAsInput(f *realtimeFixture, p peer, op any
 		f.t.Fatalf("prior action result was admitted as a new pilot item: %v", reply)
 	}
 	f.noCreate()
+}
+
+func TestDCSMixedReadOnlyResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name                                          string
+		audioFirst, stream, lateClose, endBeforeDrain bool
+	}{
+		{name: "audio_first", audioFirst: true, stream: true},
+		{name: "call_first_late_audio_close", stream: true, lateClose: true},
+		{name: "call_first_without_delta"},
+		{name: "retired_before_drain", stream: true, endBeforeDrain: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core := newLifecycleFixture(t)
+			f, p, op := lifecycleVoice(t, core.route, nil)
+			create := dcsTestTurn(f, p, op, 4, 1, nil)
+			token := create["metadata"].(object)["turn"].(string)
+			const id = "mixed-read"
+			const response = "first-" + id
+			baseline := core.stateReads.Load()
+			f.provider(responseCreated(response, token))
+			var output object
+			if tc.stream {
+				pcm := responsePCM(response, testPCM(6, 9))
+				f.provider(pcm)
+				p.status(op, false, true)
+				output = p.read("output_audio")
+				if output["operation_id"] != op || output["start_sample"] != float64(0) ||
+					output["pcm_base64"] != pcm["delta"] {
+					t.Fatalf("unexpected streamed audio: %v", output)
+				}
+				if !tc.lateClose {
+					f.provider(responsePartDone(response))
+				}
+			}
+			mixed := dcsToolTerminal(id, "query_flight_state", "{}")
+			terminal := mixed["response"].(object)
+			audio := responseTerminal(response)["response"].(object)["output"].([]object)[0]
+			audio["content"].([]object)[0]["transcript"] = "Checking flight state."
+			call := terminal["output"].([]object)[0]
+			terminal["output"] = []object{call, audio}
+			if tc.audioFirst {
+				terminal["output"] = []object{audio, call}
+			}
+			terminal["id"] = "stale-response"
+			f.provider(mixed)
+			terminal["id"] = response
+			f.provider(mixed)
+			f.provider(mixed)
+			if tc.stream {
+				if tc.lateClose {
+					wrong := responsePartDone(response)
+					wrong["content_index"] = 1
+					f.provider(wrong)
+					f.provider(responsePartDone(response))
+				}
+				if transcript := p.read("transcript"); transcript["operation_id"] != op ||
+					transcript["text"] != "Checking flight state." {
+					t.Fatalf("unexpected initial transcript: %v", transcript)
+				}
+				if done := p.read("output_done"); done["output_id"] != output["output_id"] ||
+					done["final_samples"] != float64(6) {
+					t.Fatalf("unexpected initial completion: %v", done)
+				}
+				if tc.endBeforeDrain {
+					p.send(object{"type": "end", "request_id": 6, "operation_id": op})
+					p.reply(6)
+					p.status(nil, false, false)
+					f.noCreate()
+					if core.stateReads.Load() != baseline {
+						t.Fatal("retired mixed output dispatched a Core read")
+					}
+					return
+				}
+				p.send(object{"type": "playback", "state": "complete", "operation_id": op, "output_id": output["output_id"], "played_samples": 6})
+				p.status(op, false, false)
+			}
+			result := settleDCSTool(f, p, op, id, "Flight state received.")
+			readings, _ := result["readings"].(object)
+			radios, _ := readings["radios"].([]any)
+			if result["outcome"] != "observed" || len(radios) != 1 || radios[0].(object)["frequency_mhz"] != float64(265) {
+				t.Fatalf("unexpected Core observation: %v", result)
+			}
+			if got := core.stateReads.Load() - baseline; got != 2 {
+				t.Fatalf("Core state reads = %d, want one observation and one continuation recheck", got)
+			}
+		})
+	}
+}
+
+func TestDCSMixedResponseRejectsInvalidCalls(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(call, audio object) []object
+	}{
+		{name: "multiple_calls", change: func(call, audio object) []object {
+			return []object{call, audio, dcsToolTerminal("second", "query_mission", "{}")["response"].(object)["output"].([]object)[0]}
+		}},
+		{name: "incomplete_call", change: func(call, audio object) []object {
+			call["status"] = "incomplete"
+			return []object{call, audio}
+		}},
+		{name: "unsupported_tool", change: func(call, audio object) []object {
+			call["name"] = "unknown"
+			return []object{call, audio}
+		}},
+		{name: "action", change: func(call, audio object) []object {
+			call["name"], call["arguments"] = "execute_checklist", `{"intent":"CHK.STARTUP","action":"start"}`
+			return []object{call, audio}
+		}},
+		{name: "duplicate_item", change: func(call, audio object) []object {
+			call["id"] = audio["id"]
+			return []object{call, audio}
+		}},
+		{name: "wrong_audio_part", change: func(call, audio object) []object {
+			audio["id"] = "wrong-audio"
+			return []object{call, audio}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			core := newLifecycleFixture(t, &requests)
+			f, p, op := lifecycleVoice(t, core.route, nil)
+			create := dcsTestTurn(f, p, op, 4, 1, nil)
+			const response = "first-mixed-invalid"
+			baseline := core.stateReads.Load()
+			f.provider(responseCreated(response, create["metadata"].(object)["turn"].(string)))
+			f.provider(responsePCM(response, testPCM(4, 3)))
+			p.status(op, false, true)
+			p.read("output_audio")
+			invalid := dcsToolTerminal("mixed-invalid", "query_flight_state", "{}")
+			terminal := invalid["response"].(object)
+			audio := responseTerminal(response)["response"].(object)["output"].([]object)[0]
+			terminal["output"] = tc.change(terminal["output"].([]object)[0], audio)
+			f.provider(invalid)
+			if abort := p.read("output_abort"); abort["reason"] != "provider_lost" {
+				t.Fatalf("unexpected audio failure: %v", abort)
+			}
+			if status := p.read("status"); status["operation_id"] != nil || status["reason"] != "provider_lost" {
+				t.Fatalf("unexpected failure status: %v", status)
+			}
+			f.noCreate()
+			if core.stateReads.Load() != baseline || requests.Load() != 0 {
+				t.Fatal("invalid mixed output dispatched to Core")
+			}
+		})
+	}
 }
 
 func TestDCSCompletedTerminalAllowsExactLateAudioClosure(t *testing.T) {

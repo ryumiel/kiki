@@ -989,20 +989,24 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				break
 			}
 			if dcsTerminal && create.dcsFirst && terminalStatus != "cancelled" {
-				call, err := dcsResponseCall(raw)
+				call, err := dcsResponseCall(raw, &fact)
 				if err != nil {
 					fact.kind = factInvalid
 					break
 				}
 				if call != nil {
 					_, duplicate := seenCalls[call.CallID]
-					if duplicate || len(seenCalls) >= maxRealtimeResponses {
+					if duplicate || len(seenCalls) >= maxRealtimeResponses ||
+						(settlement.audioPart.item != "" && settlement.audioPart != fact.part) {
 						fact.kind = factInvalid
 					} else if ids, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items); err != nil {
 						fact.kind = factInvalid
 					} else {
 						seenCalls[call.CallID] = struct{}{}
 						settlement.terminal = true
+						if settlement.audioPart.item != "" && fact.part != settlement.donePart {
+							settlement.lateAudio = fact.part
+						}
 						p.rememberDCSHistory(call.ItemID)
 						fact.kind, fact.tool = factDCSTool, call
 						fact.terminalIDs = ids
@@ -1143,8 +1147,8 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 	return ids, nil
 }
 
-// Only a completed tool-only response can propose a Core operation.
-func dcsResponseCall(raw []byte) (*dcsToolCall, error) {
+// A completed tool can stand alone or accompany one assistant audio item for a read.
+func dcsResponseCall(raw []byte, fact *providerFact) (*dcsToolCall, error) {
 	var event struct {
 		Response struct {
 			Status string `json:"status"`
@@ -1158,15 +1162,36 @@ func dcsResponseCall(raw []byte) (*dcsToolCall, error) {
 	if json.Unmarshal(raw, &event) != nil {
 		return nil, errRealtime
 	}
-	for _, item := range event.Response.Output {
+	for index, item := range event.Response.Output {
 		if item.Type != "function_call" {
 			continue
 		}
-		if len(event.Response.Output) != 1 || event.Response.Status != "completed" || item.Status != "completed" ||
+		if event.Response.Status != "completed" || item.Status != "completed" ||
 			!validRealtimeID(item.ItemID) || !validRealtimeID(item.CallID) || !validRealtimeID(item.Name) || len(item.Arguments) > 2048 {
 			return nil, errRealtime
 		}
-		return &item.dcsToolCall, nil
+		switch len(event.Response.Output) {
+		case 1:
+			return &item.dcsToolCall, nil
+		case 2:
+			if !item.readOnly() {
+				return nil, errRealtime
+			}
+			var media realtimeEnvelope
+			if json.Unmarshal(raw, &media) != nil {
+				return nil, errRealtime
+			}
+			other := 1 - index
+			media.Response.Output = media.Response.Output[other : other+1]
+			part, text, err := media.terminalAudio()
+			if err != nil || part.item == "" {
+				return nil, errRealtime
+			}
+			fact.part, fact.text = part, text
+			return &item.dcsToolCall, nil
+		default:
+			return nil, errRealtime
+		}
 	}
 	return nil, nil
 }

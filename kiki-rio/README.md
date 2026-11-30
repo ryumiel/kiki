@@ -219,6 +219,10 @@ authority, which this TCP listener cannot supply. Rio uses one tool proposal
 per utterance. See the [tool allowlists and argument checks](internal/voice/dcs_turn.go)
 and the [v3 protocol lifecycle](../docs/ipc/rio-voice-v3.md).
 
+OpenAI may return a read-only call alongside a completed assistant audio item.
+Rio completes any streamed audio before dispatching the read and puts the
+continuation in a new playback output within the same operation.
+
 ### Verify with the native Core fixture
 
 Build the fixture from the repository root:
