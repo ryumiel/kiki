@@ -33,7 +33,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	flags := flag.NewFlagSet("kiki-rio", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	dcs := flags.Bool("dcs", false, "enable the explicitly configured DCS route")
+	dcs := flags.Bool("dcs", false, "enable the explicitly configured DCS route (openai or grok)")
 	isolated := flags.Bool("isolated", false, "run a separate deterministic foreground Rio")
 	address := flags.String("listen", "127.0.0.1:0", "loopback TCP address")
 	mode := flags.String("mode", "general", "voice mode (general or training)")
@@ -76,8 +76,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return serveIsolated(ctx, *address, stdout)
 	}
 	var route *voice.DCSRoute
-	if *dcs && *provider != "openai" {
-		return errors.New("DCS mode requires -provider openai")
+	if *dcs && *provider == "deterministic" {
+		return errors.New("DCS mode requires -provider openai or -provider grok")
 	}
 	if *pairingProfile != "" && *provider != "deterministic" {
 		return errors.New("protected pairing requires managed deterministic Rio")
@@ -113,6 +113,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return voice.ServeOpenAITraining(ctx, ln, credential)
 	}
 	if route != nil {
+		if *provider == "grok" {
+			return voice.ServeDCSGrok(ctx, ln, credential, route)
+		}
 		return voice.ServeDCSOpenAI(ctx, ln, credential, route)
 	}
 	return serve(ctx, ln, credential)

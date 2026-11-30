@@ -5,8 +5,8 @@
 [Shared test vectors](../../contracts/fixtures/rio-voice-v3.json)
 
 This contract governs both clients as they migrate. The standalone service
-accepts General Conversation, explicitly configured OpenAI DCS, and Fallon
-Training on loopback.
+accepts General Conversation, explicitly configured DCS with OpenAI or Grok,
+and Fallon Training on loopback.
 The provider setup and verification scope are documented for
 [Grok Realtime Voice](../../kiki-rio/README.md#grok-realtime-voice) and the
 [OpenAI personal route](../../kiki-rio/README.md#openai-personal-route).
