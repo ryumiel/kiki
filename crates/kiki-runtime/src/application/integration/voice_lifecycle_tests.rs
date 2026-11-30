@@ -352,11 +352,57 @@ impl Fixture {
             .unwrap();
     }
 
-    async fn finish(self) {
+    async fn quit(&self) {
         assert!(timeout(QUIET, self.legacy.accept()).await.is_err());
         assert_eq!(self.app.quit().wait().await, HeadlessRetirement::Complete);
+    }
+
+    async fn finish(self) {
+        self.quit().await;
         assert!(self.host.retire().await);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_integration_retires_only_its_own_ipc_token() {
+    use kiki_core::ipc_token::read_token_file;
+    use std::io::ErrorKind;
+
+    let first = Fixture::start().await;
+    let first_dir = first.host.configuration.fixture_ipc_token_dir();
+    let first_token = read_token_file(&first_dir).expect("first Core startup writes its IPC token");
+    assert!(!first_token.is_empty(), "first Core token is usable");
+
+    let second = Fixture::start().await;
+    let second_dir = second.host.configuration.fixture_ipc_token_dir();
+    assert_ne!(first_dir, second_dir);
+    let second_token =
+        read_token_file(&second_dir).expect("second Core startup writes its IPC token");
+    assert!(!second_token.is_empty(), "second Core token is usable");
+    assert!(
+        read_token_file(&first_dir).is_ok_and(|token| token == first_token),
+        "second Core startup leaves the first token intact"
+    );
+
+    // Keep both temporary roots alive so directory cleanup cannot hide a
+    // runtime that failed to remove its token.
+    first.quit().await;
+    assert!(
+        matches!(read_token_file(&first_dir), Err(error) if error.kind() == ErrorKind::NotFound),
+        "first Core retirement removes its token"
+    );
+    assert!(
+        read_token_file(&second_dir).is_ok_and(|token| token == second_token),
+        "first Core retirement leaves the second token intact"
+    );
+
+    second.quit().await;
+    assert!(
+        matches!(read_token_file(&second_dir), Err(error) if error.kind() == ErrorKind::NotFound),
+        "second Core retirement removes its token"
+    );
+    assert!(first.host.retire().await);
+    assert!(second.host.retire().await);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -310,6 +310,13 @@ enum StartupConfiguration {
     GuardedIntegration,
 }
 
+#[cfg(all(test, windows))]
+impl StartupConfiguration {
+    fn fixture_ipc_token_dir(&self, owner: &ConfigurationOwner) -> Option<std::path::PathBuf> {
+        matches!(self, Self::GuardedIntegration).then(|| owner.fixture_ipc_token_dir())
+    }
+}
+
 struct Application {
     current: Mutex<Arc<Owner>>,
     generation: watch::Sender<bool>,
@@ -769,6 +776,7 @@ async fn acquire(
     async fn bind(
         network: &NetworkConfig,
         admission: HeadlessAdmission,
+        #[cfg(all(test, windows))] fixture_ipc_token_dir: Option<std::path::PathBuf>,
     ) -> Result<CriticalListeners, HeadlessStartupError> {
         let listener = |port| TcpListener::bind((network.bind_host.as_str(), port));
         let control =
@@ -794,6 +802,8 @@ async fn acquire(
             control,
             http,
             admission,
+            #[cfg(all(test, windows))]
+            fixture_ipc_token_dir,
         })
     }
 
@@ -801,6 +811,9 @@ async fn acquire(
     let integration = matches!(startup, StartupConfiguration::GuardedIntegration);
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     let integration = false;
+
+    #[cfg(all(test, windows))]
+    let fixture_ipc_token_dir = startup.fixture_ipc_token_dir(&configuration);
 
     let (network, model_input) = match startup {
         StartupConfiguration::Supplied(network) => (network, None),
@@ -845,7 +858,14 @@ async fn acquire(
             result: Ok(()),
         };
     }
-    let listeners = match bind(&network, admission).await {
+    let listeners = match bind(
+        &network,
+        admission,
+        #[cfg(all(test, windows))]
+        fixture_ipc_token_dir,
+    )
+    .await
+    {
         Ok(listeners) => listeners,
         Err(error) => {
             return Acquired {
@@ -886,6 +906,34 @@ async fn acquire(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn guarded_voice_fixtures_own_their_ipc_tokens() {
+        use crate::configuration::test_fixture::storage_test_directory;
+        use kiki_core::ipc_token::{read_token_file, remove_token_file, write_token_file};
+
+        let first_root = storage_test_directory();
+        let second_root = storage_test_directory();
+        let first_owner = ConfigurationOwner::open(first_root.path()).unwrap();
+        let second_owner = ConfigurationOwner::open(second_root.path()).unwrap();
+        let startup = StartupConfiguration::GuardedIntegration;
+        let first_dir = startup.fixture_ipc_token_dir(&first_owner).unwrap();
+        let second_dir = startup.fixture_ipc_token_dir(&second_owner).unwrap();
+        assert_ne!(first_dir, second_dir);
+
+        let first_token = write_token_file("first fixture", &first_dir).unwrap();
+        let second_token = write_token_file("second fixture", &second_dir).unwrap();
+        remove_token_file(&first_dir).unwrap();
+        assert!(!first_token.exists());
+        assert_eq!(read_token_file(&second_dir).unwrap(), "second fixture");
+
+        write_token_file("first fixture", &first_dir).unwrap();
+        remove_token_file(&second_dir).unwrap();
+        assert!(!second_token.exists());
+        assert_eq!(read_token_file(&first_dir).unwrap(), "first fixture");
+        remove_token_file(&first_dir).unwrap();
+    }
 
     #[cfg(all(windows, feature = "audio-hardware"))]
     #[test]
@@ -1004,6 +1052,8 @@ mod tests {
                         control,
                         http,
                         admission,
+                        #[cfg(windows)]
+                        fixture_ipc_token_dir: None,
                     }),
                 )
                 .await;

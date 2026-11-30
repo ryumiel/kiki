@@ -297,6 +297,8 @@ pub(crate) struct CriticalListeners {
     pub control: tokio::net::TcpListener,
     pub http: tokio::net::TcpListener,
     pub admission: HeadlessAdmission,
+    #[cfg(all(test, windows))]
+    pub(crate) fixture_ipc_token_dir: Option<std::path::PathBuf>,
 }
 
 pub struct RuntimeHandles {
@@ -1201,6 +1203,13 @@ impl CoreRuntime {
         shutdown_rx: broadcast::Receiver<()>,
         listeners: Option<CriticalListeners>,
     ) -> (RuntimeHandles, [tokio::task::AbortHandle; 2]) {
+        let ipc_token_dir = config.data_dir.clone();
+        #[cfg(all(test, windows))]
+        let ipc_token_dir = listeners
+            .as_ref()
+            .and_then(|listeners| listeners.fixture_ipc_token_dir.clone())
+            .or(ipc_token_dir);
+
         // Generate IPC auth token before spawning any server tasks.
         // Only enforce auth when the token can actually be distributed.
         let ipc_token: Option<Arc<str>> = if std::env::var(kiki_core::ipc_token::ENV_VAR_NAME)
@@ -1212,8 +1221,8 @@ impl CoreRuntime {
             // Also write the token file when data_dir is available so that
             // file-based IPC clients can obtain the same token.
             let token = kiki_core::ipc_token::resolve_token();
-            if let Some(data_dir) = &config.data_dir {
-                if let Err(e) = kiki_core::ipc_token::write_token_file(&token, data_dir) {
+            if let Some(token_dir) = &ipc_token_dir {
+                if let Err(e) = kiki_core::ipc_token::write_token_file(&token, token_dir) {
                     warn!(
                         "Failed to write IPC token file for env-provided token: {}. Auth remains enabled via KIKI_IPC_TOKEN.",
                         e
@@ -1221,12 +1230,12 @@ impl CoreRuntime {
                 }
             }
             Some(Arc::from(token.as_str()))
-        } else if let Some(data_dir) = &config.data_dir {
+        } else if let Some(token_dir) = &ipc_token_dir {
             // Generate and write token file.
             // Only enforce auth if the file write succeeded; otherwise clients
             // cannot obtain the token and would be permanently locked out.
             let token = kiki_core::ipc_token::resolve_token();
-            match kiki_core::ipc_token::write_token_file(&token, data_dir) {
+            match kiki_core::ipc_token::write_token_file(&token, token_dir) {
                 Ok(_) => Some(Arc::from(token.as_str())),
                 Err(e) => {
                     warn!("Failed to write IPC token file: {}. IPC auth disabled.", e);
@@ -1596,7 +1605,7 @@ impl CoreRuntime {
                 overlay_tx,
                 transcript_tx,
                 rio_status_tx,
-                ipc_token_dir: config.data_dir.clone(),
+                ipc_token_dir,
                 ipc_token,
             },
             critical,
