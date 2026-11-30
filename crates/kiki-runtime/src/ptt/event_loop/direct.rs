@@ -25,9 +25,6 @@ use kiki_speech::{FallbackRequest, RecipientClass, RecognitionResult};
 
 use super::super::handler::{DirectEdge, PttHandler};
 use super::local_start::LocalStartRecognizer;
-use managed_cockpit::{ManagedRecognition, ManagedTurn};
-
-mod managed_cockpit;
 use super::release::emit_session_end;
 use super::session::{abort_all_session_tasks, mark_released, try_mark_timeout};
 use super::{
@@ -158,14 +155,13 @@ async fn run_selected(
     let speech_terminal = ctx.speech_handle.subscribe_session_terminal_events();
     let mut local = None;
     let mut local_capture_allowed = true;
-    let mut cockpit_capture = None::<LocalCapture>;
+    let mut idle_capture = None::<LocalCapture>;
     let mut radio = None::<RadioCapture>;
     let mut held_radio = None::<HeldRadio>;
     let mut radio_release = None::<PendingRadioRelease>;
     let mut ready_fallback = None::<(Press, Vec<i16>, CommittedRadioContext)>;
-    let mut cockpit_recognition = None::<PendingStartRecognition>;
-    let mut managed_recognition = None::<ManagedRecognition>;
-    let mut discard_cockpit_result = false;
+    let mut start_recognition = None::<PendingStartRecognition>;
+    let mut discard_start_result = false;
     let mut format = None;
     let mut deferred = None::<Deferred>;
     let mut last_input_edge = 0;
@@ -265,7 +261,7 @@ async fn run_selected(
                 Some(RadioAccess::Busy) | None => {}
             }
         }
-        if let Some(capture) = &cockpit_capture {
+        if let Some(capture) = &idle_capture {
             let epoch = capture.tagged.epoch;
             if capture.tagged.timed_out() {
                 input.epochs.publish_retirement(epoch);
@@ -276,13 +272,13 @@ async fn run_selected(
                     .is_some_and(|peer| peer.accepts_idle_epoch(epoch))
                 || epoch != ctx.ptt_handler.latest_direct_epoch()
             {
-                cockpit_capture = None;
-            } else if capture.tagged.ready() && cockpit_recognition.is_none() {
-                let capture = cockpit_capture.take().expect("ready cockpit capture");
+                idle_capture = None;
+            } else if capture.tagged.ready() && start_recognition.is_none() {
+                let capture = idle_capture.take().expect("ready local start capture");
                 if let (Some(recognizer), Some(peer)) = (&input.local_start, &peer) {
                     let recognizer = recognizer.clone();
                     let generation = peer.attachment.generation();
-                    cockpit_recognition = Some(Box::pin(async move {
+                    start_recognition = Some(Box::pin(async move {
                         let matched = recognizer.matches(epoch, &capture.pcm).await;
                         (epoch, generation, matched)
                     }));
@@ -315,11 +311,6 @@ async fn run_selected(
             let active_epoch = peer.capture.as_ref().map(|capture| capture.press.edge);
             if peer.reap(&input.epochs).is_err() {
                 peer.close();
-            }
-            if !peer.closed && managed_recognition.is_none() {
-                if let Some(recognizer) = &input.local_start {
-                    managed_recognition = peer.classify_cockpit(recognizer);
-                }
             }
             #[cfg(test)]
             if let (Some(epoch), Some(controls)) = (active_epoch, &input.controls) {
@@ -433,8 +424,8 @@ async fn run_selected(
                         }
                         deferred = None;
                         ready_fallback = None;
-                        cockpit_capture = None;
-                        discard_cockpit_result |= cockpit_recognition.is_some();
+                        idle_capture = None;
+                        discard_start_result |= start_recognition.is_some();
                     }
                     Some(DirectLifecycleCommand::Reconnect(endpoint))
                         if endpoint.ip().is_loopback() && endpoint.port() != 0 =>
@@ -446,7 +437,7 @@ async fn run_selected(
                         reconnect = Some(endpoint);
                         deferred = None;
                         ready_fallback = None;
-                        cockpit_capture = None;
+                        idle_capture = None;
                     }
                     Some(DirectLifecycleCommand::Reconnect(_)) => {}
                     #[cfg(test)]
@@ -498,15 +489,6 @@ async fn run_selected(
                 #[cfg(test)]
                 let edge_observed = json!({"test_edge_epoch":edge.id,"test_edge_released":edge.release || edge.forced});
                 if !edge.release && !edge.forced && edge.slot == PttTxSlot::TX4
-                    && input.managed.is_some()
-                    && peer.as_ref().is_some_and(|peer| peer.accepts_epoch(edge.id))
-                {
-                    if local_capture_allowed && input.local_start.is_some() {
-                        if let Some(peer) = &mut peer {
-                            peer.begin_managed_cockpit(ctx, &input.epochs, edge);
-                        }
-                    }
-                } else if !edge.release && !edge.forced && edge.slot == PttTxSlot::TX4
                     && peer.as_ref().is_some_and(|peer| peer.accepts_epoch(edge.id))
                 {
                     if let Some(peer) = peer.as_mut().filter(|peer| peer.allows_press(&edge)) {
@@ -520,7 +502,7 @@ async fn run_selected(
                         }
                     }
                 } else if edge.release || edge.forced {
-                    if let Some(capture) = cockpit_capture.as_mut().filter(|capture| capture.tagged.epoch == edge.id) {
+                    if let Some(capture) = idle_capture.as_mut().filter(|capture| capture.tagged.epoch == edge.id) {
                         capture.tagged.released = Some(tokio::time::Instant::now());
                     }
                     if let Some(peer) = &mut peer {
@@ -548,17 +530,17 @@ async fn run_selected(
                         local = None;
                         dispatch_event(ctx, dispatcher, PttEvent::Released(edge.slot), state, None).await;
                     }
-                } else if let (PttTxSlot::TX4, Some(peer)) = (edge.slot, peer.as_ref()) {
+                } else if edge.slot == PttTxSlot::TX4 && peer.is_some() {
                     if local_capture_allowed
                         && input.local_start.is_some()
-                        && peer.accepts_idle_epoch(edge.id)
+                        && peer.as_ref().is_some_and(|peer| peer.accepts_idle_epoch(edge.id))
                         && !input.epochs.faulted(edge.id)
                         && ctx.audio_capture.allows_capture()
                         && matches!(*ctx.session_owner.lock(), SessionOwner::Idle)
                         && (ctx.audio_capture.is_running() || ctx.audio_capture.start(None).is_ok())
                     {
                         if let Some(producer) = input.epochs.current_producer() {
-                            cockpit_capture = Some(LocalCapture {
+                            idle_capture = Some(LocalCapture {
                                 tagged: TaggedCapture::new(edge.id, producer),
                                 pcm: Vec::new(),
                             });
@@ -623,7 +605,7 @@ async fn run_selected(
                     } else {
                         early_packets.push_back(packet);
                     }
-                } else if let Some(capture) = cockpit_capture.as_mut().filter(|capture| packet.epoch() == Some(capture.tagged.epoch)) {
+                } else if let Some(capture) = idle_capture.as_mut().filter(|capture| packet.epoch() == Some(capture.tagged.epoch)) {
                     if !capture.consume(packet, format) {
                         input.epochs.publish_retirement(capture.tagged.epoch);
                     }
@@ -700,15 +682,15 @@ async fn run_selected(
                 dispatch_event(ctx, dispatcher, PttEvent::Released(released.slot), state, None).await;
             }
             (epoch, generation, matched) = async {
-                cockpit_recognition.as_mut().expect("pending local recognition").await
-            }, if cockpit_recognition.is_some() => {
-                cockpit_recognition = None;
-                let discarded = std::mem::take(&mut discard_cockpit_result);
+                start_recognition.as_mut().expect("pending local recognition").await
+            }, if start_recognition.is_some() => {
+                start_recognition = None;
+                let discarded = std::mem::take(&mut discard_start_result);
                 if matched && !discarded {
                     if let Some(peer) = peer.as_mut().filter(|peer| {
                         peer.attachment.generation() == generation && peer.accepts_idle_epoch(epoch)
                     }) {
-                        ctx.ptt_handler.publish_local_cockpit_command(&[epoch], || peer.attachment.start());
+                        ctx.ptt_handler.publish_local_start(epoch, || peer.attachment.start());
                     }
                 }
                 #[cfg(test)]
@@ -716,18 +698,6 @@ async fn run_selected(
                     let _ = controls.observed.send(json!({
                         "test_local_start_epoch": epoch, "test_local_start_matched": matched,
                     }));
-                }
-            }
-            result = async {
-                managed_recognition.as_mut().expect("pending managed recognition").await
-            }, if managed_recognition.is_some() => {
-                managed_recognition = None;
-                if let Some(peer) = &mut peer {
-                    if peer.apply_cockpit_recognition(&ctx.ptt_handler, &input.epochs, result) {
-                        deferred = None;
-                        ready_fallback = None;
-                        cockpit_capture = None;
-                    }
                 }
             }
             step = async {
@@ -1124,7 +1094,6 @@ struct Pcm {
 struct Peer {
     socket: Framed,
     instance: Option<String>,
-    managed_turn: Option<ManagedTurn>,
     attachment: Attachment,
     lease: Option<Lease>,
     capture: Option<Capture>,
@@ -1255,7 +1224,6 @@ impl Peer {
 
     fn can_offer_fallback(&self) -> bool {
         !self.closed
-            && self.managed_turn.is_none()
             && self.lease.is_none()
             && self.capture.is_none()
             && !self.attachment.has_output()
@@ -1367,7 +1335,6 @@ impl Peer {
         let mut peer = Self {
             socket,
             instance,
-            managed_turn: None,
             attachment: Attachment::after_handshake(generation),
             lease: None,
             capture: None,
@@ -1462,9 +1429,6 @@ impl Peer {
     }
 
     fn edge(&mut self, edge: &DirectEdge) {
-        if let Some(turn) = &mut self.managed_turn {
-            turn.release(edge.id);
-        }
         if let Some(capture) = self.capture.as_mut().filter(|c| c.press.edge == edge.id) {
             capture.tagged.released = Some(tokio::time::Instant::now());
         }
@@ -1472,14 +1436,6 @@ impl Peer {
     }
 
     fn packet(&mut self, packet: Packet, format: Option<(u64, u32, u16)>, epochs: &Epochs) {
-        if let Some(turn) = self
-            .managed_turn
-            .as_mut()
-            .filter(|turn| turn.accepts_packet(&packet))
-        {
-            turn.packet(packet, format, epochs);
-            return;
-        }
         let Some(capture) = self.capture.as_mut() else {
             return;
         };
@@ -1505,7 +1461,6 @@ impl Peer {
     }
 
     fn reap(&mut self, epochs: &Epochs) -> io::Result<()> {
-        self.reap_managed_cockpit(epochs);
         if let Some(capture) = &self.capture {
             if capture.tagged.timed_out() {
                 epochs.publish_retirement(capture.press.edge);
@@ -1529,7 +1484,6 @@ impl Peer {
     }
 
     fn retire(&mut self) {
-        self.managed_turn = None;
         if let Some(lease) = self.lease.take() {
             self.capture = None;
             self.attachment.cancel(&lease.last_press);
@@ -1704,7 +1658,6 @@ impl Peer {
     }
 
     fn end(&mut self) {
-        self.managed_turn = None;
         self.attachment.end(self.sink.as_ref());
         self.capture = None;
         self.lease = None;

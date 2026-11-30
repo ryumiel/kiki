@@ -4,14 +4,6 @@ use kiki_speech::{
 
 const PHRASE: &str = "start conversation";
 const GRAMMAR: &str = r#"["start conversation","[unk]"]"#;
-const END_PHRASE: &str = "end conversation";
-const END_GRAMMAR: &str = r#"["end conversation","[unk]"]"#;
-
-pub(super) enum EndRecognition {
-    End,
-    OrdinarySpeech,
-    Unavailable,
-}
 
 #[cfg(windows)]
 #[derive(Clone)]
@@ -35,14 +27,6 @@ impl LocalStartRecognizer {
         recognize(self.backend.as_ref(), epoch, pcm)
             .await
             .is_some_and(|value| value.accepted(self.minimum))
-    }
-
-    pub(super) async fn classify_end(&self, epoch: u64, pcm: &[i16]) -> EndRecognition {
-        match recognize_command(self.backend.as_ref(), epoch, pcm, END_GRAMMAR).await {
-            Some(value) if value.accepted_phrase(END_PHRASE, self.minimum) => EndRecognition::End,
-            Some(value) if value.text != END_PHRASE => EndRecognition::OrdinarySpeech,
-            _ => EndRecognition::Unavailable,
-        }
     }
 }
 
@@ -101,11 +85,7 @@ pub(super) struct StartRecognition {
 
 impl StartRecognition {
     pub(super) fn accepted(&self, minimum: f32) -> bool {
-        self.accepted_phrase(PHRASE, minimum)
-    }
-
-    fn accepted_phrase(&self, phrase: &str, minimum: f32) -> bool {
-        self.text == phrase
+        self.text == PHRASE
             && self.confidence.is_finite()
             && minimum.is_finite()
             && self.confidence >= minimum
@@ -116,15 +96,6 @@ pub(super) async fn recognize(
     backend: &dyn RecognizerBackend,
     epoch: u64,
     pcm_24k: &[i16],
-) -> Option<StartRecognition> {
-    recognize_command(backend, epoch, pcm_24k, GRAMMAR).await
-}
-
-async fn recognize_command(
-    backend: &dyn RecognizerBackend,
-    epoch: u64,
-    pcm_24k: &[i16],
-    grammar: &str,
 ) -> Option<StartRecognition> {
     let samples = kiki_speech::resampler::resample_24k_to_16k(pcm_24k);
     let mut vad = kiki_speech::vad::VadState::new(4.0, 3);
@@ -139,7 +110,7 @@ async fn recognize_command(
         .start_session(SessionConfig {
             grammar_id: RecipientClass::Jester,
             session_id: format!("local-start-{epoch}"),
-            grammar_json: grammar.to_owned(),
+            grammar_json: GRAMMAR.to_owned(),
         })
         .await
         .ok()?;
@@ -157,10 +128,6 @@ async fn recognize_command(
             text: raw_text,
             confidence,
         }),
-        RecognitionOutcome::Unknown { raw_text } if accepted_audio => Some(StartRecognition {
-            text: raw_text,
-            confidence: f32::NAN,
-        }),
         _ => None,
     }
 }
@@ -172,19 +139,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "set KIKI_TEST_LOCAL_START_WAV to a 24 kHz mono PCM fixture"]
     async fn designated_vosk_model_recognizes_local_start_wav() {
-        check_wav("KIKI_TEST_LOCAL_START_WAV", GRAMMAR, PHRASE).await;
-    }
-
-    #[tokio::test]
-    #[ignore = "set KIKI_TEST_LOCAL_END_WAV to a 24 kHz mono PCM fixture"]
-    async fn designated_vosk_model_recognizes_local_end_wav() {
-        check_wav("KIKI_TEST_LOCAL_END_WAV", END_GRAMMAR, END_PHRASE).await;
-    }
-
-    async fn check_wav(variable: &str, grammar: &str, phrase: &str) {
         let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let fixture = std::path::PathBuf::from(
-            std::env::var_os(variable).expect("provide offline fixture WAV"),
+            std::env::var_os("KIKI_TEST_LOCAL_START_WAV").expect("provide offline fixture WAV"),
         );
         let missing_env = tempfile::tempdir().unwrap().path().join("settings.env");
         let model = kiki_speech::resolve_model_path(&workspace, &missing_env);
@@ -228,17 +185,17 @@ mod tests {
             remaining = &remaining[8 + len + len % 2..];
         }
         assert!(valid_format);
-        let recognition = recognize_command(&backend, 1, &pcm.expect("PCM data"), grammar).await;
+        let recognition = recognize(&backend, 1, &pcm.expect("PCM data")).await;
         eprintln!(
             "fixture={} model={} grammar={} threshold={} transcript={:?} confidence={:?} accepted={}",
             fixture.display(),
             model,
-            grammar,
+            GRAMMAR,
             minimum,
             recognition.as_ref().map(|value| &value.text),
             recognition.as_ref().map(|value| value.confidence),
-            recognition.as_ref().is_some_and(|value| value.accepted_phrase(phrase, minimum))
+            recognition.as_ref().is_some_and(|value| value.accepted(minimum))
         );
-        assert!(recognition.is_some_and(|value| value.accepted_phrase(phrase, minimum)));
+        assert!(recognition.is_some_and(|value| value.accepted(minimum)));
     }
 }

@@ -182,18 +182,9 @@ async fn observe_voice(rio: &ManagedFixture) -> (Framed, Value) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires an idle same-account management endpoint, a built managed Rio, and synthetic End PCM"]
-async fn normal_integration_host_ends_managed_rio_conversation_with_vosk() {
+#[ignore = "requires an idle same-account management endpoint and a built managed Rio"]
+async fn normal_integration_host_sends_tx4_to_managed_rio() {
     let binary = PathBuf::from(std::env::var_os("KIKI_TEST_MANAGED_RIO_EXE").unwrap());
-    // The audio fixture is mono signed 16-bit little-endian PCM at 24 kHz.
-    let input = std::fs::read(std::env::var_os("KIKI_TEST_LOCAL_END_PCM").unwrap()).unwrap();
-    let (samples, trailing) = input.as_chunks::<2>();
-    assert!(!samples.is_empty() && trailing.is_empty());
-    let samples = samples
-        .iter()
-        .map(|sample| f32::from(i16::from_le_bytes(*sample)) / 32768.0)
-        .collect::<Vec<_>>();
-
     let mut rio = ManagedFixture::start(binary).await;
     let (mut seed, status) = observe_voice(&rio).await;
     assert!(status["operation_id"].is_null());
@@ -230,9 +221,10 @@ async fn normal_integration_host_ends_managed_rio_conversation_with_vosk() {
     let tx4 = bind_direct_tx4(handler);
     sleep(Duration::from_millis(250)).await;
     handler.on_joystick_button_down(&tx4).unwrap();
-    for chunk in samples.chunks(480) {
-        pcm(chunk);
-        sleep(Duration::from_millis(4)).await;
+    // Inject at the native PCM callback while production TX4 remains held.
+    for _ in 0..10 {
+        pcm(&[0.25; 480]);
+        sleep(Duration::from_millis(15)).await;
     }
     handler.on_joystick_button_up(&tx4);
     pcm(&[]);
@@ -242,14 +234,18 @@ async fn normal_integration_host_ends_managed_rio_conversation_with_vosk() {
     assert!(host.retire().await);
     rio.wait_for_clients(0).await;
     let (observer, status) = observe_voice(&rio).await;
-    assert!(
-        status["operation_id"].is_null(),
-        "operation {operation} survived End: {status}"
+    assert_eq!(
+        status["operation_id"], operation,
+        "Integration should detach its voice only"
+    );
+    assert_eq!(
+        status["next_utterance_id"], 2,
+        "Rio should have admitted exactly one TX4 utterance"
     );
     assert_eq!(status["input_active"], false);
     assert_eq!(status["output_active"], false);
     println!(
-        "operation {operation} ended while managed Rio {} PID {} remained alive",
+        "managed Rio {} PID {} retained operation {operation} after one TX4 utterance and detach",
         rio.instance, rio.pid
     );
     drop(observer);
