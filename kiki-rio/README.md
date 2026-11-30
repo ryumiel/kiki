@@ -41,7 +41,7 @@ Training and configured DCS use their foreground launch paths. See the [local li
 ### Package Rio alongside the desktop app
 
 Use the optional Tauri configuration to stage the Go executable beside the
-desktop executable. The existing Local Rio controls can find the staged file.
+desktop executable. The Windows Local Rio controls can find the staged file.
 This configuration only adds the executable to the bundle. Desktop launch
 routes and the iPhone's [TCP v2 host setup](../docs/ipc/remote-client.md)
 continue to use their existing configuration.
@@ -68,6 +68,25 @@ cgo enabled.
     CGO_ENABLED=1 go build -o "target/tauri/kiki-rio-aarch64-apple-darwin" ./cmd/kiki-rio
 ) && node desktop/node_modules/@tauri-apps/cli/tauri.js build --target aarch64-apple-darwin --config crates/kiki-desktop/tauri.rio-sidecar.conf.json
 ```
+
+### Check macOS foreground socket ownership
+
+Build the macOS executable above, then run the focused proof from the repository
+root. It uses isolated Rio child processes on ephemeral IPv4 and IPv6 loopback
+ports. No provider credentials or managed Rio service are required.
+
+```sh
+KIKI_TEST_MACOS_FOREGROUND_RIO="$PWD/kiki-rio/target/tauri/kiki-rio-aarch64-apple-darwin" \
+  cargo test --locked -p kiki-runtime --no-default-features --lib \
+  supervisor::process::foreground_output::macos:: -- --ignored
+```
+
+The test sends a v3 hello over the verified TCP connection. It also checks that
+the supervisor rejects a connection to a different process and refuses a new
+connection when the old port is reused after the child exits. To exercise code
+signing locally, run an ad hoc signed copy of the test executable against an ad
+hoc signed Rio binary, both with hardened runtime enabled. Distribution
+signing and app permissions require separate qualification.
 
 ### Isolated deterministic Rio
 

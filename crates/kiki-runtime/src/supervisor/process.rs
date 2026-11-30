@@ -27,6 +27,10 @@ pub use rio_voice::{RioPreferences, RioVoiceState, RioVoiceStatus};
 #[path = "process/foreground_output.rs"]
 mod foreground_output;
 
+#[cfg(all(test, target_os = "macos"))]
+#[path = "process/macos_rio_peer.rs"]
+mod macos_rio_peer;
+
 #[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 #[cfg(windows)]
