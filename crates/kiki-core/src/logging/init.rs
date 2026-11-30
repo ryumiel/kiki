@@ -11,16 +11,14 @@ use std::path::Path;
 pub fn init_logging() {
     let mut logger =
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
-    if let Some(dir) = crate::paths::AppPaths::log_directory_override() {
-        match create_log(&dir) {
+    let open_error =
+        crate::paths::AppPaths::log_directory_override().and_then(|dir| match create_log(&dir) {
             Ok(file) => {
                 logger.target(env_logger::Target::Pipe(Box::new(DiagnosticOutput(file))));
+                None
             }
-            Err(error) => {
-                eprintln!("Could not open the Kiki diagnostic log in {dir:?}: {error}");
-            }
-        };
-    }
+            Err(error) => Some((dir, error)),
+        });
     logger
         .format(|buf, record| {
             let ts = buf.timestamp_seconds();
@@ -34,6 +32,9 @@ pub fn init_logging() {
             )
         })
         .init();
+    if let Some((dir, error)) = open_error {
+        log::warn!("Could not open the Kiki diagnostic log in {dir:?}: {error}");
+    }
 }
 
 fn create_log(dir: &Path) -> io::Result<File> {

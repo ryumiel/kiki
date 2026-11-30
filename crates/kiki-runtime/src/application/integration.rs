@@ -2597,12 +2597,17 @@ pub(crate) mod windows_tests {
             logging::EventLogger, paths::SettingsApp,
         };
 
+        let initialize = std::env::var_os("KIKI_OUTPUT_PLACEMENT_INITIAL").is_some();
         let paths = AppPaths::resolve().unwrap();
-        if identity::inspect_identity(&paths)
+        let target_present = identity::inspect_identity(&paths)
             .unwrap()
             .observed_target
-            .is_none()
-        {
+            .is_some();
+        assert_ne!(
+            target_present, initialize,
+            "identity must persist across reopens"
+        );
+        if initialize {
             identity::run_stopped_identity_action(
                 &paths,
                 identity::IdentityAction::InitializeLegacy,
@@ -2620,13 +2625,14 @@ pub(crate) mod windows_tests {
         let storage = ExclusiveConfigurationRoot::frontend_preferences(frontend_root).unwrap();
         let mut preferences = decode(storage.read().unwrap().as_deref()).unwrap();
         let label = label.into_string().unwrap();
-        if let Some(saved) = preferences.input_device {
-            assert_eq!(saved, label);
-        } else {
+        if initialize {
+            assert!(preferences.input_device.is_none());
             preferences.input_device = Some(label.clone());
             storage
                 .replace(&serde_json::to_vec(&preferences).unwrap())
                 .unwrap();
+        } else {
+            assert_eq!(preferences.input_device.as_deref(), Some(label.as_str()));
         }
 
         let IntegrationAdmission::Primary(host) =
@@ -2649,12 +2655,8 @@ pub(crate) mod windows_tests {
         } else {
             "17322"
         };
-        if paths.env_file().is_file() {
-            assert_eq!(
-                values.get(key).and_then(|value| value.as_deref()),
-                Some(expected_port)
-            );
-        } else {
+        if initialize {
+            assert!(!paths.env_file().exists());
             values.insert(key.into(), Some(expected_port.into()));
             let commit = host.configuration.update(ConfigurationUpdate {
                 resource: snapshot.resource,
@@ -2662,6 +2664,12 @@ pub(crate) mod windows_tests {
                 document: ConfigurationDocument::RuntimeEnvironment(values),
             });
             assert_eq!(commit.status, "committed");
+        } else {
+            assert!(paths.env_file().is_file());
+            assert_eq!(
+                values.get(key).and_then(|value| value.as_deref()),
+                Some(expected_port)
+            );
         }
         let (target, client) = connect_lifecycle(&paths).await.unwrap();
         client.unwrap().close().await.unwrap();
@@ -2681,63 +2689,73 @@ pub(crate) mod windows_tests {
         if fs::hard_link(&development_exe, &installed_exe).is_err() {
             fs::copy(&development_exe, &installed_exe).unwrap();
         }
-        let run = |exe: &Path, label: &str, log_name: &str, session_name: &str| {
-            let logs = output.path().join(log_name);
-            let sessions = output.path().join(session_name);
-            let file_count = |dir: &Path| fs::read_dir(dir).map_or(0, |files| files.count());
-            let previous_logs = file_count(&logs);
-            let previous_sessions = file_count(&sessions);
-            let mut command = std::process::Command::new(exe);
-            command.env_clear();
-            for name in ["SystemRoot", "SystemDrive", "WINDIR", "PATH"] {
-                if let Some(value) = std::env::var_os(name) {
-                    command.env(name, value);
+        let run =
+            |exe: &Path, label: &str, log_name: &str, session_name: &str, initialize: bool| {
+                let logs = output.path().join(log_name);
+                let sessions = output.path().join(session_name);
+                let file_count = |dir: &Path| fs::read_dir(dir).map_or(0, |files| files.count());
+                let previous_logs = file_count(&logs);
+                let previous_sessions = file_count(&sessions);
+                let mut command = std::process::Command::new(exe);
+                command.env_clear();
+                for name in ["SystemRoot", "SystemDrive", "WINDIR", "PATH"] {
+                    if let Some(value) = std::env::var_os(name) {
+                        command.env(name, value);
+                    }
                 }
-            }
-            command
-                .current_dir(&workspace)
-                .args([
-                    "--exact",
-                    "application::integration::windows_tests::output_placement_child",
-                    "--nocapture",
-                ])
-                .env("KIKI_OUTPUT_PLACEMENT_TEST", label)
-                .env("KIKI_LOG_DIR", &logs)
-                .env("KIKI_SESSION_DIR", &sessions)
-                .env("APPDATA", profile.path())
-                .env("LOCALAPPDATA", profile.path())
-                .env("USERPROFILE", profile.path())
-                .env("TEMP", output.path())
-                .env("TMP", output.path());
-            if label == "development" {
-                command.env("KIKI_DEV", "1");
-            }
-            let result = command.output().unwrap();
-            let stdout = String::from_utf8_lossy(&result.stdout);
-            assert!(
-                result.status.success(),
-                "{label} ({log_name}, {session_name}): {stdout}\n{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-            assert_eq!(file_count(&logs), previous_logs + 1);
-            assert_eq!(file_count(&sessions), previous_sessions + 1);
-            stdout
-                .lines()
-                .find_map(|line| line.strip_prefix("output-placement-target="))
-                .unwrap()
-                .to_owned()
-        };
+                command
+                    .current_dir(&workspace)
+                    .args([
+                        "--exact",
+                        "application::integration::windows_tests::output_placement_child",
+                        "--nocapture",
+                    ])
+                    .env("KIKI_OUTPUT_PLACEMENT_TEST", label)
+                    .env("KIKI_LOG_DIR", &logs)
+                    .env("KIKI_SESSION_DIR", &sessions)
+                    .env("APPDATA", profile.path())
+                    .env("LOCALAPPDATA", profile.path())
+                    .env("USERPROFILE", profile.path())
+                    .env("TEMP", output.path())
+                    .env("TMP", output.path());
+                if initialize {
+                    command.env("KIKI_OUTPUT_PLACEMENT_INITIAL", "1");
+                }
+                if label == "development" {
+                    command.env("KIKI_DEV", "1");
+                }
+                let result = command.output().unwrap();
+                let stdout = String::from_utf8_lossy(&result.stdout);
+                assert!(
+                    result.status.success(),
+                    "{label} ({log_name}, {session_name}): {stdout}\n{}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                assert_eq!(file_count(&logs), previous_logs + 1);
+                assert_eq!(file_count(&sessions), previous_sessions + 1);
+                stdout
+                    .lines()
+                    .find_map(|line| line.strip_prefix("output-placement-target="))
+                    .unwrap()
+                    .to_owned()
+            };
 
-        let installed = run(&installed_exe, "installed", "log-a", "session-a");
-        let development = run(&development_exe, "development", "dev-log", "dev-session");
+        let installed = run(&installed_exe, "installed", "log-a", "session-a", true);
+        let development = run(
+            &development_exe,
+            "development",
+            "dev-log",
+            "dev-session",
+            true,
+        );
         assert_ne!(installed, development);
         assert_eq!(
             installed,
-            run(&installed_exe, "installed", "log-b", "session-a")
+            run(&installed_exe, "installed", "log-b", "session-a", false)
         );
         assert_eq!(
             installed,
-            run(&installed_exe, "installed", "log-b", "session-b")
+            run(&installed_exe, "installed", "log-b", "session-b", false)
         );
         assert!(profile
             .path()

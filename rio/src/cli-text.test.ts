@@ -31,7 +31,6 @@ vi.mock("./logging", () => ({
 }));
 vi.mock("./paths", () => ({
   resolveAppPaths: vi.fn(() => ({})),
-  ensureDirs: vi.fn(),
   loadApiKeyFromEnvFile: vi.fn(),
 }));
 vi.mock("./settings", () => ({

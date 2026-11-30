@@ -1,5 +1,5 @@
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub(crate) const INTEGRATION_ADMIN_ENDPOINT: &str = "runtime/integration-admin/integration.sock";
 
@@ -37,7 +37,7 @@ impl AppPaths {
 
     fn resolve_from_exe(exe_path: &Path) -> io::Result<Self> {
         let mut paths = if let Some(root) = nonempty_path("KIKI_DATA_DIR") {
-            let root = std::path::absolute(root)?;
+            validate_settings_root(&root)?;
             Self::from_root(root.clone(), AppMode::Custom(root))
         } else if let Some(repo) = development_checkout(exe_path)? {
             let mut paths = Self::from_root(development_root(&repo)?, AppMode::Dev);
@@ -66,12 +66,7 @@ impl AppPaths {
             SettingsApp::Frontend => &self.frontend_settings_root,
             SettingsApp::Integration => &self.root,
         };
-        if !root.is_absolute() || root.file_name().is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "protected settings require an absolute application directory",
-            ));
-        }
+        validate_settings_root(root)?;
         Ok(root)
     }
 
@@ -124,6 +119,19 @@ impl AppPaths {
     }
 }
 
+fn validate_settings_root(root: &Path) -> io::Result<()> {
+    if !root.is_absolute()
+        || root.file_name().is_none()
+        || root.components().any(|part| part == Component::ParentDir)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "protected settings require an absolute application directory without parent traversal",
+        ));
+    }
+    Ok(())
+}
+
 fn nonempty_path(key: &str) -> Option<PathBuf> {
     std::env::var_os(key)
         .filter(|value| !value.to_string_lossy().trim().is_empty())
@@ -131,6 +139,24 @@ fn nonempty_path(key: &str) -> Option<PathBuf> {
 }
 
 fn development_checkout(exe_path: &Path) -> io::Result<Option<PathBuf>> {
+    if std::env::var_os("CARGO").is_some() {
+        if let Some(checkout) = nonempty_path("CARGO_MANIFEST_DIR").and_then(|manifest| {
+            manifest
+                .ancestors()
+                .find(|dir| {
+                    dir.join("Cargo.toml").is_file() && dir.join("rio/package.json").is_file()
+                })
+                .map(Path::to_path_buf)
+        }) {
+            return Ok(Some(checkout));
+        }
+    }
+    let built_in_checkout = is_target_build_path(exe_path)
+        .then(|| find_repo_root_from(exe_path))
+        .flatten();
+    if built_in_checkout.is_some() {
+        return Ok(built_in_checkout);
+    }
     if std::env::var("KIKI_DEV").as_deref() == Ok("1") {
         return find_repo_root_from(exe_path)
             .or_else(|| {
@@ -143,19 +169,24 @@ fn development_checkout(exe_path: &Path) -> io::Result<Option<PathBuf>> {
                 io::Error::new(io::ErrorKind::NotFound, "KIKI_DEV requires a checkout")
             });
     }
-    Ok(is_target_build_path(exe_path)
-        .then(|| find_repo_root_from(exe_path))
-        .flatten())
+    Ok(None)
 }
 
 fn development_root(checkout: &Path) -> io::Result<PathBuf> {
     let checkout = std::path::absolute(checkout)?;
-    let name = checkout.to_string_lossy();
+    let name = checkout.to_str().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "development checkout path must be Unicode",
+        )
+    })?;
     #[cfg(windows)]
-    let name = name.replace('\\', "/").to_lowercase();
+    let normalized = name.replace('\\', "/").to_lowercase();
+    #[cfg(windows)]
+    let name = normalized.as_str();
     Ok(installed_root()?
         .with_file_name("kiki-dev")
-        .join(fnv1a_64_hex(&name)))
+        .join(fnv1a_64_hex(name)))
 }
 
 /// A stable fingerprint for path names, independent of the process hash seed.
@@ -303,6 +334,66 @@ mod tests {
 
     #[test]
     #[serial]
+    fn rejects_raw_custom_root_before_normalizing_away_parent_components() {
+        let temp = tempfile::tempdir().unwrap();
+        let neighbor = temp.path().join("protected");
+        std::fs::create_dir(&neighbor).unwrap();
+        let marker = neighbor.join("existing");
+        std::fs::write(&marker, "untouched").unwrap();
+        let traversal = temp.path().join("missing").join("..").join("protected");
+        let _custom = EnvGuard::set("KIKI_DATA_DIR", traversal.to_str().unwrap());
+        assert_eq!(
+            AppPaths::resolve().unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "untouched");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[serial]
+    fn rejects_drive_relative_custom_root() {
+        let _custom = EnvGuard::set("KIKI_DATA_DIR", r"C:relative-fixture");
+        assert_eq!(
+            AppPaths::resolve().unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn cargo_run_resolves_checkout_with_external_target_dir() {
+        let _custom = EnvGuard::remove("KIKI_DATA_DIR");
+        let _dev = EnvGuard::remove("KIKI_DEV");
+        let _cargo = EnvGuard::set("CARGO", "cargo");
+        let repo = tempfile::tempdir().unwrap();
+        let manifest = repo.path().join("crates/kiki-integration");
+        std::fs::create_dir_all(&manifest).unwrap();
+        std::fs::create_dir(repo.path().join("rio")).unwrap();
+        std::fs::write(repo.path().join("Cargo.toml"), "[workspace]").unwrap();
+        std::fs::write(repo.path().join("rio/package.json"), "{}").unwrap();
+        let _manifest = EnvGuard::set("CARGO_MANIFEST_DIR", manifest.to_str().unwrap());
+        let external = tempfile::tempdir().unwrap();
+        let exe = external.path().join("debug/kiki-integration");
+        let resolved = AppPaths::resolve_from_exe(&exe).unwrap();
+        assert_eq!(resolved.mode, AppMode::Dev);
+        assert_eq!(resolved.root, development_root(repo.path()).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_non_unicode_checkout_before_fingerprinting() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let temp = tempfile::tempdir().unwrap();
+        let alias = temp.path().join(OsStr::from_bytes(b"bad-\xff"));
+        assert_eq!(
+            development_root(&alias).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    #[serial]
     fn kiki_data_dir_takes_priority_over_kiki_dev() {
         let custom_root = unique_temp_dir("priority");
         let _custom = EnvGuard::set("KIKI_DATA_DIR", custom_root.to_string_lossy().as_ref());
@@ -316,6 +407,7 @@ mod tests {
     #[test]
     #[serial]
     fn resolves_dev_dir_when_kiki_dev_is_set() {
+        let _cargo = EnvGuard::remove("CARGO");
         let _custom = EnvGuard::remove("KIKI_DATA_DIR");
         let _dev = EnvGuard::set("KIKI_DEV", "1");
 
@@ -363,6 +455,7 @@ mod tests {
     #[test]
     #[serial]
     fn resolves_platform_installed_fallback() {
+        let _cargo = EnvGuard::remove("CARGO");
         let _custom = EnvGuard::remove("KIKI_DATA_DIR");
         let _dev = EnvGuard::remove("KIKI_DEV");
 
@@ -388,6 +481,7 @@ mod tests {
     #[test]
     #[serial]
     fn resolves_dev_dir_when_exe_is_in_target_tree() {
+        let _cargo = EnvGuard::remove("CARGO");
         let _custom = EnvGuard::remove("KIKI_DATA_DIR");
         let _dev = EnvGuard::remove("KIKI_DEV");
 

@@ -1,9 +1,9 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { configuredProvider } from "../conversation/config";
 import {
   type AppPaths,
-  ensureDirs,
   loadApiKeyFromEnvFile,
   resolveAppPaths,
 } from "../paths";
@@ -94,27 +94,42 @@ describe("AppPaths resolution", () => {
     Object.defineProperty(process, "platform", { value: originalPlatform });
   });
 
-  it("ensureDirs creates all subdirectories", () => {
-    const testRoot = path.join(os.tmpdir(), `kiki-ensure-test-${Date.now()}`);
-    const paths: AppPaths = {
-      root: testRoot,
-      config: path.join(testRoot, "config"),
-      logs: path.join(testRoot, "logs"),
-      dcsBackups: path.join(testRoot, "dcs-backups"),
-      runtime: path.join(testRoot, "runtime"),
-      mode: "custom",
-    };
+  it("uses the same development root for the npm dev entry point", () => {
+    delete process.env.KIKI_DATA_DIR;
+    delete process.env.KIKI_DEV;
+    process.env.npm_lifecycle_event = "dev";
+    const dev = resolveAppPaths();
+    process.env.npm_lifecycle_event = "start";
+    expect(resolveAppPaths().root).not.toBe(dev.root);
+    process.env.KIKI_DEV = "1";
+    expect(resolveAppPaths().root).toBe(dev.root);
+  });
 
-    ensureDirs(paths);
+  it("rejects custom paths with parent traversal", () => {
+    process.env.KIKI_DATA_DIR = `${os.tmpdir()}${path.sep}missing${path.sep}..${path.sep}protected`;
+    expect(() => resolveAppPaths()).toThrow(/parent traversal/);
+  });
 
-    expect(fs.existsSync(paths.root)).toBe(true);
-    expect(fs.existsSync(paths.config)).toBe(true);
-    expect(fs.existsSync(paths.logs)).toBe(true);
-    expect(fs.existsSync(paths.dcsBackups)).toBe(true);
-    expect(fs.existsSync(paths.runtime)).toBe(true);
-
-    // Cleanup
-    fs.rmSync(testRoot, { recursive: true, force: true });
+  it("prepares Grok without creating directories under the protected root", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "kiki-rio-protected-"));
+    try {
+      const obstacle = path.join(root, "logs");
+      fs.writeFileSync(obstacle, "leave intact");
+      process.env.KIKI_DATA_DIR = root;
+      process.env.KIKI_LOG_DIR = path.join(root, "separate-logs");
+      delete process.env.XAI_API_KEY;
+      expect(
+        configuredProvider({
+          provider: "grok",
+          mode: "dcs",
+          voiceRoute: "kiki_integration",
+        }),
+      ).toBeNull();
+      expect(fs.readdirSync(root)).toEqual(["logs"]);
+      expect(fs.readFileSync(obstacle, "utf8")).toBe("leave intact");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("loadApiKeyFromEnvFile loads only XAI_API_KEY from config/.env", () => {

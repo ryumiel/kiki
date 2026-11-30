@@ -444,8 +444,9 @@ management address tied to its protected root.
 | Custom | The absolute root selected by `KIKI_DATA_DIR` | A sibling with `-frontend` appended to the custom root's name |
 
 A nonblank `KIKI_DATA_DIR` selects the custom context first. Otherwise
-`KIKI_DEV=1` uses the source checkout, as do binaries under a checkout's
-`target/debug` or `target/release`. Other launches use the installed context.
+`KIKI_DEV=1`, `cargo run`, and Rio's `npm run dev` use the source checkout.
+Binaries under a checkout's `target/debug` or `target/release` also use the
+development context. Other launches use the installed context.
 Use the same context for Integration initialization, ordinary startup,
 lifecycle commands, and Frontend's local Integration observation. Development
 and installed Integration use distinct administration identities. Running both

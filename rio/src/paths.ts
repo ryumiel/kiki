@@ -18,10 +18,25 @@ export interface AppPaths {
 export function resolveAppPaths(): AppPaths {
   const customRoot = process.env.KIKI_DATA_DIR;
   if (customRoot?.trim()) {
-    return fromRoot(path.resolve(customRoot), "custom");
+    const components =
+      process.platform === "win32"
+        ? customRoot.split(/[\\/]/)
+        : customRoot.split("/");
+    if (!path.isAbsolute(customRoot) || components.includes("..")) {
+      throw new Error(
+        "KIKI_DATA_DIR must be an absolute directory without parent traversal",
+      );
+    }
+    return fromRoot(customRoot, "custom");
   }
 
-  if (process.env.KIKI_DEV === "1") {
+  const npmTask = process.env.npm_lifecycle_event;
+  if (
+    process.env.KIKI_DEV === "1" ||
+    npmTask === "dev" ||
+    npmTask === "dev:pretty" ||
+    npmTask === "text-test"
+  ) {
     const repoRoot = findRepoRoot(__dirname);
     if (!repoRoot) {
       throw new Error("KIKI_DEV requires a checkout");
@@ -53,14 +68,6 @@ function checkoutFingerprint(name: string): string {
     hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
   }
   return hash.toString(16).padStart(16, "0");
-}
-
-export function ensureDirs(paths: AppPaths): void {
-  fs.mkdirSync(paths.root, { recursive: true });
-  fs.mkdirSync(paths.config, { recursive: true });
-  fs.mkdirSync(paths.logs, { recursive: true });
-  fs.mkdirSync(paths.dcsBackups, { recursive: true });
-  fs.mkdirSync(paths.runtime, { recursive: true });
 }
 
 /**
