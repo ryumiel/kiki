@@ -4,7 +4,8 @@
 
 The macOS and iOS Rust/Tauri clients can attach to Rio over a TCP byte stream carrying the
 unchanged native-client v2 NDJSON protocol. This guide owns network setup and
-access. The [message schema](../../contracts/native-client.schema.json) owns
+access, including the [protected iPhone v3 route](#iphone-v3-on-a-paired-rio-host).
+The [message schema](../../contracts/native-client.schema.json) owns v2
 messages; the [shared profile](../../contracts/native-client-v2.json) owns version,
 audio and wire limits. Its transport/path fields apply only to Unix. The
 [remote binding metadata](../../contracts/remote-client-v2.json) references that
@@ -15,7 +16,7 @@ owns behavior and remaining physical qualification.
 
 ## Access and configuration
 
-TCP is plaintext with no peer authentication or encryption. A configured
+The v2 TCP route uses plaintext without peer authentication or encryption. A configured
 address identifies a destination, not an authenticated Host. Matching version
 and mode prove compatibility only. Unix filesystem ownership, permissions and
 ACL checks do not apply to TCP. Use trusted loopback, or explicitly opt into a
@@ -51,14 +52,10 @@ Rio selects DCS, General or Training at startup. Client controls cannot change i
 
 The existing Tauri client targets iOS 26.0 or later and builds with the selected
 Xcode iPhoneOS/iPhoneSimulator SDK. Missing SDK/compiler inputs are build errors.
-Its mobile entry allocates no desktop runtime services.
-Connect/Recover accepts a numeric TCP endpoint, saves configuration and creates
-a fresh idle attachment; it never issues Start. Invalid endpoints leave the
-current attachment untouched. Capture begins only after acknowledged PTT.
-Foreground loss stops media. Returning foreground and restoring permission do
-not resume the old session; use explicit recovery and Start. The
-[native media owner](../../crates/kiki-desktop/ios/DeviceMedia.swift) implements
-capture, playback and lifecycle handling.
+Its mobile entry allocates no desktop runtime services. Use the protected
+iPhone route for General. The native media owner handles capture, playback and
+foreground retirement. Capture begins after acknowledged PTT. The app requests
+no background audio entitlement. [Native media owner](../../crates/kiki-desktop/ios/DeviceMedia.swift)
 
 The [qualification summary](#physical-ios-qualification-summary) records the
 observed device configuration and remaining limits. Build, signing and
@@ -145,17 +142,21 @@ select the physical target, then build/run from Xcode. Signing and installation
 are operator prerequisites; simulator builds do not prove either. Packaged
 builds use bundled frontend assets and do not need a frontend dev server.
 
-Start Rio on the Mac using the General or Training command below. On the phone,
-enter `tcp://` plus the Mac's numeric LAN address and port, then Connect/Recover.
-The simulator can use the Mac's loopback endpoint. DNS, unspecified addresses,
-Unix paths, credentials and URL suffixes are rejected before replacement. A
-saved endpoint alone does not connect on launch. Confirm Rio's mode and device
-readiness, grant microphone/local-network permission when requested, explicitly
-Start, hold PTT while speaking, release and await playback; End returns idle.
-The first route is the system built-in microphone/speaker; iOS Settings presents
-system routes rather than desktop device selection. The app requests no
-background audio entitlement. Background/lock/route loss retires media; return
-foreground and use Connect/Recover and Start to create fresh authority.
+For General, pair the iPhone with the protected LAN host and follow the
+explicit audio and recovery steps. Grant local network and microphone
+permissions when prompted. The app uses system audio routes, including the
+built-in microphone and speaker. A saved endpoint waits for explicit connection,
+and invalid endpoints leave the current attachment untouched.
+[Protected iPhone setup](#iphone-v3-on-a-paired-rio-host)
+
+### Legacy iPhone TCP compatibility
+
+An existing configured DCS or Fallon Training deployment that requires the
+TypeScript gateway can still use its numeric `tcp://` LAN endpoint on a trusted
+network. Rio selects the conversation mode. Use **Connect / Recover** to create
+a fresh idle attachment, then choose **Start**. Foreground loss retires local
+media. After returning, explicitly reconnect and start a fresh operation.
+[Legacy TCP access and configuration](#access-and-configuration)
 
 ### Passive audio status
 
@@ -215,7 +216,10 @@ Select the emitted `.xctestrun` as `KIKI_UI_XCTESTRUN`. For a physical runner, u
 `-destination 'generic/platform=iOS'` and external
 `DEVELOPMENT_TEAM="$KIKI_TEST_TEAM"` instead of disabling signing. Provisioning,
 installation and physical execution belong to the operator; no team or device
-identifier is committed. Run one explicitly selected case:
+identifier is committed. The existing connected cases exercise the legacy v2
+route. Set `KIKI_UI_ENDPOINT` to the numeric `tcp://` address and port of the
+legacy fixture or TypeScript Host, then run one explicitly selected case.
+[Legacy iPhone TCP compatibility](#legacy-iphone-tcp-compatibility)
 
 ```bash
 TEST_RUNNER_KIKI_UI_ENDPOINT="$KIKI_UI_ENDPOINT" \
@@ -262,7 +266,11 @@ DSP quality or acoustic audibility.
 
 ### Deterministic production Rio gateway for iOS
 
-For a credential-free General media/lifecycle check, start this test-owned Host:
+This fixture reproduces the legacy v2 media and lifecycle checks. For
+credential-free General testing on the protected route, use a test-owned Go
+Rio profile with the deterministic provider. [Protected deterministic Rio](../../kiki-rio/README.md#protected-deterministic-rio)
+
+Start the legacy test-owned fixture with:
 
 ```bash
 npm --prefix rio run test:ios-host
@@ -277,8 +285,9 @@ text and a tone, not speech recognition or a real General/Fallon conversation.
 Input-energy observations distinguish digital silence from nonzero signal,
 not intelligibility or acoustic source identity.
 
-For an actual phone, select a free port and a numeric LAN address owned by the
-Mac. For example, with `FIXTURE_PORT` set to an unused nonzero port:
+To reproduce the legacy fixture on a physical phone, use a free port and a
+numeric LAN address owned by the Mac. For example, with `FIXTURE_PORT` set to an
+unused nonzero port:
 
 ```bash
 RIO_REMOTE_LISTEN="192.168.1.20:${FIXTURE_PORT}" RIO_REMOTE_ALLOW_LAN=1 \
@@ -307,6 +316,32 @@ loopback address. In the macOS Frontend, enter `tcp+v3://127.0.0.1:7202` in
 Use **Start** for a new conversation and **End** to end it explicitly.
 Connect / Recover and quitting the app detach the v3 Frontend. See the
 [v3 lifecycle](rio-voice-v3.md) for recovery behavior by mode.
+
+## iPhone v3 on a paired Rio host
+
+Use a Rio host that supports protected LAN pairing and voice. In **Rio Host**,
+enter the protected LAN address and port reported by `kiki-rio lan-status`
+or `kiki-rio lan-enable`, such as `192.168.1.20:7202`. Choose **Pair with Rio**
+and enter the one-time code from `kiki-rio pair-code` in the native prompt.
+The client uses the [protected v3 entry](rio-voice-v3.md#protected-entry).
+
+After initial pairing, use **Connect / Recover**. Connection and authentication
+failures keep recovery on the protected v3 path. If Rio changes address,
+enter the new address. The app remembers it after authenticating the same Rio
+identity. An identity change stops the protected connection. Verify the new
+host before pairing again with a fresh code.
+
+If pairing was interrupted and Rio moved, enter its new address and choose
+**Pair with Rio** with a fresh code from that host. The app first tries to
+recover the pending registration. It uses the fresh code to register if Rio
+rejects the pending credential.
+
+Choose **Enable audio** when ready to use the microphone and speaker. The
+connection can report Rio's current operation before iOS audio is enabled.
+Use **Start** to open a new operation and **End** to close one explicitly.
+Leaving the foreground retires local media and detaches. On return, choose
+**Connect / Recover** to see Rio's current state. The v3 lifecycle defines
+which modes retain their operation across detachment.
 
 ## Run on one Mac
 
@@ -464,9 +499,9 @@ recovery. macOS audio status does not expose allocation metadata. The
 checks the passive Integration surface separately. The Reserve and Begin
 times are observations in milliseconds under the existing command budgets.
 
-For iOS, install the candidate's packaged Simulator app. Use an owned,
-booted Simulator with microphone access and run the
-[connected lifecycle probe](../../scripts/apple-shell-probe/ios-run.sh):
+The legacy iOS connected lifecycle probe uses its own v2 loopback TCP fixture.
+Install the candidate's packaged Simulator app on an owned, booted Simulator
+with microphone access. [Connected lifecycle probe](../../scripts/apple-shell-probe/ios-run.sh)
 
 ```bash
 bash scripts/apple-shell-probe/ios-run.sh "$KIKI_UI_SIMULATOR"
@@ -545,7 +580,8 @@ It does not qualify acoustic latency, echo handling or sustained use.
 
 ### Physical iOS qualification summary
 
-The recorded configuration used an iPhone 12 mini (iPhone13,1), iOS 27.0.1
+These historical observations cover the legacy v2 TCP route. The recorded
+configuration used an iPhone 12 mini (iPhone13,1), iOS 27.0.1
 (24A446), and an Apple Silicon MacBook Air with macOS 26.6.2 (25G83) and Xcode
 27.1 (27A9275). The phone used its built-in microphone and speaker on the same
 trusted LAN as the production Rio Host. General used OpenAI; Training used

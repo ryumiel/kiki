@@ -197,7 +197,11 @@ impl ClientState {
         let selected_input = inputs.first().cloned();
         let selected_output = outputs.first().cloned();
         let recovery = if cfg!(target_os = "ios") {
-            "Enter the numeric Rio Host address and Connect / Recover. Grant microphone and local network access, then explicitly Start."
+            if endpoint.starts_with("tcp://") {
+                "Select Connect / Recover for the saved legacy TCP host, then Start."
+            } else {
+                "Enter the Rio Host address and select Pair with Rio for a new host. For a saved pairing, select Connect / Recover. Select Enable audio before Start."
+            }
         } else if cfg!(target_os = "macos") {
             "Rio is unavailable. Start the separately configured native Rio service, then explicitly Start a new operation."
         } else {
@@ -266,6 +270,7 @@ impl ClientState {
             PathBuf,
             crate::frontend_preferences::InitialPreferences,
         )>,
+        #[cfg(target_os = "ios")] foreground: Option<crate::ios_rio_profile::ForegroundActivity>,
     ) -> Result<ClientSnapshot, DesktopCommandError> {
         self.connect_selected(
             endpoint,
@@ -276,6 +281,8 @@ impl ClientState {
             None,
             #[cfg(any(windows, target_os = "macos"))]
             None,
+            #[cfg(target_os = "ios")]
+            foreground,
         )
     }
 
@@ -290,13 +297,16 @@ impl ClientState {
         )>,
         #[cfg(any(windows, target_os = "macos"))] recovery: Option<&ManagedRecovery>,
         #[cfg(any(windows, target_os = "macos"))] expected_instance: Option<String>,
+        #[cfg(target_os = "ios")] foreground: Option<crate::ios_rio_profile::ForegroundActivity>,
     ) -> Result<ClientSnapshot, DesktopCommandError> {
         #[cfg(any(windows, target_os = "macos"))]
         let local = frontend
             .as_ref()
             .and_then(|(path, _)| Endpoint::select_frontend_local(path, endpoint, Endpoint::local));
         #[cfg(target_os = "ios")]
-        let local = None;
+        let local = Endpoint::protected_address(endpoint)
+            .zip(path.parent())
+            .map(|(address, folder)| Endpoint::ProtectedV3(address, folder.to_path_buf()));
         let selected = match local {
             Some(selected) => selected,
             None => Endpoint::select(PathBuf::new(), Some(std::ffi::OsStr::new(endpoint)))
@@ -304,11 +314,17 @@ impl ClientState {
                     #[cfg(any(windows, target_os = "macos"))]
                     let message = "Invalid Rio Host: use a numeric tcp:// endpoint with a nonzero port, or tcp+v3://127.0.0.1:7202 (v3 loopback only)";
                     #[cfg(target_os = "ios")]
-                    let message = "Invalid Rio Host: use tcp://192.168.1.20:7202 or tcp://[::1]:7202 with a numeric address and nonzero port";
+                    let message = "Invalid Rio Host: use a numeric address and nonzero port, such as tls+v3://192.168.1.20:7202 for paired Rio or an existing tcp:// endpoint";
                     denied(message)
                 })?,
         };
         let _change = self.connection_change.lock();
+        #[cfg(target_os = "ios")]
+        if selected.is_v3()
+            && !foreground.is_some_and(crate::ios_rio_profile::ForegroundActivity::is_current)
+        {
+            return Err(denied("Return to Kiki and explicitly Connect / Recover"));
+        }
         #[cfg(any(windows, target_os = "macos"))]
         if recovery.is_some_and(|expected| !self.recovery_is_current(expected)) {
             return Err(denied("The selected Rio connection changed"));
@@ -329,11 +345,24 @@ impl ClientState {
             .ok_or_else(|| denied("Cannot resolve endpoint configuration directory"))?;
         std::fs::create_dir_all(parent)
             .map_err(|_| denied("Cannot create endpoint configuration directory"))?;
-        // Atomic replacement; a write/rename error leaves current authority intact.
+        #[cfg(target_os = "ios")]
+        let persist_endpoint = !matches!(selected, Endpoint::ProtectedV3(..));
+        #[cfg(target_os = "ios")]
+        let defer_endpoint_commit = persist_endpoint
+            && owner.as_ref().is_some_and(|old| {
+                Endpoint::protected_address(&old.snapshot_source().lock().endpoint).is_some()
+            });
+        #[cfg(any(windows, target_os = "macos"))]
+        let (persist_endpoint, defer_endpoint_commit) = (true, false);
         let pending = path.with_extension("pending");
-        std::fs::write(&pending, selected.label())
-            .and_then(|()| std::fs::rename(&pending, path))
-            .map_err(|_| denied("Cannot save endpoint configuration; check application storage"))?;
+        let storage_error =
+            |_| denied("Cannot save endpoint configuration; check application storage");
+        if persist_endpoint {
+            std::fs::write(&pending, selected.label()).map_err(storage_error)?;
+            if !defer_endpoint_commit {
+                std::fs::rename(&pending, path).map_err(storage_error)?;
+            }
+        }
         if let Some(old) = &owner {
             #[cfg(any(windows, target_os = "macos"))]
             if let Some(selected) = recovery.and_then(|expected| expected.attachment.as_ref()) {
@@ -351,6 +380,11 @@ impl ClientState {
                 ));
             }
         }
+        // Only an old protected worker can finish authentication and save a
+        // competing address. Commit the staged choice after that worker joins.
+        if defer_endpoint_commit {
+            std::fs::rename(&pending, path).map_err(storage_error)?;
+        }
         let fresh = Self::with_inventory(
             selected.label(),
             crate::native_media::available_devices(true),
@@ -364,8 +398,12 @@ impl ClientState {
             }
             snapshot.input_ready = false;
             snapshot.output_ready = false;
-            snapshot.recovery =
-                "Connecting; grant microphone and local network access if requested".into();
+            snapshot.recovery = if persist_endpoint {
+                "Connecting; grant microphone and local network access if requested"
+            } else {
+                "Connecting to protected Rio; allow Local Network access if requested"
+            }
+            .into();
         }
         let snapshot = Arc::clone(&fresh.inner);
         snapshot.set_target(self.target_id(&selected));
@@ -378,6 +416,8 @@ impl ClientState {
             None,
             #[cfg(any(windows, target_os = "macos"))]
             expected_instance,
+            #[cfg(target_os = "ios")]
+            foreground,
         )
         .map_err(|_| denied("Cannot start the native client worker"))?;
         let previous = owner
@@ -817,11 +857,16 @@ pub async fn unsubscribe_native_state(
 #[tauri::command]
 pub async fn client_connect(
     endpoint: String,
+    foreground_activity: Option<String>,
     app: tauri::AppHandle,
 ) -> Result<ClientSnapshot, DesktopCommandError> {
+    #[cfg(any(windows, target_os = "macos"))]
+    let _ = foreground_activity;
     connect_target(
         endpoint,
         app,
+        #[cfg(target_os = "ios")]
+        foreground_activity,
         #[cfg(any(windows, target_os = "macos"))]
         None,
         #[cfg(any(windows, target_os = "macos"))]
@@ -834,10 +879,21 @@ pub async fn client_connect(
 pub(crate) async fn connect_target(
     endpoint: String,
     app: tauri::AppHandle,
+    #[cfg(target_os = "ios")] foreground_activity: Option<String>,
     #[cfg(any(windows, target_os = "macos"))] recovery: Option<ManagedRecovery>,
     #[cfg(any(windows, target_os = "macos"))] expected_instance: Option<String>,
 ) -> Result<ClientSnapshot, DesktopCommandError> {
     use tauri::Manager;
+    #[cfg(target_os = "ios")]
+    let foreground = crate::ios_rio_profile::ForegroundActivity::current();
+    #[cfg(target_os = "ios")]
+    if Endpoint::protected_address(&endpoint).is_some()
+        && !foreground
+            .zip(foreground_activity)
+            .is_some_and(|(activity, token)| activity.token() == token)
+    {
+        return Err(denied("Return to Kiki and explicitly Connect / Recover"));
+    }
     let path = app
         .path()
         .app_config_dir()
@@ -861,6 +917,8 @@ pub(crate) async fn connect_target(
             recovery.as_ref(),
             #[cfg(any(windows, target_os = "macos"))]
             expected_instance,
+            #[cfg(target_os = "ios")]
+            foreground,
         );
         #[cfg(any(windows, target_os = "macos"))]
         if connected.is_ok() {
@@ -870,6 +928,71 @@ pub(crate) async fn connect_target(
     })
     .await
     .map_err(|_| denied("Endpoint setup failed"))?
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub fn client_foreground_activity(window: tauri::WebviewWindow) -> Option<String> {
+    if window.label() != "main" {
+        return None;
+    }
+    crate::ios_rio_profile::ForegroundActivity::current()
+        .map(crate::ios_rio_profile::ForegroundActivity::token)
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn client_pair_protected_rio(
+    endpoint: String,
+    window: tauri::WebviewWindow,
+) -> Result<Option<String>, DesktopCommandError> {
+    use tauri::Manager;
+    if window.label() != "main" {
+        return Err(denied("Rio pairing is unavailable to this webview"));
+    }
+    let address = Endpoint::protected_address(&endpoint)
+        .ok_or_else(|| denied("Enter the protected Rio address as tls+v3://HOST:PORT"))?;
+    let folder = window
+        .path()
+        .app_config_dir()
+        .map_err(|_| denied("Cannot resolve app configuration"))?;
+    let Some(foreground) = crate::ios_rio_profile::ForegroundActivity::current() else {
+        return Ok(None);
+    };
+    let Some(code) = crate::ios_rio_profile::prompt().await else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        if !foreground.is_current() {
+            return Ok(None);
+        }
+        crate::ios_rio_profile::enroll(&folder, address, &code)
+            .map(|()| foreground.is_current().then(|| foreground.token()))
+            .map_err(|error| denied(&error.to_string()))
+    })
+    .await
+    .map_err(|_| denied("Rio pairing could not run"))?
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn client_enable_audio(
+    attachment_id: String,
+    window: tauri::WebviewWindow,
+    state: State<'_, ClientState>,
+) -> Result<ClientSnapshot, DesktopCommandError> {
+    if window.label() != "main" {
+        return Err(denied("Rio audio is unavailable to this webview"));
+    }
+    let transport = state
+        .transport
+        .lock()
+        .clone()
+        .ok_or_else(|| denied("client transport unavailable"))?;
+    ClientState::dispatch(&transport, |reply| {
+        Command::EnableAudio(attachment_id, reply)
+    })
+    .await
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
@@ -1190,19 +1313,16 @@ mod tests {
     #[test]
     fn connect_validates_before_storage_and_preserves_current_worker_on_failure() {
         let state = ClientState::with_inventory("original".into(), vec![], vec![]);
-        let connect = |endpoint: &str, path: &std::path::Path| {
-            state.connect(
-                endpoint,
-                path,
-                #[cfg(target_os = "macos")]
-                None,
-            )
-        };
+        let connect = |endpoint: &str, path: &std::path::Path| state.connect(endpoint, path, None);
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("endpoint.txt");
         std::fs::write(&path, "original configuration").unwrap();
         for invalid in [
             "",
+            #[cfg(target_os = "ios")]
+            "tls+v3://127.0.0.1:0",
+            #[cfg(target_os = "ios")]
+            "tls+v3://localhost:7202",
             "tcp://localhost:7202",
             "tcp://0.0.0.0:7202",
             "tcp://[::]:7202",
@@ -1341,6 +1461,62 @@ mod tests {
         state.transport.lock().as_ref().unwrap().retire();
         for peer in joins {
             peer.join().unwrap();
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    #[test]
+    fn legacy_connect_saves_endpoint_after_retiring_protected_worker() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("rio-endpoint.txt");
+        let protected = "tls+v3://127.0.0.1:7202";
+        let state = ClientState::ready_fixture(protected.into(), false);
+        let retired_path = path.clone();
+        let old = ClientTransport::retiring_for_test(state.inner.clone(), true, move || {
+            // Model the final successful authentication write before the worker exits.
+            std::fs::write(retired_path, protected).unwrap();
+        });
+        *state.transport.lock() = Some(Arc::new(old));
+
+        let legacy = "tcp://127.0.0.1:1";
+        let selected = state.connect(legacy, &path, None).unwrap();
+        state.transport.lock().as_ref().unwrap().retire();
+        assert_eq!(selected.endpoint, legacy);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), legacy);
+    }
+
+    #[cfg(target_os = "ios")]
+    #[test]
+    fn legacy_connect_keeps_the_current_worker_when_endpoint_storage_fails() {
+        for (old_endpoint, protected, failed_rename) in [
+            ("tcp://127.0.0.1:7202", false, false),
+            ("tcp://127.0.0.1:7202", false, true),
+            ("tls+v3://127.0.0.1:7202", true, false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("rio-endpoint.txt");
+            let obstruction = if failed_rename {
+                path.clone()
+            } else {
+                path.with_extension("pending")
+            };
+            std::fs::create_dir(obstruction).unwrap();
+            let state = ClientState::ready_fixture(old_endpoint.into(), false);
+            let old = Arc::new(ClientTransport::retiring_for_test(
+                state.inner.clone(),
+                protected,
+                || {},
+            ));
+            *state.transport.lock() = Some(old.clone());
+
+            let result = state.connect("tcp://127.0.0.1:1", &path, None);
+            let retired = old.stopped.load(std::sync::atomic::Ordering::Acquire);
+            old.retire();
+            assert_eq!(
+                result.unwrap_err().message,
+                "Cannot save endpoint configuration; check application storage"
+            );
+            assert!(!retired, "storage failure retired {old_endpoint}");
         }
     }
 

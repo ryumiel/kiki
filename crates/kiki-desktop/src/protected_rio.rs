@@ -1,0 +1,921 @@
+//! Client side of the existing protected pairing entry to the Rio v3 stream.
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use rustls::{
+    client::{danger, Resumption},
+    crypto::{self, WebPkiSupportedAlgorithms},
+    pki_types::{CertificateDer, ServerName, UnixTime},
+    server::ParsedCertificate,
+    CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme,
+    StreamOwned,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{self, BufRead, BufReader, ErrorKind, Read, Write},
+    net::{Shutdown, SocketAddr, TcpStream},
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use zeroize::{Zeroize, Zeroizing};
+
+const ALPN: &[u8] = b"kiki-rio-pair/1";
+const FRAME_LIMIT: usize = 4_096;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const INSTALLATION_MARKER: &str = "rio-installation-id";
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub(crate) enum PairingError {
+    #[error("Rio identity changed. Check the address and pair again only if the new identity is expected.")]
+    IdentityChanged,
+    #[error("Rio rejected the pairing code. Request a fresh code from Rio.")]
+    CodeRejected,
+    #[error("Rio rejected this installation. Pair again if its pairing was revoked.")]
+    CredentialRejected,
+    #[error("Protected Rio unavailable. Check the host, Local Network permission and protected LAN setting.")]
+    Unavailable,
+    #[error("The Rio pairing profile is unavailable on this installation.")]
+    Storage,
+}
+
+pub(super) struct Invitation {
+    pub(super) pin: [u8; 32],
+    sequence: u64,
+    secret: [u8; 16],
+}
+
+impl Drop for Invitation {
+    fn drop(&mut self) {
+        self.secret.zeroize();
+    }
+}
+
+impl Invitation {
+    pub(super) fn decode(code: &str) -> Result<Self, PairingError> {
+        let encoded = code
+            .strip_prefix("kiki1.")
+            .ok_or(PairingError::CodeRejected)?;
+        if encoded.len() != 75 {
+            return Err(PairingError::CodeRejected);
+        }
+        let decoded = Zeroizing::new(
+            URL_SAFE_NO_PAD
+                .decode(encoded)
+                .map_err(|_| PairingError::CodeRejected)?,
+        );
+        let decoded: &[u8; 56] = decoded
+            .as_slice()
+            .try_into()
+            .map_err(|_| PairingError::CodeRejected)?;
+        let sequence = u64::from_be_bytes(decoded[..8].try_into().unwrap());
+        if sequence == 0 {
+            return Err(PairingError::CodeRejected);
+        }
+        Ok(Self {
+            sequence,
+            pin: decoded[8..40].try_into().unwrap(),
+            secret: decoded[40..].try_into().unwrap(),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct InstallationPairing {
+    pub(super) pin: [u8; 32],
+    pub(super) installation: [u8; 16],
+    pub(super) credential: [u8; 32],
+    pub(super) address: String,
+}
+
+impl Drop for InstallationPairing {
+    fn drop(&mut self) {
+        self.credential.zeroize();
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SavedPairings {
+    pub(super) active: Option<InstallationPairing>,
+    pub(super) staged: Option<InstallationPairing>,
+}
+
+impl SavedPairings {
+    pub(super) fn recovering(&self, address: &str) -> bool {
+        self.staged
+            .as_ref()
+            .is_some_and(|pending| self.active.is_none() || pending.address == address)
+    }
+
+    // Only explicit pairing that authenticated the active identity can retire a
+    // different stage at this address. Ordinary reconnect still uses its pin.
+    fn reselect_active(&mut self, address: String) {
+        if let Some(active) = self.active.as_mut() {
+            if self
+                .staged
+                .as_ref()
+                .is_some_and(|pending| pending.address == address && pending.pin != active.pin)
+            {
+                self.staged = None;
+            }
+            active.address = address;
+        }
+    }
+
+    pub(super) fn pair_explicitly(
+        &mut self,
+        address: SocketAddr,
+        invitation: &Invitation,
+        device: &str,
+        mut persist: impl FnMut(&Self) -> Result<(), PairingError>,
+    ) -> Result<(), PairingError> {
+        if let Some(staged) = self
+            .staged
+            .as_ref()
+            .filter(|staged| staged.pin == invitation.pin)
+        {
+            match reconnect(address, staged) {
+                Ok(stream) => {
+                    drop(stream);
+                    let mut confirmed = self.staged.take().ok_or(PairingError::Storage)?;
+                    confirmed.address = address.to_string();
+                    self.active = Some(confirmed);
+                    return persist(self);
+                }
+                Err(PairingError::CredentialRejected) => {
+                    self.staged = None;
+                    persist(self)?;
+                }
+                Err(error) => return Err(error),
+            }
+        } else if let Some(active) = self
+            .active
+            .as_ref()
+            .filter(|active| active.pin == invitation.pin)
+        {
+            match reconnect(address, active) {
+                Ok(stream) => {
+                    drop(stream);
+                    self.reselect_active(address.to_string());
+                    return persist(self);
+                }
+                Err(PairingError::CredentialRejected) => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        self.staged = Some(InstallationPairing {
+            pin: invitation.pin,
+            installation: random()?,
+            credential: random()?,
+            address: address.to_string(),
+        });
+        let candidate = self.staged.as_ref().ok_or(PairingError::Storage)?;
+        let result = enroll(address, candidate, invitation, device, || persist(self));
+        match result {
+            Ok(()) => {
+                self.active = self.staged.take();
+                persist(self)
+            }
+            Err(PairingError::CodeRejected) => {
+                self.staged = None;
+                persist(self)?;
+                result
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Exchange {
+    Enroll,
+    Reconnect,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Status {
+    Ok,
+    Rejected,
+    Unavailable,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Response {
+    #[serde(rename = "type")]
+    exchange: Exchange,
+    status: Status,
+}
+
+/// The caller owns profile staging and promotion. A successful reconnect
+/// exposes the same, buffered TLS stream directly to the v3 worker.
+pub(super) fn reconnect(
+    address: SocketAddr,
+    pairing: &InstallationPairing,
+) -> Result<AuthenticatedStream, PairingError> {
+    let mut stream = connect_pinned(address, pairing.pin)?;
+    exchange(&mut stream, Exchange::Reconnect, pairing, None)?;
+    let socket = &mut stream.get_mut().sock;
+    socket.deadline = None;
+    socket
+        .tcp
+        .set_read_timeout(None)
+        .map_err(|_| PairingError::Unavailable)?;
+    socket
+        .tcp
+        .set_write_timeout(None)
+        .map_err(|_| PairingError::Unavailable)?;
+    socket
+        .tcp
+        .set_nonblocking(true)
+        .map_err(|_| PairingError::Unavailable)?;
+    Ok(AuthenticatedStream(stream))
+}
+
+pub(super) fn enroll(
+    address: SocketAddr,
+    pairing: &InstallationPairing,
+    invitation: &Invitation,
+    device: &str,
+    stage: impl FnOnce() -> Result<(), PairingError>,
+) -> Result<(), PairingError> {
+    let mut stream = connect_pinned(address, invitation.pin)?;
+    stage()?;
+    exchange(
+        &mut stream,
+        Exchange::Enroll,
+        pairing,
+        Some((invitation, device)),
+    )
+}
+
+#[derive(Serialize)]
+struct Request<'a> {
+    #[serde(rename = "type")]
+    exchange: Exchange,
+    installation: &'a str,
+    credential: &'a str,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    enrollment: Option<Enrollment<'a>>,
+}
+
+#[derive(Serialize)]
+struct Enrollment<'a> {
+    sequence: String,
+    secret: &'a str,
+    device: &'a str,
+    app: &'static str,
+}
+
+fn exchange(
+    stream: &mut PairStream,
+    operation: Exchange,
+    pairing: &InstallationPairing,
+    enrollment: Option<(&Invitation, &str)>,
+) -> Result<(), PairingError> {
+    let installation = Zeroizing::new(URL_SAFE_NO_PAD.encode(pairing.installation));
+    let credential = Zeroizing::new(URL_SAFE_NO_PAD.encode(pairing.credential));
+    let secret =
+        enrollment.map(|(invite, _)| Zeroizing::new(URL_SAFE_NO_PAD.encode(invite.secret)));
+    let request = Request {
+        exchange: operation,
+        installation: &installation,
+        credential: &credential,
+        enrollment: enrollment
+            .zip(secret.as_deref())
+            .map(|((invite, device), secret)| Enrollment {
+                sequence: invite.sequence.to_string(),
+                secret,
+                device,
+                app: "Kiki Frontend",
+            }),
+    };
+    let mut frame =
+        Zeroizing::new(serde_json::to_vec(&request).map_err(|_| PairingError::Unavailable)?);
+    if frame.len() >= FRAME_LIMIT {
+        return Err(PairingError::Unavailable);
+    }
+    frame.push(b'\n');
+    let tls = stream.get_mut();
+    tls.write_all(&frame)
+        .and_then(|()| tls.flush())
+        .map_err(|_| PairingError::Unavailable)?;
+    let mut line = Vec::new();
+    stream
+        .take(FRAME_LIMIT as u64)
+        .read_until(b'\n', &mut line)
+        .map_err(|_| PairingError::Unavailable)?;
+    parse_response(&line, operation)
+}
+
+fn parse_response(line: &[u8], operation: Exchange) -> Result<(), PairingError> {
+    if line.last() != Some(&b'\n')
+        || line
+            .iter()
+            .copied()
+            .find(|byte| !byte.is_ascii_whitespace())
+            != Some(b'{')
+    {
+        return Err(PairingError::Unavailable);
+    }
+    let response: Response = serde_json::from_slice(line).map_err(|_| PairingError::Unavailable)?;
+    if response.exchange != operation {
+        return Err(PairingError::Unavailable);
+    }
+    match response.status {
+        Status::Ok => Ok(()),
+        Status::Unavailable => Err(PairingError::Unavailable),
+        Status::Rejected if operation == Exchange::Enroll => Err(PairingError::CodeRejected),
+        Status::Rejected => Err(PairingError::CredentialRejected),
+    }
+}
+
+type PairStream = BufReader<StreamOwned<ClientConnection, DeadlineSocket>>;
+
+fn connect_pinned(address: SocketAddr, pin: [u8; 32]) -> Result<PairStream, PairingError> {
+    let provider = crypto::ring::default_provider();
+    let verifier = PinnedCertificate {
+        pin,
+        signatures: provider.signature_verification_algorithms,
+    };
+    let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|_| PairingError::Unavailable)?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    config.alpn_protocols = vec![ALPN.to_vec()];
+    config.resumption = Resumption::disabled();
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let tcp = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
+        .map_err(|_| PairingError::Unavailable)?;
+    tcp.set_nodelay(true)
+        .map_err(|_| PairingError::Unavailable)?;
+    let mut socket = DeadlineSocket {
+        tcp,
+        deadline: Some(deadline),
+    };
+    let mut tls = ClientConnection::new(Arc::new(config), ServerName::from(address.ip()))
+        .map_err(|_| PairingError::Unavailable)?;
+    tls.complete_io(&mut socket).map_err(|error| {
+        if matches!(
+            error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<rustls::Error>()),
+            Some(rustls::Error::InvalidCertificate(
+                CertificateError::ApplicationVerificationFailure
+            ))
+        ) {
+            PairingError::IdentityChanged
+        } else {
+            PairingError::Unavailable
+        }
+    })?;
+    if tls.is_handshaking() || tls.alpn_protocol() != Some(ALPN) {
+        return Err(PairingError::Unavailable);
+    }
+    Ok(BufReader::with_capacity(
+        FRAME_LIMIT,
+        StreamOwned::new(tls, socket),
+    ))
+}
+
+#[derive(Debug)]
+struct PinnedCertificate {
+    pin: [u8; 32],
+    signatures: WebPkiSupportedAlgorithms,
+}
+
+impl danger::ServerCertVerifier for PinnedCertificate {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp: &[u8],
+        _now: UnixTime,
+    ) -> Result<danger::ServerCertVerified, rustls::Error> {
+        let cert = ParsedCertificate::try_from(end_entity)?;
+        if Sha256::digest(cert.subject_public_key_info().as_ref()).as_slice() != self.pin {
+            return Err(CertificateError::ApplicationVerificationFailure.into());
+        }
+        Ok(danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _signature: &DigitallySignedStruct,
+    ) -> Result<danger::HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General(
+            "Protected Rio requires TLS 1.3".into(),
+        ))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<danger::HandshakeSignatureValid, rustls::Error> {
+        crypto::verify_tls13_signature(message, cert, signature, &self.signatures)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.signatures.supported_schemes()
+    }
+}
+
+struct DeadlineSocket {
+    tcp: TcpStream,
+    deadline: Option<Instant>,
+}
+
+fn remaining(deadline: Instant) -> io::Result<Duration> {
+    let duration = deadline.saturating_duration_since(Instant::now());
+    if duration.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(duration)
+}
+
+impl Read for DeadlineSocket {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(deadline) = self.deadline {
+            self.tcp.set_read_timeout(Some(remaining(deadline)?))?;
+        }
+        self.tcp.read(buf)
+    }
+}
+
+impl Write for DeadlineSocket {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(deadline) = self.deadline {
+            self.tcp.set_write_timeout(Some(remaining(deadline)?))?;
+        }
+        self.tcp.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
+    }
+}
+
+pub(crate) struct AuthenticatedStream(PairStream);
+
+impl Read for AuthenticatedStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Write for AuthenticatedStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.get_mut().write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.get_mut().flush()
+    }
+}
+
+impl Drop for AuthenticatedStream {
+    fn drop(&mut self) {
+        let _ = self.0.get_ref().sock.tcp.shutdown(Shutdown::Both);
+    }
+}
+
+pub(super) fn random<const N: usize>() -> Result<[u8; N], PairingError> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|_| PairingError::Storage)?;
+    Ok(bytes)
+}
+
+pub(super) fn account(folder: &Path, create: bool) -> Result<[u8; 22], PairingError> {
+    let marker = folder.join(INSTALLATION_MARKER);
+    let bytes = match fs::read(&marker) {
+        Ok(bytes) => bytes,
+        Err(error) if create && error.kind() == ErrorKind::NotFound => {
+            let generated = URL_SAFE_NO_PAD.encode(random::<16>()?);
+            let pending = marker.with_extension("pending");
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&pending)
+                .map_err(|_| PairingError::Storage)?;
+            file.write_all(generated.as_bytes())
+                .and_then(|()| file.sync_all())
+                .and_then(|()| fs::rename(&pending, &marker))
+                .map_err(|_| PairingError::Storage)?;
+            return generated
+                .into_bytes()
+                .try_into()
+                .map_err(|_| PairingError::Storage);
+        }
+        Err(_) => return Err(PairingError::Storage),
+    };
+    if !URL_SAFE_NO_PAD
+        .decode(&bytes)
+        .is_ok_and(|decoded| decoded.len() == 16)
+    {
+        return Err(PairingError::Storage);
+    }
+    bytes.try_into().map_err(|_| PairingError::Storage)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use base64::engine::general_purpose::STANDARD;
+    use rustls::{pki_types::PrivatePkcs8KeyDer, ServerConfig, ServerConnection};
+    use std::{net::TcpListener, thread};
+
+    fn fixture() -> (Arc<ServerConfig>, [u8; 32]) {
+        // Go x509 self-signed Ed25519 certificate matching the host's key type
+        // and extensions. The public, fixed fixture seed has no production use.
+        let cert = CertificateDer::from(
+            STANDARD
+                .decode(concat!(
+            "MIHVMIGIoAMCAQICAQEwBQYDK2VwMAAwHhcNMjMxMTE0MjIxMzIwWhcNMzkwOTE4MjMwNjQwWjAAMCow",
+            "BQYDK2VwAyEAKeWDOpFaZCmk46eUhHXDOO9Dbrgr6JyS8FlwRAPbnVWjJzAlMA4GA1UdDwEB/wQEAwIH",
+            "gDATBgNVHSUEDDAKBggrBgEFBQcDATAFBgMrZXADQQA7s5KrWNLxtGp8XLtq/IbyDTnulni1EjCXPZWt",
+            "s/fBeEH86qsaqWHwnv1i11ugOqLPosvFK0dnKHFh61S/+ocP",
+        ))
+                .unwrap(),
+        );
+        let pin = Sha256::digest(
+            ParsedCertificate::try_from(&cert)
+                .unwrap()
+                .subject_public_key_info()
+                .as_ref(),
+        )
+        .into();
+        let mut pkcs8: Vec<u8> = vec![
+            0x30, 0x2e, 0x02, 0x01, 0, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
+            0x20,
+        ];
+        pkcs8.extend([0xa5; 32]);
+        let key = PrivatePkcs8KeyDer::from(pkcs8).into();
+        let mut config =
+            ServerConfig::builder_with_provider(Arc::new(crypto::ring::default_provider()))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert], key)
+                .unwrap();
+        config.alpn_protocols = vec![ALPN.to_vec()];
+        (Arc::new(config), pin)
+    }
+
+    fn peer(
+        config: Arc<ServerConfig>,
+        exchange: Option<&'static str>,
+    ) -> (SocketAddr, thread::JoinHandle<Option<serde_json::Value>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let join = thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(CONNECT_TIMEOUT)).unwrap();
+            socket.set_write_timeout(Some(CONNECT_TIMEOUT)).unwrap();
+            let mut stream = BufReader::new(StreamOwned::new(
+                ServerConnection::new(config).unwrap(),
+                socket,
+            ));
+            let mut line = Vec::new();
+            let received = stream.read_until(b'\n', &mut line);
+            let Some(expected) = exchange else {
+                assert!(received.is_err() || received.unwrap() == 0);
+                assert!(
+                    line.is_empty(),
+                    "failed TLS must disclose no application bytes"
+                );
+                return None;
+            };
+            assert!(received.unwrap() > 0);
+            let request: serde_json::Value = serde_json::from_slice(&line).unwrap();
+            assert_eq!(request["type"], expected);
+            let reply = format!("{{\"type\":\"{expected}\",\"status\":\"ok\"}}\n");
+            if expected == "reconnect" {
+                let tls = stream.get_mut();
+                tls.write_all(format!("{reply}{{\"type\":\"heartbeat\"}}\n").as_bytes())
+                    .unwrap();
+                tls.flush().unwrap();
+                line.clear();
+                stream.read_until(b'\n', &mut line).unwrap();
+                assert_eq!(
+                    line,
+                    b"{\"type\":\"hello\",\"version\":3,\"request_id\":1}\n"
+                );
+            } else {
+                stream.get_mut().write_all(reply.as_bytes()).unwrap();
+                stream.get_mut().flush().unwrap();
+            }
+            Some(request)
+        });
+        (address, join)
+    }
+
+    fn pairing(pin: [u8; 32]) -> InstallationPairing {
+        InstallationPairing {
+            pin,
+            installation: [1; 16],
+            credential: [2; 32],
+            address: "127.0.0.1:1".into(),
+        }
+    }
+
+    fn pairing_script(
+        config: Arc<ServerConfig>,
+        replies: &[(&'static str, &'static str)],
+    ) -> (SocketAddr, thread::JoinHandle<Vec<serde_json::Value>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let replies = replies.to_vec();
+        let join = thread::spawn(move || {
+            replies
+                .into_iter()
+                .map(|(kind, status)| {
+                    let deadline = Instant::now() + CONNECT_TIMEOUT;
+                    let socket = loop {
+                        match listener.accept() {
+                            Ok((socket, _)) => break socket,
+                            Err(error)
+                                if error.kind() == ErrorKind::WouldBlock
+                                    && Instant::now() < deadline =>
+                            {
+                                thread::sleep(Duration::from_millis(1))
+                            }
+                            Err(error) => panic!("missing fixture {kind}: {error}"),
+                        }
+                    };
+                    socket.set_nonblocking(false).unwrap();
+                    socket.set_read_timeout(Some(CONNECT_TIMEOUT)).unwrap();
+                    socket.set_write_timeout(Some(CONNECT_TIMEOUT)).unwrap();
+                    let mut stream = BufReader::new(StreamOwned::new(
+                        ServerConnection::new(config.clone()).unwrap(),
+                        socket,
+                    ));
+                    let mut frame = Vec::new();
+                    stream.read_until(b'\n', &mut frame).unwrap();
+                    let request: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+                    assert_eq!(request["type"], kind);
+                    let reply = format!("{{\"type\":\"{kind}\",\"status\":\"{status}\"}}\n");
+                    stream.get_mut().write_all(reply.as_bytes()).unwrap();
+                    stream.get_mut().flush().unwrap();
+                    request
+                })
+                .collect()
+        });
+        (address, join)
+    }
+
+    #[test]
+    fn reconnect_keeps_the_pin_across_addresses_and_hands_off_the_same_stream() {
+        let (config, pin) = fixture();
+        let profile = pairing(pin);
+        let peers = [
+            peer(config.clone(), Some("reconnect")),
+            peer(config, Some("reconnect")),
+        ];
+        assert_ne!(peers[0].0, peers[1].0);
+        for (address, join) in peers {
+            let mut stream = reconnect(address, &profile).unwrap();
+            stream
+                .write_all(b"{\"type\":\"hello\",\"version\":3,\"request_id\":1}\n")
+                .unwrap();
+            stream.flush().unwrap();
+            let mut line = Vec::new();
+            let deadline = Instant::now() + CONNECT_TIMEOUT;
+            let mut reader = BufReader::new(&mut stream);
+            loop {
+                match reader.read_until(b'\n', &mut line) {
+                    Ok(_) => break,
+                    Err(error)
+                        if error.kind() == io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(error) => panic!("buffered data unavailable: {error}"),
+                }
+            }
+            assert_eq!(line, b"{\"type\":\"heartbeat\"}\n");
+            let request = join.join().unwrap().unwrap();
+            assert_eq!(
+                request["installation"],
+                URL_SAFE_NO_PAD.encode(profile.installation)
+            );
+            assert_eq!(
+                request["credential"],
+                URL_SAFE_NO_PAD.encode(profile.credential)
+            );
+        }
+    }
+
+    #[test]
+    fn changed_pin_discloses_no_credential_and_unexpected_alpn_fails_closed() {
+        let (mut config, pin) = fixture();
+        let (address, join) = peer(config.clone(), None);
+        let mut known_host = pairing([0; 32]);
+        known_host.address = address.to_string();
+        assert!(matches!(
+            reconnect(address, &known_host),
+            Err(PairingError::IdentityChanged)
+        ));
+        join.join().unwrap();
+        Arc::get_mut(&mut config).unwrap().alpn_protocols.clear();
+        let (address, join) = peer(config, None);
+        assert!(matches!(
+            reconnect(address, &pairing(pin)),
+            Err(PairingError::Unavailable)
+        ));
+        join.join().unwrap();
+    }
+
+    #[test]
+    fn enrollment_stages_before_redemption_and_validates_the_code() {
+        let (config, pin) = fixture();
+        let mut raw = [3; 56];
+        raw[..8].copy_from_slice(&12u64.to_be_bytes());
+        raw[8..40].copy_from_slice(&pin);
+        let code = format!("kiki1.{}", URL_SAFE_NO_PAD.encode(raw));
+        let invite = Invitation::decode(&code).unwrap();
+        assert!(Invitation::decode(&format!("{code}=")).is_err());
+        let (address, join) = peer(config.clone(), None);
+        assert_eq!(
+            enroll(address, &pairing(pin), &invite, "iPhone", || Err(
+                PairingError::Storage
+            )),
+            Err(PairingError::Storage)
+        );
+        join.join().unwrap();
+        let (address, join) = peer(config, Some("enroll"));
+        enroll(address, &pairing(pin), &invite, "iPhone", || Ok(())).unwrap();
+        let request = join.join().unwrap().unwrap();
+        assert_eq!(request["sequence"], "12");
+        assert_eq!(request["secret"], URL_SAFE_NO_PAD.encode([3; 16]));
+        assert_eq!(request["device"], "iPhone");
+        assert_eq!(request["app"], "Kiki Frontend");
+    }
+
+    #[test]
+    fn malformed_pair_responses_fail_closed() {
+        for frame in [
+            b"[\"reconnect\",\"ok\"]\n".as_slice(),
+            b"{\"type\":\"reconnect\",\"status\":\"ok\",\"status\":\"ok\"}\n",
+            b"{\"type\":\"reconnect\",\"status\":\"ok\",\"extra\":0}\n",
+            b"{\"type\":\"enroll\",\"status\":\"ok\"}\n",
+            b"{\"type\":\"reconnect\",\"status\":\"ok\"}",
+        ] {
+            assert_eq!(
+                parse_response(frame, Exchange::Reconnect),
+                Err(PairingError::Unavailable)
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_installation_gets_a_distinct_keychain_account() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        assert!(account(first.path(), false).is_err());
+        let installed = account(first.path(), true).unwrap();
+        assert_eq!(account(first.path(), false).unwrap(), installed);
+        assert_eq!(account(first.path(), true).unwrap(), installed);
+        assert_ne!(account(second.path(), true).unwrap(), installed);
+    }
+
+    #[test]
+    fn reselecting_the_authenticated_active_identity_retires_only_the_conflicting_stage() {
+        let original = "127.0.0.1:7202";
+        let other = "127.0.0.1:7203";
+        for staged_address in [original, other] {
+            let mut stale = pairing([2; 32]);
+            stale.address = staged_address.into();
+            let mut saved = SavedPairings {
+                active: Some(pairing([1; 32])),
+                staged: Some(stale),
+            };
+            assert!(saved.recovering(staged_address));
+            // A successful reconnect in the fresh-code flow authenticates the old pin.
+            saved.reselect_active(original.into());
+            let saved: SavedPairings =
+                serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+            assert!(!saved.recovering(original));
+            let active = saved.active.as_ref().unwrap();
+            assert_eq!(active.pin, [1; 32]);
+            assert_eq!(active.address, original);
+            assert_eq!(saved.staged.is_some(), staged_address == other);
+        }
+    }
+
+    #[test]
+    fn explicit_pair_recovers_a_moved_stage_or_redeems_only_after_definitive_rejection() {
+        let (config, pin) = fixture();
+        let invite = Invitation {
+            pin,
+            sequence: 12,
+            secret: [3; 16],
+        };
+        let old_address = "127.0.0.1:1";
+        for (reconnect_status, enrollment_status, expected_result) in [
+            ("ok", None, Ok(())),
+            ("rejected", Some("ok"), Ok(())),
+            (
+                "rejected",
+                Some("rejected"),
+                Err(PairingError::CodeRejected),
+            ),
+            ("unavailable", None, Err(PairingError::Unavailable)),
+        ] {
+            let mut replies = vec![("reconnect", reconnect_status)];
+            if let Some(status) = enrollment_status {
+                replies.push(("enroll", status));
+            }
+            let (address, peer) = pairing_script(config.clone(), &replies);
+            let mut saved = SavedPairings {
+                active: Some(pairing([0; 32])),
+                staged: Some(pairing(pin)),
+            };
+            assert!(
+                !saved.recovering(&address.to_string()),
+                "ordinary Connect must still select the active pin"
+            );
+            let mut writes = Vec::new();
+            let result = saved.pair_explicitly(address, &invite, "iPhone", |profile| {
+                writes.push((
+                    profile.active.as_ref().unwrap().pin,
+                    profile.staged.as_ref().map(|stage| stage.pin),
+                ));
+                Ok(())
+            });
+            assert_eq!(result, expected_result);
+            let requests = peer.join().unwrap();
+            assert_eq!(requests[0]["installation"], URL_SAFE_NO_PAD.encode([1; 16]));
+            assert_eq!(requests[0]["credential"], URL_SAFE_NO_PAD.encode([2; 32]));
+            assert!(requests[0].get("secret").is_none());
+            let active = saved.active.as_ref().unwrap();
+            if let Some(status) = enrollment_status {
+                let enrolled = &requests[1];
+                assert_eq!(enrolled["sequence"], "12");
+                assert_eq!(enrolled["secret"], URL_SAFE_NO_PAD.encode([3; 16]));
+                assert_ne!(enrolled["credential"], requests[0]["credential"]);
+                assert_eq!(writes[..2], [([0; 32], None), ([0; 32], Some(pin))]);
+                assert!(saved.staged.is_none());
+                if status == "ok" {
+                    assert_eq!(writes[2], (pin, None));
+                    assert_eq!(active.address, address.to_string());
+                    assert_eq!(
+                        enrolled["credential"],
+                        URL_SAFE_NO_PAD.encode(active.credential)
+                    );
+                } else {
+                    assert_eq!(writes[2], ([0; 32], None));
+                    assert_eq!(active.address, old_address);
+                }
+            } else if reconnect_status == "ok" {
+                assert_eq!(writes, [(pin, None)]);
+                assert!(saved.staged.is_none());
+                assert_eq!(active.address, address.to_string());
+                assert_eq!(active.credential, [2; 32]);
+            } else {
+                assert!(writes.is_empty());
+                assert_eq!(active.pin, [0; 32]);
+                assert_eq!(saved.staged.as_ref().unwrap().address, old_address);
+            }
+        }
+    }
+
+    #[test]
+    fn moved_stage_keeps_its_pin_when_the_new_address_has_a_different_host() {
+        let (config, _) = fixture();
+        let (address, peer) = peer(config, None);
+        let pin = [5; 32];
+        let invite = Invitation {
+            pin,
+            sequence: 12,
+            secret: [3; 16],
+        };
+        let mut saved = SavedPairings {
+            active: Some(pairing([0; 32])),
+            staged: Some(pairing(pin)),
+        };
+        assert_eq!(
+            saved.pair_explicitly(address, &invite, "iPhone", |_| panic!(
+                "pin mismatch must preserve the profile"
+            )),
+            Err(PairingError::IdentityChanged)
+        );
+        assert!(peer.join().unwrap().is_none());
+        assert_eq!(saved.active.as_ref().unwrap().pin, [0; 32]);
+        assert_eq!(saved.staged.as_ref().unwrap().pin, pin);
+    }
+}

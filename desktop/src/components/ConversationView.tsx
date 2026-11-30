@@ -35,6 +35,10 @@ export type ConversationViewProps = ConversationDisplay & {
   settings: number | null;
   dismissing: number | null;
   preservePttOnConnect?: boolean;
+  iosProtectedRio?: boolean;
+  pairing?: boolean;
+  onPair?: () => void;
+  onEnableAudio?: () => void;
   onEndpointChange: (endpoint: string) => void;
   onConnect: () => void;
   onStart: () => void;
@@ -61,6 +65,10 @@ export function ConversationView({
   settings,
   dismissing,
   preservePttOnConnect,
+  iosProtectedRio,
+  pairing,
+  onPair,
+  onEnableAudio,
   onEndpointChange,
   onConnect,
   onStart,
@@ -115,19 +123,35 @@ export function ConversationView({
               autoCorrect="off"
               spellCheck={false}
               maxLength={256}
-              placeholder="tcp://192.168.1.20:7202"
+              placeholder={
+                iosProtectedRio
+                  ? "192.168.1.20:7202"
+                  : "tcp://192.168.1.20:7202"
+              }
               value={endpoint}
               onChange={(event) => onEndpointChange(event.target.value)}
             />
             <IonButton
               type="submit"
-              disabled={!eligible || connecting || !!restartRequired}
+              disabled={!eligible || connecting || pairing || !!restartRequired}
               onMouseDown={(event) => {
                 if (preservePttOnConnect) event.preventDefault();
               }}
             >
               {connecting ? "Connecting…" : "Connect / Recover"}
             </IonButton>
+            {onPair && (
+              <IonButton
+                type="button"
+                fill="outline"
+                disabled={
+                  !eligible || connecting || pairing || !endpoint.trim()
+                }
+                onClick={onPair}
+              >
+                {pairing ? "Pairing…" : "Pair with Rio"}
+              </IonButton>
+            )}
             <small id="rio-endpoint-help">
               Enter the address of the host running Rio.
             </small>
@@ -147,6 +171,11 @@ export function ConversationView({
         <IonFooter>
           <div className="client-controls">
             <div className="client-session-controls">
+              {onEnableAudio && (
+                <IonButton fill="outline" onClick={onEnableAudio}>
+                  Enable audio
+                </IonButton>
+              )}
               <IonButton fill="outline" disabled={!canStart} onClick={onStart}>
                 {starting ? "Starting…" : "Start"}
               </IonButton>

@@ -42,6 +42,12 @@ parking_lot = { workspace = true }
 log = { workspace = true }
 thiserror = { workspace = true }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+getrandom = "0.3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+sha2 = "0.10"
+zeroize = { version = "1.8", features = ["alloc"] }
+
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 kiki-desktop-app = { path = "../kiki-desktop-app" }
 tauri = { version = "=2.12.0", features = ["tray-icon"] }
@@ -86,6 +92,12 @@ windows = { version = "0.58", features = [
 async-trait = { workspace = true }
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+getrandom = "0.3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+sha2 = "0.10"
+zeroize = { version = "1.8", features = ["alloc"] }
 
 [target.'cfg(target_os = "ios")'.dev-dependencies]
 kiki-desktop-contracts = { workspace = true, features = ["typegen"] }

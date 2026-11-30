@@ -8,6 +8,9 @@ import OSLog
 @_silgen_name("kiki_ios_media_retired")
 private func signalRetired(_ token: UInt64)
 
+@_silgen_name("kiki_ios_preparation_is_current")
+private func preparationAuthorityIsCurrent(_ token: UInt64) -> Bool
+
 private final class Range {
     let start: UInt64
     let end: UInt64
@@ -58,6 +61,20 @@ private struct SessionFacts: Equatable {
     var inputChannels: Int
     var outputChannels: Int
     var inputAvailable: Bool
+    // Re-activating the unchanged VoiceChat category can publish the built-in
+    // mic route before AVAudioSession reports its input channel count.
+    // The later graph setup independently validates the actual media format.
+    func matchesReactivatedInput(from initial: SessionFacts, prepared: SessionFacts) -> Bool {
+        initial.configuration == .desired && initial.route.inputs.isEmpty &&
+            configuration == .desired && prepared.configuration == .desired &&
+            inputAvailable && prepared.inputAvailable && inputChannels > 0 && prepared.inputChannels == 0 &&
+            sampleRate.isFinite && sampleRate > 0 && sampleRate == prepared.sampleRate &&
+            outputChannels > 0 && outputChannels == prepared.outputChannels &&
+            !route.outputs.isEmpty && route.outputs == prepared.route.outputs &&
+            route.outputs.allSatisfy { !$0.uid.isEmpty && !$0.type.isEmpty && $0.channels > 0 } &&
+            route.inputs.count == 1 && route.inputs[0].type == AVAudioSession.Port.builtInMic.rawValue &&
+            route.hasSameInputHardware(as: prepared.route)
+    }
     // This predicate applies only inside the owned VPIO setter, never after
     // admission. Only raw INPUT channels may change; processed IO is separately
     // checked by VoiceGraph and remains the converter's input format.
@@ -773,10 +790,11 @@ private final class DeviceOwner {
            var setup = initialSetupRoute, setup.generation == generation,
            route.reason == AVAudioSession.RouteChangeReason.categoryChange.rawValue,
            route.previous == setup.initial.route, route.current.configuration == .desired {
-            if let prepared = setup.prepared, route.current == prepared {
+            if let prepared = setup.prepared,
+               route.current == prepared || route.current.matchesReactivatedInput(from: setup.initial, prepared: prepared) {
                 initialSetupRoute = nil // Exactly one expected delayed setup event.
                 lock.unlock()
-                preparationLog("phase=initial_setup_route_consumed", since: began)
+                preparationLog("phase=initial_setup_route_consumed activation_input_shape_changed=\(route.current != prepared)", since: began)
                 return
             } else if setup.prepared == nil && setup.pending == nil {
                 // Configuration is still in flight. Only the final preparation
@@ -800,6 +818,9 @@ private final class DeviceOwner {
             if let preparation, let route {
                 let preparedMatch = preparation.prepared.map { $0 == route.current }.map(String.init) ?? "unavailable"
                 context += " initial_previous_equal=\(route.previous == preparation.initial.route) initial_prepared_match=\(preparedMatch)"
+                if let prepared = preparation.prepared {
+                    context += " initial_readback_input_hardware_match=\(route.current.route.hasSameInputHardware(as: prepared.route)) initial_readback_output_match=\(route.current.route.outputs == prepared.route.outputs) initial_readback_rate_match=\(route.current.sampleRate == prepared.sampleRate) initial_readback_input_channels=\(route.current.inputChannels) prepared_input_channels=\(prepared.inputChannels) initial_readback_output_channels=\(route.current.outputChannels) prepared_output_channels=\(prepared.outputChannels)"
+                }
             }
             if let initial = vpInitial, let route {
                 context += " vp_previous_equal=\(route.previous == initial.route) vp_current_input_hardware_equal=\(route.current.route.hasSameInputHardware(as: initial.route)) vp_current_output_route_equal=\(route.current.route.outputs == initial.route.outputs)"
@@ -817,14 +838,16 @@ private final class DeviceOwner {
             guard setup.generation == generation else { lock.unlock(); retire(); return false }
             if let pending = setup.pending {
                 // A synchronous owned category notification may describe either
-                // the original hardware before activation or the final hardware.
+                // the original hardware, final hardware, or the same newly active
+                // built-in input before the preparation readback has caught up.
                 var configuring = setup.initial
                 configuring.configuration = .desired
                 guard pending.reason == AVAudioSession.RouteChangeReason.categoryChange.rawValue,
                       pending.previous == setup.initial.route,
                       pending.current.configuration == .desired,
                       facts.configuration == .desired,
-                      pending.current == configuring || pending.current == facts else {
+                      pending.current == configuring || pending.current == facts ||
+                      pending.current.matchesReactivatedInput(from: setup.initial, prepared: facts) else {
                     lock.unlock(); retire(); return false
                 }
                 initialSetupRoute = nil // Pending event consumes the same budget.
@@ -855,23 +878,41 @@ private final class DeviceOwner {
         preparationLog("phase=initial_setup_armed category_change_required=\(initial.configuration != .desired)", since: began)
         return true
     }
-    func prepare() {
+    private func mayPrepare(generation expected: UInt64, authorized: () -> Bool) -> Bool {
+        lock.lock()
+        let current = !fault && generation == expected
+        lock.unlock()
+        guard current else { return false }
+        guard authorized() else {
+            retire()
+            return false
+        }
+        return true
+    }
+    #if KIKI_MEDIA_TESTS
+    var reachedPreparationForTest: (() -> Void)?
+    #endif
+    func prepare(authorized: @escaping () -> Bool,
+                 schedule: (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }) {
         let began = ProcessInfo.processInfo.systemUptime
         preparationLog("phase=queued", since: began)
         // Always asynchronous to main: neither Rust nor a callback waits for it.
         lock.lock()
         let preparingGeneration = generation
         lock.unlock()
-        DispatchQueue.main.async { [weak self] in
+        schedule { [weak self] in
             guard let self else { return }
-            self.preparationLog("phase=main_enter active=\(UIApplication.shared.applicationState == .active) permission=\(AVAudioApplication.shared.recordPermission.rawValue)", since: began)
-            self.lock.lock()
-            let current = !self.fault && self.generation == preparingGeneration
-            self.lock.unlock()
-            guard current else {
+            guard self.mayPrepare(generation: preparingGeneration, authorized: authorized) else {
                 self.preparationLog("result=retired_before_prepare", since: began)
                 return
             }
+            #if KIKI_MEDIA_TESTS
+            if let reachedPreparationForTest = self.reachedPreparationForTest {
+                reachedPreparationForTest()
+                return
+            }
+            #endif
+            self.preparationLog("phase=main_enter active=\(UIApplication.shared.applicationState == .active) permission=\(AVAudioApplication.shared.recordPermission.rawValue)", since: began)
             let names: [Notification.Name] = [
                 UIApplication.willResignActiveNotification,
                 UIApplication.didEnterBackgroundNotification,
@@ -907,6 +948,7 @@ private final class DeviceOwner {
             }
             guard AVAudioApplication.shared.recordPermission == .granted else {
                 self.preparationLog("result=permission_unavailable", since: began)
+                guard self.mayPrepare(generation: preparingGeneration, authorized: authorized) else { return }
                 AVAudioApplication.requestRecordPermission { _ in
                     // Permission completion alone grants no device/operation authority.
                 }
@@ -916,18 +958,22 @@ private final class DeviceOwner {
                 let session = AVAudioSession.sharedInstance()
                 let initial = SessionFacts.capture(session)
                 let changesConfiguration = initial.configuration != .desired
-                guard self.armInitialPreparation(initial, generation: preparingGeneration, since: began) else { return }
+                guard self.armInitialPreparation(initial, generation: preparingGeneration, since: began),
+                      self.mayPrepare(generation: preparingGeneration, authorized: authorized) else { return }
                 if changesConfiguration {
                     self.preparationLog("phase=set_category", since: began)
                     try session.setCategory(.playAndRecord, mode: .voiceChat,
                                             options: [.defaultToSpeaker, .allowBluetoothHFP])
                 }
                 self.preparationLog("phase=set_active", since: began)
+                guard self.mayPrepare(generation: preparingGeneration, authorized: authorized),
+                      UIApplication.shared.applicationState == .active else { return }
                 try session.setActive(true)
                 AudioStatusObserver.shared.activated()
                 // All foreign session/route getters precede our lock. Committing
                 // the value snapshot rechecks the lifetime generation under lock.
                 let prepared = SessionFacts.capture(session)
+                guard self.mayPrepare(generation: preparingGeneration, authorized: authorized) else { return }
                 let ready = self.commitPreparation(prepared, generation: preparingGeneration)
                 self.preparationLog("result=session_configured ready=\(ready) input_available=\(prepared.inputAvailable) \(prepared.route.diagnostic("current"))", since: began)
                 self.preparationLog("phase=session_observation stage=prepare \(self.sessionDiagnostic())", since: began)
@@ -1409,11 +1455,11 @@ private func owner(_ handle: UnsafeMutableRawPointer) -> DeviceOwner {
 }
 @_cdecl("kiki_media_create")
 func create(_ token: UInt64, _ rate: UInt32, _ frame: UInt32, _ inputCap: UInt32,
-            _ outputCap: UInt32, _ rangeCap: UInt32) -> UnsafeMutableRawPointer {
+            _ outputCap: UInt32, _ rangeCap: UInt32, _ requireAuthority: Bool) -> UnsafeMutableRawPointer {
     let media = DeviceOwner(token: token, rate: rate, frame: frame, inputCap: inputCap,
                             outputCap: outputCap, rangeCap: rangeCap)
     AudioStatusObserver.shared.attach(media)
-    media.prepare()
+    media.prepare(authorized: { !requireAuthority || preparationAuthorityIsCurrent(token) })
     return Unmanaged.passRetained(media).toOpaque()
 }
 @_cdecl("kiki_media_destroy")
@@ -2308,39 +2354,117 @@ func runRustFinalizationRegression() {
 }
 #endif
 
+private enum TestForegroundActivity {
+    static var generation = 0
+    static var active = false
+
+    static func changed(_ active: Bool) {
+        if self.active != active { generation += 1 }
+        self.active = active
+    }
+}
+
+func runPreparationAuthorityRegression() {
+    rioObserveActivity { TestForegroundActivity.changed($0) }
+    let notifications = NotificationCenter.default
+    let transitions: [(Notification.Name, Notification.Name)] = [
+        (UIApplication.didEnterBackgroundNotification, UIApplication.didBecomeActiveNotification),
+        (UIApplication.willResignActiveNotification, UIApplication.didBecomeActiveNotification),
+        (UIScene.willDeactivateNotification, UIScene.didActivateNotification),
+    ]
+    notifications.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    for (offset, transition) in transitions.enumerated() {
+        let (deactivate, activate) = transition
+        assertRetiredPreparation(token: UInt64(929 + 2 * offset)) {
+            notifications.post(name: deactivate, object: nil)
+            notifications.post(name: activate, object: nil)
+        }
+    }
+    print("PASS: queued stale media preparation cannot reach native audio setup after background or inactive-only re-entry")
+}
+
+private func assertRetiredPreparation(token: UInt64, cycleActivity: () -> Void) {
+    let media = DeviceOwner(token: token, rate: 24000, frame: 480, inputCap: 480000,
+                            outputCap: 48000, rangeCap: 256)
+    let originatingForeground = TestForegroundActivity.generation
+    var queued: (() -> Void)?
+    var preparationCount = 0
+    media.reachedPreparationForTest = { preparationCount += 1 }
+    media.prepare(authorized: { TestForegroundActivity.generation == originatingForeground }, schedule: { queued = $0 })
+    precondition(queued != nil && preparationCount == 0)
+    cycleActivity()
+    queued?()
+    precondition(preparationCount == 0 && media.fault && !media.ready && media.observers.isEmpty)
+
+    let successor = DeviceOwner(token: token + 1, rate: 24000, frame: 480, inputCap: 480000,
+                                outputCap: 48000, rangeCap: 256)
+    let currentForeground = TestForegroundActivity.generation
+    successor.reachedPreparationForTest = { preparationCount += 1 }
+    successor.prepare(authorized: { TestForegroundActivity.generation == currentForeground }, schedule: { queued = $0 })
+    queued?()
+    precondition(preparationCount == 1 && !successor.fault && !successor.ready)
+}
+
 func runActivationPreparationRegression() {
     let route = RouteIdentity(inputs: [.init(uid: "test-input", type: "MicrophoneBuiltIn", channels: 1)],
                               outputs: [.init(uid: "test-output", type: "Speaker", channels: 2)])
     let facts = SessionFacts(route: route, configuration: .desired, sampleRate: 48000,
                              inputChannels: 1, outputChannels: 2, inputAvailable: true)
     let reason = AVAudioSession.RouteChangeReason.categoryChange.rawValue
+    let validSetup = ["delayed", "pending", "pending_pre_active"]
+    let reactivationCases = ["reactivated_input", "reactivated_active_input", "reactivated_other_mic", "reactivated_output", "reactivated_output_channels", "reactivated_rate"]
     let invalid = ["previous", "identity", "configuration", "rate", "channels", "missing", "duplicate", "unknown", "engine", "interruption", "background", "reset", "end", "capture_attempt", "output_attempt", "pending_mismatch", "failed_unavailable"]
     for categoryChange in [false, true] {
-        var initial = facts
-        if categoryChange {
-            initial.configuration = SessionConfiguration(category: AVAudioSession.Category.ambient.rawValue,
-                mode: AVAudioSession.Mode.default.rawValue, options: 0)
-            initial.route = RouteIdentity(inputs: [], outputs: [.init(uid: "test-output", type: "Speaker", channels: 1)])
-            initial.inputChannels = 0; initial.outputChannels = 1; initial.inputAvailable = false
-        }
-        for scenario in ["delayed", "pending", "pending_pre_active"] + invalid {
+        for scenario in validSetup + invalid + reactivationCases + reactivationCases.map({ "pending_\($0)" }) {
+            let pendingReactivation = scenario.hasPrefix("pending_reactivated_")
+            let routeCase = pendingReactivation ? String(scenario.dropFirst("pending_".count)) : scenario
+            let validReactivation = !categoryChange && routeCase == "reactivated_input"
+            var initial = facts
+            if categoryChange {
+                initial.configuration = SessionConfiguration(category: AVAudioSession.Category.ambient.rawValue,
+                    mode: AVAudioSession.Mode.default.rawValue, options: 0)
+                initial.route = RouteIdentity(inputs: [], outputs: [.init(uid: "test-output", type: "Speaker", channels: 1)])
+                initial.inputChannels = 0; initial.outputChannels = 1; initial.inputAvailable = false
+            } else if reactivationCases.contains(routeCase) {
+                initial.route.inputs = []
+                initial.inputChannels = 0
+                initial.inputAvailable = false
+            }
+            var prepared = facts
+            if reactivationCases.contains(routeCase) && routeCase != "reactivated_active_input" {
+                prepared.inputChannels = 0
+            }
             let media = DeviceOwner(token: 930, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
             precondition(media.armInitialPreparation(initial, generation: 1))
             precondition(media.initialSetupRoute != nil, "owned activation did not arm unchanged-category setup")
             precondition(!media.armInitialPreparation(initial, generation: 1), "preparation was armed twice")
             var event = RouteChangeFacts(reason: reason, previous: initial.route, current: facts)
-            switch scenario {
+            switch routeCase {
             case "previous": event.previous = nil
             case "identity": event.current.route.inputs[0] = .init(uid: "foreign", type: "MicrophoneBuiltIn", channels: 1)
             case "configuration": event.current.configuration.mode = AVAudioSession.Mode.default.rawValue
             case "rate": event.current.sampleRate = 44100
             case "channels": event.current.inputChannels += 1
+            case "reactivated_active_input":
+                event.current.inputChannels = 4
+            case "reactivated_other_mic":
+                event.current.inputChannels = 4
+                event.current.route.inputs[0] = .init(uid: "foreign", type: "MicrophoneBuiltIn", channels: 1)
+            case "reactivated_output":
+                event.current.inputChannels = 4
+                event.current.route.outputs[0] = .init(uid: "foreign", type: "Speaker", channels: 2)
+            case "reactivated_output_channels":
+                event.current.inputChannels = 4
+                event.current.outputChannels = 1
+            case "reactivated_rate":
+                event.current.inputChannels = 4
+                event.current.sampleRate = 44100
             case "unknown": event.reason = nil
             case "pending_mismatch": event.current.inputChannels += 1
             case "pending_pre_active": event.current = initial; event.current.configuration = .desired
             default: break
             }
-            if ["pending", "pending_pre_active", "pending_mismatch", "duplicate"].contains(scenario) {
+            if pendingReactivation || ["pending", "pending_pre_active", "pending_mismatch", "duplicate"].contains(scenario) {
                 media.consumeNotification(AVAudioSession.routeChangeNotification, route: event, began: ProcessInfo.processInfo.systemUptime)
                 precondition(!media.ready, "callback published readiness before complete preparation")
             }
@@ -2348,11 +2472,12 @@ func runActivationPreparationRegression() {
                 var unavailable = facts; unavailable.inputAvailable = false
                 precondition(!media.commitPreparation(unavailable, generation: 1))
                 precondition(!media.armInitialPreparation(initial, generation: 1), "failed first preparation was rearmed")
-            } else if scenario == "duplicate" || scenario == "pending_mismatch" {
+            } else if scenario == "duplicate" || scenario == "pending_mismatch" ||
+                        (pendingReactivation && !validReactivation) {
                 if scenario == "duplicate" { media.consumeNotification(AVAudioSession.routeChangeNotification, route: event, began: ProcessInfo.processInfo.systemUptime) }
-                precondition(!media.commitPreparation(facts, generation: 1))
+                precondition(!media.commitPreparation(prepared, generation: 1))
             } else {
-                precondition(media.commitPreparation(facts, generation: 1))
+                precondition(media.commitPreparation(prepared, generation: 1))
                 if scenario == "end" {
                     end(Unmanaged.passUnretained(media).toOpaque())
                     precondition(!media.commitPreparation(facts, generation: 1), "stale preparation revived End authority")
@@ -2362,7 +2487,7 @@ func runActivationPreparationRegression() {
                     precondition((scenario == "capture_attempt" ? media.beginCapture() : media.beginOutput()) == -1)
                     media.graphForTest = nil
                 }
-                if scenario != "pending" && scenario != "pending_pre_active" {
+                if !pendingReactivation && scenario != "pending" && scenario != "pending_pre_active" {
                     let name: Notification.Name
                     switch scenario {
                     case "engine": name = .AVAudioEngineConfigurationChange
@@ -2375,7 +2500,7 @@ func runActivationPreparationRegression() {
                                               began: ProcessInfo.processInfo.systemUptime)
                 }
             }
-            let valid = ["delayed", "pending", "pending_pre_active"].contains(scenario)
+            let valid = validSetup.contains(scenario) || validReactivation
             precondition((media.ready && !media.fault) == valid, "activation setup mismatch: \(categoryChange)/\(scenario)")
             precondition(media.initialSetupRoute == nil)
             precondition(!media.armInitialPreparation(initial, generation: media.generation), "retired/consumed setup rearmed")

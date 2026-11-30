@@ -106,6 +106,15 @@ observers, native memory and independent PCM/event retention bounds; Rust never
 lends a pointer beyond a synchronous call. JavaScript receives snapshots, never
 microphone PCM.
 
+For [protected iPhone v3](../../../docs/ipc/remote-client.md#iphone-v3-on-a-paired-rio-host),
+the [iOS profile](ios_rio_profile.rs) owns staged and active pairing state. Its
+[native bridge](../ios/ProtectedRio.swift) receives the one-time code and keeps
+credentials in the non-synchronizing, device-bound Keychain. An app-container
+installation ID scopes the Keychain item. A fresh installation creates its own
+ID and an app update reuses the existing ID. The [connector](protected_rio.rs)
+hands the same authenticated TLS stream to the common v3 worker. The WebView
+passes the host address and presents explicit pairing and audio actions.
+
 Capture keeps one converter through release and checks callback format, sample
 time continuity, capture epoch and capacity before admitting samples. Stop
 capture fences its epoch separately from output completion generations. Playback
@@ -113,7 +122,10 @@ advances only a contiguous prefix of `dataPlayedBack` completions. Native route,
 interruption, foreground and engine loss silence media before signaling urgent
 worker retirement. Permission callbacks can update preparation only; no callback
 can Start or restore a retired operation. Connect/Recover replaces resources and
-attachment explicitly; only the validated endpoint is persisted.
+attachment explicitly; only the validated endpoint is persisted. For protected
+Rio, Enable audio carries the attachment shown when the user clicks. The worker
+checks that attachment and Swift rechecks its foreground authority before
+activating the audio session.
 
 Admitted iOS media shares one lazy Voice Processing engine. Connect starts no
 engine and installs no input tap. Native input mute must be verified before
@@ -166,10 +178,11 @@ mkdir -p target
 xcrun --sdk iphonesimulator swiftc -D KIKI_MEDIA_TESTS \
   -target arm64-apple-ios26.0-simulator \
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
-  crates/kiki-desktop/ios/DeviceMedia.swift crates/kiki-desktop/ios/MediaTests.swift \
+  crates/kiki-desktop/ios/{DeviceMedia,ProtectedRio,MediaTests}.swift \
   -o target/kiki-ios-media-tests
 xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests"
 xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests" ingress-gates
+xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests" preparation-authority
 xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests" shared-graph
 for scenario in positive gap overlap timestamp rate frames format capacity late; do
   xcrun simctl spawn booted "$PWD/target/kiki-ios-media-tests" "$scenario"
@@ -218,7 +231,7 @@ PY
 xcrun --sdk iphonesimulator swiftc -D KIKI_MEDIA_TESTS \
   -D KIKI_RUST_FINALIZATION_TESTS -target arm64-apple-ios26.0-simulator \
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
-  crates/kiki-desktop/ios/DeviceMedia.swift crates/kiki-desktop/ios/MediaTests.swift \
+  crates/kiki-desktop/ios/{DeviceMedia,ProtectedRio,MediaTests}.swift \
   "$KIKI_FINALIZATION_PROOF/libkiki_media_finalization_proof.a" \
   -o "$KIKI_FINALIZATION_PROOF/finalization-tests"
 xcrun simctl spawn booted "$KIKI_FINALIZATION_PROOF/finalization-tests" rust-finalization

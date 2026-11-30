@@ -20,12 +20,16 @@ mod contract_exports;
 #[cfg(target_os = "ios")]
 mod error;
 #[cfg(target_os = "ios")]
+mod ios_rio_profile;
+#[cfg(target_os = "ios")]
 mod media_policy;
 #[cfg(target_os = "ios")]
 mod native_client;
 #[cfg(target_os = "ios")]
 #[path = "ios_media.rs"]
 mod native_media;
+#[cfg(target_os = "ios")]
+mod protected_rio;
 
 #[cfg(target_os = "ios")]
 #[tauri::mobile_entry_point]
@@ -40,6 +44,7 @@ pub fn run() {
             let endpoint = std::fs::read_to_string(path).unwrap_or_default();
             // Loading a saved destination never grants attachment or media authority.
             app.manage(client::ClientState::unavailable(endpoint));
+            ios_rio_profile::observe_activity();
             audio_status::install(app.handle());
             Ok(())
         })
@@ -51,6 +56,9 @@ pub fn run() {
             client::read_native_state,
             client::unsubscribe_native_state,
             client::client_connect,
+            client::client_foreground_activity,
+            client::client_pair_protected_rio,
+            client::client_enable_audio,
             client::client_start,
             client::client_owned_effect,
             client::client_ptt,
