@@ -4490,30 +4490,48 @@ mod tests {
 
     #[test]
     fn smoke_core_runtime_initializes() {
+        #[cfg(windows)]
+        let fixture = crate::configuration::test_fixture::storage_test_directory();
         let rt = test_runtime();
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
-        let handles = rt.block_on(async {
-            CoreRuntime::start_with_runtime(
+        let retire = rt.block_on(async {
+            let (admission, retire) = crate::application::HeadlessAdmission::ready_for_test();
+            let listeners = CriticalListeners {
+                control: tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
+                http: tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
+                admission,
+                // Use the same local VAICOM fake as guarded Integration tests.
+                #[cfg(windows)]
+                fixture_ipc_token_dir: Some(fixture.path().to_path_buf()),
+            };
+            let (handles, _) = CoreRuntime::start_with_listeners(
                 CoreRuntimeConfig {
-                    vaicom_mode: true,
+                    // The guarded fixture override is available on Windows.
+                    vaicom_mode: cfg!(windows),
                     session_dir: None,
                     data_dir: None,
                     dcs_bios_dir: None,
                     dcs_install_dir: None,
-                    network: kiki_core::config_registry::NetworkConfig::default(),
+                    network: NetworkConfig {
+                        audio_ws_port: 0,
+                        ..NetworkConfig::default()
+                    },
                 },
                 shutdown_rx,
+                Some(listeners),
             )
-            .await
+            .await;
+            assert!(!handles.core_runtime.read().await.vaicom_connected());
+            assert!(
+                !handles
+                    .rio_connected
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                "Rio should not be connected at init"
+            );
+            retire
         });
-        assert!(
-            !handles
-                .rio_connected
-                .load(std::sync::atomic::Ordering::Relaxed),
-            "Rio should not be connected at init"
-        );
-        // Clean shutdown
         let _ = shutdown_tx.send(());
+        retire();
     }
 
     #[test]

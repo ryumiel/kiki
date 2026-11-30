@@ -23,6 +23,10 @@ cargo test --locked -p kiki-runtime --features audio-hardware --lib voice_lifecy
 VAICOM serialization and UDP transport are covered separately by tests that
 own their ephemeral loopback sockets.
 
+The `smoke_core_runtime_initializes` test starts real Core with ephemeral Core
+listeners and checks that Rio starts disconnected. It uses the same in-process
+VAICOM fake on Windows and starts Core with VAICOM disabled on other platforms.
+
 ## Windows Rio v3 Keyless Verification
 
 Build the keyless Go test executable from a clean source tree containing the
