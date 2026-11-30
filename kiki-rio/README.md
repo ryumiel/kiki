@@ -35,8 +35,8 @@ that conflicts with the running instance returns an error. On Windows use
 `kiki-rio.exe`.
 Managed macOS builds use the installed Apple SDK through cgo. Without cgo,
 the deterministic provider is available through its unmanaged foreground launch.
-The OpenAI, Grok and configured DCS commands below use their foreground
-launch paths. See the [local lifecycle guide](../docs/ipc/rio-local-lifecycle.md).
+On Windows, OpenAI General also supports a detached managed launch. Grok,
+Training and configured DCS use their foreground launch paths. See the [local lifecycle guide](../docs/ipc/rio-local-lifecycle.md).
 
 ### Isolated deterministic Rio
 
@@ -100,12 +100,20 @@ local login Keychain.
 go test -count=1 -v ./cmd/kiki-rio -run '^TestProtectedPairingThroughCLI$'
 ```
 
+### Managed OpenAI General on Windows
+
+Set the private source described under [OpenAI personal route](#openai-personal-route)
+then run `kiki-rio.exe start -provider openai` from that environment. The
+service verifies source access before reporting Ready. Use the same `status`
+and `stop` commands as for deterministic Rio. A compatible start reuses the
+running instance. To change providers, stop the running service first.
+
 ### OpenAI personal route
 
 Select `-provider openai` and set `RIO_CODEX_AUTH_PATH` to the absolute path
 of a private credential source. Follow the
 [Rio personal-route recipe](../rio/README.md#personal-route-credential-recipe).
-The executable reads the source only when it admits a new Start. Wait for
+The executable reads the source when it admits a new voice Start. Wait for
 Start to report readiness before sending audio. In General Conversation, the
 same operation retains its provider session across client reconnects. End
 closes that session. Training has its own [reconnect behavior](#fallon-training).

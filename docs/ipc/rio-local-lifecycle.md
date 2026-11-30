@@ -1,6 +1,6 @@
 # Rio local lifecycle
 
-The managed deterministic Rio process owns the voice listener and a separate
+The managed Rio process owns the voice listener and a separate
 management listener for the same OS account. A foreground launch and a
 detached launch use the same startup reservation and the service holds a
 separate lifetime lease.
@@ -28,6 +28,14 @@ directory. The endpoints check peer UID. The host opens an exit watch against
 the kernel-reported peer before making a fresh status request on that same
 connection. A pathname left behind by an unverified process blocks startup.
 The product never takes over an unknown endpoint.
+
+Windows managed Rio accepts deterministic and OpenAI General. To start a
+new OpenAI General service, the same-user child inherits the
+`RIO_CODEX_AUTH_PATH` source selector and checks the existing private file
+before publishing Ready. A missing or inaccessible source fails launch with
+a diagnostic that omits the path and credential. The voice adapter reads
+the source again for each new operation. A compatible reuse returns the
+existing instance without rereading the launcher environment.
 
 A version mismatch, inaccessible namespace or unverified peer prevents
 management. Voice admission and pairing cannot authorize Stop.

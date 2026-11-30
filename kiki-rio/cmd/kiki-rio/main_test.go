@@ -238,12 +238,12 @@ func testCommandConfiguredDCSMode(t *testing.T, provider string) {
 	}
 }
 
-func TestManagedStartDoesNotChangeProviderContract(t *testing.T) {
+func TestManagedStartProviderSelection(t *testing.T) {
 	lookup := func(string) string { t.Fatal("managed start looked up a credential"); return "" }
-	launches := 0
+	var launched []string
 	launch := func(_ context.Context, config lifecycle.Config, command string, ready func(string)) error {
-		launches++
-		if command != "start" || config.Provider != "deterministic" || !config.ListenExplicit {
+		launched = append(launched, config.Provider)
+		if command != "start" || !config.ListenExplicit {
 			t.Fatalf("unexpected managed startup: %#v, %q", config, command)
 		}
 		ready("127.0.0.1:4000")
@@ -253,18 +253,21 @@ func TestManagedStartDoesNotChangeProviderContract(t *testing.T) {
 		io.Discard, io.Discard, lookup, nil, nil, launch); err != nil {
 		t.Fatal(err)
 	}
+	if err := run(t.Context(), []string{"start", "-provider", "openai", "-listen", "127.0.0.1:0"}, strings.NewReader(""),
+		io.Discard, io.Discard, lookup, nil, nil, launch); err != nil {
+		t.Fatal(err)
+	}
 	for _, args := range [][]string{
-		{"start", "-provider", "openai"},
 		{"start", "-provider", "grok"},
 		{"start", "-provider", "openai", "-mode", "training"},
 		{"_serve", "-provider", "openai", "-dcs"},
 	} {
-		if err := run(t.Context(), args, strings.NewReader(""), io.Discard, io.Discard, lookup, nil, nil, launch); err == nil || !strings.Contains(err.Error(), "supports the deterministic provider") {
+		if err := run(t.Context(), args, strings.NewReader(""), io.Discard, io.Discard, lookup, nil, nil, launch); err == nil || !strings.Contains(err.Error(), "supports deterministic and OpenAI General") {
 			t.Fatalf("%v unexpectedly entered a managed live route: %v", args, err)
 		}
 	}
-	if launches != 1 {
-		t.Fatalf("managed launches = %d, want 1", launches)
+	if strings.Join(launched, ",") != "deterministic,openai" {
+		t.Fatalf("managed launches = %v, want deterministic and openai", launched)
 	}
 }
 
