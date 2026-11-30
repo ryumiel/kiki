@@ -117,22 +117,24 @@ setTimeout(() => process.exit(1), 2000);
     });
   });
   children.push({ child, exited });
-  let launcherReady = false;
-  child.on("message", (message) => {
-    if (message && typeof message === "object" && "type" in message)
-      launcherReady ||= message.type === "ready";
-  });
+  // The enclosing test bounds launcher startup. The shorter deadline
+  // applies only after the launcher receives the start-frontend request.
+  const launcherReady = await Promise.race([
+    new Promise<true>((resolve) => {
+      child.on("message", (message) => {
+        if (
+          message &&
+          typeof message === "object" &&
+          "type" in message &&
+          message.type === "ready"
+        )
+          resolve(true);
+      });
+    }),
+    exited.then(() => false),
+  ]);
 
-  async function waitForReady(description: string, isReady: () => boolean) {
-    const result = await vi
-      .waitUntil(() => {
-        if (isReady()) return "ready";
-        if (childError || child.exitCode !== null || child.signalCode !== null)
-          return "stopped";
-      })
-      .catch(() => "deadline");
-    if (result === "ready") return;
-
+  async function readinessError(description: string, reason: string) {
     const { pid, signalCode } = child;
     const spawnFailed = childError !== undefined && pid === undefined;
     const exitCode = spawnFailed ? null : child.exitCode;
@@ -146,18 +148,18 @@ setTimeout(() => process.exit(1), 2000);
       (output) => output.trim() || "(empty)",
       (error) => `(could not read stderr: ${String(error)})`,
     );
-    const reason =
-      result === "deadline"
-        ? "readiness deadline expired"
-        : "stopped waiting early";
-    throw new Error(
+    return new Error(
       `Waiting for ${description}: ${reason}. ` +
         `Launcher ${state} (pid=${pid ?? "none"}, code=${exitCode}, signal=${signalCode}, ready=${ready}).` +
         `${error}\nCaptured stderr:\n${stderr}`,
     );
   }
 
-  await waitForReady("launcher IPC ready message", () => launcherReady);
+  if (!launcherReady)
+    throw await readinessError(
+      "launcher IPC ready message",
+      "stopped waiting early",
+    );
   return {
     child,
     exited,
@@ -168,9 +170,24 @@ setTimeout(() => process.exit(1), 2000);
     dataRoot,
     async startFrontend() {
       child.send({ type: "start-frontend" });
-      await waitForReady(`frontend marker ${frontendMarker}`, () =>
-        existsSync(frontendMarker),
-      );
+      const result = await vi
+        .waitUntil(() => {
+          if (existsSync(frontendMarker)) return "ready";
+          if (
+            childError ||
+            child.exitCode !== null ||
+            child.signalCode !== null
+          )
+            return "stopped";
+        })
+        .catch(() => "deadline");
+      if (result === "ready") return;
+
+      const reason =
+        result === "deadline"
+          ? "readiness deadline expired"
+          : "stopped waiting early";
+      throw await readinessError(`frontend marker ${frontendMarker}`, reason);
     },
   };
 }
