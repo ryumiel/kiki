@@ -56,6 +56,7 @@ pub fn run() {
             client::read_native_state,
             client::unsubscribe_native_state,
             client::client_connect,
+            client::client_foreground_activity,
             client::client_pair_protected_rio,
             client::client_enable_audio,
             client::client_start,

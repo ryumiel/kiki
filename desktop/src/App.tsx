@@ -6,7 +6,10 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { ClientView } from "./components/ClientView";
+import {
+  ClientView,
+  type ProtectedConnectActivity,
+} from "./components/ClientView";
 import { DcsObservationView } from "./components/DcsObservationView";
 import { DeploymentSettings } from "./components/DeploymentSettings";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -49,6 +52,7 @@ import {
   connectClient,
   type FrontendView,
   getBootstrap,
+  getClientForegroundActivity,
   getFrontendPreferences,
   saveFrontendView,
   selectLocalIntegrationTarget,
@@ -274,17 +278,26 @@ function subscribeConnect(listener: () => void) {
 async function connect(
   endpoint: string,
   release: () => Promise<unknown>,
-  pairActivity?: string,
+  activity?: ProtectedConnectActivity,
 ) {
   const settled = nativeStateObservation.beginConnect();
   if (!settled) return false;
   publishConnect(true);
   let error: string | null = null;
   try {
+    let foregroundActivity = activity?.captured;
+    if (activity) {
+      if (!activity.isCurrent()) return false;
+      const captured =
+        foregroundActivity ?? (await getClientForegroundActivity());
+      if (captured === null || !activity.isCurrent()) return false;
+      foregroundActivity = captured;
+    }
     // Exact cleanup can fail while the native worker still owns retirement.
     // Connect itself confirms whether the old transport can be replaced.
     await release().catch(() => {});
-    await connectClient(endpoint, pairActivity);
+    if (activity && !activity.isCurrent()) return false;
+    await connectClient(endpoint, foregroundActivity);
     return true;
   } catch (cause) {
     error = String(cause);

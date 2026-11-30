@@ -45,6 +45,11 @@ type VoiceIntent = {
   operationGeneration?: number;
 };
 
+export type ProtectedConnectActivity = {
+  captured?: string;
+  isCurrent: () => boolean;
+};
+
 function attachmentIdentity(envelope: NativeStateEnvelope | null) {
   if (!envelope) return null;
   const { target_id, worker_instance_id, rio_attachment_id, connection_id } =
@@ -85,7 +90,7 @@ export function ClientView({
   onConnect: (
     endpoint: string,
     release: () => Promise<unknown>,
-    pairActivity?: string,
+    activity?: ProtectedConnectActivity,
   ) => Promise<boolean>;
   retryObservation: () => void;
   clearConnectError: () => void;
@@ -98,7 +103,7 @@ export function ClientView({
   const transcriptSource = attachmentIdentity(envelope);
   const [endpoint, setEndpoint] = useState<string | null>(null);
   const [pairing, setPairing] = useState(false);
-  const pairGeneration = useRef(0);
+  const activityGeneration = useRef(0);
   const ios = bootstrap.config_path === "ios-client-only";
   const connecting = connection.pending;
   const [settings, setSettings] = useState<number | null>(null);
@@ -333,12 +338,12 @@ export function ClientView({
     };
     const visibility = () => {
       if (document.hidden) {
-        if (ios) pairGeneration.current++;
+        if (ios) activityGeneration.current++;
         release();
       }
     };
     const pageHide = () => {
-      pairGeneration.current++;
+      activityGeneration.current++;
     };
     window.addEventListener("blur", release);
     if (ios) window.addEventListener("pagehide", pageHide);
@@ -346,7 +351,7 @@ export function ClientView({
     return () => {
       mounted.current = false;
       commandId.current++;
-      pairGeneration.current++;
+      activityGeneration.current++;
       window.removeEventListener("blur", release);
       if (ios) window.removeEventListener("pagehide", pageHide);
       document.removeEventListener("visibilitychange", visibility);
@@ -444,7 +449,11 @@ export function ClientView({
     if (!startIntent.current?.beginSubmitted) void cancelIntent("start");
     void run(endClient, { retainAcrossObservationClear: true });
   };
-  async function connect(destination: string, pairActivity?: string) {
+  const foregroundIsCurrent = (generation: number) =>
+    mounted.current &&
+    !document.hidden &&
+    generation === activityGeneration.current;
+  async function connect(destination: string, pairingActivity?: string) {
     if (!eligible || connecting || restartRequired || detachingV3.current)
       return;
     commandId.current++;
@@ -452,13 +461,19 @@ export function ClientView({
     const detach = attachedV3.current;
     const transition = detach ? new Set<VoiceIntent>() : null;
     detachingV3.current = transition;
+    const generation = activityGeneration.current;
     const connected = await onConnect(
       destination,
       async () => {
         if (detach) return;
         await Promise.all([cancelIntent("press"), cancelIntent("start")]);
       },
-      pairActivity,
+      ios && !destination.startsWith("tcp://")
+        ? {
+            captured: pairingActivity,
+            isCurrent: () => foregroundIsCurrent(generation),
+          }
+        : undefined,
     );
     if (!transition) return;
     detachingV3.current = null;
@@ -504,16 +519,11 @@ export function ClientView({
         ios
           ? () => {
               if (pairing || connecting || !eligible) return;
-              const generation = pairGeneration.current;
+              const generation = activityGeneration.current;
               setPairing(true);
               void run(async () => {
                 const activity = await pairProtectedRio(destination);
-                if (
-                  activity &&
-                  mounted.current &&
-                  !document.hidden &&
-                  generation === pairGeneration.current
-                )
+                if (activity && foregroundIsCurrent(generation))
                   await connect(destination, activity);
               }).finally(() => setPairing(false));
             }

@@ -604,20 +604,22 @@ pub async fn unsubscribe_native_state(
 #[tauri::command]
 pub async fn client_connect(
     endpoint: String,
-    pair_activity: Option<String>,
+    foreground_activity: Option<String>,
     app: tauri::AppHandle,
 ) -> Result<ClientSnapshot, DesktopCommandError> {
     use tauri::Manager;
     #[cfg(target_os = "ios")]
     let foreground = crate::ios_rio_profile::ForegroundActivity::current();
     #[cfg(target_os = "ios")]
-    if pair_activity
-        .is_some_and(|token| !foreground.is_some_and(|activity| activity.token() == token))
+    if Endpoint::protected_address(&endpoint).is_some()
+        && !foreground
+            .zip(foreground_activity)
+            .is_some_and(|(activity, token)| activity.token() == token)
     {
         return Err(denied("Return to Kiki and explicitly Connect / Recover"));
     }
     #[cfg(target_os = "macos")]
-    let _ = pair_activity;
+    let _ = foreground_activity;
     let path = app
         .path()
         .app_config_dir()
@@ -643,6 +645,16 @@ pub async fn client_connect(
     })
     .await
     .map_err(|_| denied("Endpoint setup failed"))?
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub fn client_foreground_activity(window: tauri::WebviewWindow) -> Option<String> {
+    if window.label() != "main" {
+        return None;
+    }
+    crate::ios_rio_profile::ForegroundActivity::current()
+        .map(crate::ios_rio_profile::ForegroundActivity::token)
 }
 
 #[cfg(target_os = "ios")]

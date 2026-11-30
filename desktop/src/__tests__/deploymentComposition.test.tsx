@@ -377,7 +377,7 @@ describe("deployment composition", () => {
     const enable = await screen.findByRole("button", { name: "Enable audio" });
     expect(invoke).toHaveBeenCalledWith("client_connect", {
       endpoint: address,
-      pairActivity: "7",
+      foregroundActivity: "7",
     });
     expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
     expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
@@ -407,6 +407,7 @@ describe("deployment composition", () => {
       if (command === "read_native_state" || command === "client_connect")
         return client;
       if (command === "client_pair_protected_rio") return pairing;
+      if (command === "client_foreground_activity") return "9";
       throw new Error(`unexpected command: ${command}`);
     });
     render(<App />);
@@ -433,6 +434,94 @@ describe("deployment composition", () => {
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("client_connect", {
         endpoint: address,
+        foregroundActivity: "9",
+      }),
+    );
+  });
+
+  it("expires a protected Connect blocked on legacy cleanup across iOS background", async () => {
+    const address = "192.0.2.1:7202";
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    let finishCleanup: () => void = () => {};
+    const cleanup = new Promise<null>((resolve) => {
+      finishCleanup = () => resolve(null);
+    });
+    let active: ClientSnapshot = {
+      ...client,
+      endpoint: "tcp://192.0.2.2:7202",
+      service_ready: true,
+      authorized: true,
+      provider_ready: true,
+      input_ready: true,
+      output_ready: true,
+      conversation_mode: "general",
+      core_applicable: false,
+      operation_active: false,
+    };
+    let activity = "7";
+    invoke.mockImplementation(
+      async (command: string, args?: { request: NativeOwnedEffectRequest }) => {
+        if (command === "get_bootstrap")
+          return { ...bootstrap, config_path: "ios-client-only" };
+        if (command === "read_native_state" || command === "client_connect")
+          return active;
+        if (command === "client_foreground_activity") return activity;
+        if (command === "client_owned_effect") {
+          if (args?.request.action === "reserve") return { token: "start-1" };
+          if (args?.request.action === "begin") {
+            active = {
+              ...active,
+              operation_active: true,
+              operation_generation: 1,
+            };
+            return null;
+          }
+          if (args?.request.action === "cleanup") return cleanup;
+        }
+        throw new Error(`unexpected command: ${command}`);
+      },
+    );
+    render(<App />);
+    await screen.findByText(active.recovery);
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await screen.findByText("Session active");
+    fireEvent.change(screen.getByLabelText("Rio Host"), {
+      target: { value: address },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect / Recover" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
+        request: { action: "cleanup", token: "start-1" },
+      }),
+    );
+    expect(invoke.mock.calls.map(([name]) => name)).toContain(
+      "client_foreground_activity",
+    );
+    expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
+      "client_connect",
+    );
+
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    hidden.mockReturnValue(false);
+    activity = "9";
+    fireEvent(document, new Event("visibilitychange"));
+    await act(async () => finishCleanup());
+    expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
+      "client_connect",
+    );
+    const connect = await screen.findByRole("button", {
+      name: "Connect / Recover",
+    });
+    expect(connect).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("Rio Host"), {
+      target: { value: address },
+    });
+    fireEvent.click(connect);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_connect", {
+        endpoint: address,
+        foregroundActivity: "9",
       }),
     );
   });
