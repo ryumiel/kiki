@@ -81,12 +81,13 @@ KIKI_TEST_MACOS_FOREGROUND_RIO="$PWD/kiki-rio/target/tauri/kiki-rio-aarch64-appl
   supervisor::process::foreground_output::macos:: -- --ignored
 ```
 
-The test sends a v3 hello over the verified TCP connection. It also checks that
-the supervisor rejects a connection to a different process and refuses a new
-connection when the old port is reused after the child exits. To exercise code
-signing locally, run an ad hoc signed copy of the test executable against an ad
-hoc signed Rio binary, both with hardened runtime enabled. Distribution
-signing and app permissions require separate qualification.
+The synthetic fixture verifies socket ownership before sending a v3 hello over
+the same connection. It rejects a connection to a different process and
+refuses to dial after retirement, including when the child is still alive or its
+port has been reused after exit. To exercise code signing locally, run an ad hoc
+signed copy of the test executable against an ad hoc signed Rio binary, both
+with hardened runtime enabled. Distribution signing and app permissions require
+separate qualification.
 
 ### Isolated deterministic Rio
 

@@ -172,3 +172,56 @@ fn descriptors(pid: libc::pid_t) -> io::Result<Vec<libc::proc_fdinfo>> {
         "Darwin process descriptor list exceeded the verification bound",
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reverse_tuple_rejects_each_client_field_mismatch() {
+        for (family, server, client, different_client_ip) in [
+            (
+                libc::AF_INET,
+                "127.0.0.1:7410",
+                "127.0.0.1:52000",
+                "127.0.0.2",
+            ),
+            (libc::AF_INET6, "[::1]:7410", "[::1]:52000", "::2"),
+        ] {
+            let server: SocketAddr = server.parse().unwrap();
+            let client: SocketAddr = client.parse().unwrap();
+            let socket = SocketFdInfo {
+                before_protocol: [0; 180],
+                protocol: libc::IPPROTO_TCP,
+                family,
+                before_kind: [0; 68],
+                kind: SOCKINFO_TCP,
+                reserved: 0,
+                foreign_port: i32::from(client.port().to_be()),
+                local_port: i32::from(server.port().to_be()),
+                before_addresses: [0; 24],
+                foreign_address: darwin_address(client.ip()),
+                local_address: darwin_address(server.ip()),
+                before_state: [0; 16],
+                state: TSI_S_ESTABLISHED,
+                remainder: [0; 444],
+            };
+            assert!(socket.matches(server, client), "{family}: exact tuple");
+            let wrong_ip = SocketAddr::new(different_client_ip.parse().unwrap(), client.port());
+            assert!(!socket.matches(server, wrong_ip), "{family}: client IP");
+            let wrong_port = SocketAddr::new(client.ip(), client.port() + 1);
+            assert!(!socket.matches(server, wrong_port), "{family}: client port");
+        }
+    }
+
+    fn darwin_address(ip: IpAddr) -> [u8; 16] {
+        match ip {
+            IpAddr::V4(ip) => {
+                let mut address = [0; 16];
+                address[12..].copy_from_slice(&ip.octets());
+                address
+            }
+            IpAddr::V6(ip) => ip.octets(),
+        }
+    }
+}

@@ -547,4 +547,24 @@ mod macos {
         );
         manager.stop_rio().unwrap();
     }
+
+    #[test]
+    #[ignore = "requires a built isolated standalone Rio executable"]
+    fn retirement_refuses_address_before_dial_while_child_is_live() {
+        let (manager, endpoint) = fixture("127.0.0.1:0");
+        let address = active_address(&manager, &endpoint).unwrap();
+
+        manager.begin_retirement();
+        assert_eq!(endpoint, ForegroundEndpoint::Listening(address));
+        {
+            let mut process = manager.rio_process.lock().unwrap();
+            let child = &mut process.as_mut().unwrap().child;
+            assert!(child.try_wait().unwrap().is_none());
+        }
+        assert_eq!(
+            active_address(&manager, &endpoint).unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
+        manager.stop_rio().unwrap();
+    }
 }
