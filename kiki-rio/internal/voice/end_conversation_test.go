@@ -3,8 +3,11 @@ package voice
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"sync/atomic"
 	"testing"
+
+	"github.com/coder/websocket"
 )
 
 func endConversationResponse(id string) object {
@@ -63,7 +66,7 @@ func TestEndConversationCallRequiresOneCompletedEndCall(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var fact providerFact
+			fact := providerFact{response: "reply"}
 			decodeEndConversationTerminal(raw, &fact)
 			if got := fact.kind == factEndConversation; got != tc.valid {
 				t.Fatalf("valid end tool = %t, want %t", got, tc.valid)
@@ -73,6 +76,43 @@ func TestEndConversationCallRequiresOneCompletedEndCall(t *testing.T) {
 			}
 			if tc.name == "assistant audio and End" && fact.part != (assistantPart{"assistant-reply", 0}) {
 				t.Fatalf("mixed terminal lost its audio part: %v", fact.part)
+			}
+		})
+	}
+}
+
+type ambiguousEndTerminal struct {
+	name string
+	raw  []byte
+}
+
+func ambiguousEndTerminals(t *testing.T, responseID string) []ambiguousEndTerminal {
+	t.Helper()
+	end := endConversationResponse(responseID)["response"].(object)
+	response, err := json.Marshal(end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedItem := endConversationWithAudio(responseID)
+	items := sharedItem["response"].(object)["output"].([]object)
+	items[1]["id"] = items[0]["id"]
+	collision, err := json.Marshal(sharedItem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []ambiguousEndTerminal{
+		{"repeated response member", []byte(fmt.Sprintf(`{"type":"response.done","response":%s,"response":%s}`, response, response))},
+		{"repeated response identifier", []byte(fmt.Sprintf(`{"type":"response.done","response":{"ID":%q,%s}`, responseID, response[1:]))},
+		{"shared call and audio item identifier", collision},
+	}
+}
+
+func TestVoiceEndIgnoresAmbiguousTerminalIdentity(t *testing.T) {
+	for _, tc := range ambiguousEndTerminals(t, "reply") {
+		t.Run(tc.name, func(t *testing.T) {
+			fact := providerFact{response: "reply"}
+			if !decodeEndConversationTerminal(tc.raw, &fact) || fact.kind != 0 || fact.part.item != "" {
+				t.Fatalf("ambiguous terminal produced an End or history fact: %+v", fact)
 			}
 		})
 	}
@@ -132,6 +172,14 @@ func testPersonalSetupVoiceEnd(t *testing.T, streamedAudio bool, terminal func(s
 	oldToken := sendTX4(first, 4)
 	f.provider(responseCreated("first", oldToken))
 	p.reply(5)
+	if streamedAudio {
+		for _, ambiguous := range ambiguousEndTerminals(t, "first") {
+			if err := f.wire.Write(f.ctx, websocket.MessageText, ambiguous.raw); err != nil {
+				t.Fatalf("%s: %v", ambiguous.name, err)
+			}
+		}
+		f.wsBarrier()
+	}
 	heartbeat(p)
 	readStreamedAudio := func(op any, response string) any {
 		t.Helper()
