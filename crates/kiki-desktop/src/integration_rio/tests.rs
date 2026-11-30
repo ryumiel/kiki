@@ -86,6 +86,24 @@ async fn stop_requires_a_matching_receipt_followed_by_eof() {
     }
 }
 
+#[tokio::test]
+async fn openai_general_ready_status_is_accepted() {
+    let (client, server) = duplex(1024);
+    let peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        assert_eq!(
+            read_json(&mut server).await,
+            json!({"type":"status","version":1})
+        );
+        send_json(&mut server, ready_status("openai")).await;
+    });
+    let (ready, _) = wire::inspect(&mut BufReader::new(client)).await.unwrap();
+    let ready = ready.unwrap();
+    assert_eq!(ready.instance, INSTANCE);
+    assert_eq!(ready.address, "127.0.0.1:58971");
+    peer.await.unwrap();
+}
+
 async fn read_json(stream: &mut BufReader<DuplexStream>) -> Value {
     let mut line = String::new();
     stream.read_line(&mut line).await.unwrap();
@@ -102,17 +120,17 @@ async fn send_preview(stream: &mut BufReader<DuplexStream>) {
         read_json(stream).await,
         json!({"type":"status","version":1})
     );
-    send_json(
-        stream,
-        json!({
-            "type":"status", "version":1, "instance":INSTANCE, "state":"ready",
-            "address":"127.0.0.1:58971", "listen":"127.0.0.1:0",
-            "provider":"deterministic", "roster":"standalone", "revision":REVISION,
-            "clients":[{"id":"client-1","label":"Fixture"}],
-            "impact":"Stopping Rio ends the conversation for everyone."
-        }),
-    )
-    .await;
+    send_json(stream, ready_status("deterministic")).await;
+}
+
+fn ready_status(provider: &str) -> Value {
+    json!({
+        "type":"status", "version":1, "instance":INSTANCE, "state":"ready",
+        "address":"127.0.0.1:58971", "listen":"127.0.0.1:0",
+        "provider":provider, "roster":"standalone", "revision":REVISION,
+        "clients":[{"id":"client-1","label":"Fixture"}],
+        "impact":"Stopping Rio ends the conversation for everyone."
+    })
 }
 
 #[tokio::test]

@@ -82,8 +82,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if *pairingProfile != "" && *provider != "deterministic" {
 		return errors.New("protected pairing requires managed deterministic Rio")
 	}
-	if command != "" && *provider != "deterministic" {
-		return errors.New("managed Rio lifecycle supports the deterministic provider")
+	if command != "" && (*provider == "grok" || *dcs || *mode != "general") {
+		return errors.New("managed Rio supports deterministic and OpenAI General")
 	}
 	if *dcs {
 		route, err = voice.NewDCSRoute(lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"), lookup("KIKI_IPC_TOKEN"))
@@ -91,7 +91,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return err
 		}
 	}
-	if *provider == "deterministic" {
+	if command != "" || *provider == "deterministic" {
 		listenExplicit := false
 		flags.Visit(func(f *flag.Flag) { listenExplicit = listenExplicit || f.Name == "listen" })
 		config := lifecycle.Config{Listen: *address, Provider: *provider, ListenExplicit: listenExplicit, PairingProfile: *pairingProfile}
@@ -239,6 +239,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		if errors.Is(err, lifecycle.ErrEnclosingJob) {
 			os.Exit(lifecycle.EnclosingJobExitCode)
+		}
+		if len(os.Args) > 1 && os.Args[1] == "_serve" && errors.Is(err, lifecycle.ErrOpenAICredential) {
+			os.Exit(lifecycle.OpenAICredentialExitCode)
 		}
 		os.Exit(1)
 	}
