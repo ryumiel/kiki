@@ -58,6 +58,20 @@ private struct SessionFacts: Equatable {
     var inputChannels: Int
     var outputChannels: Int
     var inputAvailable: Bool
+    // Re-activating the unchanged VoiceChat category can publish the built-in
+    // mic route before AVAudioSession reports its input channel count.
+    // The later graph setup independently validates the actual media format.
+    func matchesReactivatedInput(from initial: SessionFacts, prepared: SessionFacts) -> Bool {
+        initial.configuration == .desired && initial.route.inputs.isEmpty &&
+            configuration == .desired && prepared.configuration == .desired &&
+            inputAvailable && prepared.inputAvailable && inputChannels > 0 && prepared.inputChannels == 0 &&
+            sampleRate.isFinite && sampleRate > 0 && sampleRate == prepared.sampleRate &&
+            outputChannels > 0 && outputChannels == prepared.outputChannels &&
+            !route.outputs.isEmpty && route.outputs == prepared.route.outputs &&
+            route.outputs.allSatisfy { !$0.uid.isEmpty && !$0.type.isEmpty && $0.channels > 0 } &&
+            route.inputs.count == 1 && route.inputs[0].type == AVAudioSession.Port.builtInMic.rawValue &&
+            route.hasSameInputHardware(as: prepared.route)
+    }
     // This predicate applies only inside the owned VPIO setter, never after
     // admission. Only raw INPUT channels may change; processed IO is separately
     // checked by VoiceGraph and remains the converter's input format.
@@ -773,10 +787,11 @@ private final class DeviceOwner {
            var setup = initialSetupRoute, setup.generation == generation,
            route.reason == AVAudioSession.RouteChangeReason.categoryChange.rawValue,
            route.previous == setup.initial.route, route.current.configuration == .desired {
-            if let prepared = setup.prepared, route.current == prepared {
+            if let prepared = setup.prepared,
+               route.current == prepared || route.current.matchesReactivatedInput(from: setup.initial, prepared: prepared) {
                 initialSetupRoute = nil // Exactly one expected delayed setup event.
                 lock.unlock()
-                preparationLog("phase=initial_setup_route_consumed", since: began)
+                preparationLog("phase=initial_setup_route_consumed activation_input_shape_changed=\(route.current != prepared)", since: began)
                 return
             } else if setup.prepared == nil && setup.pending == nil {
                 // Configuration is still in flight. Only the final preparation
@@ -800,6 +815,9 @@ private final class DeviceOwner {
             if let preparation, let route {
                 let preparedMatch = preparation.prepared.map { $0 == route.current }.map(String.init) ?? "unavailable"
                 context += " initial_previous_equal=\(route.previous == preparation.initial.route) initial_prepared_match=\(preparedMatch)"
+                if let prepared = preparation.prepared {
+                    context += " initial_readback_input_hardware_match=\(route.current.route.hasSameInputHardware(as: prepared.route)) initial_readback_output_match=\(route.current.route.outputs == prepared.route.outputs) initial_readback_rate_match=\(route.current.sampleRate == prepared.sampleRate) initial_readback_input_channels=\(route.current.inputChannels) prepared_input_channels=\(prepared.inputChannels) initial_readback_output_channels=\(route.current.outputChannels) prepared_output_channels=\(prepared.outputChannels)"
+                }
             }
             if let initial = vpInitial, let route {
                 context += " vp_previous_equal=\(route.previous == initial.route) vp_current_input_hardware_equal=\(route.current.route.hasSameInputHardware(as: initial.route)) vp_current_output_route_equal=\(route.current.route.outputs == initial.route.outputs)"
@@ -2314,16 +2332,26 @@ func runActivationPreparationRegression() {
     let facts = SessionFacts(route: route, configuration: .desired, sampleRate: 48000,
                              inputChannels: 1, outputChannels: 2, inputAvailable: true)
     let reason = AVAudioSession.RouteChangeReason.categoryChange.rawValue
+    let validSetup = ["delayed", "pending", "pending_pre_active"]
+    let reactivationCases = ["reactivated_input", "reactivated_active_input", "reactivated_other_mic", "reactivated_output", "reactivated_output_channels", "reactivated_rate"]
     let invalid = ["previous", "identity", "configuration", "rate", "channels", "missing", "duplicate", "unknown", "engine", "interruption", "background", "reset", "end", "capture_attempt", "output_attempt", "pending_mismatch", "failed_unavailable"]
     for categoryChange in [false, true] {
-        var initial = facts
-        if categoryChange {
-            initial.configuration = SessionConfiguration(category: AVAudioSession.Category.ambient.rawValue,
-                mode: AVAudioSession.Mode.default.rawValue, options: 0)
-            initial.route = RouteIdentity(inputs: [], outputs: [.init(uid: "test-output", type: "Speaker", channels: 1)])
-            initial.inputChannels = 0; initial.outputChannels = 1; initial.inputAvailable = false
-        }
-        for scenario in ["delayed", "pending", "pending_pre_active"] + invalid {
+        for scenario in validSetup + invalid + reactivationCases {
+            var initial = facts
+            if categoryChange {
+                initial.configuration = SessionConfiguration(category: AVAudioSession.Category.ambient.rawValue,
+                    mode: AVAudioSession.Mode.default.rawValue, options: 0)
+                initial.route = RouteIdentity(inputs: [], outputs: [.init(uid: "test-output", type: "Speaker", channels: 1)])
+                initial.inputChannels = 0; initial.outputChannels = 1; initial.inputAvailable = false
+            } else if reactivationCases.contains(scenario) {
+                initial.route.inputs = []
+                initial.inputChannels = 0
+                initial.inputAvailable = false
+            }
+            var prepared = facts
+            if reactivationCases.contains(scenario) && scenario != "reactivated_active_input" {
+                prepared.inputChannels = 0
+            }
             let media = DeviceOwner(token: 930, rate: 24000, frame: 480, inputCap: 480000, outputCap: 48000, rangeCap: 256)
             precondition(media.armInitialPreparation(initial, generation: 1))
             precondition(media.initialSetupRoute != nil, "owned activation did not arm unchanged-category setup")
@@ -2335,6 +2363,20 @@ func runActivationPreparationRegression() {
             case "configuration": event.current.configuration.mode = AVAudioSession.Mode.default.rawValue
             case "rate": event.current.sampleRate = 44100
             case "channels": event.current.inputChannels += 1
+            case "reactivated_active_input":
+                event.current.inputChannels = 4
+            case "reactivated_other_mic":
+                event.current.inputChannels = 4
+                event.current.route.inputs[0] = .init(uid: "foreign", type: "MicrophoneBuiltIn", channels: 1)
+            case "reactivated_output":
+                event.current.inputChannels = 4
+                event.current.route.outputs[0] = .init(uid: "foreign", type: "Speaker", channels: 2)
+            case "reactivated_output_channels":
+                event.current.inputChannels = 4
+                event.current.outputChannels = 1
+            case "reactivated_rate":
+                event.current.inputChannels = 4
+                event.current.sampleRate = 44100
             case "unknown": event.reason = nil
             case "pending_mismatch": event.current.inputChannels += 1
             case "pending_pre_active": event.current = initial; event.current.configuration = .desired
@@ -2350,9 +2392,9 @@ func runActivationPreparationRegression() {
                 precondition(!media.armInitialPreparation(initial, generation: 1), "failed first preparation was rearmed")
             } else if scenario == "duplicate" || scenario == "pending_mismatch" {
                 if scenario == "duplicate" { media.consumeNotification(AVAudioSession.routeChangeNotification, route: event, began: ProcessInfo.processInfo.systemUptime) }
-                precondition(!media.commitPreparation(facts, generation: 1))
+                precondition(!media.commitPreparation(prepared, generation: 1))
             } else {
-                precondition(media.commitPreparation(facts, generation: 1))
+                precondition(media.commitPreparation(prepared, generation: 1))
                 if scenario == "end" {
                     end(Unmanaged.passUnretained(media).toOpaque())
                     precondition(!media.commitPreparation(facts, generation: 1), "stale preparation revived End authority")
@@ -2375,7 +2417,7 @@ func runActivationPreparationRegression() {
                                               began: ProcessInfo.processInfo.systemUptime)
                 }
             }
-            let valid = ["delayed", "pending", "pending_pre_active"].contains(scenario)
+            let valid = validSetup.contains(scenario) || (!categoryChange && scenario == "reactivated_input")
             precondition((media.ready && !media.fault) == valid, "activation setup mismatch: \(categoryChange)/\(scenario)")
             precondition(media.initialSetupRoute == nil)
             precondition(!media.armInitialPreparation(initial, generation: media.generation), "retired/consumed setup rearmed")
