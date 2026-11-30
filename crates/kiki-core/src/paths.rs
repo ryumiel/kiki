@@ -129,7 +129,37 @@ fn validate_settings_root(root: &Path) -> io::Result<()> {
             "protected settings require an absolute application directory without parent traversal",
         ));
     }
+    #[cfg(windows)]
+    if !has_windows_protected_components(root) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "protected settings require a local Windows drive and valid directory names",
+        ));
+    }
     Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn has_windows_protected_components(root: &Path) -> bool {
+    use std::{os::windows::ffi::OsStrExt, path::Prefix};
+
+    let mut components = root.components();
+    matches!(components.next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+        && matches!(components.next(), Some(Component::RootDir))
+        && components.all(|component| {
+            let Component::Normal(name) = component else {
+                return false;
+            };
+            let units = name.encode_wide();
+            let mut last = None;
+            for unit in units {
+                if matches!(unit, 0 | 47 | 58) {
+                    return false;
+                }
+                last = Some(unit);
+            }
+            last.is_some_and(|unit| !matches!(unit, 32 | 46))
+        })
 }
 
 fn nonempty_path(key: &str) -> Option<PathBuf> {
@@ -358,6 +388,25 @@ mod tests {
             AppPaths::resolve().unwrap_err().kind(),
             std::io::ErrorKind::InvalidInput
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[serial]
+    fn rejects_custom_roots_without_a_local_application_directory() {
+        for root in [
+            r"\fixture",
+            "C:\\",
+            r"\\server\share\fixture",
+            r"C:\fixture.",
+        ] {
+            let _custom = EnvGuard::set("KIKI_DATA_DIR", root);
+            assert_eq!(
+                AppPaths::resolve().unwrap_err().kind(),
+                std::io::ErrorKind::InvalidInput,
+                "{root}"
+            );
+        }
     }
 
     #[test]

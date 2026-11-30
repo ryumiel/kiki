@@ -6,6 +6,7 @@ import {
   type AppPaths,
   loadApiKeyFromEnvFile,
   resolveAppPaths,
+  resolveCustomDataRoot,
 } from "../paths";
 
 describe("AppPaths resolution", () => {
@@ -45,7 +46,7 @@ describe("AppPaths resolution", () => {
     delete process.env.KIKI_DATA_DIR;
     delete process.env.KIKI_DEV;
 
-    process.env.APPDATA = path.join(os.tmpdir(), "app-data");
+    process.env.APPDATA = "C:/fixture-app-data";
     // Mock Windows platform
     const originalPlatform = process.platform;
     Object.defineProperty(process, "platform", { value: "win32" });
@@ -53,7 +54,7 @@ describe("AppPaths resolution", () => {
     const paths = resolveAppPaths();
 
     expect(paths.mode).toBe("installed");
-    expect(paths.root).toBe(path.join(process.env.APPDATA, "Kiki"));
+    expect(paths.root).toBe(path.win32.join(process.env.APPDATA, "Kiki"));
 
     // Restore platform
     Object.defineProperty(process, "platform", { value: originalPlatform });
@@ -66,13 +67,13 @@ describe("AppPaths resolution", () => {
     const originalPlatform = process.platform;
     Object.defineProperty(process, "platform", { value: "linux" });
 
-    const xdgDataHome = path.join(os.tmpdir(), "xdg-data");
+    const xdgDataHome = "/fixture-xdg-data";
     process.env.XDG_DATA_HOME = xdgDataHome;
 
     const paths = resolveAppPaths();
 
     expect(paths.mode).toBe("installed");
-    expect(paths.root).toBe(path.join(xdgDataHome, "kiki"));
+    expect(paths.root).toBe(path.posix.join(xdgDataHome, "kiki"));
 
     Object.defineProperty(process, "platform", { value: originalPlatform });
   });
@@ -85,11 +86,14 @@ describe("AppPaths resolution", () => {
     const originalPlatform = process.platform;
     Object.defineProperty(process, "platform", { value: "linux" });
 
-    const homeDir = process.env.HOME || os.homedir();
+    const homeDir = "/fixture-home";
+    process.env.HOME = homeDir;
     const paths = resolveAppPaths();
 
     expect(paths.mode).toBe("installed");
-    expect(paths.root).toBe(path.join(homeDir, ".local", "share", "kiki"));
+    expect(paths.root).toBe(
+      path.posix.join(homeDir, ".local", "share", "kiki"),
+    );
 
     Object.defineProperty(process, "platform", { value: originalPlatform });
   });
@@ -108,6 +112,43 @@ describe("AppPaths resolution", () => {
   it("rejects custom paths with parent traversal", () => {
     process.env.KIKI_DATA_DIR = `${os.tmpdir()}${path.sep}missing${path.sep}..${path.sep}protected`;
     expect(() => resolveAppPaths()).toThrow(/parent traversal/);
+  });
+
+  it("requires a local Windows drive and an application directory", () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      for (const invalid of [
+        "/fixture",
+        "C:/",
+        "C:fixture",
+        "C:/folder/../fixture",
+        "C:/fixture. ",
+        "//server/share/fixture",
+      ]) {
+        process.env.KIKI_DATA_DIR = invalid;
+        expect(() => resolveCustomDataRoot()).toThrow(/KIKI_DATA_DIR/);
+      }
+      for (const valid of ["C:/fixture", "\\\\?\\C:\\fixture"]) {
+        process.env.KIKI_DATA_DIR = valid;
+        expect(resolveCustomDataRoot()).toBe(valid);
+      }
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform });
+    }
+  });
+
+  it("preserves meaningful Unix spaces and rejects the filesystem root", () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "linux" });
+    try {
+      process.env.KIKI_DATA_DIR = "/";
+      expect(() => resolveCustomDataRoot()).toThrow(/KIKI_DATA_DIR/);
+      process.env.KIKI_DATA_DIR = "/fixture with trailing space ";
+      expect(resolveCustomDataRoot()).toBe("/fixture with trailing space ");
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform });
+    }
   });
 
   it("prepares Grok without creating directories under the protected root", () => {

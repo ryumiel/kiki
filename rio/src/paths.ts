@@ -1,5 +1,4 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import * as dotenv from "dotenv";
 import { createLogger } from "./logging";
@@ -15,20 +14,54 @@ export interface AppPaths {
   mode: "dev" | "installed" | "custom";
 }
 
-export function resolveAppPaths(): AppPaths {
-  const customRoot = process.env.KIKI_DATA_DIR;
-  if (customRoot?.trim()) {
-    const components =
-      process.platform === "win32"
-        ? customRoot.split(/[\\/]/)
-        : customRoot.split("/");
-    if (!path.isAbsolute(customRoot) || components.includes("..")) {
+/** Select the original custom root for settings and Core IPC files. */
+export function resolveCustomDataRoot(): string | undefined {
+  const root = process.env.KIKI_DATA_DIR;
+  if (!root?.trim()) return undefined;
+
+  validateDataRoot(root, "KIKI_DATA_DIR");
+  return root;
+}
+
+function validateDataRoot(root: string, variable: string): void {
+  if (process.platform === "win32") {
+    const localDrive = /^(?:[A-Za-z]:[\\/]|\\\\\?\\[A-Za-z]:\\)/.exec(root);
+    if (!localDrive) {
       throw new Error(
-        "KIKI_DATA_DIR must be an absolute directory without parent traversal",
+        `${variable} must name a directory on an absolute local drive`,
       );
     }
-    return fromRoot(customRoot, "custom");
+    const prefix = localDrive[0];
+    const verbatim = prefix.startsWith("\\\\?\\");
+    const names = root.slice(prefix.length).split(verbatim ? /\\/ : /[\\/]/);
+    const components = names.filter(
+      (part) => part && (verbatim || part !== "."),
+    );
+    if (
+      !components.length ||
+      components.some((part) => /[/:]|[ .]$/.test(part))
+    ) {
+      throw new Error(
+        `${variable} must use valid application directory names without parent traversal`,
+      );
+    }
+  } else {
+    const parts = root.split("/");
+    if (
+      !root.startsWith("/") ||
+      parts.includes("..") ||
+      !parts.some((part) => part && part !== ".")
+    ) {
+      throw new Error(
+        `${variable} must be an absolute application directory without parent traversal`,
+      );
+    }
   }
+}
+
+export function resolveAppPaths(): AppPaths {
+  const customRoot = resolveCustomDataRoot();
+  if (customRoot) return fromRoot(customRoot, "custom");
 
   const npmTask = process.env.npm_lifecycle_event;
   if (
@@ -136,22 +169,30 @@ function findRepoRoot(startDir: string): string | null {
 function getInstalledRoot(): string {
   if (process.platform === "win32") {
     const appData = process.env.APPDATA;
-    if (!appData?.trim() || !path.isAbsolute(appData)) {
+    if (!appData?.trim()) {
       throw new Error(
         "Unable to resolve an absolute Windows app data directory",
       );
     }
-    return path.join(appData, "Kiki");
+    const root = appData + "\\Kiki";
+    validateDataRoot(root, "APPDATA");
+    return path.win32.normalize(root);
   }
 
   const xdgDataHome = process.env.XDG_DATA_HOME;
   if (xdgDataHome?.trim()) {
-    if (!path.isAbsolute(xdgDataHome)) {
-      throw new Error("XDG_DATA_HOME must be an absolute directory");
-    }
-    return path.join(xdgDataHome, "kiki");
+    const root = xdgDataHome + "/kiki";
+    validateDataRoot(root, "XDG_DATA_HOME");
+    return path.posix.normalize(root);
   }
 
-  const home = process.env.HOME || os.homedir();
-  return path.join(home, ".local", "share", "kiki");
+  const home = process.env.HOME;
+  if (!home?.trim()) {
+    throw new Error(
+      "Unable to resolve the Unix app data directory without HOME",
+    );
+  }
+  const root = home + "/.local/share/kiki";
+  validateDataRoot(root, "HOME");
+  return path.posix.normalize(root);
 }

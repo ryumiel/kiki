@@ -498,7 +498,7 @@ the registered default so the runtime always has a parseable snapshot
 # Use default installed location
 # Windows: C:\Users\YourName\AppData\Roaming\Kiki
 # Linux: ~/.local/share/kiki
-cargo run --bin kiki-cli
+kiki-cli config list
 
 # Force development mode for the current checkout
 KIKI_DEV=1 cargo run --bin kiki-cli
