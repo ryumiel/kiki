@@ -666,7 +666,11 @@ fn run_product_with_runtime(
                         | "close_frontend_settings"
                         | "select_local_integration_target"
                 );
-                let denied = (mode == Some(DeploymentMode::LocalRuntime) && client_only)
+                let outside_voice_window = cfg!(windows)
+                    && matches!(command, "client_owned_effect" | "client_start" | "client_ptt")
+                    && invoke.message.webview_ref().label() != "main";
+                let denied = outside_voice_window
+                    || (mode == Some(DeploymentMode::LocalRuntime) && client_only)
                     || (mode != Some(DeploymentMode::LocalRuntime)
                         && !client::command_allowed(
                             command,

@@ -2025,13 +2025,18 @@ impl DeviceMedia {
             .get()
             .copied()
     }
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     pub(crate) fn test_fail_output_cleanup(&mut self) {
         self.output
             .as_ref()
             .expect("test output admitted")
             .route
             .test_fail_remove();
+    }
+    #[cfg(all(test, windows))]
+    pub(crate) fn test_invalidate_output_timing(&self) {
+        let callback = self.output.as_ref().expect("test output admitted").callback();
+        callback.render(&mut [0.0; 2], 0, 1_050_000_000);
     }
     fn validate_new_output(&self, operation: &str, output: &str) -> Result<(), MediaError> {
         self.policy
@@ -2116,7 +2121,12 @@ impl DeviceMedia {
         let actual = session.queue.lock().policy.output.clone();
         let result = session.interrupt(operation, output);
         self.policy.retire_output(&actual);
-        if faulted_before_stop || session.faulted.load(Ordering::Acquire) || result.is_err() {
+        // A timing-only interruption on Windows stopped the output successfully.
+        // Its cursor is unusable, but an admitted capture can continue.
+        let output_timing_only = cfg!(windows) && result == Err(MediaError::Timing);
+        if !output_timing_only
+            && (faulted_before_stop || session.faulted.load(Ordering::Acquire) || result.is_err())
+        {
             self.policy.ready = false;
         }
         if session.cleanup_fault {
@@ -2319,12 +2329,11 @@ mod tests {
         let playback = media.output.as_mut().unwrap();
         deliver_windows_output(playback);
         assert_eq!(playback.poll_estimated(1_040_000_001).unwrap().cursor, 480);
-        let callback = playback.callback();
         media.admit_test(OP, "1", 24_000, 1).unwrap();
-        callback.render(&mut [0.0; 2], 0, 1_050_000_000);
+        media.test_invalidate_output_timing();
         assert_eq!(media.interrupt(OP, "1"), Err(MediaError::Timing));
         assert!(media.output.is_none());
-        assert!(!media.is_ready());
+        assert!(media.is_ready() && media.is_capturing());
     }
     const NEXT_OP: &str = "fedcba9876543210fedcba9876543210";
 

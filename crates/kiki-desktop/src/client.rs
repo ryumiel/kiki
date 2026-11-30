@@ -362,6 +362,7 @@ impl ClientState {
         Ok(snapshot)
     }
 
+    #[cfg(any(not(windows), test))]
     pub fn start(&self) -> Result<ClientSnapshot, DesktopCommandError> {
         let mut s = self.inner.lock();
         if s.restart_required {
@@ -454,6 +455,7 @@ impl ClientState {
         s.ptt_pressed = false;
         s.restart_required = true;
     }
+    #[cfg(any(not(windows), test))]
     pub fn ptt(&self, pressed: bool) -> Result<ClientSnapshot, DesktopCommandError> {
         let mut s = self.inner.lock();
         if s.restart_required
@@ -497,29 +499,30 @@ impl ClientState {
     }
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     async fn dispatch(
-        &self,
+        transport: &ClientTransport,
         command: impl FnOnce(
             tokio::sync::oneshot::Sender<Result<ClientSnapshot, DesktopCommandError>>,
         ) -> Command,
     ) -> Result<ClientSnapshot, DesktopCommandError> {
-        let transport = self
-            .transport
-            .lock()
-            .clone()
-            .ok_or_else(|| denied("client transport unavailable"))?;
         let (send, receive) = tokio::sync::oneshot::channel();
         transport.send(command(send))?;
         receive.await.map_err(|_| denied("client worker stopped"))?
     }
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub async fn start_attached(&self) -> Result<ClientSnapshot, DesktopCommandError> {
-        if self.transport.lock().is_none() {
+        let transport = self.transport.lock().clone();
+        let Some(transport) = transport else {
+            #[cfg(windows)]
+            return Err(denied("Native worker unavailable"));
+            #[cfg(not(windows))]
             return self.start();
-        }
-        if self.snapshot().restart_required {
+        };
+        #[cfg(windows)]
+        ensure_managed_voice(&transport)?;
+        if transport.snapshot().restart_required {
             return Err(denied("restart Kiki before starting a new operation"));
         }
-        self.dispatch(Command::Start).await
+        Self::dispatch(&transport, Command::Start).await
     }
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub async fn end_attached(&self) -> Result<ClientSnapshot, DesktopCommandError> {
@@ -548,13 +551,19 @@ impl ClientState {
     }
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub async fn ptt_attached(&self, pressed: bool) -> Result<ClientSnapshot, DesktopCommandError> {
-        if self.transport.lock().is_none() {
+        let transport = self.transport.lock().clone();
+        let Some(transport) = transport else {
+            #[cfg(windows)]
+            return Err(denied("Native worker unavailable"));
+            #[cfg(not(windows))]
             return self.ptt(pressed);
-        }
-        if self.snapshot().restart_required {
+        };
+        #[cfg(windows)]
+        ensure_managed_voice(&transport)?;
+        if transport.snapshot().restart_required {
             return Err(denied("restart Kiki before using PTT"));
         }
-        self.dispatch(|reply| Command::Ptt(pressed, reply)).await
+        Self::dispatch(&transport, |reply| Command::Ptt(pressed, reply)).await
     }
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub async fn select_attached(
@@ -562,16 +571,16 @@ impl ClientState {
         kind: String,
         name: String,
     ) -> Result<ClientSnapshot, DesktopCommandError> {
-        if self.transport.lock().is_none() {
+        let transport = self.transport.lock().clone();
+        let Some(transport) = transport else {
             return self.select_device(&kind, &name);
-        }
-        if name.len() > 256 || self.snapshot().restart_required {
+        };
+        if name.len() > 256 || transport.snapshot().restart_required {
             return Err(denied(
                 "cannot select device until restart or with a long name",
             ));
         }
-        self.dispatch(|reply| Command::Select(kind, name, reply))
-            .await
+        Self::dispatch(&transport, |reply| Command::Select(kind, name, reply)).await
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
     pub async fn start_attached(&self) -> Result<ClientSnapshot, DesktopCommandError> {
@@ -597,6 +606,11 @@ impl ClientState {
     #[cfg(windows)]
     pub(crate) fn transport_fixture(endpoint: String) -> Self {
         Self::with_inventory(endpoint, vec![], vec![])
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn set_transport_fixture(&self, transport: Arc<ClientTransport>) {
+        *self.transport.lock() = Some(transport);
     }
 
     #[cfg(test)]
@@ -628,6 +642,7 @@ impl ClientState {
     }
 }
 
+#[cfg(any(not(windows), test))]
 fn mode_is_bound(snapshot: &ClientSnapshot) -> bool {
     matches!(
         (snapshot.conversation_mode, snapshot.core_applicable),
@@ -790,10 +805,8 @@ pub(crate) async fn dispatch_owned_effect(
     transport: Option<Arc<ClientTransport>>,
 ) -> Result<serde_json::Value, DesktopCommandError> {
     #[cfg(windows)]
-    if transport.as_ref().is_some_and(|owner| !owner.is_managed()) {
-        return Err(denied(
-            "Native voice controls require a managed Rio attachment",
-        ));
+    if let Some(owner) = &transport {
+        ensure_managed_voice(owner)?;
     }
     match request {
         NativeOwnedEffectRequest::Reserve { effect } => {
@@ -831,6 +844,16 @@ pub(crate) async fn dispatch_owned_effect(
             Ok(serde_json::Value::Null)
         }
     }
+}
+
+#[cfg(windows)]
+fn ensure_managed_voice(transport: &ClientTransport) -> Result<(), DesktopCommandError> {
+    if !transport.is_managed() {
+        return Err(denied(
+            "Native voice controls require a managed Rio attachment",
+        ));
+    }
+    Ok(())
 }
 
 fn parse_owned_effect_request(
@@ -928,6 +951,9 @@ pub(crate) fn command_allowed(command: &str, has_client: bool, role: Application
                 && (cfg!(target_os = "macos")
                     || (cfg!(windows) && role == ApplicationRole::Frontend))
         }
+        "client_start" | "client_ptt" => {
+            has_client && (!cfg!(windows) || role == ApplicationRole::Frontend)
+        }
         "get_bootstrap"
         | "save_deployment_mode"
         | "show_window"
@@ -939,9 +965,7 @@ pub(crate) fn command_allowed(command: &str, has_client: bool, role: Application
         | "unsubscribe_native_state"
         | "get_audio_status"
         | "client_connect"
-        | "client_start"
         | "client_end"
-        | "client_ptt"
         | "client_select_device"
         | "get_frontend_selection"
         | "save_frontend_view"

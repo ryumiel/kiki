@@ -211,7 +211,9 @@ async fn manage(
     if start {
         let ready = cli::start(&binary).await?;
         let state = app.state::<ClientState>().snapshot();
-        if control.active(app) && (state.endpoint != MANAGED_LABEL || !state.service_ready) {
+        if !control.retiring.load(Ordering::Acquire)
+            && should_recover_started_rio(&state.endpoint, state.service_ready)
+        {
             crate::client::connect_target(
                 MANAGED_LABEL.into(),
                 app.clone(),
@@ -233,6 +235,10 @@ async fn manage(
     }
     preview.confirm().await?;
     Ok(Some("The selected local Rio instance stopped.".into()))
+}
+
+fn should_recover_started_rio(endpoint: &str, service_ready: bool) -> bool {
+    endpoint == MANAGED_LABEL && !service_ready
 }
 
 #[cfg(windows)]
@@ -275,4 +281,17 @@ async fn prompt(
     })
     .await
     .map_err(io::Error::other)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starting_rio_leaves_legacy_attachments_alone() {
+        assert!(!should_recover_started_rio("/legacy/rio.sock", true));
+        assert!(!should_recover_started_rio("/legacy/rio.sock", false));
+        assert!(!should_recover_started_rio(MANAGED_LABEL, true));
+        assert!(should_recover_started_rio(MANAGED_LABEL, false));
+    }
 }

@@ -2790,43 +2790,52 @@ impl Worker {
                 upload.count = None;
             }
         } else {
-            let (interrupted, played) = self.interrupt_output().map_err(|()| {
-                self.disconnect("device output interruption failed");
-                unavailable("device output interruption failed")
-            })?;
-            let interruption = match (interrupted, played) {
-                (Some(output_id), Some(played)) => {
-                    json!({"kind":"position_estimated","output_id":output_id,"played_samples":played})
-                }
-                (Some(output_id), None) => {
-                    json!({"kind":"position_unavailable","output_id":output_id})
-                }
-                (None, _) => json!({"kind":"none"}),
-            };
-            self.next_utterance = utterance;
-            self.v3.captured = 0;
-            self.upload = Some(Upload {
-                utterance,
-                frames: VecDeque::new(),
-                count: None,
-                next: 0,
-            });
-            match self.issue(
+            self.issue_v3_press(&operation, utterance)?;
+        }
+        self.held_since = Some(Instant::now());
+        update_snapshot(&self.snapshot, |s| s.ptt_pressed = true);
+        Ok(())
+    }
+
+    fn issue_v3_press(
+        &mut self,
+        operation: &str,
+        utterance: i32,
+    ) -> Result<(), DesktopCommandError> {
+        let (interrupted, played) = self.interrupt_output().map_err(|()| {
+            self.disconnect("device output interruption failed");
+            unavailable("device output interruption failed")
+        })?;
+        let interruption = match (interrupted, played) {
+            (Some(output_id), Some(played)) => {
+                json!({"kind":"position_estimated","output_id":output_id,"played_samples":played})
+            }
+            (Some(output_id), None) => {
+                json!({"kind":"position_unavailable","output_id":output_id})
+            }
+            (None, _) => json!({"kind":"none"}),
+        };
+        self.next_utterance = utterance;
+        self.v3.captured = 0;
+        self.upload = Some(Upload {
+            utterance,
+            frames: VecDeque::new(),
+            count: None,
+            next: 0,
+        });
+        let id = self
+            .issue(
                 "ptt_press",
                 json!({
                     "operation_id":operation,"utterance_id":utterance,"interruption":interruption
                 }),
                 None,
-            ) {
-                Ok(id) => self.press_pending = Some(id),
-                Err(()) => {
-                    self.disconnect("cannot queue utterance admission");
-                    return Err(unavailable("cannot queue utterance admission"));
-                }
-            }
-        }
-        self.held_since = Some(Instant::now());
-        update_snapshot(&self.snapshot, |s| s.ptt_pressed = true);
+            )
+            .map_err(|()| {
+                self.disconnect("cannot queue utterance admission");
+                unavailable("cannot queue utterance admission")
+            })?;
+        self.press_pending = Some(id);
         Ok(())
     }
 
@@ -3649,7 +3658,7 @@ mod managed_windows_tests {
             assert!(worker.media.is_none());
             assert!(worker.writer.is_empty());
             if attach == 0 {
-                assert_owned_reservations(&mut worker, &send, &end).await;
+                assert_voice_admission(&mut worker, &send, &end).await;
             }
             worker.disconnect("Fixture closed Frontend");
             line.clear();
@@ -3667,19 +3676,20 @@ mod managed_windows_tests {
         assert_eq!(replacement.read(&mut [0]).unwrap(), 0);
     }
 
-    async fn assert_owned_reservations(
+    async fn assert_voice_admission(
         worker: &mut Worker,
         send: &mpsc::SyncSender<Command>,
         end: &mpsc::SyncSender<Command>,
     ) {
-        let command = "client_owned_effect";
-        assert!(command_allowed(command, true, ApplicationRole::Frontend));
-        assert!(!command_allowed(command, false, ApplicationRole::Frontend));
-        assert!(!command_allowed(
-            command,
-            true,
-            ApplicationRole::Integration
-        ));
+        for command in ["client_owned_effect", "client_start", "client_ptt"] {
+            assert!(command_allowed(command, true, ApplicationRole::Frontend));
+            assert!(!command_allowed(command, false, ApplicationRole::Frontend));
+            assert!(!command_allowed(
+                command,
+                true,
+                ApplicationRole::Integration
+            ));
+        }
 
         let transport = |managed| {
             Arc::new(ClientTransport {
@@ -3697,6 +3707,28 @@ mod managed_windows_tests {
         };
         let managed = transport(true);
         let raw = transport(false);
+        let state = crate::client::ClientState::transport_fixture(MANAGED_LABEL.into());
+        assert!(state.start_attached().await.is_err());
+        assert!(state.ptt_attached(true).await.is_err());
+        state.set_transport_fixture(raw.clone());
+        assert!(state.start_attached().await.is_err());
+        assert!(state.ptt_attached(true).await.is_err());
+        assert!(worker.rx.try_recv().is_err());
+        state.set_transport_fixture(managed.clone());
+        // Device readiness can reject the command only after the worker receives it.
+        let (start, ()) = tokio::join!(state.start_attached(), async {
+            let command = worker.rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert!(matches!(command, Command::Start(_)));
+            worker.command(command);
+        });
+        assert!(start.is_err());
+        let (ptt, ()) = tokio::join!(state.ptt_attached(true), async {
+            let command = worker.rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert!(matches!(command, Command::Ptt(true, _)));
+            worker.command(command);
+        });
+        assert!(ptt.is_err());
+
         for effect in ["start", "press"] {
             let request = || {
                 serde_json::from_value::<NativeOwnedEffectRequest>(json!({
@@ -3723,6 +3755,66 @@ mod managed_windows_tests {
         assert!(!worker.snapshot.lock().operation_active);
         assert!(worker.media.is_none());
         assert!(worker.writer.is_empty());
+    }
+
+    #[test]
+    fn windows_timing_only_interruption_keeps_ptt_live_through_worker_poll() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        const OP: &str = "0123456789abcdef0123456789abcdef";
+        for cleanup_fails in [false, true] {
+            let (_send, commands) = mpsc::sync_channel(1);
+            let (_end, ends) = mpsc::sync_channel(1);
+            let snapshot =
+                crate::client::ClientState::transport_fixture(MANAGED_LABEL.into()).snapshot();
+            let mut worker = Worker::new(
+                Endpoint::Managed(PathBuf::from("managed fixture")),
+                Arc::new(SnapshotSource::new(snapshot)),
+                commands,
+                ends,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            worker.operation = Some(OP.into());
+            let mut media = DeviceMedia::test_ready();
+            media.begin_output_test(OP, "1", 48_000).unwrap();
+            media.admit_test(OP, "1", 24_000, 1).unwrap();
+            media.test_invalidate_output_timing();
+            if cleanup_fails {
+                media.test_fail_output_cleanup();
+            }
+            worker.media = Some(media);
+            worker.output = Some(Output {
+                id: 1,
+                count: 480,
+                played: 240,
+                done: false,
+                last_report: Instant::now(),
+            });
+            worker.v3.capture_id = 1;
+            worker.pressed = Some(1);
+
+            let press = worker.issue_v3_press(OP, 1);
+            worker.poll_media();
+            if cleanup_fails {
+                assert!(press.is_err());
+                assert!(worker.pressed.is_none());
+                assert!(worker.writer.is_empty());
+                continue;
+            }
+
+            press.unwrap();
+            assert_eq!(worker.pressed, Some(1));
+            assert!(worker.retired_outputs.contains(&1));
+            assert!(worker.media.as_ref().unwrap().is_capturing());
+            assert!(worker.press_pending.is_some() && !worker.v3.discard_pending);
+            assert_eq!(worker.writer.len(), 1);
+            let frame: Value = serde_json::from_slice(&worker.writer[0].bytes).unwrap();
+            assert_eq!(frame["type"], "utterance_start");
+            assert_eq!(
+                frame["interruption"],
+                json!({"kind":"position_unavailable","output_id":1})
+            );
+        }
     }
 }
 
