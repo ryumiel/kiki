@@ -249,6 +249,7 @@ pub(crate) struct DesktopAdapters {
 #[cfg(all(windows, feature = "audio-hardware"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ForegroundSelection {
+    #[cfg(test)]
     Existing,
     OnManagedAbsence,
     Owned,
@@ -256,19 +257,11 @@ pub(crate) enum ForegroundSelection {
 
 #[cfg(all(windows, feature = "audio-hardware"))]
 impl ForegroundSelection {
-    fn for_integration(
-        value: Option<&std::ffi::OsStr>,
-        executable: Option<&std::path::Path>,
-    ) -> Self {
-        match value {
-            Some(value) if value == "v3" => Self::Owned,
-            None if executable
-                .map(ProcessManager::foreground_executable_beside)
-                .is_some_and(|path| path.is_file()) =>
-            {
-                Self::OnManagedAbsence
-            }
-            _ => Self::Existing,
+    fn for_integration(value: Option<&std::ffi::OsStr>) -> Self {
+        if value.is_some_and(|value| value == "v3") {
+            Self::Owned
+        } else {
+            Self::OnManagedAbsence
         }
     }
 }
@@ -302,6 +295,19 @@ impl DirectInputs {
 
     pub(crate) fn selected(&self) -> bool {
         self.uses_owned_foreground() || self.managed.is_some() || self.endpoint.is_some()
+    }
+
+    pub(crate) fn integration_rio_path(
+        &self,
+    ) -> Option<crate::supervisor::process::IntegrationRioPath> {
+        use crate::supervisor::process::IntegrationRioPath;
+        if self.uses_owned_foreground() {
+            Some(IntegrationRioPath::Foreground)
+        } else if self.managed.is_some() {
+            Some(IntegrationRioPath::Managed)
+        } else {
+            None
+        }
     }
 
     pub(crate) fn loopback_endpoint(&self) -> Option<std::net::SocketAddr> {
@@ -1014,30 +1020,24 @@ mod tests {
 
     #[cfg(all(windows, feature = "audio-hardware"))]
     #[tokio::test]
-    async fn bundled_foreground_is_the_default_only_after_confirmed_managed_absence() {
+    async fn integration_selects_foreground_only_after_confirmed_managed_absence() {
         use std::ffi::OsStr;
-        let directory = tempfile::tempdir().unwrap();
-        let integration = directory.path().join("kiki-integration.exe");
 
         assert_eq!(
-            ForegroundSelection::for_integration(None, Some(&integration)),
-            ForegroundSelection::Existing
-        );
-        std::fs::File::create(ProcessManager::foreground_executable_beside(&integration)).unwrap();
-        assert_eq!(
-            ForegroundSelection::for_integration(Some(OsStr::new("v2")), Some(&integration)),
-            ForegroundSelection::Existing
+            ForegroundSelection::for_integration(Some(OsStr::new("v2"))),
+            ForegroundSelection::OnManagedAbsence
         );
         assert_eq!(
-            ForegroundSelection::for_integration(Some(OsStr::new("v3")), None),
+            ForegroundSelection::for_integration(Some(OsStr::new("v3"))),
             ForegroundSelection::Owned
         );
 
-        let preference = ForegroundSelection::for_integration(None, Some(&integration));
+        let preference = ForegroundSelection::for_integration(None);
         assert_eq!(preference, ForegroundSelection::OnManagedAbsence);
         for kind in [
             io::ErrorKind::NotFound,
             io::ErrorKind::PermissionDenied,
+            io::ErrorKind::InvalidData,
             io::ErrorKind::TimedOut,
         ] {
             let inputs = DirectInputs {
@@ -1062,22 +1062,20 @@ mod tests {
     #[cfg(all(windows, feature = "audio-hardware"))]
     #[test]
     #[ignore = "requires a Windows NSIS payload extracted without running the installer"]
-    fn shipped_integration_defaults_to_bundled_rio_with_explicit_v2_available() {
+    fn shipped_integration_defaults_to_bundled_rio_even_with_stale_v2_override() {
         let executable = std::path::PathBuf::from(
             std::env::var_os("KIKI_TEST_WINDOWS_INTEGRATION_EXE")
                 .expect("provide the extracted Windows Integration executable"),
         );
         assert!(executable.is_file());
+        assert!(ProcessManager::foreground_executable_beside(&executable).is_file());
         assert_eq!(
-            ForegroundSelection::for_integration(None, Some(&executable)),
+            ForegroundSelection::for_integration(None),
             ForegroundSelection::OnManagedAbsence
         );
         assert_eq!(
-            ForegroundSelection::for_integration(
-                Some(std::ffi::OsStr::new("v2")),
-                Some(&executable)
-            ),
-            ForegroundSelection::Existing
+            ForegroundSelection::for_integration(Some(std::ffi::OsStr::new("v2"))),
+            ForegroundSelection::OnManagedAbsence
         );
     }
 

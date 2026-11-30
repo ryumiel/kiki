@@ -118,6 +118,13 @@ struct UnixGroup {
     signal_attempted: bool,
 }
 
+#[cfg(all(windows, feature = "audio-hardware"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IntegrationRioPath {
+    Foreground,
+    Managed,
+}
+
 pub struct ProcessManager {
     operation: Mutex<()>,
     retiring: Mutex<bool>,
@@ -139,7 +146,8 @@ pub struct ProcessManager {
     rio_process: Arc<Mutex<Option<ManagedProcess>>>,
     foreground: Mutex<Option<Arc<ForegroundLaunch>>>,
     core_ipc_token: OnceLock<Arc<str>>,
-    foreground_integration: OnceLock<()>,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    integration_rio_path: OnceLock<IntegrationRioPath>,
     rio_state: Arc<Mutex<ProcessState>>,
     managed_capture: OnceLock<Weak<tokio::sync::Mutex<BridgeClient>>>,
     workspace_path: PathBuf,
@@ -239,7 +247,8 @@ impl ProcessManager {
             rio_process: Arc::new(Mutex::new(None)),
             foreground: Mutex::new(None),
             core_ipc_token: OnceLock::new(),
-            foreground_integration: OnceLock::new(),
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            integration_rio_path: OnceLock::new(),
             rio_state: Arc::new(Mutex::new(ProcessState::Stopped)),
             managed_capture: OnceLock::new(),
             workspace_path,
@@ -378,6 +387,8 @@ impl ProcessManager {
         &self,
         preferences: &RioPreferences,
     ) -> Result<(), RuntimeError> {
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        self.require_supervised_integration_rio()?;
         self.stop_owned_child(Instant::now() + STOP_WAIT)?;
         self.start_integration_rio_locked(preferences)
     }
@@ -386,11 +397,14 @@ impl ProcessManager {
         &self,
         preferences: &RioPreferences,
     ) -> Result<(), RuntimeError> {
-        if self.foreground_integration.get().is_some() {
-            self.start_configured_foreground(RioForegroundMode::Dcs, preferences)
-        } else {
-            self.start_rio_locked(Some(preferences))
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        {
+            self.require_supervised_integration_rio()?;
+            if self.integration_rio_path.get() == Some(&IntegrationRioPath::Foreground) {
+                return self.start_configured_foreground(RioForegroundMode::Dcs, preferences);
+            }
         }
+        self.start_rio_locked(Some(preferences))
     }
 
     fn start_rio_locked(&self, preferences: Option<&RioPreferences>) -> Result<(), RuntimeError> {
@@ -479,8 +493,21 @@ impl ProcessManager {
     }
 
     #[cfg(all(windows, feature = "audio-hardware"))]
-    pub(crate) fn select_foreground_integration(&self) {
-        let _ = self.foreground_integration.set(());
+    pub(crate) fn select_integration_rio_path(&self, path: IntegrationRioPath) {
+        let _ = self.integration_rio_path.set(path);
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    fn require_supervised_integration_rio(&self) -> Result<(), ProcessError> {
+        if self.integration_rio_path.get() == Some(&IntegrationRioPath::Managed) {
+            return Err(ProcessError::ProcessSpawn {
+                source: std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "Use the managed Rio service controls for this Integration session",
+                ),
+            });
+        }
+        Ok(())
     }
 
     pub fn start_foreground_rio(

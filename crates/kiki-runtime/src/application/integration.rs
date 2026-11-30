@@ -252,15 +252,11 @@ impl IntegrationHost {
             + 'static,
     {
         let preference = std::env::var_os("KIKI_RIO_SUPERVISOR");
-        let executable = std::env::current_exe().ok();
         self.start_inner(
             sink,
             bus,
             Some(super::DirectInputs {
-                foreground: super::ForegroundSelection::for_integration(
-                    preference.as_deref(),
-                    executable.as_deref(),
-                ),
+                foreground: super::ForegroundSelection::for_integration(preference.as_deref()),
                 endpoint: None,
                 managed: Some(Arc::new(move || Box::pin(connect()))),
                 #[cfg(test)]
@@ -444,6 +440,9 @@ mod voice_lifecycle_tests;
 pub(crate) mod windows_tests {
     use super::*;
     use kiki_core::paths::AppMode;
+
+    #[cfg(feature = "audio-hardware")]
+    mod bundled_rio_startup;
 
     #[cfg(feature = "audio-hardware")]
     pub(super) async fn direct_runtime_host() -> (tempfile::TempDir, IntegrationHost) {

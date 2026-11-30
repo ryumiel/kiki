@@ -1103,12 +1103,12 @@ impl RuntimeWiring {
             services.process_manager.set_core_ipc_token(token);
         }
         #[cfg(all(windows, feature = "audio-hardware"))]
-        if resources
+        if let Some(path) = resources
             .direct_inputs
             .as_ref()
-            .is_some_and(|inputs| inputs.uses_owned_foreground())
+            .and_then(crate::application::DirectInputs::integration_rio_path)
         {
-            services.process_manager.select_foreground_integration();
+            services.process_manager.select_integration_rio_path(path);
         }
 
         // ── Stage SPEECH_PIPELINE — Speech Recognition Pipeline ─────
