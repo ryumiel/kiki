@@ -51,6 +51,11 @@ export function installSettingsHostScenario() {
   let visibilityRevision = 0;
   let target = "target-A";
   let sessionSerial = 0;
+  let frontendPresentation: string | undefined;
+  let savedPrompts: unknown = {
+    general: { user_profile: "", ai_persona: "" },
+    dcs: { user_profile: "", ai_persona: "" },
+  };
   const acquired = (status: LeaseStatus) =>
     ({
       result: "lease",
@@ -314,8 +319,11 @@ export function installSettingsHostScenario() {
           };
         case "get_frontend_selection":
           return { last_view: host === "frontend" ? "native" : "observation" };
-        case "save_frontend_view":
         case "close_frontend_settings":
+          if (args.session === frontendPresentation)
+            frontendPresentation = undefined;
+          return;
+        case "save_frontend_view":
         case "stop_frontend_dcs":
         case "unsubscribe_native_state":
           return;
@@ -328,7 +336,22 @@ export function installSettingsHostScenario() {
         case "get_settings_presentation_visibility":
           return { visible: true, revision: visibilityRevision };
         case "open_frontend_settings":
-          return `${target}-presentation-${args.viewGeneration}`;
+          frontendPresentation = `${target}-presentation-${args.viewGeneration}`;
+          return frontendPresentation;
+        case "conversation_prompt_settings": {
+          const { session } = args;
+          if (
+            typeof session !== "string" ||
+            (host === "integration"
+              ? !sessions.has(session)
+              : session !== frontendPresentation)
+          ) {
+            throw new Error("Unknown scenario prompt settings session");
+          }
+          if (args.update !== undefined)
+            savedPrompts = structuredClone(args.update);
+          return savedPrompts;
+        }
         case "open_settings_session": {
           if (host !== "integration")
             throw new Error("Integration settings are unavailable");

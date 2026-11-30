@@ -17,6 +17,7 @@ import { GlobalStatusBar } from "./components/layout/GlobalStatusBar";
 import { MainLayout } from "./components/layout/MainLayout";
 import { Sidebar } from "./components/layout/Sidebar";
 import { StateViewerModal } from "./components/StateViewerModal";
+import { ConversationPromptSettings } from "./components/settings/ConversationPromptSettings";
 import {
   createProviderApplyStore,
   SettingsNavigation,
@@ -377,6 +378,20 @@ function LocalIntegrationSelection() {
   );
 }
 
+function WindowsFrontendPromptSettings() {
+  const { view } = useSettingsSession(true, true);
+  if (view?.presentation) {
+    return (
+      <ConversationPromptSettings
+        key={view.presentation}
+        session={view.presentation}
+      />
+    );
+  }
+  if (view?.error) return <p role="status">{view.error}</p>;
+  return null;
+}
+
 function NativeConversation({
   bootstrap,
   onBootstrap,
@@ -551,8 +566,12 @@ function App({
         />
       )}
       unavailableSettings={
-        clientMode && !appleClient && !(windowsClient && fixedFrontend) ? (
-          <DeploymentSettings bootstrap={bootstrap} onChange={setBootstrap} />
+        clientMode && !appleClient ? (
+          windowsClient && fixedFrontend ? (
+            <WindowsFrontendPromptSettings />
+          ) : (
+            <DeploymentSettings bootstrap={bootstrap} onChange={setBootstrap} />
+          )
         ) : undefined
       }
       runtimeTools={

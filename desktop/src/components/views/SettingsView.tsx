@@ -64,13 +64,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <DeploymentSettings bootstrap={bootstrap} onChange={onBootstrap} />
       )}
       {view?.adapter && <IntegrationSettingsHost adapter={view.adapter} />}
-      {view?.presentation &&
-        (!settings || settings.section === "AI provider") && (
+      {view?.presentation && (
+        <div hidden={!!settings && settings.section !== "AI provider"}>
           <ConversationPromptSettings
             key={view.presentation}
             session={view.presentation}
           />
-        )}
+        </div>
+      )}
       {view?.error && <p role="status">{view.error}</p>}
       {(!settings || settings.section === "Services & startup") && (
         <button

@@ -1,5 +1,5 @@
 use kiki_core::{
-    configuration_storage::ExclusiveConfigurationRoot,
+    configuration_storage::{ExclusiveConfigurationRoot, FrontendPreferenceStorage, StorageError},
     conversation_prompts::ConversationPrompts,
     frontend_preferences::{decode, Preferences, View},
     paths::AppPaths,
@@ -138,8 +138,16 @@ impl FrontendPreferences {
         )
     }
 
+    fn read_preference_bytes(paths: &AppPaths) -> Result<Option<Vec<u8>>, StorageError> {
+        ExclusiveConfigurationRoot::read_frontend_preferences(&paths.root)
+    }
+
+    fn storage(&self) -> Result<FrontendPreferenceStorage, StorageError> {
+        ExclusiveConfigurationRoot::frontend_preferences(&self.paths.root)
+    }
+
     fn read_preferences(paths: &AppPaths) -> Option<Preferences> {
-        let bytes = ExclusiveConfigurationRoot::read_frontend_preferences(&paths.root).ok()??;
+        let bytes = Self::read_preference_bytes(paths).ok()??;
         decode(Some(&bytes)).ok()
     }
 
@@ -164,7 +172,7 @@ impl FrontendPreferences {
         if matches!(view, View::Observation) {
             current.settings_session = None;
         }
-        let storage = ExclusiveConfigurationRoot::frontend_preferences(&self.paths.root)
+        let storage = self.storage()
             .map_err(|_| "Frontend preferences could not be saved")?;
         let bytes = storage
             .read()
@@ -187,7 +195,7 @@ impl FrontendPreferences {
     ) -> Result<(), &'static str> {
         let _current = self.current.lock();
         let unavailable = "Frontend preferences could not be saved";
-        let storage = ExclusiveConfigurationRoot::frontend_preferences(&self.paths.root)
+        let storage = self.storage()
             .map_err(|_| unavailable)?;
         let bytes = storage.read().map_err(|_| unavailable)?;
         let mut preferences = decode(bytes.as_deref())?;
@@ -205,8 +213,7 @@ impl FrontendPreferences {
     }
 
     fn read_conversation_prompts(paths: &AppPaths) -> Result<ConversationPrompts, &'static str> {
-        let bytes = ExclusiveConfigurationRoot::read_frontend_preferences(&paths.root)
-            .map_err(|_| "Could not read prompts")?;
+        let bytes = Self::read_preference_bytes(paths).map_err(|_| "Could not read prompts")?;
         let prompts = decode(bytes.as_deref())?.conversation_prompts;
         prompts.validate()?;
         Ok(prompts)
@@ -241,7 +248,7 @@ impl FrontendPreferences {
 
         prompts.validate()?;
         let unavailable = "Could not save prompts";
-        let storage = ExclusiveConfigurationRoot::frontend_preferences(&self.paths.root)
+        let storage = self.storage()
             .map_err(|_| unavailable)?;
         let bytes = storage.read().map_err(|_| unavailable)?;
         let mut preferences = decode(bytes.as_deref())?;
@@ -310,7 +317,7 @@ impl FrontendPreferences {
         let target = kiki_runtime::application::integration::local_target(&self.paths)
             .map_err(|_| "Local Integration target is unavailable")?;
         let unavailable = |_| "Local Integration target is unavailable";
-        let storage = ExclusiveConfigurationRoot::frontend_preferences(&self.paths.root)
+        let storage = self.storage()
             .map_err(unavailable)?;
         let bytes = storage.read().map_err(unavailable)?;
         let mut preferences = decode(bytes.as_deref())?;
