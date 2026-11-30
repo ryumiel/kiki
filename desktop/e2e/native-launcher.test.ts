@@ -1,18 +1,18 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, openSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
-const children: ChildProcess[] = [];
+const children: { child: ChildProcess; exited: Promise<number | null> }[] = [];
 const directories: string[] = [];
 afterEach(async () => {
-  for (const child of children.splice(0))
-    if (child.exitCode === null) {
+  for (const { child, exited } of children.splice(0)) {
+    if (child.pid && child.exitCode === null && child.signalCode === null)
       child.kill();
-      await new Promise((resolve) => child.once("exit", resolve));
-    }
+    await exited;
+  }
   await Promise.all(
     directories.splice(0).map((path) =>
       rm(path, {
@@ -25,7 +25,11 @@ afterEach(async () => {
   );
 });
 async function controller(
-  options: { missing?: boolean; initializerExit?: number } = {},
+  options: {
+    missing?: boolean;
+    initializerExit?: number;
+    frontendExitBeforeMarker?: number;
+  } = {},
 ) {
   const directory = await mkdtemp(
     join(
@@ -38,6 +42,7 @@ async function controller(
   const marker = join(directory, "started.json");
   const frontend = join(directory, "fake-vite.cjs");
   const frontendMarker = join(directory, "frontend.started");
+  const stderrPath = join(directory, "launcher.stderr");
   const initializerScript = join(directory, "initializer.cjs");
   const initializerMarker = join(directory, "initializer.json");
   const dataRoot = join(directory, "data");
@@ -47,7 +52,18 @@ async function controller(
   );
   await writeFile(
     frontend,
-    'const fs=require("node:fs");fs.writeFileSync(process.env.FRONTEND_MARKER,"started");const timer=setInterval(()=>{if(fs.existsSync(process.env.GATE_MARKER))process.exit(0)},10);setTimeout(()=>process.exit(1),2000);',
+    `
+const fs = require("node:fs");
+console.error("Fake Frontend started (pid=%d)", process.pid);
+process.on("exit", (code) => console.error("Fake Frontend exited (code=%d)", code));
+const earlyExit = ${JSON.stringify(options.frontendExitBeforeMarker ?? null)};
+if (earlyExit !== null) process.exit(earlyExit);
+fs.writeFileSync(process.env.FRONTEND_MARKER, "started");
+setInterval(() => {
+  if (fs.existsSync(process.env.GATE_MARKER)) process.exit(0);
+}, 10);
+setTimeout(() => process.exit(1), 2000);
+`,
   );
   await writeFile(
     cli,
@@ -56,43 +72,88 @@ async function controller(
   const config = JSON.stringify({
     build: { devUrl: "http://127.0.0.1:32123" },
   });
-  const child = spawn(
-    process.execPath,
-    [
-      resolve("e2e/native-launcher.mjs"),
-      cli,
-      config,
-      frontend,
-      directory,
-      options.missing
-        ? join(directory, "missing-initializer")
-        : process.execPath,
-      initializerScript,
-    ],
-    {
-      stdio: ["ignore", "ignore", "pipe", "ipc"],
-      env: {
-        ...process.env,
-        KIKI_DATA_DIR: dataRoot,
-        INIT_MARKER: initializerMarker,
-        INIT_EXIT: String(options.initializerExit ?? 0),
-        GATE_MARKER: marker,
-        FRONTEND_MARKER: frontendMarker,
-        KIKI_E2E_FRONTEND_PORT: "32123",
+  // Both processes inherit this file, so a failure can read stderr without
+  // waiting for a surviving process to close an inherited pipe.
+  const stderrFile = openSync(stderrPath, "wx");
+  let child: ChildProcess;
+  try {
+    child = spawn(
+      process.execPath,
+      [
+        resolve("e2e/native-launcher.mjs"),
+        cli,
+        config,
+        frontend,
+        directory,
+        options.missing
+          ? join(directory, "missing-initializer")
+          : process.execPath,
+        initializerScript,
+      ],
+      {
+        stdio: ["ignore", "ignore", stderrFile, "ipc"],
+        env: {
+          ...process.env,
+          KIKI_DATA_DIR: dataRoot,
+          INIT_MARKER: initializerMarker,
+          INIT_EXIT: String(options.initializerExit ?? 0),
+          GATE_MARKER: marker,
+          FRONTEND_MARKER: frontendMarker,
+          KIKI_E2E_FRONTEND_PORT: "32123",
+        },
+        windowsHide: true,
+        detached: true,
       },
-      windowsHide: true,
-      detached: true,
-    },
-  );
-  children.push(child);
-  const exited = new Promise<number | null>((resolve, reject) => {
+    );
+  } finally {
+    closeSync(stderrFile);
+  }
+  let childError: Error | undefined;
+  const exited = new Promise<number | null>((resolve) => {
     child.once("exit", resolve);
-    child.once("error", reject);
+    child.on("error", (error) => {
+      childError = error;
+      if (child.pid === undefined) resolve(null);
+    });
   });
-  await new Promise<void>((resolve, reject) => {
-    child.once("message", () => resolve());
-    child.once("error", reject);
+  children.push({ child, exited });
+  let launcherReady = false;
+  child.on("message", (message) => {
+    if (message && typeof message === "object" && "type" in message)
+      launcherReady ||= message.type === "ready";
   });
+
+  async function waitForReady(description: string, isReady: () => boolean) {
+    const result = await vi
+      .waitUntil(() => {
+        if (isReady()) return "ready";
+        if (childError || child.exitCode !== null || child.signalCode !== null)
+          return "stopped";
+      })
+      .catch(() => "deadline");
+    if (result === "ready") return;
+
+    let state = "running";
+    if (child.exitCode !== null || child.signalCode !== null) state = "exited";
+    else if (childError && child.pid === undefined) state = "spawn failed";
+
+    const stderr = await readFile(stderrPath, "utf8").then(
+      (output) => output.trim() || "(empty)",
+      (error) => `(could not read stderr: ${String(error)})`,
+    );
+    const reason =
+      result === "deadline"
+        ? "readiness deadline expired"
+        : "stopped waiting early";
+    const error = childError ? `\nLauncher error: ${childError.message}` : "";
+    throw new Error(
+      `Waiting for ${description}: ${reason}. ` +
+        `Launcher ${state} (pid=${child.pid ?? "none"}, code=${child.exitCode}, signal=${child.signalCode}, ready=${launcherReady}).` +
+        `${error}\nCaptured stderr:\n${stderr}`,
+    );
+  }
+
+  await waitForReady("launcher IPC ready message", () => launcherReady);
   return {
     child,
     exited,
@@ -101,6 +162,12 @@ async function controller(
     frontendMarker,
     initializerMarker,
     dataRoot,
+    async startFrontend() {
+      child.send({ type: "start-frontend" });
+      await waitForReady(`frontend marker ${frontendMarker}`, () =>
+        existsSync(frontendMarker),
+      );
+    },
   };
 }
 it("cannot create an application child before ownership grant and exits on pre-grant disconnect", async () => {
@@ -116,15 +183,14 @@ it("starts exactly once after grant with selected configuration and environment"
     exited,
     marker,
     config,
-    frontendMarker,
+    startFrontend,
     initializerMarker,
     dataRoot,
   } = await controller();
   child.send({ type: "unrecognized" });
   child.send({ type: "start-application" });
   expect(existsSync(marker)).toBe(false);
-  child.send({ type: "start-frontend" });
-  await vi.waitFor(() => expect(existsSync(frontendMarker)).toBe(true));
+  await startFrontend();
   expect(existsSync(marker)).toBe(false);
   child.send({ type: "start-application" });
   child.send({ type: "start-application" });
@@ -149,10 +215,9 @@ it("starts exactly once after grant with selected configuration and environment"
 });
 
 it("refuses the ordinary launch when identity initialization fails", async () => {
-  const { child, exited, marker, frontendMarker, initializerMarker } =
+  const { child, exited, marker, startFrontend, initializerMarker } =
     await controller({ missing: true });
-  child.send({ type: "start-frontend" });
-  await vi.waitFor(() => expect(existsSync(frontendMarker)).toBe(true));
+  await startFrontend();
   child.send({ type: "start-application" });
   expect(await exited).toBe(1);
   expect(existsSync(marker)).toBe(false);
@@ -160,10 +225,9 @@ it("refuses the ordinary launch when identity initialization fails", async () =>
 });
 
 it("does not start the app after an initializer exits unsuccessfully", async () => {
-  const { child, exited, marker, frontendMarker, initializerMarker, dataRoot } =
+  const { child, exited, marker, startFrontend, initializerMarker, dataRoot } =
     await controller({ initializerExit: 17 });
-  child.send({ type: "start-frontend" });
-  await vi.waitFor(() => expect(existsSync(frontendMarker)).toBe(true));
+  await startFrontend();
   child.send({ type: "start-application" });
   expect(await exited).toBe(1);
   expect(JSON.parse(await readFile(initializerMarker, "utf8"))).toEqual({
@@ -172,4 +236,19 @@ it("does not start the app after an initializer exits unsuccessfully", async () 
     exit: 17,
   });
   expect(existsSync(marker)).toBe(false);
+});
+
+it("reports an early fake Frontend exit before its readiness marker", async () => {
+  const { frontendMarker, startFrontend } = await controller({
+    frontendExitBeforeMarker: 23,
+  });
+
+  const readiness = startFrontend();
+  await expect(readiness).rejects.toThrow(
+    `Waiting for frontend marker ${frontendMarker}: stopped waiting early. Launcher exited`,
+  );
+  await expect(readiness).rejects.toThrow("code=1, signal=null, ready=true");
+  await expect(readiness).rejects.toThrow(/Fake Frontend started \(pid=\d+\)/);
+  await expect(readiness).rejects.toThrow("Fake Frontend exited (code=23)");
+  expect(existsSync(frontendMarker)).toBe(false);
 });
