@@ -119,6 +119,11 @@ impl SnapshotSource {
         }
     }
 
+    #[cfg(target_os = "ios")]
+    pub(crate) fn owns_attachment(&self, id: &str) -> bool {
+        self.0.lock().identity.attachment.as_deref() == Some(id)
+    }
+
     #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn attachment_epoch(&self) -> String {
         self.0.lock().identity.attachment_epoch.clone()
@@ -1038,6 +1043,24 @@ mod tests {
         assert!(check_epoch(&gate.state.lock(), epoch, nonce).is_err());
         assert!(valid_document_id(None).is_err());
         assert!(valid_document_id(Some("A".repeat(32))).is_err());
+    }
+
+    #[cfg(target_os = "ios")]
+    #[test]
+    fn media_action_can_only_use_the_observed_attachment() {
+        let snapshot = ClientState::unavailable("A".into()).snapshot();
+        let old = SnapshotSource::new(snapshot.clone());
+        let successor = SnapshotSource::new(snapshot);
+        old.lock().authorized = true;
+        let old_attachment = old.0.lock().identity.attachment.clone().unwrap();
+        assert!(old.owns_attachment(&old_attachment));
+
+        successor.lock().authorized = true;
+        assert!(!successor.owns_attachment(&old_attachment));
+        old.lock().revoke_attachment();
+        assert!(!old.owns_attachment(&old_attachment));
+        old.lock().authorized = true;
+        assert!(!old.owns_attachment(&old_attachment));
     }
 
     #[test]

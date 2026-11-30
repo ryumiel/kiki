@@ -967,6 +967,7 @@ pub async fn client_pair_protected_rio(
 #[cfg(target_os = "ios")]
 #[tauri::command]
 pub async fn client_enable_audio(
+    attachment_id: String,
     window: tauri::WebviewWindow,
     state: State<'_, ClientState>,
 ) -> Result<ClientSnapshot, DesktopCommandError> {
@@ -978,7 +979,10 @@ pub async fn client_enable_audio(
         .lock()
         .clone()
         .ok_or_else(|| denied("client transport unavailable"))?;
-    ClientState::dispatch(&transport, Command::EnableAudio).await
+    ClientState::dispatch(&transport, |reply| {
+        Command::EnableAudio(attachment_id, reply)
+    })
+    .await
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]

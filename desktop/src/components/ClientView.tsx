@@ -492,6 +492,7 @@ export function ClientView({
     }
   }
   const destination = endpoint ?? client?.endpoint ?? "";
+  const audioAttachment = envelope?.identity.rio_attachment_id;
   const canEnableAudio =
     ios &&
     attachedV3.current &&
@@ -499,6 +500,7 @@ export function ClientView({
     !connecting &&
     client?.authorized &&
     client.service_ready &&
+    audioAttachment != null &&
     !(client.input_ready && client.output_ready);
   return (
     <ConversationView
@@ -532,7 +534,9 @@ export function ClientView({
           : undefined
       }
       onEnableAudio={
-        canEnableAudio ? () => void run(enableClientAudio) : undefined
+        canEnableAudio
+          ? () => void run(() => enableClientAudio(audioAttachment))
+          : undefined
       }
       onEndpointChange={setEndpoint}
       onConnect={() => {

@@ -149,7 +149,7 @@ pub(crate) enum Command {
     ScopedRelease(Reply),
     Select(String, String, Reply),
     #[cfg(target_os = "ios")]
-    EnableAudio(Reply),
+    EnableAudio(String, Reply),
     #[cfg(all(test, target_os = "macos"))]
     InjectSamples(Vec<f32>),
     #[cfg(all(test, target_os = "macos"))]
@@ -1330,11 +1330,14 @@ impl Worker {
                 let _ = reply.send(Ok(self.snapshot.lock().clone()));
             }
             #[cfg(target_os = "ios")]
-            Command::EnableAudio(reply) => {
+            Command::EnableAudio(attachment, reply) => {
                 if !self.endpoint.is_v3()
                     || !self.hello
                     || !self.v3.status_seen
                     || self.end_in_flight
+                    || self.stopped.load(Ordering::Acquire)
+                    || self.foreground_retired()
+                    || !self.snapshot.owns_attachment(&attachment)
                 {
                     let _ = reply.send(Err(unavailable(
                         "Connect to protected Rio before enabling audio",
@@ -1343,7 +1346,7 @@ impl Worker {
                 }
                 if !self.ready_sent && self.readiness_request.is_none() {
                     if self.media.is_none() {
-                        self.prepare_media();
+                        self.prepare_media(Some(attachment));
                     } else {
                         let _ = self.issue("media_ready", json!({"ready":true}), None);
                     }
@@ -2171,7 +2174,10 @@ impl Worker {
                 });
             }
             if self.prepare_media_on_attach {
-                self.prepare_media();
+                self.prepare_media(
+                    #[cfg(target_os = "ios")]
+                    None,
+                );
             }
         } else if pending.kind == "media_ready" {
             self.readiness_request = None;
@@ -2374,7 +2380,22 @@ impl Worker {
             let _ = reply.send(response);
         }
     }
-    fn prepare_media(&mut self) {
+    fn prepare_media(&mut self, #[cfg(target_os = "ios")] attachment: Option<String>) {
+        #[cfg(target_os = "ios")]
+        let authority: Option<crate::native_media::PreparationAuthority> =
+            match (self.endpoint.is_v3(), self.foreground, attachment) {
+                (true, Some(foreground), Some(attachment)) => {
+                    let stopped = Arc::clone(&self.stopped);
+                    let snapshot = Arc::clone(&self.snapshot);
+                    Some(Box::new(move || {
+                        !stopped.load(Ordering::Acquire)
+                            && foreground.is_current()
+                            && snapshot.owns_attachment(&attachment)
+                    }))
+                }
+                (true, _, _) => return,
+                (false, _, _) => None,
+            };
         let (input, output) = {
             let s = self.snapshot.lock().clone();
             (s.selected_input, s.selected_output)
@@ -2402,7 +2423,17 @@ impl Worker {
         }
         match (input, output) {
             (Some(input), Some(output)) => {
-                match DeviceMedia::ready(&input, &output).and_then(|mut media| {
+                let prepared = DeviceMedia::ready(
+                    &input,
+                    &output,
+                    #[cfg(target_os = "ios")]
+                    authority,
+                );
+                #[cfg(target_os = "ios")]
+                if self.stopped.load(Ordering::Acquire) || self.foreground_retired() {
+                    return;
+                }
+                match prepared.and_then(|mut media| {
                     if let Some(operation) = self.operation.as_deref() {
                         media.new_operation(operation)?;
                     }

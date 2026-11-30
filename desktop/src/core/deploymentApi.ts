@@ -38,8 +38,8 @@ export const getClientForegroundActivity = () =>
   invokeCommand<string | null>("client_foreground_activity");
 export const pairProtectedRio = (endpoint: string) =>
   invokeCommand<string | null>("client_pair_protected_rio", { endpoint });
-export const enableClientAudio = () =>
-  invokeCommand<ClientSnapshot>("client_enable_audio");
+export const enableClientAudio = (attachmentId: string) =>
+  invokeCommand<ClientSnapshot>("client_enable_audio", { attachmentId });
 
 export const selectLocalIntegrationTarget = (session: string) =>
   invokeCommand<{ selected: boolean; changed: boolean }>(

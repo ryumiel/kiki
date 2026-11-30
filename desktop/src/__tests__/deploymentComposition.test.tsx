@@ -388,9 +388,9 @@ describe("deployment composition", () => {
     );
     fireEvent.click(enable);
     await waitFor(() =>
-      expect(invoke.mock.calls.map(([name]) => name)).toContain(
-        "client_enable_audio",
-      ),
+      expect(invoke).toHaveBeenCalledWith("client_enable_audio", {
+        attachmentId: "attachment",
+      }),
     );
   });
 

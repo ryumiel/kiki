@@ -8,6 +8,9 @@ import OSLog
 @_silgen_name("kiki_ios_media_retired")
 private func signalRetired(_ token: UInt64)
 
+@_silgen_name("kiki_ios_preparation_is_current")
+private func preparationAuthorityIsCurrent(_ token: UInt64) -> Bool
+
 private final class Range {
     let start: UInt64
     let end: UInt64
@@ -875,23 +878,41 @@ private final class DeviceOwner {
         preparationLog("phase=initial_setup_armed category_change_required=\(initial.configuration != .desired)", since: began)
         return true
     }
-    func prepare() {
+    private func mayPrepare(generation expected: UInt64, authorized: () -> Bool) -> Bool {
+        lock.lock()
+        let current = !fault && generation == expected
+        lock.unlock()
+        guard current else { return false }
+        guard authorized() else {
+            retire()
+            return false
+        }
+        return true
+    }
+    #if KIKI_MEDIA_TESTS
+    var reachedPreparationForTest: (() -> Void)?
+    #endif
+    func prepare(authorized: @escaping () -> Bool,
+                 schedule: (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }) {
         let began = ProcessInfo.processInfo.systemUptime
         preparationLog("phase=queued", since: began)
         // Always asynchronous to main: neither Rust nor a callback waits for it.
         lock.lock()
         let preparingGeneration = generation
         lock.unlock()
-        DispatchQueue.main.async { [weak self] in
+        schedule { [weak self] in
             guard let self else { return }
-            self.preparationLog("phase=main_enter active=\(UIApplication.shared.applicationState == .active) permission=\(AVAudioApplication.shared.recordPermission.rawValue)", since: began)
-            self.lock.lock()
-            let current = !self.fault && self.generation == preparingGeneration
-            self.lock.unlock()
-            guard current else {
+            guard self.mayPrepare(generation: preparingGeneration, authorized: authorized) else {
                 self.preparationLog("result=retired_before_prepare", since: began)
                 return
             }
+            #if KIKI_MEDIA_TESTS
+            if let reachedPreparationForTest = self.reachedPreparationForTest {
+                reachedPreparationForTest()
+                return
+            }
+            #endif
+            self.preparationLog("phase=main_enter active=\(UIApplication.shared.applicationState == .active) permission=\(AVAudioApplication.shared.recordPermission.rawValue)", since: began)
             let names: [Notification.Name] = [
                 UIApplication.willResignActiveNotification,
                 UIApplication.didEnterBackgroundNotification,
@@ -927,6 +948,7 @@ private final class DeviceOwner {
             }
             guard AVAudioApplication.shared.recordPermission == .granted else {
                 self.preparationLog("result=permission_unavailable", since: began)
+                guard self.mayPrepare(generation: preparingGeneration, authorized: authorized) else { return }
                 AVAudioApplication.requestRecordPermission { _ in
                     // Permission completion alone grants no device/operation authority.
                 }
@@ -936,18 +958,22 @@ private final class DeviceOwner {
                 let session = AVAudioSession.sharedInstance()
                 let initial = SessionFacts.capture(session)
                 let changesConfiguration = initial.configuration != .desired
-                guard self.armInitialPreparation(initial, generation: preparingGeneration, since: began) else { return }
+                guard self.armInitialPreparation(initial, generation: preparingGeneration, since: began),
+                      self.mayPrepare(generation: preparingGeneration, authorized: authorized) else { return }
                 if changesConfiguration {
                     self.preparationLog("phase=set_category", since: began)
                     try session.setCategory(.playAndRecord, mode: .voiceChat,
                                             options: [.defaultToSpeaker, .allowBluetoothHFP])
                 }
                 self.preparationLog("phase=set_active", since: began)
+                guard self.mayPrepare(generation: preparingGeneration, authorized: authorized),
+                      UIApplication.shared.applicationState == .active else { return }
                 try session.setActive(true)
                 AudioStatusObserver.shared.activated()
                 // All foreign session/route getters precede our lock. Committing
                 // the value snapshot rechecks the lifetime generation under lock.
                 let prepared = SessionFacts.capture(session)
+                guard self.mayPrepare(generation: preparingGeneration, authorized: authorized) else { return }
                 let ready = self.commitPreparation(prepared, generation: preparingGeneration)
                 self.preparationLog("result=session_configured ready=\(ready) input_available=\(prepared.inputAvailable) \(prepared.route.diagnostic("current"))", since: began)
                 self.preparationLog("phase=session_observation stage=prepare \(self.sessionDiagnostic())", since: began)
@@ -1429,11 +1455,11 @@ private func owner(_ handle: UnsafeMutableRawPointer) -> DeviceOwner {
 }
 @_cdecl("kiki_media_create")
 func create(_ token: UInt64, _ rate: UInt32, _ frame: UInt32, _ inputCap: UInt32,
-            _ outputCap: UInt32, _ rangeCap: UInt32) -> UnsafeMutableRawPointer {
+            _ outputCap: UInt32, _ rangeCap: UInt32, _ requireAuthority: Bool) -> UnsafeMutableRawPointer {
     let media = DeviceOwner(token: token, rate: rate, frame: frame, inputCap: inputCap,
                             outputCap: outputCap, rangeCap: rangeCap)
     AudioStatusObserver.shared.attach(media)
-    media.prepare()
+    media.prepare(authorized: { !requireAuthority || preparationAuthorityIsCurrent(token) })
     return Unmanaged.passRetained(media).toOpaque()
 }
 @_cdecl("kiki_media_destroy")
@@ -2327,6 +2353,31 @@ func runRustFinalizationRegression() {
     print("PASS: real Rust finish_output/native C ABI rejects mute-failed normal completion, accepts successful cleanup, preserves interrupted cursor and rejects missing final count, stalled output, invalid evidence and framing; delayed polls retain original completion time; exact capture release/repeated PTT/fresh operation; synthetic IO only")
 }
 #endif
+
+func runPreparationAuthorityRegression() {
+    let media = DeviceOwner(token: 929, rate: 24000, frame: 480, inputCap: 480000,
+                            outputCap: 48000, rangeCap: 256)
+    var foreground = 1
+    let originatingForeground = foreground
+    var queued: (() -> Void)?
+    var preparationCount = 0
+    media.reachedPreparationForTest = { preparationCount += 1 }
+    media.prepare(authorized: { foreground == originatingForeground }, schedule: { queued = $0 })
+    precondition(queued != nil && preparationCount == 0)
+    foreground = 2
+    foreground = 3
+    queued?()
+    precondition(preparationCount == 0 && media.fault && !media.ready && media.observers.isEmpty)
+
+    let successor = DeviceOwner(token: 930, rate: 24000, frame: 480, inputCap: 480000,
+                                outputCap: 48000, rangeCap: 256)
+    let currentForeground = foreground
+    successor.reachedPreparationForTest = { preparationCount += 1 }
+    successor.prepare(authorized: { foreground == currentForeground }, schedule: { queued = $0 })
+    queued?()
+    precondition(preparationCount == 1 && !successor.fault && !successor.ready)
+    print("PASS: queued stale media preparation cannot reach native audio setup after foreground re-entry")
+}
 
 func runActivationPreparationRegression() {
     let route = RouteIdentity(inputs: [.init(uid: "test-input", type: "MicrophoneBuiltIn", channels: 1)],

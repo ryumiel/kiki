@@ -122,7 +122,10 @@ advances only a contiguous prefix of `dataPlayedBack` completions. Native route,
 interruption, foreground and engine loss silence media before signaling urgent
 worker retirement. Permission callbacks can update preparation only; no callback
 can Start or restore a retired operation. Connect/Recover replaces resources and
-attachment explicitly; only the validated endpoint is persisted.
+attachment explicitly; only the validated endpoint is persisted. For protected
+Rio, Enable audio carries the attachment shown when the user clicks. The worker
+checks that attachment and Swift rechecks its foreground authority before
+activating the audio session.
 
 Admitted iOS media shares one lazy Voice Processing engine. Connect starts no
 engine and installs no input tap. Native input mute must be verified before

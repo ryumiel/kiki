@@ -4,6 +4,8 @@ func audioStatusForTest(_ bytes: UnsafePointer<UInt8>, _ length: UInt32) { captu
 #if !KIKI_RUST_FINALIZATION_TESTS
 @_cdecl("kiki_ios_media_retired")
 func retiredSignalForTest(_ token: UInt64) {}
+@_cdecl("kiki_ios_preparation_is_current")
+func preparationAuthorityForTest(_ token: UInt64) -> Bool { false }
 #endif
 @main
 struct MediaTests {
@@ -13,7 +15,8 @@ struct MediaTests {
         #else
         if CommandLine.arguments.dropFirst().first == "rust-finalization" { fatalError("rust-finalization requires the documented Rust-linked test build") }
         #endif
-        if CommandLine.arguments.dropFirst().first == "activation-preparation" { runActivationPreparationRegression() }
+        if CommandLine.arguments.dropFirst().first == "preparation-authority" { runPreparationAuthorityRegression() }
+        else if CommandLine.arguments.dropFirst().first == "activation-preparation" { runActivationPreparationRegression() }
         else if CommandLine.arguments.dropFirst().first == "warm-output-graph" { runWarmOutputGraphRegression() }
         else if CommandLine.arguments.dropFirst().first == "warm-operation-graph" { runWarmOperationGraphRegression() }
         else if CommandLine.arguments.dropFirst().first == "vp-revoked-start" { runRevokedGraphStartRegression() }

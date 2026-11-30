@@ -8,10 +8,41 @@ pub(crate) use crate::media_policy::{FinalAudio, Progress};
 use std::ffi::c_void;
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 static RETIRED_OWNER: AtomicU64 = AtomicU64::new(0);
+pub(crate) type PreparationAuthority = Box<dyn Fn() -> bool + Send + Sync>;
+// Only the selected iOS worker prepares media. The registration is scoped to
+// its readiness wait. Swift carries a value token, never a borrowed Rust pointer.
+static PREPARING: Mutex<Option<(u64, PreparationAuthority)>> = Mutex::new(None);
+
+struct PreparationRegistration(u64);
+
+impl PreparationRegistration {
+    fn new(token: u64, authority: PreparationAuthority) -> Result<Self, MediaError> {
+        let mut preparing = PREPARING.lock().map_err(|_| MediaError::Device)?;
+        if preparing.is_some() {
+            return Err(MediaError::Device);
+        }
+        *preparing = Some((token, authority));
+        Ok(Self(token))
+    }
+}
+
+impl Drop for PreparationRegistration {
+    fn drop(&mut self) {
+        if let Ok(mut preparing) = PREPARING.lock() {
+            if preparing
+                .as_ref()
+                .is_some_and(|(token, _)| *token == self.0)
+            {
+                *preparing = None;
+            }
+        }
+    }
+}
 
 // No borrowed pointer or callback context is retained by Swift.
 extern "C" {
@@ -22,6 +53,7 @@ extern "C" {
         input_cap: u32,
         output_cap: u32,
         ranges: u32,
+        require_authority: bool,
     ) -> *mut c_void;
     fn kiki_media_destroy(owner: *mut c_void);
     fn kiki_media_ready(owner: *mut c_void) -> i32;
@@ -43,6 +75,35 @@ extern "C" {
 #[no_mangle]
 pub extern "C" fn kiki_ios_media_retired(token: u64) {
     RETIRED_OWNER.store(token, Ordering::Release);
+}
+
+#[no_mangle]
+pub extern "C" fn kiki_ios_preparation_is_current(token: u64) -> bool {
+    PREPARING.lock().is_ok_and(|preparing| {
+        preparing
+            .as_ref()
+            .is_some_and(|(owner, check)| *owner == token && check())
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn preparation_authority_rejects_other_owners_and_expires_with_its_wait() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    let stopped = Arc::new(AtomicBool::new(false));
+    let guard = PreparationRegistration::new(27, {
+        let stopped = Arc::clone(&stopped);
+        Box::new(move || !stopped.load(Ordering::Acquire))
+    })
+    .unwrap();
+    assert!(!kiki_ios_preparation_is_current(26));
+    assert!(kiki_ios_preparation_is_current(27));
+    stopped.store(true, Ordering::Release);
+    assert!(!kiki_ios_preparation_is_current(27));
+    drop(guard);
+    stopped.store(false, Ordering::Release);
+    assert!(!kiki_ios_preparation_is_current(27));
 }
 
 pub(crate) fn available_devices(input: bool) -> Vec<String> {
@@ -82,7 +143,11 @@ pub(crate) struct DeviceMedia {
 // and callbacks; synchronous C ABI calls never retain borrowed Rust buffers.
 unsafe impl Send for DeviceMedia {}
 impl DeviceMedia {
-    pub(crate) fn ready(input: &str, output: &str) -> Result<Self, MediaError> {
+    pub(crate) fn ready(
+        input: &str,
+        output: &str,
+        authority: Option<PreparationAuthority>,
+    ) -> Result<Self, MediaError> {
         if input != "ios-input" || output != "ios-output" {
             let _ = writeln!(
                 std::io::stdout(),
@@ -91,6 +156,10 @@ impl DeviceMedia {
             return Err(MediaError::Device);
         }
         let token = NEXT_OWNER.fetch_add(1, Ordering::Relaxed);
+        let mut registration = authority
+            .map(|check| PreparationRegistration::new(token, check))
+            .transpose()?;
+        let requires_authority = registration.is_some();
         let began = Instant::now();
         let _ = writeln!(
             std::io::stdout(),
@@ -106,6 +175,7 @@ impl DeviceMedia {
                 INPUT_CAP as u32,
                 OUTPUT_CAP as u32,
                 RETIRED_CAP as u32,
+                requires_authority,
             )
         };
         if owner.is_null() {
@@ -128,9 +198,14 @@ impl DeviceMedia {
         // Keep this finite and below the worker's two-second retirement wait.
         let deadline = Instant::now() + Duration::from_millis(1500);
         while !media.is_ready() && Instant::now() < deadline {
+            if requires_authority && !kiki_ios_preparation_is_current(token) {
+                drop(registration.take());
+                return Err(MediaError::Device);
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
-        if !media.is_ready() {
+        if !media.is_ready() || (requires_authority && !kiki_ios_preparation_is_current(token)) {
+            drop(registration.take());
             let _ = writeln!(
                 std::io::stdout(),
                 "KIKI_MEDIA_PREPARE token={token} result=readiness_deadline elapsed_ms={}",
