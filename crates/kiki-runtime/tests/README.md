@@ -9,6 +9,36 @@ cargo test -p kiki-runtime ptt::event_loop
 cargo check -p kiki-runtime --no-default-features
 ```
 
+## Guarded Windows Integration Voice Lifecycle
+
+The guarded fixtures start and retire real Core with per-fixture IPC tokens.
+Each Core drains its own VAICOM command queue in process. This path sends no
+VAICOM UDP packets and opens no VAICOM state or event sockets. Cases that need
+VAICOM state seed the fixture world model directly.
+
+The guarded voice, Core smoke, NetworkConfig bootstrap, and pending HTTP
+retirement fixtures skip DCS-BIOS, DCS Lua, and the dedicated Core audio
+WebSocket. They retain their own Core control and HTTP listeners. The control
+handshake omits the audio port once the skipped audio startup settles.
+Set `KIKI_TEST_REQUIRE_ISOLATED_CORE=1` during local validation to make
+unit-test Core startups fail before any of these adapters can open a socket.
+
+```powershell
+cargo test --locked -p kiki-runtime --features audio-hardware --lib voice_lifecycle_tests -- --test-threads=4
+```
+
+VAICOM serialization and UDP transport are covered separately by tests that
+own their ephemeral loopback sockets.
+
+The `smoke_core_runtime_initializes` test starts real Core with ephemeral Core
+listeners and checks that Rio starts disconnected. It uses the same in-process
+VAICOM fake on Windows and starts Core with VAICOM disabled on other platforms.
+
+The NetworkConfig bootstrap subprocess reserves its Core listeners and the
+conflicting environment port independently. The VAICOM frequency-mismatch
+and unsupported `vaicom-live-test --send-intent` cases each own an ephemeral
+loopback receiver and check that a rejected intent emits no datagram.
+
 ## Windows Rio v3 Keyless Verification
 
 Build the keyless Go test executable from a clean source tree containing the
