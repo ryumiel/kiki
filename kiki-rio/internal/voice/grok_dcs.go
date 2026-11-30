@@ -1,0 +1,164 @@
+package voice
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+)
+
+func (p *realtimeProvider) configureGrokDCSTurn(ctx context.Context, eventID, instructions string, tools []object) error {
+	return writeJSONMessage(ctx, p.conn, object{
+		"type": "session.update", "event_id": eventID,
+		"session": object{"instructions": instructions, "tools": tools},
+	})
+}
+
+// Grok sends complete arguments on a separate event. Keep them provisional
+// until the corresponding response has completed.
+type grokFunctionArguments struct {
+	ItemID    string `json:"item_id"`
+	Name      string `json:"name"`
+	CallID    string `json:"call_id"`
+	Arguments string `json:"arguments"`
+}
+
+type grokToolEvents struct {
+	arguments *grokFunctionArguments
+	scoped    bool
+}
+
+func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, seenCalls map[string]struct{}) error {
+	var event grokFunctionArguments
+	if json.Unmarshal(raw, &event) != nil || !validRealtimeID(event.CallID) ||
+		!validRealtimeID(event.Name) || len(event.Arguments) > 2048 ||
+		(event.ItemID != "" && !validRealtimeID(event.ItemID)) {
+		return errRealtime
+	}
+	// An unscoped replay can arrive after a later response has opened.
+	if _, seen := seenCalls[event.CallID]; !scoped && seen {
+		return nil
+	}
+	if g.arguments != nil && *g.arguments != event {
+		return errRealtime
+	}
+	g.arguments = &event
+	g.scoped = g.scoped || scoped
+	return nil
+}
+
+// Grok can omit output from response.done. A function call still needs a
+// provider item ID so cancellation and history cleanup can target it.
+func (g *grokToolEvents) terminalCall(raw []byte, media *realtimeEnvelope) (*dcsToolCall, error) {
+	var event struct {
+		Response struct {
+			Output []struct {
+				Type   string `json:"type"`
+				Status string `json:"status"`
+				dcsToolCall
+			} `json:"output"`
+		} `json:"response"`
+	}
+	if json.Unmarshal(raw, &event) != nil {
+		return nil, errRealtime
+	}
+	var call *dcsToolCall
+	var functionIndex int
+	for i, item := range event.Response.Output {
+		if item.Type != "function_call" {
+			continue
+		}
+		if call != nil || (media.Response.Status == "completed" && item.Status != "" && item.Status != "completed") {
+			return nil, errRealtime
+		}
+		call = &item.dcsToolCall
+		functionIndex = i
+	}
+	if call != nil {
+		media.Response.Output = slices.Delete(media.Response.Output, functionIndex, functionIndex+1)
+	}
+	if media.Response.Status == "cancelled" {
+		if call == nil && g.arguments != nil && g.scoped && g.arguments.ItemID != "" {
+			cancelled := dcsToolCall(*g.arguments)
+			call = &cancelled
+		}
+		return call, nil
+	}
+	pending := g.arguments
+	if pending == nil {
+		if call != nil {
+			return nil, errRealtime
+		}
+		return nil, nil
+	}
+	if call == nil {
+		if !g.scoped {
+			return nil, nil
+		}
+		if event.Response.Output != nil || pending.ItemID == "" {
+			return nil, errRealtime
+		}
+		call := dcsToolCall(*pending)
+		return &call, nil
+	}
+	if !validRealtimeID(call.ItemID) || call.CallID != pending.CallID ||
+		(pending.ItemID != "" && call.ItemID != pending.ItemID) ||
+		(call.Name != "" && call.Name != pending.Name) ||
+		(call.Arguments != "" && call.Arguments != pending.Arguments) {
+		return nil, errRealtime
+	}
+	call.Name, call.Arguments = pending.Name, pending.Arguments
+	return call, nil
+}
+
+func (g *grokResponse) finishDCS(raw []byte, owners map[string]string, pilotItems map[string]struct{}, f *providerFact) error {
+	var media realtimeEnvelope
+	if json.Unmarshal(raw, &media) != nil {
+		return errRealtime
+	}
+	call, err := g.tools.terminalCall(raw, &media)
+	if err != nil {
+		return err
+	}
+	f.tool = call
+	if err := g.finishMedia(media, owners, pilotItems, f); err != nil {
+		return err
+	}
+	if g.item != "" {
+		f.terminalIDs = append(f.terminalIDs, g.item)
+	}
+	if call != nil {
+		f.terminalIDs = append(f.terminalIDs, call.ItemID)
+		if !f.cancelled {
+			if g.item != "" && f.part.item == "" {
+				return errRealtime
+			}
+			f.kind = factDCSTool
+		}
+	}
+	return nil
+}
+
+func rememberGrokDCSTerminal(items map[string]realtimeDCSItemOwner, inputs map[string]struct{}, fact *providerFact) bool {
+	for i, id := range fact.terminalIDs {
+		if slices.Contains(fact.terminalIDs[:i], id) {
+			return false
+		}
+		kind := "message"
+		if fact.tool != nil && id == fact.tool.ItemID {
+			kind = "function_call"
+		}
+		if !rememberRealtimeDCSItem(items, inputs, id, fact.response, kind) {
+			return false
+		}
+	}
+	for id, owner := range items {
+		if owner.response != fact.response || slices.Contains(fact.terminalIDs, id) {
+			continue
+		}
+		if !fact.cancelled {
+			return false
+		}
+		fact.terminalIDs = append(fact.terminalIDs, id)
+	}
+	return true
+}

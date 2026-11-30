@@ -134,7 +134,8 @@ access is required for the live endpoint. See the
 Wait for Start to report readiness before sending audio. Grok sends its
 response after the input commit. Rio binds one reply to the acknowledged
 commit and fences retired output. Grok gives the commit and response separate
-identifiers. Rio relies on Grok to generate one reply per commit in order.
+identifiers. Rio relies on Grok to generate one initial reply per commit in
+order. A DCS tool result can continue that turn with a second response.
 A client reconnect keeps the same provider conversation while its session is
 usable. Provider session loss returns Rio to idle and requires a new Start.
 
@@ -206,11 +207,13 @@ go test ./internal/voice -run '^TestTrainingMeasurement'
 
 Start Core or Integration with its normal control and state IPC. On the same
 host, set `CORE_WS_URL`, `CORE_HTTP_URL` and `KIKI_IPC_TOKEN` to that Integration's
-loopback endpoints and private IPC token. Use the existing [OpenAI personal
-configuration](#openai-personal-route), then start Rio with:
+loopback endpoints and private IPC token. Configure either the
+[OpenAI personal route](#openai-personal-route) or the
+[Grok API key](#grok-realtime-voice). Start the corresponding provider.
 
 ```sh
 go run ./cmd/kiki-rio -provider openai -dcs
+go run ./cmd/kiki-rio -provider grok -dcs
 ```
 
 The standalone v3 loopback client can query qualified flight readings and
