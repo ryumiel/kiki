@@ -671,6 +671,7 @@ fn run_product_with_runtime(
                         && !client::command_allowed(
                             command,
                             mode == Some(DeploymentMode::RioClient),
+                            role,
                         ));
                 let administration_lost = !client_only
                     && command != "show_window"

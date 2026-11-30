@@ -1699,6 +1699,13 @@ impl PlaybackSession {
         } else if let Some(error) = cleanup_error {
             Err(error)
         } else {
+            #[cfg(windows)]
+            if result.is_ok()
+                && self.faulted.load(Ordering::Acquire)
+                && callback_error(&self.fault_code) == MediaError::Timing
+            {
+                return Err(MediaError::Timing);
+            }
             result
         }
     }
@@ -2262,10 +2269,15 @@ mod tests {
     #[cfg(windows)]
     fn delivered_windows_output() -> PlaybackSession {
         let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        deliver_windows_output(&mut session);
+        session
+    }
+
+    #[cfg(windows)]
+    fn deliver_windows_output(session: &mut PlaybackSession) {
         session.queue(OP, "1", 0, &[500; 480]).unwrap();
         session.done(OP, "1", 480).unwrap();
         session.callback().render(&mut [0.0; 960], 1, 1_020_000_000);
-        session
     }
 
     #[cfg(windows)]
@@ -2296,6 +2308,23 @@ mod tests {
         replaced.route.test_change_on_check(2);
         assert_eq!(replaced.poll_estimated(1_060_000_000), Err(MediaError::Device));
         assert_eq!(replaced.queue.lock().policy.rendered, 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_interrupt_rejects_a_cursor_invalidated_after_capture_admission() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        let playback = media.output.as_mut().unwrap();
+        deliver_windows_output(playback);
+        assert_eq!(playback.poll_estimated(1_040_000_001).unwrap().cursor, 480);
+        let callback = playback.callback();
+        media.admit_test(OP, "1", 24_000, 1).unwrap();
+        callback.render(&mut [0.0; 2], 0, 1_050_000_000);
+        assert_eq!(media.interrupt(OP, "1"), Err(MediaError::Timing));
+        assert!(media.output.is_none());
+        assert!(!media.is_ready());
     }
     const NEXT_OP: &str = "fedcba9876543210fedcba9876543210";
 

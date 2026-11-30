@@ -1,4 +1,6 @@
 //! Desktop projection of the bounded native Rio attachment.
+#[cfg(not(target_os = "ios"))]
+use crate::bootstrap::ApplicationRole;
 use crate::client_state::{Observation, SnapshotSource};
 #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 use crate::client_transport::{ClientTransport, Command, Endpoint, OwnedEffectKind};
@@ -771,42 +773,7 @@ pub async fn client_owned_effect(
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     {
         let transport = state.transport.lock().clone();
-        match request {
-            NativeOwnedEffectRequest::Reserve { effect } => {
-                let transport = transport.ok_or_else(|| denied("Native worker unavailable"))?;
-                let (send, receive) = tokio::sync::oneshot::channel();
-                let kind = match effect {
-                    NativeOwnedEffectKind::Start => OwnedEffectKind::Start,
-                    NativeOwnedEffectKind::Press => OwnedEffectKind::Press,
-                };
-                transport.send(Command::OwnedReserve(kind, send))?;
-                let token = receive
-                    .await
-                    .map_err(|_| denied("Native worker stopped"))??;
-                Ok(serde_json::json!(NativeOwnedEffectReservation { token }))
-            }
-            NativeOwnedEffectRequest::Begin { token } => {
-                validate_effect_token(&token)?;
-                let transport = transport.ok_or_else(|| denied("Native worker unavailable"))?;
-                let (send, receive) = tokio::sync::oneshot::channel();
-                transport.send(Command::OwnedBegin(token, send))?;
-                receive
-                    .await
-                    .map_err(|_| denied("Native worker stopped"))??;
-                Ok(serde_json::Value::Null)
-            }
-            NativeOwnedEffectRequest::Cleanup { token } => {
-                validate_effect_token(&token)?;
-                if let Some(transport) = transport {
-                    let (send, receive) = tokio::sync::oneshot::channel();
-                    transport.cleanup_owned(&token, send);
-                    receive
-                        .await
-                        .map_err(|_| denied("Native worker stopped"))??;
-                }
-                Ok(serde_json::Value::Null)
-            }
-        }
+        dispatch_owned_effect(request, transport).await
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
     {
@@ -814,6 +781,55 @@ pub async fn client_owned_effect(
         Err(denied(
             "Native client transport is unavailable on this platform",
         ))
+    }
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+pub(crate) async fn dispatch_owned_effect(
+    request: NativeOwnedEffectRequest,
+    transport: Option<Arc<ClientTransport>>,
+) -> Result<serde_json::Value, DesktopCommandError> {
+    #[cfg(windows)]
+    if transport.as_ref().is_some_and(|owner| !owner.is_managed()) {
+        return Err(denied(
+            "Native voice controls require a managed Rio attachment",
+        ));
+    }
+    match request {
+        NativeOwnedEffectRequest::Reserve { effect } => {
+            let transport = transport.ok_or_else(|| denied("Native worker unavailable"))?;
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let kind = match effect {
+                NativeOwnedEffectKind::Start => OwnedEffectKind::Start,
+                NativeOwnedEffectKind::Press => OwnedEffectKind::Press,
+            };
+            transport.send(Command::OwnedReserve(kind, send))?;
+            let token = receive
+                .await
+                .map_err(|_| denied("Native worker stopped"))??;
+            Ok(serde_json::json!(NativeOwnedEffectReservation { token }))
+        }
+        NativeOwnedEffectRequest::Begin { token } => {
+            validate_effect_token(&token)?;
+            let transport = transport.ok_or_else(|| denied("Native worker unavailable"))?;
+            let (send, receive) = tokio::sync::oneshot::channel();
+            transport.send(Command::OwnedBegin(token, send))?;
+            receive
+                .await
+                .map_err(|_| denied("Native worker stopped"))??;
+            Ok(serde_json::Value::Null)
+        }
+        NativeOwnedEffectRequest::Cleanup { token } => {
+            validate_effect_token(&token)?;
+            if let Some(transport) = transport {
+                let (send, receive) = tokio::sync::oneshot::channel();
+                transport.cleanup_owned(&token, send);
+                receive
+                    .await
+                    .map_err(|_| denied("Native worker stopped"))??;
+            }
+            Ok(serde_json::Value::Null)
+        }
     }
 }
 
@@ -905,9 +921,13 @@ pub async fn client_select_device(
 }
 
 #[cfg(not(target_os = "ios"))]
-pub fn command_allowed(command: &str, has_client: bool) -> bool {
+pub(crate) fn command_allowed(command: &str, has_client: bool, role: ApplicationRole) -> bool {
     match command {
-        "client_owned_effect" => has_client && cfg!(target_os = "macos"),
+        "client_owned_effect" => {
+            has_client
+                && (cfg!(target_os = "macos")
+                    || (cfg!(windows) && role == ApplicationRole::Frontend))
+        }
         "get_bootstrap"
         | "save_deployment_mode"
         | "show_window"
@@ -1362,8 +1382,14 @@ mod tests {
             "launch_preview",
             "unknown_command",
         ] {
-            assert!(!command_allowed(command, true), "{command}");
-            assert!(!command_allowed(command, false), "{command}");
+            assert!(
+                !command_allowed(command, true, ApplicationRole::Frontend),
+                "{command}"
+            );
+            assert!(
+                !command_allowed(command, false, ApplicationRole::Frontend),
+                "{command}"
+            );
         }
         for command in [
             "open_frontend_settings",
@@ -1374,9 +1400,16 @@ mod tests {
             "client_end",
             "client_ptt",
         ] {
-            assert!(command_allowed(command, true), "{command}");
+            assert!(
+                command_allowed(command, true, ApplicationRole::Frontend),
+                "{command}"
+            );
         }
-        assert!(!command_allowed("client_start", false));
+        assert!(!command_allowed(
+            "client_start",
+            false,
+            ApplicationRole::Frontend
+        ));
     }
     #[test]
     fn production_device_inventory_does_not_authorize_service_or_start() {

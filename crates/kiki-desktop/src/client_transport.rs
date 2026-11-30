@@ -165,6 +165,8 @@ pub(crate) enum Command {
 
 pub(crate) struct ClientTransport {
     v3: bool,
+    #[cfg(windows)]
+    managed: bool,
     tx: mpsc::SyncSender<Command>,
     end_tx: mpsc::SyncSender<Command>,
     pub(crate) urgent_end: Arc<AtomicBool>,
@@ -202,6 +204,8 @@ impl ClientTransport {
     ) -> std::io::Result<Self> {
         let path = path.into();
         let v3 = path.is_v3();
+        #[cfg(windows)]
+        let managed = matches!(path, Endpoint::Managed(_));
         let (tx, rx) = mpsc::sync_channel(32);
         let (end_tx, end_rx) = mpsc::sync_channel(1);
         let urgent_end = Arc::new(AtomicBool::new(false));
@@ -229,6 +233,8 @@ impl ClientTransport {
             })?;
         Ok(Self {
             v3,
+            #[cfg(windows)]
+            managed,
             tx,
             end_tx,
             urgent_end,
@@ -239,6 +245,11 @@ impl ClientTransport {
             owned,
         })
     }
+    #[cfg(windows)]
+    pub(crate) fn is_managed(&self) -> bool {
+        self.managed
+    }
+
     #[cfg(any(windows, target_os = "macos", test))]
     pub(crate) fn spawn(path: impl Into<Endpoint>, snapshot: Arc<SnapshotSource>) -> Self {
         Self::try_spawn(path, snapshot, None).expect("native client worker")
@@ -1340,7 +1351,7 @@ impl Worker {
                     return;
                 };
                 self.next_utterance = utterance;
-                match self.issue("ptt_press", json!({"operation_id":operation,"utterance_id":utterance,"interrupted_output_id":interrupted,"played_samples":played}), Some(reply)) {
+                match self.issue("ptt_press", json!({"operation_id":operation,"utterance_id":utterance,"interrupted_output_id":interrupted,"played_samples":played.unwrap_or_default()}), Some(reply)) {
                     Ok(id) => self.press_pending = Some(id), Err(_) => self.desired_hold = false,
                 }
             }
@@ -2617,20 +2628,21 @@ impl Worker {
         update_snapshot(&self.snapshot, |s| s.recovery = reason.into());
         self.revoke_readiness();
     }
-    fn interrupt_output(&mut self) -> Result<(Option<i32>, u64), ()> {
+    fn interrupt_output(&mut self) -> Result<(Option<i32>, Option<u64>), ()> {
         self.v3.playback = V3Playback::default();
         let Some(output) = self.output.take() else {
-            return Ok((None, 0));
+            return Ok((None, None));
         };
-        let cursor = self
-            .media
-            .as_mut()
-            .ok_or(())?
-            .interrupt(
-                self.operation.as_deref().unwrap_or_default(),
-                &output.id.to_string(),
-            )
-            .map_err(|_| ())?;
+        let result = self.media.as_mut().ok_or(())?.interrupt(
+            self.operation.as_deref().unwrap_or_default(),
+            &output.id.to_string(),
+        );
+        let cursor = match result {
+            Ok(cursor) => Some(cursor),
+            #[cfg(windows)]
+            Err(crate::error::NativeMediaError::Timing) if self.endpoint.is_v3() => None,
+            Err(_) => return Err(()),
+        };
         self.retired_outputs.insert(output.id);
         Ok((Some(output.id), cursor))
     }
@@ -2782,11 +2794,14 @@ impl Worker {
                 self.disconnect("device output interruption failed");
                 unavailable("device output interruption failed")
             })?;
-            let interruption = match interrupted {
-                Some(output_id) => {
+            let interruption = match (interrupted, played) {
+                (Some(output_id), Some(played)) => {
                     json!({"kind":"position_estimated","output_id":output_id,"played_samples":played})
                 }
-                None => json!({"kind":"none"}),
+                (Some(output_id), None) => {
+                    json!({"kind":"position_unavailable","output_id":output_id})
+                }
+                (None, _) => json!({"kind":"none"}),
             };
             self.next_utterance = utterance;
             self.v3.captured = 0;
@@ -3578,16 +3593,20 @@ fn inspect_endpoint(path: &Path) -> Result<(), String> {
 #[cfg(all(test, windows))]
 mod managed_windows_tests {
     use super::*;
+    use crate::{
+        bootstrap::ApplicationRole,
+        client::{command_allowed, dispatch_owned_effect, NativeOwnedEffectRequest},
+    };
     use std::io::{BufRead, BufReader};
     use std::net::{TcpListener, TcpStream};
     use std::path::PathBuf;
 
-    #[test]
-    fn verified_instance_reconnects_without_start_or_device_readiness() {
+    #[tokio::test]
+    async fn verified_instance_reconnects_without_start_or_device_readiness() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let (_send, commands) = mpsc::sync_channel(1);
-        let (_end, ends) = mpsc::sync_channel(1);
+        let (send, commands) = mpsc::sync_channel(1);
+        let (end, ends) = mpsc::sync_channel(1);
         let snapshot =
             crate::client::ClientState::transport_fixture("managed fixture".into()).snapshot();
         let state = Arc::new(SnapshotSource::new(snapshot));
@@ -3600,7 +3619,7 @@ mod managed_windows_tests {
             Arc::new(AtomicBool::new(false)),
         );
 
-        for _ in 0..2 {
+        for attach in 0..2 {
             let socket = TcpStream::connect(address).unwrap();
             let (peer, _) = listener.accept().unwrap();
             peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -3629,6 +3648,9 @@ mod managed_windows_tests {
             assert!(!snapshot.operation_active);
             assert!(worker.media.is_none());
             assert!(worker.writer.is_empty());
+            if attach == 0 {
+                assert_owned_reservations(&mut worker, &send, &end).await;
+            }
             worker.disconnect("Fixture closed Frontend");
             line.clear();
             assert_eq!(peer.read_line(&mut line).unwrap(), 0);
@@ -3643,6 +3665,64 @@ mod managed_windows_tests {
             .pin_managed_socket(socket, "replacement".into())
             .is_err());
         assert_eq!(replacement.read(&mut [0]).unwrap(), 0);
+    }
+
+    async fn assert_owned_reservations(
+        worker: &mut Worker,
+        send: &mpsc::SyncSender<Command>,
+        end: &mpsc::SyncSender<Command>,
+    ) {
+        let command = "client_owned_effect";
+        assert!(command_allowed(command, true, ApplicationRole::Frontend));
+        assert!(!command_allowed(command, false, ApplicationRole::Frontend));
+        assert!(!command_allowed(
+            command,
+            true,
+            ApplicationRole::Integration
+        ));
+
+        let transport = |managed| {
+            Arc::new(ClientTransport {
+                v3: true,
+                managed,
+                tx: send.clone(),
+                end_tx: end.clone(),
+                urgent_end: worker.urgent_end.clone(),
+                stopped: worker.stopped.clone(),
+                join: Mutex::new(None),
+                cleanup_failed: Arc::new(AtomicBool::new(false)),
+                snapshot: worker.snapshot.clone(),
+                owned: worker.owned.clone(),
+            })
+        };
+        let managed = transport(true);
+        let raw = transport(false);
+        for effect in ["start", "press"] {
+            let request = || {
+                serde_json::from_value::<NativeOwnedEffectRequest>(json!({
+                    "action": "reserve",
+                    "effect": effect
+                }))
+                .unwrap()
+            };
+            assert!(dispatch_owned_effect(request(), Some(raw.clone()))
+                .await
+                .is_err());
+            assert!(worker.rx.try_recv().is_err());
+            let reserve = dispatch_owned_effect(request(), Some(managed.clone()));
+            let run = async {
+                let command = worker.rx.recv_timeout(Duration::from_secs(1)).unwrap();
+                worker.command(command);
+            };
+            let (reservation, ()) = tokio::join!(reserve, run);
+            assert!(reservation.unwrap()["token"]
+                .as_str()
+                .unwrap()
+                .starts_with("native-"));
+        }
+        assert!(!worker.snapshot.lock().operation_active);
+        assert!(worker.media.is_none());
+        assert!(worker.writer.is_empty());
     }
 }
 
