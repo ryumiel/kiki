@@ -3353,6 +3353,7 @@ dependencies = [
  "jsonschema",
  "kiki-desktop-contracts",
  "kiki-test-util",
+ "libc",
  "log",
  "rand 0.8.5",
  "serde",

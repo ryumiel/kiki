@@ -42,8 +42,8 @@ administration socket and releases the three Core listeners.
 The process receipts record both PIDs and their `KIKI_DATA_DIR` values. The
 independent-root control gives Frontend a second disposable root and checks
 that local target selection refuses. Successful local administration requires
-the same target root for both processes. Frontend preferences and Integration
-configuration have separate files and writers within that root. The driver
+both processes to select the same Integration target root. Frontend writes its
+preferences in the sibling Frontend settings directory. The driver
 uses a disposable home for Frontend activation, disables joystick listening,
 and removes its roots while retaining per-process diagnostics in the requested
 output directory. Use a macOS test account with a short home path. The full
@@ -431,47 +431,50 @@ The developer account setup is separate from the
 
 ## App Data Directories
 
-Kiki uses a unified app data directory system for storing configuration, logs, backups, and runtime state.
+Kiki Frontend and Kiki Integration resolve their own protected settings
+through [AppPaths](../crates/kiki-core/src/paths.rs). Integration keeps its
+administration identity, credential, runtime configuration, writer lock, and
+management address tied to its protected root.
 
-### Directory Locations
+| Context | Integration root | Frontend root |
+|---------|------------------|---------------|
+| Windows installed | `%APPDATA%/Kiki` | `%APPDATA%/Kiki-frontend` |
+| macOS and Linux installed | `$XDG_DATA_HOME/kiki`, or `$HOME/.local/share/kiki` | `kiki-frontend` beside the Integration root |
+| Windows and Linux development | A checkout-specific directory under `kiki-dev` beside the installed root | The same name with a `-frontend` suffix |
+| macOS development | A short checkout-specific directory under `$XDG_DATA_HOME` or `$HOME` | The same name with a `-frontend` suffix |
+| Custom | The absolute root selected by `KIKI_DATA_DIR` | A sibling with `-frontend` appended to the custom root's name |
 
-**Installed Mode** (production):
-- **Windows**: `%APPDATA%\Kiki` (typically `C:\Users\YourName\AppData\Roaming\Kiki`)
-- **Linux/macOS**: `$XDG_DATA_HOME/kiki` or `$HOME/.local/share/kiki`
+A nonblank `KIKI_DATA_DIR` selects the custom context first. Otherwise
+`KIKI_DEV=1`, `cargo run`, and Rio's `npm run dev` use the source checkout.
+Binaries under a checkout's `target/debug` or `target/release` also use the
+development context. Other launches use the installed context.
+Use the same context for Integration initialization, ordinary startup,
+lifecycle commands, and Frontend's local Integration observation. Development
+and installed Integration use distinct administration identities. Running both
+Core runtimes concurrently requires noncolliding Core port overrides. Frontend
+retains its existing single-window activation behavior.
 
-**Development Mode** (local repository):
-- **All platforms**: `<repo>/.kiki-dev/`
+Set `KIKI_LOG_DIR` to save Rust application diagnostics to files in a separate
+directory while keeping console diagnostics. Set `KIKI_SESSION_DIR` to write
+new runtime session history to a separate directory. With no session override,
+new history stays under the Integration root's `sessions/` directory. Both
+overrides are process environment variables read at startup, so relaunch the
+app to apply them. Changing either destination leaves the other destination,
+protected settings, and administration target intact. Existing history stays
+where it was written. Session history reads regular JSONL files. On macOS and
+Windows, a diagnostic override inside the Integration root needs an initialized
+identity. Until then, that override is reported and diagnostics stay on the
+console. For example, in PowerShell:
 
-### Subdirectory Structure
-
-Both installed and dev modes use the same internal structure:
-
+```powershell
+$env:KIKI_LOG_DIR = 'D:\KikiOutput\logs'
+$env:KIKI_SESSION_DIR = 'D:\KikiOutput\sessions'
 ```
-<app-data>/
-├── config/           # Configuration files (settings.json, etc.)
-├── logs/             # Application logs
-├── dcs-backups/      # DCS script backups (created by dcs-backup CLI)
-├── aircraft/         # Per-aircraft user config (auto-created on first encounter)
-│   └── F-14/
-│       └── ptt-bindings.json   # PTT button-to-TX-slot mappings for F-14
-└── runtime/          # Runtime state and temporary files
-```
 
-Per-aircraft PTT bindings are loaded automatically when Kiki detects an aircraft change via VAICOM. The first time an aircraft is detected, bindings are seeded from the current global `settings.json` configuration.
-
-### Environment Variables
-
-Control app data location and mode with these environment variables:
-
-| Variable | Purpose | Example |
-|----------|---------|---------|
-| `KIKI_DATA_DIR` | Override app data directory (highest priority) | `KIKI_DATA_DIR=/custom/path` |
-| `KIKI_DEV` | Force development mode (use `.kiki-dev/` in repo) | `KIKI_DEV=1` |
-
-**Resolution Order** (first match wins):
-1. `KIKI_DATA_DIR` environment variable (if set)
-2. `KIKI_DEV=1` environment variable (use `.kiki-dev/` in repo)
-3. Platform-specific installed location (Windows `%APPDATA%\Kiki`, Unix `$XDG_DATA_HOME/kiki` or `$HOME/.local/share/kiki`)
+Integration also owns its per-aircraft bindings and runtime state. In
+development, DCS backup and patcher data stay with the checkout under
+`.kiki-dev`. DCS backups keep their own override documented in the
+[backup runbook](tools/dcs-backup-cli.md).
 
 ### Core Network Environment Variables
 
@@ -499,9 +502,9 @@ the registered default so the runtime always has a parseable snapshot
 # Use default installed location
 # Windows: C:\Users\YourName\AppData\Roaming\Kiki
 # Linux: ~/.local/share/kiki
-cargo run --bin kiki-cli
+kiki-cli config list
 
-# Force development mode (use .kiki-dev/ in repo)
+# Force development mode for the current checkout
 KIKI_DEV=1 cargo run --bin kiki-cli
 
 # Use custom location
@@ -527,7 +530,9 @@ Build both roles from the repository root with
 For VR draft preview, also build the sibling renderer with
 `cargo build --locked -p kiki-vr-compositor --bin preview`. The Windows NSIS
 bundle builds and installs that renderer alongside the desktop executable.
-Set an absolute `KIKI_DATA_DIR` to the desired protected root for both roles.
+Set the same absolute `KIKI_DATA_DIR` in both launch environments to select a
+custom context. See [App Data Directories](#app-data-directories) for the two
+protected roots and the output overrides.
 Before the first Integration launch, run
 `target\debug\kiki-integration.exe --initialize-identity`. For a matching
 pending identity, run `--finish-pending-identity` instead while Integration is

@@ -376,8 +376,11 @@ impl ProcessManager {
 
         // Determine if running in dev mode
         let is_dev = std::env::var("KIKI_DEV").is_ok();
+        let inherit_rio_log = is_dev
+            && preferences.is_none()
+            && kiki_core::paths::AppPaths::log_directory_override().is_none();
         #[cfg(unix)]
-        if is_dev && preferences.is_none() {
+        if inherit_rio_log {
             cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
             log::info!("[Supervisor] Rio stdio: inherited (dev mode)");
         } else {
@@ -424,7 +427,7 @@ impl ProcessManager {
         inject_core_network_env(&mut cmd, &self.network);
 
         let voice = preferences.map(|preferences| RioVoiceLaunch::configure(&mut cmd, preferences));
-        self.spawn_owned_child(cmd, is_dev, voice, true)
+        self.spawn_owned_child(cmd, inherit_rio_log, voice, true)
     }
 
     fn is_retiring(&self) -> bool {
@@ -449,7 +452,7 @@ impl ProcessManager {
     fn spawn_owned_child(
         &self,
         cmd: Command,
-        is_dev: bool,
+        inherit_rio_log: bool,
         voice: Option<RioVoiceLaunch>,
         #[cfg_attr(unix, allow(unused_variables))] managed_output: bool,
     ) -> Result<(), RuntimeError> {
@@ -478,7 +481,7 @@ impl ProcessManager {
         managed.voice = voice;
         *Self::recover_cleanup_lock(&self.rio_process, "rio process") = Some(managed);
 
-        let result = self.configure_owned_child(pid, is_dev, gate_error);
+        let result = self.configure_owned_child(pid, inherit_rio_log, gate_error);
         if result.is_err() {
             self.cleanup_failed_managed_start();
         }
@@ -572,7 +575,7 @@ impl ProcessManager {
     fn configure_owned_child(
         &self,
         pid: u32,
-        is_dev: bool,
+        inherit_rio_log: bool,
         gate_error: Option<std::io::Error>,
     ) -> Result<(), RuntimeError> {
         if let Some(source) = gate_error {
@@ -596,12 +599,11 @@ impl ProcessManager {
                 .confirm_job(self.job_handle)
                 .map_err(|error| ProcessError::ProcessJobObject(error.to_string()))?;
             let voice = managed.voice.clone();
-            let console = is_dev && voice.is_none();
             child
                 .watch_output(
                     move |line| {
                         if let Some(line) = line {
-                            if console {
+                            if inherit_rio_log {
                                 use std::io::Write;
                                 let _ = writeln!(std::io::stdout().lock(), "{line}");
                             } else {
@@ -626,7 +628,7 @@ impl ProcessManager {
                 })?;
         }
         #[cfg(unix)]
-        if managed.voice.is_some() || !is_dev {
+        if !inherit_rio_log {
             if let Some(stdout) = child.stdout.take() {
                 let voice = managed.voice.clone();
                 forward_stream(stdout, "stdout", move |line| match line {

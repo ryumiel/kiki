@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createLogger } from "../logging";
+import { resolveCustomDataRoot } from "../paths";
 
 const log = createLogger("rio:transport-token");
 
@@ -28,7 +29,7 @@ export function loadIpcToken(): string | null {
     return envToken;
   }
 
-  const dataDir = process.env.KIKI_DATA_DIR?.trim();
+  const dataDir = resolveCustomDataRoot();
   if (dataDir) {
     const tokenPath = join(dataDir, "ipc-token");
     try {

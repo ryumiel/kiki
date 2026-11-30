@@ -194,8 +194,12 @@ On macOS the host binds the protected endpoint at
 `<root>/runtime/integration-admin/integration.sock` before admitting flight or
 editable repair. A shorter protected `KIKI_DATA_DIR` is required when the
 native socket pathname exceeds its limit. On Windows the named-pipe endpoint is
-derived from the protected configuration root and bound before runtime startup.
-Linux uses local Integration settings and root custody.
+derived from the protected Integration root and bound before runtime startup.
+Both platforms use that root for the identity and writer lock. Development
+and installed contexts select distinct Integration targets. Diagnostic and
+session destinations can move independently of the target. See the
+[app data settings](../getting-started.md#app-data-directories) for operator
+configuration. Linux uses local Integration settings and root custody.
 
 Clients can hydrate `configuration_application` together with `operations`
 through the existing snapshot protocol. The application domain starts with a

@@ -89,12 +89,7 @@ pub fn run_config(action: ConfigAction) -> Result<(), CliError> {
             key,
             value,
             offline,
-        } => {
-            paths
-                .ensure_dirs()
-                .map_err(|source| CliError::AppDirsEnsure { source })?;
-            config_set(&paths, &key, &value, offline)
-        }
+        } => config_set(&paths, &key, &value, offline),
         ConfigAction::List => config_list(&paths),
     }
 }
@@ -484,6 +479,7 @@ mod tests {
         AppPaths {
             root: root.to_path_buf(),
             config: config_dir.to_path_buf(),
+            frontend_settings_root: root.join("frontend"),
             logs: root.join("logs"),
             dcs_backups: root.join("dcs-backups"),
             dcs_patcher: root.join("dcs-patcher"),

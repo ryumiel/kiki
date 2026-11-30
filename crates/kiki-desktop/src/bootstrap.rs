@@ -57,12 +57,17 @@ pub struct BootstrapState {
 }
 
 impl BootstrapState {
-    pub(crate) fn fixed(role: ApplicationRole, paths: &kiki_core::paths::AppPaths) -> Self {
+    pub(crate) fn fixed(
+        role: ApplicationRole,
+        paths: &kiki_core::paths::AppPaths,
+    ) -> io::Result<Self> {
         let path = match role {
-            ApplicationRole::Frontend => paths.config.join("frontend.json"),
+            ApplicationRole::Frontend => paths
+                .protected_settings_root(kiki_core::paths::SettingsApp::Frontend)?
+                .join("config/frontend.json"),
             ApplicationRole::Integration => paths.settings_file(),
         };
-        Self {
+        Ok(Self {
             snapshot: Mutex::new(BootstrapSnapshot {
                 current_mode: Some(role.mode()),
                 pending_restart_mode: None,
@@ -72,7 +77,7 @@ impl BootstrapState {
             }),
             path,
             fixed: true,
-        }
+        })
     }
 
     #[cfg(test)]

@@ -337,7 +337,6 @@ fn run_product(
         run_stopped_identity_action(&paths, action)?;
         return Ok(());
     }
-    kiki_runtime::logging::init_logging();
     let runtime = tokio::runtime::Runtime::new()?;
     #[cfg(all(test, windows))]
     tests::native_child_stage("runtime-ready");
@@ -382,9 +381,10 @@ fn run_product_with_runtime(
     } else {
         None
     };
+    kiki_runtime::logging::init_logging();
     let integration_setup = integration.clone();
     let _runtime_context = runtime.enter();
-    let bootstrap = BootstrapState::fixed(role, &paths);
+    let bootstrap = BootstrapState::fixed(role, &paths)?;
     let client_endpoint = client::endpoint(&paths.root);
     let frontend_setup = frontend.clone();
     #[cfg(windows)]

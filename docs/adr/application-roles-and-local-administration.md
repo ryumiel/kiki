@@ -32,6 +32,13 @@ authority; connecting another presentation does not create another writer.
 Shared Zustand stores are UI projections, never replacement Core/Rio state
 machines. Native and Integration connections retain independent identities.
 
+Keep protected settings separate for Frontend and Integration in each selected
+installation context. Same-user development and installed Integration have
+independent settings custody and administration identities. Diagnostic and
+session output locations are independent of this custody and addressing. The
+[app data guide](../getting-started.md#app-data-directories) describes path
+selection and overrides.
+
 Use private same-user local administration, separately authorized from Core and
 Rio voice. The selected macOS Unix stream and Windows local named-pipe mechanisms
 require platform security proof before implementation claims. There is no
@@ -49,6 +56,11 @@ token or voice attachment from becoming administrative authority. Rio owns
 process control so it can confirm the currently observed instance and retire
 that instance even when Integration and its runtime are absent.
 
+Separate development custody lets developers work under the same OS account
+without changing installed settings or targeting its administration endpoint.
+Independent output locations let operators redirect diagnostic and session files
+without changing which Integration installation holds the writer lock.
+
 Owner revisions and subscription-before-snapshot handoff prevent delayed queries,
 events and command returns from rolling projections back. Bounded resynchronizing
 current state avoids introducing an event-sourcing system; visible history gaps
@@ -58,6 +70,8 @@ preserve honest recovery claims.
 
 - Shared writable files: concurrent UI, CLI and automatic saves can overwrite
   each other and disagree about application versus persistence success.
+- Shared development and installed custody: a checkout could write installed
+  settings or connect to the installed administration target by default.
 - Administration over Rio voice: couples runtime management to conversation
   admission and media lifetime, including General/Training that need no Core.
 - Loopback HTTP/WebSocket administration: familiar but adds listener, browser

@@ -1,5 +1,6 @@
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::RuntimeState;
+use kiki_core::session_log::open_history_file;
 use std::io::{BufRead, BufReader};
 
 /// A single session event returned by `get_session_events`.
@@ -88,7 +89,16 @@ fn read_session_events(
             )
         })?;
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let file_type = entry.file_type().map_err(|e| {
+            DesktopCommandError::io(
+                DesktopErrorCode::ReadSessionLogsDir,
+                format!("Failed to inspect session log {path:?}: {e}"),
+            )
+        })?;
+        if file_type.is_file() {
             jsonl_files.push(path);
         }
     }
@@ -112,7 +122,7 @@ fn read_session_events(
     let mut skipped: usize = 0;
 
     'outer: for path in &jsonl_files {
-        let file = std::fs::File::open(path).map_err(|e| {
+        let file = open_history_file(path).map_err(|e| {
             DesktopCommandError::io(
                 DesktopErrorCode::ReadSessionLogsDir,
                 format!("Failed to open session log {path:?}: {e}"),
@@ -590,6 +600,30 @@ mod tests {
 
         let error = read_session_events(Some(&logs_dir), None, None, 0, 50, None).unwrap_err();
         assert_eq!(error.code, DesktopErrorCode::ReadSessionLogsDir);
+    }
+
+    #[test]
+    fn production_reader_ignores_jsonl_directories_but_keeps_regular_entries() {
+        let dir = make_temp_dir();
+        std::fs::create_dir(dir.path().join("9000000-directory.jsonl")).unwrap();
+        write_jsonl(dir.path(), "1000000-readable.jsonl", &[r#"{"kind":"Error","message":"regular"}"#]);
+        let events = read_session_events(Some(dir.path()), None, None, 0, 50, None).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].message.as_deref(), Some("regular"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn production_reader_ignores_links_to_records_outside_the_selected_directory() {
+        let dir = make_temp_dir();
+        let history = dir.path().join("history");
+        std::fs::create_dir(&history).unwrap();
+        write_jsonl(dir.path(), "outside.jsonl", &[r#"{"kind":"Error","message":"outside"}"#]);
+        write_jsonl(&history, "inside.jsonl", &[r#"{"kind":"Error","message":"inside"}"#]);
+        std::os::unix::fs::symlink(dir.path().join("outside.jsonl"), history.join("link.jsonl")).unwrap();
+        let events = read_session_events(Some(&history), None, None, 0, 50, None).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].message.as_deref(), Some("inside"));
     }
 
     #[test]
