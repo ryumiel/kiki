@@ -1,6 +1,125 @@
 use std::net::SocketAddr;
 
+#[cfg(any(windows, target_os = "macos"))]
 const LISTENING_PREFIX: &str = "Kiki Rio v3 listening on ";
+
+#[cfg(any(windows, target_os = "macos"))]
+#[tokio::test]
+#[ignore = "requires the matching Go CLI; uses a missing synthetic OpenAI auth file"]
+async fn supervised_go_uses_the_verified_socket_and_defers_provider_setup() {
+    use super::rio_voice::{RioPreferences, RioProvider};
+    use super::{owned_rio, ProcessManager, RioForegroundMode};
+    use crate::runtime::rio_v3_attachment::Framed;
+    use serde_json::json;
+    use std::time::Duration;
+
+    let executable =
+        std::env::var_os("KIKI_TEST_OWNED_RIO_EXE").expect("provide the matching Go executable");
+    let directory = tempfile::tempdir().unwrap();
+    let preferences = RioPreferences {
+        provider: RioProvider::OpenAi,
+        openai_auth_path: Some(directory.path().join("missing-fixture-auth.json")),
+    };
+    let manager = ProcessManager::new(directory.path().into(), Default::default()).unwrap();
+    let start = || {
+        let command = owned_rio::command(
+            executable.as_ref(),
+            RioForegroundMode::General,
+            &preferences,
+            None,
+            None,
+        )
+        .unwrap();
+        manager.start_foreground_locked(command).unwrap();
+    };
+    start();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (stream, instance, retirement) =
+            manager.connect_foreground_rio().await.unwrap().into_parts();
+        assert!(!instance.is_empty());
+        let mut peer = Framed::from_owned_stream(stream, retirement);
+        peer.send(&json!({"type":"hello", "request_id":1, "version":3}))
+            .await
+            .unwrap();
+        let hello = peer.read().await.unwrap();
+        assert_eq!(hello["type"], "hello_reply");
+        assert_eq!(hello["result"], "ok");
+        let status = peer.read().await.unwrap();
+        assert_eq!(status["type"], "status");
+        assert!(status["operation_id"].is_null());
+        assert_ne!(status["provider"], "ready");
+        peer.send(&json!({"type":"media_ready", "request_id":2, "ready":true}))
+            .await
+            .unwrap();
+        read_reply(&mut peer, 2, "ok").await;
+        peer.send(&json!({"type":"start", "request_id":3}))
+            .await
+            .unwrap();
+        let reply = read_reply(&mut peer, 3, "not_ready").await;
+        assert_eq!(reply["reason"], "provider_unavailable");
+        assert!(reply["operation_id"].is_null());
+
+        manager.stop_rio().unwrap();
+        assert_eq!(
+            peer.send(&json!({"type":"heartbeat", "request_id":4}))
+                .await
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::NotConnected
+        );
+        assert!(manager.connect_foreground_rio().await.is_err());
+        start();
+        let (stream, next_instance, retirement) =
+            manager.connect_foreground_rio().await.unwrap().into_parts();
+        assert_ne!(instance, next_instance);
+        assert_eq!(
+            peer.read().await.unwrap_err().kind(),
+            std::io::ErrorKind::NotConnected
+        );
+        let mut next = Framed::from_owned_stream(stream, retirement);
+        next.send(&json!({"type":"hello", "request_id":1, "version":3}))
+            .await
+            .unwrap();
+        assert_eq!(next.read().await.unwrap()["result"], "ok");
+        {
+            let mut owned = manager.rio_process.lock().unwrap();
+            let child = &mut owned.as_mut().unwrap().child;
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        assert!(matches!(
+            manager.get_status()[0].state,
+            super::ProcessState::Failed(_)
+        ));
+        assert_eq!(
+            next.read().await.unwrap_err().kind(),
+            std::io::ErrorKind::NotConnected
+        );
+        start();
+        let (_, recovered_instance, _) =
+            manager.connect_foreground_rio().await.unwrap().into_parts();
+        assert_ne!(recovered_instance, next_instance);
+        manager.stop_rio().unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+async fn read_reply(
+    peer: &mut crate::runtime::rio_v3_attachment::Framed,
+    request: u32,
+    expected: &str,
+) -> serde_json::Value {
+    loop {
+        let reply = peer.read().await.unwrap();
+        if reply["type"] == "reply" && reply["request_id"] == request {
+            assert_eq!(reply["result"], expected);
+            return reply;
+        }
+    }
+}
 
 /// One foreground child owns one observer for its entire lifetime. Only the
 /// child's stdout reader feeds it. Closing that stream or retiring the child
@@ -15,11 +134,7 @@ enum ForegroundEndpoint {
 
 impl ForegroundEndpoint {
     fn observe_stdout(&mut self, line: &str) {
-        let Some(address) = line
-            .strip_prefix(LISTENING_PREFIX)
-            .and_then(|address| address.parse::<SocketAddr>().ok())
-            .filter(|address| address.ip().is_loopback() && address.port() != 0)
-        else {
+        let Some(address) = super::owned_rio::parse_listener(line) else {
             return;
         };
 
@@ -110,7 +225,7 @@ fn foreground_stdout_stays_in_the_job_and_excludes_stderr() {
         ])
         .env("KIKI_FOREGROUND_STDOUT_FIXTURE", "1");
     let (mut child, stdout) =
-        windows_child::spawn_foreground_fixture(&command, manager.job_handle).unwrap();
+        windows_child::spawn_foreground(&command, manager.job_handle).unwrap();
     child.confirm_job(manager.job_handle).unwrap();
     assert!(!child.has_exited().unwrap());
     child.resume().unwrap();
@@ -194,7 +309,7 @@ fn foreground_listener_fixture(
         ])
         .env("KIKI_FOREGROUND_STDOUT_FIXTURE", mode);
     let (mut child, stdout) =
-        super::windows_child::spawn_foreground_fixture(&command, manager.job_handle).unwrap();
+        super::windows_child::spawn_foreground(&command, manager.job_handle).unwrap();
     child.confirm_job(manager.job_handle).unwrap();
     child.resume().unwrap();
     let mut endpoint = ForegroundEndpoint::default();

@@ -255,6 +255,8 @@ impl IntegrationHost {
             sink,
             bus,
             Some(super::DirectInputs {
+                owned_foreground: std::env::var_os("KIKI_RIO_SUPERVISOR").as_deref()
+                    == Some(std::ffi::OsStr::new("v3")),
                 endpoint: None,
                 managed: Some(Arc::new(move || Box::pin(connect()))),
                 #[cfg(test)]
@@ -539,6 +541,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    owned_foreground: false,
                     managed: None,
                     endpoint: Some(endpoint),
                     controls: Some(Arc::new(DirectTestControls {
@@ -659,6 +662,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    owned_foreground: false,
                     managed: None,
                     endpoint: Some("127.0.0.1:0".parse().unwrap()),
                     controls: Some(controls.clone()),
@@ -826,6 +830,7 @@ pub(crate) mod windows_tests {
                 sink.clone(),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    owned_foreground: false,
                     managed: None,
                     endpoint: Some(selected.local_addr().unwrap()),
                     controls: Some(controls),
@@ -1202,6 +1207,7 @@ pub(crate) mod windows_tests {
                 sink.clone(),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    owned_foreground: false,
                     managed: None,
                     endpoint: Some(endpoint),
                     controls: Some(Arc::new(DirectTestControls {
@@ -1873,6 +1879,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    owned_foreground: false,
                     endpoint: None,
                     managed: None,
                     controls: Some(Arc::new(DirectTestControls {
@@ -1969,6 +1976,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    owned_foreground: false,
                     managed: None,
                     endpoint: Some(listener.local_addr().unwrap()),
                     controls: Some(controls.clone()),

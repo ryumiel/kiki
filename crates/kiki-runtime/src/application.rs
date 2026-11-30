@@ -249,6 +249,7 @@ pub(crate) struct DesktopAdapters {
 #[cfg(all(windows, feature = "audio-hardware"))]
 #[derive(Clone)]
 pub(crate) struct DirectInputs {
+    pub(crate) owned_foreground: bool,
     pub endpoint: Option<std::net::SocketAddr>,
     pub(crate) managed: Option<ManagedRioConnector>,
     #[cfg(test)]
@@ -269,7 +270,7 @@ pub(crate) type ManagedRioConnector = Arc<
 #[cfg(all(windows, feature = "audio-hardware"))]
 impl DirectInputs {
     pub(crate) fn selected(&self) -> bool {
-        self.managed.is_some() || self.endpoint.is_some()
+        self.owned_foreground || self.managed.is_some() || self.endpoint.is_some()
     }
 
     pub(crate) fn loopback_endpoint(&self) -> Option<std::net::SocketAddr> {
@@ -278,6 +279,10 @@ impl DirectInputs {
     }
 
     async fn select_for_generation(mut self) -> Option<Self> {
+        if self.owned_foreground {
+            self.managed = None;
+            return Some(self);
+        }
         let Some(connect) = self.managed.as_ref().cloned() else {
             return Some(self);
         };
@@ -946,12 +951,27 @@ mod tests {
             ("0.0.0.0:1234", false),
         ] {
             let inputs = DirectInputs {
+                owned_foreground: false,
                 managed: None,
                 controls: None,
                 endpoint: Some(address.parse().unwrap()),
             };
             assert_eq!(inputs.loopback_endpoint().is_some(), accepted, "{address}");
         }
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[tokio::test]
+    async fn foreground_selection_never_probes_the_external_managed_instance() {
+        let inputs = DirectInputs {
+            owned_foreground: true,
+            endpoint: None,
+            managed: Some(Arc::new(|| panic!("unexpected external managed probe"))),
+            controls: None,
+        };
+        let selected = inputs.select_for_generation().await.unwrap();
+        assert!(selected.selected());
+        assert!(selected.managed.is_none());
     }
 
     #[cfg(all(windows, feature = "audio-hardware"))]
@@ -967,6 +987,7 @@ mod tests {
         ] {
             let first = AtomicBool::new(true);
             let inputs = DirectInputs {
+                owned_foreground: false,
                 endpoint: None,
                 managed: Some(Arc::new(move || {
                     let error = if first.swap(false, Ordering::Relaxed) {
@@ -1000,6 +1021,7 @@ mod tests {
         let dials = Arc::new(AtomicUsize::new(0));
         let attempts = dials.clone();
         let inputs = DirectInputs {
+            owned_foreground: false,
             endpoint: None,
             managed: Some(Arc::new(move || {
                 attempts.fetch_add(1, Ordering::Relaxed);

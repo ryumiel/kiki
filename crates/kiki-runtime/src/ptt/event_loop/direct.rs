@@ -35,6 +35,7 @@ use super::{
 pub(crate) struct DirectDesktopInput {
     pub(crate) endpoint: Option<SocketAddr>,
     pub(crate) managed: Option<ManagedRioConnector>,
+    pub(crate) owned_foreground: Option<Arc<crate::supervisor::ProcessManager>>,
     pub(crate) epochs: Arc<Epochs>,
     pub(crate) packets: mpsc::Receiver<Packet>,
     pub(crate) edges: mpsc::Receiver<DirectEdge>,
@@ -48,6 +49,15 @@ pub(crate) struct DirectDesktopInput {
     pub(crate) lifecycle: Option<LifecycleInbox>,
     #[cfg(test)]
     pub(crate) controls: Option<Arc<DirectTestControls>>,
+}
+
+impl DirectDesktopInput {
+    fn owned_or_managed_target(&self) -> Option<DialTarget> {
+        self.owned_foreground
+            .clone()
+            .map(DialTarget::Owned)
+            .or_else(|| self.managed.clone().map(DialTarget::Managed))
+    }
 }
 
 pub(crate) type QualifiedDrain = dyn Fn(u64, u64) -> Option<u64> + Send + Sync;
@@ -143,9 +153,7 @@ async fn run_selected(
     }
     let mut generation = 1;
     let mut opening = input
-        .managed
-        .clone()
-        .map(DialTarget::Managed)
+        .owned_or_managed_target()
         .or_else(|| input.endpoint.map(DialTarget::Loopback))
         .map(|target| dial_peer(target, input.sink.clone(), generation));
     let mut retry_at = tokio::time::Instant::now();
@@ -175,6 +183,12 @@ async fn run_selected(
     let mut receive_forced_edge_first = false;
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     loop {
+        if let Some(connection) = peer
+            .as_mut()
+            .filter(|connection| connection.socket.is_retired())
+        {
+            connection.close();
+        }
         #[cfg(test)]
         let can_retire_radio =
             edge_barrier.is_none() && !std::mem::take(&mut receive_forced_edge_first);
@@ -374,7 +388,7 @@ async fn run_selected(
         if retired_output.is_none() && opening.is_none() && peer.is_none() {
             let target = reconnect.take().map(DialTarget::Loopback).or_else(|| {
                 if tokio::time::Instant::now() >= retry_at {
-                    input.managed.clone().map(DialTarget::Managed)
+                    input.owned_or_managed_target()
                 } else {
                     None
                 }
@@ -471,9 +485,12 @@ async fn run_selected(
             }, if opening.is_some() => {
                 opening = None;
                 retry_at = tokio::time::Instant::now() + Duration::from_secs(1);
-                peer = ready.peer.map(|mut connection| {
+                peer = ready.peer.and_then(|mut connection| {
                     connection.operation_floor = ctx.ptt_handler.latest_direct_epoch();
-                    connection
+                    match connection.socket.retirement() {
+                        Some(launch) => launch.while_active(|| Ok(connection)).ok(),
+                        None => Some(connection),
+                    }
                 });
                 if peer.is_some() {
                     reported_connect_failure = false;
@@ -1145,6 +1162,7 @@ struct Peer {
 type DialPeer = Pin<Box<dyn Future<Output = PeerDial> + Send>>;
 
 enum DialTarget {
+    Owned(Arc<crate::supervisor::ProcessManager>),
     Managed(ManagedRioConnector),
     Loopback(SocketAddr),
 }
@@ -1183,15 +1201,15 @@ impl HandshakeStage {
 
 fn dial_peer(target: DialTarget, sink: Arc<dyn AudioPlaybackSink>, generation: u64) -> DialPeer {
     Box::pin(async move {
-        let managed = matches!(&target, DialTarget::Managed(_));
+        let managed = matches!(&target, DialTarget::Owned(_) | DialTarget::Managed(_));
         let deadline = match target {
-            DialTarget::Managed(_) => Duration::from_secs(6),
+            DialTarget::Owned(_) | DialTarget::Managed(_) => Duration::from_secs(6),
             DialTarget::Loopback(_) => Duration::from_secs(1),
         };
         #[cfg(test)]
         let endpoint = match &target {
             DialTarget::Loopback(endpoint) => Some(*endpoint),
-            DialTarget::Managed(_) => None,
+            DialTarget::Owned(_) | DialTarget::Managed(_) => None,
         };
         #[cfg(test)]
         let mut stage = HandshakeStage::TcpConnect;
@@ -1343,6 +1361,14 @@ impl Peer {
         #[cfg(test)] stage: &mut HandshakeStage,
     ) -> io::Result<Self> {
         let (mut socket, instance) = match target {
+            DialTarget::Owned(manager) => {
+                let (stream, instance, retirement) =
+                    manager.connect_foreground_rio().await?.into_parts();
+                (
+                    Framed::from_owned_stream(stream, retirement),
+                    Some(instance),
+                )
+            }
             DialTarget::Managed(connect) => {
                 let (stream, instance) = connect().await?;
                 (Framed::from_stream(stream), Some(instance))
@@ -1399,10 +1425,7 @@ impl Peer {
         };
         loop {
             let message = peer.socket.read().await?;
-            peer.attachment
-                .receive(peer.sink.as_ref(), peer.attachment.generation(), &message)
-                .map_err(io::Error::other)?;
-            peer.remember_first_status(&message);
+            peer.accept_handshake_status(&message)?;
             if message["type"] == "reply" && message["request_id"] == 2 {
                 return if message["result"] == "ok" {
                     Ok(peer)
@@ -1410,6 +1433,21 @@ impl Peer {
                     Err(io::Error::other("v3 media readiness rejected"))
                 };
             }
+        }
+    }
+
+    fn accept_handshake_status(&mut self, message: &Value) -> io::Result<()> {
+        let retirement = self.socket.retirement();
+        let mut receive = || {
+            self.attachment
+                .receive(self.sink.as_ref(), self.attachment.generation(), message)
+                .map_err(io::Error::other)?;
+            self.remember_first_status(message);
+            Ok(())
+        };
+        match retirement {
+            Some(launch) => launch.while_active(receive),
+            None => receive(),
         }
     }
 
@@ -1557,6 +1595,10 @@ impl Peer {
         if waiting_for_radio && peer.partial.is_some() {
             // Keep the already submitted prefix intact. The runner tick or
             // a physical edge will give this owner another write opportunity.
+            if let Some(mut launch) = peer.socket.retirement() {
+                launch.retired().await;
+                return SocketStep::Read(Err(io::ErrorKind::NotConnected.into()));
+            }
             std::future::pending().await
         } else if peer.partial.is_some() {
             SocketStep::Write(peer.socket.writable().await)
@@ -1580,35 +1622,45 @@ impl Peer {
         match step {
             SocketStep::Read(message) => {
                 let message = message?;
-                let previous = self.attachment.operation().map(str::to_owned);
-                let pending_at_output_abort = message["type"] == "output_abort"
-                    && self.attachment.pending_identity().is_some();
-                self.attachment
-                    .receive(self.sink.as_ref(), self.attachment.generation(), &message)
-                    .map_err(io::Error::other)?;
-                self.remember_first_status(&message);
-                if previous.as_deref() != self.attachment.operation() {
-                    // Presses already accepted by the physical handler remain
-                    // attached to the previous gate, even if still queued.
-                    self.operation_floor = ctx.ptt_handler.latest_direct_epoch();
-                    self.held_grant = None;
+                let retirement = self.socket.retirement();
+                let mut receive = || self.apply_message(ctx, &message);
+                match retirement {
+                    Some(launch) => launch.while_active(receive),
+                    None => receive(),
                 }
-                if (pending_at_output_abort && self.attachment.pending_identity().is_none())
-                    || self.lease.as_ref().is_some_and(|lease| {
-                        self.attachment.operation() != Some(lease.operation.as_str())
-                    })
-                {
-                    self.capture = None;
-                    self.lease = None;
-                }
-                self.clear_settled_lease();
-                Ok(())
             }
             SocketStep::Write(ready) => {
                 ready?;
                 self.write_one(&ctx.ptt_handler, admission)
             }
         }
+    }
+
+    fn apply_message(&mut self, ctx: &PttEventLoopContext, message: &Value) -> io::Result<()> {
+        let previous = self.attachment.operation().map(str::to_owned);
+        let pending_at_output_abort =
+            message["type"] == "output_abort" && self.attachment.pending_identity().is_some();
+        self.attachment
+            .receive(self.sink.as_ref(), self.attachment.generation(), message)
+            .map_err(io::Error::other)?;
+        self.remember_first_status(message);
+        if previous.as_deref() != self.attachment.operation() {
+            // Presses already accepted by the physical handler remain
+            // attached to the previous gate, even if still queued.
+            self.operation_floor = ctx.ptt_handler.latest_direct_epoch();
+            self.held_grant = None;
+        }
+        if (pending_at_output_abort && self.attachment.pending_identity().is_none())
+            || self
+                .lease
+                .as_ref()
+                .is_some_and(|lease| self.attachment.operation() != Some(lease.operation.as_str()))
+        {
+            self.capture = None;
+            self.lease = None;
+        }
+        self.clear_settled_lease();
+        Ok(())
     }
 
     fn write_one(&mut self, handler: &PttHandler, admission: &DesktopAdmission) -> io::Result<()> {

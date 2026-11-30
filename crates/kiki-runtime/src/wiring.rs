@@ -1099,6 +1099,17 @@ impl RuntimeWiring {
                 AudioMixer::new_with_admission(None, admission, cleanup_failed)
             },
         )?;
+        if let Some(token) = bootstrap.ipc_token.clone() {
+            services.process_manager.set_core_ipc_token(token);
+        }
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        if resources
+            .direct_inputs
+            .as_ref()
+            .is_some_and(|inputs| inputs.owned_foreground)
+        {
+            services.process_manager.select_foreground_integration();
+        }
 
         // ── Stage SPEECH_PIPELINE — Speech Recognition Pipeline ─────
         let model = resources.admitted_model.take().map_or_else(
@@ -2078,6 +2089,9 @@ impl RuntimeWiring {
                             Some(crate::ptt::event_loop::DirectDesktopInput {
                                 endpoint: inputs.loopback_endpoint(),
                                 managed: inputs.managed.clone(),
+                                owned_foreground: inputs
+                                    .owned_foreground
+                                    .then(|| self.process_manager.clone()),
                                 epochs,
                                 packets,
                                 edges,

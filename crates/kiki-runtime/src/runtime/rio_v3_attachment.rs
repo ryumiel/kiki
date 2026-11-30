@@ -150,7 +150,10 @@ pub(crate) struct Attachment {
     pending: Option<Capture>,
     starting: bool,
     start_request: Option<u32>,
-    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+    #[cfg(any(
+        all(test, any(windows, target_os = "macos")),
+        all(windows, feature = "audio-hardware")
+    ))]
     assigned_start_operation: Option<String>,
     ending: bool,
     outgoing: Vec<Value>,
@@ -793,10 +796,25 @@ mod admission_tests {
     }
 }
 
+async fn retired_socket(
+    retirement: Option<crate::supervisor::RioLaunchRetirement>,
+) -> std::io::Error {
+    if let Some(mut retirement) = retirement {
+        retirement.retired().await;
+        std::io::Error::new(
+            std::io::ErrorKind::NotConnected,
+            "supervised Rio launch has retired",
+        )
+    } else {
+        std::future::pending().await
+    }
+}
+
 pub(crate) struct Framed {
     reader: tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>,
     writer: tokio::net::tcp::OwnedWriteHalf,
     incoming: Vec<u8>,
+    retirement: Option<crate::supervisor::RioLaunchRetirement>,
 }
 impl Framed {
     pub(crate) async fn connect(addr: std::net::SocketAddr) -> std::io::Result<Self> {
@@ -809,11 +827,49 @@ impl Framed {
             reader: tokio::io::BufReader::new(reader),
             writer,
             incoming: Vec::new(),
+            retirement: None,
         }
+    }
+    #[cfg(any(test, all(windows, feature = "audio-hardware")))]
+    pub(crate) fn from_owned_stream(
+        stream: tokio::net::TcpStream,
+        retirement: crate::supervisor::RioLaunchRetirement,
+    ) -> Self {
+        let mut framed = Self::from_stream(stream);
+        framed.retirement = Some(retirement);
+        framed
+    }
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn retirement(&self) -> Option<crate::supervisor::RioLaunchRetirement> {
+        self.retirement.clone()
+    }
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn is_retired(&self) -> bool {
+        self.retirement
+            .as_ref()
+            .is_some_and(|launch| launch.while_active(|| Ok(())).is_err())
     }
     pub(crate) async fn send(&mut self, value: &Value) -> std::io::Result<()> {
         use tokio::io::AsyncWriteExt;
-        self.writer.write_all(&Self::encode_line(value)?).await
+        let bytes = Self::encode_line(value)?;
+        let Some(retirement) = &self.retirement else {
+            return self.writer.write_all(&bytes).await;
+        };
+        let mut remaining = bytes.as_slice();
+        while !remaining.is_empty() {
+            tokio::select! {
+                biased;
+                error = retired_socket(Some(retirement.clone())) => return Err(error),
+                ready = self.writer.writable() => ready?,
+            }
+            match retirement.while_active(|| self.writer.try_write(remaining)) {
+                Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+                Ok(written) => remaining = &remaining[written..],
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn encode_line(value: &Value) -> std::io::Result<Vec<u8>> {
@@ -825,7 +881,11 @@ impl Framed {
         Ok(bytes)
     }
     pub(crate) async fn read(&mut self) -> std::io::Result<Value> {
-        Self::read_line(&mut self.reader, &mut self.incoming).await
+        tokio::select! {
+            biased;
+            error = retired_socket(self.retirement.clone()) => Err(error),
+            result = Self::read_line(&mut self.reader, &mut self.incoming) => result,
+        }
     }
 
     async fn read_line(
@@ -854,13 +914,18 @@ impl Framed {
     }
     #[cfg(all(windows, feature = "audio-hardware"))]
     pub(crate) async fn writable(&self) -> std::io::Result<()> {
-        self.writer.writable().await
+        tokio::select! {
+            biased;
+            error = retired_socket(self.retirement.clone()) => Err(error),
+            ready = self.writer.writable() => ready,
+        }
     }
 
     #[cfg(all(windows, feature = "audio-hardware"))]
     pub(crate) async fn read_or_write_ready(&mut self) -> std::io::Result<Option<Value>> {
         tokio::select! {
             biased;
+            error = retired_socket(self.retirement.clone()) => Err(error),
             message = Self::read_line(&mut self.reader, &mut self.incoming) => message.map(Some),
             ready = self.writer.writable() => ready.map(|()| None),
         }
@@ -868,7 +933,11 @@ impl Framed {
 
     #[cfg(all(windows, feature = "audio-hardware"))]
     pub(crate) fn try_write(&self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.writer.try_write(bytes)
+        let write = || self.writer.try_write(bytes);
+        match &self.retirement {
+            Some(launch) => launch.while_active(write),
+            None => write(),
+        }
     }
     #[cfg(test)]
     pub(super) async fn flush(

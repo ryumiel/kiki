@@ -36,7 +36,6 @@ impl Child {
         self.pid
     }
 
-    #[cfg(test)]
     pub(super) fn process_handle(&self) -> std::os::windows::io::BorrowedHandle<'_> {
         use std::os::windows::io::AsHandle;
         self.process.as_handle()
@@ -206,10 +205,7 @@ pub(super) fn spawn_prepared(
     Ok(child)
 }
 
-// Exercise the foreground launch boundary with a synthetic child until the
-// runtime has a consumer for the verified owned connection.
-#[cfg(test)]
-pub(super) fn spawn_foreground_fixture(
+pub(super) fn spawn_foreground(
     command: &Command,
     job: HANDLE,
 ) -> io::Result<(Child, io::PipeReader)> {
@@ -226,7 +222,6 @@ pub(super) fn spawn_foreground_fixture(
     Ok((child, reader))
 }
 
-#[cfg(test)]
 fn inheritable_copy(source: std::os::windows::io::BorrowedHandle<'_>) -> io::Result<OwnedHandle> {
     use windows::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
     use windows::Win32::System::Threading::GetCurrentProcess;

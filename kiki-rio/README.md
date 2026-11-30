@@ -70,6 +70,17 @@ cgo enabled.
 ) && node desktop/node_modules/@tauri-apps/cli/tauri.js build --target aarch64-apple-darwin --config crates/kiki-desktop/tauri.rio-sidecar.conf.json
 ```
 
+### Select the owned foreground route in Windows Integration
+
+Set `KIKI_RIO_SUPERVISOR=v3` in the Windows Integration launch environment to
+exercise the supervisor-owned Go DCS route from the existing Rio controls.
+Build the sidecar above or place the built executable beside Integration. The
+supervisor verifies the TCP connection against the child it started. Provider
+setup begins on explicit conversation Start, after the client has attached.
+
+Use `KIKI_RIO_SUPERVISOR=v2` or omit the variable for the existing Integration
+selection. The iPhone TCP v2 host setup is independent of this setting.
+
 ### Check macOS foreground socket ownership
 
 Build the macOS executable above, then run the focused proof from the repository

@@ -131,7 +131,7 @@ mod tests {
     }
 }
 
-fn provider_name(provider: RioProvider) -> &'static str {
+pub(super) fn provider_name(provider: RioProvider) -> &'static str {
     match provider {
         RioProvider::Grok => "grok",
         RioProvider::OpenAi => "openai",
