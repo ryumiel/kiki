@@ -37,6 +37,19 @@ pub struct ClientState {
     prompt_source: Option<crate::client_transport::PromptSource>,
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) struct SelectedAttachment {
+    owner: Arc<ClientTransport>,
+    epoch: String,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl SelectedAttachment {
+    pub(crate) fn managed_instance(&self) -> Option<String> {
+        self.owner.snapshot_source().managed_instance()
+    }
+}
+
 impl ClientState {
     pub(crate) async fn retire_stale(&self, gate: &crate::client_state::DocumentGate) {
         self.observation.retire_stale(gate).await;
@@ -271,13 +284,9 @@ impl ClientState {
         #[cfg(any(windows, target_os = "macos"))] expected_instance: Option<String>,
     ) -> Result<ClientSnapshot, DesktopCommandError> {
         #[cfg(any(windows, target_os = "macos"))]
-        let local = frontend.as_ref().and_then(|(path, _)| {
-            if endpoint == crate::client_transport::MANAGED_LABEL {
-                Some(Endpoint::Managed(path.clone()))
-            } else {
-                (path.to_string_lossy() == endpoint).then(|| Endpoint::from(path.clone()))
-            }
-        });
+        let local = frontend
+            .as_ref()
+            .and_then(|(path, _)| Endpoint::select_frontend_local(path, endpoint, Endpoint::local));
         #[cfg(target_os = "ios")]
         let local = None;
         let selected = match local {
@@ -397,22 +406,50 @@ impl ClientState {
     }
 
     #[cfg(any(windows, target_os = "macos"))]
-    pub(crate) fn disconnect(&self, endpoint: &str) -> Result<(), DesktopCommandError> {
+    pub(crate) fn selected_attachment(&self) -> Option<SelectedAttachment> {
+        self.transport
+            .lock()
+            .as_ref()
+            .map(|owner| SelectedAttachment {
+                owner: owner.clone(),
+                epoch: owner.snapshot_source().attachment_epoch(),
+            })
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn attachment_is_current(&self, selected: Option<&SelectedAttachment>) -> bool {
+        match (self.transport.lock().as_ref(), selected) {
+            (Some(current), Some(selected)) => {
+                Arc::ptr_eq(current, &selected.owner)
+                    && current.snapshot_source().attachment_epoch() == selected.epoch
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn disconnect(
+        &self,
+        selected: SelectedAttachment,
+    ) -> Result<(), DesktopCommandError> {
         let _change = self.connection_change.lock();
-        let Some(owner) = self.transport.lock().clone() else {
-            return Ok(());
-        };
-        let previous = owner.snapshot();
-        if previous.endpoint != endpoint {
+        if !self.attachment_is_current(Some(&selected)) {
             return Ok(());
         }
+        let owner = selected.owner;
+        let previous = owner.snapshot();
         let target = self
             .targets
             .lock()
             .iter()
-            .find_map(|(configured, id)| (configured.label() == endpoint).then(|| id.clone()))
+            .find_map(|(configured, id)| {
+                (configured.label() == previous.endpoint).then(|| id.clone())
+            })
             .ok_or_else(|| denied("Cannot identify the selected Rio target"))?;
-        owner.detach();
+        if !owner.detach_selected(selected.epoch)? {
+            return Ok(());
+        }
         if !owner.cleanup_complete() {
             return Err(denied("Client is still retiring; retry Disconnect"));
         }
@@ -610,6 +647,9 @@ impl ClientState {
 
     #[cfg(all(test, windows))]
     pub(crate) fn set_transport_fixture(&self, transport: Arc<ClientTransport>) {
+        if transport.snapshot().endpoint == crate::client_transport::MANAGED_LABEL {
+            self.target_id(&Endpoint::Managed(PathBuf::new()));
+        }
         *self.transport.lock() = Some(transport);
     }
 

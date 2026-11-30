@@ -1,4 +1,6 @@
 //! The selected destination is configuration, never voice authority.
+#[cfg(any(windows, target_os = "macos"))]
+use std::path::Path;
 use std::path::PathBuf;
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -22,6 +24,19 @@ impl Endpoint {
             return Self::Unix(path);
         }
         Self::Managed(path)
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn select_frontend_local(
+        default: &Path,
+        requested: &str,
+        discover: impl FnOnce(PathBuf) -> Self,
+    ) -> Option<Self> {
+        if requested == MANAGED_LABEL {
+            Some(Self::Managed(default.to_path_buf()))
+        } else {
+            (default.to_string_lossy() == requested).then(|| discover(default.to_path_buf()))
+        }
     }
 
     pub(crate) fn select(
@@ -167,6 +182,35 @@ impl std::io::Write for ClientStream {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn frontend_recovers_the_default_local_target_without_rediscovering_remote_targets() {
+        let local = Path::new("/private/tmp/runtime/rio-client/control.sock");
+        let default = local.to_string_lossy();
+        assert!(matches!(
+            Endpoint::select_frontend_local(local, &default, Endpoint::Managed),
+            Some(Endpoint::Managed(path)) if path == local
+        ));
+        #[cfg(target_os = "macos")]
+        assert!(matches!(
+            Endpoint::select_frontend_local(local, &default, Endpoint::Unix),
+            Some(Endpoint::Unix(path)) if path == local
+        ));
+        assert!(matches!(
+            Endpoint::select_frontend_local(local, MANAGED_LABEL, |_| panic!("explicit managed target")),
+            Some(Endpoint::Managed(path)) if path == local
+        ));
+        let remote = "tcp://192.0.2.1:7202";
+        assert!(Endpoint::select_frontend_local(local, remote, |_| panic!(
+            "explicit remote target"
+        ))
+        .is_none());
+        assert!(matches!(
+            Endpoint::select(local.to_path_buf(), Some(OsStr::new(remote))),
+            Ok(Endpoint::Tcp(_))
+        ));
+    }
 
     #[test]
     fn explicit_tcp_accepts_numeric_addresses_and_absence_preserves_unix() {

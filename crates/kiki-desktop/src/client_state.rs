@@ -52,6 +52,8 @@ type Publisher = watch::Sender<Arc<Projection>>;
 
 struct Source {
     identity: SourceIdentity,
+    #[cfg(any(windows, target_os = "macos"))]
+    managed_instance: Option<String>,
     snapshot: ClientSnapshot,
     revision: u32,
     selected: Option<Publisher>,
@@ -84,6 +86,8 @@ impl SnapshotSource {
                 attachment: None,
                 attachment_epoch: fresh_id(),
             },
+            #[cfg(any(windows, target_os = "macos"))]
+            managed_instance: None,
             revision: 0,
             snapshot,
             selected: None,
@@ -113,6 +117,26 @@ impl SnapshotSource {
             source: self.0.lock(),
             before: None,
         }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn attachment_epoch(&self) -> String {
+        self.0.lock().identity.attachment_epoch.clone()
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn managed_instance(&self) -> Option<String> {
+        self.0.lock().managed_instance.clone()
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn pin_managed_instance(&self, instance: String) -> bool {
+        let mut source = self.0.lock();
+        if let Some(known) = &source.managed_instance {
+            return known == &instance;
+        }
+        source.managed_instance = Some(instance);
+        true
     }
 }
 

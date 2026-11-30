@@ -2,7 +2,7 @@
 mod cli;
 mod dialog;
 
-use crate::client::ClientState;
+use crate::client::{ClientState, SelectedAttachment};
 use crate::client_transport::MANAGED_LABEL;
 use std::{
     io,
@@ -156,11 +156,16 @@ pub(super) fn dispatch(app: &AppHandle, id: &str) {
     if !control.active(app) || control.busy.swap(true, Ordering::AcqRel) {
         return;
     }
+    let selected = if start {
+        None
+    } else {
+        app.state::<ClientState>().selected_attachment()
+    };
     let pending = Pending(Arc::clone(&control));
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let _pending = pending;
-        let result = manage(&app, &control, start).await;
+        let result = manage(&app, &control, start, selected.as_ref()).await;
         if !control.active(&app) {
             return;
         }
@@ -182,7 +187,9 @@ fn disconnect(app: &AppHandle) {
     else {
         return;
     };
-    let endpoint = app.state::<ClientState>().snapshot().endpoint;
+    let Some(selected) = app.state::<ClientState>().selected_attachment() else {
+        return;
+    };
     if control.retiring.load(Ordering::Acquire) || control.busy.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -193,7 +200,7 @@ fn disconnect(app: &AppHandle) {
         if control.retiring.load(Ordering::Acquire) {
             return;
         }
-        if let Err(error) = app.state::<ClientState>().disconnect(&endpoint) {
+        if let Err(error) = app.state::<ClientState>().disconnect(selected) {
             log::warn!("Rio disconnect failed: {error:?}");
         }
     });
@@ -203,6 +210,7 @@ async fn manage(
     app: &AppHandle,
     control: &Arc<LocalMenu>,
     start: bool,
+    selected: Option<&SelectedAttachment>,
 ) -> io::Result<Option<String>> {
     let binary = cli::binary_from(&std::env::current_exe()?)?;
     if !control.active(app) {
@@ -229,8 +237,22 @@ async fn manage(
         )));
     }
 
-    let preview = cli::StopPreview::open(&binary).await?;
-    if !prompt(app, control, preview.text.clone(), true).await? || !control.active(app) {
+    let state = app.state::<ClientState>();
+    if !state.attachment_is_current(selected) {
+        return Ok(None);
+    }
+    let instance = selected.and_then(SelectedAttachment::managed_instance);
+    if selected.is_some() && state.snapshot().endpoint == MANAGED_LABEL && instance.is_none() {
+        return Err(io::Error::other(
+            "The selected managed Rio is unverified. Connect / Recover before stopping it.",
+        ));
+    }
+    let preview = cli::StopPreview::open_selected(&binary, instance.as_deref()).await?;
+    if !state.attachment_is_current(selected)
+        || !prompt(app, control, preview.text.clone(), true).await?
+        || !control.active(app)
+        || !state.attachment_is_current(selected)
+    {
         return Ok(None);
     }
     preview.confirm().await?;
