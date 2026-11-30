@@ -83,12 +83,27 @@ test("Windows Frontend saves its local prompts through its own Settings grant", 
   await conversation.click();
   const dcs = page.getByRole("group", { name: "DCS", exact: true });
   const settings = page.getByRole("button", { name: "Conversation prompts" });
+  const openedGrants = () =>
+    page.evaluate(
+      () =>
+        window.__KIKI_SETTINGS_HOST__.calls.filter(
+          ({ command }) => command === "open_frontend_settings",
+        ).length,
+    );
   await expect(dcs).toHaveCount(0);
+  expect(await openedGrants()).toBe(0);
   await settings.click();
   const persona = dcs.getByLabel("AI Persona");
   await persona.fill("Synthetic Frontend persona");
   await page.getByRole("button", { name: "Save prompts" }).click();
   await expect(page.getByText("Prompts saved.")).toBeVisible();
+  expect(await openedGrants()).toBe(1);
+  await page
+    .getByRole("button", { name: "Close conversation prompts" })
+    .click();
+  await settings.click();
+  await expect(persona).toHaveValue("Synthetic Frontend persona");
+  expect(await openedGrants()).toBe(2);
   await navigation.getByRole("button", { name: "DCS observation" }).click();
   await conversation.click();
   await settings.click();

@@ -380,7 +380,7 @@ function LocalIntegrationSelection() {
 
 function WindowsFrontendPromptSettings() {
   const [open, setOpen] = useState(false);
-  const { view } = useSettingsSession(open, true, open);
+  const { view } = useSettingsSession(open, true);
   return (
     <>
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
