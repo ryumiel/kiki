@@ -86,7 +86,7 @@ impl ClientState {
                 return state;
             }
         };
-        if preferences.as_ref().is_some_and(|prefs| !prefs.loaded) {
+        if selected.is_v3() || preferences.as_ref().is_some_and(|prefs| !prefs.loaded) {
             let state = Self::with_inventory(selected.label(), vec![], vec![]);
             state.inner.lock().recovery =
                 "Select Connect / Recover to prepare native conversation".into();
@@ -208,7 +208,13 @@ impl ClientState {
         let selected = match local {
             Some(selected) => selected,
             None => Endpoint::select(PathBuf::new(), Some(std::ffi::OsStr::new(endpoint)))
-                .map_err(|_| denied("Invalid Rio Host: use tcp://192.168.1.20:7202 or tcp://[::1]:7202 with a numeric address and nonzero port"))?,
+                .map_err(|_| {
+                    #[cfg(target_os = "macos")]
+                    let message = "Invalid Rio Host: use a numeric tcp:// endpoint with a nonzero port, or tcp+v3://127.0.0.1:7202 (v3 loopback only)";
+                    #[cfg(target_os = "ios")]
+                    let message = "Invalid Rio Host: use tcp://192.168.1.20:7202 or tcp://[::1]:7202 with a numeric address and nonzero port";
+                    denied(message)
+                })?,
         };
         let _change = self.connection_change.lock();
         // Keep the old worker reachable for exact Cleanup while Connect joins it.

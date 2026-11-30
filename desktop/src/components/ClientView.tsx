@@ -83,7 +83,7 @@ export function ClientView({
   onConnect: (
     endpoint: string,
     release: () => Promise<unknown>,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   retryObservation: () => void;
   clearConnectError: () => void;
 }) {
@@ -197,19 +197,34 @@ export function ClientView({
   const mounted = useRef(true);
   const startIntent = useRef<VoiceIntent | null>(null);
   const pressIntent = useRef<VoiceIntent | null>(null);
+  const detachingV3 = useRef<Set<VoiceIntent> | null>(null);
+  const attachedV3 = useRef(false);
+  if (client) {
+    attachedV3.current =
+      desktopFrontend && client.endpoint.startsWith("tcp+v3://");
+  }
   const [starting, setStarting] = useState(false);
-  const cancelIntent = useCallback(
+  const forgetIntent = useCallback(
     (kind: "start" | "press", gesture?: string) => {
       const slot = kind === "start" ? startIntent : pressIntent;
       const intent = slot.current;
       if (!intent || (gesture !== undefined && gesture !== intent.gesture))
-        return Promise.resolve();
+        return null;
       slot.current = null;
       intent.cancelRefresh?.();
       if (mounted.current) {
         if (kind === "press") setPressing(false);
         else setStarting(false);
       }
+      return intent;
+    },
+    [],
+  );
+  const cancelIntent = useCallback(
+    (kind: "start" | "press", gesture?: string) => {
+      if (detachingV3.current) return Promise.resolve();
+      const intent = forgetIntent(kind, gesture);
+      if (!intent) return Promise.resolve();
       return intent.reservation
         .then(cleanupOwnedEffect, () => {})
         .catch((cause) => {
@@ -222,7 +237,20 @@ export function ClientView({
           }
         });
     },
-    [],
+    [forgetIntent],
+  );
+  const releasePress = useCallback(
+    (gesture?: string) => {
+      const transition = detachingV3.current;
+      if (!transition) {
+        void cancelIntent("press", gesture);
+        return;
+      }
+      const held = pressIntent.current;
+      if (held && (gesture === undefined || held.gesture === gesture))
+        transition.add(held);
+    },
+    [cancelIntent],
   );
   function beginIntent(kind: "start" | "press", gesture?: string) {
     const slot = kind === "start" ? startIntent : pressIntent;
@@ -244,6 +272,13 @@ export function ClientView({
     void intent.reservation
       .then(async (token) => {
         if (slot.current !== intent) return;
+        const transition = detachingV3.current;
+        // A reservation that finishes during detachment never starts media.
+        // If Connect fails, settle the unused token on the surviving worker.
+        if (transition) {
+          transition.add(intent);
+          return;
+        }
         if (!sourceIsCurrent(source)) {
           void cancelIntent(kind);
           return;
@@ -252,7 +287,11 @@ export function ClientView({
         await beginOwnedEffect(token);
       })
       .then(() => {
-        if (kind === "start" && slot.current === intent) {
+        if (
+          kind === "start" &&
+          slot.current === intent &&
+          intent.beginSubmitted
+        ) {
           // A read already in flight may describe the state before admission.
           intent.cancelRefresh = nativeStateObservation.refresh((snapshot) => {
             if (startIntent.current !== intent || !sourceIsCurrent(source))
@@ -268,7 +307,9 @@ export function ClientView({
       })
       .catch((cause) => {
         if (slot.current !== intent) return;
-        void cancelIntent(kind);
+        const transition = detachingV3.current;
+        if (transition) transition.add(intent);
+        else void cancelIntent(kind);
         if (
           mounted.current &&
           commandId.current === current &&
@@ -281,7 +322,7 @@ export function ClientView({
   useEffect(() => {
     mounted.current = true;
     const release = () => {
-      void cancelIntent("press");
+      releasePress();
     };
     const visibility = () => {
       if (document.hidden) release();
@@ -293,10 +334,12 @@ export function ClientView({
       commandId.current++;
       window.removeEventListener("blur", release);
       document.removeEventListener("visibilitychange", visibility);
-      release();
-      void cancelIntent("start");
+      if (!attachedV3.current) {
+        release();
+        void cancelIntent("start");
+      }
     };
-  }, [cancelIntent]);
+  }, [cancelIntent, releasePress]);
   const lastSource = useRef(transcriptSource);
   useEffect(() => {
     // Missing observations do not establish that the native operation retired.
@@ -379,7 +422,7 @@ export function ClientView({
     </div>
   );
   const end = () => {
-    void cancelIntent("press");
+    if (!attachedV3.current) void cancelIntent("press");
     // Once Begin is submitted, the legacy End owns this click's acknowledgement.
     // Cancel an earlier reservation so a late token cannot dispatch Begin.
     if (!startIntent.current?.beginSubmitted) void cancelIntent("start");
@@ -399,21 +442,39 @@ export function ClientView({
       audioStatus={eligible ? <AudioStatusPanel /> : null}
       settings={settings}
       dismissing={dismissing}
+      preservePttOnConnect={attachedV3.current && pressIntent.current !== null}
       onEndpointChange={setEndpoint}
       onConnect={() => {
-        if (!eligible || connecting || restartRequired) return;
+        if (!eligible || connecting || restartRequired || detachingV3.current)
+          return;
         commandId.current++;
         setError(null);
+        const detach = attachedV3.current;
+        const transition = detach ? new Set<VoiceIntent>() : null;
+        detachingV3.current = transition;
         void onConnect(endpoint ?? client?.endpoint ?? "", async () => {
+          if (detach) return;
           await Promise.all([cancelIntent("press"), cancelIntent("start")]);
+        }).then((connected) => {
+          if (!transition) return;
+          detachingV3.current = null;
+          if (connected) {
+            forgetIntent("press");
+            forgetIntent("start");
+          } else {
+            for (const [kind, intent] of [
+              ["press", pressIntent.current],
+              ["start", startIntent.current],
+            ] as const) {
+              if (intent && transition.has(intent)) void cancelIntent(kind);
+            }
+          }
         });
       }}
       onStart={() => beginIntent("start")}
       onEnd={end}
       onPress={(gesture) => beginIntent("press", gesture)}
-      onRelease={(gesture) => {
-        void cancelIntent("press", gesture);
-      }}
+      onRelease={releasePress}
       onOpenSettings={() => {
         void cancelIntent("press");
         openSettings();

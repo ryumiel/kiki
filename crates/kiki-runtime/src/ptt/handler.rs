@@ -14,7 +14,7 @@ pub enum PttEvent {
     Released(PttTxSlot),
 }
 
-#[cfg(feature = "audio-hardware")]
+#[cfg(all(feature = "audio-hardware", any(windows, test)))]
 #[derive(Clone, Debug)]
 pub(crate) struct DirectEdge {
     pub(crate) button: JoystickButton,
@@ -25,14 +25,14 @@ pub(crate) struct DirectEdge {
     pub(crate) radio: Option<super::event_loop::context::PttPressContext>,
 }
 
-#[cfg(feature = "audio-hardware")]
+#[cfg(all(feature = "audio-hardware", any(windows, test)))]
 struct DirectAdmission {
     epochs: Arc<crate::audio::capture::direct_input::Epochs>,
     edges: mpsc::Sender<DirectEdge>,
     snapshot_radio: Option<DirectRadioSnapshot>,
 }
 
-#[cfg(feature = "audio-hardware")]
+#[cfg(all(feature = "audio-hardware", any(windows, test)))]
 type DirectRadioSnapshot =
     Box<dyn Fn(PttTxSlot) -> Option<super::event_loop::context::PttPressContext> + Send + Sync>;
 
@@ -73,11 +73,11 @@ struct PttInnerState {
     active_button: Option<JoystickButton>,
     bindings: HashMap<PttTxSlot, PttBinding>,
     listening_channel: Option<PttTxSlot>,
-    #[cfg(feature = "audio-hardware")]
+    #[cfg(all(feature = "audio-hardware", any(windows, test)))]
     direct: Option<DirectAdmission>,
-    #[cfg(feature = "audio-hardware")]
+    #[cfg(all(feature = "audio-hardware", any(windows, test)))]
     direct_next: u64,
-    #[cfg(feature = "audio-hardware")]
+    #[cfg(all(feature = "audio-hardware", any(windows, test)))]
     direct_active: Option<u64>,
     #[cfg(test)]
     next_edge: u64,
@@ -155,7 +155,7 @@ impl PttHandler {
         }
     }
 
-    #[cfg(feature = "audio-hardware")]
+    #[cfg(all(feature = "audio-hardware", any(windows, test)))]
     fn direct_edge(
         state: &mut PttInnerState,
         button: &JoystickButton,
@@ -218,9 +218,9 @@ impl PttHandler {
     }
 
     fn routes_physical_to_direct(state: &PttInnerState) -> bool {
-        #[cfg(feature = "audio-hardware")]
+        #[cfg(all(feature = "audio-hardware", any(windows, test)))]
         return state.direct.is_some();
-        #[cfg(not(feature = "audio-hardware"))]
+        #[cfg(not(all(feature = "audio-hardware", any(windows, test))))]
         {
             let _ = state;
             false
@@ -293,11 +293,11 @@ impl PttHandler {
                 active_button: None,
                 bindings: HashMap::new(),
                 listening_channel: None,
-                #[cfg(feature = "audio-hardware")]
+                #[cfg(all(feature = "audio-hardware", any(windows, test)))]
                 direct: None,
-                #[cfg(feature = "audio-hardware")]
+                #[cfg(all(feature = "audio-hardware", any(windows, test)))]
                 direct_next: 0,
-                #[cfg(feature = "audio-hardware")]
+                #[cfg(all(feature = "audio-hardware", any(windows, test)))]
                 direct_active: None,
                 #[cfg(test)]
                 next_edge: 0,
@@ -498,7 +498,7 @@ impl PttHandler {
 
         state.active_channel = Some(channel);
         state.active_button = Some(button.clone());
-        #[cfg(feature = "audio-hardware")]
+        #[cfg(all(feature = "audio-hardware", any(windows, test)))]
         Self::direct_edge(&mut state, button, channel, false, false);
         #[cfg(test)]
         {
@@ -552,7 +552,7 @@ impl PttHandler {
             return;
         }
         if let Some(channel) = state.active_channel.take() {
-            #[cfg(feature = "audio-hardware")]
+            #[cfg(all(feature = "audio-hardware", any(windows, test)))]
             Self::direct_edge(&mut state, button, channel, true, false);
             #[cfg(test)]
             let accepted_id = state.active_edge.unwrap_or(0);
@@ -625,7 +625,7 @@ impl PttHandler {
     pub fn simulate_release(&self, channel: PttTxSlot) {
         let mut state = self.state.lock();
         let direct = state.active_button.is_some() && Self::routes_physical_to_direct(&state);
-        #[cfg(feature = "audio-hardware")]
+        #[cfg(all(feature = "audio-hardware", any(windows, test)))]
         if let (Some(button), Some(slot)) = (state.active_button.clone(), state.active_channel) {
             Self::direct_edge(&mut state, &button, slot, false, true);
         }
@@ -668,7 +668,7 @@ impl PttHandler {
         let mut state = self.state.lock();
         if let Some(channel) = state.active_channel.take() {
             let direct = state.active_button.is_some() && Self::routes_physical_to_direct(&state);
-            #[cfg(feature = "audio-hardware")]
+            #[cfg(all(feature = "audio-hardware", any(windows, test)))]
             if let Some(button) = state.active_button.clone() {
                 Self::direct_edge(&mut state, &button, channel, false, true);
             }
@@ -776,6 +776,7 @@ mod tests {
         assert_eq!(press.button, button);
         assert_eq!(press.slot, PttTxSlot::TX1);
         assert!(!press.release && !press.forced);
+        assert!(press.radio.is_none());
         handler.set_binding(PttTxSlot::TX1, Some(make_binding("Replacement", 2)));
         handler.on_joystick_button_up(&button);
         let release = edges.try_recv().unwrap();

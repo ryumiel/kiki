@@ -15,9 +15,11 @@ product routes and uses Grok as its default live provider.
 
 The deterministic standalone route owns its lifetime independently of its
 voice attachments. Its [local lifecycle channel](../ipc/rio-local-lifecycle.md)
-serves the host OS account. Live provider routes use their foreground
-launch paths. Normal Frontend and Integration launch and shared-session
-membership depend on the v3 migration and pairing.
+serves the host OS account. The macOS Frontend can select the standalone
+service with an [explicit v3 loopback endpoint](../ipc/remote-client.md#run-v3-on-one-mac).
+The [v3 lifecycle](../ipc/rio-voice-v3.md#provider-and-client-migration-requirements)
+defines End, detachment and recovery for that connection. Managed attachment and
+shared-session membership follow the [migration sequence](../roadmap/kiki-rio.md).
 
 In the shared-service design, Frontend is the general client and Integration
 is the specialized Windows DCS/VR client. Each owns its UI, devices, prompt
@@ -132,7 +134,7 @@ original identity and are never replayed.
 
 ### Deployment and resource matrix
 
-This matrix describes implemented compositions. The
+This matrix describes the TypeScript Rio compositions. The
 [process composition source](../../rio/src/transport/native-source.ts) owns the
 complete selector set and accepted combinations. Omitted mode preserves DCS;
 General and Training require explicit selection and Kiki Frontend voice.
@@ -157,7 +159,7 @@ Start. Passive DCS observation never takes over voice devices. The [Windows Inte
 owns startup and on-device comparison.
 Kiki Frontend voice ignores inherited `AUDIO_WS_PORT` and `CORE_AUDIO_WS_URL`, including
 handshake discovery and reconnect. Local-runtime and Windows support are retained
-compositions, not temporary migration paths. All Frontend modes use the accepted v2 contract.
+compositions. These TypeScript Frontend modes use the native v2 contract.
 
 ```mermaid
 flowchart LR
@@ -174,8 +176,9 @@ The diagram shows DCS Frontend voice ownership; General/Training omit the Core h
 WebSocket from Node/TypeScript Rio. Native WebRTC remains a future alternative
 when evidence requires it, not a worker implementation prerequisite. The Rust
 desktop owns physical devices and is not a provider worker.
-The [native-client behavior spec](../specs/native-client-voice-session.md) owns Start,
-End, PTT, ownership, playback, reconnect and observed action outcomes.
+The [native v2 behavior spec](../specs/native-client-voice-session.md) owns Start,
+End, PTT, ownership, playback, reconnect and observed action outcomes for
+this TypeScript path.
 
 The delivered first native target uses the Kiki desktop client, Rio and a separately
 launched simulated Core on one Mac. The distributed DCS target leaves Core/DCS on Windows and puts Rio

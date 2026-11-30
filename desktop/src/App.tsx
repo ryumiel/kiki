@@ -272,7 +272,7 @@ function subscribeConnect(listener: () => void) {
 }
 async function connect(endpoint: string, release: () => Promise<unknown>) {
   const settled = nativeStateObservation.beginConnect();
-  if (!settled) return;
+  if (!settled) return false;
   publishConnect(true);
   let error: string | null = null;
   try {
@@ -280,8 +280,10 @@ async function connect(endpoint: string, release: () => Promise<unknown>) {
     // Connect itself confirms whether the old transport can be replaced.
     await release().catch(() => {});
     await connectClient(endpoint);
+    return true;
   } catch (cause) {
     error = String(cause);
+    return false;
   } finally {
     settled();
     publishConnect(false, error);

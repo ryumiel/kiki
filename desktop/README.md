@@ -104,11 +104,14 @@ process. Conversation attachment uses its own connection controls.
 
 On macOS, a Frontend with no readable preferences waits for **Connect /
 Recover** before preparing native conversation media. The product's local Rio
-socket and a configured numeric TCP endpoint both support explicit connection.
+socket and a configured numeric `tcp://` endpoint select v2. Set
+**Rio Host** to an [explicit v3 loopback endpoint](../docs/ipc/remote-client.md#run-v3-on-one-mac)
+such as `tcp+v3://127.0.0.1:7202` to attach to standalone Go Rio.
 Connect / Recover reapplies the saved device choices that are still available.
 
-The client displays the conversation mode bound by Rio through the
-[native-client contract](../docs/ipc/native-client.md). General and Training display Core
+The client displays the conversation mode reported by Rio over the selected
+[v2](../docs/ipc/native-client.md) or [v3](../docs/ipc/rio-voice-v3.md) connection.
+General and Training display Core
 actions as not applicable and hides DCS observed-action feedback; DCS retains
 its independent Core-action readiness. Unknown or inconsistent mode reports
 cannot enable voice controls. The [General voice spec](../docs/specs/general-voice-chat.md)
@@ -200,11 +203,13 @@ Recovery guidance distinguishes a missing Rio service, provider configuration or
 credentials/authentication problems, and local microphone/playback readiness.
 Start Rio separately when unavailable; check provider configuration, credentials
 and connectivity in Rio for provider failures. For media loss, check microphone
-permission and selected devices; use End and device selection or restart Kiki
-when cleanup requires it. Correcting a fault or reconnecting restores an idle
-attachment only. Explicitly Start a new operation; no retired input or output
-is replayed and no recovery action launches Core, Rio or a provider session in
-the client. General and Training never ask the user to start Core.
+permission and selected devices. Use End and device selection or restart Kiki
+when cleanup requires it. A v2 reconnect opens an idle attachment. A v3
+reconnect reads Rio's current operation and follows the
+[v3 lifecycle](../docs/ipc/rio-voice-v3.md#provider-and-client-migration-requirements).
+Select Start when the attachment is idle. Retired input and output stay retired.
+Service startup remains with the host, and General and Training never ask the
+user to start Core.
 
 Rust owns the connection and calls the bounded device component only after
 utterance/output admission. Readiness opens no input stream. The device stage
@@ -214,10 +219,9 @@ during playback, and watches selected input properties during admitted capture.
 Callback handoffs use preallocated bounded rings;
 the worker consumes that progress for wire reporting. No continuous pre-roll
 is used.
-Keep the [native-client spec](../docs/specs/native-client-voice-session.md) as behavior
-owner. Automated device tests do not activate a microphone or speaker; the
-linked qualification record owns the scoped live-provider and physical journey
-evidence, distinct from those software tests.
+The [native v2 session spec](../docs/specs/native-client-voice-session.md) owns
+v2 behavior and its scoped live-provider and physical journey evidence.
+Automated device tests use simulated input and output.
 The [qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05)
 records the two earlier adapter failures, the separate third adapter pass and
 four journeys with built-in devices. The fourth produced an operator-reported

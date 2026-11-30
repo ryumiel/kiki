@@ -42,6 +42,45 @@ mod tests {
     }
 
     #[test]
+    fn v3_shared_wire_cases_use_the_actual_codec() {
+        let vectors: Value = serde_json::from_str(include_str!(
+            "../../../contracts/fixtures/rio-voice-v3.json"
+        ))
+        .unwrap();
+        for case in vectors["wire_cases"].as_array().unwrap() {
+            let direction = if case["direction"] == "client" {
+                Direction::Client
+            } else {
+                Direction::Server
+            };
+            let value = &case["message"];
+            let accepted = case["valid"] == true;
+            let mut decoder = Decoder::new_for(direction, true).unwrap();
+            let mut received = Vec::new();
+            assert_eq!(
+                encode_for(direction, value, true).is_ok(),
+                accepted,
+                "{}",
+                case["id"]
+            );
+            assert_eq!(
+                decoder
+                    .push(format!("{value}\n").as_bytes(), &mut |message| received
+                        .push(message))
+                    .is_ok(),
+                accepted,
+                "{}",
+                case["id"]
+            );
+            if accepted {
+                assert_eq!(received, vec![value.clone()]);
+            } else {
+                assert!(received.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn dedicated_handshake_and_mode_consistency() {
         for mode in ["dcs", "general", "training"] {
             let hello = json!({"type":"hello_reply","request_id":1,"version":2,"result":"ok","mode":mode,"reason":"version_accepted"});
@@ -220,6 +259,8 @@ use std::collections::HashSet;
 
 const SCHEMA: &str = include_str!("../../../contracts/native-client.schema.json");
 const PROFILE: &str = include_str!("../../../contracts/native-client-v2.json");
+const V3_SCHEMA: &str = include_str!("../../../contracts/rio-voice-v3.schema.json");
+const V3_PROFILE: &str = include_str!("../../../contracts/rio-voice-v3.json");
 const KEYWORDS: &[&str] = &[
     "$schema",
     "$id",
@@ -270,8 +311,9 @@ pub(crate) enum CodecError {
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-pub(crate) fn protocol_version() -> Result<u32, CodecError> {
-    let profile: Value = serde_json::from_str(PROFILE).map_err(|_| CodecError::Contract)?;
+pub(crate) fn protocol_version(v3: bool) -> Result<u32, CodecError> {
+    let profile: Value = serde_json::from_str(if v3 { V3_PROFILE } else { PROFILE })
+        .map_err(|_| CodecError::Contract)?;
     profile["version"]
         .as_u64()
         .filter(|v| *v > 0 && *v <= i32::MAX as u64)
@@ -285,10 +327,15 @@ struct Contract {
     max_frame: usize,
 }
 impl Contract {
-    fn load() -> Result<Self, CodecError> {
-        let schema: Value = serde_json::from_str(SCHEMA).map_err(|_| CodecError::Contract)?;
-        let profile: Value = serde_json::from_str(PROFILE).map_err(|_| CodecError::Contract)?;
-        check_schema(&schema)?;
+    fn load(v3: bool) -> Result<Self, CodecError> {
+        let (schema, profile) = if v3 {
+            (V3_SCHEMA, V3_PROFILE)
+        } else {
+            (SCHEMA, PROFILE)
+        };
+        let schema: Value = serde_json::from_str(schema).map_err(|_| CodecError::Contract)?;
+        let profile: Value = serde_json::from_str(profile).map_err(|_| CodecError::Contract)?;
+        check_schema(&schema, &schema)?;
         let max_line = profile
             .pointer("/limits/max_line_bytes")
             .and_then(Value::as_u64)
@@ -320,7 +367,8 @@ impl Contract {
             .ok_or(CodecError::Contract)?
             .iter()
             .find(|r| {
-                r.pointer("/properties/type/const").and_then(Value::as_str) == Some("ptt_release")
+                r.pointer("/properties/type/const").and_then(Value::as_str)
+                    == Some(if v3 { "utterance_end" } else { "ptt_release" })
             })
             .ok_or(CodecError::Contract)?;
         let encoded_frame_max = max_frame
@@ -375,7 +423,10 @@ impl Contract {
     }
 }
 
-fn check_schema(rule: &Value) -> Result<(), CodecError> {
+fn check_schema(rule: &Value, root: &Value) -> Result<(), CodecError> {
+    if rule.is_boolean() {
+        return Ok(());
+    }
     let object = rule.as_object().ok_or(CodecError::Contract)?;
     for (key, value) in object {
         if !KEYWORDS.contains(&key.as_str()) {
@@ -383,32 +434,35 @@ fn check_schema(rule: &Value) -> Result<(), CodecError> {
         }
         match key.as_str() {
             "format"
-                if !["kiki-hex-id", "kiki-pcm-base64", "kiki-safe-text"]
-                    .contains(&value.as_str().ok_or(CodecError::Contract)?) =>
-            {
-                return Err(CodecError::Contract)
-            }
-            "$ref"
                 if ![
-                    "#/definitions/outcome_record",
-                    "#/definitions/client",
-                    "#/definitions/server",
+                    "kiki-hex-id",
+                    "kiki-pcm-base64",
+                    "kiki-safe-text",
+                    "kiki-prompt-utf8",
                 ]
                 .contains(&value.as_str().ok_or(CodecError::Contract)?) =>
             {
                 return Err(CodecError::Contract)
             }
+            "$ref"
+                if value
+                    .as_str()
+                    .and_then(|path| path.strip_prefix("#/definitions/"))
+                    .is_none_or(|key| root["definitions"].get(key).is_none()) =>
+            {
+                return Err(CodecError::Contract)
+            }
             "definitions" | "properties" => {
                 for child in value.as_object().ok_or(CodecError::Contract)?.values() {
-                    check_schema(child)?;
+                    check_schema(child, root)?;
                 }
             }
             "oneOf" | "anyOf" | "allOf" => {
                 for child in value.as_array().ok_or(CodecError::Contract)? {
-                    check_schema(child)?;
+                    check_schema(child, root)?;
                 }
             }
-            "if" | "then" | "else" | "items" => check_schema(value)?,
+            "if" | "then" | "else" | "items" => check_schema(value, root)?,
             _ => {}
         }
     }
@@ -426,6 +480,7 @@ fn format_valid(name: &str, text: &str, max_frame: usize) -> bool {
         "kiki-safe-text" => text
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.: /-".contains(&b)),
+        "kiki-prompt-utf8" => text.len() <= 2048,
         "kiki-pcm-base64" => {
             use base64::{engine::general_purpose::STANDARD, Engine as _};
             match STANDARD.decode(text) {
@@ -450,6 +505,9 @@ fn equal_json(expected: &Value, value: &Value) -> bool {
 }
 
 fn valid(rule: &Value, value: &Value, contract: &Contract) -> bool {
+    if let Some(valid) = rule.as_bool() {
+        return valid;
+    }
     if let Some(reference) = rule["$ref"].as_str() {
         let key = reference.rsplit('/').next().unwrap_or("");
         return valid(&contract.schema["definitions"][key], value, contract);
@@ -606,9 +664,23 @@ fn valid_message(direction: Direction, value: &Value, contract: &Contract) -> bo
     })
 }
 
+#[cfg(test)]
 pub(crate) fn encode(direction: Direction, message: &Value) -> Result<Vec<u8>, CodecError> {
-    let contract = Contract::load()?;
-    if !valid_message(direction, message, &contract) {
+    encode_for(direction, message, false)
+}
+
+pub(crate) fn encode_for(
+    direction: Direction,
+    message: &Value,
+    v3: bool,
+) -> Result<Vec<u8>, CodecError> {
+    static V2: std::sync::OnceLock<Result<Contract, CodecError>> = std::sync::OnceLock::new();
+    static V3: std::sync::OnceLock<Result<Contract, CodecError>> = std::sync::OnceLock::new();
+    let contract = if v3 { &V3 } else { &V2 }
+        .get_or_init(|| Contract::load(v3))
+        .as_ref()
+        .map_err(|_| CodecError::Contract)?;
+    if !valid_message(direction, message, contract) {
         return Err(CodecError::Message);
     }
     let mut encoded = serde_json::to_vec(message).map_err(|_| CodecError::Message)?;
@@ -626,10 +698,14 @@ pub(crate) struct Decoder {
     failed: bool,
 }
 impl Decoder {
+    #[cfg(test)]
     pub(crate) fn new(direction: Direction) -> Result<Self, CodecError> {
+        Self::new_for(direction, false)
+    }
+    pub(crate) fn new_for(direction: Direction, v3: bool) -> Result<Self, CodecError> {
         Ok(Self {
             direction,
-            contract: Contract::load()?,
+            contract: Contract::load(v3)?,
             partial: Vec::new(),
             failed: false,
         })
