@@ -569,7 +569,9 @@ async fn owned_tx4_capture_fences_retirement_during_native_build() {
     let directory = tempfile::tempdir().unwrap();
     let manager = ProcessManager::new(directory.path().into(), Default::default()).unwrap();
     let admission = Arc::new(DesktopAdmission::default());
-    let capture = AudioCapture::with_admission(AudioAdmission::Desktop(admission));
+    let capture = Arc::new(AudioCapture::with_admission(AudioAdmission::Desktop(
+        admission.clone(),
+    )));
     let (epochs, mut packets) = capture.install_direct_input().unwrap();
     epochs.desired.store(1, Ordering::Release);
     epochs.latest.store(1, Ordering::Release);
@@ -578,22 +580,23 @@ async fn owned_tx4_capture_fences_retirement_during_native_build() {
     assert!(capture.install_tagged_producer(Arc::new(callback_observer)));
     let launched = async || {
         start_voice_status_child(&manager);
-        let (_, _, launch) = manager.connect_foreground_rio().await.unwrap().into_parts();
-        launch
+        manager.connect_foreground_rio().await.unwrap().into_parts()
     };
 
-    let launch = launched().await;
+    let (_, _, launch) = launched().await;
     manager.stop_rio().unwrap();
     assert!(capture
         .start_owned_test_stream(
             &launch,
-            |_| -> LiveStream { panic!("retired before admission: native build ran") },
+            |_, _| -> LiveStream { panic!("retired before admission: native build ran") },
             |_| panic!("retired before admission: native play ran"),
         )
         .is_err());
     assert!(packets.try_recv().is_err());
 
-    let launch = launched().await;
+    let (old_socket, _, launch) = launched().await;
+    let retired_launch = launch.clone();
+    let old_socket = Framed::from_owned_stream(old_socket, retired_launch.clone());
     let (building, entered) = channel();
     let (resume, return_stream) = channel();
     let (closing, releasing) = channel();
@@ -611,12 +614,14 @@ async fn owned_tx4_capture_fences_retirement_during_native_build() {
         let acquiring = scope.spawn(move || {
             current_capture.start_owned_test_stream(
                 &launch,
-                |mut callback| {
+                |mut callback, mut error| {
                     callback(&[0.5; 480]);
                     callback(&[0.5; 480]);
                     building.send(()).unwrap();
                     return_stream.recv_timeout(WAIT).unwrap();
                     callback(&[0.75; 480]);
+                    error(cpal::StreamError::DeviceNotAvailable);
+                    assert!(!current_capture.has_error());
                     DelayedStream(parking_lot::Mutex::new(Stream {
                         closing,
                         allow_drop,
@@ -630,7 +635,7 @@ async fn owned_tx4_capture_fences_retirement_during_native_build() {
         });
         entered.recv_timeout(WAIT).unwrap();
         manager.stop_rio().unwrap();
-        let successor =
+        let (_, _, successor) =
             tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(launched()));
         scope.spawn(move || {
             cleanup_started.send(()).unwrap();
@@ -648,7 +653,7 @@ async fn owned_tx4_capture_fences_retirement_during_native_build() {
             retry_started.send(()).unwrap();
             let result = current_capture.start_owned_test_stream(
                 &successor,
-                |_| {
+                |_, _| {
                     retry_built.send(()).unwrap();
                     allow_retry.recv_timeout(WAIT).unwrap();
                     LiveStream
@@ -677,6 +682,13 @@ async fn owned_tx4_capture_fences_retirement_during_native_build() {
     });
     assert!(capture.stop_confirmed());
     manager.stop_rio().unwrap();
+    assert_eq!(
+        old_socket
+            .try_write(b"retired TX4 media")
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotConnected
+    );
     assert!(!play_called.load(Ordering::Acquire));
     assert!(callback_events.try_recv().is_err());
     assert!(!capture.is_running());
@@ -689,12 +701,12 @@ async fn owned_tx4_capture_fences_retirement_during_native_build() {
         );
     }
 
-    let launch = launched().await;
+    let (_, _, launch) = launched().await;
     let mut callback = None;
     capture
         .start_owned_test_stream(
             &launch,
-            |samples| {
+            |samples, _| {
                 callback = Some(samples);
                 LiveStream
             },
@@ -705,7 +717,46 @@ async fn owned_tx4_capture_fences_retirement_during_native_build() {
     assert_eq!(capture.get_rms_level(), 1.0);
     assert!(callback_events.try_recv().is_ok());
     assert!(capture.is_running());
+
+    let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+    let input = DirectDesktopInput {
+        endpoint: None,
+        managed: None,
+        owned_foreground: None,
+        epochs,
+        packets,
+        edges: mpsc::channel(1).1,
+        sink: Arc::new(crate::audio::MixerHandle::new(writer)).estimated_sink(),
+        qualified_drain: None,
+        admission,
+        capture: capture.clone(),
+        local_start: None,
+        configuration: Arc::new(
+            crate::configuration::ConfigurationOwner::open(directory.path()).unwrap(),
+        ),
+        fallback: None,
+        lifecycle: None,
+        controls: None,
+    };
+    assert_eq!(input.with_owned_capture(&retired_launch, 2, |_| true), None);
+    assert_eq!(input.with_owned_capture(&launch, 3, |_| true), Some(true));
     assert!(capture.stop_confirmed());
+
+    let error = capture
+        .start_owned_test_stream(
+            &launch,
+            |_, mut error| {
+                error(cpal::StreamError::DeviceNotAvailable);
+                LiveStream
+            },
+            |_| panic!("native play ran after a startup error"),
+        )
+        .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains(&cpal::StreamError::DeviceNotAvailable.to_string()));
+    assert!(!capture.has_error());
+    assert!(!capture.is_running());
     manager.stop_rio().unwrap();
 }
 

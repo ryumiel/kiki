@@ -1363,7 +1363,7 @@ impl AudioCapture {
     pub(crate) fn start_owned_test_stream<S: NativeStream>(
         &self,
         launch: &crate::supervisor::RioLaunchRetirement,
-        build: impl FnOnce(Box<dyn FnMut(&[f32]) + Send>) -> S,
+        build: impl FnOnce(Box<dyn FnMut(&[f32]) + Send>, Box<dyn FnMut(cpal::StreamError) + Send>) -> S,
         play: impl FnOnce(&S) -> Result<(), RuntimeError>,
     ) -> Result<(), RuntimeError> {
         self.restart_with(Some(launch), || {
@@ -1371,7 +1371,7 @@ impl AudioCapture {
                 24_000,
                 1,
                 Some(launch),
-                |samples, _| Ok(build(samples)),
+                |samples, error| Ok(build(samples, error)),
                 play,
             )
         })
@@ -1621,6 +1621,10 @@ impl AudioCapture {
         let initially_active = initially_active && launch.is_none();
         let active = Arc::new(AtomicBool::new(initially_active));
         let callback_active = active.clone();
+        #[cfg(target_os = "macos")]
+        let startup_error = launch.map(|_| Arc::new(Mutex::new(None)));
+        #[cfg(target_os = "macos")]
+        let (callback_startup_error, error_active) = (startup_error.clone(), active.clone());
         let desktop_gate = self
             .admission
             .as_ref()
@@ -1707,6 +1711,16 @@ impl AudioCapture {
                 }
             }),
             Box::new(move |err| {
+                #[cfg(target_os = "macos")]
+                if let Some(startup_error) = &callback_startup_error {
+                    let mut startup_error = startup_error.lock();
+                    if !error_active.load(Ordering::Acquire) {
+                        // A tentative stream cannot retire a producer or
+                        // publish an error to the live capture.
+                        *startup_error = Some(err);
+                        return;
+                    }
+                }
                 if let Some((epochs, id)) = &error_producer {
                     epochs.retire_producer(*id);
                 }
@@ -1720,7 +1734,7 @@ impl AudioCapture {
             stream,
             &active,
             #[cfg(target_os = "macos")]
-            launch,
+            launch.zip(startup_error.as_deref()),
             play,
         )?;
         *self.stream.lock() = Some(ActiveCaptureStream {
@@ -1735,20 +1749,32 @@ impl AudioCapture {
         &self,
         stream: S,
         active: &AtomicBool,
-        #[cfg(target_os = "macos")] launch: Option<&crate::supervisor::RioLaunchRetirement>,
+        #[cfg(target_os = "macos")] owned: Option<(
+            &crate::supervisor::RioLaunchRetirement,
+            &Mutex<Option<cpal::StreamError>>,
+        )>,
         play: impl FnOnce(&S) -> Result<(), RuntimeError>,
     ) -> Result<S, RuntimeError> {
         let ready = self.check_admission();
         #[cfg(target_os = "macos")]
         let ready = ready.and_then(|()| {
-            if let Some(launch) = launch {
+            if let Some((launch, startup_error)) = owned {
                 self.with_owned_rio_admission(launch, || ())?;
+                if let Some(error) = startup_error.lock().as_ref() {
+                    return Err(AudioError::Hardware(error.to_string()).into());
+                }
             }
             Ok(())
         });
         let activated = ready.and_then(|()| play(&stream)).and_then(|()| {
             #[cfg(target_os = "macos")]
-            if let Some(launch) = launch {
+            if let Some((launch, startup_error)) = owned {
+                // Keep the lock through activation so an error belongs to
+                // either this startup attempt or the live stream.
+                let startup_error = startup_error.lock();
+                if let Some(error) = startup_error.as_ref() {
+                    return Err(AudioError::Hardware(error.to_string()).into());
+                }
                 return self
                     .with_owned_rio_admission(launch, || active.store(true, Ordering::Release));
             }
