@@ -41,8 +41,12 @@ func (s *voiceService) settleDCSOutcome(event dcsToolResult) {
 	now := time.Now()
 	s.expireOutcomes(now)
 	s.outcomes = append(s.outcomes, dcsOutcomeRecord{at: now, wire: record})
-	if p := s.current; p == event.generation.origin && p.hello {
-		if err := p.send(object{"type": "outcome", "record": record}); err != nil {
+	message := object{"type": "outcome", "record": record}
+	if event.operation.sharedID != "" && event.operation.sharedID == s.shared.id {
+		s.publishSharedRecord(message)
+	}
+	if p := s.current; p != nil && p == event.generation.origin && p.hello && !p.shared {
+		if err := p.send(message); err != nil {
 			s.detach(p)
 		}
 	}

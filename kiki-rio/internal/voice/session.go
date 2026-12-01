@@ -52,7 +52,7 @@ type attachment struct {
 	retiredInput                  int
 	inputSamples                  int
 	send                          func(object) error
-	hello, ready                  bool
+	hello, ready, shared          bool
 	input                         int
 	samples                       []byte
 	output, outputSamples, played int
@@ -74,6 +74,10 @@ func (a *attachment) status(reason string) error {
 	if a.statusHeld != nil && a.statusHeld() {
 		return nil
 	}
+	return a.sendStatus(reason)
+}
+
+func (a *attachment) sendStatus(reason string) error {
 	mode := a.mode
 	if mode == "" {
 		mode = "general"
@@ -125,6 +129,11 @@ func (a *attachment) handle(c command) error {
 		}
 		if err := a.send(object{"type": "hello_reply", "request_id": m["request_id"], "version": wireVersion, "result": "ok", "mode": mode, "reason": "version_accepted"}); err != nil {
 			return err
+		}
+		if a.shared {
+			// The current visible state can be idle during provider setup.
+			// The negotiated recovery always follows this initial status.
+			return a.sendStatus("connected")
 		}
 		return a.status("connected")
 	}

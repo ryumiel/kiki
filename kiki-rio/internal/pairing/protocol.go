@@ -13,16 +13,18 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
 
 const (
-	pairProtocol     = "kiki-rio-pair/1"
-	codePrefix       = "kiki1."
-	frameLimit       = 4096
-	handshakeTimeout = 5 * time.Second
+	pairProtocol         = "kiki-rio-pair/1"
+	conversationProtocol = "kiki-rio-pair/1+conversation/1"
+	codePrefix           = "kiki1."
+	frameLimit           = 4096
+	handshakeTimeout     = 5 * time.Second
 )
 
 var (
@@ -148,13 +150,16 @@ func keyPin(cert *x509.Certificate) [32]byte {
 	return sha256.Sum256(cert.RawSubjectPublicKeyInfo)
 }
 
-func dialPinned(ctx context.Context, address string, pin [32]byte) (*tls.Conn, error) {
+func dialPinned(ctx context.Context, address string, pin [32]byte, protocols ...string) (*tls.Conn, error) {
+	if len(protocols) == 0 {
+		protocols = []string{pairProtocol}
+	}
 	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
 	dialer := tls.Dialer{Config: &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		MaxVersion: tls.VersionTLS13,
-		NextProtos: []string{pairProtocol},
+		NextProtos: protocols,
 		// The out-of-band pin replaces platform CA and address verification.
 		// TLS still verifies CertificateVerify before DialContext can succeed.
 		InsecureSkipVerify: true,
@@ -162,7 +167,7 @@ func dialPinned(ctx context.Context, address string, pin [32]byte) (*tls.Conn, e
 			if len(state.PeerCertificates) != 1 || keyPin(state.PeerCertificates[0]) != pin {
 				return ErrIdentityChanged
 			}
-			if state.NegotiatedProtocol != pairProtocol || state.DidResume {
+			if !slices.Contains(protocols, state.NegotiatedProtocol) || state.DidResume {
 				return ErrUnavailable
 			}
 			return nil

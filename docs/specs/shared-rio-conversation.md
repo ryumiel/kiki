@@ -2,10 +2,12 @@
 
 ## Delivery boundary
 
-These requirements apply to the planned shared service. The current standalone
-General service accepts one voice client at a time and defaults to loopback.
-A protected deterministic, OpenAI, or Grok profile can also accept
+The standalone General service defaults to loopback. A protected deterministic,
+OpenAI, or Grok profile can also accept
 [explicitly enabled LAN connections](../ipc/rio-local-lifecycle.md#manage-protected-lan-access).
+The [protected conversation transport](../ipc/rio-voice-v3.md#protected-shared-conversation)
+covers server attachment, recovery, and restart. See the delivery sequence for
+the remaining client and activity work.
 During client migration, the initiating app sends its configured prompt pair
 once at Start. In a shared conversation, the selected voice client supplies both
 prompt sets with its first voice request. See the [delivery sequence](../roadmap/kiki-rio.md).
@@ -86,9 +88,13 @@ authority. Core supplies the readings for flight reports.
 ## Conversation, voice and activities
 
 All connected, paired clients participate in the same conversation. On joining or
-reconnecting, a client receives current state and the shared history of pilot
-exchanges, activity changes, and command outcomes. It then receives new events without
-gaps or duplicates, including changes in provider and capability availability.
+reconnecting, a client receives current state and the retained history of pilot
+exchanges, activity changes, and command outcomes. Rio keeps the latest records
+within both 4,096 records and 8 MiB of encoded history. It removes the oldest
+records first and reports when the earlier history was truncated. Clients
+continue receiving new events without gaps or duplicates, including changes in
+provider and capability availability. The recovery window leaves the current
+state and provider conversation context intact.
 Catching up never plays earlier speech or executes a command.
 Private instructor assessments and raw DCS telemetry stay with their providers.
 

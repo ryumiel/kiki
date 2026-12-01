@@ -69,6 +69,31 @@ func operation(v any) bool {
 	_, err := hex.DecodeString(s)
 	return err == nil
 }
+func featureList(v any) bool {
+	list, ok := v.([]any)
+	if !ok || len(list) > 32 {
+		return false
+	}
+	seen := make(map[string]struct{}, len(list))
+	for _, entry := range list {
+		id, ok := entry.(string)
+		if !ok || len(id) == 0 || len(id) > 64 {
+			return false
+		}
+		for i, ch := range id {
+			if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || (i > 0 && strings.ContainsRune("._/-", ch)) {
+				continue
+			}
+			return false
+		}
+		if _, duplicate := seen[id]; duplicate {
+			return false
+		}
+		seen[id] = struct{}{}
+	}
+	return true
+}
+
 func prompts(v any) bool {
 	m, ok := v.(map[string]any)
 	if !ok || !fields(m, "", "user_profile ai_persona") {
@@ -152,7 +177,14 @@ func decode(line []byte) (command, error) {
 	switch kind {
 	case "hello":
 		required = "request_id version"
+		optional = "optional_features"
 		valid = m["version"] == float64(wireVersion)
+		if v, exists := m["optional_features"]; exists {
+			valid = valid && featureList(v)
+		}
+	case "conversation_restart":
+		required = "request_id conversation_id"
+		valid = operation(m["conversation_id"])
 	case "media_ready":
 		required = "request_id ready"
 		_, valid = m["ready"].(bool)
