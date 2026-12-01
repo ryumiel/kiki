@@ -1,5 +1,6 @@
 import type { BootstrapSnapshot } from "../contracts/BootstrapSnapshot";
 import type { ClientSnapshot } from "../contracts/ClientSnapshot";
+import type { ConfirmationOperation } from "../contracts/ConfirmationOperation";
 import type { DeploymentMode } from "../contracts/DeploymentMode";
 import type { NativeOwnedEffectKind } from "../contracts/NativeOwnedEffectKind";
 import type { NativeOwnedEffectRequest } from "../contracts/NativeOwnedEffectRequest";
@@ -34,6 +35,15 @@ export const connectClient = (endpoint: string, foregroundActivity?: string) =>
       ? { endpoint }
       : { endpoint, foregroundActivity },
   );
+export const commandConfirmationDefault = (
+  epoch: string,
+  operation: ConfirmationOperation,
+) =>
+  invokeCommand<boolean>("client_command_confirmation_default", {
+    epoch,
+    operation,
+  });
+
 export const getClientForegroundActivity = () =>
   invokeCommand<string | null>("client_foreground_activity");
 export const pairProtectedRio = (endpoint: string) =>

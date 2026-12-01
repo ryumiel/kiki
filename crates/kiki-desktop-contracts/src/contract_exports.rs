@@ -13,6 +13,7 @@ macro_rules! roots {
         $action!(contracts::error::DesktopErrorCode);
         $action!(contracts::audio_status::AudioStatusSnapshot);
         $action!(contracts::client::ClientSnapshot);
+        $action!(contracts::client::ConfirmationOperation);
         $action!(contracts::client::NativeStateSubscription);
         $action!(contracts::client::NativeStateEnvelope);
         $action!(contracts::client::NativeStateInvalidation);

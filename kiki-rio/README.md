@@ -84,6 +84,13 @@ installation makes the command fail. See the
 [local lifecycle contract](../docs/ipc/rio-local-lifecycle.md#list-or-revoke-a-paired-installation)
 for reply and storage failure behavior.
 
+Run `kiki-rio command-confirmation-default` to read the saved-command
+confirmation default from the ready protected service on this host. Append
+`true` or `false` to change the setting. The command prints the current value
+as a JSON boolean. A paired app that negotiates the setting can change the same
+value from Conversation settings. See the
+[local lifecycle contract](../docs/ipc/rio-local-lifecycle.md#read-or-change-the-saved-command-confirmation-default).
+
 Use `kiki-rio lan-enable <private-ip:port>` to expose that protected service on
 an explicit LAN address. `kiki-rio lan-status` reports the bound address.
 Use it with the one-time code from `kiki-rio pair-code` when enrolling from

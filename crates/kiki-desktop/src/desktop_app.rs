@@ -559,6 +559,7 @@ fn run_product_with_runtime(
                 bootstrap::get_bootstrap,
                 bootstrap::save_deployment_mode,
                 client::get_client_snapshot,
+                client::client_command_confirmation_default,
                 client::subscribe_native_state,
                 client::read_native_state,
                 client::unsubscribe_native_state,
@@ -697,6 +698,7 @@ fn run_product_with_runtime(
                 let client_only = matches!(
                     command,
                     "get_client_snapshot"
+                        | "client_command_confirmation_default"
                         | "subscribe_native_state"
                         | "read_native_state"
                         | "unsubscribe_native_state"

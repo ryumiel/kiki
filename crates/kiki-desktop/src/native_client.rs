@@ -81,6 +81,35 @@ mod tests {
     }
 
     #[test]
+    fn protected_shared_wire_cases_use_the_selected_codec() {
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../../contracts/fixtures/rio-shared-conversation-v1.json"
+        ))
+        .unwrap();
+        for case in fixtures["wire_cases"].as_array().unwrap() {
+            let direction = if case["direction"] == "client" {
+                Direction::Client
+            } else {
+                Direction::Server
+            };
+            let mut decoder = Decoder::new_stream(direction, true, true).unwrap();
+            let message = &case["message"];
+            let mut received = Vec::new();
+            let result = decoder.push(format!("{message}\n").as_bytes(), &mut |value| {
+                received.push(value)
+            });
+            assert_eq!(result.is_ok(), case["valid"] == true, "{}", case["id"]);
+            if result.is_ok() {
+                assert_eq!(received, vec![message.clone()]);
+            }
+        }
+        let explicit_rejection = json!({"type":"hello_reply","request_id":1,"version":4,
+            "result":"invalid","reason":"unsupported_version"});
+        assert!(encode_stream(Direction::Server, &explicit_rejection, true, true).is_ok());
+        assert!(encode_for(Direction::Server, &explicit_rejection, true).is_err());
+    }
+
+    #[test]
     fn dedicated_handshake_and_mode_consistency() {
         for mode in ["dcs", "general", "training"] {
             let hello = json!({"type":"hello_reply","request_id":1,"version":2,"result":"ok","mode":mode,"reason":"version_accepted"});
@@ -261,6 +290,9 @@ const SCHEMA: &str = include_str!("../../../contracts/native-client.schema.json"
 const PROFILE: &str = include_str!("../../../contracts/native-client-v2.json");
 const V3_SCHEMA: &str = include_str!("../../../contracts/rio-voice-v3.schema.json");
 const V3_PROFILE: &str = include_str!("../../../contracts/rio-voice-v3.json");
+const SHARED_SCHEMA: &str =
+    include_str!("../../../contracts/rio-shared-conversation-v1.schema.json");
+pub(crate) const CONFIRMATION_FEATURE: &str = "command-confirmation-default/1";
 const KEYWORDS: &[&str] = &[
     "$schema",
     "$id",
@@ -288,6 +320,8 @@ const KEYWORDS: &[&str] = &[
     "maxItems",
     "items",
     "format",
+    "pattern",
+    "uniqueItems",
 ];
 
 #[derive(Clone, Copy)]
@@ -415,6 +449,65 @@ impl Contract {
             max_frame,
         })
     }
+    fn load_shared() -> Result<Self, CodecError> {
+        let mut contract = Self::load(true)?;
+        let mut shared: Value =
+            serde_json::from_str(SHARED_SCHEMA).map_err(|_| CodecError::Contract)?;
+        let record = shared
+            .pointer_mut("/definitions/outcome/properties/record/$ref")
+            .ok_or(CodecError::Contract)?;
+        if record.as_str()
+            != Some(
+                "https://kiki.local/contracts/rio-voice-v3.schema.json#/definitions/outcome_record",
+            )
+        {
+            return Err(CodecError::Contract);
+        }
+        *record = Value::String("#/definitions/outcome_record".into());
+        let definitions = contract.schema["definitions"]
+            .as_object_mut()
+            .ok_or(CodecError::Contract)?;
+        for (name, rule) in shared["definitions"]
+            .as_object()
+            .ok_or(CodecError::Contract)?
+        {
+            match name.as_str() {
+                "client" | "server" => {
+                    let base = definitions.get_mut(name).ok_or(CodecError::Contract)?["oneOf"]
+                        .as_array_mut()
+                        .ok_or(CodecError::Contract)?;
+                    base.retain(|rule| {
+                        !matches!(
+                            rule["properties"]["type"]["const"].as_str(),
+                            Some("hello" | "hello_reply")
+                        )
+                    });
+                    for variant in rule["oneOf"].as_array().ok_or(CodecError::Contract)? {
+                        let mut variant = variant.clone();
+                        if variant
+                            .pointer("/properties/reason/const")
+                            .and_then(Value::as_str)
+                            == Some("unsupported_version")
+                        {
+                            // Read the reported peer version even when it is newer than this app.
+                            variant["properties"]["version"] = serde_json::json!({
+                                "type": "integer", "minimum": 1, "maximum": i32::MAX
+                            });
+                        }
+                        base.push(variant);
+                    }
+                }
+                _ => {
+                    if definitions.insert(name.clone(), rule.clone()).is_some() {
+                        return Err(CodecError::Contract);
+                    }
+                }
+            }
+        }
+        check_schema(&contract.schema, &contract.schema)?;
+        Ok(contract)
+    }
+
     fn rule(&self, direction: Direction) -> &Value {
         match direction {
             Direction::Client => &self.schema["definitions"]["client"],
@@ -433,6 +526,14 @@ fn check_schema(rule: &Value, root: &Value) -> Result<(), CodecError> {
             return Err(CodecError::Contract);
         }
         match key.as_str() {
+            "pattern"
+                if !matches!(
+                    value.as_str(),
+                    Some("^[0-9a-f]{32}$" | "^(0|[1-9][0-9]{0,19})$" | "^[a-z0-9][a-z0-9._/-]*$")
+                ) =>
+            {
+                return Err(CodecError::Contract);
+            }
             "format"
                 if ![
                     "kiki-hex-id",
@@ -492,6 +593,24 @@ fn format_valid(name: &str, text: &str, max_frame: usize) -> bool {
                 }
                 Err(_) => false,
             }
+        }
+        _ => false,
+    }
+}
+
+fn pattern_valid(pattern: &str, text: &str) -> bool {
+    match pattern {
+        "^[0-9a-f]{32}$" => format_valid("kiki-hex-id", text, 0),
+        "^(0|[1-9][0-9]{0,19})$" => {
+            text == "0"
+                || (!text.starts_with('0')
+                    && text.bytes().all(|b| b.is_ascii_digit())
+                    && text.parse::<u64>().is_ok())
+        }
+        "^[a-z0-9][a-z0-9._/-]*$" => {
+            let word = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+            text.bytes().next().is_some_and(word)
+                && text.bytes().all(|b| word(b) || b"._/-".contains(&b))
         }
         _ => false,
     }
@@ -595,6 +714,14 @@ fn valid(rule: &Value, value: &Value, contract: &Contract) -> bool {
             return false;
         }
     }
+    if let Some(pattern) = rule["pattern"].as_str() {
+        if !value
+            .as_str()
+            .is_some_and(|text| pattern_valid(pattern, text))
+        {
+            return false;
+        }
+    }
     if let Some(min) = rule["minItems"].as_u64() {
         if value.as_array().is_none_or(|a| a.len() < min as usize) {
             return false;
@@ -604,6 +731,16 @@ fn valid(rule: &Value, value: &Value, contract: &Contract) -> bool {
         if value.as_array().is_none_or(|a| a.len() > max as usize) {
             return false;
         }
+    }
+    if rule["uniqueItems"] == true
+        && value.as_array().is_some_and(|items| {
+            items
+                .iter()
+                .enumerate()
+                .any(|(i, item)| items[..i].contains(item))
+        })
+    {
+        return false;
     }
     if !rule["items"].is_null()
         && value
@@ -669,17 +806,31 @@ pub(crate) fn encode(direction: Direction, message: &Value) -> Result<Vec<u8>, C
     encode_for(direction, message, false)
 }
 
+#[cfg(test)]
 pub(crate) fn encode_for(
     direction: Direction,
     message: &Value,
     v3: bool,
 ) -> Result<Vec<u8>, CodecError> {
+    encode_stream(direction, message, v3, false)
+}
+
+pub(crate) fn encode_stream(
+    direction: Direction,
+    message: &Value,
+    v3: bool,
+    shared: bool,
+) -> Result<Vec<u8>, CodecError> {
     static V2: std::sync::OnceLock<Result<Contract, CodecError>> = std::sync::OnceLock::new();
     static V3: std::sync::OnceLock<Result<Contract, CodecError>> = std::sync::OnceLock::new();
-    let contract = if v3 { &V3 } else { &V2 }
-        .get_or_init(|| Contract::load(v3))
-        .as_ref()
-        .map_err(|_| CodecError::Contract)?;
+    static SHARED: std::sync::OnceLock<Result<Contract, CodecError>> = std::sync::OnceLock::new();
+    let contract = if shared {
+        SHARED.get_or_init(Contract::load_shared)
+    } else {
+        (if v3 { &V3 } else { &V2 }).get_or_init(|| Contract::load(v3))
+    }
+    .as_ref()
+    .map_err(|_| CodecError::Contract)?;
     if !valid_message(direction, message, contract) {
         return Err(CodecError::Message);
     }
@@ -702,10 +853,23 @@ impl Decoder {
     pub(crate) fn new(direction: Direction) -> Result<Self, CodecError> {
         Self::new_for(direction, false)
     }
+    #[cfg(test)]
     pub(crate) fn new_for(direction: Direction, v3: bool) -> Result<Self, CodecError> {
+        Self::new_stream(direction, v3, false)
+    }
+
+    pub(crate) fn new_stream(
+        direction: Direction,
+        v3: bool,
+        shared: bool,
+    ) -> Result<Self, CodecError> {
         Ok(Self {
             direction,
-            contract: Contract::load(v3)?,
+            contract: if shared {
+                Contract::load_shared()?
+            } else {
+                Contract::load(v3)?
+            },
             partial: Vec::new(),
             failed: false,
         })

@@ -29,6 +29,7 @@ type request struct {
 	Revision string `json:"revision,omitempty"`
 	ID       string `json:"id,omitempty"`
 	Address  string `json:"address,omitempty"`
+	Value    *bool  `json:"value,omitempty"`
 }
 
 type Client struct {

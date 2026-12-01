@@ -163,13 +163,44 @@ type command struct {
 	pcm  []byte
 }
 
+func uniqueVoiceFields(line []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
+		return false
+	}
+	seen := make(map[string]struct{})
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, ok := token.(string)
+		if err != nil || !ok {
+			return false
+		}
+		if _, duplicate := seen[key]; duplicate {
+			return false
+		}
+		seen[key] = struct{}{}
+		var value json.RawMessage
+		if decoder.Decode(&value) != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func (c command) num(k string) int { return int(c.data[k].(float64)) }
 func decode(line []byte) (command, error) {
+	return decodeShared(line, false)
+}
+
+func decodeShared(line []byte, shared bool) (command, error) {
 	var m object
 	if !utf8.Valid(line) || json.Unmarshal(line, &m) != nil {
 		return command{}, errWire
 	}
 	kind, _ := m["type"].(string)
+	if ((shared && kind == "hello") || kind == confirmationGet || kind == confirmationSet) && !uniqueVoiceFields(line) {
+		return command{}, errWire
+	}
 	c := command{kind: kind, data: m}
 	// Each admitted shape is closed. JSON numbers here are bounded to 31 bits.
 	var required, optional string
@@ -178,10 +209,16 @@ func decode(line []byte) (command, error) {
 	case "hello":
 		required = "request_id version"
 		optional = "optional_features"
-		valid = m["version"] == float64(wireVersion)
+		valid = m["version"] == float64(wireVersion) ||
+			(shared && integer(m["version"], 1, maxID))
 		if v, exists := m["optional_features"]; exists {
 			valid = valid && featureList(v)
 		}
+	case confirmationGet:
+		required = "request_id"
+	case confirmationSet:
+		required = "request_id value"
+		_, valid = m["value"].(bool)
 	case "conversation_restart":
 		required = "request_id conversation_id"
 		valid = operation(m["conversation_id"])
