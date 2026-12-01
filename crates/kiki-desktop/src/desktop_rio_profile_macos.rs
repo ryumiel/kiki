@@ -5,6 +5,11 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+// Link both dependencies of the C adapter from the desktop test harness too.
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {}
+
+#[link(name = "Security", kind = "framework")]
 extern "C" {
     fn kiki_desktop_pairing_read(
         service: *const c_char,
