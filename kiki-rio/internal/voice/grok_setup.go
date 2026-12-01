@@ -152,7 +152,7 @@ func (s grokSetup) connect(ctx context.Context, prompts object) (*websocket.Conn
 		return nil, errGrokKeyRequired
 	}
 	conn, _, err := websocket.Dial(ctx, s.url+"?model="+url.QueryEscape(s.options.model), &websocket.DialOptions{
-		HTTPClient:      s.client,
+		HTTPClient:      providerUpgradeClient(ctx, s.client),
 		HTTPHeader:      http.Header{"Authorization": {"Bearer " + s.key}},
 		CompressionMode: websocket.CompressionDisabled,
 	})

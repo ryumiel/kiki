@@ -1144,10 +1144,10 @@ func (s *voiceService) readAttachment(p *voiceAttachment, shared bool) {
 		}
 		return true
 	})
-	if owned, ok := p.conn.(*integrationDCSConn); ok {
+	if _, ok := p.conn.(*integrationDCSConn); ok {
 		// The service may still have earlier events to process. Revoke
 		// provider work as soon as this verified socket stops receiving.
-		owned.cancel()
+		s.closeConnection(p.conn)
 	}
 	s.post(s.ctx, readEnd{p, err})
 }
@@ -1305,6 +1305,15 @@ func (s *voiceService) writeDeliveryMessage(p *voiceAttachment, message object) 
 }
 
 func (s *voiceService) closeConnection(conn net.Conn) {
+	if owned, ok := conn.(*integrationDCSConn); ok {
+		provider, _ := owned.revokeAndCloseVoice()
+		if provider != nil {
+			// The transport gate is already closed. TLS teardown need
+			// not delay readEnd or admission of a replacement voice peer.
+			s.launch(func() { _ = provider.Close() })
+		}
+		return
+	}
 	err := conn.Close()
 	if s.config.lifecycle == nil || err == nil || errors.Is(err, net.ErrClosed) {
 		return

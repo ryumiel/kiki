@@ -331,7 +331,7 @@ func (s personalSetup) connect(ctx context.Context, prompts object) (*websocket.
 	}
 	protocols := []string{"realtime", "openai-insecure-api-key." + credential.Value}
 	conn, resp, err := websocket.Dial(ctx, personalRealtimeURL, &websocket.DialOptions{
-		HTTPClient: s.client, Subprotocols: protocols, CompressionMode: websocket.CompressionDisabled,
+		HTTPClient: providerUpgradeClient(ctx, s.client), Subprotocols: protocols, CompressionMode: websocket.CompressionDisabled,
 	})
 	if err != nil {
 		return nil, errPersonalSetup
