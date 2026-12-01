@@ -18,12 +18,12 @@ pub(crate) enum Endpoint {
     OwnedGeneral,
     Tcp(std::net::SocketAddr),
     TcpV3(std::net::SocketAddr),
-    #[cfg(target_os = "ios")]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     ProtectedV3(std::net::SocketAddr, PathBuf),
 }
 
 impl Endpoint {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub(crate) fn protected_address(value: &str) -> Option<std::net::SocketAddr> {
         let address: std::net::SocketAddr = value
             .strip_prefix("tls+v3://")
@@ -96,7 +96,7 @@ impl Endpoint {
             Self::TcpV3(_) => true,
             #[cfg(any(windows, target_os = "macos"))]
             Self::Managed(_) | Self::OwnedGeneral => true,
-            #[cfg(target_os = "ios")]
+            #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
             Self::ProtectedV3(..) => true,
             _ => false,
         }
@@ -123,7 +123,7 @@ impl Endpoint {
             Self::OwnedGeneral => OWNED_GENERAL_LABEL.into(),
             Self::Tcp(address) => format!("tcp://{address}"),
             Self::TcpV3(address) => format!("tcp+v3://{address}"),
-            #[cfg(target_os = "ios")]
+            #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
             Self::ProtectedV3(address, _) => format!("tls+v3://{address}"),
         }
     }
@@ -133,6 +133,12 @@ impl Endpoint {
             #[cfg(target_os = "ios")]
             Self::ProtectedV3(address, folder) => {
                 return crate::ios_rio_profile::connect(folder, *address)
+                    .map(|stream| ClientStream::Protected(Box::new(stream)))
+                    .map_err(|error| error.to_string());
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::ProtectedV3(address, folder) => {
+                return crate::desktop_rio_profile::connect_frontend(folder, *address)
                     .map(|stream| ClientStream::Protected(Box::new(stream)))
                     .map_err(|error| error.to_string());
             }
@@ -171,7 +177,7 @@ impl Endpoint {
             ClientStream::Tcp(s) => s.set_nonblocking(true),
             #[cfg(any(windows, target_os = "macos"))]
             ClientStream::OwnedGeneral(s, _) => s.set_nonblocking(true),
-            #[cfg(target_os = "ios")]
+            #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
             ClientStream::Protected(_) => Ok(()),
         }
         .map_err(|_| "Cannot configure Rio client socket".to_string())?;
@@ -197,7 +203,7 @@ pub(crate) enum ClientStream {
         std::net::TcpStream,
         kiki_runtime::supervisor::process::RioLaunchRetirement,
     ),
-    #[cfg(target_os = "ios")]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     Protected(Box<crate::protected_rio::AuthenticatedStream>),
 }
 
@@ -228,7 +234,7 @@ impl std::io::Read for ClientStream {
             Self::Tcp(s) => s.read(bytes),
             #[cfg(any(windows, target_os = "macos"))]
             Self::OwnedGeneral(s, retirement) => retirement.while_active(|| s.read(bytes)),
-            #[cfg(target_os = "ios")]
+            #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
             Self::Protected(s) => s.read(bytes),
         }
     }
@@ -241,7 +247,7 @@ impl std::io::Write for ClientStream {
             Self::Tcp(s) => s.write(bytes),
             #[cfg(any(windows, target_os = "macos"))]
             Self::OwnedGeneral(s, retirement) => retirement.while_active(|| s.write(bytes)),
-            #[cfg(target_os = "ios")]
+            #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
             Self::Protected(s) => s.write(bytes),
         }
     }
@@ -252,7 +258,7 @@ impl std::io::Write for ClientStream {
             Self::Tcp(s) => s.flush(),
             #[cfg(any(windows, target_os = "macos"))]
             Self::OwnedGeneral(s, retirement) => retirement.while_active(|| s.flush()),
-            #[cfg(target_os = "ios")]
+            #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
             Self::Protected(s) => s.flush(),
         }
     }

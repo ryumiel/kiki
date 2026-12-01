@@ -591,7 +591,10 @@ describe("deployment composition", () => {
   ] as const)("settles v3 Connect with PTT %s", async (outcome) => {
     const active = {
       ...client,
-      endpoint: "tcp+v3://127.0.0.1:7202",
+      endpoint:
+        outcome === "held on failure"
+          ? "tls+v3://127.0.0.1:7202"
+          : "tcp+v3://127.0.0.1:7202",
       service_ready: true,
       authorized: true,
       provider_ready: true,

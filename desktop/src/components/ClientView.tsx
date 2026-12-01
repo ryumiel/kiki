@@ -34,6 +34,7 @@ import { ConversationView } from "./ConversationView";
 import { conversationDisplay } from "./conversationDisplay";
 import { DeploymentSettings } from "./DeploymentSettings";
 import { ConversationPromptSettings } from "./settings/ConversationPromptSettings";
+import { HostRioPairing } from "./settings/HostRioPairing";
 
 type VoiceIntent = {
   reservation: Promise<string>;
@@ -216,7 +217,7 @@ export function ClientView({
         (client.endpoint.startsWith("tcp+v3://") ||
           client.endpoint === "managed://local-rio" ||
           client.endpoint === "owned://general-rio")) ||
-      (ios && client.endpoint.startsWith("tls+v3://"));
+      ((desktopFrontend || ios) && client.endpoint.startsWith("tls+v3://"));
   }
   const [starting, setStarting] = useState(false);
   const forgetIntent = useCallback(
@@ -564,6 +565,16 @@ export function ClientView({
       }}
       settingsBody={
         <>
+          {desktopFrontend && (
+            <HostRioPairing
+              active={
+                settings !== null && dismissing !== settings && surfaceVisible
+              }
+              connect={async (endpoint) => {
+                await connect(endpoint);
+              }}
+            />
+          )}
           <h2>This client</h2>
           <IonList>
             {(["input", "output"] as const).map((kind) => (

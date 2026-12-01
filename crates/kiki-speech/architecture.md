@@ -273,9 +273,11 @@ downstream workspace executables through native linking, so tests and developmen
 binaries need no `DYLD_LIBRARY_PATH` or per-consumer linker flags. The original
 vendored or custom input is never patched. Xcode Command Line Tools are required.
 
-These are development build paths: rebuild after relocating or cleaning the Cargo
-output directory. A distributable macOS app would need bundle-relative library
-paths and signing as part of packaging.
+Rebuild development binaries after relocating or cleaning the Cargo output
+directory. The [macOS desktop bundling command](../../desktop/README.md#build-the-macos-app-bundle)
+links against a separate staged copy with the install name
+`@executable_path/../Frameworks/libvosk.dylib`. Tauri copies that library into
+`Contents/Frameworks` and signs it as nested code when signing the app.
 
 Restore the macOS input with `git lfs pull` or the
 [macOS download tool](../../docs/tools/vosk-macos-setup.md). The existing model

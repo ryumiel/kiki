@@ -194,9 +194,14 @@ pub(crate) struct ClientTransport {
 
 #[cfg(windows)]
 enum WindowsVoiceRoute {
-    Managed,
+    Verified,
     OwnedGeneral(kiki_runtime::supervisor::process::RioLaunchRetirement),
     Unverified,
+}
+
+#[cfg(windows)]
+fn supports_verified_voice(endpoint: &Endpoint) -> bool {
+    matches!(endpoint, Endpoint::Managed(_) | Endpoint::ProtectedV3(..))
 }
 
 pub(crate) type PromptSource =
@@ -271,8 +276,8 @@ impl ClientTransport {
     ) -> std::io::Result<Self> {
         let v3 = path.is_v3();
         #[cfg(windows)]
-        let voice_route = if matches!(path, Endpoint::Managed(_)) {
-            WindowsVoiceRoute::Managed
+        let voice_route = if supports_verified_voice(&path) {
+            WindowsVoiceRoute::Verified
         } else if let Some(retirement) = initial_general
             .as_ref()
             .and_then(ClientStream::general_retirement)
@@ -329,9 +334,9 @@ impl ClientTransport {
         })
     }
     #[cfg(windows)]
-    pub(crate) fn allows_native_voice(&self) -> bool {
+    pub(crate) fn has_verified_voice_route(&self) -> bool {
         match &self.voice_route {
-            WindowsVoiceRoute::Managed => true,
+            WindowsVoiceRoute::Verified => true,
             WindowsVoiceRoute::OwnedGeneral(retirement) => retirement
                 .while_active(|| Ok(self.snapshot.lock().authorized))
                 .unwrap_or(false),
@@ -4344,12 +4349,12 @@ mod managed_windows_tests {
         worker: &Worker,
         send: &mpsc::SyncSender<Command>,
         end: &mpsc::SyncSender<Command>,
-        managed: bool,
+        verified_voice_route: bool,
     ) -> Arc<ClientTransport> {
         Arc::new(ClientTransport {
             v3: true,
-            voice_route: if managed {
-                WindowsVoiceRoute::Managed
+            voice_route: if verified_voice_route {
+                WindowsVoiceRoute::Verified
             } else {
                 WindowsVoiceRoute::Unverified
             },
@@ -4362,6 +4367,16 @@ mod managed_windows_tests {
             snapshot: worker.snapshot.clone(),
             owned: worker.owned.clone(),
         })
+    }
+
+    #[test]
+    fn paired_voice_route_is_eligible_and_plain_v3_is_not() {
+        let address = "127.0.0.1:4321".parse().unwrap();
+        assert!(supports_verified_voice(&Endpoint::ProtectedV3(
+            address,
+            PathBuf::from("fixture profile"),
+        )));
+        assert!(!supports_verified_voice(&Endpoint::TcpV3(address)));
     }
 
     #[test]

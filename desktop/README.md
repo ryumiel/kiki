@@ -6,6 +6,16 @@
 
 Lightweight VR-ready native desktop application for Kiki. It handles audio capture, PTT detection, process orchestration, and DCS integration.
 
+## Build the macOS app bundle
+
+On macOS, materialize the [Vosk library and model](../docs/tools/vosk-macos-setup.md),
+install the desktop dependencies with `npm --prefix desktop ci`, and run
+`npm --prefix desktop run bundle:macos -- --bundles app` from the repository root.
+The command uses Tauri's app bundler and its configured signing identity.
+It includes the staged Vosk library and the Go Rio sidecar.
+See the [speech architecture notes](../crates/kiki-speech/architecture.md)
+for the Vosk paths used by development builds and the app bundle.
+
 ## Architecture Boundaries
 
 - React frontend lives under `desktop/src/`.
@@ -99,7 +109,7 @@ keep their assigned roles.
 ### Run General Rio
 
 On Windows, launch the installed **kiki-frontend.exe** next to **kiki-rio.exe**.
-On macOS, build the bundle with `npm --prefix desktop run package:macos` and
+On macOS, [build the app bundle](#build-the-macos-app-bundle) and
 launch **Kiki.app/Contents/MacOS/kiki-frontend** from the packaged app.
 Its bundled **kiki-rio** is in the same directory. The normal Kiki bundle entry
 opens Integration.
@@ -124,6 +134,20 @@ the running instance and waits for an explicit **Start** before starting a new
 conversation. **End** ends the conversation, **Disconnect** drops Frontend's
 attachment, and **Stop local Rio** stops the service. Remote connections offer
 **Disconnect** in the Rio menu.
+
+When a same-user Rio is running with a protected pairing profile, Frontend and
+Integration Settings provide **Local Rio pairing**. Use **Add client** to
+display a code and the current connection address. **List paired
+installations** shows each device and app with its installation ID. Confirm
+**Revoke** to remove the selected installation from that Rio. These controls
+operate on the same computer as the Rio host.
+
+To pair a desktop app, enter the host address and code under **Pair this
+installation**. Each app installation keeps its own credential in Windows
+DPAPI or the macOS login Keychain. Frontend can connect its voice session
+using the saved pairing. Integration can pair and verify the saved credential
+from Settings. [Rio local lifecycle](../docs/ipc/rio-local-lifecycle.md#issue-a-pairing-code)
+describes host authority and listener behavior.
 
 On macOS, the legacy local Rio socket and a configured numeric `tcp://`
 endpoint select v2. A Frontend with no readable preferences using the legacy

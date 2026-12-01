@@ -467,7 +467,7 @@ impl ConfigurationOwner {
         Ok(prompts)
     }
 
-    #[cfg(all(test, windows))]
+    #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
     pub(crate) fn fixture_ipc_token_dir(&self) -> PathBuf {
         self.storage.root().join("runtime")
     }

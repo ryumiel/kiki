@@ -283,6 +283,8 @@ impl ClientState {
             None,
             #[cfg(target_os = "ios")]
             foreground,
+            #[cfg(any(windows, target_os = "macos"))]
+            None,
         )
     }
 
@@ -298,11 +300,19 @@ impl ClientState {
         #[cfg(any(windows, target_os = "macos"))] recovery: Option<&ManagedRecovery>,
         #[cfg(any(windows, target_os = "macos"))] expected_instance: Option<String>,
         #[cfg(target_os = "ios")] foreground: Option<crate::ios_rio_profile::ForegroundActivity>,
+        #[cfg(any(windows, target_os = "macos"))] protected_folder: Option<PathBuf>,
     ) -> Result<ClientSnapshot, DesktopCommandError> {
         #[cfg(any(windows, target_os = "macos"))]
         let local = frontend
             .as_ref()
-            .and_then(|(path, _)| Endpoint::select_frontend_local(path, endpoint, Endpoint::local));
+            .and_then(|(path, _)| Endpoint::select_frontend_local(path, endpoint, Endpoint::local))
+            .or_else(|| {
+                endpoint
+                    .strip_prefix("tls+v3://")
+                    .and_then(Endpoint::protected_address)
+                    .zip(protected_folder)
+                    .map(|(address, folder)| Endpoint::ProtectedV3(address, folder))
+            });
         #[cfg(target_os = "ios")]
         let local = Endpoint::protected_address(endpoint)
             .zip(path.parent())
@@ -380,7 +390,10 @@ impl ClientState {
                 Endpoint::protected_address(&old.snapshot_source().lock().endpoint).is_some()
             });
         #[cfg(any(windows, target_os = "macos"))]
-        let (persist_endpoint, defer_endpoint_commit) = (owned_connection.is_none(), false);
+        let (persist_endpoint, defer_endpoint_commit) = (
+            owned_connection.is_none() && !matches!(selected, Endpoint::ProtectedV3(..)),
+            false,
+        );
         let pending = path.with_extension("pending");
         let storage_error =
             |_| denied("Cannot save endpoint configuration; check application storage");
@@ -698,7 +711,7 @@ impl ClientState {
             return self.start();
         };
         #[cfg(windows)]
-        ensure_native_voice(&transport)?;
+        ensure_verified_voice_route(&transport)?;
         if transport.snapshot().restart_required {
             return Err(denied("restart Kiki before starting a new operation"));
         }
@@ -739,7 +752,7 @@ impl ClientState {
             return self.ptt(pressed);
         };
         #[cfg(windows)]
-        ensure_native_voice(&transport)?;
+        ensure_verified_voice_route(&transport)?;
         if transport.snapshot().restart_required {
             return Err(denied("restart Kiki before using PTT"));
         }
@@ -818,6 +831,7 @@ impl ClientState {
                 },
             )),
             Some(recovery),
+            None,
             None,
         )
         .unwrap_err()
@@ -983,6 +997,8 @@ pub(crate) async fn connect_target(
             expected_instance,
             #[cfg(target_os = "ios")]
             foreground,
+            #[cfg(any(windows, target_os = "macos"))]
+            crate::desktop_rio_profile::folder(&app).ok(),
         );
         #[cfg(any(windows, target_os = "macos"))]
         if connected.is_ok() {
@@ -1130,7 +1146,7 @@ pub(crate) async fn dispatch_owned_effect(
 ) -> Result<serde_json::Value, DesktopCommandError> {
     #[cfg(windows)]
     if let Some(owner) = &transport {
-        ensure_native_voice(owner)?;
+        ensure_verified_voice_route(owner)?;
     }
     match request {
         NativeOwnedEffectRequest::Reserve { effect } => {
@@ -1171,10 +1187,10 @@ pub(crate) async fn dispatch_owned_effect(
 }
 
 #[cfg(windows)]
-fn ensure_native_voice(transport: &ClientTransport) -> Result<(), DesktopCommandError> {
-    if !transport.allows_native_voice() {
+fn ensure_verified_voice_route(transport: &ClientTransport) -> Result<(), DesktopCommandError> {
+    if !transport.has_verified_voice_route() {
         return Err(denied(
-            "Native voice controls require a verified managed or General Rio attachment",
+            "Native voice controls require a verified local or paired Rio attachment",
         ));
     }
     Ok(())

@@ -222,6 +222,17 @@ pub(crate) fn start_lifecycle_driver(
     native_child_stage("lifecycle-ready");
     std::fs::write(ready, b"ready")?;
     tauri::async_runtime::spawn(async move {
+        if scenario == LifecycleScenario::IncompleteThenComplete {
+            let application = app.state::<DesktopRuntime>();
+            // Let Core reach its isolation check before driving shutdown. The
+            // private child directory need not contain speech model assets.
+            tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                application.application.startup(),
+            )
+            .await
+            .expect("isolated Integration must settle startup");
+        }
         if scenario == LifecycleScenario::SessionEnd {
             wait_for_owned_retirement(&probe).await;
             assert!(probe.fixture.lock().is_none());
@@ -339,31 +350,7 @@ async fn actual_lifecycle_faults_retain_custody() {
             root: root.clone(),
         };
         run_stopped_identity_action(&paths, IdentityAction::InitializeLegacy).unwrap();
-        let listeners: Vec<_> = (0..3)
-            .map(|_| TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap())
-            .collect();
-        let ports: Vec<_> = listeners
-            .iter()
-            .map(|listener| listener.local_addr().unwrap().port())
-            .collect();
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command.env_clear();
-        for name in [
-            "SystemRoot",
-            "SystemDrive",
-            "WINDIR",
-            "PATH",
-            "PATHEXT",
-            "TEMP",
-            "TMP",
-            "USERPROFILE",
-            "APPDATA",
-            "LOCALAPPDATA",
-        ] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
+        let mut command = super::native_child_command();
         command
             .current_dir(temp.path())
             .args([
@@ -373,12 +360,7 @@ async fn actual_lifecycle_faults_retain_custody() {
             ])
             .env("KIKI_TEST_LIFECYCLE_SCENARIO", scenario)
             .env("KIKI_DATA_DIR", &root)
-            .env("CORE_BIND_ADDR", "127.0.0.1")
-            .env("CORE_WS_PORT", ports[0].to_string())
-            .env("CORE_HTTP_PORT", ports[1].to_string())
-            .env("CORE_AUDIO_WS_PORT", ports[2].to_string())
             .env("RUST_LOG", "info");
-        drop(listeners);
         let mut child = NativeTestChild::spawn(&mut command, temp.path().join("child.log"));
         let ready = root.join("lifecycle-ready");
         let budget = std::time::Duration::from_secs(12);
@@ -421,6 +403,10 @@ async fn actual_lifecycle_faults_retain_custody() {
         );
         assert!(ready.is_file(), "native driver did not become ready");
         assert!(
+            diagnostics.contains("stage=isolated-integration-start"),
+            "{diagnostics}"
+        );
+        assert!(
             !temp.path().join("%SystemDrive%").exists(),
             "{scenario}: native child created an unexpanded Windows cache path"
         );
@@ -436,6 +422,14 @@ async fn actual_lifecycle_faults_retain_custody() {
             _ => unreachable!(),
         };
         assert!(diagnostics.contains(expected), "{scenario}: {diagnostics}");
+        if scenario == "incomplete" {
+            assert!(
+                child.output_contains(
+                    "Native Integration fixture owns loopback Core IPC and no installed adapters"
+                ),
+                "{diagnostics}"
+            );
+        }
         if scenario == "session-end" {
             assert!(!child.output_contains("[shutdown] Desktop retirement confirmed"));
             let result = waiting_quit.expect("parent exercised waiting Quit");
