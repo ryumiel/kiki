@@ -1,14 +1,14 @@
 package voice
 
-// A provider can propose one DCS call only on the first completed response.
-// Call IDs remain spent for the lifetime of the provider session.
+// Only owned DCS read continuations can accept another proposal. Its current
+// turn can return a cached read result for a previously spent call ID.
 func (p *realtimeProvider) acceptDCSTool(create realtimeCreate, settlement *realtimeDCSSettlement, seenCalls map[string]struct{}, fact *providerFact) bool {
 	call := fact.tool
-	if !create.dcsFirst || call == nil || len(seenCalls) >= maxRealtimeResponses ||
+	if call == nil || !(create.dcsFirst || create.readFollowup && call.readOnly()) || len(seenCalls) >= maxRealtimeResponses ||
 		(settlement.audioPart.item != "" && settlement.audioPart != fact.part) {
 		return false
 	}
-	if _, duplicate := seenCalls[call.CallID]; duplicate {
+	if _, duplicate := seenCalls[call.CallID]; duplicate && !create.dcs.hasOwnedRead(*call) {
 		return false
 	}
 	seenCalls[call.CallID] = struct{}{}
@@ -27,8 +27,14 @@ func checkRealtimeDCSObservation(create realtimeCreate, fact providerFact, emit 
 		emit(providerFact{kind: factDCSObservationWithdrawn, token: fact.token, response: fact.response})
 }
 
-func (t *dcsTurn) availableTools(followup bool) []object {
-	if followup || t.baseline.Load() == nil {
+func (t *dcsTurn) availableTools(followup, readFollowup bool) []object {
+	if t.baseline.Load() == nil {
+		return []object{}
+	}
+	if followup {
+		if readFollowup && t.canOfferMoreReads() {
+			return ownedDCSReadTools
+		}
 		return []object{}
 	}
 	return t.tools()

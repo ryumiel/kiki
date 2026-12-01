@@ -8,6 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -27,12 +30,17 @@ func newGrokFixtureWithInstructions(t *testing.T, instructions string, configure
 
 func newGrokFixtureWithListener(t *testing.T, instructions string, configure func(*serviceConfig), changeSession func(object), wrapListener func(net.Listener) net.Listener, lifecycle *Lifecycle, prelude ...string) *realtimeFixture {
 	t.Helper()
+	return newGrokFixtureWithOptions(t, defaultGrokOptions(), instructions, configure, changeSession, wrapListener, lifecycle, prelude...)
+}
+
+func newGrokFixtureWithOptions(t *testing.T, options grokOptions, instructions string, configure func(*serviceConfig), changeSession func(object), wrapListener func(net.Listener) net.Listener, lifecycle *Lifecycle, prelude ...string) *realtimeFixture {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	t.Cleanup(cancel)
 	peers := make(chan *websocket.Conn, 2)
 	const key = "synthetic-grok-key"
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+key || r.URL.Query().Get("model") != grokModel {
+		if r.Header.Get("Authorization") != "Bearer "+key || r.URL.Query().Get("model") != options.model {
 			t.Error("unexpected Grok handshake")
 			http.Error(w, "invalid handshake", http.StatusUnauthorized)
 			return
@@ -62,12 +70,12 @@ func newGrokFixtureWithListener(t *testing.T, instructions string, configure fun
 			Type    string `json:"type"`
 			Session object `json:"session"`
 		}
-		if json.Unmarshal(raw, &update) != nil || update.Type != "session.update" || update.Session["voice"] != "Sal" {
+		if json.Unmarshal(raw, &update) != nil || update.Type != "session.update" || update.Session["voice"] != options.voice {
 			t.Error("invalid Grok session update")
 			return
 		}
-		update.Session["model"] = grokModel
-		if !matchesGrokSession(update.Session, instructions) {
+		update.Session["model"] = options.model
+		if !matchesGrokSession(update.Session, instructions, options) {
 			t.Error("Grok session update must request manual PCM24 without tools")
 			return
 		}
@@ -98,7 +106,7 @@ func newGrokFixtureWithListener(t *testing.T, instructions string, configure fun
 		ln = wrapListener(ln)
 	}
 	f := &realtimeFixture{t: t, ctx: ctx, ln: ln, peers: peers, commands: make(chan object, 32)}
-	setup := grokSetup{key: key, url: "wss" + strings.TrimPrefix(server.URL, "https") + "?model=" + grokModel, client: server.Client()}
+	setup := grokSetup{key: key, url: "wss" + strings.TrimPrefix(server.URL, "https"), client: server.Client(), options: options}
 	cfg := setup.serviceConfig(nil, lifecycle)
 	if configure != nil {
 		configure(&cfg)
@@ -107,6 +115,117 @@ func newGrokFixtureWithListener(t *testing.T, instructions string, configure fun
 		return serveVoice(ctx, ln, cfg)
 	}))
 	return f
+}
+
+func TestSavedDCSGrokOptionsReachExplicitStart(t *testing.T) {
+	root := t.TempDir()
+	config := filepath.Join(root, "config")
+	if err := os.Mkdir(config, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(config, "settings.json")
+	write := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"xai":{"model":"grok-2-realtime","voice":" ","reasoning_effort":null}}`)
+	if got, err := readDCSGrokOptions(root); err != nil || got != defaultGrokOptions() {
+		t.Fatalf("legacy defaults: %+v, %v", got, err)
+	}
+	write(`{"xai":{"reasoning_effort":"low"}}`)
+	if _, err := readDCSGrokOptions(root); err == nil {
+		t.Fatal("invalid reasoning effort was accepted")
+	}
+	t.Setenv("KIKI_DATA_DIR", root)
+	for _, test := range []struct {
+		name, marker      string
+		serve             func(context.Context, net.Listener) error
+		wantSettingsError bool
+	}{
+		{"unmarked DCS", "", func(ctx context.Context, ln net.Listener) error {
+			return ServeDCSGrok(ctx, ln, "", &DCSRoute{}, false)
+		}, false},
+		{"marked DCS without credential diagnostics", "1", func(ctx context.Context, ln net.Listener) error {
+			return ServeDCSGrok(ctx, ln, "", &DCSRoute{}, false)
+		}, runtime.GOOS == "windows" || runtime.GOOS == "darwin"},
+		{"marked General", "1", func(ctx context.Context, ln net.Listener) error {
+			return ServeGrok(ctx, ln, "")
+		}, false},
+		{"marked managed", "1", func(ctx context.Context, ln net.Listener) error {
+			return ServeManagedGrok(ctx, ln, "", Lifecycle{})
+		}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("KIKI_RIO_DCS_PROFILE_OPTIONS", test.marker)
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			err = test.serve(ctx, listener)
+			if test.wantSettingsError {
+				if err == nil || !strings.Contains(err.Error(), "xai.reasoning_effort") {
+					t.Fatalf("DCS did not read the current profile: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("route should ignore the current profile: %v", err)
+			}
+		})
+	}
+	write(`{"xai":{"model":"grok-voice-3.0&override"}}`)
+	if _, err := readDCSGrokOptions(root); err == nil {
+		t.Fatal("invalid model was accepted")
+	}
+	write(`{"xai":{"model":" grok-fixture-voice ","voice":" Ara ","reasoning_effort":"none"}}`)
+	saved := grokOptions{model: "grok-fixture-voice", voice: "Ara", reasoning: "none"}
+	for _, test := range []struct {
+		platform, marker string
+		want             grokOptions
+	}{
+		{"windows", "1", saved},
+		{"windows", "", defaultGrokOptions()},
+		{"darwin", "1", saved},
+		{"darwin", "", defaultGrokOptions()},
+		{"darwin", "true", defaultGrokOptions()},
+		{"linux", "1", defaultGrokOptions()},
+	} {
+		lookup := func(key string) string {
+			switch key {
+			case "KIKI_DATA_DIR":
+				return root
+			case "KIKI_RIO_DCS_PROFILE_OPTIONS":
+				return test.marker
+			default:
+				t.Fatalf("unexpected lookup %q", key)
+				return ""
+			}
+		}
+		if got, err := dcsGrokOptions(test.platform, lookup); err != nil || got != test.want {
+			t.Fatalf("%s marker %q: options %+v, error %v", test.platform, test.marker, got, err)
+		}
+	}
+	options, err := dcsGrokOptions("darwin", func(key string) string {
+		return map[string]string{"KIKI_DATA_DIR": root, "KIKI_RIO_DCS_PROFILE_OPTIONS": "1"}[key]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newGrokFixtureWithOptions(t, options, generalInstructions, nil, nil, nil, nil)
+	p := realPeer(t, f.ln)
+	readyPeer(p, nil)
+	select {
+	case <-f.peers:
+		t.Fatal("provider connected before explicit Start")
+	default:
+	}
+	p.send(object{"type": "start", "request_id": 3})
+	if reply := p.read("reply"); reply["result"] != "ok" {
+		t.Fatalf("Start did not admit the configured provider: %v", reply)
+	}
 }
 
 func grokRequest(f *realtimeFixture, pcm []byte, user string) {

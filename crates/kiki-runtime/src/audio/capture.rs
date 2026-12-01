@@ -140,7 +140,7 @@ fn pcm16(sample: f64) -> i16 {
 
 /// Converts a single tagged microphone press without substituting samples for
 /// the sinc filter's pending output.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) struct TaggedAudioResampler {
     converter: AudioResampler,
     pending: Vec<f32>,
@@ -148,7 +148,7 @@ pub(crate) struct TaggedAudioResampler {
     emitted: usize,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl TaggedAudioResampler {
     pub(crate) fn new(rate: u32, channels: u16) -> Option<Self> {
         if rate == 0 || channels == 0 {
@@ -551,6 +551,16 @@ struct ActiveCaptureStream {
     stream: Box<dyn NativeStream>,
     rms_level: Arc<AtomicU32>,
     direct_stream: Option<direct_input::Producer>,
+    #[cfg(target_os = "macos")]
+    owned: Option<OwnedCapture>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+struct OwnedCapture {
+    launch: crate::supervisor::RioLaunchRetirement,
+    active: Arc<AtomicBool>,
+    startup_error: Arc<Mutex<Option<cpal::StreamError>>>,
 }
 
 impl ActiveCaptureStream {
@@ -618,7 +628,7 @@ struct LegacyCutoff {
 }
 
 impl LegacyCutoff {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn request(&self) -> oneshot::Receiver<()> {
         let (done, receiver) = oneshot::channel();
         let mut pending = self.pending.lock();
@@ -999,7 +1009,7 @@ mod tagged_producer_tests {
 impl AudioCapture {
     /// Install before the native stream is acquired. The receiver is owned by
     /// the direct input owner; callback and drain never wait on it.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     pub(crate) fn install_direct_input(
         &self,
     ) -> Option<(
@@ -1022,7 +1032,7 @@ impl AudioCapture {
 
     /// Request a selected local capture cutoff after lowering PTT. The drain
     /// resolves it only after older sends finish and the generation switches.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn request_local_cutoff(&self) -> Option<oneshot::Receiver<()>> {
         let direct = self.direct_input.lock();
         if self.stream.lock().is_none() {
@@ -1035,14 +1045,14 @@ impl AudioCapture {
         Some(result)
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn offer_tagged_local_audio(&self, samples: &[i16]) -> bool {
         samples
             .chunks(CHUNK_SAMPLES_16K)
             .all(|chunk| self.chunk_tx_16k.try_send(chunk.to_vec()).is_ok())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn local_audio_queue_is_empty(&self) -> bool {
         self.chunk_tx_16k.capacity() == self.chunk_tx_16k.max_capacity()
     }
@@ -1133,7 +1143,126 @@ impl AudioCapture {
         {
             return self.start_integration(owner, device_name.as_deref());
         }
-        self.restart_with(|| self.start_device(device_name))
+        self.restart_with(|| {
+            self.start_device(
+                device_name,
+                #[cfg(target_os = "macos")]
+                None,
+            )
+        })
+    }
+
+    /// Commit the selected producer's TX4 lease before enabling a new callback.
+    /// The lease callback must be synchronous and must not reenter capture or
+    /// initiate launch retirement.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn start_for_owned_rio(
+        &self,
+        launch: &crate::supervisor::RioLaunchRetirement,
+        publish: impl FnOnce(u64) -> bool,
+    ) -> Result<bool, RuntimeError> {
+        self.start_owned_capture_with(launch, publish, || self.start_device(None, Some(launch)))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn start_owned_capture_with(
+        &self,
+        launch: &crate::supervisor::RioLaunchRetirement,
+        publish: impl FnOnce(u64) -> bool,
+        acquire: impl FnOnce() -> Result<(), RuntimeError>,
+    ) -> Result<bool, RuntimeError> {
+        let _operation = self.operation.lock();
+        if let Err(error) = self.with_owned_rio_admission(launch, || ()) {
+            self.reap_retired_owned_capture_locked();
+            return Err(error);
+        }
+        let acquired = !self.is_running();
+        if acquired {
+            if !self.stop_locked() {
+                return Err(AudioError::Hardware("capture cleanup failed".into()).into());
+            }
+            acquire()?;
+        }
+        let published = self.publish_owned_capture_locked(launch, publish);
+        if !matches!(published, Ok(true)) {
+            if acquired {
+                // The operation lock still owns the exact stream acquired above.
+                self.stop_locked();
+            } else {
+                self.reap_retired_owned_capture_locked();
+            }
+        }
+        published
+    }
+
+    #[cfg(target_os = "macos")]
+    fn reap_retired_owned_capture_locked(&self) {
+        let retired = self
+            .stream
+            .lock()
+            .as_ref()
+            .and_then(|stream| stream.owned.as_ref())
+            .is_some_and(|owned| owned.launch.while_active(|| Ok(())).is_err());
+        if retired {
+            self.stop_locked();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn publish_owned_capture_locked(
+        &self,
+        launch: &crate::supervisor::RioLaunchRetirement,
+        publish: impl FnOnce(u64) -> bool,
+    ) -> Result<bool, RuntimeError> {
+        let (producer, owned) = {
+            let stream = self.stream.lock();
+            let Some(stream) = stream.as_ref() else {
+                return Ok(false);
+            };
+            let Some(producer) = stream.direct_stream.as_ref() else {
+                return Ok(false);
+            };
+            (producer.id, stream.owned.clone())
+        };
+        let startup_error = owned.as_ref().map(|owned| owned.startup_error.lock());
+        if let Some(error) = startup_error.as_deref().and_then(Option::as_ref) {
+            return Err(AudioError::Hardware(error.to_string()).into());
+        }
+        if self
+            .direct_input
+            .lock()
+            .as_ref()
+            .and_then(|input| input.epochs.current_producer())
+            != Some(producer)
+        {
+            return Ok(false);
+        }
+        self.with_owned_rio_admission(launch, || {
+            let published = publish(producer);
+            if published {
+                if let Some(owned) = &owned {
+                    owned.active.store(true, Ordering::Release);
+                }
+            }
+            published
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn with_owned_rio_admission<T>(
+        &self,
+        launch: &crate::supervisor::RioLaunchRetirement,
+        effect: impl FnOnce() -> T,
+    ) -> Result<T, RuntimeError> {
+        let publish = || launch.while_active(|| Ok(effect()));
+        let result = match &self.admission {
+            Some(AudioAdmission::Desktop(owner)) => owner.publish(publish),
+            None => Some(publish()),
+            Some(AudioAdmission::Headless(_)) => None,
+        };
+        result
+            .ok_or_else(|| AudioError::Hardware("capture admission closed".into()))?
+            .map_err(|error| AudioError::Hardware(error.to_string()).into())
     }
 
     #[cfg(windows)]
@@ -1213,25 +1342,33 @@ impl AudioCapture {
         impl NativeStream for SilentStream {}
         let mut callback = None;
         let mut failure = None;
-        self.restart_with(|| {
-            self.acquire_stream(
-                rate,
-                channels,
-                |samples, error| {
-                    callback = Some(samples);
-                    failure = Some(error);
-                    Ok(SilentStream)
-                },
-                |_| Ok(()),
-            )
-        })?;
+        self.restart_with(
+            #[cfg(target_os = "macos")]
+            None,
+            || {
+                self.acquire_stream(
+                    rate,
+                    channels,
+                    |samples, error| {
+                        callback = Some(samples);
+                        failure = Some(error);
+                        Ok(SilentStream)
+                    },
+                    |_| Ok(()),
+                )
+            },
+        )?;
         Ok((
             callback.expect("test stream acquired without a sample callback"),
             failure.expect("test stream acquired without an error callback"),
         ))
     }
 
-    fn start_device(&self, device_name: Option<String>) -> Result<(), RuntimeError> {
+    fn start_device(
+        &self,
+        device_name: Option<String>,
+        #[cfg(target_os = "macos")] launch: Option<&crate::supervisor::RioLaunchRetirement>,
+    ) -> Result<(), RuntimeError> {
         let host = cpal::default_host();
         let device = if let Some(ref name) = device_name {
             host.input_devices()
@@ -1247,10 +1384,18 @@ impl AudioCapture {
                 .ok_or(AudioError::NoDefaultInputDevice)?
         };
 
-        self.start_on_device(&device)
+        self.start_on_device(
+            &device,
+            #[cfg(target_os = "macos")]
+            launch,
+        )
     }
 
-    fn start_on_device(&self, device: &cpal::Device) -> Result<(), RuntimeError> {
+    fn start_on_device(
+        &self,
+        device: &cpal::Device,
+        #[cfg(target_os = "macos")] launch: Option<&crate::supervisor::RioLaunchRetirement>,
+    ) -> Result<(), RuntimeError> {
         let actual_device_name = device.description().ok().map(|d| d.name().to_string());
 
         let (supported_config, _needs_resampling) = select_device_config(device)?;
@@ -1258,9 +1403,11 @@ impl AudioCapture {
         let device_channels = supported_config.channels();
 
         let config: cpal::StreamConfig = supported_config.into();
-        self.acquire_stream(
+        self.acquire_stream_with_activation(
             device_rate,
             device_channels,
+            #[cfg(target_os = "macos")]
+            launch,
             |mut samples, error| {
                 device
                     .build_input_stream(&config, move |data, _| samples(data), error, None)
@@ -1276,10 +1423,62 @@ impl AudioCapture {
         Ok(())
     }
 
+    #[cfg(test)]
     fn acquire_stream<S: NativeStream>(
         &self,
         device_rate: u32,
         device_channels: u16,
+        build: impl FnOnce(
+            Box<dyn FnMut(&[f32]) + Send>,
+            Box<dyn FnMut(cpal::StreamError) + Send>,
+        ) -> Result<S, AudioError>,
+        play: impl FnOnce(&S) -> Result<(), RuntimeError>,
+    ) -> Result<(), RuntimeError> {
+        self.acquire_stream_with_activation(
+            device_rate,
+            device_channels,
+            #[cfg(target_os = "macos")]
+            None,
+            build,
+            play,
+        )
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn start_owned_test_stream<S: NativeStream>(
+        &self,
+        launch: &crate::supervisor::RioLaunchRetirement,
+        build: impl FnOnce(Box<dyn FnMut(&[f32]) + Send>, Box<dyn FnMut(cpal::StreamError) + Send>) -> S,
+        play: impl FnOnce(&S) -> Result<(), RuntimeError>,
+    ) -> Result<(), RuntimeError> {
+        self.start_owned_test_stream_with_lease(launch, |_| true, build, play)
+            .map(|_| ())
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn start_owned_test_stream_with_lease<S: NativeStream>(
+        &self,
+        launch: &crate::supervisor::RioLaunchRetirement,
+        publish: impl FnOnce(u64) -> bool,
+        build: impl FnOnce(Box<dyn FnMut(&[f32]) + Send>, Box<dyn FnMut(cpal::StreamError) + Send>) -> S,
+        play: impl FnOnce(&S) -> Result<(), RuntimeError>,
+    ) -> Result<bool, RuntimeError> {
+        self.start_owned_capture_with(launch, publish, || {
+            self.acquire_stream_with_activation(
+                24_000,
+                1,
+                Some(launch),
+                |samples, error| Ok(build(samples, error)),
+                play,
+            )
+        })
+    }
+
+    fn acquire_stream_with_activation<S: NativeStream>(
+        &self,
+        device_rate: u32,
+        device_channels: u16,
+        #[cfg(target_os = "macos")] launch: Option<&crate::supervisor::RioLaunchRetirement>,
         build: impl FnOnce(
             Box<dyn FnMut(&[f32]) + Send>,
             Box<dyn FnMut(cpal::StreamError) + Send>,
@@ -1340,6 +1539,16 @@ impl AudioCapture {
                     .is_ok()
             });
         let drain_input = direct_input;
+        let initially_active = self.admission.is_none();
+        #[cfg(target_os = "macos")]
+        let initially_active = initially_active && launch.is_none();
+        let active = Arc::new(AtomicBool::new(initially_active));
+        #[cfg(target_os = "macos")]
+        let owned = launch.cloned().map(|launch| OwnedCapture {
+            launch,
+            active: active.clone(),
+            startup_error: Arc::new(Mutex::new(None)),
+        });
 
         // Drain thread: resamples raw f32 frames from the SPSC buffer, feeds the
         // preroll ring buffer, and accumulates recognition chunks while PTT is active.
@@ -1374,6 +1583,8 @@ impl AudioCapture {
             let mut consumer = raw_consumer;
             let drain_flush_flag = self.flush_accumulators.clone();
             let channels = device_channels as usize;
+            #[cfg(target_os = "macos")]
+            let drain_owned = owned.clone();
 
             thread::Builder::new()
                 .name("audio-drain".to_string())
@@ -1408,6 +1619,13 @@ impl AudioCapture {
                     loop {
                         if stop_flag.load(Ordering::Acquire) {
                             break;
+                        }
+
+                        #[cfg(target_os = "macos")]
+                        if let Some(owned) = &drain_owned {
+                            if owned.launch.while_active(|| Ok(())).is_err() {
+                                break;
+                            }
                         }
 
                         if let Some(input) = &drain_input {
@@ -1458,27 +1676,48 @@ impl AudioCapture {
 
                         let result = pipeline.process_raw(&raw_buf, ptt);
 
-                        // Preroll ring buffer — always
-                        {
-                            let mut rb = drain_rb.lock();
-                            for &sample in &result.preroll_samples {
-                                let _ = rb.push_overwrite(sample);
+                        let mut preroll = drain_rb.lock();
+                        let publish = || {
+                            for sample in result.preroll_samples {
+                                let _ = preroll.push_overwrite(sample);
                             }
-                        }
+                            drop(preroll);
+                            for chunk in result.chunks_24k {
+                                if drain_tx.try_send(chunk).is_err() {
+                                    drain_drop_counter.fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
+                            for chunk in result.chunks_16k {
+                                if drain_tx_16k.try_send(chunk).is_err() {
+                                    drain_drop_counter_16k.fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
+                        };
 
-                        // 24 kHz chunks — dispatch to mpsc
-                        for chunk in result.chunks_24k {
-                            if drain_tx.try_send(chunk).is_err() {
-                                drain_drop_counter.fetch_add(1, Ordering::Relaxed);
+                        #[cfg(target_os = "macos")]
+                        if let Some(owned) = &drain_owned {
+                            // The device can already be active while TX4 is
+                            // still waiting to publish its lease.
+                            let published = owned.launch.while_active(|| {
+                                if !owned.active.load(Ordering::Acquire) {
+                                    return Ok(false);
+                                }
+                                publish();
+                                Ok(true)
+                            });
+                            if !published.unwrap_or(false) {
+                                break;
                             }
+                            continue;
                         }
-
-                        // 16 kHz chunks — dispatch to mpsc
-                        for chunk in result.chunks_16k {
-                            if drain_tx_16k.try_send(chunk).is_err() {
-                                drain_drop_counter_16k.fetch_add(1, Ordering::Relaxed);
-                            }
-                        }
+                        publish();
+                    }
+                    #[cfg(target_os = "macos")]
+                    if let Some(owned) = &drain_owned {
+                        owned.active.store(false, Ordering::Release);
+                        drain_rb.lock().clear();
+                        drain_acc.lock().clear();
+                        drain_acc_16k.lock().clear();
                     }
                 })
                 .map_err(|error| {
@@ -1505,9 +1744,20 @@ impl AudioCapture {
             self.stop_drain();
             return Err(error);
         }
-        // Some CPAL backends start callbacks during stream construction.
-        let active = Arc::new(AtomicBool::new(self.admission.is_none()));
+        // CoreAudio can start callbacks during construction. Admit the device
+        // here, then keep those callbacks dormant until activation is approved.
+        #[cfg(target_os = "macos")]
+        if let Some(launch) = launch {
+            if let Err(error) = self.with_owned_rio_admission(launch, || ()) {
+                self.stop_drain();
+                return Err(error);
+            }
+        }
         let callback_active = active.clone();
+        #[cfg(target_os = "macos")]
+        let error_owned = owned.clone();
+        #[cfg(target_os = "macos")]
+        let panic_owned = owned.clone();
         let desktop_gate = self
             .admission
             .as_ref()
@@ -1571,43 +1821,92 @@ impl AudioCapture {
                     drain_thread_handle.unpark();
                 }));
                 if let Err(panic_info) = result {
-                    if let Some(epochs) = &callback_epochs {
-                        epochs.fault(epochs.latest.load(Ordering::Acquire));
-                        drain_thread_handle.unpark();
-                    }
-                    // Only record/log the first panic to avoid repeated
-                    // allocations and logging on the real-time audio thread.
-                    // Write message before flag so observers never see
-                    // error_flag=true with a stale/missing last_error.
-                    if !cb_error_flag.load(Ordering::Acquire) {
-                        let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
-                            format!("capture callback panic: {s}")
-                        } else if let Some(s) = panic_info.downcast_ref::<String>() {
-                            format!("capture callback panic: {s}")
-                        } else {
-                            "capture callback panic (non-string payload)".to_string()
-                        };
+                    let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
+                        format!("capture callback panic: {s}")
+                    } else if let Some(s) = panic_info.downcast_ref::<String>() {
+                        format!("capture callback panic: {s}")
+                    } else {
+                        "capture callback panic (non-string payload)".to_string()
+                    };
+                    let publish = || {
+                        if let Some(epochs) = &callback_epochs {
+                            epochs.fault(epochs.latest.load(Ordering::Acquire));
+                            drain_thread_handle.unpark();
+                        }
+                        if !cb_error_flag.load(Ordering::Acquire) {
+                            *cb_last_error.lock() = Some(msg.clone());
+                            cb_error_flag.store(true, Ordering::Release);
+                            return true;
+                        }
+                        false
+                    };
+                    #[cfg(target_os = "macos")]
+                    let report = if let Some(owned) = &panic_owned {
+                        let _callback = owned.startup_error.lock();
+                        owned
+                            .launch
+                            .while_active(|| Ok(owned.active.load(Ordering::Acquire) && publish()))
+                            .unwrap_or(false)
+                    } else {
+                        publish()
+                    };
+                    #[cfg(not(target_os = "macos"))]
+                    let report = publish();
+                    if report {
                         log::error!("[audio] {msg}");
-                        *cb_last_error.lock() = Some(msg);
-                        cb_error_flag.store(true, Ordering::Release);
                     }
                 }
             }),
             Box::new(move |err| {
+                let message = err.to_string();
+                let publish_error = || {
+                    *last_error.lock() = Some(message);
+                    error_flag.store(true, Ordering::Release);
+                };
+                #[cfg(target_os = "macos")]
+                if let Some(owned) = &error_owned {
+                    // Serialize with commit/stop. A stale callback cannot mark
+                    // shared state or retire a replacement's producer.
+                    let mut startup_error = owned.startup_error.lock();
+                    let accepted = owned.launch.while_active(|| {
+                        if !owned.active.load(Ordering::Acquire) {
+                            *startup_error = Some(err.clone());
+                            return Ok(false);
+                        }
+                        publish_error();
+                        Ok(true)
+                    });
+                    // The producer gate precedes the launch gate on socket
+                    // writes, so retire the exact producer after releasing it.
+                    if matches!(accepted, Ok(true)) {
+                        log::error!("[audio] input stream error: {err}");
+                        if let Some((epochs, id)) = &error_producer {
+                            epochs.retire_producer(*id);
+                        }
+                    }
+                    return;
+                }
                 if let Some((epochs, id)) = &error_producer {
                     epochs.retire_producer(*id);
                 }
-                log::error!("[audio] input stream error: {}", err);
-                *last_error.lock() = Some(err.to_string());
-                error_flag.store(true, Ordering::Release);
+                log::error!("[audio] input stream error: {err}");
+                publish_error();
             }),
         )
         .inspect_err(|_| self.stop_drain())?;
-        let stream = self.finish_acquisition(stream, &active, play)?;
+        let stream = self.finish_acquisition(
+            stream,
+            &active,
+            #[cfg(target_os = "macos")]
+            owned.as_ref(),
+            play,
+        )?;
         *self.stream.lock() = Some(ActiveCaptureStream {
             stream: Box::new(stream),
             rms_level,
             direct_stream,
+            #[cfg(target_os = "macos")]
+            owned,
         });
         Ok(())
     }
@@ -1616,10 +1915,27 @@ impl AudioCapture {
         &self,
         stream: S,
         active: &AtomicBool,
+        #[cfg(target_os = "macos")] owned: Option<&OwnedCapture>,
         play: impl FnOnce(&S) -> Result<(), RuntimeError>,
     ) -> Result<S, RuntimeError> {
-        let activated = self.check_admission().and_then(|()| play(&stream));
-        let activated = activated.and_then(|()| {
+        let ready = self.check_admission();
+        #[cfg(target_os = "macos")]
+        let ready = ready.and_then(|()| {
+            if let Some(owned) = owned {
+                self.with_owned_rio_admission(&owned.launch, || ())?;
+                if let Some(error) = owned.startup_error.lock().as_ref() {
+                    return Err(AudioError::Hardware(error.to_string()).into());
+                }
+            }
+            Ok(())
+        });
+        let activated = ready.and_then(|()| play(&stream)).and_then(|()| {
+            #[cfg(target_os = "macos")]
+            if owned.is_some() {
+                // The prepared stream and its producer are installed before
+                // the capture transaction publishes the lease and opens PCM.
+                return Ok(());
+            }
             if self
                 .admission
                 .as_ref()
@@ -1671,7 +1987,18 @@ impl AudioCapture {
     }
 
     fn stop_locked(&self) -> bool {
-        let stream = self.stream.lock().take();
+        let stream = {
+            let mut stream = self.stream.lock();
+            #[cfg(target_os = "macos")]
+            if let Some(owned) = stream.as_ref().and_then(|capture| capture.owned.as_ref()) {
+                let _callback = owned.startup_error.lock();
+                owned.active.store(false, Ordering::Release);
+                // Keep the launch associated with pre-roll until the old
+                // buffer is empty and its drain can no longer repopulate it.
+                self.ring_buffer.lock().clear();
+            }
+            stream.take()
+        };
         self.release_stream_and_drain(stream.map(|capture| {
             drop(capture.direct_stream);
             capture.stream
@@ -1701,12 +2028,18 @@ impl AudioCapture {
     }
 
     pub fn is_running(&self) -> bool {
-        self.stream.lock().is_some()
+        let stream = self.stream.lock();
+        #[cfg(target_os = "macos")]
+        if let Some(owned) = stream.as_ref().and_then(|capture| capture.owned.as_ref()) {
+            return owned.active.load(Ordering::Acquire)
+                && owned.launch.while_active(|| Ok(())).is_ok();
+        }
+        stream.is_some()
     }
 
     pub fn get_status(&self) -> AudioCaptureStatus {
         AudioCaptureStatus {
-            is_running: self.stream.lock().is_some(),
+            is_running: self.is_running(),
             is_ptt_active: self.ptt_active.load(Ordering::Acquire),
             device_name: self.current_device.lock().clone(),
         }
@@ -1736,7 +2069,26 @@ impl AudioCapture {
     }
 
     pub fn on_ptt_press(&self) -> Vec<i16> {
-        let preroll = self.ring_buffer.lock().iter().copied().collect();
+        let preroll = {
+            #[cfg(target_os = "macos")]
+            let stream = self.stream.lock();
+            let ring = self.ring_buffer.lock();
+            let collect = || ring.iter().copied().collect();
+            #[cfg(target_os = "macos")]
+            if let Some(owned) = stream.as_ref().and_then(|stream| stream.owned.as_ref()) {
+                if !owned.active.load(Ordering::Acquire) {
+                    return Vec::new();
+                }
+                match owned.launch.while_active(|| Ok(collect())) {
+                    Ok(preroll) => preroll,
+                    Err(_) => return Vec::new(),
+                }
+            } else {
+                collect()
+            }
+            #[cfg(not(target_os = "macos"))]
+            collect()
+        };
         self.chunk_accumulator.lock().clear();
         if let Some(admission) = &self.admission {
             if !admission.admit_audio_callback(&self.ptt_active, false) {
@@ -2148,10 +2500,16 @@ mod tests {
         let active = AtomicBool::new(false);
         let released = Arc::new(AtomicBool::new(false));
         assert!(capture
-            .finish_acquisition(TestStream(released.clone()), &active, |_| {
-                quit();
-                Ok(())
-            })
+            .finish_acquisition(
+                TestStream(released.clone()),
+                &active,
+                #[cfg(target_os = "macos")]
+                None,
+                |_| {
+                    quit();
+                    Ok(())
+                }
+            )
             .is_err());
         assert!(!active.load(Ordering::Acquire));
         assert!(released.load(Ordering::Acquire));

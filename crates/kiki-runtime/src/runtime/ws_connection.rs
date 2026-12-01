@@ -1,10 +1,14 @@
+use std::io;
+use std::pin::Pin;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
+use std::task::{Context, Poll};
 
 use futures_util::{SinkExt, StreamExt};
 use log::{error, info, warn};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tokio_tungstenite::tungstenite::Message;
@@ -14,6 +18,7 @@ use kiki_core::config_registry::NetworkConfig;
 use kiki_core::contracts::{OverlayPayload, CONTRACT_VERSION};
 use kiki_dcs::transport::RioEnvelope;
 
+use super::dcs_attachment::DcsAttachmentGrant;
 use super::ws_capability_stream::spawn_capability_stream_task;
 use super::ws_inbound::{
     classify_inbound_text, handle_inbound_envelope, invalid_inbound_branch_label,
@@ -21,6 +26,75 @@ use super::ws_inbound::{
     InboundCounters, InboundDispatchCtx, InboundTextClassification, MAX_INBOUND_TEXT_BYTES,
 };
 use super::{CoreRuntime, TranscriptEvent};
+
+/// Tungstenite can flush application output from its read or close paths.
+/// Fence the TCP transport itself so all of those paths share admission.
+pub(super) struct CoreControlStream {
+    stream: TcpStream,
+    scope: tokio::sync::watch::Receiver<Option<Arc<DcsAttachmentGrant>>>,
+}
+
+impl CoreControlStream {
+    pub(super) fn new(
+        stream: TcpStream,
+        scope: tokio::sync::watch::Receiver<Option<Arc<DcsAttachmentGrant>>>,
+    ) -> Self {
+        Self { stream, scope }
+    }
+    fn scoped_write<T>(
+        &mut self,
+        write: impl FnOnce(Pin<&mut TcpStream>) -> Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        let grant = self.scope.borrow().clone();
+        let stream = Pin::new(&mut self.stream);
+        match grant {
+            Some(grant) => grant
+                .poll_active(|| write(stream))
+                .map(|result| result.unwrap_or_else(|| Err(io::ErrorKind::NotConnected.into()))),
+            None => write(stream),
+        }
+    }
+}
+
+impl AsyncRead for CoreControlStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buffer)
+    }
+}
+
+impl AsyncWrite for CoreControlStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.scoped_write(|stream| stream.poll_write(cx, buffer))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.scoped_write(|stream| stream.poll_flush(cx))
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.scoped_write(|stream| stream.poll_shutdown(cx))
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffers: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        self.scoped_write(|stream| stream.poll_write_vectored(cx, buffers))
+    }
+}
 
 /// Aggregates authenticated Rio handlers without letting one socket clear another.
 /// The mutex serializes count and published-flag updates; no lock spans an await.
@@ -37,7 +111,7 @@ impl RioConnections {
         }
     }
 
-    fn acquire(self: &Arc<Self>) -> RioConnectionLease {
+    pub(super) fn acquire(self: &Arc<Self>) -> RioConnectionLease {
         let mut count = self.count.lock().unwrap_or_else(|e| e.into_inner());
         *count += 1;
         self.connected.store(true, Ordering::SeqCst);
@@ -45,7 +119,7 @@ impl RioConnections {
     }
 }
 
-struct RioConnectionLease(Arc<RioConnections>);
+pub(super) struct RioConnectionLease(Arc<RioConnections>);
 
 impl Drop for RioConnectionLease {
     fn drop(&mut self) {
@@ -183,6 +257,9 @@ async fn handle_rio_connection_inner(
         network,
     } = deps;
 
+    let control_socket = stream.local_addr().ok().zip(stream.peer_addr().ok());
+    let (write_dcs_scope, dcs_scope) = tokio::sync::watch::channel(None::<Arc<DcsAttachmentGrant>>);
+    let stream = CoreControlStream::new(stream, dcs_scope.clone());
     let upgrade = tokio::select! {
         biased;
         _ = shutdown.recv() => return,
@@ -193,8 +270,12 @@ async fn handle_rio_connection_inner(
     };
     let ws_stream = match upgrade {
         Ok(Ok(ws)) => ws,
-        e => {
-            error!("Handshake failed: {:?}", e);
+        Ok(Err(error)) => {
+            error!("Control WS handshake failed: {error}");
+            return;
+        }
+        Err(_) => {
+            warn!("Control WS handshake timed out");
             return;
         }
     };
@@ -228,6 +309,7 @@ async fn handle_rio_connection_inner(
     let capability_peer_supported = Arc::new(AtomicBool::new(false));
 
     let mut write_task = tokio::spawn(async move {
+        let mut dcs_scope = dcs_scope;
         #[cfg(test)]
         if let Some(failure) = response_failure {
             if let Ok((ack, exit_writer)) = failure.await {
@@ -240,11 +322,32 @@ async fn handle_rio_connection_inner(
             }
         }
         loop {
+            let scope = dcs_scope.borrow().clone();
             tokio::select! {
+                biased;
+                _ = async {
+                    if let Some(grant) = scope.as_ref() {
+                        grant.retired().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => break,
+                Ok(()) = dcs_scope.changed() => {},
                 msg = response_rx.recv() => {
                     match msg {
                         Some(msg) => {
-                            if !matches!(tokio::time::timeout(std::time::Duration::from_secs(2), write.send(Message::Text(msg))).await, Ok(Ok(()))) {
+                            let grant = dcs_scope.borrow().clone();
+                            let send = tokio::time::timeout(std::time::Duration::from_secs(2), write.send(Message::Text(msg)));
+                            let sent = if let Some(grant) = grant {
+                                tokio::select! {
+                                    biased;
+                                    _ = grant.retired() => break,
+                                    result = send => result,
+                                }
+                            } else {
+                                send.await
+                            };
+                            if !matches!(sent, Ok(Ok(()))) {
                                 break;
                             }
                         }
@@ -263,6 +366,9 @@ async fn handle_rio_connection_inner(
                     }
                 }
                 Ok(overlay_payload) = overlay_rx.recv() => {
+                    if dcs_scope.borrow().is_some() {
+                        continue;
+                    }
                     let envelope = RioEnvelope::Overlay { payload: overlay_payload };
                     if let Ok(json) = serde_json::to_string(&envelope) {
                         if !matches!(tokio::time::timeout(std::time::Duration::from_secs(2), write.send(Message::Text(json))).await, Ok(Ok(()))) {
@@ -288,6 +394,7 @@ async fn handle_rio_connection_inner(
     let mut rio_lease = None;
     let mut inbound_counters = InboundCounters::default();
     let mut authenticated = expected_token.is_none(); // pre-authenticated if no token configured
+    let mut dcs_attachment = None;
     let mut binary_warned = false;
     let auth_deadline = tokio::time::sleep(std::time::Duration::from_secs(5));
     #[cfg(test)]
@@ -323,6 +430,7 @@ async fn handle_rio_connection_inner(
                         let classification = classify_inbound_text(&text);
                         match classification {
                             InboundTextClassification::Envelope(envelope) => {
+                                let was_scoped = dcs_attachment.is_some();
                                 let mut dispatch_ctx = InboundDispatchCtx {
                                     runtime: &runtime,
                                     world_model: &world_model,
@@ -335,6 +443,8 @@ async fn handle_rio_connection_inner(
                                     counters: &mut inbound_counters,
                                     expected_token: &expected_token,
                                     authenticated,
+                                    dcs_attachment: dcs_attachment.take(),
+                                    control_socket,
                                 };
 
                                 let outcome =
@@ -352,6 +462,10 @@ async fn handle_rio_connection_inner(
                                 }
                                 // Persist authenticated state across messages
                                 authenticated = dispatch_ctx.authenticated;
+                                if !was_scoped && dispatch_ctx.dcs_attachment.is_some() {
+                                    write_dcs_scope.send_replace(dispatch_ctx.dcs_attachment.clone());
+                                }
+                                dcs_attachment = dispatch_ctx.dcs_attachment;
                             }
                             InboundTextClassification::UnknownType { envelope_type } => {
                                 if !authenticated && expected_token.is_some() {

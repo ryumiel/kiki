@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -20,12 +21,18 @@ import (
 const inspectWindowsPersonalSource = `
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$inspectingSource = $false
 try {
   Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+
+public sealed class RioAuthRejectedException : InvalidOperationException {
+  public RioAuthRejectedException() {}
+  public RioAuthRejectedException(string reason) : base(reason) {}
+}
 
 public static class RioPrivateFile {
   [StructLayout(LayoutKind.Sequential)]
@@ -57,16 +64,27 @@ public static class RioPrivateFile {
     var handle = CreateFile(path, readControl | (directory ? 0 : genericRead), shareRead,
       IntPtr.Zero, openExisting, reparsePoint | (directory ? backupSemantics : 0), IntPtr.Zero);
     if (handle.IsInvalid) {
+      var error = Marshal.GetLastWin32Error();
       handle.Dispose();
-      throw new Win32Exception();
+      throw new Win32Exception(error);
     }
     const uint reparseAttribute = 0x400, deviceAttribute = 0x40, directoryAttribute = 0x10;
+    var fileType = GetFileType(handle);
+    if (fileType != 1) {
+      handle.Dispose();
+      if (fileType == 0) throw new InvalidOperationException();
+      throw new RioAuthRejectedException();
+    }
     FileInformation info;
-    if (GetFileType(handle) != 1 || !GetFileInformationByHandle(handle, out info)
-        || (info.Attributes & (reparseAttribute | deviceAttribute)) != 0
+    if (!GetFileInformationByHandle(handle, out info)) {
+      var error = Marshal.GetLastWin32Error();
+      handle.Dispose();
+      throw new Win32Exception(error);
+    }
+    if ((info.Attributes & (reparseAttribute | deviceAttribute)) != 0
         || ((info.Attributes & directoryAttribute) != 0) != directory) {
       handle.Dispose();
-      throw new InvalidOperationException();
+      throw new RioAuthRejectedException();
     }
     return handle;
   }
@@ -189,9 +207,10 @@ public sealed class RioStrictJson {
 }
 '@
   $path = $env:KIKI_RIO_AUTH_FILE
+  $inspectingSource = $true
   $root = [IO.Path]::GetPathRoot($path)
   $drive = [IO.DriveInfo]::new($root)
-  if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $drive.DriveFormat -ne 'NTFS') { throw 'volume' }
+  if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $drive.DriveFormat -ne 'NTFS') { throw [RioAuthRejectedException]::new('volume') }
   $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   # The local account and Windows administrative principals can control NTFS.
   $trusted = @($currentSid, 'S-1-5-18', 'S-1-5-32-544',
@@ -200,20 +219,20 @@ public sealed class RioStrictJson {
   function Assert-PrivateAcl($handle, [bool] $file) {
     $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new(
       [RioPrivateFile]::SecurityDescriptor($handle), 0)
-    if ($null -eq $descriptor.Owner -or $null -eq $descriptor.DiscretionaryAcl) { throw 'ACL' }
+    if ($null -eq $descriptor.Owner -or $null -eq $descriptor.DiscretionaryAcl) { throw [RioAuthRejectedException]::new() }
     $owner = $descriptor.Owner.Value
-    if ($file -and $owner -ne $currentSid) { throw 'owner' }
-    if ($owner -notin $trusted) { throw 'ancestor owner' }
+    if ($file -and $owner -ne $currentSid) { throw [RioAuthRejectedException]::new() }
+    if ($owner -notin $trusted) { throw [RioAuthRejectedException]::new() }
     # Delete, write-DACL/owner, delete-child, write attributes/EA and
     # unmapped generic mutation. Directories may grant listing or creation.
     $danger = 0x500D0150
     if ($file) { $danger = $danger -bor 0x80000007L }
     foreach ($ace in $descriptor.DiscretionaryAcl) {
       if (([int]$ace.AceFlags) -band ([int][Security.AccessControl.AceFlags]::InheritOnly)) { continue }
-      if ($ace -isnot [Security.AccessControl.CommonAce] -or $ace.IsCallback) { throw 'ACE' }
+      if ($ace -isnot [Security.AccessControl.CommonAce] -or $ace.IsCallback) { throw [RioAuthRejectedException]::new() }
       if ($ace.AceQualifier -eq [Security.AccessControl.AceQualifier]::AccessDenied) { continue }
-      if ($ace.AceQualifier -ne [Security.AccessControl.AceQualifier]::AccessAllowed) { throw 'ACE' }
-      if ($ace.SecurityIdentifier.Value -notin $trusted -and ($ace.AccessMask -band $danger)) { throw 'access' }
+      if ($ace.AceQualifier -ne [Security.AccessControl.AceQualifier]::AccessAllowed) { throw [RioAuthRejectedException]::new() }
+      if ($ace.SecurityIdentifier.Value -notin $trusted -and ($ace.AccessMask -band $danger)) { throw [RioAuthRejectedException]::new('access') }
     }
   }
 
@@ -232,7 +251,7 @@ public sealed class RioStrictJson {
     Assert-PrivateAcl $handle $true
     $stream = [IO.FileStream]::new($handle, [IO.FileAccess]::Read)
     $limit = 65536
-    if ($stream.Length -gt $limit) { throw 'size' }
+    if ($stream.Length -gt $limit) { throw [RioAuthRejectedException]::new('size') }
     $bytes = [byte[]]::new($limit + 1)
     $used = 0
     while ($used -le $limit) {
@@ -240,23 +259,29 @@ public sealed class RioStrictJson {
       if ($count -eq 0) { break }
       $used += $count
     }
-    if ($used -gt $limit) { throw 'size' }
+    if ($used -gt $limit) { throw [RioAuthRejectedException]::new('size') }
     $encoding = [Text.UTF8Encoding]::new($false, $true)
     $text = $encoding.GetString($bytes, 0, $used)
     [RioStrictJson]::Verify($text)
     $source = ConvertFrom-Json -InputObject $text
     $tokens = @($source.PSObject.Properties | Where-Object { $_.Name -ceq 'tokens' })
-    if ($tokens.Length -ne 1) { throw 'tokens' }
+    if ($tokens.Length -ne 1) { throw [RioAuthRejectedException]::new('tokens') }
     $access = @($tokens[0].Value.PSObject.Properties | Where-Object { $_.Name -ceq 'access_token' })
-    if ($access.Length -ne 1) { throw 'token' }
+    if ($access.Length -ne 1) { throw [RioAuthRejectedException]::new('token') }
     $token = $access[0].Value
-    if ($token -isnot [string] -or $token.Length -gt 8192 -or $token -cnotmatch '\A[A-Za-z0-9._~+/-]+=*\z') { throw 'token' }
+    if ($token -isnot [string] -or $token.Length -gt 8192 -or $token -cnotmatch '\A[A-Za-z0-9._~+/-]+=*\z') { throw [RioAuthRejectedException]::new('token') }
     [Console]::Write($token)
   } finally {
     if ($null -ne $stream) { $stream.Dispose() }
     foreach ($handle in $handles) { $handle.Dispose() }
   }
 } catch {
+  if ($inspectingSource) {
+    for ($failure = $_.Exception; $null -ne $failure; $failure = $failure.InnerException) {
+      if ($failure -is [RioAuthRejectedException] -or $failure -is [FormatException] -or $failure -is [Text.DecoderFallbackException]) { exit 3 }
+      if ($failure -is [ComponentModel.Win32Exception] -and $failure.NativeErrorCode -in @(2, 3, 5)) { exit 3 }
+    }
+  }
   exit 1
 }
 `
@@ -308,7 +333,7 @@ func readPlatformPersonalSource(ctx context.Context, path string) (string, error
 
 func readWindowsPersonalSource(ctx context.Context, path, inspection string) (string, error) {
 	if !safeWindowsSourcePath(path) {
-		return "", errPersonalSource
+		return "", errOpenAIAuthRequired
 	}
 	system, err := windowsSystemDirectory()
 	if err != nil {
@@ -333,7 +358,16 @@ func readWindowsPersonalSource(ctx context.Context, path, inspection string) (st
 	var output sourceOutput
 	output.limit = maxPersonalTokenBytes
 	cmd.Stdout, cmd.Stderr = &output, io.Discard
-	if err := cmd.Run(); err != nil || !validPersonalToken(output.buf.String()) {
+	if err := cmd.Run(); err != nil {
+		// The private inspection reports rejection separately from helper
+		// startup failure or cancellation. Never return process output here.
+		var rejected *exec.ExitError
+		if ctx.Err() == nil && errors.As(err, &rejected) && rejected.ExitCode() == 3 {
+			return "", errOpenAIAuthRequired
+		}
+		return "", errPersonalSource
+	}
+	if !validPersonalToken(output.buf.String()) {
 		return "", errPersonalSource
 	}
 	return output.buf.String(), nil

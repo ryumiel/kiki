@@ -1,4 +1,5 @@
 mod context_task;
+pub(crate) mod dcs_attachment;
 #[cfg(test)]
 mod journey_tests;
 mod lua_task;
@@ -343,6 +344,7 @@ pub struct RuntimeHandles {
 }
 
 pub struct CoreRuntime {
+    pub(crate) dcs_attachments: Arc<dcs_attachment::DcsAttachmentIssuer>,
     simulation: Option<simulation::SimulatedExecutor>,
     pub(crate) ingest: IngestCoordinator,
     rules: RuleEngine,
@@ -460,6 +462,7 @@ impl CoreRuntime {
             last_checklist_feedback: None,
             last_checklist_mismatch_warning: None,
             session_event_coordinator: None,
+            dcs_attachments: Arc::default(),
         }
     }
 
@@ -611,7 +614,7 @@ impl CoreRuntime {
             .map(|fence| fence.lock().expect("context dispatch fence"));
         let requires_binding = request.context_id == "rio-context-v1"
             || audience == Some(kiki_core::routing::CommAudience::OwnFlight);
-        #[cfg(all(windows, feature = "audio-hardware"))]
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
         let stale_radio = PTT_COMMITTED_RADIO
             .try_with(|radio| {
                 admission.as_ref().is_none_or(|fence| {
@@ -620,7 +623,7 @@ impl CoreRuntime {
                 })
             })
             .unwrap_or(false);
-        #[cfg(not(all(windows, feature = "audio-hardware")))]
+        #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
         let stale_radio = false;
         if stale_radio
             || (requires_binding && request.expected_context.is_none())
@@ -939,9 +942,9 @@ impl CoreRuntime {
             None => cmd,
         };
         let try_send = || self.command_tx.try_send(cmd);
-        #[cfg(all(windows, feature = "audio-hardware"))]
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
         let radio = PTT_COMMITTED_RADIO.try_with(Clone::clone).ok();
-        #[cfg(not(all(windows, feature = "audio-hardware")))]
+        #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
         let radio: Option<kiki_api::world_model::CommittedRadioContext> = None;
         let admission = self
             .context_fence
@@ -1608,6 +1611,11 @@ impl CoreRuntime {
         let http_rio_connected = rio_connected.clone();
         let http_shutdown = shutdown_rx.resubscribe();
         let http_token = ipc_token.clone();
+        let scoped_http_reads = if http_token.is_some() {
+            Some(runtime.read().await.dcs_attachments.scoped_http_reads())
+        } else {
+            None
+        };
         let http_guard = admission.as_ref().map(HeadlessAdmission::critical_listener);
         let http = tokio::spawn(async move {
             let _guard = http_guard;
@@ -1617,7 +1625,7 @@ impl CoreRuntime {
                         return;
                     }
                 }
-                kiki_api::server::serve_http_listener(
+                kiki_api::server::serve_http_listener_with_scoped_reads(
                     listener,
                     http_runtime,
                     http_world_model,
@@ -1625,6 +1633,7 @@ impl CoreRuntime {
                     http_rio_connected,
                     http_shutdown,
                     http_token,
+                    scoped_http_reads,
                 )
                 .await;
             } else {
@@ -1771,7 +1780,7 @@ impl ApiRuntime for CoreRuntime {
 tokio::task_local! {
     pub(crate) static PTT_FLIGHT_BINDING: kiki_core::mission_context::Binding;
 }
-#[cfg(all(windows, feature = "audio-hardware"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 tokio::task_local! {
     pub(crate) static PTT_COMMITTED_RADIO: kiki_api::world_model::CommittedRadioContext;
 }
@@ -1784,7 +1793,7 @@ impl kiki_speech::dispatch::IntentExecutor for CoreRuntime {
         audience: Option<kiki_core::routing::CommAudience>,
     ) -> kiki_core::contracts::ToolResponse {
         let mut request = request;
-        #[cfg(all(windows, feature = "audio-hardware"))]
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
         if let Ok(binding) = PTT_COMMITTED_RADIO.try_with(|radio| radio.binding().cloned()) {
             request.expected_context = binding;
         }
@@ -2879,5 +2888,8 @@ mod tests {
     }
 }
 
-#[cfg(any(test, all(windows, feature = "audio-hardware")))]
+#[cfg(any(
+    test,
+    all(any(windows, target_os = "macos"), feature = "audio-hardware")
+))]
 pub(crate) mod rio_v3_attachment;

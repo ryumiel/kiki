@@ -71,11 +71,19 @@ func (d *DCSRoute) watchContext(ctx context.Context, initialized chan<- struct{}
 }
 
 func (d *DCSRoute) contextEvents(ctx context.Context, emit func(*coreContext) bool) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.state+"/v1/stream", nil)
+	path := "/v1/stream"
+	if d.supervised {
+		path += "?subscribe=context"
+	}
+	credential, err := d.readCredential(ctx)
 	if err != nil {
 		return
 	}
-	req.Header.Set("Authorization", "Bearer "+d.token)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.state+path, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+credential)
 	req.Header.Set("Accept", "text/event-stream")
 	response, err := d.streamClient.Do(req)
 	if err != nil {
@@ -290,7 +298,7 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 	s.settleDCSOutcome(event)
 	g := event.generation
 	op := event.operation
-	if s.operation != op {
+	if s.operation != op || (g.dcs.attachment != nil && g.dcs.attachment.ctx.Err() != nil) {
 		return
 	}
 
@@ -306,6 +314,7 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 		op.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 			dispatch:         g.createDispatch, dcs: g.dcs, tool: event.call, toolResult: event.result,
+			dcsResultSequence: g.dcsToolCount,
 		}
 	}
 }

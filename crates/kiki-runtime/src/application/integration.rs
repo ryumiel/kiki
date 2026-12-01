@@ -231,13 +231,21 @@ impl IntegrationHost {
             bus,
             #[cfg(all(windows, feature = "audio-hardware"))]
             None,
+            #[cfg(all(target_os = "macos", feature = "audio-hardware"))]
+            Some(super::DirectInputs {
+                foreground: super::ForegroundSelection::Owned,
+                endpoint: None,
+                managed: None,
+                #[cfg(test)]
+                controls: None,
+            }),
         )
     }
 
     /// Starts Windows cockpit voice with a connector that verifies each stream
     /// against the local management server before returning it and its instance ID.
-    /// Only return NotFound for confirmed service absence. Each new runtime
-    /// generation uses the legacy voice path in that case.
+    /// Only return NotFound for confirmed service absence. In that case startup
+    /// can select the bundled foreground child or the existing legacy route.
     #[cfg(all(windows, feature = "audio-hardware"))]
     pub fn start_with_managed_rio<F, Fut>(
         &self,
@@ -251,10 +259,12 @@ impl IntegrationHost {
             + Send
             + 'static,
     {
+        let preference = std::env::var_os("KIKI_RIO_SUPERVISOR");
         self.start_inner(
             sink,
             bus,
             Some(super::DirectInputs {
+                foreground: super::ForegroundSelection::for_integration(preference.as_deref()),
                 endpoint: None,
                 managed: Some(Arc::new(move || Box::pin(connect()))),
                 #[cfg(test)]
@@ -284,13 +294,14 @@ impl IntegrationHost {
         &self,
         sink: Arc<dyn UxEventSink>,
         bus: Arc<dyn RuntimeEventBus>,
-        #[cfg(all(windows, feature = "audio-hardware"))] direct_inputs: Option<super::DirectInputs>,
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+        direct_inputs: Option<super::DirectInputs>,
     ) -> Result<Arc<DesktopApplication>, kiki_api::integration_admin::AdminError> {
         self.start_inner_with_configuration(
             sink,
             bus,
             super::StartupConfiguration::GuardedIntegration,
-            #[cfg(all(windows, feature = "audio-hardware"))]
+            #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
             direct_inputs,
         )
     }
@@ -300,7 +311,8 @@ impl IntegrationHost {
         sink: Arc<dyn UxEventSink>,
         bus: Arc<dyn RuntimeEventBus>,
         startup: super::StartupConfiguration,
-        #[cfg(all(windows, feature = "audio-hardware"))] direct_inputs: Option<super::DirectInputs>,
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+        direct_inputs: Option<super::DirectInputs>,
     ) -> Result<Arc<DesktopApplication>, kiki_api::integration_admin::AdminError> {
         let start = || {
             let application = Arc::new(DesktopApplication::start_integration(
@@ -309,7 +321,7 @@ impl IntegrationHost {
                 sink,
                 bus,
                 startup,
-                #[cfg(all(windows, feature = "audio-hardware"))]
+                #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
                 direct_inputs,
             ));
             self.settings.bind_application(&application);
@@ -474,7 +486,18 @@ pub(crate) mod windows_tests {
     use kiki_core::paths::AppMode;
 
     #[cfg(feature = "audio-hardware")]
+    mod bundled_rio_startup;
+
+    #[cfg(feature = "audio-hardware")]
     pub(super) async fn direct_runtime_host() -> (tempfile::TempDir, IntegrationHost) {
+        direct_runtime_host_with_ports(None, None).await
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    async fn direct_runtime_host_with_ports(
+        blocked_core_port: Option<u16>,
+        configured_http_port: Option<u16>,
+    ) -> (tempfile::TempDir, IntegrationHost) {
         let temp = crate::configuration::test_fixture::storage_test_directory();
         let root = temp.path().join("Kiki");
         let paths = AppPaths {
@@ -490,18 +513,16 @@ pub(crate) mod windows_tests {
         };
         fixture::dir(&root);
         fixture::dir(&paths.config);
-        let http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let core = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        fixture::write(
-            &paths.env_file(),
-            format!(
-                "CORE_HTTP_PORT={}\nCORE_WS_PORT={}\n",
-                http.local_addr().unwrap().port(),
-                core.local_addr().unwrap().port()
-            )
-            .as_bytes(),
-        );
-        drop((http, core));
+        let mut env = String::new();
+        if let Some(port) = blocked_core_port {
+            env.push_str(&format!("CORE_WS_PORT={port}\n"));
+        }
+        if let Some(port) = configured_http_port {
+            env.push_str(&format!("CORE_HTTP_PORT={port}\n"));
+        }
+        if !env.is_empty() {
+            fixture::write(&paths.env_file(), env.as_bytes());
+        }
         identity::run_stopped_identity_action(&paths, identity::IdentityAction::InitializeLegacy)
             .unwrap();
         let IntegrationAdmission::Primary(host) =
@@ -511,6 +532,11 @@ pub(crate) mod windows_tests {
         else {
             panic!("primary expected");
         };
+        if blocked_core_port.is_none() {
+            host.configuration
+                .fixture_ephemeral_core
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         (temp, host)
     }
 
@@ -573,6 +599,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
                     endpoint: Some(endpoint),
                     controls: Some(Arc::new(DirectTestControls {
@@ -693,6 +720,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
                     endpoint: Some("127.0.0.1:0".parse().unwrap()),
                     controls: Some(controls.clone()),
@@ -860,6 +888,7 @@ pub(crate) mod windows_tests {
                 sink.clone(),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
                     endpoint: Some(selected.local_addr().unwrap()),
                     controls: Some(controls),
@@ -1236,6 +1265,7 @@ pub(crate) mod windows_tests {
                 sink.clone(),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
                     endpoint: Some(endpoint),
                     controls: Some(Arc::new(DirectTestControls {
@@ -1896,7 +1926,17 @@ pub(crate) mod windows_tests {
         use tokio_tungstenite::tungstenite::Message;
 
         const WAIT: Duration = Duration::from_secs(12);
-        let (_temp, host) = direct_runtime_host().await;
+        // A parallel fixture may own the configured number before startup.
+        // The actual listener must select and retain its own loopback port.
+        let occupied_http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let occupied_addr = occupied_http.local_addr().unwrap();
+        assert!(tokio::net::TcpListener::bind(occupied_addr).await.is_err());
+        let http_port = occupied_addr.port();
+        let (_temp, host) = direct_runtime_host_with_ports(None, Some(http_port)).await;
+        assert_eq!(
+            validate_resources(&host.configuration).unwrap().0.http_port,
+            http_port
+        );
         let legacy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let legacy_url = format!("ws://{}/", legacy.local_addr().unwrap());
         let (_commands, command_rx) = tokio::sync::mpsc::channel(1);
@@ -1907,6 +1947,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    foreground: crate::application::ForegroundSelection::Existing,
                     endpoint: None,
                     managed: None,
                     controls: Some(Arc::new(DirectTestControls {
@@ -2003,6 +2044,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
                     endpoint: Some(listener.local_addr().unwrap()),
                     controls: Some(controls.clone()),
@@ -3417,6 +3459,132 @@ mod tests {
             panic!("expected a primary")
         };
         host
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires the matching Go CLI and an isolated KIKI_DATA_DIR"]
+    async fn macos_integration_start_and_restart_stay_on_owned_v3() {
+        use crate::runtime::rio_v3_attachment::Framed;
+        use crate::supervisor::process::ProcessManager;
+        use crate::{ProcessError, RuntimeError};
+        use kiki_desktop_contracts::rio_voice::{RioPreferences, RioProvider};
+        use tokio::time::timeout;
+
+        const WAIT: Duration = Duration::from_secs(10);
+        let executable = std::env::var_os("KIKI_TEST_OWNED_RIO_EXE").unwrap();
+        let data_root = std::path::PathBuf::from(std::env::var_os("KIKI_DATA_DIR").unwrap());
+        assert!(data_root.join("isolated-rio-startup-fixture").is_file());
+        assert!(
+            !ProcessManager::foreground_executable_beside(&std::env::current_exe().unwrap())
+                .exists()
+        );
+        let (fixture, paths) = fixture();
+        let host = admit(&paths).await;
+        let core = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        fs::write(
+            paths.env_file(),
+            format!("CORE_WS_PORT={}\n", core.local_addr().unwrap().port()),
+        )
+        .unwrap();
+        let (network, _) = validate_resources(&host.configuration).unwrap();
+        assert_eq!(network.bind_host, "127.0.0.1");
+        assert_eq!(network.ws_port, core.local_addr().unwrap().port());
+        let app = host
+            .start(
+                Arc::new(crate::headless::NullUxEventSink),
+                Arc::new(crate::event_bus::LoggingEventBus),
+            )
+            .unwrap();
+        let HeadlessStartup::Failed(error) = timeout(WAIT, app.startup()).await.unwrap() else {
+            panic!("the synthetic Core port must fence real runtime startup");
+        };
+        assert!(matches!(
+            &*error,
+            HeadlessStartupError::Bind {
+                endpoint: "Core control",
+                ..
+            }
+        ));
+        let inputs = app
+            .0
+            .desktop
+            .as_ref()
+            .unwrap()
+            .direct_inputs
+            .clone()
+            .unwrap();
+        let selected = inputs.select_for_generation().await.unwrap();
+        assert!(selected.selected());
+        assert!(selected.managed.is_none());
+        assert!(selected.uses_owned_foreground());
+
+        let workspace = fixture.path().join("workspace");
+        let manager = ProcessManager::new(workspace.clone(), network).unwrap();
+        manager.set_core_ipc_token("synthetic-core-authorization".into());
+        host.configuration
+            .replace_rio_preferences(
+                &serde_json::to_vec(&RioPreferences {
+                    provider: RioProvider::OpenAi,
+                    openai_auth_path: Some(fixture.path().join("absent-auth.json")),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        for failure in [
+            manager.start_integration_rio(&host.configuration),
+            manager.restart_integration_rio(&host.configuration),
+        ] {
+            let Err(RuntimeError::Process(ProcessError::ProcessSpawn { source })) = failure else {
+                panic!("expected the Go executable to be required: {failure:?}");
+            };
+            assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+            assert!(source
+                .to_string()
+                .contains("standalone Kiki Rio executable"));
+        }
+        let sidecar = workspace.join("kiki-rio").join("kiki-rio");
+        fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
+        fs::copy(executable, sidecar).unwrap();
+
+        manager.start_integration_rio(&host.configuration).unwrap();
+        let (stream, instance, retirement) =
+            timeout(WAIT, manager.connect_integration_foreground_rio())
+                .await
+                .unwrap()
+                .unwrap()
+                .into_parts();
+        let mut peer = Framed::from_owned_stream(stream, retirement);
+        timeout(WAIT, async {
+            peer.send(&json!({"type":"hello","request_id":1,"version":3}))
+                .await
+                .unwrap();
+            let hello = peer.read().await.unwrap();
+            assert_eq!(hello["type"], "hello_reply");
+            assert_eq!(hello["result"], "ok");
+            assert_eq!(peer.read().await.unwrap()["type"], "status");
+        })
+        .await
+        .unwrap();
+        manager
+            .restart_integration_rio(&host.configuration)
+            .unwrap();
+        assert_eq!(
+            peer.read().await.unwrap_err().kind(),
+            std::io::ErrorKind::NotConnected
+        );
+        let (_, replacement, _) = timeout(WAIT, manager.connect_integration_foreground_rio())
+            .await
+            .unwrap()
+            .unwrap()
+            .into_parts();
+        assert_ne!(replacement, instance);
+        manager.stop_rio().unwrap();
+        assert_eq!(
+            timeout(WAIT, app.quit().wait()).await.unwrap(),
+            HeadlessRetirement::Complete
+        );
+        assert!(host.retire().await);
     }
 
     #[tokio::test]

@@ -13,6 +13,7 @@ import (
 
 type frontendPeer interface {
 	owns(net.Conn) bool
+	ownsCore(net.Conn) bool
 	close()
 }
 
@@ -29,6 +30,18 @@ func frontendLifetime(stdin io.Reader) (*os.File, error) {
 }
 
 func serveFrontend(ctx context.Context, address, credential string, stdin io.Reader, stdout io.Writer, serve providerServer) error {
+	return serveSupervised(ctx, address, stdin, stdout, func(ctx context.Context, ln net.Listener, _ frontendPeer) error {
+		return serve(ctx, ln, credential)
+	})
+}
+
+func serveIntegrationDCS(ctx context.Context, address string, stdin io.Reader, stdout io.Writer, route *voice.DCSRoute, serve func(context.Context, net.Listener) error) error {
+	return serveSupervised(ctx, address, stdin, stdout, func(ctx context.Context, ln net.Listener, parent frontendPeer) error {
+		return serve(ctx, voice.IntegrationDCSListener(ctx, ln, route, parent.owns, parent.ownsCore))
+	})
+}
+
+func serveSupervised(ctx context.Context, address string, stdin io.Reader, stdout io.Writer, serve func(context.Context, net.Listener, frontendPeer) error) error {
 	pipe, err := frontendLifetime(stdin)
 	if err != nil {
 		return err
@@ -50,15 +63,20 @@ func serveFrontend(ctx context.Context, address, credential string, stdin io.Rea
 	if _, err := fmt.Fprintf(stdout, "Kiki Rio v3 listening on %s\n", ln.Addr()); err != nil {
 		return err
 	}
-	return serve(ctx, ln, credential)
+	return serve(ctx, ln, parent)
 }
 
 func frontendTCPAddrs(conn net.Conn) (local, remote *net.TCPAddr, ok bool) {
+	local, remote, ok = ipv4TCPAddrs(conn)
+	return local, remote, ok && local.IP.IsLoopback() && remote.IP.IsLoopback()
+}
+
+func ipv4TCPAddrs(conn net.Conn) (local, remote *net.TCPAddr, ok bool) {
 	local, localOK := conn.LocalAddr().(*net.TCPAddr)
 	remote, remoteOK := conn.RemoteAddr().(*net.TCPAddr)
 	if !localOK || !remoteOK {
 		return nil, nil, false
 	}
 	return local, remote, local.IP.To4() != nil && remote.IP.To4() != nil &&
-		local.IP.IsLoopback() && remote.IP.IsLoopback() && local.Port != 0 && remote.Port != 0
+		local.Port != 0 && remote.Port != 0
 }

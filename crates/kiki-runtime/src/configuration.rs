@@ -419,6 +419,8 @@ pub struct ConfigurationOwner {
     handler: RwLock<Option<Arc<ApplicationHandler>>>,
     #[cfg(test)]
     fail_next_commit: std::sync::atomic::AtomicBool,
+    #[cfg(all(test, windows, feature = "audio-hardware"))]
+    pub(crate) fixture_ephemeral_core: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     fail_migration_readback: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -552,6 +554,8 @@ impl ConfigurationOwner {
             handler: RwLock::new(None),
             #[cfg(test)]
             fail_next_commit: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(all(test, windows, feature = "audio-hardware"))]
+            fixture_ephemeral_core: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             fail_migration_readback: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]

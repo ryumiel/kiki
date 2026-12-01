@@ -509,7 +509,11 @@ cross-session cache, and retains session/revision fencing.
   shows its reason near the controls and adds one System message to Comms.
   Submitting another request replaces the local feedback. An accepted request
   is acknowledged immediately. Separate observations update service state,
-  Core connection, and voice provider readiness.
+  Core connection, and voice provider readiness. On Windows and macOS,
+  Integration can supervise the bundled standalone Rio for local DCS. The
+  verified attachment contributes to Launch Readiness after media readiness
+  and publishes the current voice transcript to Comms. Restart or recovery
+  verifies the replacement connection before it can contribute again.
 - Settings surfaces cover **Audio & PTT**, **VR Overlay**, and general configuration.
 - Monitor and debugging surfaces include **Voice HUD**, **Radio Panel**, **Action Feedback**,
   **Session Timeline**, **Callability**, and **Intent Testing**.

@@ -148,7 +148,7 @@ pub fn stop_core(app: AppHandle) -> Result<(), DesktopCommandError> {
 
 #[tauri::command]
 pub fn start_rio(state: RuntimeState) -> Result<(), DesktopCommandError> {
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "macos")) {
         Ok(state
             .process_manager
             .start_integration_rio(&state.configuration_owner)?)
@@ -164,7 +164,7 @@ pub fn stop_rio(state: RuntimeState) -> Result<(), DesktopCommandError> {
 
 #[tauri::command]
 pub async fn restart_rio(state: RuntimeState) -> Result<(), DesktopCommandError> {
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "macos")) {
         run_rio_operation(move || {
             state
                 .process_manager
@@ -180,7 +180,7 @@ pub async fn restart_rio(state: RuntimeState) -> Result<(), DesktopCommandError>
 pub fn get_rio_preferences(
     state: RuntimeState,
 ) -> Result<Option<RioPreferences>, DesktopCommandError> {
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "macos")) {
         Ok(Some(
             state
                 .process_manager
@@ -197,10 +197,10 @@ pub async fn apply_rio_preferences(
     preferences: RioPreferences,
     restart_if_running: Option<bool>,
 ) -> Result<RioPreferences, DesktopCommandError> {
-    if !cfg!(windows) {
+    if !cfg!(any(windows, target_os = "macos")) {
         return Err(DesktopCommandError::state(
             DesktopErrorCode::CommandUnavailable,
-            "Rio provider selection is available in Windows Integration",
+            "Rio provider selection is available in Windows and macOS Integration",
         ));
     }
     run_rio_operation(move || {

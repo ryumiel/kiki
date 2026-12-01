@@ -13,18 +13,24 @@ pub(super) const PACKET_SAMPLES: usize = 480;
 pub(crate) enum Packet {
     Format {
         #[cfg_attr(
-            not(windows),
-            expect(dead_code, reason = "Windows validates the producer identity")
+            not(any(windows, target_os = "macos")),
+            expect(dead_code, reason = "validated by the direct input consumer")
         )]
         producer: u64,
         #[cfg_attr(
-            not(any(windows, test)),
-            expect(dead_code, reason = "read by the Windows consumer and packet tests")
+            not(any(windows, target_os = "macos", test)),
+            expect(
+                dead_code,
+                reason = "read by the direct input consumer and packet tests"
+            )
         )]
         rate: u32,
         #[cfg_attr(
-            not(any(windows, test)),
-            expect(dead_code, reason = "read by the Windows consumer and packet tests")
+            not(any(windows, target_os = "macos", test)),
+            expect(
+                dead_code,
+                reason = "read by the direct input consumer and packet tests"
+            )
         )]
         channels: u16,
     },
@@ -32,26 +38,38 @@ pub(crate) enum Packet {
     Samples {
         epoch: u64,
         #[cfg_attr(
-            not(any(windows, test)),
-            expect(dead_code, reason = "read by the Windows consumer and packet tests")
+            not(any(windows, target_os = "macos", test)),
+            expect(
+                dead_code,
+                reason = "read by the direct input consumer and packet tests"
+            )
         )]
         sequence: u64,
         #[cfg_attr(
-            not(any(windows, test)),
-            expect(dead_code, reason = "read by the Windows consumer and packet tests")
+            not(any(windows, target_os = "macos", test)),
+            expect(
+                dead_code,
+                reason = "read by the direct input consumer and packet tests"
+            )
         )]
         count: usize,
         #[cfg_attr(
-            not(any(windows, test)),
-            expect(dead_code, reason = "read by the Windows consumer and packet tests")
+            not(any(windows, target_os = "macos", test)),
+            expect(
+                dead_code,
+                reason = "read by the direct input consumer and packet tests"
+            )
         )]
         samples: [f32; PACKET_SAMPLES],
     },
     Finished {
         epoch: u64,
         #[cfg_attr(
-            not(any(windows, test)),
-            expect(dead_code, reason = "read by the Windows consumer and packet tests")
+            not(any(windows, target_os = "macos", test)),
+            expect(
+                dead_code,
+                reason = "read by the direct input consumer and packet tests"
+            )
         )]
         packets: u64,
     },
@@ -168,7 +186,7 @@ impl Epochs {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn current_producer(&self) -> Option<u64> {
         self.write_gate.lock().active_producer
     }
@@ -176,7 +194,7 @@ impl Epochs {
     /// Serialize a synchronous publication with physical retirement. The
     /// closure must not wait for asynchronous work; socket callers perform at
     /// most one nonblocking write.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     pub(crate) fn with_write_permit<T>(&self, epochs: &[u64], write: impl FnOnce(bool) -> T) -> T {
         let gate = self.write_gate.lock();
         let retired_through = self.retired_through.load(Ordering::Acquire);

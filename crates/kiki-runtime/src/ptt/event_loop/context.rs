@@ -1,5 +1,5 @@
 use kiki_api::world_model::{ActiveTx, RadioContext, RadioTxSlot, WorldModel};
-#[cfg(all(windows, feature = "audio-hardware"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 use kiki_api::world_model::{CommittedRadioContext, CommittedRadioReader};
 
 use super::super::channel::{PttChannelContext, RecipientType};
@@ -11,7 +11,7 @@ pub(crate) struct PttPressContext {
     pub(crate) bridge_context: PttChannelContext,
     pub(crate) radio_ctx: Option<RadioContext>,
     pub(crate) has_listener: bool,
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) committed: Option<CommittedRadioContext>,
 }
 
@@ -24,7 +24,7 @@ fn radio_slot(channel: PttTxSlot) -> Option<RadioTxSlot> {
     }
 }
 
-#[cfg(all(windows, feature = "audio-hardware"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 pub(crate) fn resolve_committed_press(
     channel: PttTxSlot,
     reader: &CommittedRadioReader,
@@ -60,7 +60,7 @@ fn radio_press(
         binding,
         has_listener: radio.has_listener(),
         radio_ctx: Some(radio),
-        #[cfg(all(windows, feature = "audio-hardware"))]
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
         committed: None,
     }
 }
@@ -106,7 +106,7 @@ pub(crate) fn resolve_press_context_from_model(
             recipients_on_frequency: vec![("Kiki".to_string(), "System".to_string())],
             is_intercom: false,
         }),
-        #[cfg(all(windows, feature = "audio-hardware"))]
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
         committed: None,
     }
 }

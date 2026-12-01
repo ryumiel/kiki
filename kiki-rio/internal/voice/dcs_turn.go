@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
 type dcsTurn struct {
 	actions        bool
+	attachment     *integrationDCSConn
 	route          *DCSRoute
 	ctx            context.Context
 	cancelCtx      context.CancelFunc
@@ -20,6 +22,17 @@ type dcsTurn struct {
 	routing        object
 	baseline       atomic.Pointer[coreContext]
 	observed       atomic.Pointer[dcsObservation]
+	reads          sync.Mutex
+	readResults    map[string]ownedDCSRead
+}
+
+const ownedDCSReadLimit = 3
+
+type ownedDCSRead struct {
+	result, delivered object
+	deadline          time.Time
+	name, arguments   string
+	observation       *dcsObservation
 }
 
 type dcsToolCall struct {
@@ -30,7 +43,7 @@ type dcsToolCall struct {
 }
 
 func (c dcsToolCall) readOnly() bool {
-	return c.Name == "query_flight_state" || c.Name == "query_mission"
+	return slices.Contains([]string{"query_flight_state", "query_mission", "query_cockpit", "query_navigation", "query_radio_history"}, c.Name)
 }
 
 var dcsComms = []string{
@@ -112,13 +125,76 @@ func (t *dcsTurn) instructions() string {
 }
 
 func (t *dcsTurn) tools() []object {
-	if t.actions {
-		return slices.Concat(dcsReadTools, dcsActions)
+	reads := dcsReadTools
+	if t.attachment != nil {
+		reads = ownedDCSReadTools
 	}
-	return dcsReadTools
+	if t.actions {
+		return slices.Concat(reads, dcsActions)
+	}
+	return reads
 }
 
 func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
+	if t.attachment == nil || !call.readOnly() {
+		ctx, cancel := context.WithTimeout(t.ctx, providerIOTimeout)
+		defer cancel()
+		return t.handleUncached(ctx, settlement, call, nil)
+	}
+	t.reads.Lock()
+	defer t.reads.Unlock()
+	if read, ok := t.readResults[call.CallID]; ok {
+		if !read.matches(call) {
+			return dcsOutcome("rejected", "invalid_arguments")
+		}
+		return read.result
+	}
+	if len(t.readResults) >= ownedDCSReadLimit {
+		return dcsOutcome("rejected", "read_budget_exceeded")
+	}
+	if t.readResults == nil {
+		t.readResults = make(map[string]ownedDCSRead, ownedDCSReadLimit)
+	}
+	deadline := time.Now().Add(providerIOTimeout)
+	ctx, cancel := context.WithDeadline(t.ctx, deadline)
+	defer cancel()
+	read := ownedDCSRead{deadline: deadline, name: call.Name, arguments: normalizedDCSArguments(call.Arguments)}
+	read.result = t.handleUncached(ctx, settlement, call, &read.observation)
+	t.readResults[call.CallID] = read
+	return read.result
+}
+
+func (r ownedDCSRead) matches(call dcsToolCall) bool {
+	return r.name == call.Name && r.arguments == normalizedDCSArguments(call.Arguments)
+}
+
+func normalizedDCSArguments(raw string) string {
+	var arguments any
+	if json.Unmarshal([]byte(raw), &arguments) == nil {
+		if normalized, err := json.Marshal(arguments); err == nil {
+			return string(normalized)
+		}
+	}
+	return raw
+}
+
+func (t *dcsTurn) hasOwnedRead(call dcsToolCall) bool {
+	if t.attachment == nil || !call.readOnly() {
+		return false
+	}
+	t.reads.Lock()
+	defer t.reads.Unlock()
+	_, known := t.readResults[call.CallID]
+	return known
+}
+
+func (t *dcsTurn) canOfferMoreReads() bool {
+	t.reads.Lock()
+	defer t.reads.Unlock()
+	return len(t.readResults) < ownedDCSReadLimit
+}
+
+func (t *dcsTurn) handleUncached(ctx, settlement context.Context, call dcsToolCall, observation **dcsObservation) object {
 	var args object
 	if json.Unmarshal([]byte(call.Arguments), &args) != nil || args == nil {
 		return dcsOutcome("rejected", "invalid_arguments")
@@ -127,8 +203,9 @@ func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
 	if baseline == nil || !baseline.usable() {
 		return dcsOutcome("unavailable", "core_context_unavailable")
 	}
-	ctx, cancel := context.WithTimeout(t.ctx, providerIOTimeout)
-	defer cancel()
+	if t.attachment != nil && call.readOnly() && call.Name != "query_flight_state" {
+		return t.queryOwnedContext(ctx, call, args, *baseline, observation)
+	}
 	switch call.Name {
 	case "query_flight_state", "query_mission":
 		if len(args) != 0 {
@@ -153,17 +230,37 @@ func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
 		if payload == nil {
 			return dcsOutcome("rejected", "invalid_arguments")
 		}
-		return t.route.execute(ctx, settlement, baseline.Binding, intent, payload, &t.dispatch)
+		return t.route.execute(ctx, settlement, baseline.Binding, intent, payload, &t.dispatch, t.attachment)
 	}
 	return dcsOutcome("rejected", "unsupported_tool")
 }
 
 func (t *dcsTurn) currentResult(call dcsToolCall, result object) object {
+	if t.attachment == nil || !call.readOnly() {
+		ctx, cancel := context.WithTimeout(t.ctx, providerIOTimeout)
+		defer cancel()
+		return t.qualifyResult(ctx, call, result, nil)
+	}
+	t.reads.Lock()
+	defer t.reads.Unlock()
+	read, counted := t.readResults[call.CallID]
+	if !counted || !read.matches(call) {
+		return result
+	}
+	if read.delivered != nil {
+		return read.delivered
+	}
+	ctx, cancel := context.WithDeadline(t.ctx, read.deadline)
+	defer cancel()
+	read.delivered = t.qualifyResult(ctx, call, result, read.observation)
+	t.readResults[call.CallID] = read
+	return read.delivered
+}
+
+func (t *dcsTurn) qualifyResult(ctx context.Context, call dcsToolCall, result object, pending *dcsObservation) object {
 	if result["outcome"] != "observed" {
 		return result
 	}
-	ctx, cancel := context.WithTimeout(t.ctx, providerIOTimeout)
-	defer cancel()
 	current, err := t.route.readState(ctx)
 	baseline := t.baseline.Load()
 	if err != nil || baseline == nil {
@@ -171,6 +268,23 @@ func (t *dcsTurn) currentResult(call dcsToolCall, result object) object {
 	}
 	if !current.Context.usable() || !baseline.Binding.matches(current.Context.Binding) {
 		return dcsOutcome("unavailable", "context_changed")
+	}
+	if t.attachment != nil && !t.matchesObservations(current.Context) {
+		return dcsOutcome("unavailable", "context_changed")
+	}
+	if t.attachment != nil && call.readOnly() && call.Name != "query_flight_state" {
+		if pending == nil || !pending.matches(current.Context) {
+			return dcsOutcome("unavailable", "context_changed")
+		}
+		// The cursor and the result are from the original observation.
+		// Continuation never repeats a Core query to recreate them.
+		if call.Name == "query_radio_history" {
+			result = qualifyOwnedRadio(result, current.Context)
+		}
+		if result["outcome"] == "observed" {
+			t.rememberObservation(pending)
+		}
+		return result
 	}
 	observation := &dcsObservation{ctx: current.Context}
 	if call.Name == "query_flight_state" {
@@ -184,14 +298,29 @@ func (t *dcsTurn) currentResult(call dcsToolCall, result object) object {
 		observation.mission = true
 	}
 	if result["outcome"] == "observed" {
-		t.observed.Store(observation)
+		t.rememberObservation(observation)
 	}
 	return result
 }
 
 type dcsObservation struct {
-	ctx                 coreContext
-	radio, lua, mission bool
+	ctx                                      coreContext
+	previous                                 *dcsObservation
+	sources                                  []string
+	radio, lua, mission, profile, references bool
+}
+
+func (t *dcsTurn) rememberObservation(observation *dcsObservation) {
+	if t.attachment != nil {
+		// Owned reads are serialized by reads and this link is immutable after publication.
+		observation.previous = t.observed.Load()
+	}
+	t.observed.Store(observation)
+}
+
+func (t *dcsTurn) matchesObservations(fresh coreContext) bool {
+	observation := t.observed.Load()
+	return observation == nil || observation.matches(fresh)
 }
 
 func (t *dcsTurn) observationCurrent() bool {
@@ -206,9 +335,19 @@ func (t *dcsTurn) observationCurrent() bool {
 }
 
 func (o *dcsObservation) matches(fresh coreContext) bool {
+	if o.previous != nil && !o.previous.matches(fresh) {
+		return false
+	}
+	for _, source := range o.sources {
+		if !fresh.fresh(source) {
+			return false
+		}
+	}
 	return fresh.Lifecycle.Status == "active" && o.ctx.Binding.matches(fresh.Binding) &&
 		(!o.radio || fresh.fresh("vaicom_state")) && (!o.lua || fresh.fresh("dcs_lua")) &&
-		(!o.mission || (fresh.fresh("vaicom_state") && fresh.ReferenceRevision == o.ctx.ReferenceRevision))
+		(!o.mission || fresh.fresh("vaicom_state")) &&
+		(!(o.mission || o.references) || fresh.ReferenceRevision == o.ctx.ReferenceRevision) &&
+		(!o.profile || (o.ctx.Aircraft != nil && fresh.Aircraft != nil && *fresh.Aircraft == *o.ctx.Aircraft))
 }
 
 func (s coreFlightState) observation() object {

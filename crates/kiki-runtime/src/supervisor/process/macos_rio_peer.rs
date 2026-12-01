@@ -65,14 +65,37 @@ pub(super) fn verify_macos_rio_stream(
 ) -> io::Result<bool> {
     let local = stream.local_addr()?;
     let peer = stream.peer_addr()?;
-    if peer != advertised
-        || !local.ip().is_loopback()
+    if peer != advertised {
+        return Ok(false);
+    }
+    verify_macos_rio_tuple(child, local, peer)
+}
+
+pub(super) fn verify_macos_rio_tuple(
+    child: &mut Child,
+    local: SocketAddr,
+    peer: SocketAddr,
+) -> io::Result<bool> {
+    if !local.ip().is_loopback()
         || !peer.ip().is_loopback()
         || [local, peer]
             .into_iter()
             .any(|address| matches!(address, SocketAddr::V6(v6) if v6.scope_id() != 0))
-        || child.try_wait()?.is_some()
     {
+        return Ok(false);
+    }
+
+    verify_owned_tcp_tuple(child, local, peer)
+}
+
+// Only the supervisor's Integration Core path may call this after matching
+// the configured destination and same-host IPv4 endpoints.
+pub(super) fn verify_owned_tcp_tuple(
+    child: &mut Child,
+    local: SocketAddr,
+    peer: SocketAddr,
+) -> io::Result<bool> {
+    if child.try_wait()?.is_some() {
         return Ok(false);
     }
 

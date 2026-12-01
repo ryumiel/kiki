@@ -282,7 +282,9 @@ requires operator coordination.
 - `start_ptt_listening(channel: PttTxSlot)` — Begin button capture
 - `stop_ptt_listening()` — End capture
 - `poll_captured_binding()` → `Option<CapturedBinding>` — Get captured button
-- `simulate_ptt(channel: PttTxSlot, pressed: bool)` — Test PTT (dev)
+- `simulate_ptt(channel: PttTxSlot, pressed: bool)` — Test PTT. For Integration
+  with direct Rio input enabled, simulated TX4 uses the direct voice path without
+  a controller binding. Other simulated slots use the local PTT event path.
 - `run_ptt_smoke(channel: PttTxSlot, hold_ms: Option<u64>)` → `PttSmokeResult` — Automated PTT press/release cycle for testing
 - `get_available_aircraft()` → `Vec<AircraftSummary>` — Aircraft definitions that carry per-aircraft PTT slots
 - `get_aircraft_tx_slots(aircraft_id: String)` → `Vec<AircraftTxSlotDef>` — TX slot definitions for one aircraft

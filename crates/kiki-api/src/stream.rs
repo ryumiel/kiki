@@ -689,7 +689,7 @@ pub fn sse_response(
     broadcaster: Arc<StreamBroadcaster>,
     last_event_id: Option<&str>,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, StreamRegistrationError> {
-    sse_response_internal(broadcaster, None, None, last_event_id, None)
+    sse_response_internal(broadcaster, None, None, last_event_id, None, false)
 }
 
 pub fn sse_response_with_subscriptions(
@@ -704,6 +704,7 @@ pub fn sse_response_with_subscriptions(
         requested_client_id,
         last_event_id,
         None,
+        false,
     )
 }
 
@@ -720,7 +721,16 @@ pub fn sse_response_with_initial_context(
         requested_client_id,
         last_event_id,
         Some(snapshot),
+        false,
     )
+}
+
+pub(crate) fn sse_response_for_owned_context(
+    broadcaster: Arc<StreamBroadcaster>,
+    last_event_id: Option<&str>,
+    snapshot: kiki_core::mission_context::ContextSnapshot,
+) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, StreamRegistrationError> {
+    sse_response_internal(broadcaster, None, None, last_event_id, Some(snapshot), true)
 }
 
 #[allow(dead_code)]
@@ -734,6 +744,7 @@ fn sse_response_internal(
     requested_client_id: Option<String>,
     last_event_id: Option<&str>,
     initial_context: Option<kiki_core::mission_context::ContextSnapshot>,
+    context_only: bool,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, StreamRegistrationError> {
     let initial_subscriptions = parse_subscriptions(subscribe.as_deref());
 
@@ -775,18 +786,23 @@ fn sse_response_internal(
     let replay_stream = stream::iter(
         initial_event
             .into_iter()
-            .chain(replay_frames.into_iter().map(frame_to_event))
+            .chain(
+                replay_frames
+                    .into_iter()
+                    .filter(move |frame| !context_only || owned_context_event(frame))
+                    .map(frame_to_event),
+            )
             .map(Ok),
     );
     let live_stream = stream::unfold(
         (
             rx,
-            Some(delta_rx),
+            (!context_only).then_some(delta_rx),
             broadcaster.clone(),
             guard,
             replay_max_seq,
         ),
-        |(mut rx, mut delta_rx, broadcaster, guard, replay_max_seq)| async move {
+        move |(mut rx, mut delta_rx, broadcaster, guard, replay_max_seq)| async move {
             loop {
                 if let Some(client_delta_rx) = delta_rx.as_mut() {
                     tokio::select! {
@@ -831,7 +847,9 @@ fn sse_response_internal(
 
                 match rx.recv().await {
                     Ok(frame) => {
-                        if replay_max_seq.map(|seq| frame.seq <= seq).unwrap_or(false) {
+                        if (context_only && !owned_context_event(&frame))
+                            || replay_max_seq.map(|seq| frame.seq <= seq).unwrap_or(false)
+                        {
                             continue;
                         }
                         return Some((
@@ -860,6 +878,13 @@ fn sse_response_internal(
             .interval(Duration::from_secs(15))
             .text("keepalive"),
     ))
+}
+
+fn owned_context_event(frame: &StreamFrame) -> bool {
+    matches!(
+        frame.payload["kind"].as_str(),
+        Some("context_event" | "resync_required")
+    )
 }
 
 fn parse_subscriptions(raw: Option<&str>) -> Vec<String> {

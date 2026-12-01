@@ -1,6 +1,8 @@
 use log::{error, info, warn};
 mod context_radio;
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, LazyLock,
@@ -8,8 +10,10 @@ use std::sync::{
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::{
-    extract::{rejection::JsonRejection, Query, State},
-    http::{HeaderMap, StatusCode},
+    extract::{
+        connect_info::Connected, rejection::JsonRejection, ConnectInfo, Extension, Query, State,
+    },
+    http::{HeaderMap, Method, StatusCode},
     middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -42,6 +46,34 @@ use kiki_core::ipc_token::verify_token;
 
 static SCHEMA_VALIDATOR: LazyLock<ToolSchemaValidator> = LazyLock::new(ToolSchemaValidator::new);
 
+/// Read permission owned by a verified Integration attachment. The HTTP
+/// layer restricts methods and paths. Its source owner supplies retirement.
+pub trait ScopedRioReadGrant: Send + Sync {
+    fn while_active(&self, effect: &mut dyn FnMut()) -> bool;
+    fn retired(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+}
+
+pub type ScopedRioReadPolicy =
+    dyn Fn(&str, SocketAddr, SocketAddr) -> Option<Arc<dyn ScopedRioReadGrant>> + Send + Sync;
+
+#[derive(Clone, Copy)]
+struct HttpPeer {
+    local: Option<SocketAddr>,
+    remote: SocketAddr,
+}
+
+#[derive(Clone, Copy)]
+struct ScopedRioRead;
+
+impl Connected<axum::serve::IncomingStream<'_>> for HttpPeer {
+    fn connect_info(stream: axum::serve::IncomingStream<'_>) -> Self {
+        Self {
+            local: stream.local_addr().ok(),
+            remote: stream.remote_addr(),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct HttpServerState {
     mission_queries: Arc<std::sync::Mutex<crate::mission_query::MissionQueries>>,
@@ -51,6 +83,7 @@ struct HttpServerState {
     rio_connected: Arc<AtomicBool>,
     started_at: Arc<Instant>,
     token: Option<Arc<str>>,
+    scoped_reads: Option<Arc<ScopedRioReadPolicy>>,
     shutdown: tokio::sync::watch::Receiver<bool>,
 }
 
@@ -178,8 +211,32 @@ pub async fn serve_http_listener(
     world_model: Arc<RwLock<WorldModel>>,
     stream_broadcaster: Arc<StreamBroadcaster>,
     rio_connected: Arc<AtomicBool>,
+    shutdown: broadcast::Receiver<()>,
+    token: Option<Arc<str>>,
+) {
+    serve_http_listener_with_scoped_reads(
+        listener,
+        runtime,
+        world_model,
+        stream_broadcaster,
+        rio_connected,
+        shutdown,
+        token,
+        None,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_http_listener_with_scoped_reads(
+    listener: TcpListener,
+    runtime: Arc<RwLock<dyn ApiRuntime>>,
+    world_model: Arc<RwLock<WorldModel>>,
+    stream_broadcaster: Arc<StreamBroadcaster>,
+    rio_connected: Arc<AtomicBool>,
     mut shutdown: broadcast::Receiver<()>,
     token: Option<Arc<str>>,
+    scoped_reads: Option<Arc<ScopedRioReadPolicy>>,
 ) {
     let addr = listener.local_addr().ok();
     let (stop_streams, stream_shutdown) = tokio::sync::watch::channel(false);
@@ -191,6 +248,7 @@ pub async fn serve_http_listener(
         rio_connected,
         started_at: Arc::new(Instant::now()),
         token,
+        scoped_reads,
         shutdown: stream_shutdown,
     };
 
@@ -210,7 +268,7 @@ pub async fn serve_http_listener(
         .route("/v1/briefing", get(briefing_handler))
         .route("/v1/debug/metrics", get(debug_metrics_handler));
 
-    let authed = if state.token.is_some() {
+    let authed = if state.token.is_some() || state.scoped_reads.is_some() {
         authed.layer(middleware::from_fn_with_state(
             state.clone(),
             auth_middleware,
@@ -225,7 +283,11 @@ pub async fn serve_http_listener(
         .with_state(state);
     info!("HTTP server listening on {:?} (CORS: deny-all)", addr);
 
-    let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<HttpPeer>(),
+    )
+    .with_graceful_shutdown(async move {
         let _ = shutdown.recv().await;
         stop_streams.send_replace(true);
         info!("Shutting down server.");
@@ -490,7 +552,7 @@ async fn health_handler(State(state): State<HttpServerState>) -> Json<Value> {
 
 async fn auth_middleware(
     State(state): State<HttpServerState>,
-    request: axum::extract::Request,
+    mut request: axum::extract::Request,
     next: middleware::Next,
 ) -> Response {
     let provided = request
@@ -505,19 +567,60 @@ async fn auth_middleware(
     };
 
     if authorized {
-        next.run(request).await
-    } else {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({
-                "error": {
-                    "code": "AUTH_REQUIRED",
-                    "message": "Valid Authorization: Bearer <token> header required"
-                }
-            })),
-        )
-            .into_response()
+        return next.run(request).await;
     }
+    if is_scoped_rio_read(request.method(), request.uri()) {
+        if let (
+            Some(token),
+            Some(policy),
+            Some(ConnectInfo(HttpPeer {
+                local: Some(local),
+                remote,
+            })),
+        ) = (
+            provided,
+            state.scoped_reads.as_ref(),
+            request.extensions().get::<ConnectInfo<HttpPeer>>(),
+        ) {
+            if let Some(grant) = policy(token, *local, *remote) {
+                request.extensions_mut().insert(ScopedRioRead);
+                return guard_rio_read(next.run(request).await, grant);
+            }
+        }
+    }
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({
+            "error": {
+                "code": "AUTH_REQUIRED",
+                "message": "Valid Authorization: Bearer <token> header required"
+            }
+        })),
+    )
+        .into_response()
+}
+
+fn is_scoped_rio_read(method: &Method, uri: &axum::http::Uri) -> bool {
+    match (uri.path(), uri.query()) {
+        ("/v1/state" | "/v1/context/snapshot", None)
+        | ("/v1/stream", Some("subscribe=context")) => method == Method::GET,
+        ("/v1/context/query", None) => method == Method::POST,
+        _ => false,
+    }
+}
+
+fn guard_rio_read(response: Response, grant: Arc<dyn ScopedRioReadGrant>) -> Response {
+    use futures_util::{Stream, StreamExt};
+    let (parts, body) = response.into_parts();
+    let mut stream = Box::pin(body.into_data_stream());
+    let retirement = grant.clone();
+    let stream = futures_util::stream::poll_fn(move |cx| {
+        let mut result = std::task::Poll::Ready(None);
+        grant.while_active(&mut || result = stream.as_mut().poll_next(cx));
+        result
+    })
+    .take_until(async move { retirement.retired().await });
+    Response::from_parts(parts, axum::body::Body::from_stream(stream))
 }
 
 async fn state_handler(State(state): State<HttpServerState>) -> Json<Value> {
@@ -593,16 +696,27 @@ async fn stream_handler(
     State(state): State<HttpServerState>,
     Query(query): Query<StreamQuery>,
     headers: HeaderMap,
+    scoped: Option<Extension<ScopedRioRead>>,
 ) -> Response {
     let last_event_id = headers.get("last-event-id").and_then(|v| v.to_str().ok());
     let model = state.world_model.read().await;
-    match super::stream::sse_response_with_initial_context(
-        state.stream_broadcaster,
-        query.subscribe,
-        query.client_id,
-        last_event_id,
-        model.context_snapshot(),
-    ) {
+    let snapshot = model.context_snapshot();
+    let response = if scoped.is_some() {
+        super::stream::sse_response_for_owned_context(
+            state.stream_broadcaster,
+            last_event_id,
+            snapshot,
+        )
+    } else {
+        super::stream::sse_response_with_initial_context(
+            state.stream_broadcaster,
+            query.subscribe,
+            query.client_id,
+            last_event_id,
+            snapshot,
+        )
+    };
+    match response {
         Ok(response) => {
             use futures_util::StreamExt;
             let mut shutdown = state.shutdown;
@@ -1317,6 +1431,125 @@ mod tests {
     /// Minimal ApiRuntime stub for HTTP auth tests — returns no-op responses.
     struct StubRuntime;
 
+    #[tokio::test]
+    async fn scoped_rio_reads_require_the_accepted_socket_and_end_sse_on_retirement() {
+        use std::collections::HashSet;
+        use std::sync::Mutex;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+        use tokio::sync::watch;
+        use tokio::time::{timeout, Duration};
+
+        struct Grant(watch::Receiver<bool>);
+        impl ScopedRioReadGrant for Grant {
+            fn while_active(&self, effect: &mut dyn FnMut()) -> bool {
+                let active = self.0.borrow();
+                if *active {
+                    effect();
+                }
+                *active
+            }
+
+            fn retired(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+                Box::pin(async {
+                    let mut active = self.0.clone();
+                    let _ = active.wait_for(|active| !*active).await;
+                })
+            }
+        }
+
+        const TOKEN: &str = "integration-dcs:fixture-proof";
+        let (active, state) = watch::channel(true);
+        let grant = Arc::new(Grant(state));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let allowed = Arc::new(Mutex::new(HashSet::new()));
+        let peers = allowed.clone();
+        let policy: Arc<ScopedRioReadPolicy> = Arc::new(move |token, local, remote| {
+            let valid =
+                token == TOKEN && local == address && peers.lock().unwrap().contains(&remote);
+            (valid && grant.while_active(&mut || {}))
+                .then(|| grant.clone() as Arc<dyn ScopedRioReadGrant>)
+        });
+        let (shutdown, rx) = broadcast::channel(1);
+        let world = Arc::new(RwLock::new(WorldModel::default()));
+        let (model, _) = WorldModel::new_with_active_tx_sender();
+        let broadcaster = StreamBroadcaster::new(
+            Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
+            model.context.lifecycle.core_instance_id,
+            Box::new(kiki_dcs::dcs_bios::DcsControlCatalog::new(
+                std::collections::HashMap::new(),
+            )),
+        );
+        let server = tokio::spawn(serve_http_listener_with_scoped_reads(
+            listener,
+            Arc::new(RwLock::new(StubRuntime)),
+            world,
+            broadcaster,
+            Arc::new(AtomicBool::new(false)),
+            rx,
+            Some("fixture-general".into()),
+            Some(policy),
+        ));
+
+        for (method, path, owned, expected) in [
+            ("GET", "/v1/context/snapshot", true, "200"),
+            ("GET", "/v1/context/snapshot", false, "401"),
+            ("POST", "/v1/context/query", true, "400"),
+            ("POST", "/v1/command", true, "401"),
+            ("GET", "/v1/stream", true, "401"),
+        ] {
+            let mut client = TcpStream::connect(address).await.unwrap();
+            if owned {
+                allowed.lock().unwrap().insert(client.local_addr().unwrap());
+            }
+            client.write_all(format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").as_bytes()).await.unwrap();
+            let mut response = String::new();
+            timeout(Duration::from_secs(2), client.read_to_string(&mut response))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {expected}")),
+                "{method} {path}: {}",
+                response.lines().next().unwrap_or_default()
+            );
+        }
+
+        let mut client = TcpStream::connect(address).await.unwrap();
+        allowed.lock().unwrap().insert(client.local_addr().unwrap());
+        client.write_all(format!("GET /v1/stream?subscribe=context HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        let mut response = [0; 2048];
+        let bytes = timeout(Duration::from_secs(2), client.read(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(response[..bytes].starts_with(b"HTTP/1.1 200"));
+        active.send_replace(false);
+        timeout(Duration::from_secs(2), client.read_to_end(&mut Vec::new()))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mut replacement = TcpStream::connect(address).await.unwrap();
+        allowed
+            .lock()
+            .unwrap()
+            .insert(replacement.local_addr().unwrap());
+        replacement.write_all(format!("GET /v1/state HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        let mut response = String::new();
+        timeout(
+            Duration::from_secs(2),
+            replacement.read_to_string(&mut response),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(response.starts_with("HTTP/1.1 401"));
+        shutdown.send(()).unwrap();
+        server.await.unwrap();
+    }
+
     impl crate::runtime_trait::ApiRuntime for StubRuntime {
         fn process_tool_request(
             &mut self,
@@ -1959,6 +2192,7 @@ mod tests {
             rio_connected: Arc::new(AtomicBool::new(false)),
             started_at: Arc::new(std::time::Instant::now()),
             token,
+            scoped_reads: None,
             shutdown: stream_shutdown,
         };
 
@@ -2075,6 +2309,7 @@ mod tests {
             rio_connected: rio_connected.clone(),
             started_at: Arc::new(std::time::Instant::now()),
             token: None,
+            scoped_reads: None,
             shutdown: stream_shutdown,
         };
 

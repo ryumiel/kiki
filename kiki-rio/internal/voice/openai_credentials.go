@@ -15,6 +15,7 @@ const (
 )
 
 var errPersonalSource = errors.New("openai personal source unavailable")
+var errOpenAIAuthRequired = errors.New("openai local authentication is required")
 
 func validPersonalToken(token string) bool {
 	if len(token) == 0 || len(token) > maxPersonalTokenBytes {
@@ -43,7 +44,7 @@ func decodePersonalSource(raw []byte) (string, error) {
 	if len(raw) > maxPersonalSourceBytes || !utf8.Valid(raw) ||
 		json.Unmarshal(raw, &source) != nil || json.Unmarshal(source["tokens"], &tokens) != nil ||
 		json.Unmarshal(tokens["access_token"], &token) != nil || !validPersonalToken(token) {
-		return "", errPersonalSource
+		return "", errOpenAIAuthRequired
 	}
 	return token, nil
 }
@@ -68,8 +69,11 @@ type personalSource struct {
 }
 
 func (s personalSource) load(ctx context.Context, path string) (string, error) {
-	if path == "" || setupExpiredAt(ctx, time.Now()) {
+	if setupExpiredAt(ctx, time.Now()) {
 		return "", errPersonalSource
+	}
+	if path == "" {
+		return "", errOpenAIAuthRequired
 	}
 	// Separate the one native read that may resist cancellation from the
 	// tracked setup worker. A retired read can only return to its own bridge.
@@ -98,7 +102,13 @@ func (s personalSource) load(ctx context.Context, path string) (string, error) {
 	case <-ctx.Done():
 		return "", errPersonalSource
 	case r := <-resultReady:
-		if r.err != nil || setupExpiredAt(ctx, time.Now()) || !validPersonalToken(r.token) {
+		if setupExpiredAt(ctx, time.Now()) {
+			return "", errPersonalSource
+		}
+		if errors.Is(r.err, errOpenAIAuthRequired) || (r.err == nil && !validPersonalToken(r.token)) {
+			return "", errOpenAIAuthRequired
+		}
+		if r.err != nil {
 			return "", errPersonalSource
 		}
 		return r.token, nil

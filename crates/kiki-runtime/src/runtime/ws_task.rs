@@ -9,6 +9,7 @@ use kiki_api::world_model::WorldModel;
 use kiki_core::config_registry::NetworkConfig;
 use kiki_core::contracts::OverlayPayload;
 
+use super::dcs_attachment::OwnedDcsEvent;
 use super::ws_connection::{handle_rio_connection, RioConnections, WsConnectionDeps};
 use super::{CoreRuntime, TranscriptEvent};
 
@@ -95,6 +96,12 @@ pub(super) async fn serve_ws_listener(
     network: Arc<NetworkConfig>,
 ) {
     let addr = listener.local_addr().ok();
+    let (dcs_events, mut owned_dcs_events) = tokio::sync::mpsc::channel(64);
+    runtime
+        .read()
+        .await
+        .dcs_attachments
+        .set_event_sink(dcs_events);
     // Startup barrier: wait for the audio WS task to have resolved its
     // bind attempt before we accept any clients. `Err` means the sender
     // was dropped without signalling (audio task panicked or was aborted
@@ -124,6 +131,30 @@ pub(super) async fn serve_ws_listener(
             Some(result) = connections.join_next() => {
                 if let Err(error) = result {
                     log::warn!("Control WS connection task failed: {error}");
+                }
+            }
+            Some(event) = owned_dcs_events.recv() => {
+                match event {
+                    OwnedDcsEvent::Ready(grant) => {
+                        if let Ok(lease) = grant.admit(|| rio_connections.acquire()) {
+                            connections.spawn(async move {
+                                let _lease = lease;
+                                let mut shutdown = connection_shutdown;
+                                tokio::select! {
+                                    _ = grant.retired() => {},
+                                    _ = shutdown.recv() => {},
+                                }
+                            });
+                        }
+                    }
+                    OwnedDcsEvent::Transcript { grant, text, speaker, is_final } => {
+                        let mut world = world_model.write().await;
+                        let _ = grant.admit(|| {
+                            super::ws_inbound::publish_rio_transcript(
+                                &mut world, &transcript_tx, text, Some(speaker), Some(is_final),
+                            );
+                        });
+                    }
                 }
             }
             result = listener.accept() => {

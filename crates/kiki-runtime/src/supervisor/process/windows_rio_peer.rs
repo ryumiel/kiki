@@ -21,21 +21,44 @@ pub fn verify_windows_rio_stream(
     advertised: SocketAddr,
     stream: &tokio::net::TcpStream,
 ) -> io::Result<()> {
-    let process = HANDLE(process.as_raw_handle());
     let local = stream.local_addr()?;
     let peer = stream.peer_addr()?;
+    if peer != advertised {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Rio local endpoint ownership could not be verified",
+        ));
+    }
+    verify_windows_rio_tuple(process, local, peer)
+}
+
+pub(crate) fn verify_windows_rio_tuple(
+    process: BorrowedHandle<'_>,
+    local: SocketAddr,
+    peer: SocketAddr,
+) -> io::Result<()> {
+    if !peer.ip().is_loopback() || !local.ip().is_loopback() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Rio local endpoint ownership could not be verified",
+        ));
+    }
+    verify_owned_tcp_tuple(process, local, peer)
+}
+
+// Only the supervisor's Integration Core path may call this after matching
+// the configured destination and same-host IPv4 endpoints.
+pub(super) fn verify_owned_tcp_tuple(
+    process: BorrowedHandle<'_>,
+    local: SocketAddr,
+    peer: SocketAddr,
+) -> io::Result<()> {
+    let process = HANDLE(process.as_raw_handle());
     // SAFETY: The caller's borrowed process handle remains live for both
     // observations. The native APIs report failure for insufficient rights.
     let pid = unsafe { GetProcessId(process) };
     let running = || unsafe { WaitForSingleObject(process, 0) } == WAIT_TIMEOUT;
-    if pid == 0
-        || peer != advertised
-        || !peer.ip().is_loopback()
-        || !local.ip().is_loopback()
-        || !running()
-        || !matches(peer, local, pid)?
-        || !running()
-    {
+    if pid == 0 || !running() || !matches(peer, local, pid)? || !running() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "Rio local endpoint ownership could not be verified",

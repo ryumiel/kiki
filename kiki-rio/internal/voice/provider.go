@@ -89,17 +89,18 @@ type providerActionID struct {
 
 type providerAction struct {
 	providerActionID
-	pcm          []byte
-	instructions string
-	dispatch     *providerDispatch
-	cutoff       inputCutoff
-	response     string
-	edit         historyEdit
-	probeUntil   time.Time
-	probeNow     func() time.Time
-	dcs          *dcsTurn
-	tool         *dcsToolCall
-	toolResult   object
+	pcm               []byte
+	instructions      string
+	dispatch          *providerDispatch
+	cutoff            inputCutoff
+	response          string
+	edit              historyEdit
+	probeUntil        time.Time
+	probeNow          func() time.Time
+	dcs               *dcsTurn
+	tool              *dcsToolCall
+	toolResult        object
+	dcsResultSequence uint8
 }
 
 type historyEdit struct {

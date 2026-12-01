@@ -23,6 +23,14 @@ use rio_voice::RioPreferencesExt;
 use rio_voice::RioVoiceLaunch;
 pub use rio_voice::{RioPreferences, RioVoiceState, RioVoiceStatus};
 
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(crate) enum VoiceStatusUpdate {
+    Clear,
+    ClearReady,
+    Report(RioVoiceState),
+}
+
 #[cfg(test)]
 #[path = "process/foreground_output.rs"]
 mod foreground_output;
@@ -65,7 +73,7 @@ mod windows_output;
 #[path = "process/windows_rio_peer.rs"]
 mod windows_rio_peer;
 #[cfg(windows)]
-use windows_rio_peer::verify_windows_rio_stream;
+pub use windows_rio_peer::verify_windows_rio_stream;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum ProcessState {
@@ -127,6 +135,13 @@ impl RioForegroundHandle {
     }
 }
 
+#[cfg(all(windows, feature = "audio-hardware"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IntegrationRioPath {
+    Foreground,
+    Managed,
+}
+
 pub struct ProcessManager {
     operation: Mutex<()>,
     retiring: Mutex<bool>,
@@ -147,6 +162,11 @@ pub struct ProcessManager {
     after_spawn: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     rio_process: Arc<Mutex<Option<ManagedProcess>>>,
     foreground: Mutex<Option<Arc<ForegroundLaunch>>>,
+    core_ipc_token: OnceLock<Arc<str>>,
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    integration_dcs_issuer: OnceLock<Arc<crate::runtime::dcs_attachment::DcsAttachmentIssuer>>,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    integration_rio_path: OnceLock<IntegrationRioPath>,
     rio_state: Arc<Mutex<ProcessState>>,
     managed_capture: OnceLock<Weak<tokio::sync::Mutex<BridgeClient>>>,
     workspace_path: PathBuf,
@@ -245,6 +265,11 @@ impl ProcessManager {
             after_spawn: Mutex::new(None),
             rio_process: Arc::new(Mutex::new(None)),
             foreground: Mutex::new(None),
+            core_ipc_token: OnceLock::new(),
+            #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+            integration_dcs_issuer: OnceLock::new(),
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            integration_rio_path: OnceLock::new(),
             rio_state: Arc::new(Mutex::new(ProcessState::Stopped)),
             managed_capture: OnceLock::new(),
             workspace_path,
@@ -324,7 +349,7 @@ impl ProcessManager {
 
     pub fn start_integration_rio(&self, owner: &ConfigurationOwner) -> Result<(), RuntimeError> {
         let _operation = self.lock_rio_operation()?;
-        self.start_rio_locked(Some(&self.rio_preferences(owner)?))
+        self.start_integration_rio_locked(&self.rio_preferences(owner)?)
     }
 
     pub fn apply_rio_preferences(
@@ -352,7 +377,15 @@ impl ProcessManager {
         let previous = RioPreferences::read(owner)?;
         let next = next.with_default_auth_path();
         let changed = next != previous;
-        if changed {
+        #[cfg(target_os = "macos")]
+        let should_save = changed
+            || owner
+                .read_rio_preferences()
+                .map_err(|_| ProcessError::RioPreferencesUnavailable)?
+                .is_none();
+        #[cfg(not(target_os = "macos"))]
+        let should_save = changed;
+        if should_save {
             next.save(owner)?;
         }
         let restart = (changed
@@ -383,8 +416,31 @@ impl ProcessManager {
         &self,
         preferences: &RioPreferences,
     ) -> Result<(), RuntimeError> {
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        self.require_supervised_integration_rio()?;
         self.stop_owned_child(Instant::now() + STOP_WAIT)?;
-        self.start_rio_locked(Some(preferences))
+        self.start_integration_rio_locked(preferences)
+    }
+
+    fn start_integration_rio_locked(
+        &self,
+        preferences: &RioPreferences,
+    ) -> Result<(), RuntimeError> {
+        #[cfg(target_os = "macos")]
+        {
+            self.start_configured_foreground(preferences, true)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            {
+                self.require_supervised_integration_rio()?;
+                if self.integration_rio_path.get() == Some(&IntegrationRioPath::Foreground) {
+                    return self.start_configured_foreground(preferences, true);
+                }
+            }
+            self.start_rio_locked(Some(preferences))
+        }
     }
 
     fn start_rio_locked(&self, preferences: Option<&RioPreferences>) -> Result<(), RuntimeError> {
@@ -468,12 +524,42 @@ impl ProcessManager {
         Ok(())
     }
 
+    pub(crate) fn set_core_ipc_token(&self, token: Arc<str>) {
+        let _ = self.core_ipc_token.set(token);
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn set_integration_dcs_issuer(
+        &self,
+        issuer: Arc<crate::runtime::dcs_attachment::DcsAttachmentIssuer>,
+    ) {
+        let _ = self.integration_dcs_issuer.set(issuer);
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) fn select_integration_rio_path(&self, path: IntegrationRioPath) {
+        let _ = self.integration_rio_path.set(path);
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    fn require_supervised_integration_rio(&self) -> Result<(), ProcessError> {
+        if self.integration_rio_path.get() == Some(&IntegrationRioPath::Managed) {
+            return Err(ProcessError::ProcessSpawn {
+                source: std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "Use the managed Rio service controls for this Integration session",
+                ),
+            });
+        }
+        Ok(())
+    }
+
     pub fn start_general_rio(
         &self,
         preferences: &RioPreferences,
     ) -> Result<RioForegroundHandle, RuntimeError> {
         let _operation = self.lock_rio_operation()?;
-        self.start_configured_foreground(preferences)?;
+        self.start_configured_foreground(preferences, false)?;
         let launch = Self::recover_cleanup_lock(&self.rio_process, "Rio process")
             .as_ref()
             .and_then(|process| process.foreground.clone());
@@ -489,6 +575,7 @@ impl ProcessManager {
     fn start_configured_foreground(
         &self,
         preferences: &RioPreferences,
+        integration: bool,
     ) -> Result<(), RuntimeError> {
         if !cfg!(any(windows, target_os = "macos")) {
             return Err(ProcessError::ProcessSpawn {
@@ -503,28 +590,71 @@ impl ProcessManager {
         let executable = self
             .foreground_executable()
             .map_err(|source| ProcessError::ProcessSpawn { source })?;
-        let grok_key = if preferences.provider == rio_voice::RioProvider::Grok {
-            std::fs::read_to_string(app_paths.env_file())
-                .ok()
-                .and_then(|contents| {
-                    dotenv::parse_env_entries(&contents)
-                        .into_iter()
-                        .find_map(|entry| match entry {
+        let (grok_key, grok_key_read_failed) = if preferences.provider
+            == rio_voice::RioProvider::Grok
+        {
+            let (stored_key, read_failed) = match std::fs::read_to_string(app_paths.env_file()) {
+                Ok(contents) => (
+                    dotenv::parse_env_entries(&contents).into_iter().find_map(
+                        |entry| match entry {
                             dotenv::EnvEntry::KeyValue { key, value } if key == "XAI_API_KEY" => {
                                 Some(value)
                             }
                             _ => None,
-                        })
-                })
+                        },
+                    ),
+                    false,
+                ),
+                Err(error) => (None, error.kind() != std::io::ErrorKind::NotFound),
+            };
+            let key = stored_key
                 .filter(|key| !key.trim().is_empty())
-                .or_else(|| std::env::var("XAI_API_KEY").ok())
+                .or_else(|| std::env::var("XAI_API_KEY").ok());
+            let unreadable = read_failed && key.as_ref().is_none_or(|key| key.trim().is_empty());
+            (key, unreadable)
         } else {
-            None
+            (None, false)
         };
-        let mut command = owned_rio::command(&executable, preferences, grok_key.as_deref())
-            .map_err(|source| ProcessError::ProcessSpawn { source })?;
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+        let core_bound_dcs = integration && self.integration_dcs_issuer.get().is_some();
+        #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
+        let core_bound_dcs = false;
+        if core_bound_dcs && self.core_ipc_token.get().is_none() {
+            return Err(ProcessError::ProcessSpawn {
+                source: std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Core IPC authentication is unavailable for supervised Rio",
+                ),
+            }
+            .into());
+        }
+        let mut command = if core_bound_dcs {
+            Ok(owned_rio::supervised_dcs_command(
+                &executable,
+                preferences,
+                grok_key.as_deref(),
+            ))
+        } else if integration {
+            owned_rio::dcs_command(
+                &executable,
+                preferences,
+                grok_key.as_deref(),
+                self.core_ipc_token.get().map(AsRef::as_ref),
+            )
+        } else {
+            owned_rio::command(&executable, preferences, grok_key.as_deref())
+        }
+        .map_err(|source| ProcessError::ProcessSpawn { source })?;
         command.env("KIKI_DATA_DIR", &app_paths.root);
-        self.start_foreground_locked(command, Some(preferences.provider))
+        configure_grok_dcs_profile(&mut command, integration, preferences.provider);
+        if integration {
+            // The existing diagnostic opt-in only applies to definite absence.
+            if grok_key_read_failed {
+                command.env_remove("KIKI_RIO_OWNED_DCS");
+            }
+            inject_core_network_env(&mut command, &self.network);
+        }
+        self.start_foreground_locked(command, Some(preferences.provider), core_bound_dcs)
     }
 
     fn foreground_executable(&self) -> std::io::Result<PathBuf> {
@@ -552,6 +682,7 @@ impl ProcessManager {
         &self,
         mut command: Command,
         provider: Option<rio_voice::RioProvider>,
+        core_bound_dcs: bool,
     ) -> Result<(), RuntimeError> {
         let prior_child_exited = {
             let mut process = Self::recover_cleanup_lock(&self.rio_process, "rio process");
@@ -574,8 +705,93 @@ impl ProcessManager {
         #[cfg(windows)]
         command.stdin(std::process::Stdio::null());
         self.admit_rio_start()?;
-        let launch = ForegroundLaunch::new(provider);
+        let launch = ForegroundLaunch::new(provider, core_bound_dcs);
         self.spawn_owned_child(command, false, launch.voice(), false, Some(launch))
+    }
+
+    #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn start_voice_test_fixture(&self, command: Command) -> Result<(), RuntimeError> {
+        self.start_foreground_locked(command, Some(rio_voice::RioProvider::OpenAi), false)
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) async fn connect_integration_foreground_rio(
+        &self,
+    ) -> std::io::Result<OwnedRioConnection> {
+        use std::io;
+
+        let launch = Self::recover_cleanup_lock(&self.foreground, "Rio foreground launch")
+            .clone()
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "no supervised foreground Rio")
+            })?;
+        let connection = self
+            .connect_foreground_rio(&RioForegroundHandle(launch.clone()))
+            .await?;
+        match self
+            .integration_dcs_issuer
+            .get()
+            .filter(|_| launch.core_bound_dcs)
+        {
+            Some(issuer) => {
+                let process = Arc::downgrade(&self.rio_process);
+                let launch = Arc::downgrade(&launch);
+                let voice = connection.socket_addrs()?;
+                let ip = self
+                    .network
+                    .dial_host()
+                    .parse::<std::net::Ipv4Addr>()
+                    .map_err(io::Error::other)?;
+                let control = std::net::SocketAddr::from((ip, self.network.ws_port));
+                let state = std::net::SocketAddr::from((ip, self.network.http_port));
+                connection
+                    .bind_dcs(issuer, move |local, peer, endpoint| {
+                        use crate::runtime::dcs_attachment::CoreDcsEndpoint;
+                        let core = match endpoint {
+                            CoreDcsEndpoint::Control => control,
+                            CoreDcsEndpoint::State => state,
+                        };
+                        if !owned_rio::core_socket_matches_config(local, peer, core) {
+                            return false;
+                        }
+                        let (Some(process), Some(launch)) = (process.upgrade(), launch.upgrade())
+                        else {
+                            return false;
+                        };
+                        let mut process = Self::recover_cleanup_lock(&process, "rio process");
+                        let Some(child) = process.as_mut().filter(|child| {
+                            child
+                                .foreground
+                                .as_ref()
+                                .is_some_and(|current| Arc::ptr_eq(current, &launch))
+                        }) else {
+                            return false;
+                        };
+                        #[cfg(windows)]
+                        {
+                            let process = child.child.process_handle();
+                            windows_rio_peer::verify_owned_tcp_tuple(process, local, peer).is_ok()
+                                && windows_rio_peer::verify_windows_rio_tuple(
+                                    process, voice.0, voice.1,
+                                )
+                                .is_ok()
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            macos_rio_peer::verify_owned_tcp_tuple(&mut child.child, local, peer)
+                                .unwrap_or(false)
+                                && macos_rio_peer::verify_macos_rio_tuple(
+                                    &mut child.child,
+                                    voice.0,
+                                    voice.1,
+                                )
+                                .unwrap_or(false)
+                        }
+                    })
+                    .await
+            }
+            None => Ok(connection),
+        }
     }
 
     pub async fn connect_foreground_rio(
@@ -1260,7 +1476,7 @@ impl ProcessManager {
                 if rio_state != ProcessState::Running {
                     return None;
                 }
-                let mut status = process.voice.as_ref()?.status();
+                let mut status = process.voice.as_ref()?.status()?;
                 if child_exited(&mut process.child).unwrap_or(true) {
                     status.state = RioVoiceState::ProcessExited;
                 } else if status.state == RioVoiceState::Ready
@@ -1418,6 +1634,18 @@ fn wait_for_stop(deadline: Instant) -> Result<(), ProcessError> {
     Ok(())
 }
 
+fn configure_grok_dcs_profile(
+    command: &mut Command,
+    integration: bool,
+    provider: rio_voice::RioProvider,
+) {
+    const PROFILE_OPTIONS: &str = "KIKI_RIO_DCS_PROFILE_OPTIONS";
+    command.env_remove(PROFILE_OPTIONS);
+    if integration && provider == rio_voice::RioProvider::Grok {
+        command.env(PROFILE_OPTIONS, "1");
+    }
+}
+
 /// Inject Core's resolved `NetworkConfig` into a Rio child-process command.
 ///
 /// Rio must dial the exact address Core listens on. The dial target itself
@@ -1476,6 +1704,35 @@ mod tests {
     use std::panic::{self, AssertUnwindSafe};
     use std::path::PathBuf;
 
+    #[test]
+    fn grok_dcs_profile_opt_in_is_scoped_to_integration() {
+        use rio_voice::RioProvider::{Grok, OpenAi};
+        const PROFILE: &str = "KIKI_RIO_DCS_PROFILE_OPTIONS";
+        const DIAGNOSTICS: &str = "KIKI_RIO_OWNED_DCS";
+        for (integration, provider, diagnostics, expected_profile) in [
+            (true, Grok, Some("1"), Some("1")),
+            (true, Grok, None, Some("1")),
+            (true, OpenAi, Some("1"), None),
+            (false, Grok, Some("1"), None),
+            (false, Grok, None, None),
+        ] {
+            let mut command = Command::new("fixture");
+            command.env(PROFILE, "inherited");
+            if let Some(diagnostics) = diagnostics {
+                command.env(DIAGNOSTICS, diagnostics);
+            }
+            configure_grok_dcs_profile(&mut command, integration, provider);
+            let env = |name| {
+                command
+                    .get_envs()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.and_then(std::ffi::OsStr::to_str))
+            };
+            assert_eq!(env(PROFILE), Some(expected_profile));
+            assert_eq!(env(DIAGNOSTICS), diagnostics.map(Some));
+        }
+    }
+
     fn test_child_command() -> Command {
         #[cfg(unix)]
         {
@@ -1531,6 +1788,96 @@ mod tests {
         assert_eq!(serde_json::to_vec(&result).unwrap(), bytes);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apply_persists_matching_inherited_openai_without_replacing_child() {
+        use rio_voice::RioProvider;
+        const PHASE: &str = "KIKI_TEST_RIO_APPLY_PHASE";
+        const PROFILE: &str = "KIKI_TEST_RIO_APPLY_PROFILE";
+        const AUTH: &str = "/private/fixture/absent-auth.json";
+
+        let Some(phase) = std::env::var_os(PHASE) else {
+            let profile = crate::configuration::test_fixture::storage_test_directory();
+            for phase in ["apply", "read"] {
+                let mut command = Command::new(std::env::current_exe().unwrap());
+                command
+                    .args([
+                        "--exact",
+                        "supervisor::process::tests::apply_persists_matching_inherited_openai_without_replacing_child",
+                        "--test-threads=1",
+                    ])
+                    .env(PHASE, phase)
+                    .env(PROFILE, profile.path());
+                if phase == "apply" {
+                    command
+                        .env("RIO_PROVIDER", "openai")
+                        .env("RIO_CODEX_AUTH_PATH", AUTH);
+                } else {
+                    command
+                        .env_remove("RIO_PROVIDER")
+                        .env_remove("RIO_CODEX_AUTH_PATH");
+                }
+                let output = command.output().unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stdout)
+                );
+            }
+            return;
+        };
+
+        let root = PathBuf::from(std::env::var_os(PROFILE).unwrap());
+        let owner = ConfigurationOwner::open(&root).unwrap();
+        let expected = RioPreferences {
+            provider: RioProvider::OpenAi,
+            openai_auth_path: Some(PathBuf::from(AUTH)),
+        };
+        if phase == "read" {
+            assert!(std::env::var_os("RIO_PROVIDER").is_none());
+            assert!(std::env::var_os("RIO_CODEX_AUTH_PATH").is_none());
+            assert_eq!(RioPreferences::read(&owner).unwrap(), expected);
+            return;
+        }
+
+        let manager = ProcessManager::new(root, NetworkConfig::default()).unwrap();
+        assert!(owner.read_rio_preferences().unwrap().is_none());
+        assert_eq!(RioPreferences::read(&owner).unwrap(), expected);
+        start_test_child(&manager).unwrap();
+        let pid = manager.get_status()[0].pid.unwrap();
+        let applied = manager
+            .apply_preferences_with(&owner, expected.clone(), false, |_| {
+                panic!("replaced child for unchanged effective OpenAI preferences")
+            })
+            .unwrap();
+        assert_eq!(applied, expected);
+        assert_eq!(manager.get_status()[0].pid, Some(pid));
+        assert!(owner.read_rio_preferences().unwrap().is_some());
+        manager.stop_rio().unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apply_propagates_preference_read_failure() {
+        let profile = crate::configuration::test_fixture::storage_test_directory();
+        let root = profile.path();
+        let owner = ConfigurationOwner::open(root).unwrap();
+        std::fs::create_dir_all(root.join("config/rio-provider.json")).unwrap();
+        assert!(owner.read_rio_preferences().is_err());
+
+        let manager = ProcessManager::new(root.into(), NetworkConfig::default()).unwrap();
+        let error = manager
+            .apply_preferences_with(&owner, RioPreferences::default(), true, |_| {
+                panic!("replaced child after preference read failure")
+            })
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            RuntimeError::Process(ProcessError::RioPreferencesUnavailable)
+        ));
+        assert!(root.join("config/rio-provider.json").is_dir());
+    }
+
     #[test]
     fn apply_skips_noop_exited_stopped_and_failed_save() {
         let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
@@ -1542,12 +1889,16 @@ mod tests {
         manager
             .apply_preferences_with(&owner, prefs.clone(), true, no_replace)
             .unwrap();
-        assert!(owner.read_rio_preferences().unwrap().is_none());
+        let stored = owner.read_rio_preferences().unwrap();
+        #[cfg(target_os = "macos")]
+        assert!(stored.is_some());
+        #[cfg(not(target_os = "macos"))]
+        assert!(stored.is_none());
         start_test_child(&manager).unwrap();
         manager
             .apply_preferences_with(&owner, prefs.clone(), false, no_replace)
             .unwrap();
-        assert!(owner.read_rio_preferences().unwrap().is_none());
+        assert_eq!(owner.read_rio_preferences().unwrap(), stored);
         let invalid = RioPreferences {
             openai_auth_path: Some(PathBuf::from("relative")),
             ..prefs.clone()
@@ -1578,7 +1929,13 @@ mod tests {
     fn apply_replaces_live_child_for_grok_only_change() {
         let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
         let owner = ConfigurationOwner::fixture();
-        let grok = RioPreferences::read(&owner).unwrap();
+        let grok = RioPreferences {
+            provider: rio_voice::RioProvider::Grok,
+            ..RioPreferences::default()
+        }
+        .with_default_auth_path();
+        let stored = serde_json::to_vec(&grok).unwrap();
+        owner.replace_rio_preferences(&stored).unwrap();
         start_test_child(&manager).unwrap();
         let old_pid = manager.get_status()[0].pid.unwrap();
         manager
@@ -1589,7 +1946,10 @@ mod tests {
             })
             .unwrap();
         assert_ne!(manager.get_status()[0].pid.unwrap(), old_pid);
-        assert!(owner.read_rio_preferences().unwrap().is_none());
+        assert_eq!(
+            owner.read_rio_preferences().unwrap().as_deref(),
+            Some(stored.as_slice())
+        );
         manager.stop_rio().unwrap();
     }
 
@@ -1598,7 +1958,11 @@ mod tests {
         use std::sync::mpsc::channel;
         let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
         let owner = ConfigurationOwner::fixture();
-        let grok = RioPreferences::read(&owner).unwrap();
+        let grok = RioPreferences {
+            provider: rio_voice::RioProvider::Grok,
+            ..RioPreferences::default()
+        }
+        .with_default_auth_path();
         RioPreferences {
             provider: rio_voice::RioProvider::OpenAi,
             ..grok.clone()
@@ -1703,7 +2067,7 @@ mod tests {
                     .flatten(),
                 Some(std::ffi::OsStr::new("kiki_integration")),
             );
-            let launch = voice.status().launch;
+            let launch = voice.status().unwrap().launch;
             assert_ne!(prior_launch.as_deref(), Some(launch.as_str()));
             {
                 let _operation = manager.lock_rio_operation().unwrap();
@@ -1719,8 +2083,8 @@ mod tests {
                     });
             }
             tokio::time::timeout(STOP_WAIT, async {
-                while voice.status().state != RioVoiceState::Ready {
-                    assert_ne!(voice.status().state, RioVoiceState::ProcessExited);
+                while voice.status().unwrap().state != RioVoiceState::Ready {
+                    assert_ne!(voice.status().unwrap().state, RioVoiceState::ProcessExited);
                     voice.state_changed().notified().await;
                 }
             })

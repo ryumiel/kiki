@@ -110,8 +110,17 @@ func (p *darwinFrontendPeer) close() {}
 
 func (p *darwinFrontendPeer) owns(conn net.Conn) bool {
 	local, remote, ok := frontendTCPAddrs(conn)
-	return ok && p.alive() &&
-		C.owns_accepted_peer(C.int(p.pid),
-			C.uint32_t(binary.BigEndian.Uint32(local.IP.To4())), C.uint16_t(local.Port),
-			C.uint32_t(binary.BigEndian.Uint32(remote.IP.To4())), C.uint16_t(remote.Port)) != 0 && p.alive()
+	return ok && p.alive() && darwinOwnsReverseTCP(p.pid, local, remote) && p.alive()
+}
+
+func (p *darwinFrontendPeer) ownsCore(conn net.Conn) bool {
+	local, remote, ok := ipv4TCPAddrs(conn)
+	return ok && (local.IP.Equal(remote.IP) || local.IP.IsLoopback() && remote.IP.IsLoopback()) && p.alive() && darwinOwnsReverseTCP(p.pid, local, remote) &&
+		darwinOwnsReverseTCP(os.Getpid(), remote, local) && p.alive()
+}
+
+func darwinOwnsReverseTCP(pid int, local, remote *net.TCPAddr) bool {
+	return C.owns_accepted_peer(C.int(pid),
+		C.uint32_t(binary.BigEndian.Uint32(local.IP.To4())), C.uint16_t(local.Port),
+		C.uint32_t(binary.BigEndian.Uint32(remote.IP.To4())), C.uint16_t(remote.Port)) != 0
 }
