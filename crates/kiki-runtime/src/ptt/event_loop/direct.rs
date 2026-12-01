@@ -1127,12 +1127,12 @@ async fn begin_tagged_radio(
     state: &mut PttMutableState,
     epochs: &Arc<Epochs>,
     route: Option<(u64, String)>,
-    edge: DirectEdge,
+    mut edge: DirectEdge,
 ) -> Option<RadioCapture> {
     if epochs.faulted(edge.id) {
         return None;
     }
-    let radio = edge.radio?;
+    let radio = edge.radio.take()?;
     let committed = radio.committed.clone()?;
     state.tagged_radio = Some(radio);
     state.partial_epoch = Some((epochs.clone(), edge.id));
@@ -1158,7 +1158,7 @@ async fn begin_tagged_radio(
         session: session.session_state.session_id.clone(),
         route,
         slot: edge.slot,
-        control: format!("{:?}", edge.button),
+        control: edge.control(),
         fallback_class: None,
         release_requested: false,
         committed,
@@ -1394,7 +1394,7 @@ impl Peer {
             || self
                 .lease
                 .as_ref()
-                .is_some_and(|lease| lease.last_press.control == format!("{:?}", edge.button))
+                .is_some_and(|lease| lease.last_press.control == edge.control())
     }
 
     fn matches_repress(&self, pending: &Deferred) -> bool {
@@ -1402,7 +1402,7 @@ impl Peer {
             && self.capture.as_ref().is_some_and(|capture| {
                 capture.tagged.released.is_some()
                     && capture.press.operation == pending.operation
-                    && capture.press.control == format!("{:?}", pending.press.button)
+                    && capture.press.control == pending.press.control()
             })
     }
 
@@ -1561,7 +1561,7 @@ impl Peer {
 
     fn bind_capture(&mut self, edge: DirectEdge, operation: String, producer: u64) -> bool {
         let press = Press {
-            control: format!("{:?}", edge.button),
+            control: edge.control(),
             context: json!({"ptt_channel":super::context::create_stub_channel_context(edge.slot)}),
             edge: edge.id,
             generation: self.attachment.generation(),
