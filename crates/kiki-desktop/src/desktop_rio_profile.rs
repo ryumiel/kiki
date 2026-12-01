@@ -11,6 +11,8 @@ use std::{
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
+#[path = "device_identity.rs"]
+mod device_identity;
 #[cfg(windows)]
 #[path = "desktop_rio_profile_windows.rs"]
 mod platform;
@@ -116,8 +118,11 @@ fn connect(
     } else {
         &saved.active
     };
-    let connected =
-        protected_rio::reconnect(address, pairing.as_ref().ok_or(PairingError::Storage)?);
+    let connected = protected_rio::reconnect(
+        address,
+        pairing.as_ref().ok_or(PairingError::Storage)?,
+        device_identity::load_or_create()?,
+    );
     if recovering && matches!(connected, Err(PairingError::CredentialRejected)) {
         saved.staged = None;
         profile.save(&saved, true)?;
@@ -170,6 +175,7 @@ pub(super) async fn desktop_pair_protected_rio(
     tauri::async_runtime::spawn_blocking(move || {
         let _access = PROFILE_ACCESS.lock();
         let invitation = Invitation::decode(&code)?;
+        let device_id = device_identity::load_or_create()?;
         let profile = Profile::open(&folder, role, true)?;
         let old = profile.load()?;
         let mut replace = old.is_some();
@@ -180,6 +186,7 @@ pub(super) async fn desktop_pair_protected_rio(
             &invitation,
             &device,
             profile.app.label(),
+            device_id,
             |value| {
                 profile.save(value, replace)?;
                 replace = true;
