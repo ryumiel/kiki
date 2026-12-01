@@ -111,8 +111,8 @@ fabricate approval from an older diagnostic journey.
 ```bash
 (
 set -C
-KIKI_TEST_LIVE_APPROVED=1 TS_NODE_PROJECT=rio/tsconfig.json \
-  node -r ./rio/node_modules/ts-node/register \
+KIKI_TEST_LIVE_APPROVED=1 \
+  node --require tsx/cjs \
   rio/tests/sim/training-desktop/run.cjs run \
   > "$KIKI_TEST_RUN_DIR/live.log" 2>&1
 )

@@ -196,7 +196,7 @@ cargo test --workspace          # All Rust tests
 cargo test dcs_bios             # Catalog validates all new control IDs
 cargo test stream               # SSE stream integration tests
 cargo test world_model          # Multi-source merge tests
-cd rio && npm test    # Rio tests
+npm run test:shared-fixtures  # Shared Rio fixture tests
 npm run validate:contracts  # Schema validation
 ```
 

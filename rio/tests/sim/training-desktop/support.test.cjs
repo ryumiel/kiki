@@ -428,10 +428,9 @@ test("canonical native run root passes actual macOS gateway startup without clou
   `;
   const output = execFileSync(
     process.execPath,
-    ["-r", "./rio/node_modules/ts-node/register", "-e", script],
+    ["--require", "tsx/cjs", "-e", script],
     {
       cwd: repositoryRoot,
-      env: { ...process.env, TS_NODE_PROJECT: "rio/tsconfig.json" },
       encoding: "utf8",
       timeout: 10000,
     },

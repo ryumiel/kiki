@@ -53,8 +53,8 @@ powershell -ExecutionPolicy Bypass -File contracts/fixtures/gen_fixtures.ps1
 After regeneration, run both test suites to confirm both sides agree on the new format:
 
 ```bash
-cargo test -p kiki-core
-cd rio && npx vitest run
+cargo test -p kiki-dcs binary_audio
+npm exec -- vitest run --dir rio/src/transport binary-audio.contract.test.ts
 npm run validate:contracts
 ```
 

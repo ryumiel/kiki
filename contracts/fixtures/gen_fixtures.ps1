@@ -14,7 +14,7 @@
 #
 # After regeneration, run both test suites to confirm agreement:
 #   cargo test -p kiki-dcs
-#   cd rio && npx vitest run
+#   npm exec -- vitest run --dir rio/src/transport binary-audio.contract.test.ts
 #   npm run validate:contracts
 #
 # See contracts/fixtures/README.md for full documentation.
