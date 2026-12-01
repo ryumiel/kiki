@@ -673,7 +673,7 @@ node scripts/ipc-smoke.windows.test.mjs target/debug/kiki-headless.exe
 The smoke uses the existing Core/Rio simulation composition and verifies an
 authenticated handshake, synchronized state and a correlated successful tool
 result. It does not qualify normal app/CLI bootstrap, audio, live DCS, devices or
-cloud providers. It requires the compiled Rio simulation CLI. Each attempt
+cloud providers. The root Node dependencies load the TypeScript simulation peer. Each attempt
 prints a unique `logs/ipc-smoke-<id>/` directory; `-LogDirectory` selects a new,
 absent directory and `-TimeoutSeconds` bounds the protocol test (default 30).
 Diagnostics survive success and failure. Credentials remain process-local.

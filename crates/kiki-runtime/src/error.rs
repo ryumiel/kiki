@@ -22,6 +22,10 @@ pub enum ProcessError {
     #[error("rio already running")]
     RioAlreadyRunning,
 
+    #[cfg(windows)]
+    #[error("This Integration session connects to an externally owned protected Rio")]
+    ProtectedRioConnectOnly,
+
     #[error("Rio provider preferences are unavailable")]
     RioPreferencesUnavailable,
 

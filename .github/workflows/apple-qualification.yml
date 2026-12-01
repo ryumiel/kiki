@@ -141,6 +141,9 @@ jobs:
         run: |
           npm ci
           npm --prefix desktop ci
+          if git cat-file -e HEAD:rio/package-lock.json 2>/dev/null; then
+            npm --prefix rio ci
+          fi
       - name: Prepare locked dependencies for the offline Linux feature check
         run: cargo fetch --locked --target x86_64-unknown-linux-gnu
       - name: Test workload failure and cleanup checks

@@ -306,7 +306,9 @@ impl DirectInputs {
         &self,
     ) -> Option<crate::supervisor::process::IntegrationRioPath> {
         use crate::supervisor::process::IntegrationRioPath;
-        if self.uses_owned_foreground() {
+        if self.protected.is_some() {
+            Some(IntegrationRioPath::Protected)
+        } else if self.uses_owned_foreground() {
             Some(IntegrationRioPath::Foreground)
         } else if self.managed.is_some() {
             Some(IntegrationRioPath::Managed)
@@ -1067,6 +1069,48 @@ mod tests {
             };
             assert_eq!(inputs.loopback_endpoint().is_some(), accepted, "{address}");
         }
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[tokio::test]
+    async fn protected_integration_rejects_supervised_commands_without_owning_a_child() {
+        use crate::supervisor::process::{IntegrationRioPath, ProcessManager, ProcessState};
+        use crate::{ProcessError, RuntimeError};
+
+        let inputs = DirectInputs {
+            protected: Some(Arc::new(|_| {
+                panic!("process commands cannot dial protected Rio")
+            })),
+            foreground: ForegroundSelection::OnManagedAbsence,
+            managed: None,
+            endpoint: None,
+            controls: None,
+        };
+        let selected = inputs.select_for_generation().await.unwrap();
+        let path = selected.integration_rio_path().unwrap();
+        assert_eq!(path, IntegrationRioPath::Protected);
+        let directory = tempfile::tempdir().unwrap();
+        let manager =
+            ProcessManager::new(directory.path().to_owned(), NetworkConfig::default()).unwrap();
+        manager.select_integration_rio_path(path);
+        let owner = ConfigurationOwner::fixture();
+        for result in [
+            manager.start_integration_rio(&owner),
+            manager.restart_integration_rio(&owner),
+        ] {
+            assert!(matches!(
+                result,
+                Err(RuntimeError::Process(ProcessError::ProtectedRioConnectOnly))
+            ));
+        }
+        manager.stop_rio().unwrap();
+        let status = manager.get_status();
+        let rio = status
+            .iter()
+            .find(|entry| entry.name.eq_ignore_ascii_case("rio"))
+            .unwrap();
+        assert_eq!(rio.state, ProcessState::Stopped);
+        assert_eq!(rio.pid, None);
     }
 
     #[cfg(all(windows, feature = "audio-hardware"))]

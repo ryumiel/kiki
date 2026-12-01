@@ -517,7 +517,7 @@ On Apple Silicon macOS, from the repository root:
 
 ```bash
 git lfs pull
-npm --prefix rio ci
+npm ci
 npm run test:legacy-offline-native
 # Same production peers over TCP loopback (runner adds --tcp)
 npm run test:legacy-offline-remote

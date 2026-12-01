@@ -138,6 +138,7 @@ impl RioForegroundHandle {
 #[cfg(all(windows, feature = "audio-hardware"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IntegrationRioPath {
+    Protected,
     Foreground,
     Managed,
 }
@@ -543,15 +544,16 @@ impl ProcessManager {
 
     #[cfg(all(windows, feature = "audio-hardware"))]
     fn require_supervised_integration_rio(&self) -> Result<(), ProcessError> {
-        if self.integration_rio_path.get() == Some(&IntegrationRioPath::Managed) {
-            return Err(ProcessError::ProcessSpawn {
+        match self.integration_rio_path.get() {
+            Some(IntegrationRioPath::Protected) => Err(ProcessError::ProtectedRioConnectOnly),
+            Some(IntegrationRioPath::Managed) => Err(ProcessError::ProcessSpawn {
                 source: std::io::Error::new(
                     std::io::ErrorKind::Unsupported,
                     "Use the managed Rio service controls for this Integration session",
                 ),
-            });
+            }),
+            Some(IntegrationRioPath::Foreground) | None => Ok(()),
         }
-        Ok(())
     }
 
     pub fn start_general_rio(

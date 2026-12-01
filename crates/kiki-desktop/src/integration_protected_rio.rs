@@ -232,5 +232,9 @@ mod tests {
             launch_target(&["--protected-rio".into(), "tls+v3://127.0.0.1:7202".into()]).unwrap(),
             Some("127.0.0.1:7202".parse().unwrap()),
         );
+        assert_eq!(
+            launch_target(&["--protected-rio".into(), "tls+v3://192.0.2.1:7202".into()]).unwrap(),
+            Some("192.0.2.1:7202".parse().unwrap()),
+        );
     }
 }

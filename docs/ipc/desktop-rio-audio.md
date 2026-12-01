@@ -33,10 +33,10 @@ is appended. Rio accepts both the root and `/audio` paths.
 
 The Rust request-line regression runs in the normal suite. To additionally test
 the production sender against Rio's authenticated audio server on an ephemeral
-port, run `npm ci --prefix rio`, then
+port, run `npm ci` from the repository root, then
 `cargo test -p kiki-runtime --lib fallback_authenticated_sender_reaches_real_rio_transport -- --ignored`.
 This explicit integration test checks metadata, PCM bytes, and the final sentinel
-without connecting to a cloud provider; it requires Node and Rio dependencies.
+without connecting to a cloud provider; it uses the root Node dependencies.
 
 ## Message Format
 

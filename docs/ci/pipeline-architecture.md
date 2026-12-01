@@ -1285,7 +1285,8 @@ The end of `rust` builds `kiki-headless` and runs the ordinary
 [`scripts/run-ipc-smoke.ps1`](../../scripts/run-ipc-smoke.ps1) smoke on Windows.
 It selects dynamic loopback ports without reserving default ports, allowing
 Kiki and DCS to remain running on the shared machine. It exercises the existing
-`kiki-headless --simulate ready` and compiled Rio simulation CLI: production
+`kiki-headless --simulate ready` and the TypeScript simulation peer loaded by
+`scripts/ipc-smoke-peer.cjs`. It checks production
 control/state servers, authenticated health/state access, handshake, state
 synchronization, and a correlated successful tool result using simulated
 execution. This does not qualify normal CLI/app bootstrap, Core audio, DCS,
