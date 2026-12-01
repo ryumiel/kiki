@@ -155,18 +155,18 @@ pub(crate) async fn handle_released(
         return;
     }
 
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     let tagged_radio = state.tagged_radio.take();
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     let committed = tagged_radio
         .as_ref()
         .and_then(|press| press.committed.clone());
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     let release_ctx = match &committed {
         Some(radio) => Some((radio.radio().clone(), radio.flight_units())),
         None => resolve_release_radio_context(channel, ctx.world_model.as_ref()).await,
     };
-    #[cfg(not(all(windows, feature = "audio-hardware")))]
+    #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
     let release_ctx = resolve_release_radio_context(channel, ctx.world_model.as_ref()).await;
 
     if let Some((rctx, _)) = &release_ctx {
@@ -191,9 +191,9 @@ pub(crate) async fn handle_released(
         ctx.speech_handle
             .set_capture_drops(capture_drops, capture_drops_16k);
 
-        #[cfg(all(windows, feature = "audio-hardware"))]
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
         let ready = state.tagged_release.take();
-        #[cfg(not(all(windows, feature = "audio-hardware")))]
+        #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
         let ready = None;
         let result = match ready {
             Some(result) => result,
@@ -217,7 +217,7 @@ pub(crate) async fn handle_released(
                 None => dispatch.await,
             }
         };
-        #[cfg(all(windows, feature = "audio-hardware"))]
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
         let dispatch = async {
             match committed {
                 Some(radio) => {

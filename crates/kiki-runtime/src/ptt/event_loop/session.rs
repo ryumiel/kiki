@@ -17,13 +17,13 @@ pub(crate) struct PttMutableState {
     pub(super) headless_press_admitted: bool,
     pub(super) local_only: bool,
     pub(super) local_capture: Option<(Option<tokio::sync::oneshot::Sender<()>>, JoinHandle<()>)>,
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(super) partial_epoch: Option<(Arc<crate::audio::capture::direct_input::Epochs>, u64)>,
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(super) tagged_radio: Option<super::context::PttPressContext>,
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(super) tagged_release: Option<kiki_speech::RecognitionResult>,
-    #[cfg(all(test, windows, feature = "audio-hardware"))]
+    #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(super) before_partial: Option<super::tasks::PartialBarrier>,
     #[cfg(test)]
     pub(super) allow_timeout_watcher: Option<tokio::sync::watch::Receiver<bool>>,

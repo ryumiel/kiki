@@ -5,7 +5,7 @@ use crate::ux_events::AudioCaptureFailedPayload;
 use crate::ux_events::PttSessionState;
 use crate::{AudioError, SessionOwner};
 
-#[cfg(all(windows, feature = "audio-hardware"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 use kiki_api::world_model::ActiveTx;
 use kiki_speech::PttPressOutcome;
 
@@ -104,9 +104,9 @@ pub(crate) async fn handle_pressed(
         utc_timestamp_ms()
     );
 
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     let tagged_radio = state.tagged_radio.is_some();
-    #[cfg(not(all(windows, feature = "audio-hardware")))]
+    #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
     let tagged_radio = false;
     let preroll_samples = if tagged_radio {
         Vec::new()
@@ -133,14 +133,14 @@ pub(crate) async fn handle_pressed(
     );
 
     let previous_active_tx = *ctx.active_tx_tx.borrow();
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     let committed_tx = state.tagged_radio.as_ref().and_then(|press| {
         press
             .committed
             .as_ref()
             .map(|radio| ActiveTx::Radio(radio.radio().radio_index))
     });
-    #[cfg(not(all(windows, feature = "audio-hardware")))]
+    #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
     let committed_tx = None;
     let next_active_tx = match committed_tx {
         Some(tx) => tx,
@@ -164,12 +164,12 @@ pub(crate) async fn handle_pressed(
     }
 
     let resolve = resolve_press_context(channel, ctx.world_model.as_ref());
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     let press_context = match &state.tagged_radio {
         Some(snapshot) => snapshot.clone(),
         None => resolve.await,
     };
-    #[cfg(not(all(windows, feature = "audio-hardware")))]
+    #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
     let press_context = resolve.await;
     let bridge_context = press_context.bridge_context;
     let radio_ctx = press_context.radio_ctx;
@@ -235,9 +235,13 @@ pub(crate) async fn handle_pressed(
                     ctx.speech_handle.clone(),
                     PartialPublication {
                         open: partials_open.clone(),
-                        #[cfg(all(windows, feature = "audio-hardware"))]
+                        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
                         epoch: state.partial_epoch.clone(),
-                        #[cfg(all(test, windows, feature = "audio-hardware"))]
+                        #[cfg(all(
+                            test,
+                            any(windows, target_os = "macos"),
+                            feature = "audio-hardware"
+                        ))]
                         before_partial: state.before_partial.take(),
                     },
                     ctx.session_event_coordinator.clone(),

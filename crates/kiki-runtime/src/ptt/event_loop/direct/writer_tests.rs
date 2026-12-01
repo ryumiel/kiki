@@ -90,7 +90,7 @@ impl WriterFixture {
                 partial: None,
                 test_write_limit: None,
                 closed: false,
-                sink: Arc::new(crate::audio::MixerHandle::new(writer)),
+                sink: Arc::new(crate::audio::MixerHandle::new(writer)).estimated_sink(),
                 operation_floor: 0,
                 held_grant: None,
                 first_status_operation: Some(Some(OPERATION.into())),
@@ -366,7 +366,7 @@ async fn writer_preserves_a_busy_radio_prefix_and_closes_only_on_withdrawal() {
     for withdraw in [false, true] {
         let mut fixture = WriterFixture::connect().await;
         let mut world = WorldModel::default();
-        world.update_from_vaicom(&crate::ptt::event_loop::jester_radio_snapshot(1));
+        world.update_from_vaicom(&crate::ptt::event_loop::test_support::jester_radio_snapshot(1));
         let radio = world
             .committed_radio_reader()
             .get(RadioTxSlot::Tx1)
@@ -451,5 +451,437 @@ async fn end_closes_a_partial_playback_report_and_retains_the_exact_target() {
             .unwrap()
             .unwrap(),
         0
+    );
+}
+
+#[test]
+fn voice_status_child() {
+    use std::io::{BufRead, Write};
+    if std::env::var_os("KIKI_TEST_OWNED_VOICE_STATUS_CHILD").is_none() {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    println!(
+        "Kiki Rio v3 listening on {}",
+        listener.local_addr().unwrap()
+    );
+    let mut first_start = true;
+    let status = |reason, operation: Option<&str>| {
+        let mut frame = json!({"type":"status","mode":"dcs","core":"ready","reason":reason,
+            "provider":if operation.is_some() {"ready"} else {"unavailable"},
+            "operation_id":operation,"input_active":false,"output_active":false});
+        if operation.is_some() {
+            frame["next_utterance_id"] = json!(1);
+        }
+        frame
+    };
+    for (connection, socket) in listener.incoming().enumerate() {
+        let mut socket = socket.unwrap();
+        let reader = std::io::BufReader::new(socket.try_clone().unwrap());
+        'requests: for line in reader.lines() {
+            let Ok(line) = line else { break };
+            let frame: Value = serde_json::from_str(&line).unwrap();
+            let request = &frame["request_id"];
+            let reply = |result, reason, operation| {
+                json!({"type":"reply","request_id":request,"result":result,
+                    "reason":reason,"operation_id":operation})
+            };
+            let responses = match frame["type"].as_str() {
+                Some("hello") => vec![
+                    json!({"type":"hello_reply","request_id":request,
+                        "version":3,"mode":"dcs","result":"ok","reason":"connected"}),
+                    status("connected", (connection == 1).then_some(OPERATION)),
+                ],
+                Some("media_ready") if connection == 1 => vec![
+                    status("provider_lost", None),
+                    reply("ok", "media_ready", None),
+                    status("media_updated", None),
+                ],
+                Some("media_ready") => vec![reply("ok", "media_ready", None)],
+                Some("start") if std::mem::take(&mut first_start) => {
+                    vec![reply("not_ready", "context_changed", None)]
+                }
+                Some("start") => vec![
+                    reply("ok", "operation_started", Some(OPERATION)),
+                    status("operation_started", Some(OPERATION)),
+                ],
+                Some("end") => vec![
+                    reply("ok", "operation_ended", None),
+                    status("operation_ended", None),
+                ],
+                Some("heartbeat") => vec![status("provider_lost", None)],
+                _ => panic!("unexpected fixture command: {frame}"),
+            };
+            for response in responses {
+                if socket
+                    .write_all(&Framed::encode_line(&response).unwrap())
+                    .is_err()
+                {
+                    break 'requests;
+                }
+            }
+        }
+    }
+}
+
+fn start_voice_status_child(manager: &crate::supervisor::ProcessManager) {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "ptt::event_loop::direct::writer_tests::voice_status_child",
+            "--nocapture",
+        ])
+        .env("KIKI_TEST_OWNED_VOICE_STATUS_CHILD", "1");
+    manager.start_voice_test_fixture(command).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn owned_tx4_capture_fences_retirement_during_native_build() {
+    use crate::audio::capture::TaggedProducer;
+    use crate::audio::{AudioAdmission, NativeStream};
+    use crate::supervisor::ProcessManager;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::channel,
+    };
+    use std::thread;
+
+    struct Stream {
+        closing: std::sync::mpsc::Sender<()>,
+        allow_drop: std::sync::mpsc::Receiver<()>,
+    }
+    // The production stream is Sync. Keep the synthetic release barrier Sync too.
+    struct DelayedStream(parking_lot::Mutex<Stream>);
+    impl NativeStream for DelayedStream {}
+    impl Drop for DelayedStream {
+        fn drop(&mut self) {
+            let stream = self.0.get_mut();
+            stream.closing.send(()).unwrap();
+            stream.allow_drop.recv_timeout(WAIT).unwrap();
+        }
+    }
+
+    struct LiveStream;
+    impl NativeStream for LiveStream {}
+
+    let directory = tempfile::tempdir().unwrap();
+    let manager = ProcessManager::new(directory.path().into(), Default::default()).unwrap();
+    let admission = Arc::new(DesktopAdmission::default());
+    let capture = Arc::new(AudioCapture::with_admission(AudioAdmission::Desktop(
+        admission.clone(),
+    )));
+    let (epochs, mut packets) = capture.install_direct_input().unwrap();
+    epochs.desired.store(1, Ordering::Release);
+    epochs.latest.store(1, Ordering::Release);
+    let (callback_observer, mut callback_events) = TaggedProducer::new(8);
+    callback_observer.set_epoch(1);
+    assert!(capture.install_tagged_producer(Arc::new(callback_observer)));
+    let launched = async || {
+        start_voice_status_child(&manager);
+        manager
+            .connect_integration_foreground_rio()
+            .await
+            .unwrap()
+            .into_parts()
+    };
+
+    let (_, _, launch) = launched().await;
+    manager.stop_rio().unwrap();
+    assert!(capture
+        .start_owned_test_stream(
+            &launch,
+            |_, _| -> LiveStream { panic!("retired before admission: native build ran") },
+            |_| panic!("retired before admission: native play ran"),
+        )
+        .is_err());
+    assert!(packets.try_recv().is_err());
+
+    let (old_socket, _, launch) = launched().await;
+    let retired_launch = launch.clone();
+    let old_socket = Framed::from_owned_stream(old_socket, retired_launch.clone());
+    let (building, entered) = channel();
+    let (resume, return_stream) = channel();
+    let (closing, releasing) = channel();
+    let (finish_drop, allow_drop) = channel();
+    let (cleanup_started, cleanup_entered) = channel();
+    let (cleaned, cleanup_result) = channel();
+    let (retry_started, retry_entered) = channel();
+    let (retry_built, retry_build_result) = channel();
+    let (resume_retry, allow_retry) = channel();
+    let (retry_done, retry_result) = channel();
+    let play_called = AtomicBool::new(false);
+    let old_play = &play_called;
+    let current_capture = &capture;
+    thread::scope(|scope| {
+        let acquiring = scope.spawn(move || {
+            current_capture.start_owned_test_stream(
+                &launch,
+                |mut callback, mut error| {
+                    callback(&[0.5; 480]);
+                    callback(&[0.5; 480]);
+                    building.send(()).unwrap();
+                    return_stream.recv_timeout(WAIT).unwrap();
+                    callback(&[0.75; 480]);
+                    error(cpal::StreamError::DeviceNotAvailable);
+                    assert!(!current_capture.has_error());
+                    DelayedStream(parking_lot::Mutex::new(Stream {
+                        closing,
+                        allow_drop,
+                    }))
+                },
+                |_| {
+                    old_play.store(true, Ordering::Release);
+                    Ok(())
+                },
+            )
+        });
+        entered.recv_timeout(WAIT).unwrap();
+        manager.stop_rio().unwrap();
+        let (_, _, successor) =
+            tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(launched()));
+        scope.spawn(move || {
+            cleanup_started.send(()).unwrap();
+            cleaned.send(current_capture.stop_confirmed()).unwrap();
+        });
+        cleanup_entered.recv_timeout(WAIT).unwrap();
+        assert_eq!(
+            cleanup_result.recv_timeout(Duration::from_millis(50)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        resume.send(()).unwrap();
+        releasing.recv_timeout(WAIT).unwrap();
+
+        scope.spawn(move || {
+            retry_started.send(()).unwrap();
+            let result = current_capture.start_owned_test_stream(
+                &successor,
+                |_, _| {
+                    retry_built.send(()).unwrap();
+                    allow_retry.recv_timeout(WAIT).unwrap();
+                    LiveStream
+                },
+                |_| Ok(()),
+            );
+            retry_done.send(result).unwrap();
+        });
+        retry_entered.recv_timeout(WAIT).unwrap();
+        let cleanup_while_releasing = cleanup_result.recv_timeout(Duration::from_millis(50));
+        let retry_while_releasing = retry_build_result.recv_timeout(Duration::from_millis(50));
+        finish_drop.send(()).unwrap();
+        resume_retry.send(()).unwrap();
+
+        assert!(acquiring.join().unwrap().is_err());
+        assert_eq!(
+            cleanup_while_releasing,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        assert_eq!(
+            retry_while_releasing,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        assert!(cleanup_result.recv_timeout(WAIT).unwrap());
+        assert!(retry_result.recv_timeout(WAIT).unwrap().is_ok());
+    });
+    assert!(capture.stop_confirmed());
+    manager.stop_rio().unwrap();
+    assert_eq!(
+        old_socket
+            .try_write(b"retired TX4 media")
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotConnected
+    );
+    assert!(!play_called.load(Ordering::Acquire));
+    assert!(callback_events.try_recv().is_err());
+    assert!(!capture.is_running());
+    assert_eq!(epochs.current_producer(), None);
+    assert_eq!(capture.get_rms_level(), 0.0);
+    while let Ok(packet) = packets.try_recv() {
+        assert!(
+            matches!(packet, Packet::Format { .. }),
+            "retired PCM reached the queue"
+        );
+    }
+
+    let (_, _, launch) = launched().await;
+    let mut callback = None;
+    capture
+        .start_owned_test_stream(
+            &launch,
+            |samples, _| {
+                callback = Some(samples);
+                LiveStream
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    callback.as_mut().unwrap()(&[1.0; 480]);
+    assert_eq!(capture.get_rms_level(), 1.0);
+    assert!(callback_events.try_recv().is_ok());
+    assert!(capture.is_running());
+
+    let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+    let input = DirectDesktopInput {
+        endpoint: None,
+        managed: None,
+        owned_foreground: None,
+        epochs,
+        packets,
+        edges: mpsc::channel(1).1,
+        sink: Arc::new(crate::audio::MixerHandle::new(writer)).estimated_sink(),
+        qualified_drain: None,
+        admission,
+        capture: capture.clone(),
+        local_start: None,
+        configuration: Arc::new(
+            crate::configuration::ConfigurationOwner::open(directory.path()).unwrap(),
+        ),
+        fallback: None,
+        lifecycle: None,
+        controls: None,
+    };
+    assert_eq!(input.with_owned_capture(&retired_launch, 2, |_| true), None);
+    assert_eq!(input.with_owned_capture(&launch, 3, |_| true), Some(true));
+    assert!(capture.stop_confirmed());
+
+    let error = capture
+        .start_owned_test_stream(
+            &launch,
+            |_, mut error| {
+                error(cpal::StreamError::DeviceNotAvailable);
+                LiveStream
+            },
+            |_| panic!("native play ran after a startup error"),
+        )
+        .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains(&cpal::StreamError::DeviceNotAvailable.to_string()));
+    assert!(!capture.has_error());
+    assert!(!capture.is_running());
+    manager.stop_rio().unwrap();
+}
+
+#[tokio::test]
+async fn verified_voice_status_clears_after_context_denial_end_and_provider_loss() {
+    use crate::supervisor::{ProcessManager, RioVoiceState};
+
+    let directory = tempfile::tempdir().unwrap();
+    let manager =
+        Arc::new(ProcessManager::new(directory.path().into(), Default::default()).unwrap());
+    let start = || start_voice_status_child(&manager);
+    start();
+    let handler = PttHandler::new();
+    let admission = DesktopAdmission::default();
+    let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+    let sink = Arc::new(crate::audio::MixerHandle::new(writer)).estimated_sink();
+    let open = |generation| dial_peer(DialTarget::Owned(manager.clone()), sink.clone(), generation);
+    let mut peer = open(1).await.peer.expect("verified synthetic child");
+
+    async fn receive(peer: &mut Peer, handler: &PttHandler, admission: &DesktopAdmission) -> Value {
+        let message = timeout(WAIT, peer.socket.read()).await.unwrap().unwrap();
+        peer.apply(handler, admission, SocketStep::Read(Ok(message.clone())))
+            .unwrap();
+        message
+    }
+    let state = || {
+        manager.get_status()[0]
+            .rio_voice
+            .as_ref()
+            .map(|status| status.state)
+    };
+    assert_eq!(state(), Some(RioVoiceState::Starting));
+    assert!(peer.attachment.start_with_prompts(None));
+    peer.apply(&handler, &admission, SocketStep::Write(Ok(())))
+        .unwrap();
+    assert_eq!(
+        receive(&mut peer, &handler, &admission).await["reason"],
+        "context_changed"
+    );
+    let after_denial = state();
+
+    assert!(peer.attachment.start_with_prompts(None));
+    peer.apply(&handler, &admission, SocketStep::Write(Ok(())))
+        .unwrap();
+    receive(&mut peer, &handler, &admission).await;
+    receive(&mut peer, &handler, &admission).await;
+    assert_eq!(state(), Some(RioVoiceState::Ready));
+    peer.end();
+    peer.apply(&handler, &admission, SocketStep::Write(Ok(())))
+        .unwrap();
+    receive(&mut peer, &handler, &admission).await;
+    assert_eq!(
+        receive(&mut peer, &handler, &admission).await["reason"],
+        "operation_ended"
+    );
+    let after_end = state();
+
+    assert!(peer.attachment.start_with_prompts(None));
+    peer.apply(&handler, &admission, SocketStep::Write(Ok(())))
+        .unwrap();
+    receive(&mut peer, &handler, &admission).await;
+    receive(&mut peer, &handler, &admission).await;
+    assert_eq!(state(), Some(RioVoiceState::Ready));
+    peer.socket
+        .send(&json!({"type":"heartbeat","request_id":101}))
+        .await
+        .unwrap();
+    let lost = receive(&mut peer, &handler, &admission).await;
+    assert_eq!(lost["reason"], "provider_lost");
+    let after_loss = state();
+
+    assert!(peer.attachment.start_with_prompts(None));
+    peer.apply(&handler, &admission, SocketStep::Write(Ok(())))
+        .unwrap();
+    receive(&mut peer, &handler, &admission).await;
+    receive(&mut peer, &handler, &admission).await;
+    assert_eq!(state(), Some(RioVoiceState::Ready));
+    drop(peer);
+    let mut peer = open(2).await.peer.expect("reconnect after provider loss");
+    let after_handshake_loss = state();
+    assert_eq!(
+        receive(&mut peer, &handler, &admission).await["reason"],
+        "media_updated"
+    );
+    assert_eq!(state(), Some(RioVoiceState::ProviderUnavailable));
+
+    assert!(peer.attachment.start_with_prompts(None));
+    peer.apply(&handler, &admission, SocketStep::Write(Ok(())))
+        .unwrap();
+    receive(&mut peer, &handler, &admission).await;
+    receive(&mut peer, &handler, &admission).await;
+    assert_eq!(state(), Some(RioVoiceState::Ready));
+    drop(peer);
+    let mut peer = open(3).await.peer.expect("reconnect to idle provider");
+    let after_idle_reconnect = state();
+    let original_launch = peer.instance.clone().unwrap();
+
+    manager.stop_rio().unwrap();
+    start();
+    let error = peer
+        .apply(&handler, &admission, SocketStep::Read(Ok(lost)))
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotConnected);
+    let replacement = manager.get_status()[0].rio_voice.clone().unwrap();
+    assert_ne!(replacement.launch, original_launch);
+    assert_eq!(replacement.state, RioVoiceState::Starting);
+    manager.stop_rio().unwrap();
+    assert_eq!(
+        [
+            after_denial,
+            after_end,
+            after_loss,
+            after_handshake_loss,
+            after_idle_reconnect
+        ],
+        [
+            None,
+            None,
+            Some(RioVoiceState::ProviderUnavailable),
+            Some(RioVoiceState::ProviderUnavailable),
+            None
+        ]
     );
 }

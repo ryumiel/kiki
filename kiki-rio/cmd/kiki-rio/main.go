@@ -132,10 +132,12 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return voice.ServeOpenAITraining(ctx, ln, credential)
 	}
 	if route != nil {
+		// This is a launch option for diagnostics, never proof of peer authority.
+		credentialDiagnostics := lookup("KIKI_RIO_OWNED_DCS") == "1"
 		if *provider == "grok" {
-			return voice.ServeDCSGrok(ctx, ln, credential, route)
+			return voice.ServeDCSGrok(ctx, ln, credential, route, credentialDiagnostics)
 		}
-		return voice.ServeDCSOpenAI(ctx, ln, credential, route)
+		return voice.ServeDCSOpenAI(ctx, ln, credential, route, credentialDiagnostics)
 	}
 	return serve(ctx, ln, credential)
 }

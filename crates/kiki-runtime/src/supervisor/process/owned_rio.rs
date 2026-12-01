@@ -8,6 +8,38 @@ pub(super) fn command(
     preferences: &RioPreferences,
     grok_key: Option<&str>,
 ) -> io::Result<Command> {
+    let mut command = provider_command(executable, preferences, grok_key);
+    command.arg("--frontend-supervised");
+    Ok(command)
+}
+
+pub(super) fn dcs_command(
+    executable: &Path,
+    preferences: &RioPreferences,
+    grok_key: Option<&str>,
+    ipc_token: Option<&str>,
+) -> io::Result<Command> {
+    let token = ipc_token
+        .filter(|token| !token.trim().is_empty())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Core IPC authorization is unavailable",
+            )
+        })?;
+    let mut command = provider_command(executable, preferences, grok_key);
+    command
+        .arg("-dcs")
+        .env("KIKI_IPC_TOKEN", token)
+        .env("KIKI_RIO_OWNED_DCS", "1");
+    Ok(command)
+}
+
+fn provider_command(
+    executable: &Path,
+    preferences: &RioPreferences,
+    grok_key: Option<&str>,
+) -> Command {
     let mut command = Command::new(executable);
     command
         .args([
@@ -15,7 +47,6 @@ pub(super) fn command(
             "127.0.0.1:0",
             "-provider",
             provider_name(preferences.provider),
-            "--frontend-supervised",
         ])
         .env_remove("XAI_API_KEY")
         .env_remove("RIO_CODEX_AUTH_PATH")
@@ -33,7 +64,7 @@ pub(super) fn command(
             }
         }
     }
-    Ok(command)
+    command
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -132,6 +163,8 @@ impl ForegroundLaunch {
         let retirement = RioLaunchRetirement {
             endpoint: self.endpoint.subscribe(),
             active: self.active.clone(),
+            #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+            voice: self.voice(),
         };
         retirement.while_active(|| Ok(()))?;
         Ok(OwnedRioConnection {
@@ -173,6 +206,8 @@ impl OwnedRioConnection {
 pub struct RioLaunchRetirement {
     endpoint: watch::Receiver<Endpoint>,
     active: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    voice: Option<RioVoiceLaunch>,
 }
 
 impl RioLaunchRetirement {
@@ -185,6 +220,16 @@ impl RioLaunchRetirement {
             .endpoint
             .wait_for(|endpoint| *endpoint == Endpoint::Retired)
             .await;
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn publish_voice_state(&self, update: super::VoiceStatusUpdate) -> io::Result<()> {
+        self.while_active(|| {
+            if let Some(voice) = &self.voice {
+                voice.publish(update);
+            }
+            Ok(())
+        })
     }
 
     /// Linearize a nonblocking I/O or state publication with launch retirement.
@@ -272,7 +317,7 @@ async fn retired_verified_connection_rejects_old_effect() {
     launch.observe_stdout(&format!("Kiki Rio v3 listening on {endpoint}"));
     let stream = TcpStream::connect(endpoint).await.unwrap();
     let (_, instance, retirement) = launch.connection(stream).unwrap().into_parts();
-    assert_eq!(instance, launch.voice().unwrap().status().launch);
+    assert_eq!(instance, launch.voice().unwrap().status().unwrap().launch);
     assert_eq!(retirement.while_active(|| Ok(1)).unwrap(), 1);
     let signal = retirement.active_signal();
     assert!(signal.load(std::sync::atomic::Ordering::Acquire));
@@ -306,4 +351,181 @@ fn retirement_drops_lifetime_once_and_rejects_late_writer() {
     assert_eq!(dropped.load(Ordering::SeqCst), 2);
     launch.retire();
     assert_eq!(dropped.load(Ordering::SeqCst), 2);
+}
+
+#[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
+#[tokio::test]
+#[ignore = "requires the staged Go sidecar and uses no usable credentials"]
+async fn owned_dcs_reports_local_credentials_on_its_verified_start_reply() {
+    use crate::runtime::rio_v3_attachment::Framed;
+    use serde_json::{json, Value};
+    use std::time::Duration;
+
+    async fn reply(peer: &mut Framed, kind: &str, id: u64) -> Value {
+        loop {
+            let message = peer.read().await.unwrap();
+            if message["type"] == kind && message["request_id"] == id {
+                return message;
+            }
+        }
+    }
+
+    let executable = std::env::var_os("KIKI_TEST_OWNED_RIO_EXE").unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    let core = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = core.local_addr().unwrap();
+    let manager = super::ProcessManager::new(profile.path().into(), Default::default()).unwrap();
+    for (provider, reason) in [
+        (RioProvider::OpenAi, "openai_auth_required"),
+        (RioProvider::Grok, "grok_key_required"),
+    ] {
+        let preferences = RioPreferences {
+            provider,
+            openai_auth_path: Some(profile.path().join("absent-fixture-auth.json")),
+        };
+        let mut launch = dcs_command(
+            executable.as_ref(),
+            &preferences,
+            None,
+            Some("synthetic-core-token"),
+        )
+        .unwrap();
+        launch.env("KIKI_DATA_DIR", profile.path());
+        launch.env("CORE_WS_URL", format!("ws://{address}"));
+        launch.env("CORE_HTTP_URL", format!("http://{address}"));
+        manager
+            .start_foreground_locked(launch, Some(provider))
+            .unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            let (stream, _, retirement) = manager
+                .connect_integration_foreground_rio()
+                .await
+                .unwrap()
+                .into_parts();
+            let mut peer = Framed::from_owned_stream(stream, retirement);
+            peer.send(&json!({"type":"hello","request_id":1,"version":3}))
+                .await
+                .unwrap();
+            let hello = reply(&mut peer, "hello_reply", 1).await;
+            assert_eq!(hello["result"], "ok");
+            assert_eq!(hello["mode"], "dcs");
+            let status = peer.read().await.unwrap();
+            assert_eq!(status["type"], "status");
+            assert!(status["operation_id"].is_null());
+            peer.send(&json!({"type":"media_ready","request_id":2,"ready":true}))
+                .await
+                .unwrap();
+            assert_eq!(reply(&mut peer, "reply", 2).await["result"], "ok");
+            peer.send(&json!({"type":"start","request_id":3}))
+                .await
+                .unwrap();
+            reply(&mut peer, "reply", 3).await
+        })
+        .await;
+        manager.stop_rio().unwrap();
+        let answer = result.unwrap();
+        assert_eq!(answer["result"], "not_ready");
+        assert_eq!(answer["reason"], reason);
+        assert!(answer["operation_id"].is_null());
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
+#[tokio::test]
+#[ignore = "requires a staged Go sidecar and an isolated credential-free startup profile"]
+async fn integration_grok_reads_its_profile_while_unmarked_dcs_uses_defaults() {
+    use crate::configuration::ConfigurationOwner;
+    use crate::runtime::rio_v3_attachment::Framed;
+    use serde_json::json;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    let profile = PathBuf::from(std::env::var_os("KIKI_DATA_DIR").unwrap());
+    assert!(profile.join("isolated-rio-startup-fixture").is_file());
+    assert!(std::env::var_os("XAI_API_KEY").is_none() && !profile.join(".env").exists());
+    let settings = profile.join("config/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings,
+        br#"{"xai":{"model":"grok-fixture","voice":"Ara","reasoning_effort":"none"}}"#,
+    )
+    .unwrap();
+
+    let core = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = core.local_addr().unwrap();
+    let network = super::NetworkConfig {
+        bind_host: address.ip().to_string(),
+        ws_port: address.port(),
+        http_port: address.port(),
+        ..Default::default()
+    };
+    let manager = super::ProcessManager::new(profile.clone(), network).unwrap();
+    #[cfg(windows)]
+    manager.select_integration_rio_path(super::IntegrationRioPath::Foreground);
+    manager.set_core_ipc_token("synthetic-core-token".into());
+    let configuration = ConfigurationOwner::fixture();
+    let preferences = RioPreferences {
+        provider: RioProvider::Grok,
+        openai_auth_path: None,
+    };
+    configuration
+        .replace_rio_preferences(&serde_json::to_vec(&preferences).unwrap())
+        .unwrap();
+
+    async fn hello(manager: &super::ProcessManager) -> io::Result<Framed> {
+        let (socket, _, retirement) = manager
+            .connect_integration_foreground_rio()
+            .await?
+            .into_parts();
+        let mut peer = Framed::from_owned_stream(socket, retirement);
+        peer.send(&json!({"type":"hello","request_id":1,"version":3}))
+            .await?;
+        let response = peer.read().await?;
+        assert_eq!(response["type"], "hello_reply");
+        assert_eq!(response["mode"], "dcs");
+        assert_eq!(response["result"], "ok");
+        Ok(peer)
+    }
+
+    let wait = Duration::from_secs(8);
+    manager.start_integration_rio(&configuration).unwrap();
+    let mut previous = tokio::time::timeout(wait, hello(&manager))
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::write(&settings, br#"{"xai":{"reasoning_effort":"low"}}"#).unwrap();
+    manager.restart_integration_rio(&configuration).unwrap();
+    assert_eq!(
+        previous
+            .send(&json!({"type":"heartbeat","request_id":2}))
+            .await
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotConnected
+    );
+    assert!(tokio::time::timeout(wait, hello(&manager))
+        .await
+        .unwrap()
+        .is_err());
+    manager.stop_rio().unwrap();
+
+    let executable =
+        super::ProcessManager::foreground_executable_beside(&std::env::current_exe().unwrap());
+    let mut direct = Command::new(executable);
+    direct
+        .args(["-provider", "grok", "-dcs"])
+        .env("KIKI_DATA_DIR", profile)
+        .env("CORE_WS_URL", format!("ws://{address}"))
+        .env("CORE_HTTP_URL", format!("http://{address}"))
+        .env("KIKI_IPC_TOKEN", "synthetic-core-token")
+        .env_remove("KIKI_RIO_DCS_PROFILE_OPTIONS")
+        .env_remove("KIKI_RIO_OWNED_DCS");
+    manager
+        .start_foreground_locked(direct, Some(RioProvider::Grok))
+        .unwrap();
+    tokio::time::timeout(wait, hello(&manager))
+        .await
+        .unwrap()
+        .unwrap();
+    manager.stop_rio().unwrap();
 }

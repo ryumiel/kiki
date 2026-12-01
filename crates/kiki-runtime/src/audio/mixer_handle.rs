@@ -20,11 +20,11 @@ struct Record {
     owner: Owner,
     table: Arc<OwnerTable>,
     produced: bool,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     drops_at_begin: u64,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     finished_source_samples: Option<u64>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     playback_epoch: Option<u64>,
 }
 struct State {
@@ -56,12 +56,12 @@ impl MixerHandle {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn estimated_sink(self: &Arc<Self>) -> Arc<dyn AudioPlaybackSink> {
         Arc::new(EstimatedMixerSink(self.clone()))
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn take_estimated_completion(&self, id: u64, route: u64) -> Option<u64> {
         let mut state = self.state.lock();
         let current = state.writer.owner_table();
@@ -94,7 +94,7 @@ impl MixerHandle {
             return false;
         };
         let old_table = old_writer.owner_table();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         old_table.revoke_route();
         for record in state.records.values() {
             if Arc::ptr_eq(&record.table, &old_table) {
@@ -104,7 +104,10 @@ impl MixerHandle {
         true
     }
 
-    fn begin_owner(&self, #[cfg(windows)] estimated: bool) -> Result<u64, PlaybackError> {
+    fn begin_owner(
+        &self,
+        #[cfg(any(windows, target_os = "macos"))] estimated: bool,
+    ) -> Result<u64, PlaybackError> {
         let mut state = self.state.lock();
         let table = state.writer.owner_table();
         let slot = (0..OWNER_CAPACITY)
@@ -121,17 +124,17 @@ impl MixerHandle {
             })
             .map_err(|_| PlaybackError::EpochExhausted)?;
         let owner = Owner { slot, epoch };
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if estimated {
             state.writer.begin_estimated(owner)?;
         } else {
             state.writer.begin(owner)?;
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         state.writer.begin(owner)?;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let drops_at_begin = state.writer.drops.load(Ordering::Relaxed);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let playback_epoch = estimated.then(|| table.eligible_playback_epoch()).flatten();
         state.records.insert(
             epoch,
@@ -139,11 +142,11 @@ impl MixerHandle {
                 owner,
                 table,
                 produced: false,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 drops_at_begin,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 finished_source_samples: None,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 playback_epoch,
             },
         );
@@ -194,7 +197,7 @@ impl AudioPlaybackSink for MixerHandle {
     }
     fn begin(&self) -> Result<u64, PlaybackError> {
         self.begin_owner(
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             false,
         )
     }
@@ -228,7 +231,7 @@ impl AudioPlaybackSink for MixerHandle {
             return Err(PlaybackError::OwnerNotOpen { owner: id });
         }
         state.writer.finish()?;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let completed = (
             state.writer.drops.load(Ordering::Relaxed),
             state.writer.estimated_source_samples(),
@@ -238,7 +241,7 @@ impl AudioPlaybackSink for MixerHandle {
             .get_mut(&id)
             .expect("record retained while locked");
         record.produced = true;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if completed.0 == record.drops_at_begin {
             record.finished_source_samples = completed.1;
         }
@@ -247,7 +250,7 @@ impl AudioPlaybackSink for MixerHandle {
     fn abort(&self, id: u64, why: AudioAbortReason) {
         let mut state = self.state.lock();
         if let Some(record) = state.records.get_mut(&id) {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 record.finished_source_samples = None;
             }
@@ -312,10 +315,10 @@ impl AudioPlaybackSink for MixerHandle {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 struct EstimatedMixerSink(Arc<MixerHandle>);
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl AudioPlaybackSink for EstimatedMixerSink {
     fn route(&self) -> Option<AudioRoute> {
         let table = self.0.state.lock().writer.owner_table();

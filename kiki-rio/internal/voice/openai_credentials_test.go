@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +26,40 @@ func TestPersonalSourceDecoding(t *testing.T) {
 		if got, err := decodePersonalSource([]byte(raw)); err == nil || got != "" {
 			t.Fatal("invalid synthetic source accepted")
 		}
+	}
+}
+
+func TestPersonalSourceSeparatesConfirmedAuthFromTransientFailure(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, path string
+		read       sourceReader
+		want       error
+	}{
+		{"unconfigured", "", nil, errOpenAIAuthRequired},
+		{"malformed", "synthetic", func(context.Context, string) (string, error) {
+			return decodePersonalSource([]byte("{}"))
+		}, errOpenAIAuthRequired},
+		{"ambiguous reader error", "synthetic", func(context.Context, string) (string, error) {
+			return "", errPersonalSource
+		}, errPersonalSource},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := personalSource{read: tc.read, slot: make(chan struct{}, 1)}
+			if _, err := source.load(ctx, tc.path); !errors.Is(err, tc.want) {
+				t.Fatalf("unexpected source classification: %v", err)
+			}
+		})
+	}
+	occupied := personalSource{slot: make(chan struct{}, 1)}
+	occupied.slot <- struct{}{}
+	if _, err := occupied.load(ctx, "synthetic"); !errors.Is(err, errPersonalSource) {
+		t.Fatalf("busy source was classified as a credential error: %v", err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := occupied.load(cancelled, ""); !errors.Is(err, errPersonalSource) {
+		t.Fatalf("cancelled source was classified as a credential error: %v", err)
 	}
 }
 

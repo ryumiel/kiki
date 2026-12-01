@@ -67,10 +67,8 @@ mod tests {
         let saved = br#"{"audio":{"output_volume":0.4},"ptt":{"binding":"fixture"}}"#;
         std::fs::write(&settings, saved).unwrap();
 
-        assert_eq!(
-            RioPreferences::read(&owner).unwrap().provider,
-            RioProvider::Grok
-        );
+        let inherited = RioPreferences::read(&other_owner).unwrap();
+        assert_eq!(RioPreferences::read(&owner).unwrap(), inherited);
         let synthetic_path = root.join("fixture auth.json");
         for provider in [RioProvider::OpenAi, RioProvider::Grok] {
             let preferences = RioPreferences {
@@ -80,11 +78,52 @@ mod tests {
             preferences.save(&owner).unwrap();
             assert_eq!(RioPreferences::read(&owner).unwrap(), preferences);
         }
-        assert_eq!(
-            RioPreferences::read(&other_owner).unwrap(),
-            RioPreferences::default().with_default_auth_path()
-        );
+        assert_eq!(RioPreferences::read(&other_owner).unwrap(), inherited);
         assert_eq!(std::fs::read(settings).unwrap(), saved);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_legacy_openai_environment_reaches_the_owned_command() {
+        const FIXTURE: &str = "KIKI_TEST_LEGACY_OPENAI_PREFERENCES";
+        const AUTH: &str = "/private/fixture/absent-auth.json";
+        if std::env::var_os(FIXTURE).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "supervisor::process::rio_voice::tests::macos_legacy_openai_environment_reaches_the_owned_command",
+                    "--test-threads=1",
+                ])
+                .env(FIXTURE, "1")
+                .env("RIO_PROVIDER", "openai")
+                .env("RIO_CODEX_AUTH_PATH", AUTH)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
+
+        use crate::supervisor::process::owned_rio;
+        let (_profile, root, owner) = profile();
+        assert!(owner.read_rio_preferences().unwrap().is_none());
+        let restored = RioPreferences::read(&owner).unwrap();
+        let command = owned_rio::dcs_command(
+            &root.join("fixture-go-rio"),
+            &restored,
+            None,
+            Some("fixture-ipc-token"),
+        )
+        .unwrap();
+        let args = command.get_args().collect::<Vec<_>>();
+        assert!(args.windows(2).any(|pair| pair == ["-provider", "openai"]));
+        assert!(command.get_envs().any(|(key, value)| {
+            key == "RIO_CODEX_AUTH_PATH" && value == Some(std::ffi::OsStr::new(AUTH))
+        }));
+        assert!(owner.read_rio_preferences().unwrap().is_none());
     }
 
     #[test]
@@ -103,31 +142,40 @@ mod tests {
         let second = launch(&mut command, RioProvider::OpenAi);
         let third = launch(&mut command, RioProvider::Grok);
 
-        let first_ready = format!("KIKI_RIO_VOICE {} grok ready", first.status().launch);
+        let first_ready = format!(
+            "KIKI_RIO_VOICE {} grok ready",
+            first.status().unwrap().launch
+        );
         assert!(!third.receive("ordinary logging"));
         assert!(first.receive(&first_ready));
-        assert_eq!(first.status().state, RioVoiceState::Ready);
+        assert_eq!(first.status().unwrap().state, RioVoiceState::Ready);
         assert!(third.receive(&first_ready));
         assert!(second.receive(&format!(
             "KIKI_RIO_VOICE {} grok ready",
-            second.status().launch
+            second.status().unwrap().launch
         )));
-        assert_eq!(third.status().state, RioVoiceState::Starting);
-        assert_eq!(second.status().state, RioVoiceState::Starting);
+        assert_eq!(third.status().unwrap().state, RioVoiceState::Starting);
+        assert_eq!(second.status().unwrap().state, RioVoiceState::Starting);
         assert!(second.receive(&format!(
             "KIKI_RIO_VOICE {} openai openai_auth_required",
-            second.status().launch
+            second.status().unwrap().launch
         )));
-        assert_eq!(second.status().state, RioVoiceState::OpenAiAuthRequired);
+        assert_eq!(
+            second.status().unwrap().state,
+            RioVoiceState::OpenAiAuthRequired
+        );
         assert_eq!(
             serde_json::to_value(second.status()).unwrap()["state"],
             "openai_auth_required"
         );
         assert!(third.receive(&format!(
             "KIKI_RIO_VOICE {} grok waiting_for_audio",
-            third.status().launch
+            third.status().unwrap().launch
         )));
-        assert_eq!(third.status().state, RioVoiceState::WaitingForAudio);
+        assert_eq!(
+            third.status().unwrap().state,
+            RioVoiceState::WaitingForAudio
+        );
     }
 }
 
@@ -147,7 +195,12 @@ pub(super) trait RioPreferencesExt: Sized {
 impl RioPreferencesExt for RioPreferences {
     fn with_default_auth_path(mut self) -> Self {
         if self.openai_auth_path.is_none() {
-            self.openai_auth_path = std::env::var_os("USERPROFILE")
+            let home_variable = if cfg!(target_os = "macos") {
+                "HOME"
+            } else {
+                "USERPROFILE"
+            };
+            self.openai_auth_path = std::env::var_os(home_variable)
                 .map(PathBuf::from)
                 .filter(|home| home.is_absolute())
                 .map(|home| home.join(".codex").join("auth.json"));
@@ -156,18 +209,19 @@ impl RioPreferencesExt for RioPreferences {
     }
 
     fn read(owner: &ConfigurationOwner) -> Result<Self, ProcessError> {
-        let bytes = owner
+        let stored = owner
             .read_rio_preferences()
-            .map_err(|_| ProcessError::RioPreferencesUnavailable)?;
-        bytes
-            .map_or_else(
-                || Ok(Self::default()),
-                |bytes| {
-                    serde_json::from_slice(&bytes)
-                        .map_err(|_| ProcessError::RioPreferencesUnavailable)
-                },
-            )
-            .map(Self::with_default_auth_path)
+            .map_err(|_| ProcessError::RioPreferencesUnavailable)?
+            .map(|bytes| {
+                serde_json::from_slice::<Self>(&bytes)
+                    .map_err(|_| ProcessError::RioPreferencesUnavailable)
+            })
+            .transpose()?;
+        #[cfg(target_os = "macos")]
+        let preferences = macos_preferences(stored, std::env::var_os::<&str>);
+        #[cfg(not(target_os = "macos"))]
+        let preferences = stored.unwrap_or_default();
+        Ok(preferences.with_default_auth_path())
     }
 
     fn save(&self, owner: &ConfigurationOwner) -> Result<(), ProcessError> {
@@ -186,11 +240,64 @@ impl RioPreferencesExt for RioPreferences {
     }
 }
 
+struct VoiceLaunchSnapshot {
+    launch: String,
+    provider: RioProvider,
+    state: Option<RioVoiceState>,
+}
+
+#[cfg(target_os = "macos")]
+fn macos_preferences(
+    stored: Option<RioPreferences>,
+    mut lookup: impl FnMut(&'static str) -> Option<std::ffi::OsString>,
+) -> RioPreferences {
+    stored.unwrap_or_else(|| {
+        if lookup("RIO_PROVIDER").as_deref() == Some(std::ffi::OsStr::new("openai")) {
+            RioPreferences {
+                provider: RioProvider::OpenAi,
+                openai_auth_path: lookup("RIO_CODEX_AUTH_PATH").map(PathBuf::from),
+            }
+        } else {
+            RioPreferences::default()
+        }
+    })
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn macos_saved_preferences_override_legacy_openai_environment() {
+    let read = |key| match key {
+        "RIO_PROVIDER" => Some("openai".into()),
+        "RIO_CODEX_AUTH_PATH" => Some("/private/fixture/auth.json".into()),
+        _ => panic!("unexpected Rio environment lookup"),
+    };
+    let effective = macos_preferences(None, read);
+    assert_eq!(effective.provider, RioProvider::OpenAi);
+    assert_eq!(
+        effective.openai_auth_path.as_deref(),
+        Some(std::path::Path::new("/private/fixture/auth.json"))
+    );
+    let saved = RioPreferences::default();
+    assert_eq!(
+        macos_preferences(Some(saved.clone()), |_| panic!(
+            "saved preferences are authoritative"
+        )),
+        saved
+    );
+    assert_eq!(
+        macos_preferences(None, |key| {
+            assert_eq!(key, "RIO_PROVIDER");
+            None
+        }),
+        RioPreferences::default()
+    );
+}
+
 /// The status cell lives with exactly one owned child. Its stream reader can
 /// drain after stop without touching the replacement child's state.
 #[derive(Clone)]
 pub(super) struct RioVoiceLaunch(
-    Arc<Mutex<RioVoiceStatus>>,
+    Arc<Mutex<VoiceLaunchSnapshot>>,
     #[cfg(test)] Arc<tokio::sync::Notify>,
 );
 
@@ -213,18 +320,38 @@ impl RioVoiceLaunch {
 
     pub(super) fn new(launch: String, provider: RioProvider) -> Self {
         Self(
-            Arc::new(Mutex::new(RioVoiceStatus {
+            Arc::new(Mutex::new(VoiceLaunchSnapshot {
                 launch,
                 provider,
-                state: RioVoiceState::Starting,
+                state: Some(RioVoiceState::Starting),
             })),
             #[cfg(test)]
             Arc::new(tokio::sync::Notify::new()),
         )
     }
 
-    pub(super) fn status(&self) -> RioVoiceStatus {
-        self.0.lock().expect("Rio voice status lock").clone()
+    pub(super) fn status(&self) -> Option<RioVoiceStatus> {
+        let status = self.0.lock().expect("Rio voice status lock");
+        let state = status.state?;
+        Some(RioVoiceStatus {
+            launch: status.launch.clone(),
+            provider: status.provider,
+            state,
+        })
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(super) fn publish(&self, update: super::VoiceStatusUpdate) {
+        use super::VoiceStatusUpdate;
+        let mut status = self.0.lock().expect("Rio voice status lock");
+        match update {
+            VoiceStatusUpdate::Clear => status.state = None,
+            VoiceStatusUpdate::ClearReady if status.state == Some(RioVoiceState::Ready) => {
+                status.state = None;
+            }
+            VoiceStatusUpdate::ClearReady => {}
+            VoiceStatusUpdate::Report(state) => status.state = Some(state),
+        }
     }
 
     #[cfg(test)]
@@ -233,7 +360,7 @@ impl RioVoiceLaunch {
     }
 
     pub(super) fn stream_closed(&self) {
-        self.0.lock().expect("Rio voice status lock").state = RioVoiceState::ProcessExited;
+        self.0.lock().expect("Rio voice status lock").state = Some(RioVoiceState::ProcessExited);
         #[cfg(test)]
         self.1.notify_one();
     }
@@ -251,7 +378,7 @@ impl RioVoiceLaunch {
         };
         let mut status = self.0.lock().expect("Rio voice status lock");
         if launch == status.launch && provider == provider_name(status.provider) {
-            status.state = match state {
+            status.state = Some(match state {
                 "starting" => RioVoiceState::Starting,
                 "waiting_for_audio" => RioVoiceState::WaitingForAudio,
                 "ready" => RioVoiceState::Ready,
@@ -263,7 +390,7 @@ impl RioVoiceLaunch {
                 }
                 "provider_unavailable" => RioVoiceState::ProviderUnavailable,
                 _ => return true,
-            };
+            });
             #[cfg(test)]
             self.1.notify_one();
         }

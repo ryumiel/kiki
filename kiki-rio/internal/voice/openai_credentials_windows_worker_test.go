@@ -23,12 +23,12 @@ import (
 func windowsFixtureScript(t *testing.T) string {
 	t.Helper()
 	const open = "  $path = $env:KIKI_RIO_AUTH_FILE\n"
-	const close = "} catch {\n  exit 1\n}\n"
+	const close = "\n} catch {\n  if ($inspectingSource) {"
 	compile, inspect, found := strings.Cut(inspectWindowsPersonalSource, open)
-	if !found || !strings.HasSuffix(inspect, close) || strings.Count(compile, "  Add-Type -TypeDefinition") != 1 {
+	if !found || strings.Count(inspect, close) != 1 || strings.Count(compile, "  Add-Type -TypeDefinition") != 1 {
 		t.Fatal("production inspection boundaries changed")
 	}
-	inspect = strings.TrimSuffix(inspect, close)
+	inspect, _, _ = strings.Cut(inspect, close)
 	compile = strings.Replace(compile, "  Add-Type -TypeDefinition", "  [Console]::WriteLine('compiling')\n  Add-Type -TypeDefinition", 1)
 	const stream = "$stream = [IO.FileStream]::new($handle, [IO.FileAccess]::Read)"
 	const hold = `

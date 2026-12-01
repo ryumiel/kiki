@@ -611,7 +611,7 @@ impl CoreRuntime {
             .map(|fence| fence.lock().expect("context dispatch fence"));
         let requires_binding = request.context_id == "rio-context-v1"
             || audience == Some(kiki_core::routing::CommAudience::OwnFlight);
-        #[cfg(all(windows, feature = "audio-hardware"))]
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
         let stale_radio = PTT_COMMITTED_RADIO
             .try_with(|radio| {
                 admission.as_ref().is_none_or(|fence| {
@@ -620,7 +620,7 @@ impl CoreRuntime {
                 })
             })
             .unwrap_or(false);
-        #[cfg(not(all(windows, feature = "audio-hardware")))]
+        #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
         let stale_radio = false;
         if stale_radio
             || (requires_binding && request.expected_context.is_none())
@@ -939,9 +939,9 @@ impl CoreRuntime {
             None => cmd,
         };
         let try_send = || self.command_tx.try_send(cmd);
-        #[cfg(all(windows, feature = "audio-hardware"))]
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
         let radio = PTT_COMMITTED_RADIO.try_with(Clone::clone).ok();
-        #[cfg(not(all(windows, feature = "audio-hardware")))]
+        #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
         let radio: Option<kiki_api::world_model::CommittedRadioContext> = None;
         let admission = self
             .context_fence
@@ -1771,7 +1771,7 @@ impl ApiRuntime for CoreRuntime {
 tokio::task_local! {
     pub(crate) static PTT_FLIGHT_BINDING: kiki_core::mission_context::Binding;
 }
-#[cfg(all(windows, feature = "audio-hardware"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 tokio::task_local! {
     pub(crate) static PTT_COMMITTED_RADIO: kiki_api::world_model::CommittedRadioContext;
 }
@@ -1784,7 +1784,7 @@ impl kiki_speech::dispatch::IntentExecutor for CoreRuntime {
         audience: Option<kiki_core::routing::CommAudience>,
     ) -> kiki_core::contracts::ToolResponse {
         let mut request = request;
-        #[cfg(all(windows, feature = "audio-hardware"))]
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
         if let Ok(binding) = PTT_COMMITTED_RADIO.try_with(|radio| radio.binding().cloned()) {
             request.expected_context = binding;
         }
@@ -2879,5 +2879,8 @@ mod tests {
     }
 }
 
-#[cfg(any(test, all(windows, feature = "audio-hardware")))]
+#[cfg(any(
+    test,
+    all(any(windows, target_os = "macos"), feature = "audio-hardware")
+))]
 pub(crate) mod rio_v3_attachment;

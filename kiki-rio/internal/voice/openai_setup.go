@@ -39,15 +39,15 @@ var errPersonalSetup = errors.New("openai personal setup failed")
 // ServeOpenAI reads the selected source only for a new operation that the
 // common standalone service owner admits.
 func ServeOpenAI(ctx context.Context, ln net.Listener, authPath string) error {
-	return serveOpenAI(ctx, ln, authPath, nil, nil)
+	return serveOpenAI(ctx, ln, authPath, nil, nil, false)
 }
 
 // ServeDCSOpenAI serves the explicitly configured DCS mode on the same provider.
-func ServeDCSOpenAI(ctx context.Context, ln net.Listener, authPath string, route *DCSRoute) error {
+func ServeDCSOpenAI(ctx context.Context, ln net.Listener, authPath string, route *DCSRoute, credentialDiagnostics bool) error {
 	if route == nil {
 		return errors.New("missing DCS route")
 	}
-	return serveOpenAI(ctx, ln, authPath, route, nil)
+	return serveOpenAI(ctx, ln, authPath, route, nil, credentialDiagnostics)
 }
 
 // CheckOpenAICredential checks the private source locally without contacting OpenAI.
@@ -62,14 +62,16 @@ func CheckOpenAICredential(ctx context.Context, authPath string) error {
 }
 
 func ServeManagedOpenAI(ctx context.Context, ln net.Listener, authPath string, lifecycle Lifecycle) error {
-	return serveOpenAI(ctx, ln, authPath, nil, &lifecycle)
+	return serveOpenAI(ctx, ln, authPath, nil, &lifecycle, false)
 }
 
-func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, route *DCSRoute, lifecycle *Lifecycle) error {
+func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, route *DCSRoute, lifecycle *Lifecycle, credentialDiagnostics bool) error {
 	transport := personalHTTPTransport()
 	defer transport.CloseIdleConnections()
 	setup := newPersonalSetup(authPath, readPlatformPersonalSource, transport, time.Now)
-	return serveVoice(ctx, ln, setup.serviceConfig(route, lifecycle))
+	config := setup.serviceConfig(route, lifecycle)
+	config.credentialDiagnostics = credentialDiagnostics
+	return serveVoice(ctx, ln, config)
 }
 
 func (s personalSetup) serviceConfig(route *DCSRoute, lifecycle *Lifecycle) serviceConfig {
@@ -318,6 +320,9 @@ func configurePersonalSession(ctx context.Context, conn *websocket.Conn, expecte
 func (s personalSetup) connect(ctx context.Context, prompts object) (*websocket.Conn, error) {
 	access, err := s.source.load(ctx, s.authPath)
 	if err != nil {
+		if errors.Is(err, errOpenAIAuthRequired) {
+			return nil, errOpenAIAuthRequired
+		}
 		return nil, errPersonalSetup
 	}
 	credential, err := s.mint(ctx, access)

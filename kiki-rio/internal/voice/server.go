@@ -35,6 +35,7 @@ type serviceConfig struct {
 	// Only a transport with independently verified client identity may
 	// grant action authority. The standalone TCP listener supplies none.
 	authorizeDCSActions      func(net.Conn) bool
+	credentialDiagnostics    bool
 	mode                     string
 	truncateAnyPart          bool
 	respondsOnCommit         bool
@@ -769,7 +770,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				s.end()
 				s.setupStatus(op, s.current, "not_ready", "training_voice_unavailable")
 			} else {
-				s.setupFailed(s.operation)
+				s.setupFailed(s.operation, nil)
 			}
 		case <-expired:
 			if s.generation != nil && s.generation.role {
@@ -1636,7 +1637,7 @@ func (s *voiceService) setupFinished(e setupResult) {
 
 	if e.err != nil || e.provider == nil || setupExpiredAt(op.setupCtx, time.Now()) {
 		op.provider = e.provider
-		s.setupFailed(op)
+		s.setupFailed(op, e.err)
 		return
 	}
 	op.stopSetup()
@@ -1662,9 +1663,27 @@ func setupExpiredAt(ctx context.Context, now time.Time) bool {
 	return ctx.Err() != nil || (bounded && !now.Before(deadline))
 }
 
-func (s *voiceService) setupFailed(op *voiceOperation) {
+func (s *voiceService) setupFailed(op *voiceOperation, cause error) {
 	p := s.current
+	reason := ""
+	if s.config.credentialDiagnostics && s.config.mode == "dcs" && s.config.dcs != nil && s.config.lifecycle == nil &&
+		p != nil && p == op.origin && p.hello && !setupExpiredAt(op.setupCtx, time.Now()) {
+		switch {
+		case errors.Is(cause, errOpenAIAuthRequired):
+			reason = "openai_auth_required"
+		case errors.Is(cause, errGrokKeyRequired):
+			reason = "grok_key_required"
+		}
+	}
 	s.end()
+	if reason != "" {
+		// This diagnosis belongs only to the Start reply. The session is still
+		// idle, so no status broadcast or replacement attachment inherits it.
+		if err := p.reply(op.start, "not_ready", reason); err != nil {
+			s.detach(p)
+		}
+		return
+	}
 	s.setupStatus(op, p, "not_ready", "provider_unavailable")
 }
 

@@ -3,10 +3,15 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -235,6 +240,119 @@ func TestCommandConfiguredDCSKeepsItsVoiceMode(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			testCommandConfiguredDCSMode(t, provider)
 		})
+	}
+}
+
+func TestCredentialDiagnosticsRequireMarkedForegroundDCS(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("KIKI_DATA_DIR", root)
+	core := httptest.NewServer(http.NotFoundHandler())
+	defer core.Close()
+	type fixture struct {
+		name, provider, marker, authPath, reason string
+		dcs                                      bool
+	}
+	cases := []fixture{
+		{"owned openai missing path", "openai", "1", "", "openai_auth_required", true},
+		{"owned grok missing key", "grok", "1", "", "grok_key_required", true},
+		{"external DCS", "openai", "", "", "provider_unavailable", true},
+		{"noncanonical marker", "grok", "true", "", "provider_unavailable", true},
+		{"marked General", "openai", "1", "", "provider_unavailable", false},
+	}
+	if runtime.GOOS == "windows" {
+		cases = append(cases, fixture{"owned openai missing file", "openai", "1", filepath.Join(root, "absent.json"), "openai_auth_required", true})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"-provider", tc.provider}
+			if tc.dcs {
+				args = append(args, "-dcs")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			output := make(launchAnnouncement, 1)
+			done := make(chan error, 1)
+			go func() {
+				done <- runTest(ctx, args, output, io.Discard, func(key string) string {
+					if !tc.dcs && key == "KIKI_RIO_OWNED_DCS" {
+						t.Error("General looked up owned DCS diagnostics")
+					}
+					return map[string]string{
+						"KIKI_RIO_OWNED_DCS":  tc.marker,
+						"RIO_CODEX_AUTH_PATH": tc.authPath,
+						"CORE_WS_URL":         "ws" + strings.TrimPrefix(core.URL, "http"),
+						"CORE_HTTP_URL":       core.URL,
+						"KIKI_IPC_TOKEN":      "synthetic-core-token",
+					}[key]
+				}, voice.ServeOpenAI, voice.ServeGrok)
+			}()
+			conn, err := net.DialTimeout("tcp", launchAddress(t, ctx, output), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if deadline, ok := ctx.Deadline(); ok {
+				conn.SetDeadline(deadline)
+			}
+			decoder := json.NewDecoder(conn)
+			send := func(request string) {
+				t.Helper()
+				if _, err := fmt.Fprintln(conn, request); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := func(kind string, request float64) map[string]any {
+				t.Helper()
+				for {
+					var message map[string]any
+					if err := decoder.Decode(&message); err != nil {
+						t.Fatal(err)
+					}
+					if message["type"] == kind && message["request_id"] == request {
+						return message
+					}
+				}
+			}
+			send(`{"type":"hello","request_id":1,"version":3}`)
+			if hello := read("hello_reply", 1); hello["result"] != "ok" {
+				t.Fatalf("hello: %#v", hello)
+			}
+			send(`{"type":"media_ready","request_id":2,"ready":true}`)
+			if media := read("reply", 2); media["result"] != "ok" {
+				t.Fatalf("media: %#v", media)
+			}
+			send(`{"type":"start","request_id":3}`)
+			reply := read("reply", 3)
+			if reply["result"] != "not_ready" || reply["reason"] != tc.reason || reply["operation_id"] != nil {
+				t.Fatalf("Start reply: %#v", reply)
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("synthetic DCS service did not retire")
+			}
+		})
+	}
+}
+
+func TestManagedLaunchDoesNotReadOwnedDCSDiagnostics(t *testing.T) {
+	if err := run(context.Background(), []string{"start", "-provider", "openai"}, nil, io.Discard, io.Discard,
+		func(key string) string {
+			if key == "KIKI_RIO_OWNED_DCS" {
+				t.Error("managed launch read owned DCS diagnostics")
+			}
+			return "1"
+		}, nil, nil, func(_ context.Context, config lifecycle.Config, command string, _ func(string)) error {
+			if command != "start" || config.Provider != "openai" {
+				t.Fatalf("managed launch: %v %s", config, command)
+			}
+			return nil
+		}); err != nil {
+		t.Fatal(err)
 	}
 }
 

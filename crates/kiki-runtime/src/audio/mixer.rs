@@ -33,7 +33,7 @@ const RIO_SINC_LENGTH: usize = 256;
 const FAULT_CAPACITY: usize = 8;
 type TimedOutput = Box<dyn FnMut(&mut [f32], Option<cpal::OutputStreamTimestamp>) + Send>;
 
-#[cfg(all(windows, test))]
+#[cfg(all(any(windows, target_os = "macos"), test))]
 pub(crate) struct TimedTestOutput {
     pub(crate) samples: TimedOutput,
     pub(crate) fault: Box<dyn FnMut(cpal::StreamError) + Send>,
@@ -115,7 +115,7 @@ pub enum AudioLane {
 enum RioEntry {
     Sample(Owner, f32),
     End(Owner),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     EstimatedEnd(Owner),
     Marker(Owner, u32),
 }
@@ -124,7 +124,7 @@ impl RioEntry {
     fn owner(self) -> Owner {
         match self {
             Self::Sample(owner, _) | Self::End(owner) | Self::Marker(owner, _) => owner,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Self::EstimatedEnd(owner) => owner,
         }
     }
@@ -265,7 +265,7 @@ impl CheckpointMaturity {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[derive(Clone, Copy)]
 struct EstimatedOwner {
     owner: Owner,
@@ -275,14 +275,14 @@ struct EstimatedOwner {
     invalid: bool,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 struct EstimatedPlayback {
     owners: [Option<EstimatedOwner>; super::owner::OWNER_CAPACITY],
     previous: Option<cpal::StreamInstant>,
     timestamp: Option<cpal::OutputStreamTimestamp>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl EstimatedPlayback {
     fn new() -> Self {
         Self {
@@ -390,7 +390,7 @@ fn select_rio_sample(
                 owners.drain(owner);
                 end(owner, false);
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             RioEntry::EstimatedEnd(owner) => {
                 let drained = owners.drain(owner);
                 end(owner, drained);
@@ -440,7 +440,7 @@ pub struct RioWriteState {
     target: RioWriteTarget,
     owners: Arc<OwnerTable>,
     current: Option<Owner>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     estimated: Option<EstimatedWrite>,
     produced: bool,
     checkpoint_candidate: bool,
@@ -461,21 +461,21 @@ pub struct RioWriteState {
     finalization_error: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[derive(Default)]
 struct EstimatedWrite {
     source_frames: usize,
     phase: ResamplePhase,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[derive(Clone, Copy)]
 struct ResamplePhase {
     index: f64,
     block_start: usize,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl Default for ResamplePhase {
     fn default() -> Self {
         Self {
@@ -485,7 +485,7 @@ impl Default for ResamplePhase {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl ResamplePhase {
     fn record_block(&mut self, frames: usize, block: usize, step: f64) {
         // Mirror the fixed-rate SincFixedIn index from the pinned Rubato version.
@@ -506,12 +506,12 @@ impl ResamplePhase {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn resampler_step(rate: u32) -> f64 {
     1.0 / (f64::from(rate) / f64::from(DEFAULT_SOURCE_RATE))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn flush_estimated_tail(
     resampler: &mut SincFixedIn<f64>,
     write: &EstimatedWrite,
@@ -580,7 +580,7 @@ impl RioWriteState {
         }
         self.owners.assign(owner);
         self.current = Some(owner);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             self.estimated = None;
         }
@@ -592,14 +592,14 @@ impl RioWriteState {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(super) fn begin_estimated(&mut self, owner: Owner) -> Result<(), PlaybackError> {
         self.begin(owner)?;
         self.estimated = Some(EstimatedWrite::default());
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(super) fn estimated_source_samples(&self) -> Option<u64> {
         self.estimated
             .as_ref()
@@ -646,7 +646,7 @@ impl RioWriteState {
         if self.current.is_none() {
             return Err("no owned audio writer".into());
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if self.estimated.is_some() && !pcm16.len().is_multiple_of(2) {
             return Err("incomplete PCM sample".into());
         }
@@ -677,7 +677,7 @@ impl RioWriteState {
                     .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })?;
                 processed += chunk_size;
                 if let Some(channel) = resampled.first() {
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     if let Some(write) = &mut self.estimated {
                         write.phase.record_block(
                             channel.len(),
@@ -697,7 +697,7 @@ impl RioWriteState {
             self.push_f32(&f32_samples);
             self.account_checkpoint(f32_samples.len(), f32_samples.len());
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(write) = &mut self.estimated {
             write.source_frames = write
                 .source_frames
@@ -720,7 +720,7 @@ impl RioWriteState {
         let final_real = self.leftover.len();
         let final_samples = if let Some(resampler) = self.resampler.as_mut() {
             let mut result = Vec::new();
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if let Some(write) = self.estimated.as_ref() {
                 result = flush_estimated_tail(
                     resampler,
@@ -755,7 +755,7 @@ impl RioWriteState {
         }
         if let Some(owner) = self.current.take() {
             let end = RioEntry::End(owner);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let end = if self.estimated.is_some() {
                 RioEntry::EstimatedEnd(owner)
             } else {
@@ -929,7 +929,7 @@ impl RioWriteState {
 // ── AudioMixer ──────────────────────────────────────────────────────
 
 pub struct AudioMixer {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     route: Arc<OwnerTable>,
     #[cfg(windows)]
     sample_feed: Arc<super::sample::SampleFeed>,
@@ -1028,7 +1028,7 @@ impl AudioMixer {
     }
 
     pub(crate) fn take_stop(&mut self) -> MixerStop {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         self.route.revoke_route();
         #[cfg(windows)]
         self.sample_feed.retire();
@@ -1260,7 +1260,7 @@ impl AudioMixer {
 
         let (mut fault_writer, faults) = fault_mailbox(FAULT_CAPACITY);
         let mut mixer = Self {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             route: parts.owners.clone(),
             #[cfg(windows)]
             sample_feed: parts.sample_feed.clone(),
@@ -1295,7 +1295,7 @@ impl AudioMixer {
                 diagnostics: parts.diagnostics.clone(),
                 owners: parts.owners.clone(),
                 current: None,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 estimated: None,
                 produced: false,
                 #[cfg(windows)]
@@ -1328,7 +1328,7 @@ impl AudioMixer {
             let sample_faults = parts.sample_feed.clone();
             let mut rio_consumer = parts.rio_consumer;
             let cb_owners = parts.owners.clone();
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let fault_route = parts.owners.clone();
             let lane_volumes: [Arc<AtomicU32>; 3] =
                 std::array::from_fn(|idx| mixer.lanes[idx].volume.clone());
@@ -1340,7 +1340,7 @@ impl AudioMixer {
             #[cfg(windows)]
             let mut maturity =
                 profile.map_or_else(CheckpointMaturity::new, CheckpointMaturity::candidate);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let mut estimated = EstimatedPlayback::new();
             #[cfg(all(not(windows), test))]
             let mut maturity = CheckpointMaturity::new();
@@ -1351,7 +1351,7 @@ impl AudioMixer {
             let desktop_gate = admission.and_then(AudioAdmission::desktop_callback_gate);
             let output_stream = build(
                 Box::new(move |data: &mut [f32], timestamp| {
-                    #[cfg(not(windows))]
+                    #[cfg(not(any(windows, target_os = "macos")))]
                     let _ = timestamp;
                     #[cfg(windows)]
                     sample_callback.begin();
@@ -1361,17 +1361,16 @@ impl AudioMixer {
                             .is_some_and(|gate| !gate.load(Ordering::Acquire))
                     {
                         data.fill(0.0);
+                        #[cfg(any(windows, target_os = "macos"))]
+                        estimated.begin(None, &cb_owners);
                         #[cfg(windows)]
-                        {
-                            estimated.begin(None, &cb_owners);
-                            sample_callback.finish();
-                        }
+                        sample_callback.finish();
                         return;
                     }
                     let now = Instant::now();
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     cb_owners.callback();
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     estimated.begin(timestamp, &cb_owners);
                     let gap_us = previous_callback
                         .map_or(0, |last| now.duration_since(last).as_micros() as u64);
@@ -1390,10 +1389,10 @@ impl AudioMixer {
                     #[cfg(windows)]
                     let mut sample_budget = 2 * (data.len() / channels) + 64;
                     let frames = data.chunks_mut(channels);
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     let frames = frames.enumerate();
                     for frame in frames {
-                        #[cfg(windows)]
+                        #[cfg(any(windows, target_os = "macos"))]
                         let (frame_index, frame) = frame;
                         let mut mixed = 0.0f32;
                         let rio_sample = match select_rio_sample(
@@ -1403,12 +1402,12 @@ impl AudioMixer {
                             #[cfg(any(windows, test))]
                             &mut maturity,
                             |_owner, _completed| {
-                                #[cfg(windows)]
+                                #[cfg(any(windows, target_os = "macos"))]
                                 estimated.end(_owner, _completed);
                             },
                         ) {
                             Some((_owner, sample)) => {
-                                #[cfg(windows)]
+                                #[cfg(any(windows, target_os = "macos"))]
                                 estimated.frame(_owner, frame_index);
                                 rio_consumed += 1;
                                 sample
@@ -1444,7 +1443,7 @@ impl AudioMixer {
                             *ch = mixed;
                         }
                     }
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     estimated.finish(device_sample_rate);
                     #[cfg(windows)]
                     maturity.finish(
@@ -1463,7 +1462,7 @@ impl AudioMixer {
                     sample_callback.finish();
                 }),
                 Box::new(move |err| {
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     fault_route.revoke_route();
                     #[cfg(windows)]
                     sample_faults.fail();
@@ -1483,6 +1482,10 @@ impl AudioMixer {
                 profile.map_or(Duration::from_secs(10), |p| p.max_gap),
                 profile.is_some(),
             );
+            #[cfg(target_os = "macos")]
+            mixer
+                .route
+                .monitor_callbacks(Duration::from_secs(10), false);
             Ok(rio_write_state)
         })();
 
@@ -1495,7 +1498,7 @@ impl AudioMixer {
         }
     }
 
-    #[cfg(all(windows, test))]
+    #[cfg(all(any(windows, target_os = "macos"), test))]
     pub(crate) fn new_with_timed_test_output(rate: u32) -> (Self, RioWriteState, TimedTestOutput) {
         struct TestStream;
         impl NativeStream for TestStream {}
@@ -1503,6 +1506,7 @@ impl AudioMixer {
         let (mixer, writer) = Self::acquire_mixer_profiled(
             rate,
             2,
+            #[cfg(windows)]
             None,
             None,
             &mut false,
@@ -1552,7 +1556,7 @@ impl AudioMixer {
             diagnostics: parts.diagnostics.clone(),
             owners: parts.owners.clone(),
             current: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             estimated: None,
             produced: false,
             checkpoint_candidate: false,
@@ -1573,7 +1577,7 @@ impl AudioMixer {
 
         (
             Self {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 route: parts.owners.clone(),
                 #[cfg(windows)]
                 sample_feed: parts.sample_feed.clone(),
@@ -1653,14 +1657,14 @@ impl AudioMixer {
             1.0
         };
 
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if matches!(lane, AudioLane::Rio) && clamped == 0.0 {
             self.route.set_playback_muted(true);
         }
         self.lane(lane)
             .volume
             .store(clamped.to_bits(), Ordering::Relaxed);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if matches!(lane, AudioLane::Rio) && clamped > 0.0 {
             self.route.set_playback_muted(false);
         }
@@ -2205,7 +2209,7 @@ mod tests {
         assert_eq!(drops[2], (2, thread::current().id()));
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn native_stream_error_revokes_idle_route() {
         use std::sync::Mutex;
@@ -2231,6 +2235,50 @@ mod tests {
         callback.lock().unwrap().as_mut().unwrap()(cpal::StreamError::DeviceNotAvailable);
         assert!(!route.route_healthy());
         assert!(mixer.stop_confirmed());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_playback_completion_waits_for_output_timestamp() {
+        use crate::runtime::AudioTerminal;
+        use cpal::{OutputStreamTimestamp, StreamInstant};
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let (_mixer, writer, mut callbacks) = AudioMixer::new_with_timed_test_output(24_000);
+        let table = writer.owner_table();
+        let route = table.route_id();
+        assert!(!table.route_trusted());
+        let handle = Arc::new(crate::audio::MixerHandle::new(writer));
+        let sink = handle.estimated_sink();
+        let owner = sink.begin().unwrap();
+        sink.write_samples(owner, &pcm16_bytes(&[10_000; 480]))
+            .unwrap();
+        sink.finish(owner).unwrap();
+
+        let mut clock = StreamInstant::new(1, 0);
+        let mut render = |callback: StreamInstant, playback: StreamInstant| {
+            (callbacks.samples)(
+                &mut [0.0; 2048],
+                Some(OutputStreamTimestamp { callback, playback }),
+            );
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while sink.terminal(owner) != Some(AudioTerminal::Drained) {
+            assert!(Instant::now() < deadline, "fixture did not drain");
+            render(clock, clock.add(Duration::from_secs(2)).unwrap());
+            clock = clock.add(Duration::from_millis(30)).unwrap();
+            thread::yield_now();
+        }
+        assert_eq!(handle.take_estimated_completion(owner, route), None);
+        clock = clock.add(Duration::from_secs(3)).unwrap();
+        render(clock, clock);
+        assert_eq!(handle.take_estimated_completion(owner, route), Some(480));
+        assert_eq!(handle.take_estimated_completion(owner, route), None);
+        (callbacks.fault)(cpal::StreamError::DeviceNotAvailable);
+        assert!(!table.estimated_route_healthy());
     }
 
     #[test]
@@ -2550,7 +2598,7 @@ mod tests {
             },
             owners: owners.clone(),
             current: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             estimated: None,
             produced: false,
             checkpoint_candidate: false,
@@ -2688,7 +2736,7 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn lost_mixer_samples_disqualify_an_elapsed_estimate() {
         use crate::runtime::AudioTerminal;
@@ -2713,7 +2761,7 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn resampled_silence_keeps_the_source_dependent_tail() {
         let (_mixer, writer) = AudioMixer::new_test(44_100);
@@ -2725,7 +2773,7 @@ mod tests {
         assert_eq!(sink.pending(), 1_176 + 1);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn missing_timing_revokes_unclaimed_completion() {
         use super::{EstimatedPlayback, Owner, OwnerTable};

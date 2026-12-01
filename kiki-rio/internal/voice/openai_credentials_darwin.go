@@ -17,20 +17,26 @@ func safeDarwinMetadata(ctx context.Context, path string, leaf bool) (os.FileInf
 	}
 	info, err := os.Lstat(path)
 	if err != nil {
+		if os.IsNotExist(err) || os.IsPermission(err) {
+			return nil, errOpenAIAuthRequired
+		}
 		return nil, errPersonalSource
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	uid := uint32(os.Geteuid())
-	if !ok || (stat.Uid != uid && stat.Uid != 0) {
+	if !ok {
 		return nil, errPersonalSource
+	}
+	if stat.Uid != uid && stat.Uid != 0 {
+		return nil, errOpenAIAuthRequired
 	}
 	mode := info.Mode()
 	if leaf {
 		if stat.Uid != uid || !mode.IsRegular() || mode.Perm()&0o077 != 0 {
-			return nil, errPersonalSource
+			return nil, errOpenAIAuthRequired
 		}
 	} else if !mode.IsDir() || (mode.Perm()&0o022 != 0 && !(stat.Uid == 0 && mode&os.ModeSticky != 0)) {
-		return nil, errPersonalSource
+		return nil, errOpenAIAuthRequired
 	}
 	if !darwinSourceACLPrivate(ctx, path, stat) {
 		return nil, errPersonalSource
@@ -53,7 +59,7 @@ func readPlatformPersonalSource(ctx context.Context, path string) (string, error
 
 func readDarwinPersonalSource(ctx context.Context, path string, afterOpen func()) (string, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "\n\r") {
-		return "", errPersonalSource
+		return "", errOpenAIAuthRequired
 	}
 	components := []string{}
 	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
@@ -67,23 +73,29 @@ func readDarwinPersonalSource(ctx context.Context, path string, afterOpen func()
 	for i, dir := range components {
 		info, err := safeDarwinMetadata(ctx, dir, false)
 		if err != nil {
-			return "", errPersonalSource
+			return "", err
 		}
 		before[i] = info
 	}
 	source, err := safeDarwinMetadata(ctx, path, true)
 	if err != nil {
-		return "", errPersonalSource
+		return "", err
 	}
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
+		if os.IsNotExist(err) || os.IsPermission(err) {
+			return "", errOpenAIAuthRequired
+		}
 		return "", errPersonalSource
 	}
 	file := os.NewFile(uintptr(fd), "personal-source")
 	defer file.Close()
 	opened, err := file.Stat()
-	if err != nil || !sameDarwinSource(source, opened, true) || opened.Size() > maxPersonalSourceBytes {
+	if err != nil || !sameDarwinSource(source, opened, true) {
 		return "", errPersonalSource
+	}
+	if opened.Size() > maxPersonalSourceBytes {
+		return "", errOpenAIAuthRequired
 	}
 	if afterOpen != nil {
 		afterOpen()

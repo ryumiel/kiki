@@ -242,20 +242,41 @@ pub(crate) struct DesktopAdapters {
     pub bus: Arc<dyn RuntimeEventBus>,
     #[cfg(all(windows, feature = "audio-hardware"))]
     pub audio: Option<Arc<crate::audio::IntegrationAudio>>,
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub direct_inputs: Option<DirectInputs>,
 }
 
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ForegroundSelection {
+    #[cfg(all(test, windows))]
+    Existing,
+    OnManagedAbsence,
+    Owned,
+}
+
 #[cfg(all(windows, feature = "audio-hardware"))]
+impl ForegroundSelection {
+    fn for_integration(value: Option<&std::ffi::OsStr>) -> Self {
+        if value.is_some_and(|value| value == "v3") {
+            Self::Owned
+        } else {
+            Self::OnManagedAbsence
+        }
+    }
+}
+
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 #[derive(Clone)]
 pub(crate) struct DirectInputs {
+    pub(crate) foreground: ForegroundSelection,
     pub endpoint: Option<std::net::SocketAddr>,
     pub(crate) managed: Option<ManagedRioConnector>,
     #[cfg(test)]
     pub(crate) controls: Option<Arc<crate::ptt::event_loop::DirectTestControls>>,
 }
 
-#[cfg(all(windows, feature = "audio-hardware"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 pub(crate) type ManagedRioConnector = Arc<
     dyn Fn() -> std::pin::Pin<
             Box<
@@ -266,10 +287,28 @@ pub(crate) type ManagedRioConnector = Arc<
         + Sync,
 >;
 
-#[cfg(all(windows, feature = "audio-hardware"))]
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 impl DirectInputs {
+    pub(crate) fn uses_owned_foreground(&self) -> bool {
+        self.foreground == ForegroundSelection::Owned
+    }
+
     pub(crate) fn selected(&self) -> bool {
-        self.managed.is_some() || self.endpoint.is_some()
+        self.uses_owned_foreground() || self.managed.is_some() || self.endpoint.is_some()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn integration_rio_path(
+        &self,
+    ) -> Option<crate::supervisor::process::IntegrationRioPath> {
+        use crate::supervisor::process::IntegrationRioPath;
+        if self.uses_owned_foreground() {
+            Some(IntegrationRioPath::Foreground)
+        } else if self.managed.is_some() {
+            Some(IntegrationRioPath::Managed)
+        } else {
+            None
+        }
     }
 
     pub(crate) fn loopback_endpoint(&self) -> Option<std::net::SocketAddr> {
@@ -278,11 +317,22 @@ impl DirectInputs {
     }
 
     async fn select_for_generation(mut self) -> Option<Self> {
+        if self.uses_owned_foreground() {
+            self.managed = None;
+            return Some(self);
+        }
         let Some(connect) = self.managed.as_ref().cloned() else {
             return Some(self);
         };
         let first_attempt = match tokio::time::timeout(Duration::from_secs(1), connect()).await {
-            Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => return None,
+            Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => {
+                if self.foreground != ForegroundSelection::OnManagedAbsence {
+                    return None;
+                }
+                self.foreground = ForegroundSelection::Owned;
+                self.managed = None;
+                return Some(self);
+            }
             Ok(result) => result,
             Err(_) => Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -557,7 +607,7 @@ impl DesktopApplication {
                     bus,
                     #[cfg(all(windows, feature = "audio-hardware"))]
                     audio: None,
-                    #[cfg(all(windows, feature = "audio-hardware"))]
+                    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
                     direct_inputs: None,
                 }),
             ),
@@ -572,7 +622,8 @@ impl DesktopApplication {
         sink: Arc<dyn UxEventSink>,
         bus: Arc<dyn RuntimeEventBus>,
         startup: StartupConfiguration,
-        #[cfg(all(windows, feature = "audio-hardware"))] direct_inputs: Option<DirectInputs>,
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+        direct_inputs: Option<DirectInputs>,
     ) -> Self {
         Self(
             Application::start(
@@ -583,7 +634,7 @@ impl DesktopApplication {
                     bus,
                     #[cfg(all(windows, feature = "audio-hardware"))]
                     audio: settings.audio(),
-                    #[cfg(all(windows, feature = "audio-hardware"))]
+                    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
                     direct_inputs,
                 }),
             ),
@@ -868,7 +919,7 @@ async fn acquire(
             }
         }
     };
-    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     let desktop = if let Some(mut adapters) = desktop {
         if let Some(inputs) = adapters.direct_inputs.take() {
             assert!(
@@ -995,12 +1046,88 @@ mod tests {
             ("0.0.0.0:1234", false),
         ] {
             let inputs = DirectInputs {
+                foreground: ForegroundSelection::Existing,
                 managed: None,
                 controls: None,
                 endpoint: Some(address.parse().unwrap()),
             };
             assert_eq!(inputs.loopback_endpoint().is_some(), accepted, "{address}");
         }
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[tokio::test]
+    async fn foreground_selection_never_probes_the_external_managed_instance() {
+        let inputs = DirectInputs {
+            foreground: ForegroundSelection::Owned,
+            endpoint: None,
+            managed: Some(Arc::new(|| panic!("unexpected external managed probe"))),
+            controls: None,
+        };
+        let selected = inputs.select_for_generation().await.unwrap();
+        assert!(selected.selected());
+        assert!(selected.managed.is_none());
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[tokio::test]
+    async fn integration_selects_foreground_only_after_confirmed_managed_absence() {
+        use std::ffi::OsStr;
+
+        assert_eq!(
+            ForegroundSelection::for_integration(Some(OsStr::new("v2"))),
+            ForegroundSelection::OnManagedAbsence
+        );
+        assert_eq!(
+            ForegroundSelection::for_integration(Some(OsStr::new("v3"))),
+            ForegroundSelection::Owned
+        );
+
+        let preference = ForegroundSelection::for_integration(None);
+        assert_eq!(preference, ForegroundSelection::OnManagedAbsence);
+        for kind in [
+            io::ErrorKind::NotFound,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::TimedOut,
+        ] {
+            let inputs = DirectInputs {
+                foreground: preference,
+                endpoint: None,
+                managed: Some(Arc::new(move || {
+                    Box::pin(std::future::ready(Err(kind.into())))
+                })),
+                controls: None,
+            };
+            let selected = inputs.select_for_generation().await.unwrap();
+            if kind == io::ErrorKind::NotFound {
+                assert!(selected.uses_owned_foreground());
+                assert!(selected.managed.is_none());
+            } else {
+                assert!(!selected.uses_owned_foreground());
+                assert_eq!(selected.managed.unwrap()().await.unwrap_err().kind(), kind);
+            }
+        }
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[test]
+    #[ignore = "requires a Windows NSIS payload extracted without running the installer"]
+    fn shipped_integration_defaults_to_bundled_rio_even_with_stale_v2_override() {
+        let executable = std::path::PathBuf::from(
+            std::env::var_os("KIKI_TEST_WINDOWS_INTEGRATION_EXE")
+                .expect("provide the extracted Windows Integration executable"),
+        );
+        assert!(executable.is_file());
+        assert!(ProcessManager::foreground_executable_beside(&executable).is_file());
+        assert_eq!(
+            ForegroundSelection::for_integration(None),
+            ForegroundSelection::OnManagedAbsence
+        );
+        assert_eq!(
+            ForegroundSelection::for_integration(Some(std::ffi::OsStr::new("v2"))),
+            ForegroundSelection::OnManagedAbsence
+        );
     }
 
     #[cfg(all(windows, feature = "audio-hardware"))]
@@ -1016,6 +1143,7 @@ mod tests {
         ] {
             let first = AtomicBool::new(true);
             let inputs = DirectInputs {
+                foreground: ForegroundSelection::Existing,
                 endpoint: None,
                 managed: Some(Arc::new(move || {
                     let error = if first.swap(false, Ordering::Relaxed) {
@@ -1049,6 +1177,7 @@ mod tests {
         let dials = Arc::new(AtomicUsize::new(0));
         let attempts = dials.clone();
         let inputs = DirectInputs {
+            foreground: ForegroundSelection::OnManagedAbsence,
             endpoint: None,
             managed: Some(Arc::new(move || {
                 attempts.fetch_add(1, Ordering::Relaxed);
@@ -1057,6 +1186,7 @@ mod tests {
             controls: None,
         };
         let selected = inputs.select_for_generation().await.unwrap();
+        assert!(!selected.uses_owned_foreground());
         let (_, accepted_client) = server.accept().await.unwrap();
         let connect = selected.managed.unwrap();
         let (stream, instance) = connect().await.unwrap();

@@ -35,6 +35,7 @@ use super::{
 pub(crate) struct DirectDesktopInput {
     pub(crate) endpoint: Option<SocketAddr>,
     pub(crate) managed: Option<ManagedRioConnector>,
+    pub(crate) owned_foreground: Option<Arc<crate::supervisor::ProcessManager>>,
     pub(crate) epochs: Arc<Epochs>,
     pub(crate) packets: mpsc::Receiver<Packet>,
     pub(crate) edges: mpsc::Receiver<DirectEdge>,
@@ -50,9 +51,37 @@ pub(crate) struct DirectDesktopInput {
     pub(crate) controls: Option<Arc<DirectTestControls>>,
 }
 
+impl DirectDesktopInput {
+    #[cfg(target_os = "macos")]
+    fn with_owned_capture(
+        &self,
+        launch: &crate::supervisor::RioLaunchRetirement,
+        epoch: u64,
+        publish: impl FnOnce(u64) -> bool,
+    ) -> Option<bool> {
+        let published = self
+            .capture
+            .start_for_owned_rio(launch, |producer| {
+                !self.epochs.faulted(epoch) && publish(producer)
+            })
+            .ok();
+        if published != Some(true) {
+            self.epochs.publish_retirement(epoch);
+        }
+        published
+    }
+
+    fn owned_or_managed_target(&self) -> Option<DialTarget> {
+        self.owned_foreground
+            .clone()
+            .map(DialTarget::Owned)
+            .or_else(|| self.managed.clone().map(DialTarget::Managed))
+    }
+}
+
 pub(crate) type QualifiedDrain = dyn Fn(u64, u64) -> Option<u64> + Send + Sync;
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(all(test, windows)), allow(dead_code))]
 pub(crate) enum DirectLifecycleCommand {
     #[cfg(test)]
     Start,
@@ -71,9 +100,12 @@ pub(crate) struct DirectTestControls {
     pub(crate) allow_edges: watch::Receiver<bool>,
     pub(crate) allow_packets: watch::Receiver<bool>,
     pub(crate) allow_admission: watch::Receiver<bool>,
+    #[cfg(windows)]
     pub(crate) fallback_requests:
         parking_lot::Mutex<Option<mpsc::Sender<kiki_speech::FallbackRequest>>>,
+    #[cfg(windows)]
     pub(crate) fallback_url: String,
+    #[cfg(windows)]
     pub(crate) bridge_url: Option<String>,
     pub(crate) local_cancel: Option<Arc<LocalCancelTestControls>>,
 }
@@ -86,7 +118,9 @@ pub(crate) struct DirectTestPlayback {
 
 #[cfg(test)]
 pub(crate) struct LocalCancelTestControls {
+    #[cfg(windows)]
     pub(crate) backend: parking_lot::Mutex<Option<Box<dyn kiki_speech::RecognizerBackend>>>,
+    #[cfg(windows)]
     pub(crate) session_timeout: Duration,
     pub(crate) allow_timeout_watcher: watch::Receiver<bool>,
     pub(crate) before_edge:
@@ -143,9 +177,7 @@ async fn run_selected(
     }
     let mut generation = 1;
     let mut opening = input
-        .managed
-        .clone()
-        .map(DialTarget::Managed)
+        .owned_or_managed_target()
         .or_else(|| input.endpoint.map(DialTarget::Loopback))
         .map(|target| dial_peer(target, input.sink.clone(), generation));
     let mut retry_at = tokio::time::Instant::now();
@@ -175,6 +207,12 @@ async fn run_selected(
     let mut receive_forced_edge_first = false;
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     loop {
+        if let Some(connection) = peer
+            .as_mut()
+            .filter(|connection| connection.socket.is_retired())
+        {
+            connection.close();
+        }
         #[cfg(test)]
         let can_retire_radio =
             edge_barrier.is_none() && !std::mem::take(&mut receive_forced_edge_first);
@@ -329,7 +367,13 @@ async fn run_selected(
             }
             if peer.can_begin() {
                 if let Some(pending) = deferred.take() {
-                    peer.begin(ctx, &input.epochs, pending.press);
+                    peer.begin(
+                        ctx,
+                        &input.epochs,
+                        pending.press,
+                        #[cfg(target_os = "macos")]
+                        &input,
+                    );
                     if let Some(edge) = pending.release {
                         peer.edge(&edge);
                     }
@@ -345,7 +389,11 @@ async fn run_selected(
             {
                 if let Some(grant) = peer.held_grant.take() {
                     if peer
-                        .apply(ctx, &input.admission, SocketStep::Read(Ok(grant)))
+                        .apply(
+                            &ctx.ptt_handler,
+                            &input.admission,
+                            SocketStep::Read(Ok(grant)),
+                        )
                         .is_err()
                     {
                         peer.close();
@@ -374,7 +422,7 @@ async fn run_selected(
         if retired_output.is_none() && opening.is_none() && peer.is_none() {
             let target = reconnect.take().map(DialTarget::Loopback).or_else(|| {
                 if tokio::time::Instant::now() >= retry_at {
-                    input.managed.clone().map(DialTarget::Managed)
+                    input.owned_or_managed_target()
                 } else {
                     None
                 }
@@ -471,9 +519,12 @@ async fn run_selected(
             }, if opening.is_some() => {
                 opening = None;
                 retry_at = tokio::time::Instant::now() + Duration::from_secs(1);
-                peer = ready.peer.map(|mut connection| {
+                peer = ready.peer.and_then(|mut connection| {
                     connection.operation_floor = ctx.ptt_handler.latest_direct_epoch();
-                    connection
+                    match connection.socket.retirement() {
+                        Some(launch) => launch.while_active(|| Ok(connection)).ok(),
+                        None => Some(connection),
+                    }
                 });
                 if peer.is_some() {
                     reported_connect_failure = false;
@@ -504,7 +555,13 @@ async fn run_selected(
                 {
                     if let Some(peer) = peer.as_mut().filter(|peer| peer.allows_press(&edge)) {
                         if peer.can_begin() {
-                            peer.begin(ctx, &input.epochs, edge);
+                            peer.begin(
+                                ctx,
+                                &input.epochs,
+                                edge,
+                                #[cfg(target_os = "macos")]
+                                &input,
+                            );
                         } else if deferred.is_none() {
                             deferred = peer.attachment.operation().map(|operation| Deferred {
                                 operation: operation.to_owned(), press: edge, release: None,
@@ -548,13 +605,25 @@ async fn run_selected(
                         && !input.epochs.faulted(edge.id)
                         && ctx.audio_capture.allows_capture()
                         && matches!(*ctx.session_owner.lock(), SessionOwner::Idle)
-                        && (ctx.audio_capture.is_running() || ctx.audio_capture.start(None).is_ok())
                     {
-                        if let Some(producer) = input.epochs.current_producer() {
+                        let mut publish = |producer| {
                             idle_capture = Some(LocalCapture {
                                 tagged: TaggedCapture::new(edge.id, producer),
                                 pcm: Vec::new(),
                             });
+                            true
+                        };
+                        #[cfg(target_os = "macos")]
+                        let owned = peer.as_ref().and_then(|peer| peer.socket.retirement()).is_some_and(|launch| {
+                            input.with_owned_capture(&launch, edge.id, &mut publish);
+                            true
+                        });
+                        #[cfg(not(target_os = "macos"))]
+                        let owned = false;
+                        if !owned && (ctx.audio_capture.is_running() || ctx.audio_capture.start(None).is_ok()) {
+                            if let Some(producer) = input.epochs.current_producer() {
+                                publish(producer);
+                            }
                         }
                     }
                 } else if local_capture_allowed && !input.epochs.faulted(edge.id) {
@@ -775,7 +844,7 @@ async fn run_selected(
                             peer.held_grant.get_or_insert(message);
                         }
                         _ => {
-                            if peer.apply(ctx, &input.admission, step).is_err() {
+                            if peer.apply(&ctx.ptt_handler, &input.admission, step).is_err() {
                                 peer.close();
                             }
                         }
@@ -1145,6 +1214,7 @@ struct Peer {
 type DialPeer = Pin<Box<dyn Future<Output = PeerDial> + Send>>;
 
 enum DialTarget {
+    Owned(Arc<crate::supervisor::ProcessManager>),
     Managed(ManagedRioConnector),
     Loopback(SocketAddr),
 }
@@ -1183,15 +1253,15 @@ impl HandshakeStage {
 
 fn dial_peer(target: DialTarget, sink: Arc<dyn AudioPlaybackSink>, generation: u64) -> DialPeer {
     Box::pin(async move {
-        let managed = matches!(&target, DialTarget::Managed(_));
+        let managed = matches!(&target, DialTarget::Owned(_) | DialTarget::Managed(_));
         let deadline = match target {
-            DialTarget::Managed(_) => Duration::from_secs(6),
+            DialTarget::Owned(_) | DialTarget::Managed(_) => Duration::from_secs(6),
             DialTarget::Loopback(_) => Duration::from_secs(1),
         };
         #[cfg(test)]
         let endpoint = match &target {
             DialTarget::Loopback(endpoint) => Some(*endpoint),
-            DialTarget::Managed(_) => None,
+            DialTarget::Owned(_) | DialTarget::Managed(_) => None,
         };
         #[cfg(test)]
         let mut stage = HandshakeStage::TcpConnect;
@@ -1343,6 +1413,16 @@ impl Peer {
         #[cfg(test)] stage: &mut HandshakeStage,
     ) -> io::Result<Self> {
         let (mut socket, instance) = match target {
+            DialTarget::Owned(manager) => {
+                let (stream, instance, retirement) = manager
+                    .connect_integration_foreground_rio()
+                    .await?
+                    .into_parts();
+                (
+                    Framed::from_owned_stream(stream, retirement),
+                    Some(instance),
+                )
+            }
             DialTarget::Managed(connect) => {
                 let (stream, instance) = connect().await?;
                 (Framed::from_stream(stream), Some(instance))
@@ -1399,10 +1479,7 @@ impl Peer {
         };
         loop {
             let message = peer.socket.read().await?;
-            peer.attachment
-                .receive(peer.sink.as_ref(), peer.attachment.generation(), &message)
-                .map_err(io::Error::other)?;
-            peer.remember_first_status(&message);
+            peer.accept_handshake_status(&message)?;
             if message["type"] == "reply" && message["request_id"] == 2 {
                 return if message["result"] == "ok" {
                     Ok(peer)
@@ -1413,7 +1490,39 @@ impl Peer {
         }
     }
 
-    fn begin(&mut self, ctx: &PttEventLoopContext, epochs: &Epochs, edge: DirectEdge) {
+    fn accept_handshake_status(&mut self, message: &Value) -> io::Result<()> {
+        self.receive_verified(message, |peer, message| {
+            peer.attachment
+                .receive(peer.sink.as_ref(), peer.attachment.generation(), message)
+                .map_err(io::Error::other)?;
+            peer.remember_first_status(message);
+            Ok(())
+        })
+    }
+
+    fn receive_verified(
+        &mut self,
+        message: &Value,
+        receive: impl FnOnce(&mut Self, &Value) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Some(launch) = self.socket.retirement() else {
+            return receive(self, message);
+        };
+        let update = self.attachment.voice_status_update(message);
+        launch.while_active(|| receive(self, message))?;
+        if let Some(update) = update {
+            launch.publish_voice_state(update)?;
+        }
+        Ok(())
+    }
+
+    fn begin(
+        &mut self,
+        ctx: &PttEventLoopContext,
+        epochs: &Epochs,
+        edge: DirectEdge,
+        #[cfg(target_os = "macos")] input: &DirectDesktopInput,
+    ) {
         if self.closed
             || !self.accepts_epoch(edge.id)
             || epochs.faulted(edge.id)
@@ -1425,6 +1534,16 @@ impl Peer {
         let Some(operation) = self.attachment.operation().map(str::to_owned) else {
             return;
         };
+        #[cfg(target_os = "macos")]
+        if let Some(launch) = self.socket.retirement() {
+            if input.with_owned_capture(&launch, edge.id, |producer| {
+                self.bind_capture(edge, operation, producer)
+            }) == Some(true)
+            {
+                self.attachment.interrupt_output(self.sink.as_ref());
+            }
+            return;
+        }
         if !ctx.audio_capture.is_running() && ctx.audio_capture.start(None).is_err() {
             return;
         }
@@ -1434,6 +1553,12 @@ impl Peer {
         if epochs.faulted(edge.id) {
             return;
         }
+        if self.bind_capture(edge, operation, producer) {
+            self.attachment.interrupt_output(self.sink.as_ref());
+        }
+    }
+
+    fn bind_capture(&mut self, edge: DirectEdge, operation: String, producer: u64) -> bool {
         let press = Press {
             control: format!("{:?}", edge.button),
             context: json!({"ptt_channel":super::context::create_stub_channel_context(edge.slot)}),
@@ -1447,10 +1572,10 @@ impl Peer {
             .is_some_and(|lease| lease.epochs.len() >= 64)
             || !self.attachment.press(press.clone())
         {
-            return;
+            return false;
         }
         let Some((operation, utterance)) = self.attachment.pending_identity() else {
-            return;
+            return false;
         };
         let lease = self.lease.get_or_insert_with(|| Lease {
             operation: operation.clone(),
@@ -1474,7 +1599,7 @@ impl Peer {
             press,
             tagged: TaggedCapture::new(edge.id, producer),
         });
-        self.attachment.interrupt_output(self.sink.as_ref());
+        true
     }
 
     fn edge(&mut self, edge: &DirectEdge) {
@@ -1557,6 +1682,10 @@ impl Peer {
         if waiting_for_radio && peer.partial.is_some() {
             // Keep the already submitted prefix intact. The runner tick or
             // a physical edge will give this owner another write opportunity.
+            if let Some(mut launch) = peer.socket.retirement() {
+                launch.retired().await;
+                return SocketStep::Read(Err(io::ErrorKind::NotConnected.into()));
+            }
             std::future::pending().await
         } else if peer.partial.is_some() {
             SocketStep::Write(peer.socket.writable().await)
@@ -1573,42 +1702,46 @@ impl Peer {
 
     fn apply(
         &mut self,
-        ctx: &PttEventLoopContext,
+        handler: &PttHandler,
         admission: &DesktopAdmission,
         step: SocketStep,
     ) -> io::Result<()> {
         match step {
-            SocketStep::Read(message) => {
-                let message = message?;
-                let previous = self.attachment.operation().map(str::to_owned);
-                let pending_at_output_abort = message["type"] == "output_abort"
-                    && self.attachment.pending_identity().is_some();
-                self.attachment
-                    .receive(self.sink.as_ref(), self.attachment.generation(), &message)
-                    .map_err(io::Error::other)?;
-                self.remember_first_status(&message);
-                if previous.as_deref() != self.attachment.operation() {
-                    // Presses already accepted by the physical handler remain
-                    // attached to the previous gate, even if still queued.
-                    self.operation_floor = ctx.ptt_handler.latest_direct_epoch();
-                    self.held_grant = None;
-                }
-                if (pending_at_output_abort && self.attachment.pending_identity().is_none())
-                    || self.lease.as_ref().is_some_and(|lease| {
-                        self.attachment.operation() != Some(lease.operation.as_str())
-                    })
-                {
-                    self.capture = None;
-                    self.lease = None;
-                }
-                self.clear_settled_lease();
-                Ok(())
-            }
+            SocketStep::Read(message) => self.receive_verified(&message?, |peer, message| {
+                peer.apply_message(handler, message)
+            }),
             SocketStep::Write(ready) => {
                 ready?;
-                self.write_one(&ctx.ptt_handler, admission)
+                self.write_one(handler, admission)
             }
         }
+    }
+
+    fn apply_message(&mut self, handler: &PttHandler, message: &Value) -> io::Result<()> {
+        let previous = self.attachment.operation().map(str::to_owned);
+        let pending_at_output_abort =
+            message["type"] == "output_abort" && self.attachment.pending_identity().is_some();
+        self.attachment
+            .receive(self.sink.as_ref(), self.attachment.generation(), message)
+            .map_err(io::Error::other)?;
+        self.remember_first_status(message);
+        if previous.as_deref() != self.attachment.operation() {
+            // Presses already accepted by the physical handler remain
+            // attached to the previous gate, even if still queued.
+            self.operation_floor = handler.latest_direct_epoch();
+            self.held_grant = None;
+        }
+        if (pending_at_output_abort && self.attachment.pending_identity().is_none())
+            || self
+                .lease
+                .as_ref()
+                .is_some_and(|lease| self.attachment.operation() != Some(lease.operation.as_str()))
+        {
+            self.capture = None;
+            self.lease = None;
+        }
+        self.clear_settled_lease();
+        Ok(())
     }
 
     fn write_one(&mut self, handler: &PttHandler, admission: &DesktopAdmission) -> io::Result<()> {
@@ -1737,3 +1870,233 @@ impl Drop for Peer {
 
 #[cfg(test)]
 mod writer_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+#[tokio::test]
+async fn retired_owned_tx4_discards_preroll_and_releases_rejected_capture() {
+    use crate::audio::{AudioAdmission, NativeStream};
+    use crate::supervisor::ProcessManager;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Stream(Arc<AtomicBool>);
+    impl NativeStream for Stream {}
+    impl Drop for Stream {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let manager = ProcessManager::new(directory.path().into(), Default::default()).unwrap();
+    let connect = async || {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "ptt::event_loop::direct::writer_tests::voice_status_child",
+                "--nocapture",
+            ])
+            .env("KIKI_TEST_OWNED_VOICE_STATUS_CHILD", "1");
+        manager.start_voice_test_fixture(command).unwrap();
+        manager
+            .connect_integration_foreground_rio()
+            .await
+            .unwrap()
+            .into_parts()
+    };
+    let (socket, _, launch) = connect().await;
+    let old_socket = Framed::from_owned_stream(socket, launch.clone());
+    let admission = Arc::new(DesktopAdmission::default());
+    let capture = Arc::new(AudioCapture::with_admission(AudioAdmission::Desktop(
+        admission.clone(),
+    )));
+    let (epochs, packets) = capture.install_direct_input().unwrap();
+    let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+    let input = DirectDesktopInput {
+        endpoint: None,
+        managed: None,
+        owned_foreground: None,
+        epochs,
+        packets,
+        edges: mpsc::channel(1).1,
+        sink: Arc::new(crate::audio::MixerHandle::new(writer)).estimated_sink(),
+        qualified_drain: None,
+        admission,
+        capture: capture.clone(),
+        local_start: None,
+        configuration: Arc::new(
+            crate::configuration::ConfigurationOwner::open(directory.path()).unwrap(),
+        ),
+        fallback: None,
+        lifecycle: None,
+        controls: None,
+    };
+
+    let released = Arc::new(AtomicBool::new(false));
+    let callback = std::cell::RefCell::new(None::<Box<dyn FnMut(&[f32]) + Send>>);
+    let mut error_callback = None;
+    let rejected = Arc::new(AtomicBool::new(false));
+    assert!(!capture
+        .start_owned_test_stream_with_lease(
+            &launch,
+            |_| {
+                callback.borrow_mut().as_mut().unwrap()(&[0.75; 960]);
+                assert_eq!(capture.get_rms_level(), 0.0);
+                assert!(capture.on_ptt_press().is_empty());
+                false
+            },
+            |samples, _| {
+                *callback.borrow_mut() = Some(samples);
+                Stream(rejected.clone())
+            },
+            |_| {
+                callback.borrow_mut().as_mut().unwrap()(&[0.75; 960]);
+                Ok(())
+            },
+        )
+        .unwrap());
+    assert!(rejected.load(Ordering::Acquire));
+    assert_eq!(input.epochs.current_producer(), None);
+
+    assert!(capture
+        .start_owned_test_stream_with_lease(
+            &launch,
+            |_| {
+                callback.borrow_mut().as_mut().unwrap()(&[0.75; 960]);
+                assert_eq!(capture.get_rms_level(), 0.0);
+                true
+            },
+            |samples, error| {
+                *callback.borrow_mut() = Some(samples);
+                error_callback = Some(error);
+                Stream(released.clone())
+            },
+            |_| Ok(()),
+        )
+        .unwrap());
+    let mut callback = callback.into_inner().unwrap();
+    let mut error_callback = error_callback.unwrap();
+    callback(&[0.5; 960]);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let preroll = capture.on_ptt_press();
+            capture.on_ptt_release();
+            if preroll.iter().any(|&sample| sample != 0) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("valid PCM did not reach pre-roll before retirement");
+
+    manager.stop_rio().unwrap();
+    let producer = input.epochs.current_producer();
+    assert!(producer.is_some());
+    callback(&[0.75; 960]);
+    error_callback(cpal::StreamError::DeviceNotAvailable);
+    assert!(!capture.has_error());
+    assert_eq!(input.epochs.current_producer(), producer);
+    assert!(capture.on_ptt_press().is_empty());
+    assert_eq!(
+        input.with_owned_capture(&launch, 1, |_| panic!("retired TX4 published a lease")),
+        None
+    );
+    assert!(input.epochs.faulted(1));
+    assert_eq!(input.epochs.current_producer(), None);
+    assert!(released.load(Ordering::Acquire));
+    callback(&[1.0; 960]);
+    assert!(capture.on_ptt_press().is_empty());
+    assert_eq!(
+        old_socket
+            .try_write(b"retired TX4 media")
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotConnected
+    );
+
+    let (_, _, next_launch) = connect().await;
+    let next_released = Arc::new(AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        let (building, building_started) = std::sync::mpsc::channel();
+        let (resume, resume_build) = std::sync::mpsc::channel();
+        let capture = &capture;
+        let next_launch = &next_launch;
+        let launched_stream_released = next_released.clone();
+        let next = scope.spawn(move || {
+            capture.start_owned_test_stream(
+                next_launch,
+                move |_, _| {
+                    building.send(()).unwrap();
+                    resume_build.recv_timeout(Duration::from_secs(3)).unwrap();
+                    Stream(launched_stream_released)
+                },
+                |_| Ok(()),
+            )
+        });
+        building_started
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap();
+
+        let (retry_entering, retry_started) = std::sync::mpsc::channel();
+        let (result, retry_finished) = std::sync::mpsc::channel();
+        let launch = &launch;
+        let stale = scope.spawn(move || {
+            retry_entering.send(()).unwrap();
+            result
+                .send(capture.start_for_owned_rio(launch, |_| {
+                    panic!("retired TX4 published a lease against a successor")
+                }))
+                .unwrap();
+        });
+        retry_started.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(matches!(
+            retry_finished.recv_timeout(Duration::from_millis(50)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        resume.send(()).unwrap();
+        assert!(next.join().unwrap().is_ok());
+        assert!(retry_finished
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .is_err());
+        stale.join().unwrap();
+    });
+    error_callback(cpal::StreamError::DeviceNotAvailable);
+    assert!(!capture.has_error());
+    assert!(input.epochs.current_producer().is_some());
+    assert!(capture.on_ptt_press().is_empty());
+    assert_eq!(input.with_owned_capture(&launch, 2, |_| true), None);
+    assert!(!next_released.load(Ordering::Acquire));
+    assert_eq!(
+        input.with_owned_capture(&next_launch, 3, |_| true),
+        Some(true)
+    );
+    assert!(capture.stop_confirmed());
+    manager.stop_rio().unwrap();
+
+    let (_, _, launch) = connect().await;
+    let released = Arc::new(AtomicBool::new(false));
+    let callbacks = std::cell::RefCell::new(None);
+    let result = capture.start_owned_test_stream_with_lease(
+        &launch,
+        |_| panic!("retirement during play published a lease"),
+        |samples, error| {
+            *callbacks.borrow_mut() = Some((samples, error));
+            Stream(released.clone())
+        },
+        |_| {
+            manager.stop_rio().unwrap();
+            let mut callbacks = callbacks.borrow_mut();
+            let (samples, error) = callbacks.as_mut().unwrap();
+            samples(&[1.0; 960]);
+            error(cpal::StreamError::DeviceNotAvailable);
+            Ok(())
+        },
+    );
+    assert!(result.is_err());
+    assert!(released.load(Ordering::Acquire));
+    assert!(capture.on_ptt_press().is_empty());
+    assert!(!capture.has_error());
+    assert_eq!(input.epochs.current_producer(), None);
+}
