@@ -1121,29 +1121,35 @@ func (s *voiceService) attach(conn net.Conn) {
 	if mediaOwner {
 		s.claimMediaOwner(p)
 	}
-	s.launch(func() {
-		err := readVoiceCommands(conn, shared, func(c command) bool {
-			if !s.post(s.ctx, readCommand{p, c}) {
-				return false
-			}
-			if p.managedHello != nil && c.kind == "hello" {
-				// The managed writer owns admission. Park only the reader so
-				// queued commands cannot affect the conversation before it.
-				select {
-				case _, admitted := <-p.managedHello:
-					return admitted
-				case <-s.ctx.Done():
-					return false
-				}
-			}
-			return true
-		})
-		s.post(s.ctx, readEnd{p, err})
-	})
+	s.launch(func() { s.readAttachment(p, shared) })
 	s.launch(func() {
 		s.writeDelivery(p)
 		s.post(s.ctx, writerEnd{p})
 	})
+}
+
+func (s *voiceService) readAttachment(p *voiceAttachment, shared bool) {
+	err := readVoiceCommands(p.conn, shared, func(c command) bool {
+		if !s.post(s.ctx, readCommand{p, c}) {
+			return false
+		}
+		if p.managedHello != nil && c.kind == "hello" {
+			// The managed writer owns admission.
+			select {
+			case _, admitted := <-p.managedHello:
+				return admitted
+			case <-s.ctx.Done():
+				return false
+			}
+		}
+		return true
+	})
+	if owned, ok := p.conn.(*integrationDCSConn); ok {
+		// The service may still have earlier events to process. Revoke
+		// provider work as soon as this verified socket stops receiving.
+		owned.cancel()
+	}
+	s.post(s.ctx, readEnd{p, err})
 }
 
 func (s *voiceService) admitSharedHello(p *voiceAttachment) {
@@ -2065,6 +2071,9 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 					s.post(op.ctx, providerWriteFailure{op, id, true})
 				}
 				continue
+			}
+			if action.tool != nil && action.dcs != nil && action.dcs.attachment != nil && action.dcs.attachment.ctx.Err() != nil {
+				return
 			}
 			err := stream.writeAction(op.ctx, action)
 			var withdrawal dcsWriterContextChange

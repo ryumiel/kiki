@@ -457,7 +457,11 @@ mod tests {
                 )
                 .unwrap();
             let err = manager.start_integration_rio(&configuration).unwrap_err();
-            assert!(err.to_string().contains("Core IPC authentication is unavailable"));
+            assert!(matches!(
+                err,
+                crate::error::RuntimeError::Process(crate::error::ProcessError::ProcessSpawn { source })
+                    if source.kind() == io::ErrorKind::PermissionDenied
+            ));
             manager.set_core_ipc_token(core_token);
             manager.start_integration_rio(&configuration).unwrap();
             // Issue the grant before registering Core's voice event sink.

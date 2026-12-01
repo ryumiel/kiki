@@ -233,3 +233,76 @@ func TestOwnedDCSSetupResultIsRejectedAfterAdmissionCloses(t *testing.T) {
 		}
 	}
 }
+
+type dcsResultWriterFixture struct {
+	streamingProvider
+	wrote bool
+}
+
+func (p *dcsResultWriterFixture) writeAction(context.Context, providerAction) error {
+	p.wrote = true
+	return nil
+}
+
+func TestOwnedDCSVoiceEOFRevokesPendingProviderResultBeforeActorDetach(t *testing.T) {
+	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	local, remote := net.Pipe()
+	defer local.Close()
+	defer remote.Close()
+	lifetime, retire := context.WithCancel(ctx)
+	defer retire()
+	owned := &integrationDCSConn{Conn: local, ctx: lifetime, cancel: retire}
+	epoch := &deliveryEpoch{}
+	peer := &voiceAttachment{conn: owned, epoch: epoch, attachment: &attachment{ready: true}}
+	turn := &dcsTurn{attachment: owned, ctx: lifetime}
+	op := &voiceOperation{origin: peer, ctx: lifetime, writes: make(chan providerAction, 1)}
+	g := &generation{origin: peer, epoch: epoch, dcs: turn, token: 7}
+	beforeWrite, continueWrite := make(chan struct{}), make(chan struct{})
+	s := &voiceService{ctx: ctx, current: peer, operation: op, generation: g, events: make(chan any, 4),
+		config: serviceConfig{beforeProviderWrite: func(context.Context, providerActionID) bool {
+			close(beforeWrite)
+			<-continueWrite
+			return true
+		}}}
+	call := &dcsToolCall{Name: "execute_comm", CallID: "fixture-call"}
+	result := object{"outcome": "executed", "trace_id": "fixture-trace", "intent": "fixture-intent"}
+	op.writes <- providerAction{providerActionID: providerActionID{kind: providerCreate, turn: g.token},
+		dcs: turn, tool: call, toolResult: result, dispatch: &providerDispatch{}}
+	writer := &dcsResultWriterFixture{}
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		s.writeProvider(op, writer)
+	}()
+	defer func() {
+		close(continueWrite)
+		waitForFrontendSignal(t, writerDone, "provider writer failed to retire")
+		if writer.wrote {
+			t.Error("retired tool result reached the provider writer")
+		}
+	}()
+	select {
+	case event := <-s.events:
+		event.(providerWriteBegin).permit <- true
+	case <-ctx.Done():
+		t.Fatal("provider result did not reach the write gate")
+	}
+	waitForFrontendSignal(t, beforeWrite, "provider writer did not reach the pre-write hook")
+	go s.readAttachment(peer, false)
+	remote.Close()
+	select {
+	case event := <-s.events:
+		if _, ok := event.(readEnd); !ok || owned.ctx.Err() == nil {
+			t.Fatal("reader queued EOF without revoking attachment")
+		}
+	case <-ctx.Done():
+		t.Fatal("voice reader did not observe EOF")
+	}
+	// The actor still has the old operation. A late result can settle in the
+	// ledger but must not schedule a continuation or replay the command.
+	s.onDCSToolResult(dcsToolResult{operation: op, generation: g, call: call, result: result})
+	if len(s.outcomes) != 1 || len(op.writes) != 0 {
+		t.Fatal("late result did not settle exclusively in the ledger")
+	}
+}
