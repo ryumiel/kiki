@@ -3,6 +3,7 @@ use std::{
     future::poll_fn,
     io,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
 };
 
@@ -11,7 +12,8 @@ use tokio::io::{AsyncBufRead, AsyncRead, BufReader, ReadBuf};
 
 use crate::audio::DesktopAdmission;
 use crate::protected_rio_transport::{
-    FrameStep, ProtectedRioAlpn, ProtectedRioFrame, ProtectedRioStream,
+    ConversationRef, ConversationRestart, FrameStep, ProtectedRioAlpn, ProtectedRioFrame,
+    ProtectedRioStream, RestartRequest,
 };
 use crate::runtime::rio_v3_attachment::Framed;
 
@@ -141,6 +143,10 @@ impl PeerSocket {
             Self::Protected(socket) => Some(socket),
         }
     }
+
+    pub(super) fn observes_only(&self) -> bool {
+        matches!(self, Self::Protected(socket) if socket.observes_only)
+    }
 }
 
 struct PlainReader(ProtectedRioStream);
@@ -159,6 +165,10 @@ pub(super) struct ProtectedFramed {
     reader: BufReader<PlainReader>,
     incoming: Vec<u8>,
     shared: Option<SharedCatchup>,
+    observes_only: bool,
+    connection: Arc<()>,
+    restart_control: Option<ConversationRestart>,
+    pending_restart: Option<(u32, RestartRequest)>,
 }
 
 impl ProtectedFramed {
@@ -169,7 +179,64 @@ impl ProtectedFramed {
             reader: BufReader::new(PlainReader(stream)),
             incoming: Vec::new(),
             shared,
+            observes_only: false,
+            connection: Arc::new(()),
+            restart_control: None,
+            pending_restart: None,
         }
+    }
+
+    pub(super) fn observe_only(&mut self) {
+        self.observes_only = true;
+    }
+
+    pub(super) fn enable_restart(&mut self, control: ConversationRestart) {
+        self.restart_control = Some(control);
+        self.publish_conversation();
+    }
+
+    fn publish_conversation(&self) {
+        if let Some((control, id)) = self.restart_control.as_ref().zip(
+            self.shared
+                .as_ref()
+                .filter(|shared| shared.ready)
+                .and_then(|shared| shared.conversation.as_ref()),
+        ) {
+            control.publish(Some(ConversationRef {
+                connection: Arc::clone(&self.connection),
+                id: id.clone(),
+            }));
+        }
+    }
+
+    pub(super) fn restart(
+        &mut self,
+        request: RestartRequest,
+        queue: impl FnOnce(&str) -> Option<u32>,
+    ) {
+        if request.result.is_closed() {
+            return;
+        }
+        let owns_target = Arc::ptr_eq(&request.target.connection, &self.connection)
+            && self.shared.as_ref().is_some_and(|shared| {
+                shared.ready && shared.conversation.as_deref() == Some(&request.target.id)
+            });
+        if owns_target && self.pending_restart.is_none() {
+            if let Some(id) = queue(&request.target.id) {
+                self.pending_restart = Some((id, request));
+                return;
+            }
+        }
+        let _ = request.result.send(Err(io::Error::other(
+            "The displayed Rio conversation cannot be restarted",
+        )));
+    }
+
+    pub(super) fn take_cancelled_restart(&mut self) -> Option<u32> {
+        self.pending_restart
+            .as_ref()
+            .is_some_and(|(_, request)| request.result.is_closed())
+            .then(|| self.pending_restart.take().expect("cancelled restart").0)
     }
 
     pub(super) fn shared(&self) -> bool {
@@ -194,13 +261,47 @@ impl ProtectedFramed {
                 "conversation_snapshot"
                 | "conversation_history"
                 | "conversation_ready"
-                | "conversation_event",
+                | "conversation_event"
+                | "conversation_restart_reply",
             ) => {
                 self.reader
                     .get_ref()
                     .0
                     .validate_shared_server_frame(message)?;
-                shared.accept(message)?;
+                if message["type"] == "conversation_restart_reply" {
+                    if self
+                        .pending_restart
+                        .as_ref()
+                        .is_some_and(|(id, _)| message["request_id"] == *id)
+                    {
+                        let (_, request) =
+                            self.pending_restart.take().expect("matching restart reply");
+                        let seq = message["seq"]
+                            .as_str()
+                            .and_then(|seq| seq.parse::<u64>().ok());
+                        let confirmed = message["result"] == "ok"
+                            && shared.conversation.as_deref().is_some_and(|id| {
+                                id != request.target.id && message["conversation_id"] == id
+                            })
+                            && seq
+                                .zip(shared.last)
+                                .is_some_and(|(reply, last)| reply <= last);
+                        let _ = request.result.send(if confirmed {
+                            Ok(())
+                        } else {
+                            Err(io::Error::other(
+                                "Rio did not confirm the restart of the displayed conversation",
+                            ))
+                        });
+                    }
+                } else {
+                    shared.accept(message)?;
+                    if message["type"] == "conversation_ready"
+                        || message["event"]["type"] == "restarted"
+                    {
+                        self.publish_conversation();
+                    }
+                }
                 Ok(true)
             }
             _ => Ok(false),
@@ -238,6 +339,10 @@ impl ProtectedFramed {
     }
 
     pub(super) fn abort(&mut self) {
+        if let Some(control) = self.restart_control.take() {
+            control.withdraw(&self.connection);
+        }
+        self.pending_restart = None;
         self.reader.get_mut().0.abort();
     }
 }
@@ -309,7 +414,102 @@ impl SharedCatchup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protected_rio_transport::ProtectedRioIo;
     use serde_json::json;
+
+    struct EnvelopeFixture;
+
+    impl ProtectedRioIo for EnvelopeFixture {
+        fn alpn(&self) -> ProtectedRioAlpn {
+            ProtectedRioAlpn::SharedConversation
+        }
+        fn validate_shared_server_frame(&self, _: &Value) -> io::Result<()> {
+            Ok(())
+        }
+        fn poll_read_plain(
+            &mut self,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            unreachable!("test supplies parsed frames")
+        }
+        fn poll_write_ready(&self, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            unreachable!("test applies direct writer admission")
+        }
+        fn try_queue_plain(&mut self, _: &[u8]) -> io::Result<usize> {
+            unreachable!("test applies direct writer admission")
+        }
+        fn try_flush_tls(&mut self) -> io::Result<()> {
+            unreachable!("test applies direct writer admission")
+        }
+        fn abort(&mut self) {}
+    }
+
+    #[tokio::test]
+    async fn shared_observer_restart_requires_the_same_socket_and_ordered_result() {
+        const OLD: &str = "0123456789abcdef0123456789abcdef";
+        const NEW: &str = "11111111111111111111111111111111";
+        let control = ConversationRestart::default();
+        let mut observer = ProtectedFramed::new(Box::new(EnvelopeFixture));
+        observer.observe_only();
+        observer.enable_restart(control.clone());
+        assert!(control.restart_conversation().is_err());
+        observer.accept_shared(&json!({"type": "status"})).unwrap();
+        observer
+            .accept_shared(&json!({
+                "type": "conversation_snapshot", "conversation_id": OLD, "seq": "2"
+            }))
+            .unwrap();
+        assert!(control.restart_conversation().is_err());
+        observer
+            .accept_shared(&json!({
+                "type": "conversation_ready", "conversation_id": OLD, "seq": "2"
+            }))
+            .unwrap();
+
+        let waiting = control.restart_conversation().unwrap();
+        let request = control.receive().await.unwrap();
+        let mut attachment = crate::runtime::rio_v3_attachment::Attachment::after_handshake(1);
+        observer.restart(request, |conversation| {
+            attachment.queue_conversation_restart(conversation)
+        });
+        assert_eq!(
+            attachment.outgoing_front(),
+            Some(&json!({
+                "type": "conversation_restart", "request_id": 3, "conversation_id": OLD
+            }))
+        );
+        attachment.acknowledge_write();
+        let duplicate = control.restart_conversation().unwrap();
+        observer.restart(control.receive().await.unwrap(), |_| {
+            panic!("duplicate write")
+        });
+        assert!(duplicate.await.is_err());
+        observer
+            .accept_shared(&json!({
+                "type": "conversation_event", "conversation_id": NEW, "seq": "3",
+                "event": {"type": "restarted"}
+            }))
+            .unwrap();
+        observer
+            .accept_shared(&json!({
+                "type": "conversation_restart_reply", "request_id": 3,
+                "conversation_id": NEW, "seq": "3", "result": "ok"
+            }))
+            .unwrap();
+        waiting.await.unwrap();
+        assert!(attachment.outgoing_front().is_none());
+
+        let replaced = control.restart_conversation().unwrap();
+        let request = control.receive().await.unwrap();
+        observer.abort();
+        assert!(control.restart_conversation().is_err());
+        let mut replacement = ProtectedFramed::new(Box::new(EnvelopeFixture));
+        replacement.restart(request, |_| {
+            panic!("restart moved to the replacement socket")
+        });
+        assert!(replaced.await.is_err());
+    }
 
     #[test]
     fn protected_rio_shared_history_requires_catchup_before_live_events() {

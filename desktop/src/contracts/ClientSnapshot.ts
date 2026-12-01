@@ -24,6 +24,7 @@ export type ClientSnapshot = {
     text: string;
   }>;
   observed_actions: Array<string>;
+  shared_conversation_id?: string;
   recovery: string;
   restart_required: boolean;
 };

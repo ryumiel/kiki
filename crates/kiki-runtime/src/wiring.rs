@@ -2135,7 +2135,14 @@ impl RuntimeWiring {
                             Some(crate::ptt::event_loop::DirectDesktopInput {
                                 endpoint: inputs.loopback_endpoint(),
                                 managed: inputs.managed.clone(),
-                                protected: inputs.protected.clone(),
+                                protected: inputs
+                                    .protected
+                                    .as_ref()
+                                    .map(|(connector, _)| connector.clone()),
+                                shared_restart: inputs
+                                    .protected
+                                    .as_ref()
+                                    .map(|(_, restart)| restart.clone()),
                                 owned_foreground: inputs
                                     .uses_owned_foreground()
                                     .then(|| self.process_manager.clone()),

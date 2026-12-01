@@ -1119,11 +1119,20 @@ mod tests {
                 vec![snapshot.clone(), history, ready.clone()],
                 1,
                 true,
+                false,
+            ),
+            (
+                "valid observer whose media grant is denied",
+                vec![snapshot.clone(), ready.clone()],
+                1,
+                true,
+                true,
             ),
             (
                 "extra ready field",
                 vec![snapshot.clone(), extra_ready, ready.clone()],
                 0,
+                false,
                 false,
             ),
             (
@@ -1131,17 +1140,20 @@ mod tests {
                 vec![snapshot.clone(), missing_history_state, ready.clone()],
                 0,
                 false,
+                false,
             ),
             (
                 "missing snapshot flag",
                 vec![missing_snapshot_flag, ready.clone()],
                 0,
                 false,
+                false,
             ),
             (
                 "malformed live event after ready",
                 vec![snapshot, ready, bad_live],
                 1,
+                false,
                 false,
             ),
         ];
@@ -1151,7 +1163,7 @@ mod tests {
             let mut config = (*config).clone();
             config.alpn_protocols = vec![protocol.to_vec()];
             let config = Arc::new(config);
-            for (case, catchup, expected_ready, accepted) in cases.clone() {
+            for (case, catchup, expected_ready, accepted, observer) in cases.clone() {
                 let listener = TcpListener::bind("127.0.0.1:0").unwrap();
                 let address = listener.local_addr().unwrap();
                 let config = config.clone();
@@ -1181,15 +1193,19 @@ mod tests {
                     stream.read_line(&mut line).unwrap();
                     let hello: Value = serde_json::from_str(&line).unwrap();
                     assert_eq!(hello["type"], "hello");
+                    let media_reply = if observer {
+                        json!({"type":"reply","request_id":2,"result":"not_ready",
+                            "operation_id":null,"reason":"media_not_ready"})
+                    } else {
+                        json!({"type":"reply","request_id":2,"result":"ok",
+                            "operation_id":null,"reason":"media_updated"})
+                    };
                     let frames = [
                     json!({"type":"hello_reply","request_id":1,"version":3,"result":"ok",
                         "mode":"general","reason":"version_accepted"}),
                     json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":null,
                         "input_active":false,"output_active":false,"reason":"connected","mode":"general"}),
-                ].into_iter().chain(catchup).chain([
-                    json!({"type":"reply","request_id":2,"result":"ok",
-                        "operation_id":null,"reason":"media_updated"})
-                ]);
+                ].into_iter().chain(catchup).chain([media_reply]);
                     let mut bytes = Vec::new();
                     for frame in frames {
                         serde_json::to_writer(&mut bytes, &frame).unwrap();

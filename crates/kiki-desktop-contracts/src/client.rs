@@ -63,6 +63,9 @@ pub struct ClientSnapshot {
     #[cfg_attr(feature = "typegen", ts(inline))]
     pub transcript: Vec<TranscriptEntry>,
     pub observed_actions: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub shared_conversation_id: Option<String>,
     pub recovery: String,
     pub restart_required: bool,
 }

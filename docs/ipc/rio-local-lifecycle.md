@@ -78,10 +78,14 @@ line is a separate frame on the same connection.
 
 ## Current application scope
 
-The standalone roster can represent an empty roster or one admitted voice
-attachment. Voice listens on loopback by default. A protected General instance
+The standalone roster lists up to 16 admitted voice connections, including
+shared observers. Each row has its own ID for the lifetime of the connection.
+Paired rows show the enrolled app and device names in a single line. An unpaired
+row has a generic label. Admission and disconnection each change the roster
+revision, so a Stop preview must be reopened if the set of connections changes.
+Voice listens on loopback by default. A protected General instance
 supports [explicit LAN access](#manage-protected-lan-access), reports its pairing
-profile in ready status, and labels its admitted attachment as paired. The migrated app entry points and shared roster follow the
+profile in ready status, and reports its current connections. See the
 [shared-service delivery sequence](../roadmap/kiki-rio.md).
 
 A ready status reports the selected provider. A protected General profile can
@@ -90,6 +94,14 @@ profile. The status contains neither the provider credential nor its source
 selector. Desktop clients limited to unpaired loopback reject protected
 profiles at launch and attachment. The CLI controls all supported protected
 profiles through the same-user management channel.
+
+On Windows, Integration can start or reuse a protected Rio when launched with
+`--protected-rio tls+v3://127.0.0.1:7202 --local-rio-profile home-rio`. Use the
+protected listener's fixed loopback address and host profile. Selecting **Start
+or reuse local Rio** reuses the ready instance if its profile and bound address
+match. If Rio is absent, the action starts the deterministic provider. The
+existing provider stays selected when reusing an instance. Integration connects
+with its saved installation pairing and checks the server identity as usual.
 
 ## Issue a pairing code
 

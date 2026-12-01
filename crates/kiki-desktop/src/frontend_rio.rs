@@ -38,6 +38,11 @@ enum GeneralAction {
     Stop,
 }
 
+#[cfg(target_os = "macos")]
+pub(super) async fn restart_notice(_app: &AppHandle, message: String) {
+    let _ = tauri::async_runtime::spawn_blocking(move || dialog::show(&message, false)).await;
+}
+
 struct LocalMenu {
     local_endpoint: String,
     retiring: AtomicBool,

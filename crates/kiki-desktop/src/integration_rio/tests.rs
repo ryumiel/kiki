@@ -143,6 +143,40 @@ async fn legacy_management_rejects_protected_general_profiles() {
     }
 }
 
+#[tokio::test]
+async fn protected_management_reuses_only_the_selected_profile_and_bound_address() {
+    let address = "127.0.0.1:58971".parse().unwrap();
+    for (target, profile, accepted) in [
+        (address, "protected", true),
+        (address, "different", false),
+        ("127.0.0.1:58972".parse().unwrap(), "protected", false),
+    ] {
+        let (client, server) = duplex(1024);
+        let peer = tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            assert_eq!(read_json(&mut server).await["type"], "status");
+            let mut ready = ready_status("grok");
+            ready["profile"] = json!("protected");
+            ready["clients"] = json!([
+                {"id":"1","label":"Integration · Flight PC"},
+                {"id":"2","label":"Frontend · iPhone"}
+            ]);
+            send_json(&mut server, ready).await;
+        });
+        let (ready, _) = wire::inspect_managed(&mut BufReader::new(client), true)
+            .await
+            .unwrap();
+        let ready = ready.unwrap();
+        assert_eq!(ready.instance, INSTANCE);
+        assert_eq!(ready.clients.len(), 2);
+        assert_eq!(
+            selected_ready(ready, Some((target, profile))).is_ok(),
+            accepted
+        );
+        peer.await.unwrap();
+    }
+}
+
 async fn read_json(stream: &mut BufReader<DuplexStream>) -> Value {
     let mut line = String::new();
     stream.read_line(&mut line).await.unwrap();

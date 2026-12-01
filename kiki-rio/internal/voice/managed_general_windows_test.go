@@ -23,14 +23,13 @@ func TestProtectedManagedGeneralAdapters(t *testing.T) {
 			host, client := protectedGeneralProfiles(t)
 			admitted, detached := make(chan struct{}, 2), make(chan struct{}, 2)
 			lifecycle := &Lifecycle{
-				Admit: func(reply func() error) error {
+				Admit: func(_ net.Conn, reply func() error) (func(), error) {
 					if err := reply(); err != nil {
-						return err
+						return nil, err
 					}
 					admitted <- struct{}{}
-					return nil
+					return func() { detached <- struct{}{} }, nil
 				},
-				Detach: func() { detached <- struct{}{} },
 			}
 			var protected interface{ Retire() []<-chan struct{} }
 			wrap := func(raw net.Listener) net.Listener {

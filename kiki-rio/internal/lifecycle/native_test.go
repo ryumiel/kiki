@@ -21,6 +21,7 @@ import (
 
 const childNamespace = "KIKI_RIO_TEST_CHILD_NAMESPACE"
 const childListen = "KIKI_RIO_TEST_CHILD_LISTEN"
+const childPairingProfile = "KIKI_RIO_TEST_CHILD_PAIRING_PROFILE"
 
 func TestNativeServiceChild(t *testing.T) {
 	name := os.Getenv(childNamespace)
@@ -38,7 +39,8 @@ func TestNativeServiceChild(t *testing.T) {
 	if listen == "" {
 		listen = "127.0.0.1:0"
 	}
-	err = run(ctx, n, Config{Listen: listen, Provider: "deterministic"}, false, true, nil, func(string) {})
+	config := Config{Listen: listen, Provider: "deterministic", PairingProfile: os.Getenv(childPairingProfile)}
+	err = run(ctx, n, config, false, true, nil, func(string) {})
 	if err != nil {
 		t.Fatal(err)
 	}

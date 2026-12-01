@@ -75,6 +75,13 @@ struct Receipt {
 pub(super) async fn inspect<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut BufReader<S>,
 ) -> io::Result<(Option<Ready>, Instant)> {
+    inspect_managed(stream, false).await
+}
+
+pub(super) async fn inspect_managed<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut BufReader<S>,
+    allow_protected: bool,
+) -> io::Result<(Option<Ready>, Instant)> {
     // Use a conservative expiry measured before asking Rio to create the preview.
     let requested_at = Instant::now();
     write_frame(
@@ -88,7 +95,9 @@ pub(super) async fn inspect<S: AsyncRead + AsyncWrite + Unpin>(
     )
     .await?;
     let state = match read_frame::<_, Status>(stream).await? {
-        Status::Ready(ready) if ready.is_valid() => Some(ready),
+        Status::Ready(ready) if ready.is_valid() || (allow_protected && ready.is_protected()) => {
+            Some(ready)
+        }
         Status::Unavailable(status)
             if valid_status(
                 &status.kind,
@@ -146,14 +155,17 @@ impl Ready {
     }
 
     fn is_protected(&self) -> bool {
-        self.profile.as_deref().is_some_and(|name| {
-            (1..=48).contains(&name.len())
-                && !name.starts_with('-')
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        }) && matches!(self.provider.as_str(), "deterministic" | "openai" | "grok")
+        self.profile
+            .as_deref()
+            .is_some_and(crate::integration_protected_rio::valid_local_profile)
+            && matches!(self.provider.as_str(), "deterministic" | "openai" | "grok")
             && self.valid_ready_shape()
+    }
+
+    #[cfg(windows)]
+    pub(super) fn matches_protected_target(&self, address: SocketAddr, profile: &str) -> bool {
+        self.profile.as_deref() == Some(profile)
+            && self.address.parse::<SocketAddr>() == Ok(address)
     }
 
     fn valid_ready_shape(&self) -> bool {
@@ -166,11 +178,16 @@ impl Ready {
                 .revision
                 .parse::<u64>()
                 .is_ok_and(|value| value.to_string() == self.revision)
-            && self.clients.len() <= 1
-            && self
-                .clients
-                .iter()
-                .all(|c| bounded_text(&c.id, 20) && bounded_text(&c.label, 128))
+            && self.clients.len() <= 16
+            && self.clients.iter().enumerate().all(|(index, c)| {
+                bounded_text(&c.id, 20)
+                    && bounded_text(&c.label, 128)
+                    && !c
+                        .label
+                        .chars()
+                        .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+                    && !self.clients[..index].iter().any(|other| other.id == c.id)
+            })
     }
 }
 

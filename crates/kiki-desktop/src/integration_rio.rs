@@ -4,6 +4,7 @@ pub(super) mod native;
 mod tcp_owner;
 pub(super) mod wire;
 
+use crate::integration_protected_rio::LaunchTarget;
 use native::Connection;
 use std::{
     io,
@@ -77,6 +78,7 @@ pub(super) struct MenuControl(Arc<MenuState>);
 struct MenuState {
     busy: AtomicBool,
     retiring: AtomicBool,
+    target: Option<LaunchTarget>,
 }
 
 struct PendingAction(Arc<MenuState>);
@@ -88,6 +90,13 @@ impl Drop for PendingAction {
 }
 
 impl MenuControl {
+    pub(super) fn new(target: Option<&LaunchTarget>) -> Self {
+        Self(Arc::new(MenuState {
+            target: target.cloned(),
+            ..MenuState::default()
+        }))
+    }
+
     pub(super) fn retire(&self) {
         self.0.retiring.store(true, Ordering::Release);
     }
@@ -137,26 +146,82 @@ pub(super) fn dispatch(app: &AppHandle, id: &str) {
 }
 
 async fn start_service(control: &MenuControl) -> io::Result<wire::Ready> {
+    let target = control.0.target.as_ref();
+    let protected = target.map(local_target).transpose()?;
     match connect().await {
         Ok(mut connection) => {
-            if let (Some(ready), _) =
-                timed(IO_TIMEOUT, wire::inspect(&mut connection.stream)).await?
+            if let (Some(ready), _) = timed(
+                IO_TIMEOUT,
+                wire::inspect_managed(&mut connection.stream, protected.is_some()),
+            )
+            .await?
             {
-                return Ok(ready);
+                return selected_ready(ready, protected);
+            }
+            if protected.is_some() {
+                return Err(io::Error::other("Local Rio is not ready"));
             }
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) => {}
         Err(error) => return Err(error),
     }
     if control.retiring() {
         return Err(io::Error::other("Integration is closing"));
     }
-    launch(start_command(&find_rio(&std::env::current_exe()?)?)).await?;
+    let mut command = start_command(&find_rio(&std::env::current_exe()?)?);
+    if let Some((address, profile)) = protected {
+        command.args(["-pairing-profile", profile, "-listen", &address.to_string()]);
+    }
+    let started = launch(command).await;
+    if protected.is_none() {
+        started?;
+    } else if let Err(error) = started {
+        // A concurrently started protected instance may have selected a
+        // different provider. Reuse it only after checking its actual status.
+        return match ready_service(protected).await {
+            Ok(ready) => Ok(ready),
+            Err(_) => Err(error),
+        };
+    }
+    ready_service(protected).await
+}
+
+async fn ready_service(protected: Option<(std::net::SocketAddr, &str)>) -> io::Result<wire::Ready> {
     let mut connection = connect().await?;
-    timed(IO_TIMEOUT, wire::inspect(&mut connection.stream))
-        .await?
-        .0
-        .ok_or_else(|| io::Error::other("Local Rio did not report readiness"))
+    let ready = timed(
+        IO_TIMEOUT,
+        wire::inspect_managed(&mut connection.stream, protected.is_some()),
+    )
+    .await?
+    .0
+    .ok_or_else(|| io::Error::other("Local Rio did not report readiness"))?;
+    selected_ready(ready, protected)
+}
+
+fn local_target(target: &LaunchTarget) -> io::Result<(std::net::SocketAddr, &str)> {
+    target
+        .local_profile
+        .as_deref()
+        .map(|name| (target.address, name))
+        .ok_or_else(|| {
+            io::Error::other(
+                "Select a protected loopback address and local Rio profile before managing it.",
+            )
+        })
+}
+
+fn selected_ready(
+    ready: wire::Ready,
+    protected: Option<(std::net::SocketAddr, &str)>,
+) -> io::Result<wire::Ready> {
+    if let Some((address, name)) = protected {
+        if !ready.matches_protected_target(address, name) {
+            return Err(io::Error::other(
+                "Local Rio is running with a different protected profile or address.",
+            ));
+        }
+    }
+    Ok(ready)
 }
 
 fn find_rio(executable: &Path) -> io::Result<PathBuf> {
@@ -225,8 +290,11 @@ struct StopPreview {
 impl StopPreview {
     async fn open() -> io::Result<Self> {
         let mut connection = connect().await?;
-        let (ready, requested_at) =
-            timed(IO_TIMEOUT, wire::inspect(&mut connection.stream)).await?;
+        let (ready, requested_at) = timed(
+            IO_TIMEOUT,
+            wire::inspect_managed(&mut connection.stream, true),
+        )
+        .await?;
         let ready =
             ready.ok_or_else(|| io::Error::other("Local Rio is not ready for a Stop preview"))?;
         Ok(Self {
@@ -240,12 +308,19 @@ impl StopPreview {
         let clients = if self.ready.clients.is_empty() {
             "Connected clients: none".to_owned()
         } else {
-            let client = &self.ready.clients[0];
-            format!(
-                "Connected clients:\n{} ({})",
-                display_text(&client.label),
-                display_text(&client.id)
-            )
+            let rows = self
+                .ready
+                .clients
+                .iter()
+                .map(|client| {
+                    format!(
+                        "{} ({})",
+                        display_text(&client.label),
+                        display_text(&client.id)
+                    )
+                })
+                .collect::<Vec<_>>();
+            format!("Connected clients:\n{}", rows.join("\n"))
         };
         format!(
             "{}\n\n{}\n\nInstance: {}\n\nStop this Rio instance?",
@@ -270,7 +345,15 @@ impl StopPreview {
 }
 
 async fn stop_service(app: &AppHandle, control: &MenuControl) -> io::Result<Option<String>> {
+    let target = control.0.target.as_ref().map(local_target).transpose()?;
     let preview = StopPreview::open().await?;
+    if let Some((address, name)) = target {
+        if !preview.ready.matches_protected_target(address, name) {
+            return Err(io::Error::other(
+                "Local Rio is running with a different protected profile or address.",
+            ));
+        }
+    }
     if !show(
         app,
         control,
@@ -298,6 +381,15 @@ fn display_text(value: &str) -> String {
             }
         })
         .collect()
+}
+
+pub(super) async fn restart_notice(app: &AppHandle, message: String) {
+    if let Some(control) = app
+        .try_state::<MenuControl>()
+        .map(|state| state.inner().clone())
+    {
+        let _ = show(app, &control, message, MB_OK | MB_ICONERROR).await;
+    }
 }
 
 async fn show(

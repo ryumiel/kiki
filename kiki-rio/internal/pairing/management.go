@@ -128,6 +128,8 @@ type installationConn struct {
 	host        *Host
 	enrollment  EnrollmentRef
 	identity    EnrollmentIdentity
+	appName     string
+	deviceName  string
 	listener    *protectedListener
 	shared      bool
 	deviceAware bool
@@ -204,6 +206,10 @@ func (c *installationConn) PairingAttachmentRetired() {
 func (c *installationConn) SharedConversation() bool { return c.shared }
 
 func (c *installationConn) PairingEnrollment() EnrollmentIdentity { return c.identity }
+
+func (c *installationConn) PairingRosterNames() (app, device string) {
+	return c.appName, c.deviceName
+}
 
 func (c *installationConn) PairingRevoked() bool {
 	return c.revoked.Load()

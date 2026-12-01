@@ -10,10 +10,12 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/pairing"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
@@ -66,7 +68,7 @@ type service struct {
 	config    Config
 	state     string
 	revision  uint64
-	client    *Client
+	clients   []Client
 	requester stream
 	host      *pairing.Host
 	lan       *lanAccess
@@ -78,10 +80,7 @@ func (s *service) snapshot() Status {
 	status := Status{Type: "status", Version: wireVersion, Instance: s.instance,
 		State: s.state, Roster: "unavailable", Impact: shutdownImpact}
 	if s.state == "ready" {
-		clients := []Client{}
-		if s.client != nil {
-			clients = append(clients, *s.client)
-		}
+		clients := append([]Client{}, s.clients...)
 		status.Roster = "standalone"
 		status.Revision = strconv.FormatUint(s.revision, 10)
 		status.Clients = &clients
@@ -108,41 +107,60 @@ func (s *service) withdraw() {
 	s.state = "stopping"
 }
 
-func (s *service) join(reply func() error) error {
+func (s *service) join(conn net.Conn, reply func() error) (func(), error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state != "ready" {
-		return errNotReady
+		return nil, errNotReady
 	}
-	s.revision++
-	label := "Unpaired voice attachment"
-	if s.host != nil {
-		label = "Paired voice attachment"
-	}
-	s.client = &Client{ID: strconv.FormatUint(s.revision, 10), Label: label}
 	if err := reply(); err != nil {
-		s.client = nil
-		s.revision++
-		return err
+		return nil, err
 	}
-	return nil
-}
-
-// admitObserver shares the Stop fence without replacing the voice roster entry.
-func (s *service) admitObserver(reply func() error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.state != "ready" {
-		return errNotReady
-	}
-	return reply()
-}
-
-func (s *service) leave() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.client = nil
 	s.revision++
+	id := strconv.FormatUint(s.revision, 10)
+	s.clients = append(s.clients, Client{ID: id, Label: rosterLabel(conn)})
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for i, client := range s.clients {
+			if client.ID == id {
+				s.clients = slices.Delete(s.clients, i, i+1)
+				s.revision++
+				return
+			}
+		}
+	}, nil
+}
+
+func rosterLabel(conn net.Conn) string {
+	paired, ok := conn.(interface{ PairingRosterNames() (app, device string) })
+	if !ok {
+		return "Unpaired voice attachment"
+	}
+	app, device := paired.PairingRosterNames()
+	// Reserve room for both registered names and the separator in 128 runes.
+	app, device = rosterName(app, 63), rosterName(device, 62)
+	switch {
+	case app != "" && device != "":
+		return app + " · " + device
+	case app != "":
+		return app
+	case device != "":
+		return device
+	default:
+		return "Paired voice attachment"
+	}
+}
+
+func rosterName(value string, limit int) string {
+	value = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf) {
+			return ' '
+		}
+		return r
+	}, value)
+	runes := []rune(strings.Join(strings.Fields(value), " "))
+	return strings.TrimSpace(string(runes[:min(len(runes), limit)]))
 }
 
 func (s *service) acceptStop(c stream, preview Status, expires time.Time, req request) bool {
@@ -363,7 +381,7 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 	onReady(listener.Addr().String())
 	voiceDone := make(chan error, 1)
 	go func() {
-		lifecycle := voice.Lifecycle{Admit: s.join, Observe: s.admitObserver, Detach: s.leave, Failed: s.withdraw}
+		lifecycle := voice.Lifecycle{Admit: s.join, Failed: s.withdraw}
 		voiceDone <- runVoice(ctx, listener, lifecycle)
 	}()
 

@@ -154,13 +154,12 @@ func TestManagedHelloRegistersOnlyAdmittedWriter(t *testing.T) {
 		var admissions, departures atomic.Int32
 		go func() {
 			done <- ServeManaged(ctx, listener, DeterministicReply, Lifecycle{
-				Admit: func(reply func() error) error {
+				Admit: func(_ net.Conn, reply func() error) (func(), error) {
 					if admissions.Add(1) != 1 {
-						return errors.New("managed admission closed")
+						return nil, errors.New("managed admission closed")
 					}
-					return reply()
+					return func() { departures.Add(1) }, reply()
 				},
-				Detach: func() { departures.Add(1) },
 			})
 		}()
 		defer func() {
@@ -211,16 +210,16 @@ func TestFailedManagedHelloDiscardsPipelinedCommands(t *testing.T) {
 		var attempts atomic.Int32
 		go func() {
 			done <- ServeManaged(ctx, listener, DeterministicReply, Lifecycle{
-				Admit: func(reply func() error) error {
+				Admit: func(_ net.Conn, reply func() error) (func(), error) {
 					if attempts.Add(1) != 1 {
-						return reply()
+						return nil, reply()
 					}
 					close(admitting)
 					select {
 					case <-reject:
-						return errors.New("injected hello failure")
+						return nil, errors.New("injected hello failure")
 					case <-ctx.Done():
-						return ctx.Err()
+						return nil, ctx.Err()
 					}
 				},
 			})

@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,7 +32,7 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 		t.Fatal(err)
 	}
 	prefix := "fixture-lan-" + hex.EncodeToString(nonce[:])
-	names := []string{prefix + "-host", prefix + "-local", prefix + "-lan"}
+	names := []string{prefix + "-host", prefix + "-local", prefix + "-lan", prefix + "-observer"}
 	t.Cleanup(func() {
 		for _, name := range names {
 			if err := os.RemoveAll(filepath.Join(root, "KikiRioPairing", name)); err != nil {
@@ -188,6 +189,10 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 
 	stop = start()
 	defer stop()
+	initial, err := inspect(ctx, n)
+	if err != nil || initial.PairingProfile != names[0] {
+		t.Fatalf("protected service status = %#v, %v", initial, err)
+	}
 	checkLAN("lanstatus", "", "enabled")
 	local := enroll(names[1], false)
 	remoteConn, writer, reader := connect(remote)
@@ -237,15 +242,30 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 	if err := localConn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for {
-		status, err := inspect(ctx, n)
-		if err != nil {
-			t.Fatal(err)
+	detached, err := waitDetached(ctx, n, initial.Instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noSpawn := func(Config) (<-chan error, error) {
+		t.Error("Start tried to spawn over the existing protected Rio")
+		return nil, errors.New("unexpected spawn")
+	}
+	var reused string
+	if err := run(ctx, n, config, true, false, noSpawn, func(address string) { reused = address }); err != nil || reused != initial.Address {
+		t.Fatalf("protected Start after last detach = %q, %v; want %q", reused, err, initial.Address)
+	}
+	for _, profile := range []string{"", names[1]} {
+		conflicting := config
+		conflicting.PairingProfile = profile
+		if err := run(ctx, n, conflicting, true, false, noSpawn, func(string) {
+			t.Error("Start reported a protected Rio ready for a different profile")
+		}); err == nil {
+			t.Fatalf("Start accepted incompatible profile %q", profile)
 		}
-		if status.Clients != nil && len(*status.Clients) == 0 {
-			break
-		}
-		time.Sleep(time.Millisecond)
+	}
+	if current, err := inspect(ctx, n); err != nil || current.Instance != initial.Instance ||
+		current.PairingProfile != config.PairingProfile || current.Revision != detached.Revision {
+		t.Fatalf("Start changed the protected instance or roster: %#v, %v", current, err)
 	}
 	checkLAN("lanenable", bind, "enabled")
 	_, writer, reader = connect(remote)
@@ -280,7 +300,115 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 	}
 	checkLAN("landisable", "", "disabled")
 	stop()
-	stop = start()
-	defer stop()
+
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the original endpoint so the saved installation can reconnect
+	// after a process restart without updating its address.
+	detachedConfig := config
+	detachedConfig.Listen = initial.Address
+	detachedConfig.ListenExplicit = true
+	t.Setenv(childNamespace, n.name)
+	t.Setenv(childListen, detachedConfig.Listen)
+	t.Setenv(childPairingProfile, config.PairingProfile)
+	spawn := spawnNativeTestChild(n, executable)
+	err = run(ctx, n, detachedConfig, true, false, func(launch Config) (<-chan error, error) {
+		if launch.PairingProfile != config.PairingProfile {
+			return nil, errors.New("detached Start lost its pairing profile")
+		}
+		return spawn(launch)
+	}, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := inspect(ctx, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		assertStops(t, cleanupCtx, n, started.Instance)
+	})
+	if started.PairingProfile != config.PairingProfile || started.Instance == initial.Instance {
+		t.Fatalf("detached Start did not create a new protected instance: %#v", started)
+	}
 	checkLAN("lanstatus", "", "disabled")
+	detachedConn, _, _ := connect(local)
+	if err := detachedConn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := waitDetached(ctx, n, started.Instance); err != nil {
+		t.Fatal(err)
+	}
+	reused = ""
+	if err := run(ctx, n, detachedConfig, true, false, noSpawn, func(address string) { reused = address }); err != nil || reused != started.Address {
+		t.Fatalf("reuse detached protected Rio = %q, %v; want %q", reused, err, started.Address)
+	}
+
+	attachShared := func(profile pairing.Profile) net.Conn {
+		t.Helper()
+		conn, err := profile.ConnectSharedConversation(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.NewEncoder(conn).Encode(object{"type": "hello", "version": 3, "request_id": 1}); err != nil {
+			t.Fatal(err)
+		}
+		reader := json.NewDecoder(conn)
+		if read(reader, "hello_reply")["result"] != "ok" {
+			t.Fatal("shared hello rejected")
+		}
+		read(reader, "conversation_ready")
+		return conn
+	}
+	observer := enroll(names[3], false)
+	primaryConn := attachShared(local)
+	observerConn := attachShared(observer)
+	withBoth, err := inspect(ctx, n)
+	if err != nil || withBoth.Clients == nil || len(*withBoth.Clients) != 2 {
+		t.Fatalf("protected roster did not include both connections: %#v, %v", withBoth, err)
+	}
+	primary, secondary := (*withBoth.Clients)[0], (*withBoth.Clients)[1]
+	const expectedLabel = "Fixture client · Fixture device"
+	if primary.ID == secondary.ID || primary.Label != expectedLabel || secondary.Label != expectedLabel {
+		t.Fatalf("unexpected protected roster rows: %#v", *withBoth.Clients)
+	}
+	err = stopWithObserverDeparture(ctx, n, observerConn, withBoth, primary)
+	if err == nil || !strings.Contains(err.Error(), "unconfirmed") {
+		t.Fatalf("Stop confirmation survived observer departure: %v", err)
+	}
+	if err := primaryConn.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func stopWithObserverDeparture(ctx context.Context, n native, observer net.Conn, before Status, remaining Client) error {
+	return stop(ctx, n, func(_ context.Context, preview Status) (bool, error) {
+		if preview.Instance != before.Instance || preview.Revision != before.Revision {
+			return false, errors.New("Stop preview did not describe both attached peers")
+		}
+		if err := observer.Close(); err != nil {
+			return false, err
+		}
+		for {
+			current, err := inspect(ctx, n)
+			if err != nil {
+				return false, err
+			}
+			if current.Clients != nil && len(*current.Clients) == 1 &&
+				(*current.Clients)[0] == remaining && current.Revision != preview.Revision {
+				return true, nil
+			}
+			if err := waitProbe(ctx); err != nil {
+				return false, err
+			}
+		}
+	})
 }

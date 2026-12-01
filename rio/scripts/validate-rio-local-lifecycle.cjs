@@ -40,6 +40,25 @@ function validateRioLocalLifecycleContract(ajv) {
   assert.ok(service({ ...preview, provider: "openai" }));
   assert.ok(!service({ ...preview, provider: "grok" }));
   assert.ok(!service({ ...preview, provider: "unknown", profile: "fixture" }));
+  const roster = Array.from({ length: 16 }, (_, index) => ({
+    id: String(index + 1),
+    label: index === 0 ? "Integration · Flight PC" : "Frontend · iPhone",
+  }));
+  const protectedRoster = { ...preview, profile: "fixture", revision: "16" };
+  assert.ok(service({ ...protectedRoster, clients: roster }));
+  assert.ok(!service({ ...protectedRoster, clients: [roster[0], roster[0]] }));
+  assert.ok(
+    !service({
+      ...protectedRoster,
+      clients: [{ id: "1", label: "Two\nlines" }],
+    }),
+  );
+  assert.ok(
+    !service({
+      ...protectedRoster,
+      clients: [...roster, { id: "17", label: "Additional observer" }],
+    }),
+  );
   for (const revision of ["0", "18446744073709551615"]) {
     assert.ok(
       client({ ...confirm, revision }) && service({ ...preview, revision }),

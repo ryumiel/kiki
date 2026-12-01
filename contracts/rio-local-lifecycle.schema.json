@@ -244,7 +244,8 @@
         },
         "clients": {
           "type": "array",
-          "maxItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true,
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -258,7 +259,8 @@
               "label": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 128,
+                "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]+$"
               }
             }
           }
