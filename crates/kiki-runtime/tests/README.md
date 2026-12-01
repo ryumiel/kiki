@@ -27,6 +27,13 @@ unit-test Core startups fail before any of these adapters can open a socket.
 cargo test --locked -p kiki-runtime --features audio-hardware --lib voice_lifecycle_tests -- --test-threads=4
 ```
 
+The Windows desktop lifecycle and partial Integration setup-failure tests
+also start through an explicit test-only option. The native child keeps a real
+Integration owner and uses fixture-owned Core control and HTTP loopback
+listeners. The child leaves installed Rio management, legacy voice, simulator
+adapters, and the session-wide VR producer inactive. The lifecycle test confirms
+that Core selected isolation before exercising the retained shutdown resource.
+
 VAICOM serialization and UDP transport are covered separately by tests that
 own their ephemeral loopback sockets.
 

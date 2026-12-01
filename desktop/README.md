@@ -117,6 +117,20 @@ conversation. **End** ends the conversation, **Disconnect** drops Frontend's
 attachment, and **Stop local Rio** stops the service. Remote connections offer
 **Disconnect** in the Rio menu.
 
+When a same-user Rio is running with a protected pairing profile, Frontend and
+Integration Settings provide **Local Rio pairing**. Use **Add client** to
+display a code and the current connection address. **List paired
+installations** shows each device and app with its installation ID. Confirm
+**Revoke** to remove the selected installation from that Rio. These controls
+operate on the same computer as the Rio host.
+
+To pair a desktop app, enter the host address and code under **Pair this
+installation**. Each app installation keeps its own credential in Windows
+DPAPI or the macOS login Keychain. Frontend can connect its voice session
+using the saved pairing. Integration can pair and verify the saved credential
+from Settings. [Rio local lifecycle](../docs/ipc/rio-local-lifecycle.md#issue-a-pairing-code)
+describes host authority and listener behavior.
+
 On macOS, the legacy local Rio socket and a configured numeric `tcp://`
 endpoint select v2. A Frontend with no readable preferences using the legacy
 socket waits for **Connect / Recover** before preparing native conversation

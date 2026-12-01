@@ -40,6 +40,12 @@ kiki-runtime = { path = "../kiki-runtime" }
 kiki-tools = { path = "../kiki-tools" }
 kiki-vr = { path = "../kiki-vr" }
 
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+getrandom = "0.3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+sha2 = "0.10"
+zeroize = { version = "1.8", features = ["alloc"] }
+
 [target.'cfg(windows)'.dependencies]
 webview2-com = "=0.39.1"
 windows-core = "=0.62.2"
@@ -48,6 +54,7 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",

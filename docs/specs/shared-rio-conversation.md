@@ -26,14 +26,23 @@ running after the last client closes. The host and local clients offer **Stop Ri
 Before stopping, they show which clients are connected and explain that stopping Rio
 ends the shared conversation for everyone. Remote clients can connect and disconnect.
 
-Rio supports same-machine and same-LAN connections. On first connection, the
-user enters the host address and a one-time code issued on that host. Each
-installation remembers its successfully paired address. If a different Rio
-answers at that address, the client reports the identity change and requires a
-new pairing before sending any credentials, settings or voice. Host discovery
-is a follow-up. Pairing grants access to the conversation, available commands,
-and remote viewing and editing of shareable Rio settings. No separate
-management permission is required.
+Rio supports same-machine and same-LAN connections. On the Rio host, select
+**Add client** to display the connection address and a one-time code. Use the
+host's enabled LAN address when pairing from another device. Enter the address
+and code in the new app to pair without another host confirmation. The
+host operator can also issue the first code through the same-user
+[Rio CLI](../ipc/rio-local-lifecycle.md#issue-a-pairing-code).
+
+Each installation remembers the address after a successful authenticated
+connection. If the address changes, enter the new address and reconnect with
+the saved pairing. Rio's identity must match the pinned identity. If a
+different Rio answers, the app reports the identity change and requires a
+fresh pairing before sending any credentials, settings or voice. Automatic
+host discovery is deferred.
+
+Pairing grants access to the conversation, available commands, and remote
+viewing and editing of shareable Rio settings. No separate management
+permission is required.
 Rio validates and applies requested changes and reports the effective settings.
 Provider credential values stay on the host. Revoking an installation on the
 host ends that installation's access. Frontend and Integration each edit
