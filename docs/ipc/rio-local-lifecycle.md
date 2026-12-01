@@ -200,5 +200,6 @@ retirement or until Rio can confirm the stored LAN policy. If a failed enable
 committed the address, the current listener stays closed until an explicit
 enable or service restart.
 
-The current protected voice service admits one voice attachment at a time.
+The protected voice service selects one connection for media at a time.
+Other protected shared connections can follow the conversation as observers.
 LAN control stays on the host-local management channel.

@@ -180,17 +180,19 @@ async fn protected_management_reuses_only_the_selected_profile_and_bound_address
 #[tokio::test]
 async fn protected_stop_without_a_start_profile_confirms_the_held_roster() {
     for (address, profile, protected, accepted) in [
-        ("127.0.0.1:58971", None, true, true),
-        ("127.0.0.1:58971", Some("protected"), true, true),
-        ("127.0.0.1:58971", Some("other-profile"), true, false),
-        ("127.0.0.1:58972", None, true, false),
-        ("192.168.1.5:58971", None, true, false),
-        ("127.0.0.1:58971", None, false, false),
+        (None, None, true, false),
+        (None, None, false, true),
+        (Some("127.0.0.1:58971"), None, true, true),
+        (Some("127.0.0.1:58971"), Some("protected"), true, true),
+        (Some("127.0.0.1:58971"), Some("other-profile"), true, false),
+        (Some("127.0.0.1:58972"), None, true, false),
+        (Some("192.168.1.5:58971"), None, true, false),
+        (Some("127.0.0.1:58971"), None, false, false),
     ] {
-        let target = LaunchTarget {
+        let target = address.map(|address| LaunchTarget {
             address: address.parse().unwrap(),
             local_profile: profile.map(str::to_owned),
-        };
+        });
         let (client, server) = duplex(2048);
         let peer = tokio::spawn(async move {
             let mut server = BufReader::new(server);
@@ -220,13 +222,10 @@ async fn protected_stop_without_a_start_profile_confirms_the_held_roster() {
             }
         });
         let mut stream = BufReader::new(client);
-        let (ready, _) = wire::inspect_managed(&mut stream, true).await.unwrap();
-        let ready = ready.unwrap();
-        assert_eq!(
-            validate_stop_target(&ready, Some(&target)).is_ok(),
-            accepted
-        );
+        let preview = inspect_stop(&mut stream, target.as_ref()).await;
+        assert_eq!(preview.is_ok(), accepted);
         if accepted {
+            let (ready, _) = preview.unwrap();
             assert_eq!(ready.clients.len(), 2);
             wire::retire(&mut stream, &ready).await.unwrap();
         }
@@ -287,7 +286,7 @@ async fn native_cli_start_reuse_cancel_stop_and_replacement() -> io::Result<()> 
     let (_, replacement) = launch_fixture(&binary).await?;
     let replacement_id = replacement.ready.instance.clone();
     let stale_result = stale.confirm().await;
-    let observed = StopPreview::open().await;
+    let observed = StopPreview::open(None).await;
     replacement.confirm().await?;
     assert_ne!(replacement_id, instance);
     assert!(stale_result.is_err());
@@ -300,7 +299,7 @@ async fn launch_fixture(binary: &Path) -> io::Result<(String, StopPreview)> {
     let listen = reservation.local_addr()?.to_string();
     drop(reservation);
     launch_at(binary, &listen).await?;
-    let preview = StopPreview::open().await?;
+    let preview = StopPreview::open(None).await?;
     if preview.ready.listen != listen || preview.ready.address != listen {
         return Err(io::Error::other(
             "Endpoint is not the fixture's exclusive listen address",
@@ -324,7 +323,7 @@ async fn exercise_original(binary: &Path, listen: &str, instance: &str) -> io::R
     }
     launch_at(binary, listen).await?;
     let voice = attach_fixture_voice(listen).await?;
-    let canceled = StopPreview::open().await?;
+    let canceled = StopPreview::open(None).await?;
     if canceled.ready.instance != instance
         || canceled.ready.clients.len() != 1
         || !canceled.text().contains(&canceled.ready.clients[0].label)
@@ -339,7 +338,7 @@ async fn exercise_original(binary: &Path, listen: &str, instance: &str) -> io::R
 
     timed(IO_TIMEOUT, async {
         loop {
-            let stale = StopPreview::open().await?;
+            let stale = StopPreview::open(None).await?;
             if stale.ready.instance != instance {
                 return Err(io::Error::other(
                     "Fixture changed after the preview was canceled",
@@ -356,7 +355,7 @@ async fn exercise_original(binary: &Path, listen: &str, instance: &str) -> io::R
 }
 
 async fn stop_fixture(listen: &str, instance: &str) -> io::Result<()> {
-    let preview = StopPreview::open().await?;
+    let preview = StopPreview::open(None).await?;
     if preview.ready.address != listen || preview.ready.instance != instance {
         return Err(io::Error::other(
             "Refusing to stop a different fixture instance",

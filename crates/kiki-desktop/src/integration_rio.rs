@@ -288,15 +288,10 @@ struct StopPreview {
 }
 
 impl StopPreview {
-    async fn open() -> io::Result<Self> {
+    async fn open(target: Option<&LaunchTarget>) -> io::Result<Self> {
         let mut connection = connect().await?;
-        let (ready, requested_at) = timed(
-            IO_TIMEOUT,
-            wire::inspect_managed(&mut connection.stream, true),
-        )
-        .await?;
-        let ready =
-            ready.ok_or_else(|| io::Error::other("Local Rio is not ready for a Stop preview"))?;
+        let (ready, requested_at) =
+            timed(IO_TIMEOUT, inspect_stop(&mut connection.stream, target)).await?;
         Ok(Self {
             connection,
             ready,
@@ -345,8 +340,7 @@ impl StopPreview {
 }
 
 async fn stop_service(app: &AppHandle, control: &MenuControl) -> io::Result<Option<String>> {
-    let preview = StopPreview::open().await?;
-    validate_stop_target(&preview.ready, control.0.target.as_ref())?;
+    let preview = StopPreview::open(control.0.target.as_ref()).await?;
     if !show(
         app,
         control,
@@ -362,7 +356,13 @@ async fn stop_service(app: &AppHandle, control: &MenuControl) -> io::Result<Opti
     Ok(Some("The selected local Rio instance stopped.".into()))
 }
 
-fn validate_stop_target(ready: &wire::Ready, target: Option<&LaunchTarget>) -> io::Result<()> {
+async fn inspect_stop<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: &mut tokio::io::BufReader<S>,
+    target: Option<&LaunchTarget>,
+) -> io::Result<(wire::Ready, Instant)> {
+    let (ready, requested_at) = wire::inspect_managed(stream, target.is_some()).await?;
+    let ready =
+        ready.ok_or_else(|| io::Error::other("Local Rio is not ready for a Stop preview"))?;
     if let Some(target) = target {
         if !target.address.ip().is_loopback()
             || !ready.matches_protected_target(target.address, target.local_profile.as_deref())
@@ -372,7 +372,7 @@ fn validate_stop_target(ready: &wire::Ready, target: Option<&LaunchTarget>) -> i
             ));
         }
     }
-    Ok(())
+    Ok((ready, requested_at))
 }
 
 fn display_text(value: &str) -> String {
