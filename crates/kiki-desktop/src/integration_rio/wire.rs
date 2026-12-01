@@ -15,15 +15,17 @@ pub(super) struct Client {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Ready {
+pub(crate) struct Ready {
     #[serde(rename = "type")]
     kind: String,
     version: u8,
-    pub(super) instance: String,
+    pub(crate) instance: String,
     state: String,
-    pub(super) address: String,
+    pub(crate) address: String,
     pub(super) listen: String,
     provider: String,
+    #[serde(default, deserialize_with = "present_profile")]
+    profile: Option<String>,
     roster: String,
     revision: String,
     pub(super) clients: Vec<Client>,
@@ -138,11 +140,27 @@ pub(super) async fn retire<S: AsyncRead + AsyncWrite + Unpin>(
 
 impl Ready {
     fn is_valid(&self) -> bool {
+        self.profile.is_none()
+            && matches!(self.provider.as_str(), "deterministic" | "openai")
+            && self.valid_ready_shape()
+    }
+
+    fn is_protected(&self) -> bool {
+        self.profile.as_deref().is_some_and(|name| {
+            (1..=48).contains(&name.len())
+                && !name.starts_with('-')
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        }) && matches!(self.provider.as_str(), "deterministic" | "openai" | "grok")
+            && self.valid_ready_shape()
+    }
+
+    fn valid_ready_shape(&self) -> bool {
         valid_status(&self.kind, self.version, &self.instance, &self.impact)
             && self.state == "ready"
             && endpoint(&self.address, true)
             && endpoint(&self.listen, false)
-            && matches!(self.provider.as_str(), "deterministic" | "openai")
             && self.roster == "standalone"
             && self
                 .revision
@@ -154,6 +172,30 @@ impl Ready {
                 .iter()
                 .all(|c| bounded_text(&c.id, 20) && bounded_text(&c.label, 128))
     }
+}
+
+fn present_profile<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
+}
+
+pub(crate) async fn inspect_protected<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut BufReader<S>,
+) -> io::Result<Ready> {
+    write_frame(
+        stream,
+        &Request {
+            kind: "status",
+            version: VERSION,
+            instance: None,
+            revision: None,
+        },
+    )
+    .await?;
+    let ready: Ready = read_frame(stream).await?;
+    if !ready.is_protected() {
+        return Err(invalid("The local Rio service is not ready for pairing"));
+    }
+    Ok(ready)
 }
 
 fn valid_status(kind: &str, version: u8, instance: &str, impact: &str) -> bool {
@@ -177,7 +219,7 @@ fn bounded_text(value: &str, limit: usize) -> bool {
     !value.is_empty() && value.chars().count() <= limit
 }
 
-async fn read_frame<S: AsyncRead + Unpin, T: DeserializeOwned>(
+pub(crate) async fn read_frame<S: AsyncRead + Unpin, T: DeserializeOwned>(
     stream: &mut BufReader<S>,
 ) -> io::Result<T> {
     let mut frame = Vec::new();
@@ -188,9 +230,9 @@ async fn read_frame<S: AsyncRead + Unpin, T: DeserializeOwned>(
     serde_json::from_slice(&frame).map_err(|_| invalid("Rio sent an invalid control frame"))
 }
 
-async fn write_frame<S: AsyncWrite + Unpin>(
+pub(crate) async fn write_frame<S: AsyncWrite + Unpin, T: Serialize>(
     stream: &mut S,
-    request: &Request<'_>,
+    request: &T,
 ) -> io::Result<()> {
     let mut frame = serde_json::to_vec(request).map_err(io::Error::other)?;
     frame.push(b'\n');

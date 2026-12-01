@@ -183,7 +183,7 @@ pub(crate) enum Command {
 pub(crate) struct ClientTransport {
     v3: bool,
     #[cfg(windows)]
-    managed: bool,
+    verified_voice_route: bool,
     tx: mpsc::SyncSender<Command>,
     end_tx: mpsc::SyncSender<Command>,
     pub(crate) urgent_end: Arc<AtomicBool>,
@@ -192,6 +192,11 @@ pub(crate) struct ClientTransport {
     cleanup_failed: Arc<AtomicBool>,
     snapshot: Arc<SnapshotSource>,
     owned: Arc<Mutex<OwnedEffects>>,
+}
+
+#[cfg(windows)]
+fn supports_verified_voice(endpoint: &Endpoint) -> bool {
+    matches!(endpoint, Endpoint::Managed(_) | Endpoint::ProtectedV3(..))
 }
 
 pub(crate) type PromptSource =
@@ -226,7 +231,7 @@ impl ClientTransport {
         let path = path.into();
         let v3 = path.is_v3();
         #[cfg(windows)]
-        let managed = matches!(path, Endpoint::Managed(_));
+        let verified_voice_route = supports_verified_voice(&path);
         let (tx, rx) = mpsc::sync_channel(32);
         let (end_tx, end_rx) = mpsc::sync_channel(1);
         let urgent_end = Arc::new(AtomicBool::new(false));
@@ -259,7 +264,7 @@ impl ClientTransport {
         Ok(Self {
             v3,
             #[cfg(windows)]
-            managed,
+            verified_voice_route,
             tx,
             end_tx,
             urgent_end,
@@ -271,8 +276,8 @@ impl ClientTransport {
         })
     }
     #[cfg(windows)]
-    pub(crate) fn is_managed(&self) -> bool {
-        self.managed
+    pub(crate) fn has_verified_voice_route(&self) -> bool {
+        self.verified_voice_route
     }
 
     #[cfg(any(windows, target_os = "macos", test))]
@@ -4670,11 +4675,11 @@ mod managed_windows_tests {
         worker: &Worker,
         send: &mpsc::SyncSender<Command>,
         end: &mpsc::SyncSender<Command>,
-        managed: bool,
+        verified_voice_route: bool,
     ) -> Arc<ClientTransport> {
         Arc::new(ClientTransport {
             v3: true,
-            managed,
+            verified_voice_route,
             tx: send.clone(),
             end_tx: end.clone(),
             urgent_end: worker.urgent_end.clone(),
@@ -4684,6 +4689,16 @@ mod managed_windows_tests {
             snapshot: worker.snapshot.clone(),
             owned: worker.owned.clone(),
         })
+    }
+
+    #[test]
+    fn paired_voice_route_is_eligible_and_plain_v3_is_not() {
+        let address = "127.0.0.1:4321".parse().unwrap();
+        assert!(supports_verified_voice(&Endpoint::ProtectedV3(
+            address,
+            PathBuf::from("fixture profile"),
+        )));
+        assert!(!supports_verified_voice(&Endpoint::TcpV3(address)));
     }
 
     #[test]

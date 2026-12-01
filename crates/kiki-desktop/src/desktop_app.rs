@@ -9,32 +9,38 @@ mod client_state;
 #[cfg(any(windows, target_os = "macos"))]
 mod client_transport;
 mod commands;
+#[cfg(any(windows, target_os = "macos"))]
+mod desktop_rio_profile;
 mod env_config;
 mod error;
 mod events;
 mod frontend_lifecycle;
+mod frontend_preferences;
 #[cfg(any(windows, target_os = "macos"))]
 mod frontend_rio;
-mod frontend_preferences;
+#[cfg(any(windows, target_os = "macos"))]
+mod host_rio_pairing;
 #[cfg(windows)]
 mod integration_cli;
 mod integration_lifecycle;
 #[cfg(windows)]
 mod integration_rio;
 #[cfg(target_os = "macos")]
+mod macos_quit;
+#[cfg(target_os = "macos")]
 #[path = "frontend_rio/managed_darwin.rs"]
 mod managed_darwin;
 #[cfg(target_os = "macos")]
 #[path = "integration_rio/wire.rs"]
 mod managed_rio_wire;
-#[cfg(target_os = "macos")]
-mod macos_quit;
 #[cfg(any(windows, target_os = "macos", test))]
 mod media_policy;
 #[cfg(any(windows, target_os = "macos", test))]
 mod native_client;
 #[cfg(any(windows, target_os = "macos", test))]
 mod native_media;
+#[cfg(any(windows, target_os = "macos"))]
+mod protected_rio;
 #[cfg(not(any(windows, target_os = "macos", test)))]
 mod native_media {
     pub(crate) fn available_devices(_: bool) -> Vec<String> {
@@ -213,7 +219,10 @@ fn handle_presentation_menu(app: &AppHandle, event: tauri::menu::MenuEvent) {
 
 type BuildContext = fn() -> tauri::Context<tauri::Wry>;
 
-fn desktop_context(role: ApplicationRole, build_context: BuildContext) -> tauri::Context<tauri::Wry> {
+fn desktop_context(
+    role: ApplicationRole,
+    build_context: BuildContext,
+) -> tauri::Context<tauri::Wry> {
     let mut context = build_context();
     let (identifier, title) = role.presentation();
     let config = context.config_mut();
@@ -284,7 +293,10 @@ fn show_shutdown_status(app: &AppHandle, status: ShutdownStatus) {
 }
 
 /// Runs the desktop application selected by the packaged executable target.
-pub fn run_desktop_with_context(target: &str, build_context: BuildContext) -> std::process::ExitCode {
+pub fn run_desktop_with_context(
+    target: &str,
+    build_context: BuildContext,
+) -> std::process::ExitCode {
     let role = ApplicationRole::from_target(target);
     #[cfg(windows)]
     if let Some(code) = integration_cli::run_if_requested(role) {
@@ -637,6 +649,14 @@ fn run_product_with_runtime(
                 commands::test_recognition::test_recognition_with_wav,
                 commands::diagnostics::log_frontend_error,
             ];
+            #[cfg(any(windows, target_os = "macos"))]
+            let pairing_handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
+                host_rio_pairing::host_rio_pair_code,
+                host_rio_pairing::host_rio_pair_list,
+                host_rio_pairing::host_rio_pair_revoke,
+                desktop_rio_profile::desktop_pair_protected_rio,
+                desktop_rio_profile::desktop_reconnect_protected_rio,
+            ];
             move |invoke: tauri::ipc::Invoke| {
                 let mode = invoke
                     .message
@@ -645,6 +665,36 @@ fn run_product_with_runtime(
                     .state::<BootstrapState>()
                     .mode();
                 let command = invoke.message.command();
+                #[cfg(any(windows, target_os = "macos"))]
+                if matches!(
+                    command,
+                    "host_rio_pair_code"
+                        | "host_rio_pair_list"
+                        | "host_rio_pair_revoke"
+                        | "desktop_pair_protected_rio"
+                        | "desktop_reconnect_protected_rio"
+                ) {
+                    if mode == Some(role.mode())
+                        && invoke.message.webview_ref().label() == "main"
+                        && invoke
+                            .message
+                            .webview_ref()
+                            .try_state::<client_state::DocumentGate>()
+                            .is_some_and(|gate| gate.settings_epoch().is_ok())
+                        && !invoke
+                            .message
+                            .webview_ref()
+                            .try_state::<Arc<IntegrationHost>>()
+                            .is_some_and(|host| !host.allows_settings())
+                    {
+                        return pairing_handler(invoke);
+                    }
+                    invoke.resolver.reject(error::DesktopCommandError::state(
+                        error::DesktopErrorCode::CommandUnavailable,
+                        "Local Rio pairing controls are unavailable in this view.",
+                    ));
+                    return true;
+                }
                 let client_only = matches!(
                     command,
                     "get_client_snapshot"
@@ -669,7 +719,10 @@ fn run_product_with_runtime(
                         | "select_local_integration_target"
                 );
                 let outside_voice_window = cfg!(windows)
-                    && matches!(command, "client_owned_effect" | "client_start" | "client_ptt")
+                    && matches!(
+                        command,
+                        "client_owned_effect" | "client_start" | "client_ptt"
+                    )
                     && invoke.message.webview_ref().label() != "main";
                 let denied = outside_voice_window
                     || (mode == Some(DeploymentMode::LocalRuntime) && client_only)

@@ -263,10 +263,43 @@ impl IntegrationHost {
         )
     }
 
+    /// Start the real Integration lifecycle for the Windows native test child.
+    #[doc(hidden)]
+    #[cfg(all(windows, feature = "desktop-lifecycle-test"))]
+    pub fn start_lifecycle_fixture(
+        &self,
+        sink: Arc<dyn UxEventSink>,
+        bus: Arc<dyn RuntimeEventBus>,
+    ) -> Result<Arc<DesktopApplication>, kiki_api::integration_admin::AdminError> {
+        self.start_inner_with_configuration(
+            sink,
+            bus,
+            super::StartupConfiguration::DesktopLifecycleFixture,
+            #[cfg(feature = "audio-hardware")]
+            None,
+        )
+    }
+
     fn start_inner(
         &self,
         sink: Arc<dyn UxEventSink>,
         bus: Arc<dyn RuntimeEventBus>,
+        #[cfg(all(windows, feature = "audio-hardware"))] direct_inputs: Option<super::DirectInputs>,
+    ) -> Result<Arc<DesktopApplication>, kiki_api::integration_admin::AdminError> {
+        self.start_inner_with_configuration(
+            sink,
+            bus,
+            super::StartupConfiguration::GuardedIntegration,
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            direct_inputs,
+        )
+    }
+
+    fn start_inner_with_configuration(
+        &self,
+        sink: Arc<dyn UxEventSink>,
+        bus: Arc<dyn RuntimeEventBus>,
+        startup: super::StartupConfiguration,
         #[cfg(all(windows, feature = "audio-hardware"))] direct_inputs: Option<super::DirectInputs>,
     ) -> Result<Arc<DesktopApplication>, kiki_api::integration_admin::AdminError> {
         let start = || {
@@ -275,6 +308,7 @@ impl IntegrationHost {
                 self.settings.clone(),
                 sink,
                 bus,
+                startup,
                 #[cfg(all(windows, feature = "audio-hardware"))]
                 direct_inputs,
             ));

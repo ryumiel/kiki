@@ -1,8 +1,8 @@
 //! Desktop-only controls for Rio's existing same-account management pipe.
 
-mod native;
+pub(super) mod native;
 mod tcp_owner;
-mod wire;
+pub(super) mod wire;
 
 use native::Connection;
 use std::{

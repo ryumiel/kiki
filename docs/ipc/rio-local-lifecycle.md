@@ -99,6 +99,14 @@ protected Rio returns its bound loopback address and a newly issued code. Rio cl
 management exchange after the reply. An absent profile, stale instance or
 unavailable store closes the exchange without a code. Treat the reply as secret.
 
+The desktop apps use the same-user endpoint for local pairing controls. **Add
+client** checks LAN status and requests the code from the same verified Rio
+instance. When LAN is enabled, it displays that listener's address. Otherwise,
+it displays the loopback address. It also uses loopback when Rio reports that
+the saved LAN listener is unavailable. Revocation uses the instance and installation
+ID from the displayed list. A paired remote connection cannot use these
+host-local controls.
+
 The code starts a [protected entry](rio-voice-v3.md#protected-entry). For a
 remote client, use the address from `lan-status` with the code from `pair-code`.
 Stop still requires the local authority and sequence above.

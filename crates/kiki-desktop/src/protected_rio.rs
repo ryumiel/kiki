@@ -125,11 +125,23 @@ impl SavedPairings {
         }
     }
 
+    #[cfg(any(target_os = "ios", all(test, any(windows, target_os = "macos"))))]
     pub(super) fn pair_explicitly(
         &mut self,
         address: SocketAddr,
         invitation: &Invitation,
         device: &str,
+        persist: impl FnMut(&Self) -> Result<(), PairingError>,
+    ) -> Result<(), PairingError> {
+        self.pair_for_app(address, invitation, device, "Kiki Frontend", persist)
+    }
+
+    pub(super) fn pair_for_app(
+        &mut self,
+        address: SocketAddr,
+        invitation: &Invitation,
+        device: &str,
+        app: &'static str,
         mut persist: impl FnMut(&Self) -> Result<(), PairingError>,
     ) -> Result<(), PairingError> {
         if let Some(staged) = self
@@ -174,7 +186,9 @@ impl SavedPairings {
             address: address.to_string(),
         });
         let candidate = self.staged.as_ref().ok_or(PairingError::Storage)?;
-        let result = enroll(address, candidate, invitation, device, || persist(self));
+        let result = enroll(address, candidate, invitation, device, app, || {
+            persist(self)
+        });
         match result {
             Ok(()) => {
                 self.active = self.staged.take();
@@ -243,6 +257,7 @@ pub(super) fn enroll(
     pairing: &InstallationPairing,
     invitation: &Invitation,
     device: &str,
+    app: &'static str,
     stage: impl FnOnce() -> Result<(), PairingError>,
 ) -> Result<(), PairingError> {
     let mut stream = connect_pinned(address, invitation.pin, false)?;
@@ -251,7 +266,7 @@ pub(super) fn enroll(
         &mut stream,
         Exchange::Enroll,
         pairing,
-        Some((invitation, device)),
+        Some((invitation, device, app)),
     )
 }
 
@@ -277,23 +292,23 @@ fn exchange(
     stream: &mut PairStream,
     operation: Exchange,
     pairing: &InstallationPairing,
-    enrollment: Option<(&Invitation, &str)>,
+    enrollment: Option<(&Invitation, &str, &'static str)>,
 ) -> Result<(), PairingError> {
     let installation = Zeroizing::new(URL_SAFE_NO_PAD.encode(pairing.installation));
     let credential = Zeroizing::new(URL_SAFE_NO_PAD.encode(pairing.credential));
     let secret =
-        enrollment.map(|(invite, _)| Zeroizing::new(URL_SAFE_NO_PAD.encode(invite.secret)));
+        enrollment.map(|(invite, _, _)| Zeroizing::new(URL_SAFE_NO_PAD.encode(invite.secret)));
     let request = Request {
         exchange: operation,
         installation: &installation,
         credential: &credential,
         enrollment: enrollment
             .zip(secret.as_deref())
-            .map(|((invite, device), secret)| Enrollment {
+            .map(|((invite, device, app), secret)| Enrollment {
                 sequence: invite.sequence.to_string(),
                 secret,
                 device,
-                app: "Kiki Frontend",
+                app,
             }),
     };
     let mut frame =
@@ -547,7 +562,7 @@ pub(super) fn account(folder: &Path, create: bool) -> Result<[u8; 22], PairingEr
     bytes.try_into().map_err(|_| PairingError::Storage)
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use super::*;
     use base64::engine::general_purpose::STANDARD;
@@ -769,14 +784,27 @@ mod tests {
         assert!(Invitation::decode(&format!("{code}=")).is_err());
         let (address, join) = peer(config.clone(), None);
         assert_eq!(
-            enroll(address, &pairing(pin), &invite, "iPhone", || Err(
-                PairingError::Storage
-            )),
+            enroll(
+                address,
+                &pairing(pin),
+                &invite,
+                "iPhone",
+                "Kiki Frontend",
+                || Err(PairingError::Storage)
+            ),
             Err(PairingError::Storage)
         );
         join.join().unwrap();
         let (address, join) = peer(config, Some("enroll"));
-        enroll(address, &pairing(pin), &invite, "iPhone", || Ok(())).unwrap();
+        enroll(
+            address,
+            &pairing(pin),
+            &invite,
+            "iPhone",
+            "Kiki Frontend",
+            || Ok(()),
+        )
+        .unwrap();
         let request = join.join().unwrap().unwrap();
         assert_eq!(request["sequence"], "12");
         assert_eq!(request["secret"], URL_SAFE_NO_PAD.encode([3; 16]));

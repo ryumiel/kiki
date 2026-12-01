@@ -34,6 +34,7 @@ import { ConversationView } from "./ConversationView";
 import { conversationDisplay } from "./conversationDisplay";
 import { DeploymentSettings } from "./DeploymentSettings";
 import { ConversationPromptSettings } from "./settings/ConversationPromptSettings";
+import { HostRioPairing } from "./settings/HostRioPairing";
 import { RioCommandConfirmation } from "./settings/RioCommandConfirmation";
 
 type VoiceIntent = {
@@ -220,7 +221,7 @@ export function ClientView({
       (desktopFrontend &&
         (client.endpoint.startsWith("tcp+v3://") ||
           client.endpoint === "managed://local-rio")) ||
-      (ios && client.endpoint.startsWith("tls+v3://"));
+      ((desktopFrontend || ios) && client.endpoint.startsWith("tls+v3://"));
   }
   const [starting, setStarting] = useState(false);
   const forgetIntent = useCallback(
@@ -562,8 +563,19 @@ export function ClientView({
       }}
       settingsBody={
         <>
+          {desktopFrontend && (
+            <HostRioPairing
+              active={
+                settings !== null && dismissing !== settings && surfaceVisible
+              }
+              connect={async (endpoint) => {
+                await connect(endpoint);
+              }}
+            />
+          )}
           {settings !== null &&
             !dismissing &&
+            surfaceVisible &&
             !restartRequired &&
             rioSettingsEpoch && (
               <RioCommandConfirmation
