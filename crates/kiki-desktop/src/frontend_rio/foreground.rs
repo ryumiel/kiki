@@ -351,6 +351,16 @@ mod tests {
             initial.clone(),
         );
         wait_for_general(&first).await;
+        let (reply, confirmation_available) = tokio::sync::oneshot::channel();
+        first
+            .send(Command::ConfirmationSetting(
+                first.snapshot_source().attachment_epoch(),
+                kiki_desktop_contracts::client::ConfirmationOperation::Availability,
+                reply,
+            ))
+            .unwrap();
+        assert!(!confirmation_available.await.unwrap().unwrap());
+
         let supervisor = general.state.lock().supervisor.clone().unwrap();
         let pid = || {
             supervisor

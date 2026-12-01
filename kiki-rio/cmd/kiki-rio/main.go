@@ -25,7 +25,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	command := ""
 	if len(args) != 0 {
 		switch args[0] {
-		case "status", "stop", "pair-code", "pair-list", "pair-revoke", "lan-status", "lan-enable", "lan-disable":
+		case "status", "stop", "pair-code", "pair-list", "pair-revoke", "lan-status", "lan-enable", "lan-disable", "command-confirmation-default":
 			return runManagement(ctx, args, stdin, stdout)
 		case "start", "_serve":
 			command, args = args[0], args[1:]
@@ -162,6 +162,20 @@ func launchStandalone(ctx context.Context, config lifecycle.Config, command stri
 }
 
 func runManagement(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+	if args[0] == "command-confirmation-default" {
+		var value *bool
+		if len(args) == 2 && (args[1] == "true" || args[1] == "false") {
+			enabled := args[1] == "true"
+			value = &enabled
+		} else if len(args) != 1 {
+			return errors.New("usage: kiki-rio command-confirmation-default [true|false]")
+		}
+		reply, err := lifecycle.CommandConfirmationDefault(ctx, value)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(reply)
+	}
 	if args[0] == "pair-revoke" {
 		if len(args) != 2 {
 			return errors.New("usage: kiki-rio pair-revoke <installation-id>")

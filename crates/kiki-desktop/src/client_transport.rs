@@ -1,6 +1,8 @@
 //! One attachment and its device owner. The UI only exchanges bounded commands
 //! and snapshots with this worker; no provider or service process lives here.
-use crate::client::{ClientSnapshot, ConversationMode, TranscriptEntry, TranscriptRole};
+use crate::client::{
+    ClientSnapshot, ConfirmationOperation, ConversationMode, TranscriptEntry, TranscriptRole,
+};
 use crate::client_state::SnapshotSource;
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::native_client::{self, Decoder, Direction};
@@ -47,6 +49,12 @@ const TOTAL_LIMIT: usize = 512 * 1024;
 const MAX_CONTROL: usize = 15;
 const V3_MAX_UTTERANCE_SAMPLES: u64 = 480_000;
 const V3_MAX_BUFFERED_OUTPUT: usize = 2_880_000;
+const CONFIRMATION_GET: &str = "command_confirmation_default_get";
+const CONFIRMATION_SET: &str = "command_confirmation_default_set";
+
+fn confirmation_request(kind: &str) -> bool {
+    matches!(kind, CONFIRMATION_GET | CONFIRMATION_SET)
+}
 
 type Reply = oneshot::Sender<Result<ClientSnapshot, DesktopCommandError>>;
 type OwnedReply<T> = oneshot::Sender<Result<T, DesktopCommandError>>;
@@ -150,6 +158,7 @@ pub(crate) enum Command {
     ScopedEnd(Reply),
     ScopedRelease(Reply),
     Select(String, String, Reply),
+    ConfirmationSetting(String, ConfirmationOperation, OwnedReply<bool>),
     #[cfg(target_os = "ios")]
     EnableAudio(String, Reply),
     #[cfg(all(test, target_os = "macos"))]
@@ -631,6 +640,7 @@ struct Pending {
     kind: &'static str,
     deadline: Instant,
     reply: Option<Reply>,
+    confirmation_reply: Option<(OwnedReply<bool>, Option<bool>)>,
     requested_ready: Option<bool>,
     empty_release: bool,
     sent: bool,
@@ -676,6 +686,14 @@ struct V3Playback {
     final_count: Option<u64>,
 }
 
+struct SharedRecovery {
+    conversation: String,
+    cutoff: u64,
+    last: Option<u64>,
+    operation_active: bool,
+    ready: bool,
+}
+
 struct Worker {
     endpoint: Endpoint,
     snapshot: Arc<SnapshotSource>,
@@ -715,6 +733,10 @@ struct Worker {
     #[cfg(target_os = "ios")]
     foreground: Option<crate::ios_rio_profile::ForegroundActivity>,
     hello: bool,
+    shared_stream: bool,
+    shared_media_admitted: bool,
+    confirmation_available: bool,
+    shared_recovery: Option<SharedRecovery>,
     mode: Option<ConversationMode>,
     prompt_source: Option<PromptSource>,
     ready_sent: bool,
@@ -819,6 +841,10 @@ impl Worker {
             #[cfg(target_os = "ios")]
             foreground: None,
             hello: false,
+            shared_stream: false,
+            shared_media_admitted: false,
+            confirmation_available: false,
+            shared_recovery: None,
             mode: None,
             prompt_source: None,
             ready_sent: false,
@@ -837,17 +863,16 @@ impl Worker {
     fn run(&mut self) -> bool {
         while !self.stopped.load(Ordering::Acquire) {
             #[cfg(target_os = "ios")]
-            if self.media.as_ref().is_some_and(DeviceMedia::retired) || self.foreground_retired() {
+            if self.foreground_retired()
+                || (self.media.as_ref().is_some_and(DeviceMedia::retired)
+                    && !self.discard_unadmitted_shared_media())
+            {
                 self.retire_ios_media();
                 break;
             }
 
             self.process_owned_cleanup();
-            if self.urgent_end.swap(false, Ordering::AcqRel) {
-                self.prepare_end();
-                self.end_fenced = true;
-                self.end_completed = false;
-            }
+            self.process_urgent_end();
             while let Ok(command) = self.end_rx.try_recv() {
                 self.process_owned_cleanup();
                 self.command(command);
@@ -900,6 +925,14 @@ impl Worker {
             && !self
                 .foreground
                 .is_some_and(crate::ios_rio_profile::ForegroundActivity::is_current)
+    }
+
+    fn discard_unadmitted_shared_media(&mut self) -> bool {
+        if !self.shared_stream || self.shared_media_admitted {
+            return false;
+        }
+        self.media = None;
+        true
     }
 
     #[cfg(any(target_os = "ios", all(test, target_os = "macos")))]
@@ -1120,19 +1153,21 @@ impl Worker {
     }
 
     fn attach_socket(&mut self, socket: ClientStream) {
+        self.shared_stream = socket.shared_conversation();
         self.socket = Some(socket);
         let v3 = self.endpoint.is_v3();
-        self.decoder = Decoder::new_for(Direction::Server, v3).ok();
+        self.decoder = Decoder::new_stream(Direction::Server, v3, self.shared_stream).ok();
         self.last_received = Instant::now();
         self.last_heartbeat = Instant::now();
         let Ok(version) = crate::native_client::protocol_version(v3) else {
             self.disconnect("Native client profile is invalid");
             return;
         };
-        if self
-            .issue("hello", json!({"version":version}), None)
-            .is_err()
-        {
+        let mut fields = json!({"version":version});
+        if self.shared_stream {
+            fields["optional_features"] = json!([native_client::CONFIRMATION_FEATURE]);
+        }
+        if self.issue("hello", fields, None).is_err() {
             self.disconnect("cannot send hello");
         }
     }
@@ -1197,6 +1232,9 @@ impl Worker {
                     self.output_fault("device playback fault");
                 }
                 let _ = observed.send(result);
+            }
+            Command::ConfirmationSetting(epoch, operation, reply) => {
+                self.command_confirmation(&epoch, operation, reply)
             }
             #[cfg(any(windows, target_os = "macos"))]
             Command::DetachSelected {
@@ -1703,7 +1741,27 @@ impl Worker {
             self.retire_owned(OwnedEffectKind::Press, confirmed);
         }
     }
+    fn can_end_operation(&self) -> bool {
+        !self.shared_stream || self.shared_media_admitted
+    }
+
+    fn process_urgent_end(&mut self) {
+        if self.urgent_end.swap(false, Ordering::AcqRel) && self.can_end_operation() {
+            self.prepare_end();
+            self.end_fenced = true;
+            self.end_completed = false;
+        }
+    }
+
     fn end_command(&mut self, reply: Option<Reply>, scoped: bool) {
+        if !self.can_end_operation() {
+            if let Some(reply) = reply {
+                let _ = reply.send(Err(unavailable(
+                    "Only the media attachment can end the operation",
+                )));
+            }
+            return;
+        }
         let id = self
             .operation
             .clone()
@@ -1823,6 +1881,7 @@ impl Worker {
                 kind,
                 deadline,
                 reply,
+                confirmation_reply: None,
                 requested_ready,
                 empty_release,
                 sent: false,
@@ -1850,8 +1909,13 @@ impl Worker {
                     .and_then(|id| id.try_into().ok())
             })
             .flatten();
-        let bytes = native_client::encode_for(Direction::Client, &value, self.endpoint.is_v3())
-            .map_err(|_| ())?;
+        let bytes = native_client::encode_stream(
+            Direction::Client,
+            &value,
+            self.endpoint.is_v3(),
+            self.shared_stream,
+        )
+        .map_err(|_| ())?;
         let length = bytes.len();
         if self.media_bytes + self.control_bytes + length > TOTAL_LIMIT
             || (media && self.media_bytes + length > MEDIA_LIMIT)
@@ -1944,7 +2008,12 @@ impl Worker {
                                 .is_ok()
                         });
                         if !valid {
-                            self.disconnect("Rio sent an incompatible native client frame. Update both Rio and the client");
+                            let message = if self.shared_stream {
+                                "Rio sent an invalid shared conversation frame"
+                            } else {
+                                "Rio sent an incompatible native client frame. Update both Rio and the client"
+                            };
+                            self.disconnect(message);
                             return;
                         }
                         self.last_received = Instant::now();
@@ -1974,6 +2043,215 @@ impl Worker {
             }
         }
     }
+    fn command_confirmation(
+        &mut self,
+        epoch: &str,
+        operation: ConfirmationOperation,
+        reply: OwnedReply<bool>,
+    ) {
+        let available = self.confirmation_available
+            && self
+                .shared_recovery
+                .as_ref()
+                .is_some_and(|recovery| recovery.ready)
+            && self.snapshot.owns_confirmation_attachment(epoch);
+        if matches!(operation, ConfirmationOperation::Availability) {
+            let _ = reply.send(Ok(available));
+            return;
+        }
+        if !available {
+            let _ = reply.send(Err(unavailable(
+                "This Rio attachment has no shared command confirmation setting",
+            )));
+            return;
+        }
+        let (kind, fields, expected) = match operation {
+            ConfirmationOperation::Get => (CONFIRMATION_GET, json!({}), None),
+            ConfirmationOperation::Set { value } => {
+                (CONFIRMATION_SET, json!({"value": value}), Some(value))
+            }
+            ConfirmationOperation::Availability => unreachable!(),
+        };
+        if let Ok(id) = self.issue(kind, fields, None) {
+            if let Some(pending) = self.pending.get_mut(&id) {
+                pending.confirmation_reply = Some((reply, expected));
+                return;
+            }
+        }
+        let _ = reply.send(Err(unavailable("Could not send the Rio setting request")));
+    }
+
+    fn confirmation_reply(&mut self, value: Value) {
+        let id = value["request_id"].as_f64().unwrap_or_default() as i32;
+        if !self.confirmation_available
+            || !self
+                .pending
+                .get(&id)
+                .is_some_and(|pending| pending.confirmation_reply.is_some())
+        {
+            self.disconnect("Rio sent an unnegotiated or unmatched command confirmation reply");
+            return;
+        }
+        let Some((reply, expected)) = self
+            .pending
+            .remove(&id)
+            .and_then(|pending| pending.confirmation_reply)
+        else {
+            return;
+        };
+        let result = if value["result"] == "ok" {
+            value["value"]
+                .as_bool()
+                .filter(|current| expected.is_none_or(|request| request == *current))
+                .ok_or_else(|| {
+                    unavailable("Rio returned an inconsistent command confirmation value")
+                })
+        } else {
+            Err(unavailable(
+                "Rio could not confirm the setting. Read the current value before writing again.",
+            ))
+        };
+        let _ = reply.send(result);
+    }
+
+    fn receive_shared(&mut self, value: &Value) -> bool {
+        if !self.shared_stream || !self.v3.status_seen {
+            return false;
+        }
+        let Some(conversation) = value["conversation_id"].as_str() else {
+            return false;
+        };
+        let Some(sequence) = value["seq"]
+            .as_str()
+            .and_then(|seq| seq.parse::<u64>().ok())
+        else {
+            return false;
+        };
+        let kind = value["type"].as_str().unwrap_or_default();
+        if kind == "conversation_snapshot" {
+            if self.shared_recovery.is_some() {
+                return false;
+            }
+            self.shared_recovery = Some(SharedRecovery {
+                conversation: conversation.into(),
+                cutoff: sequence,
+                last: None,
+                operation_active: false,
+                ready: false,
+            });
+            self.clear_shared_display();
+            self.project_shared_operation(&value["state"]);
+            return true;
+        }
+        let Some(recovery) = self.shared_recovery.as_mut() else {
+            return false;
+        };
+        let event = &value["event"];
+        let restarted = event["type"] == "restarted";
+        let same_conversation = recovery.conversation == conversation;
+        match kind {
+            "conversation_history"
+                if !recovery.ready
+                    && same_conversation
+                    && sequence <= recovery.cutoff
+                    && recovery.last.is_none_or(|last| last < sequence) => {}
+            "conversation_ready"
+                if !recovery.ready && same_conversation && sequence == recovery.cutoff =>
+            {
+                recovery.last = Some(sequence);
+                recovery.ready = true;
+                self.finish_shared_attachment();
+                return true;
+            }
+            "conversation_event"
+                if recovery.ready
+                    && same_conversation != restarted
+                    && recovery.last.and_then(|last| last.checked_add(1)) == Some(sequence) =>
+            {
+                if restarted {
+                    recovery.conversation = conversation.into();
+                }
+            }
+            _ => return false,
+        }
+        recovery.last = Some(sequence);
+        if restarted {
+            self.clear_shared_display();
+            self.project_shared_operation(&event["state"]);
+        } else if kind == "conversation_event" && event["type"] == "state" {
+            self.project_shared_operation(&event["state"]);
+        } else if event["type"] == "transcript" {
+            let role = match event["role"].as_str() {
+                Some("tower") => TranscriptRole::Tower,
+                Some("instructor") => TranscriptRole::Instructor,
+                _ if event["speaker"] == "pilot" => TranscriptRole::Pilot,
+                _ => TranscriptRole::Rio,
+            };
+            let text = event["text"].as_str().unwrap_or_default().to_owned();
+            update_snapshot(&self.snapshot, |snapshot| {
+                snapshot.transcript.push(TranscriptEntry {
+                    id: format!("{conversation}:{sequence}"),
+                    role,
+                    text,
+                });
+                if snapshot.transcript.len() > 128 {
+                    snapshot.transcript.remove(0);
+                }
+            });
+        } else if event["type"] == "outcome" {
+            self.outcomes(std::slice::from_ref(&event["record"]));
+        }
+        true
+    }
+
+    fn finish_shared_attachment(&mut self) {
+        // Rio serializes retained history before later request replies.
+        // Publish authority after recovery so the settings UI can query safely.
+        let guidance = if self.prepare_media_on_attach {
+            "Connected. Check devices, then Start."
+        } else {
+            "Connected. Select Enable audio."
+        };
+        update_snapshot(&self.snapshot, |snapshot| {
+            snapshot.service_ready = true;
+            snapshot.authorized = true;
+            snapshot.recovery = guidance.into();
+        });
+        if self.prepare_media_on_attach {
+            self.prepare_media(
+                #[cfg(target_os = "ios")]
+                None,
+            );
+        }
+    }
+
+    fn project_shared_operation(&mut self, state: &Value) {
+        let operation = state["operation_id"].as_str();
+        if let Some(recovery) = self.shared_recovery.as_mut() {
+            recovery.operation_active = operation.is_some();
+        }
+        if self.operation.is_some() && self.operation.as_deref() != operation {
+            let available = self.local_end();
+            self.retire_owned(OwnedEffectKind::Press, available);
+        }
+        // Shared state drives the view. Media still requires the local
+        // operation and the existing media admission path.
+        let local_operation = self.operation.as_deref();
+        update_snapshot(&self.snapshot, |snapshot| {
+            snapshot.operation_active = operation.is_some();
+            if operation.is_none() || operation != local_operation {
+                snapshot.provider_ready = false;
+            }
+        });
+    }
+
+    fn clear_shared_display(&self) {
+        update_snapshot(&self.snapshot, |snapshot| {
+            snapshot.transcript.clear();
+            snapshot.observed_actions.clear();
+        });
+    }
+
     fn wire_mode(value: &Value) -> Option<ConversationMode> {
         match value["mode"].as_str()? {
             "dcs" => Some(ConversationMode::Dcs),
@@ -1984,11 +2262,7 @@ impl Worker {
     }
     fn receive(&mut self, value: Value) {
         self.process_owned_cleanup();
-        if self.urgent_end.swap(false, Ordering::AcqRel) {
-            self.prepare_end();
-            self.end_fenced = true;
-            self.end_completed = false;
-        }
+        self.process_urgent_end();
         let kind = value["type"].as_str().unwrap_or_default();
         if !self.hello && kind != "hello_reply" {
             self.disconnect(
@@ -2069,6 +2343,15 @@ impl Worker {
                 }
             }
             "heartbeat" => {}
+            "command_confirmation_default_reply" => self.confirmation_reply(value),
+            "conversation_snapshot"
+            | "conversation_history"
+            | "conversation_ready"
+            | "conversation_event" => {
+                if !self.receive_shared(&value) {
+                    self.disconnect("Rio sent an invalid shared conversation sequence");
+                }
+            }
             "status" => {
                 if Self::wire_mode(&value) != self.mode {
                     self.disconnect(
@@ -2293,6 +2576,10 @@ impl Worker {
             );
             return;
         }
+        if confirmation_request(pending.kind) {
+            self.disconnect("Rio sent an unexpected command confirmation reply");
+            return;
+        }
         if pending.kind == "outcomes" {
             self.disconnect("unexpected outcome completion");
             return;
@@ -2313,6 +2600,10 @@ impl Worker {
             _ => false,
         };
         let result = value["result"].as_str().unwrap_or_default();
+        let shared_stale_end = self.shared_stream
+            && pending.kind == "end"
+            && result == "stale"
+            && value["reason"] == "operation_stale";
         let operation = value["operation_id"].as_str().map(str::to_owned);
         if pending.kind == "media_ready" && self.readiness_request != Some(id) {
             return;
@@ -2320,6 +2611,23 @@ impl Worker {
         if pending.kind == "hello" {
             let version_matches = crate::native_client::protocol_version(self.endpoint.is_v3())
                 .is_ok_and(|version| value["version"].as_f64() == Some(f64::from(version)));
+            if self.shared_stream && value["reason"] == "unsupported_version" && result == "invalid"
+            {
+                let direction = crate::native_client::protocol_version(true)
+                    .ok()
+                    .zip(value["version"].as_f64());
+                let message = match direction {
+                    Some((local, peer)) if f64::from(local) > peer => {
+                        "Rio voice version is older. Update Rio."
+                    }
+                    Some((local, peer)) if f64::from(local) < peer => {
+                        "This app’s voice version is older. Update this app."
+                    }
+                    _ => "Rio reported an incompatible voice version.",
+                };
+                self.disconnect(message);
+                return;
+            }
             let mode = Self::wire_mode(&value);
             let mode_matches = if self.endpoint.is_owned_general() {
                 mode == Some(ConversationMode::General)
@@ -2338,11 +2646,19 @@ impl Worker {
             }
             self.mode = mode;
             self.hello = true;
+            self.confirmation_available = self.shared_stream
+                && value["optional_features"]
+                    .as_array()
+                    .is_some_and(|features| {
+                        features
+                            .iter()
+                            .any(|id| id == native_client::CONFIRMATION_FEATURE)
+                    });
             {
                 update_snapshot(&self.snapshot, |s| {
                     s.conversation_mode = self.mode;
                     s.core_applicable = Some(mode == Some(ConversationMode::Dcs));
-                    if self.prepare_media_on_attach {
+                    if self.prepare_media_on_attach && !self.shared_stream {
                         s.recovery = "Connected; check devices, then Start".into();
                         if !self.endpoint.is_owned_general() {
                             s.service_ready = true;
@@ -2351,7 +2667,7 @@ impl Worker {
                     }
                 });
             }
-            if self.prepare_media_on_attach {
+            if self.prepare_media_on_attach && !self.shared_stream {
                 self.prepare_media(
                     #[cfg(target_os = "ios")]
                     None,
@@ -2359,13 +2675,19 @@ impl Worker {
             }
         } else if pending.kind == "media_ready" {
             self.readiness_request = None;
-            self.ready_sent = result == "ok"
-                && pending.requested_ready == Some(true)
-                && self.media.as_ref().is_some_and(DeviceMedia::is_ready);
+            let accepted = result == "ok" && pending.requested_ready == Some(true);
+            self.ready_sent = accepted && self.media.as_ref().is_some_and(DeviceMedia::is_ready);
+            if result != "ok" || (accepted && !self.ready_sent) {
+                self.discard_unadmitted_shared_media();
+            }
+            self.shared_media_admitted |= self.shared_stream && accepted;
             if result != "ok" {
                 update_snapshot(&self.snapshot, |s| {
                     s.recovery = "Rio rejected media readiness".into()
                 });
+            } else if self.shared_stream && accepted && self.media.is_none() {
+                // The device retired while its readiness reply was in flight.
+                self.revoke_readiness();
             } else if self.ready_sent {
                 self.ready_sent = self.publish_readiness(|snapshot| {
                     snapshot.input_ready = true;
@@ -2508,9 +2830,14 @@ impl Worker {
             self.v3.recover_end = None;
             self.end_in_flight = false;
             self.end_completed = false;
+            if shared_stale_end {
+                self.end_fenced = false;
+            }
         }
         if pending.kind == "end" {
-            let confirmed = result == "ok";
+            // Rio has already retired the targeted operation on a stale End.
+            // The owned cleanup still retains a local physical failure.
+            let confirmed = result == "ok" || shared_stale_end;
             self.retire_owned(OwnedEffectKind::Start, confirmed);
             self.retire_owned(OwnedEffectKind::Press, confirmed);
         }
@@ -3105,6 +3432,30 @@ impl Worker {
     fn update_v3_status(&mut self, value: &Value) -> bool {
         let operation = value["operation_id"].as_str();
         let next = value["next_utterance_id"].as_f64().unwrap_or(1.0) as i32;
+        if self.shared_stream {
+            self.v3.status_seen = true;
+            // Rio also sends the active operation to observers. Its accepted
+            // media readiness reply authorizes the following status for recovery.
+            if self.shared_media_admitted
+                && !self.end_fenced
+                && self.operation.is_none()
+                && self.retry_end_for_operation(operation)
+            {
+                return false;
+            }
+            if self.ready_sent && !self.end_fenced && self.operation.is_none() {
+                if let Some(operation) = operation {
+                    if !self.begin_operation(operation.to_owned(), true) {
+                        self.disconnect("device owner cannot recover shared voice operation");
+                        return false;
+                    }
+                    self.next_utterance = next - 1;
+                }
+            } else if self.operation.as_deref() == operation {
+                self.next_utterance = self.next_utterance.max(next - 1);
+            }
+            return true;
+        }
         if !self.v3.status_seen {
             self.v3.status_seen = true;
             if let Some(op) = operation {
@@ -3125,20 +3476,23 @@ impl Worker {
             {
                 return false;
             }
-            if self
-                .v3
-                .recover_end
-                .take()
-                .as_deref()
-                .is_some_and(|op| Some(op) == operation)
-            {
-                self.end_command(None, false);
-                self.v3.recover_end = None;
+            if self.retry_end_for_operation(operation) {
                 return false;
             }
         } else if self.operation.as_deref() == operation {
             self.next_utterance = self.next_utterance.max(next - 1);
         }
+        true
+    }
+
+    fn retry_end_for_operation(&mut self, operation: Option<&str>) -> bool {
+        let target = self.v3.recover_end.take();
+        if !target.as_deref().is_some_and(|id| Some(id) == operation) {
+            return false;
+        }
+        self.v3.recover_end = target;
+        self.end_command(None, false);
+        self.v3.recover_end = None;
         true
     }
 
@@ -3807,7 +4161,14 @@ impl Worker {
         if let Some(op) = self.operation.take() {
             self.ended_operation = Some(op);
         }
-        self.writer.retain(|line| line.sent > 0 || line.end);
+        self.writer.retain(|line| {
+            line.sent > 0
+                || line.end
+                || line
+                    .request_id
+                    .and_then(|id| self.pending.get(&id))
+                    .is_some_and(|pending| confirmation_request(pending.kind))
+        });
         self.media_bytes = self
             .writer
             .iter()
@@ -3821,7 +4182,7 @@ impl Worker {
             .map(|l| l.bytes.len() - l.sent)
             .sum();
         for (id, pending) in self.pending.drain().collect::<Vec<_>>() {
-            if pending.kind == "end" {
+            if pending.kind == "end" || confirmation_request(pending.kind) {
                 self.pending.insert(id, pending);
                 continue;
             }
@@ -3841,7 +4202,10 @@ impl Worker {
             }
         }
         update_snapshot(&self.snapshot, |s| {
-            s.operation_active = false;
+            s.operation_active = self
+                .shared_recovery
+                .as_ref()
+                .is_some_and(|recovery| recovery.operation_active);
             s.ptt_pressed = false;
             s.provider_ready = false;
         });
@@ -3864,7 +4228,10 @@ impl Worker {
         update_snapshot(&self.snapshot, |s| {
             for record in records {
                 let op = record["operation_id"].as_str();
-                if op != self.operation.as_deref() && op != self.ended_operation.as_deref() {
+                if !self.shared_stream
+                    && op != self.operation.as_deref()
+                    && op != self.ended_operation.as_deref()
+                {
                     continue;
                 }
                 let entry = format!(
@@ -3936,6 +4303,10 @@ impl Worker {
             s.recovery = reason.into();
         }
         self.hello = false;
+        self.shared_stream = false;
+        self.shared_media_admitted = false;
+        self.confirmation_available = false;
+        self.shared_recovery = None;
         self.mode = None;
         let cleanup_confirmed = self.local_end_inner();
         // A new General attachment constructs a fresh media owner. The old
@@ -3986,6 +4357,11 @@ impl Worker {
         for (_, pending) in self.pending.drain() {
             if let Some(reply) = pending.reply {
                 let _ = reply.send(Err(unavailable(reason)));
+            }
+            if let Some((reply, _)) = pending.confirmation_reply {
+                let _ = reply.send(Err(unavailable(
+                    "Rio did not confirm the setting. Read the current value before writing again.",
+                )));
             }
         }
         update_snapshot(&self.snapshot, |s| s.recovery = reason.into());
@@ -4236,6 +4612,385 @@ mod managed_windows_tests {
     use std::io::{BufRead, BufReader};
     use std::net::{TcpListener, TcpStream};
     use std::path::PathBuf;
+
+    const SHARED_CONVERSATION: &str = "0123456789abcdef0123456789abcdef";
+    const SHARED_OPERATION: &str = "fedcba9876543210fedcba9876543210";
+
+    fn shared_settings_fixture(operation: Option<&str>) -> Worker {
+        let (_send, commands) = mpsc::sync_channel(1);
+        let (_end, ends) = mpsc::sync_channel(1);
+        let snapshot =
+            crate::client::ClientState::transport_fixture("protected fixture".into()).snapshot();
+        let mut worker = Worker::new(
+            Endpoint::TcpV3("127.0.0.1:1".parse().unwrap()),
+            Arc::new(SnapshotSource::new(snapshot)),
+            commands,
+            ends,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.prepare_media_on_attach = false;
+        shared_hello(&mut worker, operation);
+        worker
+    }
+
+    fn shared_hello(worker: &mut Worker, operation: Option<&str>) {
+        worker.shared_stream = true;
+        let id = worker
+            .issue(
+                "hello",
+                json!({
+                    "version": 3, "optional_features": [native_client::CONFIRMATION_FEATURE]
+                }),
+                None,
+            )
+            .unwrap();
+        worker.receive(json!({
+            "type": "hello_reply", "request_id": id, "version": 3, "mode": "general",
+            "result": "ok", "reason": "version_accepted",
+            "optional_features": [native_client::CONFIRMATION_FEATURE]
+        }));
+        worker.receive(shared_status(operation, "connected"));
+    }
+
+    fn shared_status(operation: Option<&str>, reason: &str) -> Value {
+        let mut status = json!({
+            "type": "status", "mode": "general", "operation_id": operation,
+            "provider": if operation.is_some() { "ready" } else { "unavailable" },
+            "core": "not_applicable", "reason": reason, "input_active": false, "output_active": false
+        });
+        if operation.is_some() {
+            status["next_utterance_id"] = json!(7);
+        }
+        status
+    }
+
+    #[test]
+    fn shared_settings_wait_for_recovery_after_reconnect() {
+        let history_end = 1800;
+        let text = "x".repeat(4096);
+        for interrupted in [true, false] {
+            let mut worker = shared_settings_fixture(None);
+            assert!(
+                !worker.snapshot.lock().authorized,
+                "hello and status admitted the attachment"
+            );
+            worker.receive(json!({
+                "type": "conversation_snapshot", "conversation_id": SHARED_CONVERSATION,
+                "seq": history_end.to_string(), "state": {"operation_id": null, "activity": null},
+                "history_truncated": false
+            }));
+            for seq in 1..=if interrupted { 32 } else { history_end } {
+                worker.receive(json!({
+                    "type": "conversation_history", "conversation_id": SHARED_CONVERSATION, "seq": seq.to_string(),
+                    "event": {"type": "transcript", "operation_id": SHARED_OPERATION,
+                              "speaker": "rio", "text": text, "final": true}
+                }));
+            }
+            assert!(
+                !worker.snapshot.lock().authorized,
+                "history admitted the attachment"
+            );
+            assert!(
+                worker.pending.is_empty(),
+                "a control deadline was armed during recovery"
+            );
+            if interrupted {
+                worker.disconnect("fixture connection ended during recovery");
+                assert!(worker.shared_recovery.is_none());
+            } else {
+                worker.receive(json!({
+                    "type": "conversation_ready", "conversation_id": SHARED_CONVERSATION,
+                    "seq": history_end.to_string()
+                }));
+                assert!(worker.snapshot.lock().authorized);
+                assert_eq!(worker.snapshot.lock().transcript.len(), 128);
+            }
+        }
+    }
+
+    #[test]
+    fn shared_observer_projects_primary_end_without_adopting_later_media() {
+        let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+        worker.receive(json!({
+            "type": "conversation_snapshot", "conversation_id": SHARED_CONVERSATION, "seq": "1",
+            "state": {"operation_id": SHARED_OPERATION, "activity": null}, "history_truncated": false
+        }));
+        worker.receive(json!({
+            "type": "conversation_history", "conversation_id": SHARED_CONVERSATION, "seq": "1",
+            "event": {"type": "state", "state": {"operation_id": null, "activity": null}}
+        }));
+        worker.receive(json!({"type": "conversation_ready", "conversation_id": SHARED_CONVERSATION, "seq": "1"}));
+        assert!(
+            worker.snapshot.lock().operation_active,
+            "historical idle event replaced the snapshot"
+        );
+        assert!(
+            worker.operation.is_none(),
+            "observer inherited the primary's operation"
+        );
+        let (reply, result) = oneshot::channel();
+        worker.urgent_end.store(true, Ordering::Release);
+        worker.receive(json!({"type": "heartbeat"}));
+        worker.command(Command::End(Some(reply)));
+        assert!(result.blocking_recv().unwrap().is_err());
+        assert!(worker.pending.values().all(|pending| pending.kind != "end"));
+        assert!(!worker.end_fenced);
+        assert!(
+            worker.snapshot.lock().operation_active,
+            "observer End replaced shared state"
+        );
+
+        // The primary receives its End reply. The observer receives this shared event.
+        worker.receive(json!({
+            "type": "conversation_event", "conversation_id": SHARED_CONVERSATION, "seq": "2",
+            "event": {"type": "state", "state": {"operation_id": null, "activity": null}}
+        }));
+        assert!(
+            !worker.snapshot.lock().operation_active,
+            "the primary's End left the observer active"
+        );
+        assert!(!worker.snapshot.lock().provider_ready);
+        assert!(worker.operation.is_none());
+
+        worker.receive(json!({
+            "type": "conversation_event", "conversation_id": SHARED_CONVERSATION, "seq": "3",
+            "event": {"type": "state", "state": {"operation_id": SHARED_OPERATION, "activity": null}}
+        }));
+        assert!(worker.snapshot.lock().operation_active);
+        assert!(
+            worker.operation.is_none(),
+            "a shared event acquired local media authority"
+        );
+
+        worker.receive(json!({
+            "type": "conversation_event", "conversation_id": "123456789abcdef0123456789abcdef0", "seq": "4",
+            "event": {"type": "restarted", "state": {"operation_id": null, "activity": null}}
+        }));
+        assert!(!worker.snapshot.lock().operation_active);
+    }
+
+    #[test]
+    fn shared_media_owner_recovers_the_operation_after_admission() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+        finish_active_shared_recovery(&mut worker);
+        let id = issue_shared_readiness(&mut worker);
+        let (reply, result) = oneshot::channel();
+        worker.urgent_end.store(true, Ordering::Release);
+        worker.receive(json!({"type": "heartbeat"}));
+        worker.command(Command::End(Some(reply)));
+        assert!(result.blocking_recv().unwrap().is_err());
+        assert!(!worker.end_fenced);
+        assert_eq!(worker.readiness_request, Some(id));
+        accept_shared_readiness(&mut worker, id);
+        assert!(
+            worker.operation.is_none(),
+            "media readiness supplied no utterance cursor"
+        );
+        worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
+        assert_eq!(worker.operation.as_deref(), Some(SHARED_OPERATION));
+        assert_eq!(worker.next_utterance, 6);
+    }
+
+    fn finish_active_shared_recovery(worker: &mut Worker) {
+        worker.receive(json!({
+            "type": "conversation_snapshot", "conversation_id": SHARED_CONVERSATION, "seq": "1",
+            "state": {"operation_id": SHARED_OPERATION, "activity": null}, "history_truncated": false
+        }));
+        worker.receive(json!({"type": "conversation_ready", "conversation_id": SHARED_CONVERSATION, "seq": "1"}));
+    }
+
+    fn issue_shared_readiness(worker: &mut Worker) -> i32 {
+        let mut media = DeviceMedia::test_ready();
+        media.end();
+        worker.media = Some(media);
+        worker
+            .issue("media_ready", json!({"ready": true}), None)
+            .unwrap()
+    }
+
+    fn accept_shared_readiness(worker: &mut Worker, id: i32) {
+        worker.receive(json!({
+            "type": "reply", "request_id": id, "operation_id": SHARED_OPERATION,
+            "result": "ok", "reason": "media_updated"
+        }));
+    }
+
+    #[test]
+    fn shared_observer_releases_rejected_media_and_keeps_settings() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for route_retires_before_reply in [false, true] {
+            let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+            let _observation = crate::client_state::Observation::new(&worker.snapshot);
+            finish_active_shared_recovery(&mut worker);
+            let id = issue_shared_readiness(&mut worker);
+            if route_retires_before_reply {
+                assert!(worker.discard_unadmitted_shared_media());
+                assert!(worker.snapshot.lock().authorized);
+                assert_eq!(worker.readiness_request, Some(id));
+            }
+            worker.receive(json!({
+                "type": "reply", "request_id": id, "operation_id": SHARED_OPERATION,
+                "result": "not_ready", "reason": "media_not_ready"
+            }));
+            assert!(worker.media.is_none());
+            assert!(worker.snapshot.lock().operation_active);
+            assert!(worker.snapshot.lock().authorized);
+            let epoch = worker.snapshot.attachment_epoch();
+            let (reply, mut result) = oneshot::channel();
+            worker.command(Command::ConfirmationSetting(
+                epoch,
+                ConfirmationOperation::Get,
+                reply,
+            ));
+            let request = worker
+                .pending
+                .iter()
+                .find(|(_, item)| item.kind == CONFIRMATION_GET)
+                .map(|(id, _)| *id)
+                .unwrap();
+            worker.receive(json!({
+                "type": "command_confirmation_default_reply", "request_id": request,
+                "result": "ok", "value": false
+            }));
+            assert!(!result.try_recv().unwrap().unwrap());
+        }
+    }
+
+    #[test]
+    fn shared_admission_revokes_readiness_if_the_prepared_device_retired() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for retired_handle_still_installed in [false, true] {
+            let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+            finish_active_shared_recovery(&mut worker);
+            let id = issue_shared_readiness(&mut worker);
+            if retired_handle_still_installed {
+                worker.media.as_mut().unwrap().test_retire_prepared_device();
+            } else {
+                assert!(worker.discard_unadmitted_shared_media());
+            }
+            accept_shared_readiness(&mut worker, id);
+            worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
+            assert!(worker.snapshot.lock().authorized);
+            assert!(worker.shared_media_admitted && !worker.ready_sent);
+            assert!(worker.media.is_none());
+            assert!(worker.operation.is_none());
+            assert!(!worker.discard_unadmitted_shared_media());
+            let revoke = worker.readiness_request.unwrap();
+            assert_eq!(worker.pending[&revoke].requested_ready, Some(false));
+        }
+    }
+
+    #[test]
+    fn shared_reconnect_retries_end_once_instead_of_recovering_media() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+        finish_active_shared_recovery(&mut worker);
+        let id = issue_shared_readiness(&mut worker);
+        accept_shared_readiness(&mut worker, id);
+        worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
+        assert_eq!(worker.operation.as_deref(), Some(SHARED_OPERATION));
+        worker.command(Command::End(None));
+        assert_eq!(worker.v3.recover_end.as_deref(), Some(SHARED_OPERATION));
+
+        for retry in [true, false] {
+            worker.disconnect("test reconnect");
+            shared_hello(&mut worker, Some(SHARED_OPERATION));
+            finish_active_shared_recovery(&mut worker);
+            assert!(worker.pending.values().all(|pending| pending.kind != "end"));
+            let id = issue_shared_readiness(&mut worker);
+            accept_shared_readiness(&mut worker, id);
+            worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
+            let end = worker
+                .writer
+                .iter()
+                .filter(|line| line.end)
+                .collect::<Vec<_>>();
+            if retry {
+                assert!(worker.operation.is_none());
+                assert_eq!(end.len(), 1);
+                let command: Value = serde_json::from_slice(&end[0].bytes).unwrap();
+                assert_eq!(command["operation_id"], SHARED_OPERATION);
+            } else {
+                assert!(end.is_empty());
+                assert_eq!(worker.operation.as_deref(), Some(SHARED_OPERATION));
+            }
+        }
+    }
+
+    #[test]
+    fn shared_stale_end_after_restart_allows_a_new_start() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = shared_settings_fixture(None);
+        worker.receive(json!({
+            "type": "conversation_snapshot", "conversation_id": SHARED_CONVERSATION, "seq": "1",
+            "state": {"operation_id": null, "activity": null}, "history_truncated": false
+        }));
+        worker.receive(json!({
+            "type": "conversation_ready", "conversation_id": SHARED_CONVERSATION, "seq": "1"
+        }));
+        let readiness = issue_shared_readiness(&mut worker);
+        worker.receive(json!({
+            "type": "reply", "request_id": readiness, "operation_id": null,
+            "result": "ok", "reason": "media_updated"
+        }));
+        worker.receive(shared_status(None, "media_updated"));
+        let (start, start_result) = begin_shared_owned_start(&mut worker);
+        worker.receive(json!({
+            "type": "reply", "request_id": start, "operation_id": SHARED_OPERATION,
+            "result": "ok", "reason": "operation_started"
+        }));
+        worker.process_owned_cleanup();
+        assert!(start_result.blocking_recv().unwrap().is_ok());
+        worker.receive(json!({
+            "type": "conversation_event", "conversation_id": SHARED_CONVERSATION, "seq": "2",
+            "event": {"type": "state", "state": {"operation_id": SHARED_OPERATION, "activity": null}}
+        }));
+        let (reply, result) = oneshot::channel();
+        worker.command(Command::End(Some(reply)));
+        let end = worker
+            .pending
+            .iter()
+            .find(|(_, item)| item.kind == "end")
+            .map(|(id, _)| *id)
+            .unwrap();
+        worker.receive(json!({
+            "type": "conversation_event", "conversation_id": "00112233445566778899aabbccddeeff",
+            "seq": "3", "event": {"type": "restarted", "state": {"operation_id": null, "activity": null}}
+        }));
+        worker.receive(json!({
+            "type": "reply", "request_id": end, "operation_id": null,
+            "result": "stale", "reason": "operation_stale"
+        }));
+        assert!(result.blocking_recv().unwrap().is_err());
+        assert!(!worker.snapshot.lock().operation_active);
+        assert!(!worker.end_fenced);
+        let (next_start, next_result) = begin_shared_owned_start(&mut worker);
+        worker.receive(json!({
+            "type": "reply", "request_id": next_start, "operation_id": "102132435465768798a9bacbdcedfe0f",
+            "result": "ok", "reason": "operation_started"
+        }));
+        worker.process_owned_cleanup();
+        assert!(next_result.blocking_recv().unwrap().is_ok());
+    }
+
+    fn begin_shared_owned_start(
+        worker: &mut Worker,
+    ) -> (i32, oneshot::Receiver<Result<(), DesktopCommandError>>) {
+        let (reserve, token) = oneshot::channel();
+        worker.command(Command::OwnedReserve(OwnedEffectKind::Start, reserve));
+        let token = token.blocking_recv().unwrap().unwrap();
+        let (start, result) = oneshot::channel();
+        worker.command(Command::OwnedBegin(token, start));
+        let request = worker
+            .pending
+            .iter()
+            .find(|(_, item)| item.kind == "start")
+            .map(|(id, _)| *id)
+            .unwrap();
+        (request, result)
+    }
 
     #[tokio::test]
     async fn verified_instance_reconnects_without_start_or_device_readiness() {
@@ -8611,6 +9366,7 @@ mod tests {
                     kind: "ptt_release",
                     deadline: Instant::now() + Duration::from_secs(2),
                     reply: None,
+                    confirmation_reply: None,
                     requested_ready: None,
                     empty_release,
                     sent: false,
@@ -9650,6 +10406,7 @@ mod tests {
                 kind: "start",
                 deadline: Instant::now() - TICK,
                 reply: Some(reply),
+                confirmation_reply: None,
                 requested_ready: None,
                 empty_release: false,
                 sent: false,

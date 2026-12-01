@@ -207,14 +207,22 @@ pub(crate) enum ClientStream {
     Protected(Box<crate::protected_rio::AuthenticatedStream>),
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 impl ClientStream {
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn general_retirement(
         &self,
     ) -> Option<&kiki_runtime::supervisor::process::RioLaunchRetirement> {
         match self {
             Self::OwnedGeneral(_, retirement) => Some(retirement),
             _ => None,
+        }
+    }
+
+    pub(crate) fn shared_conversation(&self) -> bool {
+        match self {
+            #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+            Self::Protected(stream) => stream.shared_conversation(),
+            _ => false,
         }
     }
 }

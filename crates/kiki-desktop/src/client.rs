@@ -18,8 +18,8 @@ use kiki_desktop_contracts::client::NativeOwnedEffectKind;
 #[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
 pub use kiki_desktop_contracts::client::NativeOwnedEffectReservation;
 pub use kiki_desktop_contracts::client::{
-    ClientSnapshot, ConversationMode, NativeOwnedEffectRequest, NativeStateEnvelope,
-    NativeStateIdentity, NativeStateInvalidation, NativeStateSubscription,
+    ClientSnapshot, ConfirmationOperation, ConversationMode, NativeOwnedEffectRequest,
+    NativeStateEnvelope, NativeStateIdentity, NativeStateInvalidation, NativeStateSubscription,
 };
 #[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
 pub use kiki_desktop_contracts::client::{TranscriptEntry, TranscriptRole};
@@ -888,6 +888,35 @@ pub fn endpoint(root: &std::path::Path) -> std::path::PathBuf {
 }
 
 #[tauri::command]
+pub(crate) async fn client_command_confirmation_default(
+    window: tauri::Webview,
+    state: State<'_, ClientState>,
+    epoch: String,
+    operation: ConfirmationOperation,
+) -> Result<bool, DesktopCommandError> {
+    if window.label() != "main" {
+        return Err(denied("Use Conversation settings on the main window"));
+    }
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    {
+        let transport = state.transport.lock().clone();
+        if let Some(transport) = transport {
+            let (send, receive) = tokio::sync::oneshot::channel();
+            transport.send(Command::ConfirmationSetting(epoch, operation, send))?;
+            return receive
+                .await
+                .map_err(|_| denied("Rio connection stopped"))?;
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
+    let _ = (state, epoch);
+    match operation {
+        ConfirmationOperation::Availability => Ok(false),
+        _ => Err(denied("Connect to a paired Rio to change this setting")),
+    }
+}
+
+#[tauri::command]
 pub fn get_client_snapshot(state: State<'_, ClientState>) -> ClientSnapshot {
     state.snapshot()
 }
@@ -1300,6 +1329,7 @@ pub(crate) fn command_allowed(command: &str, has_client: bool, role: Application
         | "hide_window"
         | "log_frontend_error" => true,
         "get_client_snapshot"
+        | "client_command_confirmation_default"
         | "subscribe_native_state"
         | "read_native_state"
         | "unsubscribe_native_state"

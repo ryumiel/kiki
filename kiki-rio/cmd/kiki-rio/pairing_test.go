@@ -209,7 +209,18 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 		}
 	}
 
+	checkConfirmation := func(want bool, setting ...string) {
+		t.Helper()
+		args := append([]string{"command-confirmation-default"}, setting...)
+		raw, err := command("rio", args...).Output()
+		var got *bool
+		if err != nil || json.Unmarshal(raw, &got) != nil || got == nil || *got != want {
+			t.Fatalf("CLI command confirmation %v: %s (%v), want %t", setting, raw, err, want)
+		}
+	}
+
 	original := start(hostA, "127.0.0.1:0")
+	checkConfirmation(true)
 	list(0)
 	invite, err := command("rio", "pair-code").Output()
 	if err != nil {
@@ -220,6 +231,74 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	firstID := list(1)[0].ID
 	checkClient("enroll", clientB, invite, 22)
 	checkClient("connect", clientA, nil, 0)
+	if output, err := command("rio", "command-confirmation-default", "false", "--remote").Output(); err == nil || len(output) != 0 {
+		t.Fatal("CLI accepted an unexpected target argument")
+	}
+	checkConfirmation(false, "false")
+	appProfile, err := pairing.OpenProfile(clientA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appConn, err := appProfile.ConnectSharedConversation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = appConn.Close() })
+	if err := appConn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	appSend := json.NewEncoder(appConn)
+	appReceive := json.NewDecoder(appConn)
+	if err := appSend.Encode(map[string]any{
+		"type": "hello", "request_id": 1, "version": 3,
+		"optional_features": []string{"command-confirmation-default/1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var hello struct {
+		Type     string
+		Features []string `json:"optional_features"`
+	}
+	if err := appReceive.Decode(&hello); err != nil || hello.Type != "hello_reply" ||
+		len(hello.Features) != 1 || hello.Features[0] != "command-confirmation-default/1" {
+		t.Fatalf("app did not negotiate the setting: %v, %+v", err, hello)
+	}
+	appRequest := func(id int, operation string, value *bool, want bool) {
+		t.Helper()
+		request := map[string]any{"type": "command_confirmation_default_" + operation, "request_id": id}
+		if value != nil {
+			request["value"] = *value
+		}
+		if err := appSend.Encode(request); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var reply struct {
+				Type      string
+				RequestID int `json:"request_id"`
+				Result    string
+				Value     *bool
+			}
+			if err := appReceive.Decode(&reply); err != nil {
+				t.Fatal(err)
+			}
+			if reply.Type != "command_confirmation_default_reply" {
+				continue
+			}
+			if reply.RequestID != id || reply.Result != "ok" || reply.Value == nil || *reply.Value != want {
+				t.Fatalf("app %s did not read back %t: %+v", operation, want, reply)
+			}
+			return
+		}
+	}
+	appRequest(2, "get", nil, false)
+	enable, disable := true, false
+	appRequest(3, "set", &enable, true)
+	checkConfirmation(true)
+	appRequest(4, "set", &disable, false)
+	if err := appConn.Close(); err != nil {
+		t.Fatal(err)
+	}
 	stop(original)
 
 	restarted := start(hostA, original.Address)
@@ -227,6 +306,7 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 		t.Fatal("expected a fresh Rio process at the saved address")
 	}
 	checkClient("connect", clientA, nil, 0)
+	checkConfirmation(false)
 	stop(restarted)
 
 	replacement := start(hostB, original.Address)

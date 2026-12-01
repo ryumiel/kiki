@@ -52,6 +52,7 @@ pub fn run() {
             get_bootstrap,
             audio_status::get_audio_status,
             client::get_client_snapshot,
+            client::client_command_confirmation_default,
             client::subscribe_native_state,
             client::read_native_state,
             client::unsubscribe_native_state,

@@ -76,6 +76,13 @@ owns the additional frames. Both peers can advertise optional features in
 their initial hello messages. Omission is equivalent to an empty list. Unknown
 identifiers and an empty intersection still permit base conversation access.
 A feature may use its messages only when both sides advertise its identifier.
+The Rio reply can omit the list for a client that offers no features.
+If an authenticated shared peer sends an otherwise valid hello with a different
+voice version, Rio returns `hello_reply` with `result: "invalid"`, its own
+`version`, the same request ID, and `reason: "unsupported_version"`. Rio closes
+the stream before admitting the client to the conversation. The client uses the
+two versions to identify the older side. TLS failure or EOF alone gives no
+version information.
 
 A shared client receives the v3 hello reply and status, then a
 `conversation_snapshot` with the conversation ID, state, and sequence cutoff.
@@ -110,12 +117,31 @@ current reference and causes no restart. The voice connection stays selected
 across conversation restart. Stop and process restart discard the live conversation;
 pairings follow their existing lifecycle.
 
-Only one attachment carries media. Additional shared peers can receive history
-and live state and request restart without taking that attachment. Protected
+Only one attachment carries media. Rio selects a shared media attachment after
+a compatible hello. Additional shared peers can receive history and live state
+and request restart. Clients use shared operation state for display and require
+admitted media readiness before recovering a local voice operation. Protected
 admission, LAN disable, and installation revocation apply independently to each
 connection. See the [shared Rio spec](../specs/shared-rio-conversation.md) for
 the product acceptance and the [local lifecycle guide](rio-local-lifecycle.md)
 for host management.
+
+### Command confirmation default
+
+The optional identifier `command-confirmation-default/1` allows a paired app
+to query and change the Rio host's default confirmation for saved commands. It
+works on both a shared media attachment and a shared observer. Send
+`command_confirmation_default_get` with a request ID. To change the setting,
+send `command_confirmation_default_set` with a request ID and a JSON boolean
+`value`. Rio rejects these frames on a connection without the negotiated
+feature. A paired connection that advertises no common feature still receives
+the base conversation frames.
+
+The correlated `command_confirmation_default_reply` has `result: "ok"` and
+the stored boolean, or `result: "unavailable"` without a value. A missing
+stored value resolves to `true`. An explicit `false` persists across Rio
+restarts. The setting is host-wide and shared with the host-local CLI. Read the
+current value after a write whose outcome could not be confirmed.
 
 ## Voice stream
 

@@ -34,6 +34,8 @@ type Host struct {
 	tls             *tls.Config
 	connections     map[string]map[*installationConn]struct{}
 	lanWriteUnknown bool
+
+	confirmationWriteUnknown bool
 }
 
 func OpenHost(profile Profile) (*Host, error) {
@@ -164,7 +166,7 @@ func (h *Host) available() bool {
 	if h.db == nil {
 		return false
 	}
-	if h.store.pending == nil && !h.lanWriteUnknown {
+	if h.store.pending == nil && !h.lanWriteUnknown && !h.confirmationWriteUnknown {
 		return true
 	}
 	if err := h.db.Close(); err != nil {
@@ -186,6 +188,7 @@ func (h *Host) available() bool {
 	}
 	h.db = db
 	h.lanWriteUnknown = false
+	h.confirmationWriteUnknown = false
 	return true
 }
 

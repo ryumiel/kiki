@@ -124,6 +124,14 @@ impl SnapshotSource {
         self.0.lock().identity.attachment.as_deref() == Some(id)
     }
 
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    pub(crate) fn owns_confirmation_attachment(&self, epoch: &str) -> bool {
+        let source = self.0.lock();
+        source.selected.is_some()
+            && source.snapshot.authorized
+            && source.identity.attachment_epoch == epoch
+    }
+
     #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn attachment_epoch(&self) -> String {
         self.0.lock().identity.attachment_epoch.clone()
