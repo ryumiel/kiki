@@ -236,13 +236,21 @@ as connected after v3 media readiness. Core authorizes DCS actions for that
 attachment and launch only, and checks the action scope and mission binding on
 every request. Disconnect or launch retirement revokes the authorization. A
 new attachment to the same child receives fresh authorization after peer
-verification. Core state and health connections used by the child also verify
-the Integration peer before sending credentials.
+verification. On a concrete LAN IPv4 Core bind, both endpoints of an owned
+Core connection must be on the same local IPv4 address and the destination
+must match the configured Core endpoint. Ordinary DCS keeps its loopback
+boundary. The supervised child verifies the Integration peer before sending
+the attachment proof on each Core connection. Core admits the proof only on
+the current child's control connection or to its state snapshot, context
+snapshot, query, and context event stream over HTTP. Retirement ends the
+event stream and removes read and action authority.
 
 The supervised DCS route supports the existing Core cockpit, navigation,
 captured radio history, and paged mission reference queries. It uses the
 binding captured for the turn. Query data is an observation and supplies no
-action authority.
+action authority. A supervised Integration turn can use up to three reads
+in successive responses. Each response still accepts one proposal and only
+the initial response can propose an action.
 
 Core supplies qualified observations and validates action requests. Rio
 correlates each sent request to its Core trace and originating operation.

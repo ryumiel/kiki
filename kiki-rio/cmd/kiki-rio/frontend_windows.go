@@ -65,6 +65,16 @@ func (p *windowsFrontendPeer) owns(conn net.Conn) bool {
 	return err == nil && ownsFrontendTCPRow(rows, local, remote, p.pid) && p.alive()
 }
 
+func (p *windowsFrontendPeer) ownsCore(conn net.Conn) bool {
+	local, remote, ok := ipv4TCPAddrs(conn)
+	if !ok || !(local.IP.Equal(remote.IP) || local.IP.IsLoopback() && remote.IP.IsLoopback()) || !p.alive() {
+		return false
+	}
+	rows, err := frontendTCPRows()
+	return err == nil && ownsFrontendTCPRow(rows, local, remote, p.pid) &&
+		ownsFrontendTCPRow(rows, remote, local, uint32(os.Getpid())) && p.alive()
+}
+
 func frontendTCPRows() ([]byte, error) {
 	const connectionsWithOwnerPID = 4
 	const maxTableBytes = 8 << 20

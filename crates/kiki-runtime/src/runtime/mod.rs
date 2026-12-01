@@ -1611,6 +1611,11 @@ impl CoreRuntime {
         let http_rio_connected = rio_connected.clone();
         let http_shutdown = shutdown_rx.resubscribe();
         let http_token = ipc_token.clone();
+        let scoped_http_reads = if http_token.is_some() {
+            Some(runtime.read().await.dcs_attachments.scoped_http_reads())
+        } else {
+            None
+        };
         let http_guard = admission.as_ref().map(HeadlessAdmission::critical_listener);
         let http = tokio::spawn(async move {
             let _guard = http_guard;
@@ -1620,7 +1625,7 @@ impl CoreRuntime {
                         return;
                     }
                 }
-                kiki_api::server::serve_http_listener(
+                kiki_api::server::serve_http_listener_with_scoped_reads(
                     listener,
                     http_runtime,
                     http_world_model,
@@ -1628,6 +1633,7 @@ impl CoreRuntime {
                     http_rio_connected,
                     http_shutdown,
                     http_token,
+                    scoped_http_reads,
                 )
                 .await;
             } else {

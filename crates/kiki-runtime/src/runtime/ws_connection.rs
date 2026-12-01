@@ -1,10 +1,14 @@
+use std::io;
+use std::pin::Pin;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
+use std::task::{Context, Poll};
 
 use futures_util::{SinkExt, StreamExt};
 use log::{error, info, warn};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tokio_tungstenite::tungstenite::Message;
@@ -22,6 +26,75 @@ use super::ws_inbound::{
     InboundCounters, InboundDispatchCtx, InboundTextClassification, MAX_INBOUND_TEXT_BYTES,
 };
 use super::{CoreRuntime, TranscriptEvent};
+
+/// Tungstenite can flush application output from its read or close paths.
+/// Fence the TCP transport itself so all of those paths share admission.
+pub(super) struct CoreControlStream {
+    stream: TcpStream,
+    scope: tokio::sync::watch::Receiver<Option<Arc<DcsAttachmentGrant>>>,
+}
+
+impl CoreControlStream {
+    pub(super) fn new(
+        stream: TcpStream,
+        scope: tokio::sync::watch::Receiver<Option<Arc<DcsAttachmentGrant>>>,
+    ) -> Self {
+        Self { stream, scope }
+    }
+    fn scoped_write<T>(
+        &mut self,
+        write: impl FnOnce(Pin<&mut TcpStream>) -> Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        let grant = self.scope.borrow().clone();
+        let stream = Pin::new(&mut self.stream);
+        match grant {
+            Some(grant) => grant
+                .poll_active(|| write(stream))
+                .map(|result| result.unwrap_or_else(|| Err(io::ErrorKind::NotConnected.into()))),
+            None => write(stream),
+        }
+    }
+}
+
+impl AsyncRead for CoreControlStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buffer)
+    }
+}
+
+impl AsyncWrite for CoreControlStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.scoped_write(|stream| stream.poll_write(cx, buffer))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.scoped_write(|stream| stream.poll_flush(cx))
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.scoped_write(|stream| stream.poll_shutdown(cx))
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffers: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        self.scoped_write(|stream| stream.poll_write_vectored(cx, buffers))
+    }
+}
 
 /// Aggregates authenticated Rio handlers without letting one socket clear another.
 /// The mutex serializes count and published-flag updates; no lock spans an await.
@@ -185,6 +258,8 @@ async fn handle_rio_connection_inner(
     } = deps;
 
     let control_socket = stream.local_addr().ok().zip(stream.peer_addr().ok());
+    let (write_dcs_scope, dcs_scope) = tokio::sync::watch::channel(None::<Arc<DcsAttachmentGrant>>);
+    let stream = CoreControlStream::new(stream, dcs_scope.clone());
     let upgrade = tokio::select! {
         biased;
         _ = shutdown.recv() => return,
@@ -195,8 +270,12 @@ async fn handle_rio_connection_inner(
     };
     let ws_stream = match upgrade {
         Ok(Ok(ws)) => ws,
-        e => {
-            error!("Handshake failed: {:?}", e);
+        Ok(Err(error)) => {
+            error!("Control WS handshake failed: {error}");
+            return;
+        }
+        Err(_) => {
+            warn!("Control WS handshake timed out");
             return;
         }
     };
@@ -228,9 +307,9 @@ async fn handle_rio_connection_inner(
     let (response_tx, mut response_rx) = mpsc::channel::<String>(64);
     let (capability_request_tx, capability_request_rx) = mpsc::channel::<String>(8);
     let capability_peer_supported = Arc::new(AtomicBool::new(false));
-    let (write_dcs_scope, dcs_scope) = tokio::sync::watch::channel(None::<Arc<DcsAttachmentGrant>>);
 
     let mut write_task = tokio::spawn(async move {
+        let mut dcs_scope = dcs_scope;
         #[cfg(test)]
         if let Some(failure) = response_failure {
             if let Ok((ack, exit_writer)) = failure.await {
@@ -243,29 +322,32 @@ async fn handle_rio_connection_inner(
             }
         }
         loop {
+            let scope = dcs_scope.borrow().clone();
             tokio::select! {
+                biased;
+                _ = async {
+                    if let Some(grant) = scope.as_ref() {
+                        grant.retired().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => break,
+                Ok(()) = dcs_scope.changed() => {},
                 msg = response_rx.recv() => {
                     match msg {
                         Some(msg) => {
                             let grant = dcs_scope.borrow().clone();
-                            let send = write.send(Message::Text(msg));
+                            let send = tokio::time::timeout(std::time::Duration::from_secs(2), write.send(Message::Text(msg)));
                             let sent = if let Some(grant) = grant {
-                                let mut send = std::pin::pin!(send);
-                                // A readiness notification is not an admission fence.
-                                // Poll actual socket writes only while the grant is live.
-                                let fenced = std::future::poll_fn(|cx| {
-                                    use std::future::Future;
-                                    grant.poll_active(|| send.as_mut().poll(cx))
-                                });
                                 tokio::select! {
                                     biased;
                                     _ = grant.retired() => break,
-                                    result = tokio::time::timeout(std::time::Duration::from_secs(2), fenced) => result,
+                                    result = send => result,
                                 }
                             } else {
-                                tokio::time::timeout(std::time::Duration::from_secs(2), async { Some(send.await) }).await
+                                send.await
                             };
-                            if !matches!(sent, Ok(Some(Ok(())))) {
+                            if !matches!(sent, Ok(Ok(()))) {
                                 break;
                             }
                         }

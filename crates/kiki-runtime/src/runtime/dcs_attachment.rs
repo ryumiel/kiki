@@ -119,7 +119,7 @@ fn scoped_requests_require_an_allowed_intent_and_bound_mission() {
 #[derive(Default)]
 pub(crate) struct DcsAttachmentIssuer {
     current: Mutex<Option<Arc<DcsAttachmentGrant>>>,
-    events: OnceLock<tokio::sync::mpsc::Sender<OwnedDcsEvent>>,
+    events: Arc<OnceLock<tokio::sync::mpsc::Sender<OwnedDcsEvent>>>,
 }
 
 #[cfg_attr(
@@ -140,11 +140,17 @@ pub(crate) struct DcsAttachmentGrant {
     token: String,
     active: tokio::sync::watch::Sender<bool>,
     launch: RioLaunchRetirement,
-    verify_peer: Box<dyn Fn(SocketAddr, SocketAddr) -> bool + Send + Sync>,
+    verify_peer: Box<dyn Fn(SocketAddr, SocketAddr, CoreDcsEndpoint) -> bool + Send + Sync>,
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-    events: Option<tokio::sync::mpsc::Sender<OwnedDcsEvent>>,
+    events: Arc<OnceLock<tokio::sync::mpsc::Sender<OwnedDcsEvent>>>,
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     ready_notified: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum CoreDcsEndpoint {
+    Control,
+    State,
 }
 
 impl DcsAttachmentIssuer {
@@ -155,7 +161,7 @@ impl DcsAttachmentIssuer {
     pub(crate) fn issue(
         &self,
         launch: RioLaunchRetirement,
-        verify_peer: impl Fn(SocketAddr, SocketAddr) -> bool + Send + Sync + 'static,
+        verify_peer: impl Fn(SocketAddr, SocketAddr, CoreDcsEndpoint) -> bool + Send + Sync + 'static,
     ) -> io::Result<DcsAttachmentLease> {
         let mut current = self.current.lock().unwrap_or_else(|err| err.into_inner());
         if current
@@ -172,7 +178,7 @@ impl DcsAttachmentIssuer {
             active: tokio::sync::watch::channel(true).0,
             launch,
             verify_peer: Box::new(verify_peer),
-            events: self.events.get().cloned(),
+            events: self.events.clone(),
             ready_notified: std::sync::atomic::AtomicBool::new(false),
         });
         grant.admit(|| ())?;
@@ -185,12 +191,34 @@ impl DcsAttachmentIssuer {
         token: &str,
         socket: (SocketAddr, SocketAddr),
     ) -> Option<Arc<DcsAttachmentGrant>> {
+        self.authenticate_endpoint(token, socket, CoreDcsEndpoint::Control)
+    }
+
+    fn authenticate_endpoint(
+        &self,
+        token: &str,
+        (local, peer): (SocketAddr, SocketAddr),
+        endpoint: CoreDcsEndpoint,
+    ) -> Option<Arc<DcsAttachmentGrant>> {
         let current = self.current.lock().unwrap_or_else(|err| err.into_inner());
         let grant = current.as_ref()?;
-        if !kiki_core::ipc_token::verify_token(&grant.token, token) || !grant.owns(socket) {
+        if !kiki_core::ipc_token::verify_token(&grant.token, token)
+            || !(grant.verify_peer)(local, peer, endpoint)
+        {
             return None;
         }
         grant.admit(|| grant.clone()).ok()
+    }
+
+    pub(super) fn scoped_http_reads(
+        self: &Arc<Self>,
+    ) -> Arc<kiki_api::server::ScopedRioReadPolicy> {
+        let issuer = self.clone();
+        Arc::new(move |token, local, peer| {
+            issuer
+                .authenticate_endpoint(token, (local, peer), CoreDcsEndpoint::State)
+                .map(|grant| grant as Arc<dyn kiki_api::server::ScopedRioReadGrant>)
+        })
     }
 }
 
@@ -210,7 +238,10 @@ impl DcsAttachmentGrant {
         message: &serde_json::Value,
         operation: Option<&str>,
     ) -> io::Result<()> {
-        let Some(events) = &self.events else {
+        if !matches!(message["type"].as_str(), Some("reply" | "transcript")) {
+            return Ok(());
+        }
+        let Some(events) = self.events.get() else {
             return Ok(());
         };
         self.admit(|| {
@@ -235,7 +266,7 @@ impl DcsAttachmentGrant {
                     OwnedDcsEvent::Transcript {
                         grant: self.clone(),
                         text: text.into(),
-                        speaker: speaker.into(),
+                        speaker: if speaker == "rio" { "kiki" } else { speaker }.into(),
                         is_final,
                     }
                 }
@@ -250,7 +281,7 @@ impl DcsAttachmentGrant {
         })
     }
     pub(crate) fn owns(&self, (local, peer): (SocketAddr, SocketAddr)) -> bool {
-        (self.verify_peer)(local, peer)
+        (self.verify_peer)(local, peer, CoreDcsEndpoint::Control)
     }
     pub(crate) fn admit<T>(&self, work: impl FnOnce() -> T) -> io::Result<T> {
         self.launch.while_active(|| {
@@ -270,6 +301,16 @@ impl DcsAttachmentGrant {
             _ = active.wait_for(|active| !*active) => {},
             _ = launch.retired() => {},
         }
+    }
+}
+
+impl kiki_api::server::ScopedRioReadGrant for DcsAttachmentGrant {
+    fn while_active(&self, effect: &mut dyn FnMut()) -> bool {
+        self.admit(effect).is_ok()
+    }
+
+    fn retired(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(DcsAttachmentGrant::retired(self))
     }
 }
 
@@ -296,7 +337,7 @@ impl Drop for DcsAttachmentLease {
 
 #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
 mod tests {
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
     use futures_util::{SinkExt, StreamExt};
@@ -304,7 +345,8 @@ mod tests {
     use kiki_desktop_contracts::rio_voice::RioProvider;
     use serde_json::json;
     use tokio::{
-        net::TcpListener,
+        io::{AsyncReadExt, AsyncWriteExt, BufWriter},
+        net::{TcpListener, TcpStream},
         sync::{broadcast, mpsc, oneshot, RwLock},
         time::timeout,
     };
@@ -337,18 +379,24 @@ mod tests {
             )
             .exists());
 
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let ip = std::env::var("KIKI_TEST_DCS_LOCAL_IPV4").unwrap_or_else(|_| "127.0.0.1".into());
+            let ip = ip.parse::<std::net::Ipv4Addr>().unwrap();
+            assert!(!ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast());
+            let listener = TcpListener::bind((ip, 0)).await.unwrap();
+            let state_listener = TcpListener::bind((ip, 0)).await.unwrap();
             let address = listener.local_addr().unwrap();
             let network = NetworkConfig {
                 bind_host: address.ip().to_string(),
                 ws_port: address.port(),
-                http_port: address.port(),
+                http_port: state_listener.local_addr().unwrap().port(),
                 ..NetworkConfig::default()
             };
             let (commands, mut command_rx) = mpsc::channel(1);
             let (overlay, _) = broadcast::channel(4);
             let core = CoreRuntime::new(commands, false, overlay.clone(), None, None, None);
             let issuer = core.dcs_attachments.clone();
+            let core = Arc::new(RwLock::new(core));
+            let world = Arc::new(RwLock::new(WorldModel::default()));
             let manager = ProcessManager::new(workspace.path().into(), network.clone()).unwrap();
             let core_token: Arc<str> = "fixture-general-ipc-token".into();
             manager.set_core_ipc_token(core_token.clone());
@@ -360,10 +408,29 @@ mod tests {
             bound.send(()).unwrap();
             let connected = Arc::new(AtomicBool::new(false));
             let (transcripts, mut transcript_rx) = broadcast::channel(4);
-            let server = tokio::spawn(crate::runtime::ws_task::serve_ws_listener(
+            let scoped_reads = Arc::new(AtomicUsize::new(0));
+            let reads = scoped_reads.clone();
+            let verify = issuer.scoped_http_reads();
+            let http_policy: Arc<kiki_api::server::ScopedRioReadPolicy> = Arc::new(move |token, local, peer| {
+                let grant = verify(token, local, peer);
+                if grant.is_some() {
+                    reads.fetch_add(1, Ordering::Relaxed);
+                }
+                grant
+            });
+            let streams = kiki_api::StreamBroadcaster::new(
+                Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
+                "fixture-core".into(),
+                Box::new(kiki_dcs::dcs_bios::DcsControlCatalog::new(Default::default())),
+            );
+            let http_server = tokio::spawn(kiki_api::server::serve_http_listener_with_scoped_reads(
+                state_listener, core.clone(), world.clone(), streams, connected.clone(),
+                shutdown.subscribe(), Some(core_token.clone()), Some(http_policy),
+            ));
+            let server = crate::runtime::ws_task::serve_ws_listener(
                 listener,
-                Arc::new(RwLock::new(core)),
-                Arc::new(RwLock::new(WorldModel::default())),
+                core,
+                world,
                 rx,
                 overlay,
                 transcripts,
@@ -373,7 +440,7 @@ mod tests {
                 Arc::new(AtomicBool::new(false)),
                 audio_ready,
                 Arc::new(network),
-            ));
+            );
             let configuration = ConfigurationOwner::fixture();
             configuration
                 .replace_rio_preferences(
@@ -385,7 +452,10 @@ mod tests {
                 )
                 .unwrap();
             manager.start_integration_rio(&configuration).unwrap();
-            let (mut voice, generation) = hello(&manager).await;
+            // Issue the grant before registering Core's voice event sink.
+            let connection = manager.connect_integration_foreground_rio().await.unwrap();
+            let server = tokio::spawn(server);
+            let (mut voice, generation) = hello_connected(connection).await;
             let (grant, token) = {
                 let lock = issuer.current.lock().unwrap();
                 let grant = lock.as_ref().unwrap().clone();
@@ -422,13 +492,27 @@ mod tests {
                 let response = voice.read().await.unwrap();
                 if response["type"] == "reply" && response["request_id"] == 3 {
                     assert_eq!(response["reason"], "openai_auth_required");
+                    assert_ne!(scoped_reads.load(Ordering::Relaxed), 0);
                     break;
                 }
             }
+            // Exercise the shared TCP fence with bytes buffered before
+            // retirement and a flush attempted afterwards.
+            let pair = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = TcpStream::connect(pair.local_addr().unwrap()).await.unwrap();
+            let (mut opposite, _) = pair.accept().await.unwrap();
+            let (_scope, scope) = tokio::sync::watch::channel(Some(grant.clone()));
+            let mut buffered = BufWriter::new(crate::runtime::ws_connection::CoreControlStream::new(client, scope));
+            buffered.write_all(b"queued fixture result").await.unwrap();
             drop(voice);
             assert!(grant.admit(|| ()).is_err());
             assert!(grant.report_voice_message(&transcript, Some("fixture-operation")).is_err());
             assert!(matches!(grant.poll_active::<()>(|| panic!("retired response polled")), std::task::Poll::Ready(None)));
+            assert_eq!(buffered.flush().await.unwrap_err().kind(), io::ErrorKind::NotConnected);
+            drop(buffered);
+            let mut bytes = Vec::new();
+            opposite.read_to_end(&mut bytes).await.unwrap();
+            assert!(bytes.is_empty());
             while connected.load(std::sync::atomic::Ordering::Acquire) {
                 tokio::task::yield_now().await;
             }
@@ -445,6 +529,7 @@ mod tests {
             assert!(command_rx.try_recv().is_err());
             shutdown.send(()).unwrap();
             server.await.unwrap();
+            http_server.await.unwrap();
         })
         .await
         .unwrap();
@@ -453,11 +538,13 @@ mod tests {
     async fn hello(
         manager: &ProcessManager,
     ) -> (crate::runtime::rio_v3_attachment::Framed, String) {
-        let (stream, generation, retirement) = manager
-            .connect_integration_foreground_rio()
-            .await
-            .unwrap()
-            .into_parts();
+        hello_connected(manager.connect_integration_foreground_rio().await.unwrap()).await
+    }
+
+    async fn hello_connected(
+        connection: crate::supervisor::OwnedRioConnection,
+    ) -> (crate::runtime::rio_v3_attachment::Framed, String) {
+        let (stream, generation, retirement) = connection.into_parts();
         let mut framed =
             crate::runtime::rio_v3_attachment::Framed::from_owned_stream(stream, retirement);
         framed

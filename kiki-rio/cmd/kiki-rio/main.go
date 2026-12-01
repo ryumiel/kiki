@@ -114,7 +114,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return errors.New("managed Grok General requires a pairing profile")
 	}
 	if *dcs {
-		route, err = voice.NewDCSRoute(lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"), lookup("KIKI_IPC_TOKEN"))
+		if integration {
+			route, err = voice.NewSupervisedDCSRoute(lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"))
+		} else {
+			route, err = voice.NewDCSRoute(lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"), lookup("KIKI_IPC_TOKEN"))
+		}
 		if err != nil {
 			return err
 		}

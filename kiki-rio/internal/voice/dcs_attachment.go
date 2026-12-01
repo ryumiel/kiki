@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 )
@@ -16,13 +17,16 @@ const dcsCorePeerTimeout = time.Second
 
 // Both the incoming voice socket and outgoing Core socket are checked against
 // the retained launcher. The Core independently confirms its attachment grant.
-func IntegrationDCSListener(ctxForLaunch context.Context, ln net.Listener, route *DCSRoute, owns func(net.Conn) bool) net.Listener {
+func IntegrationDCSListener(ctxForLaunch context.Context, ln net.Listener, route *DCSRoute, ownsVoice, ownsCore func(net.Conn) bool) net.Listener {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.DisableKeepAlives = true
 	transport.ResponseHeaderTimeout = providerIOTimeout
 	dial := transport.DialContext
 	transport.DialContext = func(request context.Context, network, addr string) (net.Conn, error) {
+		if addr != route.controlAddr && addr != route.stateAddr {
+			return nil, errors.New("unexpected Core endpoint")
+		}
 		// net/http detaches the dial from the request deadline. Bound native
 		// peer discovery separately and cancel it when this launch retires.
 		ctx, cancel := context.WithTimeout(request, dcsCorePeerTimeout)
@@ -36,8 +40,12 @@ func IntegrationDCSListener(ctxForLaunch context.Context, ln net.Listener, route
 		if err != nil {
 			return nil, err
 		}
+		if !sameHostCoreSocket(conn, addr) {
+			conn.Close()
+			return nil, errors.New("Core connection is outside the configured local endpoint")
+		}
 		// Darwin lists the server descriptor only once the Core accepts it.
-		for !owns(conn) {
+		for !ownsCore(conn) {
 			select {
 			case <-ctx.Done():
 				conn.Close()
@@ -55,7 +63,20 @@ func IntegrationDCSListener(ctxForLaunch context.Context, ln net.Listener, route
 	// credential. They must verify the HTTP listener independently of WS.
 	route.client.Transport = transport
 	route.streamClient.Transport = transport
-	return &integrationDCSListener{Listener: ln, ctx: ctxForLaunch, route: route, owns: owns}
+	return &integrationDCSListener{Listener: ln, ctx: ctxForLaunch, route: route, owns: ownsVoice}
+}
+
+func sameHostCoreSocket(conn net.Conn, expected string) bool {
+	address, err := netip.ParseAddrPort(expected)
+	local, localOK := conn.LocalAddr().(*net.TCPAddr)
+	peer, peerOK := conn.RemoteAddr().(*net.TCPAddr)
+	if err != nil || !address.Addr().Is4() || !localOK || !peerOK || address.Port() == 0 {
+		return false
+	}
+	l, p := local.AddrPort(), peer.AddrPort()
+	localMatches := l.Addr().Unmap() == address.Addr() || (address.Addr().IsLoopback() && l.Addr().Unmap().IsLoopback())
+	return localMatches && p.Addr().Unmap() == address.Addr() &&
+		l.Port() != 0 && l.Port() != p.Port() && p.Port() == address.Port()
 }
 
 type integrationDCSListener struct {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 )
 
 // Provider parameters project the existing Core context query definitions.
@@ -90,7 +91,7 @@ func (t *dcsTurn) queryOwnedContext(ctx context.Context, call dcsToolCall, args 
 	if err != nil || result.Version != 1 || result.CallID != call.CallID || result.Observation == "" || !slices.Contains([]string{"ok", "partial", "no_match"}, result.Status) || result.Data["kind"] != query["kind"] {
 		return dcsOutcome("unavailable", "core_query_unavailable")
 	}
-	observation, ok := qualifiedDCSQuery(state, query, result.Data)
+	observation, ok := qualifiedDCSQuery(state, query, result.Data, result.Status)
 	if !ok {
 		return dcsOutcome("unavailable", "core_query_unavailable")
 	}
@@ -99,7 +100,7 @@ func (t *dcsTurn) queryOwnedContext(ctx context.Context, call dcsToolCall, args 
 		"limitations": result.Limitations, "omitted_count": result.Omitted, "next_cursor": result.NextCursor}
 }
 
-func qualifiedDCSQuery(state coreContext, query, result object) (dcsObservation, bool) {
+func qualifiedDCSQuery(state coreContext, query, result object, status string) (dcsObservation, bool) {
 	observed := dcsObservation{ctx: state}
 	switch query["kind"] {
 	case "cockpit":
@@ -141,6 +142,60 @@ func qualifiedDCSQuery(state coreContext, query, result object) (dcsObservation,
 				return observed, false
 			}
 		}
+		if observed.references && status == "no_match" && len(rows) == 0 && len(geometry) == 0 {
+			requested, _ := query["reference_ids"].([]any)
+			for _, family := range []struct{ prefix, source string }{
+				{"route:", "ownship_route"}, {"bullseye:", "own_coalition_bullseye"}, {"airfield:", "terrain_airfield"},
+			} {
+				if len(requested) == 0 || slices.ContainsFunc(requested, func(id any) bool {
+					text, _ := id.(string)
+					return strings.HasPrefix(text, family.prefix)
+				}) {
+					observed.sources = append(observed.sources, family.source)
+				}
+			}
+		}
 	}
 	return observed, observed.matches(state)
+}
+
+func qualifyOwnedRadio(result object, context coreContext) object {
+	page, ok := result["data"].(object)
+	if !ok {
+		return dcsOutcome("unavailable", "core_query_unavailable")
+	}
+	limits, _ := result["limitations"].([]string)
+	result["limitations"] = slices.Concat(limits[:min(len(limits), 4)], []string{
+		"Captured text is historical. It does not establish current clearance, aircraft state, heard audio, or acknowledgement.",
+		"Source association may be uncertain. Earlier-seat or unknown audiences do not establish current-pilot clearance.",
+		"No match can also reflect incomplete capture.",
+	})
+	if !context.fresh("vaicom_events") {
+		coverage, _ := page["coverage"].([]any)
+		if !slices.Contains(coverage, any("source_unavailable")) {
+			page["coverage"] = append(coverage, "source_unavailable")
+		}
+		result["status"] = "partial"
+	}
+	records, _ := page["records"].([]any)
+	trimmed := false
+	for len(records) != 0 {
+		encoded, _ := json.Marshal(result)
+		if len(encoded) <= 8192 {
+			break
+		}
+		if !trimmed {
+			limits := result["limitations"].([]string)
+			if len(limits) < 8 {
+				result["limitations"] = append(limits, "Whole records omitted. Narrow filters to retrieve them; later cursor pages may skip them.")
+			}
+			trimmed = true
+		}
+		records = records[:len(records)-1]
+		page["records"] = records
+		omitted, _ := result["omitted_count"].(int)
+		result["omitted_count"] = omitted + 1
+		result["status"] = "partial"
+	}
+	return result
 }

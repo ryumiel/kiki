@@ -615,7 +615,17 @@ impl ProcessManager {
         } else {
             (None, false)
         };
-        let mut command = if integration {
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+        let core_bound_dcs = integration && self.integration_dcs_issuer.get().is_some();
+        #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
+        let core_bound_dcs = false;
+        let mut command = if core_bound_dcs {
+            Ok(owned_rio::supervised_dcs_command(
+                &executable,
+                preferences,
+                grok_key.as_deref(),
+            ))
+        } else if integration {
             owned_rio::dcs_command(
                 &executable,
                 preferences,
@@ -628,19 +638,12 @@ impl ProcessManager {
         .map_err(|source| ProcessError::ProcessSpawn { source })?;
         command.env("KIKI_DATA_DIR", &app_paths.root);
         configure_grok_dcs_profile(&mut command, integration, preferences.provider);
-        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-        let core_bound_dcs = integration && self.integration_dcs_issuer.get().is_some();
-        #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
-        let core_bound_dcs = false;
         if integration {
             // The existing diagnostic opt-in only applies to definite absence.
             if grok_key_read_failed {
                 command.env_remove("KIKI_RIO_OWNED_DCS");
             }
             inject_core_network_env(&mut command, &self.network);
-            if core_bound_dcs {
-                command.arg("--integration-supervised-dcs");
-            }
         }
         self.start_foreground_locked(command, Some(preferences.provider), core_bound_dcs)
     }
@@ -725,8 +728,23 @@ impl ProcessManager {
                 let process = Arc::downgrade(&self.rio_process);
                 let launch = Arc::downgrade(&launch);
                 let voice = connection.socket_addrs()?;
+                let ip = self
+                    .network
+                    .dial_host()
+                    .parse::<std::net::Ipv4Addr>()
+                    .map_err(io::Error::other)?;
+                let control = std::net::SocketAddr::from((ip, self.network.ws_port));
+                let state = std::net::SocketAddr::from((ip, self.network.http_port));
                 connection
-                    .bind_dcs(issuer, move |local, peer| {
+                    .bind_dcs(issuer, move |local, peer, endpoint| {
+                        use crate::runtime::dcs_attachment::CoreDcsEndpoint;
+                        let core = match endpoint {
+                            CoreDcsEndpoint::Control => control,
+                            CoreDcsEndpoint::State => state,
+                        };
+                        if !owned_rio::core_socket_matches_config(local, peer, core) {
+                            return false;
+                        }
                         let (Some(process), Some(launch)) = (process.upgrade(), launch.upgrade())
                         else {
                             return false;
@@ -740,22 +758,26 @@ impl ProcessManager {
                         }) else {
                             return false;
                         };
-                        [(local, peer), voice].into_iter().all(|(local, peer)| {
-                            #[cfg(windows)]
-                            return windows_rio_peer::verify_windows_rio_tuple(
-                                child.child.process_handle(),
-                                local,
-                                peer,
-                            )
-                            .is_ok();
-                            #[cfg(target_os = "macos")]
-                            return macos_rio_peer::verify_macos_rio_tuple(
-                                &mut child.child,
-                                local,
-                                peer,
-                            )
-                            .unwrap_or(false);
-                        })
+                        #[cfg(windows)]
+                        {
+                            let process = child.child.process_handle();
+                            windows_rio_peer::verify_owned_tcp_tuple(process, local, peer).is_ok()
+                                && windows_rio_peer::verify_windows_rio_tuple(
+                                    process, voice.0, voice.1,
+                                )
+                                .is_ok()
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            macos_rio_peer::verify_owned_tcp_tuple(&mut child.child, local, peer)
+                                .unwrap_or(false)
+                                && macos_rio_peer::verify_macos_rio_tuple(
+                                    &mut child.child,
+                                    voice.0,
+                                    voice.1,
+                                )
+                                .unwrap_or(false)
+                        }
                     })
                     .await
             }

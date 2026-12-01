@@ -35,6 +35,18 @@ pub(super) fn dcs_command(
     Ok(command)
 }
 
+pub(super) fn supervised_dcs_command(
+    executable: &Path,
+    preferences: &RioPreferences,
+    grok_key: Option<&str>,
+) -> Command {
+    let mut command = provider_command(executable, preferences, grok_key);
+    command
+        .args(["-dcs", "--integration-supervised-dcs"])
+        .env("KIKI_RIO_OWNED_DCS", "1");
+    command
+}
+
 fn provider_command(
     executable: &Path,
     preferences: &RioPreferences,
@@ -79,6 +91,55 @@ pub(super) fn parse_listener(line: &str) -> Option<SocketAddr> {
         .parse::<SocketAddr>()
         .ok()
         .filter(|address| address.ip().is_loopback() && address.port() != 0)
+}
+
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+pub(super) fn core_socket_matches_config(
+    local: SocketAddr,
+    peer: SocketAddr,
+    configured: SocketAddr,
+) -> bool {
+    let (SocketAddr::V4(local), SocketAddr::V4(peer), SocketAddr::V4(configured)) =
+        (local, peer, configured)
+    else {
+        return false;
+    };
+    let ip = configured.ip();
+    local == configured
+        && configured.port() != 0
+        && peer.port() != 0
+        && peer.port() != configured.port()
+        && !ip.is_unspecified()
+        && !ip.is_broadcast()
+        && !ip.is_multicast()
+        && (peer.ip() == ip || (ip.is_loopback() && peer.ip().is_loopback()))
+}
+
+#[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
+#[test]
+fn supervised_core_tuple_requires_same_local_ipv4_and_configured_port() {
+    let local = "192.0.2.3:7201".parse().unwrap();
+    assert!(core_socket_matches_config(
+        local,
+        "192.0.2.3:52341".parse().unwrap(),
+        local
+    ));
+    assert!(!core_socket_matches_config(
+        local,
+        "192.0.2.4:52341".parse().unwrap(),
+        local
+    ));
+    assert!(!core_socket_matches_config(local, local, local));
+    assert!(!core_socket_matches_config(
+        local,
+        "192.0.2.3:52341".parse().unwrap(),
+        "192.0.2.3:7202".parse().unwrap()
+    ));
+    assert!(core_socket_matches_config(
+        "127.0.0.2:7201".parse().unwrap(),
+        "127.0.0.1:52341".parse().unwrap(),
+        "127.0.0.2:7201".parse().unwrap()
+    ));
 }
 
 pub(super) struct ForegroundLaunch {
@@ -219,7 +280,10 @@ impl OwnedRioConnection {
     pub(super) async fn bind_dcs(
         mut self,
         issuer: &crate::runtime::dcs_attachment::DcsAttachmentIssuer,
-        verify_peer: impl Fn(SocketAddr, SocketAddr) -> bool + Send + Sync + 'static,
+        verify_peer: impl Fn(SocketAddr, SocketAddr, crate::runtime::dcs_attachment::CoreDcsEndpoint) -> bool
+            + Send
+            + Sync
+            + 'static,
     ) -> io::Result<Self> {
         let lease = issuer.issue(self.retirement.clone(), verify_peer)?;
         let preface = format!("{}\n", lease.token());

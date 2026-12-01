@@ -15,6 +15,46 @@ import (
 	"github.com/coder/websocket"
 )
 
+type fixtureSocketAddrs struct {
+	net.Conn
+	local, peer *net.TCPAddr
+}
+
+func (c fixtureSocketAddrs) LocalAddr() net.Addr  { return c.local }
+func (c fixtureSocketAddrs) RemoteAddr() net.Addr { return c.peer }
+
+func TestSupervisedDCSCoreSocketRequiresConfiguredSameHostPeer(t *testing.T) {
+	const host = "192.0.2.4:7201"
+	if _, err := NewDCSRoute("ws://"+host, "http://192.0.2.4:7202", fixtureToken); err == nil {
+		t.Fatal("ordinary DCS accepted a concrete LAN bind")
+	}
+	route, err := NewSupervisedDCSRoute("ws://"+host, "http://192.0.2.4:7202")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := route.readCredential(context.Background()); err == nil {
+		t.Fatal("supervised route fell back without an attachment")
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	attachment := &integrationDCSConn{token: "integration-dcs:fixture-proof", ctx: ctx}
+	request := context.WithValue(ctx, coreAttachmentContextKey{}, attachment)
+	if token, err := route.readCredential(request); err != nil || token != attachment.token {
+		t.Fatal("scoped credential unavailable for current attachment")
+	}
+	stop()
+	if _, err := route.readCredential(request); err == nil {
+		t.Fatal("retired read credential survived")
+	}
+	address := func(ip string, port int) *net.TCPAddr { return &net.TCPAddr{IP: net.ParseIP(ip), Port: port} }
+	peer := address("192.0.2.4", 7201)
+	if !sameHostCoreSocket(fixtureSocketAddrs{local: address("192.0.2.4", 52341), peer: peer}, host) ||
+		sameHostCoreSocket(fixtureSocketAddrs{local: address("192.0.2.5", 52341), peer: peer}, host) ||
+		sameHostCoreSocket(fixtureSocketAddrs{local: address("192.0.2.4", 52341), peer: peer}, "192.0.2.4:7202") {
+		t.Fatal("concrete Core ownership transport admitted an inconsistent socket")
+	}
+}
+
 func TestOwnedDCSCorePeerFailsClosedWithoutSendingCredential(t *testing.T) {
 	core, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -30,7 +70,8 @@ func TestOwnedDCSCorePeerFailsClosedWithoutSendingCredential(t *testing.T) {
 	}
 	// No listener is consumed by this test. Installation changes neither an
 	// operating profile nor a real socket; the target below is fixture-owned.
-	IntegrationDCSListener(ctx, nil, route, func(net.Conn) bool { return false })
+	unowned := func(net.Conn) bool { return false }
+	IntegrationDCSListener(ctx, nil, route, unowned, unowned)
 	requestCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
 	requestResult := make(chan error, 1)

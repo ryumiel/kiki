@@ -21,14 +21,15 @@ import (
 )
 
 const (
-	helloTimeout        = 5 * time.Second
-	voiceWriteTimeout   = 5 * time.Second
-	generationTimeout   = 30 * time.Second
-	deliveryQueueSize   = 64
-	maxRetiringWriters  = 8
-	maxVoiceAttachments = 16
-	providerQueueSize   = 64
-	inputTimeout        = 10 * time.Second
+	helloTimeout          = 5 * time.Second
+	voiceWriteTimeout     = 5 * time.Second
+	generationTimeout     = 30 * time.Second
+	deliveryQueueSize     = 64
+	maxRetiringWriters    = 8
+	maxVoiceAttachments   = 16
+	maxOwnedReadProposals = 8
+	providerQueueSize     = 64
+	inputTimeout          = 10 * time.Second
 )
 
 type serviceConfig struct {
@@ -607,6 +608,7 @@ func (s *voiceService) retireTrainingDraft(op *voiceOperation) bool {
 type generation struct {
 	dcs              *dcsTurn
 	dcsToolUsed      bool
+	dcsToolCount     uint8
 	dcsPendingCall   *dcsToolCall
 	dcsActionItem    string
 	dcsInputItem     string
@@ -1524,7 +1526,7 @@ func (s *voiceService) startActive(p *voiceAttachment, c command, state conversa
 	p.rejectedHealthRequests = nil
 	lifetime := s.ctx
 	if attachment, ok := p.conn.(*integrationDCSConn); ok {
-		lifetime = attachment.ctx
+		lifetime = context.WithValue(attachment.ctx, coreAttachmentContextKey{}, attachment)
 	}
 	ctx, cancel := context.WithCancel(lifetime)
 	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel, dcsActions: p.dcsActions, sharedID: s.shared.id}
@@ -1617,6 +1619,7 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 		if setupCtx.Err() != nil {
 			return
 		}
+		providerContext := setupCtx
 		if attachment != nil {
 			// The event queue can still contain a Start after Core has
 			// revoked the socket. Obtain admission again before setup.
@@ -1627,13 +1630,39 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 				s.post(s.ctx, setupResult{operation: op, err: err})
 				return
 			}
-			control.CloseNow()
 			if setupCtx.Err() != nil {
+				control.CloseNow()
 				return
 			}
+			// Keep the admission socket open through setup. Core closes it
+			// on revocation independently of the queued voice-reader EOF.
+			live, stop := context.WithCancel(setupCtx)
+			providerContext = live
+			finished := make(chan struct{})
+			go func() {
+				defer close(finished)
+				defer stop()
+				_, _, _ = control.Read(live)
+			}()
+			defer func() {
+				stop()
+				control.CloseNow()
+				<-finished
+			}()
 			s.config.dcs.readyAt.Store(time.Now().UnixNano())
+			// The initial snapshot can report an unavailable context. Let
+			// that bounded read settle while the admission socket is live.
+			select {
+			case <-contextDone:
+			case <-providerContext.Done():
+				s.post(s.ctx, setupResult{operation: op, err: providerContext.Err()})
+				return
+			}
 		}
-		provider, err := s.config.setup(setupCtx, prompts)
+		provider, err := s.config.setup(providerContext, prompts)
+		if providerContext.Err() != nil && err == nil {
+			err = providerContext.Err()
+		}
 		if err == nil && probeDone != nil {
 			select {
 			case <-probeDone:
@@ -2824,13 +2853,15 @@ func (s *voiceService) onProvider(f providerFact) {
 		}
 		g.donePart = f.part
 	case factDCSTool:
-		if g.dcs == nil || g.dcsToolUsed || f.tool == nil ||
+		if g.dcs == nil || f.tool == nil || (g.dcsToolUsed &&
+			(g.dcs.attachment == nil || !f.tool.readOnly() || g.dcsActionItem != "" || g.dcsToolCount >= maxOwnedReadProposals)) ||
 			(f.part.item != "" && !f.tool.readOnly()) ||
 			(g.part.item != "" && g.part != f.part) {
 			s.lose()
 			return
 		}
 		g.dcsToolUsed = true
+		g.dcsToolCount++
 		if g.part.item != "" {
 			g.dcsPendingCall = f.tool
 		} else {

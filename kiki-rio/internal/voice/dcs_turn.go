@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -21,6 +22,15 @@ type dcsTurn struct {
 	routing        object
 	baseline       atomic.Pointer[coreContext]
 	observed       atomic.Pointer[dcsObservation]
+	reads          sync.Mutex
+	readResults    map[string]ownedDCSRead
+}
+
+const ownedDCSReadLimit = 3
+
+type ownedDCSRead struct {
+	result, delivered object
+	deadline          time.Time
 }
 
 type dcsToolCall struct {
@@ -124,6 +134,47 @@ func (t *dcsTurn) tools() []object {
 }
 
 func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
+	if t.attachment == nil || !call.readOnly() {
+		ctx, cancel := context.WithTimeout(t.ctx, providerIOTimeout)
+		defer cancel()
+		return t.handleUncached(ctx, settlement, call)
+	}
+	t.reads.Lock()
+	defer t.reads.Unlock()
+	if read, ok := t.readResults[call.CallID]; ok {
+		return read.result
+	}
+	if len(t.readResults) >= ownedDCSReadLimit {
+		return dcsOutcome("rejected", "read_budget_exceeded")
+	}
+	if t.readResults == nil {
+		t.readResults = make(map[string]ownedDCSRead, ownedDCSReadLimit)
+	}
+	deadline := time.Now().Add(providerIOTimeout)
+	ctx, cancel := context.WithDeadline(t.ctx, deadline)
+	defer cancel()
+	result := t.handleUncached(ctx, settlement, call)
+	t.readResults[call.CallID] = ownedDCSRead{result: result, deadline: deadline}
+	return result
+}
+
+func (t *dcsTurn) hasOwnedRead(call dcsToolCall) bool {
+	if t.attachment == nil || !call.readOnly() {
+		return false
+	}
+	t.reads.Lock()
+	defer t.reads.Unlock()
+	_, known := t.readResults[call.CallID]
+	return known
+}
+
+func (t *dcsTurn) canOfferMoreReads() bool {
+	t.reads.Lock()
+	defer t.reads.Unlock()
+	return len(t.readResults) < ownedDCSReadLimit
+}
+
+func (t *dcsTurn) handleUncached(ctx, settlement context.Context, call dcsToolCall) object {
 	var args object
 	if json.Unmarshal([]byte(call.Arguments), &args) != nil || args == nil {
 		return dcsOutcome("rejected", "invalid_arguments")
@@ -132,8 +183,6 @@ func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
 	if baseline == nil || !baseline.usable() {
 		return dcsOutcome("unavailable", "core_context_unavailable")
 	}
-	ctx, cancel := context.WithTimeout(t.ctx, providerIOTimeout)
-	defer cancel()
 	if t.attachment != nil && call.readOnly() && call.Name != "query_flight_state" {
 		return t.queryOwnedContext(ctx, call, args, *baseline)
 	}
@@ -167,11 +216,31 @@ func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
 }
 
 func (t *dcsTurn) currentResult(call dcsToolCall, result object) object {
+	if t.attachment == nil || !call.readOnly() {
+		ctx, cancel := context.WithTimeout(t.ctx, providerIOTimeout)
+		defer cancel()
+		return t.qualifyResult(ctx, call, result)
+	}
+	t.reads.Lock()
+	defer t.reads.Unlock()
+	read, counted := t.readResults[call.CallID]
+	if !counted {
+		return result
+	}
+	if read.delivered != nil {
+		return read.delivered
+	}
+	ctx, cancel := context.WithDeadline(t.ctx, read.deadline)
+	defer cancel()
+	read.delivered = t.qualifyResult(ctx, call, result)
+	t.readResults[call.CallID] = read
+	return read.delivered
+}
+
+func (t *dcsTurn) qualifyResult(ctx context.Context, call dcsToolCall, result object) object {
 	if result["outcome"] != "observed" {
 		return result
 	}
-	ctx, cancel := context.WithTimeout(t.ctx, providerIOTimeout)
-	defer cancel()
 	current, err := t.route.readState(ctx)
 	baseline := t.baseline.Load()
 	if err != nil || baseline == nil {
@@ -186,6 +255,9 @@ func (t *dcsTurn) currentResult(call dcsToolCall, result object) object {
 		}
 		// The cursor and the result are from the original observation.
 		// Continuation never repeats a Core query to recreate them.
+		if call.Name == "query_radio_history" {
+			return qualifyOwnedRadio(result, current.Context)
+		}
 		return result
 	}
 	observation := &dcsObservation{ctx: current.Context}

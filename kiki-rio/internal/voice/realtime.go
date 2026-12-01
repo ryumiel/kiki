@@ -89,11 +89,13 @@ type realtimeProvider struct {
 }
 
 type realtimeCreate struct {
-	dcs      *dcsTurn
-	token    uint64
-	dcsFirst bool
-	followup bool
-	endTool  bool
+	dcs          *dcsTurn
+	token        uint64
+	dcsFirst     bool
+	followup     bool
+	readFollowup bool
+	sequence     uint8
+	endTool      bool
 }
 
 func (c realtimeCreate) eventID() string {
@@ -101,7 +103,22 @@ func (c realtimeCreate) eventID() string {
 	if c.followup {
 		prefix = "rio-tool-"
 	}
-	return prefix + strconv.FormatUint(c.token, 10)
+	return prefix + dcsTurnSequenceID(c.token, c.sequence)
+}
+
+func (c realtimeCreate) matchesReadSequence(metadata map[string]string) bool {
+	if c.sequence <= 1 {
+		return metadata["dcs_read_sequence"] == ""
+	}
+	return metadata["dcs_read_sequence"] == strconv.Itoa(int(c.sequence))
+}
+
+func dcsTurnSequenceID(token uint64, sequence uint8) string {
+	id := strconv.FormatUint(token, 10)
+	if sequence > 1 {
+		id += "-" + strconv.Itoa(int(sequence))
+	}
+	return id
 }
 
 func dcsResultItemID(token uint64) string {
@@ -147,6 +164,11 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	}
 	m := object{"event_id": inputEventID(a.providerActionID)}
 	create := realtimeCreate{dcs: a.dcs, token: a.turn, dcsFirst: a.dcs != nil && a.tool == nil, followup: a.tool != nil}
+	ownedReadResult := create.followup && a.dcs != nil && a.dcs.attachment != nil && a.tool.readOnly()
+	if ownedReadResult {
+		create.sequence = a.dcsResultSequence
+		create.readFollowup = a.toolResult["reason"] != "read_budget_exceeded" && create.sequence < maxOwnedReadProposals
+	}
 	switch a.kind {
 	case providerAppend:
 		m["type"] = "input_audio_buffer.append"
@@ -183,7 +205,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				a.dcs.baseline.Store(nil)
 			}
 			response["instructions"] = a.dcs.instructions()
-			tools := a.dcs.availableTools(create.followup)
+			tools := a.dcs.availableTools(create.followup, create.readFollowup)
 			response["tools"] = tools
 			response["tool_choice"] = "none"
 			if len(tools) != 0 {
@@ -191,6 +213,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			}
 			if create.followup {
 				metadata["dcs_tool_result"] = "true"
+				if create.sequence > 1 {
+					metadata["dcs_read_sequence"] = strconv.Itoa(int(create.sequence))
+				}
 			}
 		}
 		m = object{"type": "response.create", "event_id": create.eventID(), "response": response}
@@ -240,7 +265,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			eventID := "rio-dcs-context-" + strconv.FormatUint(a.turn, 10)
 			var updateErr error
 			if p.grok {
-				updateErr = p.configureGrokDCSTurn(ctx, eventID, a.dcs.instructions(), a.dcs.availableTools(false))
+				updateErr = p.configureGrokDCSTurn(ctx, eventID, a.dcs.instructions(), a.dcs.availableTools(false, false))
 			} else {
 				updateErr = writeJSONMessage(ctx, p.conn, object{"type": "session.update", "event_id": eventID,
 					"session": object{"type": "realtime", "instructions": a.dcs.instructions()}})
@@ -251,8 +276,8 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			}
 		} else if a.tool != nil {
 			if p.grok {
-				eventID := "rio-dcs-continuation-" + strconv.FormatUint(a.turn, 10)
-				if err := p.configureGrokDCSTurn(ctx, eventID, a.dcs.instructions(), a.dcs.availableTools(true)); err != nil {
+				eventID := "rio-dcs-continuation-" + dcsTurnSequenceID(a.turn, create.sequence)
+				if err := p.configureGrokDCSTurn(ctx, eventID, a.dcs.instructions(), a.dcs.availableTools(true, create.readFollowup)); err != nil {
 					p.close()
 					return err
 				}
@@ -261,14 +286,18 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			if toolResult["reason"] == "context_changed" {
 				return dcsWriterContextChange{}
 			}
-			if a.dcs.ctx.Err() != nil || !a.dcs.resultDispatch.start() {
+			if ownedReadResult {
+				stop := context.AfterFunc(a.dcs.ctx, cancel)
+				defer stop()
+			}
+			if a.dcs.ctx.Err() != nil || (!ownedReadResult && !a.dcs.resultDispatch.start()) {
 				return nil
 			}
 			result, err := json.Marshal(toolResult)
 			if err != nil {
 				return err
 			}
-			outputID := dcsResultItemID(a.turn)
+			outputID := dcsResultItemPrefix + dcsTurnSequenceID(a.turn, create.sequence)
 			if err := writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.create", "item": object{
 				"type": "function_call_output", "id": outputID, "call_id": a.tool.CallID, "output": string(result),
 			}}); err != nil {
@@ -790,6 +819,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	var token uint64
 	var response string
 	var isFollowup bool
+	var activeSequence uint8
 	var endAssistantItems map[string]struct{}
 	var settlement realtimeDCSSettlement
 	seenCalls := make(map[string]struct{})
@@ -900,24 +930,25 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					continue
 				}
 				wantsFollowup := dcs && create.followup
-				if expected < token || (expected == token && (!wantsFollowup || isFollowup)) ||
+				if expected < token || (expected == token && (!wantsFollowup || isFollowup && create.sequence <= activeSequence)) ||
 					len(seenResponses) >= maxRealtimeResponses {
 					return errRealtime
 				}
 				seenResponses[id] = struct{}{}
 				grokReply = grokResponse{}
 				isFollowup = wantsFollowup
+				activeSequence = create.sequence
 				if dcs {
 					settlement.response = id
 				}
 			} else {
 				wantsFollowup := create.followup
-				if dcs && settlement.terminal || expected < token || (expected == token && (!wantsFollowup || isFollowup)) {
+				if dcs && settlement.terminal || expected < token || (expected == token && (!wantsFollowup || isFollowup && create.sequence <= activeSequence)) {
 					continue
 				}
 				var metadata map[string]string
 				if json.Unmarshal(h.Response.Metadata, &metadata) != nil || metadata["turn"] != strconv.FormatUint(expected, 10) ||
-					(metadata["dcs_tool_result"] == "true") != wantsFollowup {
+					(metadata["dcs_tool_result"] == "true") != wantsFollowup || !create.matchesReadSequence(metadata) {
 					continue
 				}
 				_, reused := seenResponses[id]
@@ -926,6 +957,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				}
 				seenResponses[id] = struct{}{}
 				isFollowup = wantsFollowup
+				activeSequence = create.sequence
 				if dcs {
 					settlement.response = id
 				}
@@ -959,7 +991,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			if p.grok {
 				// Grok history becomes eligible only after response.done.
 				if dcs && validItem && output.Item.Type == "function_call" {
-					if !create.dcsFirst || !rememberRealtimeDCSItem(dcsItems, inputHistory.items, output.Item.ID, response, output.Item.Type) {
+					if !(create.dcsFirst || create.readFollowup) || !rememberRealtimeDCSItem(dcsItems, inputHistory.items, output.Item.ID, response, output.Item.Type) {
 						return errRealtime
 					}
 					continue
@@ -977,7 +1009,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				fact = providerFact{kind: factAssistantItem, token: token, response: response, item: output.Item.ID}
 			}
 		case "response.function_call_arguments.done":
-			if !p.grok || !dcs || !create.dcsFirst || settlement.response == "" || settlement.terminal || token != expected {
+			if !p.grok || !dcs || !(create.dcsFirst || create.readFollowup) || settlement.response == "" || settlement.terminal || token != expected {
 				continue
 			}
 			if media.ambiguous && !media.namesCurrent || !media.ambiguous && media.id != "" && media.id != response {
@@ -1057,7 +1089,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				fact.kind = factInvalid
 				break
 			}
-			if dcsTerminal && create.dcsFirst && terminalStatus != "cancelled" {
+			if dcsTerminal && (create.dcsFirst || create.readFollowup) && terminalStatus != "cancelled" {
 				call, err := dcsResponseCall(raw, &fact)
 				if err != nil {
 					fact.kind = factInvalid
@@ -1185,7 +1217,7 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 		return nil, errRealtime
 	}
 	if m := event.Response.Metadata; m != nil &&
-		(m["turn"] != strconv.FormatUint(create.token, 10) || (m["dcs_tool_result"] == "true") != create.followup) {
+		(m["turn"] != strconv.FormatUint(create.token, 10) || (m["dcs_tool_result"] == "true") != create.followup || !create.matchesReadSequence(m)) {
 		return nil, errRealtime
 	}
 	ids := make([]string, 0, len(event.Response.Output))

@@ -21,19 +21,34 @@ import (
 const coreVersion = "0.1.0"
 
 type DCSRoute struct {
-	control, state, token string
-	client                *http.Client
-	streamClient          *http.Client
-	readyAt               atomic.Int64
-	controlGate           chan struct{}
+	control, state, token  string
+	controlAddr, stateAddr string
+	supervised             bool
+	client                 *http.Client
+	streamClient           *http.Client
+	readyAt                atomic.Int64
+	controlGate            chan struct{}
 }
 
 // NewDCSRoute pins the existing Core IPC endpoints to a loopback IP. Both
 // listeners must belong to the same configured Integration.
 func NewDCSRoute(control, state, token string) (*DCSRoute, error) {
-	ws, wsErr := coreEndpoint(control, "ws")
-	httpURL, httpErr := coreEndpoint(state, "http")
-	if wsErr != nil || httpErr != nil || ws.Hostname() != httpURL.Hostname() || strings.TrimSpace(token) == "" {
+	return newDCSRoute(control, state, token, false)
+}
+
+// NewSupervisedDCSRoute is used only with IntegrationDCSListener, which
+// verifies each native Core socket before transmitting credentials.
+func NewSupervisedDCSRoute(control, state string) (*DCSRoute, error) {
+	return newDCSRoute(control, state, "", true)
+}
+
+func newDCSRoute(control, state, token string, supervised bool) (*DCSRoute, error) {
+	ws, wsErr := coreEndpoint(control, "ws", supervised)
+	httpURL, httpErr := coreEndpoint(state, "http", supervised)
+	if wsErr != nil || httpErr != nil || ws.Hostname() != httpURL.Hostname() || (!supervised && strings.TrimSpace(token) == "") {
+		if supervised {
+			return nil, errors.New("supervised DCS requires explicit IPv4 Core endpoints on one host")
+		}
 		return nil, errors.New("DCS requires explicit loopback Core endpoints on one host and an IPC token")
 	}
 	client := &http.Client{
@@ -47,14 +62,46 @@ func NewDCSRoute(control, state, token string) (*DCSRoute, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = providerIOTimeout
 	stream.Transport = transport
-	return &DCSRoute{control: ws.String(), state: strings.TrimSuffix(httpURL.String(), "/"), token: token, client: client, streamClient: &stream, controlGate: make(chan struct{}, 1)}, nil
+	if supervised {
+		client.Transport = unverifiedCoreTransport{}
+		stream.Transport = unverifiedCoreTransport{}
+	}
+	return &DCSRoute{control: ws.String(), state: strings.TrimSuffix(httpURL.String(), "/"), token: token,
+		controlAddr: ws.Host, stateAddr: httpURL.Host, supervised: supervised, client: client, streamClient: &stream, controlGate: make(chan struct{}, 1)}, nil
 }
 
-func coreEndpoint(raw, scheme string) (*url.URL, error) {
+type unverifiedCoreTransport struct{}
+
+func (unverifiedCoreTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("supervised Core peer verification is unavailable")
+}
+
+type coreAttachmentContextKey struct{}
+
+func (d *DCSRoute) readCredential(ctx context.Context) (string, error) {
+	if !d.supervised {
+		return d.token, nil
+	}
+	attachment, _ := ctx.Value(coreAttachmentContextKey{}).(*integrationDCSConn)
+	if attachment == nil || attachment.ctx == nil || attachment.token == "" || attachment.ctx.Err() != nil || ctx.Err() != nil {
+		return "", errors.New("current DCS attachment is unavailable")
+	}
+	return attachment.token, nil
+}
+
+func coreEndpoint(raw, scheme string, supervised bool) (*url.URL, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != scheme || !net.ParseIP(u.Hostname()).IsLoopback() || u.Port() == "" ||
+	if err != nil || u.Scheme != scheme || u.Port() == "" ||
 		u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 		return nil, errors.New("invalid Core endpoint")
+	}
+	ip := net.ParseIP(u.Hostname())
+	valid := ip.IsLoopback()
+	if supervised {
+		valid = !strings.Contains(u.Hostname(), ":") && ip.To4() != nil && (valid || ip.IsGlobalUnicast() || ip.IsLinkLocalUnicast())
+	}
+	if !valid {
+		return nil, errors.New("invalid Core endpoint address")
 	}
 	return u, nil
 }
@@ -144,7 +191,11 @@ func (d *DCSRoute) readJSON(ctx context.Context, path string, request object, li
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+d.token)
+	credential, err := d.readCredential(ctx)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+credential)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -260,6 +311,9 @@ func (d *DCSRoute) connect(ctx context.Context, attachment *integrationDCSConn) 
 }
 
 func (d *DCSRoute) connectOnce(ctx context.Context) (*websocket.Conn, error) {
+	if d.supervised {
+		return nil, errors.New("current DCS attachment is required for Core control")
+	}
 	return d.connectAuthorized(ctx, d.token, d.client)
 }
 
