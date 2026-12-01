@@ -1,7 +1,7 @@
 //! Routing identity shared by the desktop roles within one OS account.
 use super::{platform, protected_rio, PairingError};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{self, Read, Write},
     path::Path,
 };
@@ -48,16 +48,16 @@ fn load_or_create_in(directory: &Path) -> Result<[u8; 16], PairingError> {
 }
 
 fn read_id(path: &Path) -> io::Result<Option<[u8; 16]>> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
+    let mut file = match platform::open_device_id(path) {
+        Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err),
     };
+    let metadata = file.metadata()?;
     if !metadata.is_file() || !platform::safe_device_metadata(&metadata) {
         return Err(io::ErrorKind::InvalidData.into());
     }
 
-    let mut file = File::open(path)?;
     let mut id = [0; 16];
     file.read_exact(&mut id)?;
     if file.read(&mut [0; 1])? != 0 {

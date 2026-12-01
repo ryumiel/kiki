@@ -1,12 +1,12 @@
 use super::{PairingError, MAX_PROFILE};
 use std::{
     ffi::OsString,
-    fs::{self, Metadata},
+    fs::{self, File, Metadata, OpenOptions},
     io::{self, Read, Write},
     mem::size_of,
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
-        fs::MetadataExt,
+        fs::{MetadataExt, OpenOptionsExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::{Path, PathBuf},
@@ -28,8 +28,8 @@ use windows::{
             PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
         },
         Storage::FileSystem::{
-            CreateDirectoryW, MoveFileExW, FILE_ATTRIBUTE_REPARSE_POINT, MOVEFILE_REPLACE_EXISTING,
-            MOVEFILE_WRITE_THROUGH,
+            CreateDirectoryW, MoveFileExW, FILE_ATTRIBUTE_REPARSE_POINT,
+            FILE_FLAG_OPEN_REPARSE_POINT, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
         },
         System::{
             Com::CoTaskMemFree,
@@ -200,6 +200,13 @@ fn create_private_device_directory(path: &Path) -> Result<(), PairingError> {
 
 pub(super) fn safe_device_metadata(metadata: &Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+}
+
+pub(super) fn open_device_id(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
 }
 
 pub(super) fn publish_device_id(from: &Path, to: &Path) -> io::Result<()> {

@@ -1,9 +1,12 @@
 use super::{PairingError, MAX_PROFILE};
 use std::{
     ffi::{c_char, c_int, CStr, CString},
-    fs::Metadata,
+    fs::{File, Metadata},
     io,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    os::{
+        fd::FromRawFd,
+        unix::{ffi::OsStrExt, fs::MetadataExt},
+    },
     path::{Path, PathBuf},
 };
 use zeroize::Zeroizing;
@@ -83,6 +86,7 @@ extern "C" {
     fn gethostname(name: *mut c_char, size: usize) -> c_int;
     fn geteuid() -> u32;
     fn kiki_desktop_device_directory(path: *mut c_char, cap: usize) -> bool;
+    fn kiki_desktop_open_device_id(path: *const c_char) -> c_int;
     fn kiki_desktop_publish_device_id(from: *const c_char, to: *const c_char) -> c_int;
     fn kiki_desktop_sync_device_directory(path: *const c_char) -> c_int;
 }
@@ -100,6 +104,16 @@ pub(super) fn device_directory() -> Result<PathBuf, PairingError> {
 pub(super) fn safe_device_metadata(metadata: &Metadata) -> bool {
     // SAFETY: geteuid takes no arguments and returns the calling account.
     metadata.uid() == unsafe { geteuid() } && metadata.mode() & 0o077 == 0
+}
+
+pub(super) fn open_device_id(path: &Path) -> io::Result<File> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: the C string remains live. The call transfers an owned file descriptor.
+    let fd = unsafe { kiki_desktop_open_device_id(path.as_ptr()) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 pub(super) fn publish_device_id(from: &Path, to: &Path) -> io::Result<()> {
