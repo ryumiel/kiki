@@ -702,7 +702,7 @@ impl HeadlessResources {
             wiring.restore_settings();
         }
         #[cfg(windows)]
-        if admission.allows_startup_acquisition() {
+        if !self.isolated_desktop && admission.allows_startup_acquisition() {
             let vr = if integration {
                 let settings = read_startup_settings(&wiring.configuration_owner)?;
                 wiring.wire_vr_with_settings(
