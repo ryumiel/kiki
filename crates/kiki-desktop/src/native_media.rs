@@ -329,11 +329,18 @@ impl PlaybackQueue {
         self.record_delivery_deadline(delivery, u64::from(delivery.frames))
     }
 
-    fn record_delivery_deadline(&mut self, delivery: Delivery, delay: u64) -> Result<(), MediaError> {
+    fn record_delivery_deadline(
+        &mut self,
+        delivery: Delivery,
+        delay: u64,
+    ) -> Result<(), MediaError> {
         if self.policy.revoked {
             return Err(self.policy.fault.unwrap_or(MediaError::Retired));
         }
-        if self.last_callback_ns.is_some_and(|last| delivery.callback_ns < last) {
+        if self
+            .last_callback_ns
+            .is_some_and(|last| delivery.callback_ns < last)
+        {
             return self.fail(MediaError::Timing);
         }
         self.last_callback_ns = Some(delivery.callback_ns);
@@ -425,10 +432,17 @@ impl PlaybackQueue {
         if self.last_device_sample.is_some() || delivery_observed {
             self.last_device_sample = Some(device_sample);
         }
-        self.poll_delivered(now_ns, PlaybackClock::Observed(self.last_device_sample.is_some()))
+        self.poll_delivered(
+            now_ns,
+            PlaybackClock::Observed(self.last_device_sample.is_some()),
+        )
     }
 
-    fn poll_delivered(&mut self, now_ns: u64, clock: PlaybackClock) -> Result<Progress, MediaError> {
+    fn poll_delivered(
+        &mut self,
+        now_ns: u64,
+        clock: PlaybackClock,
+    ) -> Result<Progress, MediaError> {
         if self.policy.revoked {
             return Err(self.policy.fault.unwrap_or(MediaError::Retired));
         }
@@ -440,10 +454,9 @@ impl PlaybackQueue {
         };
         let mut cursor = self.policy.rendered;
         while clock_valid
-            && self
-                .ranges
-                .front()
-                .is_some_and(|range| range.deadline_ns < now_ns || (include_deadline && range.deadline_ns == now_ns))
+            && self.ranges.front().is_some_and(|range| {
+                range.deadline_ns < now_ns || (include_deadline && range.deadline_ns == now_ns)
+            })
         {
             let range = self.ranges.pop_front().ok_or(MediaError::Timing)?;
             if range.end_wire < cursor {
@@ -457,7 +470,9 @@ impl PlaybackQueue {
             #[cfg(any(target_os = "macos", test))]
             PlaybackClock::Observed(_) => self.policy.observe(&operation, &output, now_ns, cursor),
             #[cfg(windows)]
-            PlaybackClock::Estimated => self.policy.observe_estimated(&operation, &output, now_ns, cursor),
+            PlaybackClock::Estimated => self
+                .policy
+                .observe_estimated(&operation, &output, now_ns, cursor),
         };
         match progress {
             Ok(mut progress) => {
@@ -502,12 +517,19 @@ unsafe impl Sync for CaptureProducer {}
 struct CaptureCallback {
     producer: Arc<CaptureProducer>,
     admitted: Arc<AtomicBool>,
+    launch_active: Option<Arc<AtomicBool>>,
     failed: Arc<AtomicBool>,
 }
 
 impl CaptureCallback {
     fn on_samples(&self, samples: &[f32]) {
-        if !self.admitted.load(Ordering::Acquire) || self.failed.load(Ordering::Acquire) {
+        if !self.admitted.load(Ordering::Acquire)
+            || self
+                .launch_active
+                .as_ref()
+                .is_some_and(|active| !active.load(Ordering::Acquire))
+            || self.failed.load(Ordering::Acquire)
+        {
             return;
         }
         if samples.len() > RAW_CALLBACK_CAP || samples.is_empty() {
@@ -523,6 +545,14 @@ impl CaptureCallback {
             samples: [0.0; RAW_CALLBACK_CAP],
         };
         packet.samples[..samples.len()].copy_from_slice(samples);
+        if self
+            .launch_active
+            .as_ref()
+            .is_some_and(|active| !active.load(Ordering::Acquire))
+        {
+            self.producer.busy.store(false, Ordering::Release);
+            return;
+        }
         // SAFETY: busy excludes every other producer, and only the worker owns
         // the consumer. RawPacket is fixed-size and has no callback-owned heap.
         let pushed = unsafe { &mut *self.producer.ring.get() }
@@ -558,7 +588,7 @@ fn capture_worker(
             let resumed = {
                 let hook = TEST_CAPTURE_EMPTY_HOOK.lock().take();
                 hook.is_some_and(|hook| {
-                let _ = hook.observed.send(());
+                    let _ = hook.observed.send(());
                     hook.resume
                         .recv_timeout(std::time::Duration::from_secs(5))
                         .is_ok()
@@ -619,6 +649,7 @@ impl CaptureSession {
         rate: u32,
         channels: usize,
         defer_samples: bool,
+        launch_active: Option<Arc<AtomicBool>>,
     ) -> Result<(Self, CaptureCallback), MediaError> {
         let policy = CapturePolicy::new(operation, utterance)?;
         CaptureConversion::new(rate, channels)?;
@@ -656,6 +687,7 @@ impl CaptureSession {
                 ring: UnsafeCell::new(producer),
             }),
             admitted: Arc::clone(&admitted),
+            launch_active,
             failed: Arc::clone(&failed),
         };
         Ok((
@@ -683,7 +715,7 @@ impl CaptureSession {
         rate: u32,
         channels: usize,
     ) -> Result<Self, MediaError> {
-        Self::spawn(operation, utterance, rate, channels, false).map(|(session, _)| session)
+        Self::spawn(operation, utterance, rate, channels, false, None).map(|(session, _)| session)
     }
     #[cfg(test)]
     fn callback(&self) -> CaptureCallback {
@@ -695,6 +727,7 @@ impl CaptureSession {
         utterance: &str,
         device_id: &str,
         defer_samples: bool,
+        launch_active: Option<Arc<AtomicBool>>,
     ) -> Result<Self, MediaError> {
         let device = find_device(device_id, true)?;
         let supported = device
@@ -714,6 +747,7 @@ impl CaptureSession {
             config.sample_rate,
             config.channels as usize,
             defer_samples,
+            launch_active,
         )?;
         #[cfg(target_os = "macos")]
         {
@@ -1246,7 +1280,9 @@ impl PlaybackSession {
     #[cfg(windows)]
     fn start(operation: &str, output: &str, device_id: &str) -> Result<Self, MediaError> {
         let device = find_device(device_id, false)?;
-        let supported = device.default_output_config().map_err(|_| MediaError::Device)?;
+        let supported = device
+            .default_output_config()
+            .map_err(|_| MediaError::Device)?;
         if supported.sample_format() != cpal::SampleFormat::F32 {
             return Err(MediaError::Device);
         }
@@ -1255,12 +1291,19 @@ impl PlaybackSession {
         let (samples, callback_rings, deliveries) = output_rings();
         let clock = Arc::new(AtomicU64::new(0));
         let session = Self {
-            queue: Arc::new(Mutex::new(PlaybackQueue::new(operation, output, config.sample_rate)?)),
+            queue: Arc::new(Mutex::new(PlaybackQueue::new(
+                operation,
+                output,
+                config.sample_rate,
+            )?)),
             stream: Arc::new(Mutex::new(None)),
             generation: Arc::new(AtomicU64::new(1)),
             monitor_stop: Arc::new(AtomicBool::new(false)),
             monitor: None,
-            latest: Arc::new(Mutex::new(Ok(Progress { cursor: 0, complete: false }))),
+            latest: Arc::new(Mutex::new(Ok(Progress {
+                cursor: 0,
+                complete: false,
+            }))),
             faulted: Arc::new(AtomicBool::new(false)),
             fault_code: Arc::new(AtomicU8::new(0)),
             samples,
@@ -1275,29 +1318,41 @@ impl PlaybackSession {
         let callback = session.callback();
         let stream_faulted = Arc::clone(&session.faulted);
         let stream_code = Arc::clone(&session.fault_code);
-        let stream = device.build_output_stream(
-            &config,
-            move |data: &mut [f32], info| {
-                let stamp = info.timestamp();
-                let zero = cpal::StreamInstant::new(0, 0);
-                let observed = stamp.callback.duration_since(&zero)
-                    .and_then(|d| u64::try_from(d.as_nanos()).ok());
-                let playback = stamp.playback.duration_since(&zero)
-                    .and_then(|d| u64::try_from(d.as_nanos()).ok());
-                match (observed, playback) {
-                    (Some(observed), Some(playback)) if playback >= observed && observed > clock.load(Ordering::Acquire) => {
-                        callback.render(data, channels, playback);
-                        clock.store(observed, Ordering::Release);
+        let stream = device
+            .build_output_stream(
+                &config,
+                move |data: &mut [f32], info| {
+                    let stamp = info.timestamp();
+                    let zero = cpal::StreamInstant::new(0, 0);
+                    let observed = stamp
+                        .callback
+                        .duration_since(&zero)
+                        .and_then(|d| u64::try_from(d.as_nanos()).ok());
+                    let playback = stamp
+                        .playback
+                        .duration_since(&zero)
+                        .and_then(|d| u64::try_from(d.as_nanos()).ok());
+                    match (observed, playback) {
+                        (Some(observed), Some(playback))
+                            if playback >= observed && observed > clock.load(Ordering::Acquire) =>
+                        {
+                            callback.render(data, channels, playback);
+                            clock.store(observed, Ordering::Release);
+                        }
+                        _ => {
+                            data.fill(0.0);
+                            mark_callback_error(
+                                &callback.faulted,
+                                &callback.fault_code,
+                                MediaError::Timing,
+                            );
+                        }
                     }
-                    _ => {
-                        data.fill(0.0);
-                        mark_callback_error(&callback.faulted, &callback.fault_code, MediaError::Timing);
-                    }
-                }
-            },
-            move |_| mark_callback_error(&stream_faulted, &stream_code, MediaError::Stream),
-            None,
-        ).map_err(|_| MediaError::Stream)?;
+                },
+                move |_| mark_callback_error(&stream_faulted, &stream_code, MediaError::Stream),
+                None,
+            )
+            .map_err(|_| MediaError::Stream)?;
         session.route.check()?;
         stream.play().map_err(|_| MediaError::Stream)?;
         *session.stream.lock() = Some(stream);
@@ -1516,6 +1571,7 @@ impl PlaybackSession {
         }
         Ok(session)
     }
+    #[cfg(test)]
     fn queue(
         &mut self,
         operation: &str,
@@ -1523,16 +1579,36 @@ impl PlaybackSession {
         start: u64,
         pcm: &[i16],
     ) -> Result<(), MediaError> {
+        self.queue_guarded(operation, output, start, pcm, None)
+    }
+
+    fn queue_guarded(
+        &mut self,
+        operation: &str,
+        output: &str,
+        start: u64,
+        pcm: &[i16],
+        retirement: Option<&kiki_runtime::supervisor::process::RioLaunchRetirement>,
+    ) -> Result<(), MediaError> {
         self.ensure_callback_healthy()?;
         let result = (|| {
             let mut queue = self.queue.lock();
-            queue.queue(operation, output, start, pcm)?;
-            while let Some(sample) = queue.pending.pop_front() {
-                if self.samples.try_push(sample).is_err() {
-                    return queue.fail(MediaError::Overflow);
+            let mut commit = || {
+                queue.queue(operation, output, start, pcm)?;
+                while let Some(sample) = queue.pending.pop_front() {
+                    if self.samples.try_push(sample).is_err() {
+                        return queue.fail(MediaError::Overflow);
+                    }
                 }
+                Ok(())
+            };
+            if let Some(retirement) = retirement {
+                retirement
+                    .while_active(|| Ok(commit()))
+                    .map_err(|_| MediaError::Retired)?
+            } else {
+                commit()
             }
-            Ok(())
         })();
         if let Err(error) = result {
             if error != MediaError::Retired {
@@ -1691,7 +1767,11 @@ impl PlaybackSession {
     }
 
     #[cfg(windows)]
-    fn poll_windows_output(&mut self, callback_now: u64, now: Instant) -> Result<Progress, MediaError> {
+    fn poll_windows_output(
+        &mut self,
+        callback_now: u64,
+        now: Instant,
+    ) -> Result<Progress, MediaError> {
         let progress = self.poll_estimated(callback_now)?;
         // Only CPAL delivery evidence advances the cursor. The independent
         // watchdog can expire while that evidence clock is stalled.
@@ -1717,7 +1797,10 @@ impl PlaybackSession {
         }
         self.route.check()?;
         if now == 0 {
-            return Ok(Progress { cursor: 0, complete: false });
+            return Ok(Progress {
+                cursor: 0,
+                complete: false,
+            });
         }
         let mut queue = self.queue.lock();
         if let Some(error) = queue.policy.fault {
@@ -1734,7 +1817,8 @@ impl PlaybackSession {
         let before = queue.ranges.len();
         let previous_cursor = queue.policy.rendered;
         let progress = queue.poll_delivered(now, PlaybackClock::Estimated)?;
-        self.metadata_slots.fetch_sub(before - queue.ranges.len(), Ordering::AcqRel);
+        self.metadata_slots
+            .fetch_sub(before - queue.ranges.len(), Ordering::AcqRel);
         if self.route.check().is_err() {
             queue.policy.rendered = previous_cursor;
             return queue.fail(MediaError::Device);
@@ -1870,7 +1954,9 @@ impl DeviceMedia {
                 input_config.channels() as usize,
             )?;
             let output = find_device(output_id, false)?;
-            let output_config = output.default_output_config().map_err(|_| MediaError::Device)?;
+            let output_config = output
+                .default_output_config()
+                .map_err(|_| MediaError::Device)?;
             timing::properties(
                 &output.id().map_err(|_| MediaError::Device)?.1,
                 output_config.sample_rate(),
@@ -1950,13 +2036,20 @@ impl DeviceMedia {
         operation: &str,
         utterance: &str,
         defer_samples: bool,
+        launch_active: Option<Arc<AtomicBool>>,
     ) -> Result<(), MediaError> {
         if !self.is_ready() {
             return Err(MediaError::Device);
         }
         self.policy
             .admit_capture(operation, utterance, self.input.is_some())?;
-        match CaptureSession::start(operation, utterance, &self.input_id, defer_samples) {
+        match CaptureSession::start(
+            operation,
+            utterance,
+            &self.input_id,
+            defer_samples,
+            launch_active,
+        ) {
             Ok(capture) => {
                 log::info!(
                     "native media phase=capture_admission_result category=none outcome=complete"
@@ -2047,11 +2140,26 @@ impl DeviceMedia {
         result
     }
     #[cfg(any(windows, target_os = "macos"))]
-    pub(crate) fn begin_output(&mut self, operation: &str, output: &str) -> Result<(), MediaError> {
+    pub(crate) fn begin_output_guarded(
+        &mut self,
+        operation: &str,
+        output: &str,
+        retirement: Option<&kiki_runtime::supervisor::process::RioLaunchRetirement>,
+    ) -> Result<(), MediaError> {
         self.validate_new_output(operation, output)?;
         match PlaybackSession::start(operation, output, &self.output_id) {
             Ok(playback) => {
-                self.output = Some(playback);
+                let mut prepared = Some(playback);
+                if let Some(retirement) = retirement {
+                    retirement
+                        .while_active(|| {
+                            self.output = prepared.take();
+                            Ok(())
+                        })
+                        .map_err(|_| MediaError::Retired)?;
+                } else {
+                    self.output = prepared.take();
+                }
                 Ok(())
             }
             Err(error) => {
@@ -2100,13 +2208,18 @@ impl DeviceMedia {
     }
     #[cfg(all(test, windows))]
     pub(crate) fn test_invalidate_output_timing(&self) {
-        let callback = self.output.as_ref().expect("test output admitted").callback();
+        let callback = self
+            .output
+            .as_ref()
+            .expect("test output admitted")
+            .callback();
         callback.render(&mut [0.0; 2], 0, 1_050_000_000);
     }
     fn validate_new_output(&self, operation: &str, output: &str) -> Result<(), MediaError> {
         self.policy
             .admit_output(operation, output, self.is_ready(), self.output.is_some())
     }
+    #[cfg(test)]
     pub(crate) fn queue_output(
         &mut self,
         operation: &str,
@@ -2114,12 +2227,22 @@ impl DeviceMedia {
         start: u64,
         pcm: &[i16],
     ) -> Result<(), MediaError> {
+        self.queue_output_guarded(operation, output, start, pcm, None)
+    }
+    pub(crate) fn queue_output_guarded(
+        &mut self,
+        operation: &str,
+        output: &str,
+        start: u64,
+        pcm: &[i16],
+        retirement: Option<&kiki_runtime::supervisor::process::RioLaunchRetirement>,
+    ) -> Result<(), MediaError> {
         self.policy.check_output(output)?;
         let result = self
             .output
             .as_mut()
             .ok_or(MediaError::Identity)?
-            .queue(operation, output, start, pcm);
+            .queue_guarded(operation, output, start, pcm, retirement);
         if result.is_err_and(|error| error != MediaError::Retired) {
             self.policy.ready = false;
             self.retire_faulted_output();
@@ -2293,9 +2416,13 @@ mod timing {
             #[cfg(windows)]
             if let Some((id, rate)) = &self.selected {
                 use cpal::traits::DeviceTrait;
-                let config = super::find_device(id, false)?.default_output_config().map_err(|_| MediaError::Device)?;
-                return (config.sample_rate() == *rate && config.sample_format() == cpal::SampleFormat::F32)
-                    .then_some(()).ok_or(MediaError::Device);
+                let config = super::find_device(id, false)?
+                    .default_output_config()
+                    .map_err(|_| MediaError::Device)?;
+                return (config.sample_rate() == *rate
+                    && config.sample_format() == cpal::SampleFormat::F32)
+                    .then_some(())
+                    .ok_or(MediaError::Device);
             }
             if self
                 .trip_check
@@ -2370,9 +2497,21 @@ mod tests {
         let _guard = TEST_MEDIA_LOCK.lock();
         let session = delivered_windows_output();
         for now in [0, 1_019_999_999, 1_039_999_999, 1_040_000_000] {
-            assert_eq!(session.poll_estimated(now), Ok(Progress { cursor: 0, complete: false }));
+            assert_eq!(
+                session.poll_estimated(now),
+                Ok(Progress {
+                    cursor: 0,
+                    complete: false
+                })
+            );
         }
-        assert_eq!(session.poll_estimated(1_040_000_001), Ok(Progress { cursor: 480, complete: true }));
+        assert_eq!(
+            session.poll_estimated(1_040_000_001),
+            Ok(Progress {
+                cursor: 480,
+                complete: true
+            })
+        );
     }
 
     #[cfg(windows)]
@@ -2405,7 +2544,13 @@ mod tests {
         let mut session = delivered_windows_output();
         let start = Instant::now();
         let callback_now = 1_019_999_999;
-        assert_eq!(session.poll_windows_output(callback_now, start).unwrap().cursor, 0);
+        assert_eq!(
+            session
+                .poll_windows_output(callback_now, start)
+                .unwrap()
+                .cursor,
+            0
+        );
         assert_eq!(
             session.poll_windows_output(callback_now, start + Duration::from_secs(2)),
             Err(MediaError::NoProgress)
@@ -2419,7 +2564,13 @@ mod tests {
         let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
         session.queue(OP, "1", 0, &[500; 480]).unwrap();
         let start = Instant::now();
-        assert_eq!(session.poll_windows_output(1_000_000_000, start).unwrap().cursor, 0);
+        assert_eq!(
+            session
+                .poll_windows_output(1_000_000_000, start)
+                .unwrap()
+                .cursor,
+            0
+        );
         assert_eq!(
             session
                 .poll_windows_output(5_000_000_000, start + Duration::from_secs(1))
@@ -2441,11 +2592,17 @@ mod tests {
         let start = Instant::now();
         assert_eq!(
             session.poll_windows_output(1_040_000_000, start),
-            Ok(Progress { cursor: 0, complete: false })
+            Ok(Progress {
+                cursor: 0,
+                complete: false
+            })
         );
         assert_eq!(
             session.poll_windows_output(1_040_000_001, start + Duration::from_secs(1)),
-            Ok(Progress { cursor: 480, complete: true })
+            Ok(Progress {
+                cursor: 480,
+                complete: true
+            })
         );
     }
 
@@ -2459,12 +2616,18 @@ mod tests {
         let mut audio = [1.0; 960];
         stale.render(&mut audio, 1, 1_050_000_000);
         assert!(audio.iter().all(|&sample| sample == 0.0));
-        assert_eq!(retired.poll_estimated(1_060_000_000), Err(MediaError::Retired));
+        assert_eq!(
+            retired.poll_estimated(1_060_000_000),
+            Err(MediaError::Retired)
+        );
         assert_eq!(retired.queue.lock().policy.rendered, 0);
 
         let replaced = delivered_windows_output();
         replaced.route.test_change_on_check(2);
-        assert_eq!(replaced.poll_estimated(1_060_000_000), Err(MediaError::Device));
+        assert_eq!(
+            replaced.poll_estimated(1_060_000_000),
+            Err(MediaError::Device)
+        );
         assert_eq!(replaced.queue.lock().policy.rendered, 0);
     }
 
@@ -2985,9 +3148,22 @@ mod tests {
     }
 
     #[test]
+    fn retired_launch_blocks_capture_callback_samples() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let active = Arc::new(AtomicBool::new(true));
+        let (mut capture, callback) =
+            CaptureSession::spawn(OP, "1", 24_000, 1, false, Some(active.clone())).unwrap();
+        callback.on_samples(&[0.1; 400]);
+        active.store(false, Ordering::Release);
+        callback.on_samples(&[0.2; 400]);
+        assert_eq!(capture.release(OP, "1").unwrap().final_samples, 400);
+    }
+
+    #[test]
     fn prepared_capture_ignores_samples_until_admitted() {
         let _media_guard = TEST_MEDIA_LOCK.lock();
-        let (mut capture, callback) = CaptureSession::spawn(OP, "1", 24_000, 1, true).unwrap();
+        let (mut capture, callback) =
+            CaptureSession::spawn(OP, "1", 24_000, 1, true, None).unwrap();
         callback.on_samples(&[0.1; 100]);
         callback.on_samples(&[0.1; RAW_CALLBACK_CAP + 1]);
         capture.admitted.store(true, Ordering::Release);
@@ -3042,7 +3218,10 @@ mod tests {
         assert_eq!(release.err(), Some(MediaError::Loss));
     }
 
-    fn arm_capture_empty_hook() -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::SyncSender<()>) {
+    fn arm_capture_empty_hook() -> (
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::SyncSender<()>,
+    ) {
         let (observed, empty) = std::sync::mpsc::sync_channel(1);
         let (resume, released) = std::sync::mpsc::sync_channel(1);
         *TEST_CAPTURE_EMPTY_HOOK.lock() = Some(CaptureEmptyHook {
@@ -3119,7 +3298,10 @@ mod tests {
             resume = next_resume;
         }
         capture.callback().on_samples(&[0.1; FRAME]);
-        assert!(!capture.failed.load(Ordering::Acquire), "raw packet was admitted");
+        assert!(
+            !capture.failed.load(Ordering::Acquire),
+            "raw packet was admitted"
+        );
         resume.send(()).unwrap();
         assert_eq!(capture.release(OP, "1").err(), Some(MediaError::Loss));
         assert_eq!(capture.frames.lock().len(), CAPTURE_FRAME_CAP);
@@ -3947,6 +4129,7 @@ mod tests {
                 ring: UnsafeCell::new(producer),
             }),
             admitted: Arc::new(AtomicBool::new(true)),
+            launch_active: None,
             failed: Arc::clone(&failed),
         };
         callback.on_samples(&[0.1; 7]);

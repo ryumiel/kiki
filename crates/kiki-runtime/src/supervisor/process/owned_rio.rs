@@ -55,6 +55,7 @@ pub(super) struct ForegroundLaunch {
     instance: String,
     voice: Option<RioVoiceLaunch>,
     lifetime: std::sync::Mutex<(bool, Option<Box<dyn Send>>)>,
+    active: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Drop for ForegroundLaunch {
@@ -71,6 +72,7 @@ impl ForegroundLaunch {
             voice: provider.map(|provider| RioVoiceLaunch::new(instance.clone(), provider)),
             instance,
             lifetime: std::sync::Mutex::new((false, None)),
+            active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         })
     }
 
@@ -86,6 +88,8 @@ impl ForegroundLaunch {
                     true
                 }
                 Endpoint::Listening(current) if current != address => {
+                    self.active
+                        .store(false, std::sync::atomic::Ordering::Release);
                     *endpoint = Endpoint::Retired;
                     true
                 }
@@ -104,7 +108,11 @@ impl ForegroundLaunch {
     pub(super) fn retire(&self) {
         let mut lifetime = self.lifetime.lock().unwrap_or_else(|e| e.into_inner());
         lifetime.0 = true;
-        self.endpoint.send_replace(Endpoint::Retired);
+        self.endpoint.send_modify(|endpoint| {
+            self.active
+                .store(false, std::sync::atomic::Ordering::Release);
+            *endpoint = Endpoint::Retired;
+        });
         lifetime.1.take();
     }
 
@@ -123,6 +131,7 @@ impl ForegroundLaunch {
     pub(super) fn connection(&self, stream: TcpStream) -> io::Result<OwnedRioConnection> {
         let retirement = RioLaunchRetirement {
             endpoint: self.endpoint.subscribe(),
+            active: self.active.clone(),
         };
         retirement.while_active(|| Ok(()))?;
         Ok(OwnedRioConnection {
@@ -163,9 +172,14 @@ impl OwnedRioConnection {
 #[derive(Clone)]
 pub struct RioLaunchRetirement {
     endpoint: watch::Receiver<Endpoint>,
+    active: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl RioLaunchRetirement {
+    pub fn active_signal(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.active.clone()
+    }
+
     pub async fn retired(&mut self) {
         let _ = self
             .endpoint
@@ -260,7 +274,10 @@ async fn retired_verified_connection_rejects_old_effect() {
     let (_, instance, retirement) = launch.connection(stream).unwrap().into_parts();
     assert_eq!(instance, launch.voice().unwrap().status().launch);
     assert_eq!(retirement.while_active(|| Ok(1)).unwrap(), 1);
+    let signal = retirement.active_signal();
+    assert!(signal.load(std::sync::atomic::Ordering::Acquire));
     launch.retire();
+    assert!(!signal.load(std::sync::atomic::Ordering::Acquire));
     assert_eq!(
         retirement
             .while_active::<()>(|| panic!("retired effect ran"))

@@ -59,7 +59,13 @@ impl GeneralRio {
         })
         .await
         .map_err(io::Error::other)??;
-        self.state.lock().launch = Some(handle.clone());
+        {
+            let mut state = self.state.lock();
+            if state.sealed {
+                return Err(retiring());
+            }
+            state.launch = Some(handle.clone());
+        }
 
         let error = match self.attach(&supervisor, &handle).await {
             Ok(connection) => return Ok(connection),
@@ -131,7 +137,14 @@ impl GeneralRio {
 
     pub(super) fn retire(&self) -> io::Result<()> {
         self.seal();
-        self.stop()
+        let supervisor = self.state.lock().supervisor.clone();
+        if let Some(supervisor) = supervisor {
+            // Quit owns this sealed supervisor even if the desktop has not
+            // received the handle from a concurrent start.
+            supervisor.stop_rio().map_err(process_error)?;
+            self.state.lock().launch.take();
+        }
+        Ok(())
     }
 
     fn clear_launch(&self, handle: &RioForegroundHandle) {
@@ -356,7 +369,12 @@ mod tests {
         assert!(!wait_for_general(&reconnected).await.operation_active);
         assert_eq!(pid(), Some(child));
         reconnected.stop();
+        // Exercise Quit in the gap between OS child custody and the desktop
+        // publishing its handle, with the actual supervisor and Go child.
+        assert!(general.state.lock().launch.take().is_some());
+        assert_eq!(pid(), Some(child));
         general.retire().unwrap();
+        assert_eq!(pid(), None);
         assert!(
             matches!(general.recover().await, Err(error) if error.kind() == io::ErrorKind::Interrupted)
         );

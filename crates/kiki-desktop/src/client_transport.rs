@@ -1921,28 +1921,16 @@ impl Worker {
                         self.last_received = Instant::now();
                         for value in values {
                             #[cfg(any(windows, target_os = "macos"))]
-                            let retirement = self
-                                .socket
-                                .as_ref()
-                                .and_then(ClientStream::general_retirement)
-                                .cloned();
-                            #[cfg(any(windows, target_os = "macos"))]
-                            if let Some(retirement) = retirement {
-                                if retirement
-                                    .while_active(|| {
-                                        self.receive(value);
-                                        Ok(())
-                                    })
-                                    .is_err()
-                                {
-                                    self.disconnect("General Rio has stopped");
-                                    return;
-                                }
-                            } else {
-                                self.receive(value);
+                            if self.owned_general_retired() {
+                                self.disconnect("General Rio has stopped");
+                                return;
                             }
-                            #[cfg(not(any(windows, target_os = "macos")))]
                             self.receive(value);
+                            #[cfg(any(windows, target_os = "macos"))]
+                            if self.owned_general_retired() {
+                                self.disconnect("General Rio has stopped");
+                                return;
+                            }
                             if self.socket.is_none() {
                                 return;
                             }
@@ -2583,6 +2571,30 @@ impl Worker {
             if let Some(output) = output.as_deref() {
                 match DeviceMedia::test_idle_with_output(output) {
                     Ok(media) => {
+                        #[cfg(any(windows, target_os = "macos"))]
+                        let retirement = self
+                            .socket
+                            .as_ref()
+                            .and_then(ClientStream::general_retirement)
+                            .cloned();
+                        #[cfg(any(windows, target_os = "macos"))]
+                        if let Some(retirement) = retirement {
+                            let mut prepared = Some(media);
+                            let mut old = None;
+                            if retirement
+                                .while_active(|| {
+                                    old = self.media.replace(prepared.take().unwrap());
+                                    Ok(())
+                                })
+                                .is_err()
+                            {
+                                drop(prepared);
+                                return;
+                            }
+                            drop(old);
+                            let _ = self.issue("media_ready", json!({"ready":true}), None);
+                            return;
+                        }
                         self.media = Some(media);
                         let _ = self.issue("media_ready", json!({"ready":true}), None);
                     }
@@ -2665,6 +2677,12 @@ impl Worker {
             .map(|b| i16::from_le_bytes([b[0], b[1]]))
             .collect();
         if self.output.is_none() {
+            #[cfg(any(windows, target_os = "macos"))]
+            let retirement = self
+                .socket
+                .as_ref()
+                .and_then(ClientStream::general_retirement)
+                .cloned();
             if start != 0
                 || self.media.as_mut().is_none_or(|m| {
                     #[cfg(all(test, target_os = "macos"))]
@@ -2677,9 +2695,10 @@ impl Worker {
                             )
                             .is_err();
                     }
-                    m.begin_output(
+                    m.begin_output_guarded(
                         self.operation.as_deref().unwrap_or_default(),
                         &id.to_string(),
+                        retirement.as_ref(),
                     )
                     .is_err()
                 })
@@ -2738,13 +2757,23 @@ impl Worker {
         }
     }
     fn feed_output(&mut self, id: i32, start: u64, pcm: &[i16]) -> bool {
+        #[cfg(any(windows, target_os = "macos"))]
+        let retirement = self
+            .socket
+            .as_ref()
+            .and_then(ClientStream::general_retirement)
+            .cloned();
         if self.media.as_mut().is_none_or(|media| {
             media
-                .queue_output(
+                .queue_output_guarded(
                     self.operation.as_deref().unwrap_or_default(),
                     &id.to_string(),
                     start,
                     pcm,
+                    #[cfg(any(windows, target_os = "macos"))]
+                    retirement.as_ref(),
+                    #[cfg(not(any(windows, target_os = "macos")))]
+                    None,
                 )
                 .is_err()
         }) {
@@ -3072,22 +3101,35 @@ impl Worker {
         } else {
             return false;
         };
-        self.operation = Some(operation);
-        self.retired_outputs.clear();
-        self.next_utterance = 0;
-        self.v3.capture_id = 0;
-        update_snapshot(&self.snapshot, |s| {
-            let Some(generation) = s.operation_generation.checked_add(1) else {
-                return false;
-            };
-            s.operation_generation = generation;
-            s.operation_active = true;
-            s.provider_ready = true;
-            if media_ready {
-                s.recovery = "Voice operation ready".into();
-            }
-            true
-        })
+        #[cfg(any(windows, target_os = "macos"))]
+        let retirement = self
+            .socket
+            .as_ref()
+            .and_then(ClientStream::general_retirement)
+            .cloned();
+        let publish = || {
+            self.operation = Some(operation);
+            self.retired_outputs.clear();
+            self.next_utterance = 0;
+            self.v3.capture_id = 0;
+            update_snapshot(&self.snapshot, |s| {
+                let Some(generation) = s.operation_generation.checked_add(1) else {
+                    return false;
+                };
+                s.operation_generation = generation;
+                s.operation_active = true;
+                s.provider_ready = true;
+                if media_ready {
+                    s.recovery = "Voice operation ready".into();
+                }
+                true
+            })
+        };
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(retirement) = retirement {
+            return retirement.while_active(|| Ok(publish())).unwrap_or(false);
+        }
+        publish()
     }
 
     fn press_v3(&mut self) -> Result<(), DesktopCommandError> {
@@ -3228,6 +3270,12 @@ impl Worker {
     fn begin_capture(&mut self, operation: &str, id: i32) -> bool {
         #[cfg(any(windows, target_os = "macos"))]
         let defer_samples = self.endpoint.is_owned_general();
+        #[cfg(any(windows, target_os = "macos"))]
+        let launch_active = self
+            .socket
+            .as_ref()
+            .and_then(ClientStream::general_retirement)
+            .map(|r| r.active_signal());
         #[cfg(all(test, any(windows, target_os = "macos")))]
         let synthetic = self.owned.lock().capture_prepared.is_some();
         self.media.as_mut().is_some_and(|media| {
@@ -3253,6 +3301,8 @@ impl Worker {
                     &id.to_string(),
                     #[cfg(any(windows, target_os = "macos"))]
                     defer_samples,
+                    #[cfg(any(windows, target_os = "macos"))]
+                    launch_active,
                 )
                 .is_ok()
         })
