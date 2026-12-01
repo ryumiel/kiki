@@ -23,17 +23,17 @@ shared-session membership follow the [migration sequence](../roadmap/kiki-rio.md
 
 In the shared-service design, Frontend is the general client and Integration
 is the specialized Windows DCS/VR client. Each owns its UI, devices, prompt
-preferences and local settings. Integration supplies current DCS readings
-through Core's state and query contracts. Rio uses those readings to answer
-the pilot's flight-status question. Frontend displays the answer. Rio
+preferences and local settings. Core supplies DCS readings and executes DCS
+actions. Integration verifies and relays the Core it runs. Rio uses Core readings
+to answer flight-status questions, and Frontend displays the answer. Rio
 owns conversation history, activity selection, provider sessions and shareable
 service settings. A module provider owns its state and command execution.
 
-Integration supplies the DCS activity. Rio hosts Flight Training. Each provider
-can advertise multiple capabilities on a connection and withdraw them
-independently. Clients can display commands from their advertised definitions. Each client
-must implement any specialized views it presents. See the [shared-service requirements](../specs/shared-rio-conversation.md)
-and [migration sequence](../roadmap/kiki-rio.md).
+Rio selects the DCS activity and hosts Flight Training. Clients can display
+commands from their advertised definitions. Each client must implement any
+specialized views it presents. See the [activity and capability decision](../adr/activity-capability-and-client-boundaries.md)
+for publication and execution authority, the [shared-service requirements](../specs/shared-rio-conversation.md)
+for client behavior, and the [migration sequence](../roadmap/kiki-rio.md) for delivery.
 
 ## Definition
 Rio is the orchestration layer of the system. It handles high-level intelligence,
