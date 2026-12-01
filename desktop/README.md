@@ -8,7 +8,8 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 
 ## Build the macOS app bundle
 
-On macOS, materialize the [Vosk library and model](../docs/tools/vosk-macos-setup.md),
+On macOS, install the [Rio Go toolchain](../kiki-rio/README.md#build-and-run),
+materialize the [Vosk library and model](../docs/tools/vosk-macos-setup.md),
 install the desktop dependencies with `npm --prefix desktop ci`, and run
 `npm --prefix desktop run bundle:macos -- --bundles app` from the repository root.
 The command uses Tauri's app bundler and its configured signing identity.

@@ -35,20 +35,15 @@ function buildRioSidecar(stage) {
     "aarch64-apple-darwin": "arm64",
     "x86_64-apple-darwin": "amd64",
   };
-  const targetIndex = cliArgs.findIndex((arg) =>
-    /^(?:--target(?:=|$)|-t)/.test(arg),
-  );
-  const targetArgument = cliArgs[targetIndex];
+  const targetPrefix = /^(?:--target(?:=|$)|-[vd]*t=?)/;
+  const targetIndex = cliArgs.findIndex((arg) => targetPrefix.test(arg));
+  const attachedTarget = cliArgs[targetIndex]?.replace(targetPrefix, "");
+  const explicitTarget =
+    targetIndex < 0 ? undefined : attachedTarget || cliArgs[targetIndex + 1];
+  // Without an explicit target, Cargo's host or build.target configuration
+  // selects the filename. Stage every supported target in that case.
   const target =
-    (targetArgument === "--target" || targetArgument === "-t"
-      ? cliArgs[targetIndex + 1]
-      : targetArgument?.replace(/^(?:--target=|-t=?)/, "")) ??
-    env.CARGO_BUILD_TARGET ??
-    execFileSync("rustc", ["--print", "host-tuple"], {
-      cwd: repository,
-      env,
-      encoding: "utf8",
-    }).trim();
+    explicitTarget ?? env.CARGO_BUILD_TARGET ?? "universal-apple-darwin";
   const sidecar = join(stage, "kiki-rio");
   const universal = target === "universal-apple-darwin";
   const targets = universal ? Object.keys(architectures) : [target];
@@ -84,7 +79,7 @@ function buildRioSidecar(stage) {
 const skipStaging = cliArgs.some(
   (arg) =>
     ["--no-bundle", "--help", "--version"].includes(arg) ||
-    /^-v*[hV]v*$/.test(arg),
+    /^-[vd]*[hV][vdhV]*$/.test(arg),
 );
 if (skipStaging) {
   tauriBuild([]);
