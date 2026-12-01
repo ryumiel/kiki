@@ -2338,7 +2338,7 @@ impl Worker {
                     s.recovery = "Rio rejected media readiness".into()
                 });
             } else if self.ready_sent {
-                update_snapshot(&self.snapshot, |snapshot| {
+                self.ready_sent = self.publish_readiness(|snapshot| {
                     snapshot.input_ready = true;
                     snapshot.output_ready = true;
                     snapshot.recovery = if self.endpoint.is_v3() && snapshot.operation_active {
@@ -2695,12 +2695,13 @@ impl Worker {
                             )
                             .is_err();
                     }
-                    m.begin_output_guarded(
-                        self.operation.as_deref().unwrap_or_default(),
-                        &id.to_string(),
-                        retirement.as_ref(),
-                    )
-                    .is_err()
+                    let operation = self.operation.as_deref().unwrap_or_default();
+                    #[cfg(any(windows, target_os = "macos"))]
+                    let prepared =
+                        m.begin_output_guarded(operation, &id.to_string(), retirement.as_ref());
+                    #[cfg(target_os = "ios")]
+                    let prepared = m.begin_output(operation, &id.to_string());
+                    prepared.is_err()
                 })
             {
                 self.output_fault("output admission failed");
@@ -2764,18 +2765,18 @@ impl Worker {
             .and_then(ClientStream::general_retirement)
             .cloned();
         if self.media.as_mut().is_none_or(|media| {
-            media
-                .queue_output_guarded(
-                    self.operation.as_deref().unwrap_or_default(),
-                    &id.to_string(),
-                    start,
-                    pcm,
-                    #[cfg(any(windows, target_os = "macos"))]
-                    retirement.as_ref(),
-                    #[cfg(not(any(windows, target_os = "macos")))]
-                    None,
-                )
-                .is_err()
+            let operation = self.operation.as_deref().unwrap_or_default();
+            #[cfg(any(windows, target_os = "macos"))]
+            let queued = media.queue_output_guarded(
+                operation,
+                &id.to_string(),
+                start,
+                pcm,
+                retirement.as_ref(),
+            );
+            #[cfg(target_os = "ios")]
+            let queued = media.queue_output(operation, &id.to_string(), start, pcm);
+            queued.is_err()
         }) {
             self.output_fault("output sequence failed");
             return false;
@@ -3052,6 +3053,26 @@ impl Worker {
             }
         }
     }
+    fn publish_readiness(&self, update: impl FnOnce(&mut ClientSnapshot)) -> bool {
+        #[cfg(any(windows, target_os = "macos"))]
+        if self.endpoint.is_owned_general() {
+            return self
+                .socket
+                .as_ref()
+                .and_then(ClientStream::general_retirement)
+                .is_some_and(|retirement| {
+                    retirement
+                        .while_active(|| {
+                            update_snapshot(&self.snapshot, update);
+                            Ok(())
+                        })
+                        .is_ok()
+                });
+        }
+        update_snapshot(&self.snapshot, update);
+        true
+    }
+
     fn update_v3_status(&mut self, value: &Value) -> bool {
         let operation = value["operation_id"].as_str();
         let next = value["next_utterance_id"].as_f64().unwrap_or(1.0) as i32;
@@ -3064,14 +3085,16 @@ impl Worker {
                 }
                 self.next_utterance = next - 1;
             }
-            if self.endpoint.is_owned_general() || !self.prepare_media_on_attach {
-                update_snapshot(&self.snapshot, |s| {
+            if (self.endpoint.is_owned_general() || !self.prepare_media_on_attach)
+                && !self.publish_readiness(|s| {
                     s.service_ready = true;
                     s.authorized = true;
                     if !self.prepare_media_on_attach {
                         s.recovery = "Connected; select Enable audio".into();
                     }
-                });
+                })
+            {
+                return false;
             }
             if self
                 .v3
