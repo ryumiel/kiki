@@ -6,6 +6,16 @@
 
 Lightweight VR-ready native desktop application for Kiki. It handles audio capture, PTT detection, process orchestration, and DCS integration.
 
+## Build the macOS app bundle
+
+On macOS, materialize the [Vosk library and model](../docs/tools/vosk-macos-setup.md),
+install the desktop dependencies with `npm --prefix desktop ci`, and run
+`npm --prefix desktop run bundle:macos -- --bundles app` from the repository root.
+The command uses Tauri's app bundler and its configured signing identity.
+It sets the macOS framework list to the staged Vosk library.
+See the [speech architecture notes](../crates/kiki-speech/architecture.md)
+for the Vosk paths used by development builds and the app bundle.
+
 ## Architecture Boundaries
 
 - React frontend lives under `desktop/src/`.

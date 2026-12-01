@@ -202,10 +202,25 @@ fn find_target_profile_dir() -> anyhow::Result<PathBuf> {
     )
 }
 
-/// Stage a development library with an absolute install name. Link arguments emitted
-/// by this crate do not propagate to downstream binaries, but the dylib install
-/// name does; this lets workspace tests and binaries run without DYLD overrides.
 fn prepare_vosk_macos() -> anyhow::Result<()> {
+    println!("cargo:rerun-if-env-changed=KIKI_MACOS_VOSK_STAGE");
+    let link_dir = if let Some(stage) = std::env::var_os("KIKI_MACOS_VOSK_STAGE") {
+        let stage = PathBuf::from(stage);
+        let inputs = [stage.join("libvosk.dylib")];
+        watch_vosk_inputs(&inputs);
+        validate_vosk_inputs(&inputs, "run the macOS desktop packager to stage Vosk")?;
+        stage
+    } else {
+        stage_macos_development_vosk()?
+    };
+    println!("cargo:rustc-link-search=native={}", link_dir.display());
+    println!("cargo:rustc-link-lib=dylib=vosk");
+    Ok(())
+}
+
+/// The dylib's absolute install name reaches downstream development binaries,
+/// so workspace tests can run without DYLD overrides or consumer linker flags.
+fn stage_macos_development_vosk() -> anyhow::Result<PathBuf> {
     let vosk_dir = match std::env::var_os("VOSK_LIB_DIR") {
         Some(path) => PathBuf::from(path),
         None => workspace_root()?.join("third_party/vosk-osx-universal2-0.3.44"),
@@ -257,7 +272,5 @@ fn prepare_vosk_macos() -> anyhow::Result<()> {
             );
         }
     }
-    println!("cargo:rustc-link-search=native={}", out_dir.display());
-    println!("cargo:rustc-link-lib=dylib=vosk");
-    Ok(())
+    Ok(out_dir)
 }
