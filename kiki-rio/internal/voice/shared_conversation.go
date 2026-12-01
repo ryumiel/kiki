@@ -175,7 +175,9 @@ func (p *voiceAttachment) handleObserver(c command) error {
 }
 
 func (p *voiceAttachment) ignoresRestartedMedia(c command) bool {
-	return p.restartedOperation != "" && c.data["operation_id"] == p.restartedOperation &&
+	// Reports already queued on the voice device can arrive after several
+	// restarts. The current operation still goes through normal validation.
+	return p.retiredMediaAfterRestart && c.data["operation_id"] != p.id() &&
 		(c.kind == "input_audio" || c.kind == "playback")
 }
 
@@ -187,7 +189,9 @@ func (s *voiceService) restartShared(requester *voiceAttachment, c command) erro
 		// readiness and the selected attachment belong to the connection.
 		op := s.operation
 		if p := s.current; p != nil && op != nil {
-			p.restartedOperation = s.state.id
+			if s.state.id != "" {
+				p.retiredMediaAfterRestart = true
+			}
 			if err := s.revoke(p, true); err != nil {
 				s.detach(p)
 			} else {

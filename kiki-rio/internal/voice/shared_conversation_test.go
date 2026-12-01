@@ -561,3 +561,63 @@ func TestSharedHistoryEncodedByteBoundary(t *testing.T) {
 		}
 	})
 }
+
+func TestLateMediaSurvivesSuccessiveSharedRestarts(t *testing.T) {
+	held := make(chan struct{})
+	var attempts atomic.Int32
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &sharedFixtureListener{Listener: ln, legacyFirst: true}
+	}, nil, func(cfg *serviceConfig) {
+		setup := cfg.setup
+		cfg.setup = func(ctx context.Context, prompts object) (streamingProvider, error) {
+			if attempts.Add(1) == 2 {
+				close(held)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return setup(ctx, prompts)
+		}
+	})
+	media := realPeer(t, f.ln)
+	originalOp := beginOperation(media)
+	f.watch(f.peers)
+	startAnswer(f, media, originalOp)
+	output := sendAnswer(f, media, originalOp, 32, false)
+
+	observer, original := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+	expectSharedEvent(observer, "conversation_history", original, "1", "state")
+	expectSharedFrame(observer, "conversation_ready", original, "1")
+	observer.send(restartRequest(2, original))
+	media.status(nil, false, false)
+	replacement := observer.read("conversation_event")
+	if reply := expectSharedFrame(observer, "conversation_restart_reply", replacement, "2"); reply["result"] != "ok" {
+		t.Fatal(reply)
+	}
+
+	media.send(object{"type": "start", "request_id": 6})
+	waitSignal(t, f.ctx, held)
+	observer.send(restartRequest(3, replacement))
+	if reply := media.read("reply"); reply["request_id"] != float64(6) || reply["result"] != "not_ready" {
+		t.Fatalf("second restart did not settle pending Start: %v", reply)
+	}
+	media.status(nil, false, false)
+	fresh := observer.read("conversation_event")
+	if reply := expectSharedFrame(observer, "conversation_restart_reply", fresh, "3"); reply["result"] != "ok" {
+		t.Fatal(reply)
+	}
+
+	media.send(object{"type": "playback", "operation_id": originalOp, "output_id": output, "played_samples": 32, "state": "complete"})
+	heartbeat(media)
+	media.send(object{"type": "start", "request_id": 7})
+	currentOp := media.reply(7)["operation_id"]
+	media.status(currentOp, false, false)
+	expectSharedEvent(observer, "conversation_event", fresh, "4", "state")
+	media.send(object{"type": "playback", "operation_id": originalOp, "output_id": output, "played_samples": 32, "state": "complete"})
+	heartbeat(media)
+	media.send(object{"type": "playback", "operation_id": currentOp, "output_id": output, "played_samples": 32, "state": "complete"})
+	if _, err := readLine(media.r); err == nil {
+		t.Fatal("a malformed report for the current operation bypassed validation")
+	} else if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+		t.Fatal("current-operation media validation did not close the connection")
+	}
+}

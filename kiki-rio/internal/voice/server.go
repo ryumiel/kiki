@@ -185,22 +185,22 @@ type deliveryPCM struct {
 
 type voiceAttachment struct {
 	*attachment
-	conn                   net.Conn
-	out                    chan deliveryItem
-	epoch                  *deliveryEpoch
-	epochID                uint64
-	delivery               *deliveryState
-	rejectedHealthRequests map[int]struct{}
-	retireAfterBusy        *voiceOperation
-	managedMu              sync.Mutex
-	managedClosed          bool
-	managedAdmitted        bool
-	managedAdmit           func(func() error) error
-	mediaOwner             bool
-	restartedOperation     string
-	managedHello           chan struct{}
-	timedOutInstructor     *playbackReceipt
-	endedPlayback          *playbackReceipt
+	conn                     net.Conn
+	out                      chan deliveryItem
+	epoch                    *deliveryEpoch
+	epochID                  uint64
+	delivery                 *deliveryState
+	rejectedHealthRequests   map[int]struct{}
+	retireAfterBusy          *voiceOperation
+	managedMu                sync.Mutex
+	managedClosed            bool
+	managedAdmitted          bool
+	managedAdmit             func(func() error) error
+	mediaOwner               bool
+	retiredMediaAfterRestart bool
+	managedHello             chan struct{}
+	timedOutInstructor       *playbackReceipt
+	endedPlayback            *playbackReceipt
 }
 
 type acceptedPeer struct{ net.Conn }
