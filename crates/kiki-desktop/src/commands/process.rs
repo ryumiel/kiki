@@ -146,6 +146,44 @@ pub fn stop_core(app: AppHandle) -> Result<(), DesktopCommandError> {
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", test))]
+mod linux_rio_service {
+    use super::{DesktopCommandError, DesktopErrorCode};
+
+    fn unsupported() -> DesktopCommandError {
+        DesktopCommandError::platform(
+            DesktopErrorCode::CommandUnavailable,
+            "Starting or restarting Rio from Dashboard is unsupported on Linux.",
+        )
+    }
+
+    #[cfg_attr(target_os = "linux", tauri::command)]
+    pub fn start_rio() -> Result<(), DesktopCommandError> {
+        Err(unsupported())
+    }
+
+    #[cfg_attr(target_os = "linux", tauri::command)]
+    pub fn restart_rio() -> Result<(), DesktopCommandError> {
+        Err(unsupported())
+    }
+
+    #[test]
+    fn linux_dashboard_commands_reject_without_a_process_manager() {
+        for result in [start_rio(), restart_rio()] {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, DesktopErrorCode::CommandUnavailable);
+            assert_eq!(
+                error.message,
+                "Starting or restarting Rio from Dashboard is unsupported on Linux."
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use linux_rio_service::*;
+
+#[cfg(not(target_os = "linux"))]
 #[tauri::command]
 pub fn start_rio(state: RuntimeState) -> Result<(), DesktopCommandError> {
     if cfg!(any(windows, target_os = "macos")) {
@@ -162,6 +200,7 @@ pub fn stop_rio(state: RuntimeState) -> Result<(), DesktopCommandError> {
     Ok(state.process_manager.stop_rio()?)
 }
 
+#[cfg(not(target_os = "linux"))]
 #[tauri::command]
 pub async fn restart_rio(state: RuntimeState) -> Result<(), DesktopCommandError> {
     if cfg!(any(windows, target_os = "macos")) {
