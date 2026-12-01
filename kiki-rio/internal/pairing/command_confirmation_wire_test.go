@@ -107,6 +107,65 @@ func TestIncompatibleSharedHelloRepliesBeforeJoin(t *testing.T) {
 	}
 }
 
+func TestPendingIncompatibleHelloDoesNotReserveSharedMedia(t *testing.T) {
+	host, incompatible, compatible := managementFixture(t)
+	cert, pin, err := hostCertificate(make([]byte, ed25519.SeedSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.tls, host.pin = hostTLSConfig(cert), pin
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	service, _ := serveConversationFixture(t, ctx, host, voice.Lifecycle{})
+	connect := func(credential request) protectedConversationPeer {
+		t.Helper()
+		p, _, err := connectConversationFixture(t, ctx, service.local, pin, credential, conversationProtocol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.conn.SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	bad := connect(incompatible)
+	// Prove the first connection has reached the voice reader while its
+	// incompatible hello is still pending.
+	deadline := time.Now().Add(time.Second)
+	for {
+		var claimed bool
+		host.mu.Lock()
+		for conn := range host.connections[incompatible.ID] {
+			claimed = claimed || conn.retired != nil
+		}
+		host.mu.Unlock()
+		if claimed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("first transport never reached the voice reader")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	good := connect(compatible)
+	good.hello()
+	good.read("conversation_snapshot")
+	good.read("conversation_ready")
+	good.send(map[string]any{"type": "media_ready", "request_id": 2, "ready": true})
+	if reply := good.read("reply"); reply["result"] != "ok" {
+		t.Fatalf("compatible peer lost the media attachment: %v", reply)
+	}
+	good.read("status")
+
+	bad.send(map[string]any{"type": "hello", "request_id": 1, "version": 4})
+	if reply := bad.read("hello_reply"); reply["reason"] != "unsupported_version" {
+		t.Fatalf("invalid version reply: %v", reply)
+	}
+	assertConfirmationStreamClosed(t, bad)
+	good.heartbeat()
+}
+
 func assertConfirmationStreamClosed(t *testing.T, p protectedConversationPeer) {
 	t.Helper()
 	if line, err := p.reader.ReadBytes('\n'); err == nil {

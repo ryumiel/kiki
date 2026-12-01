@@ -887,6 +887,9 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		s.detach(p)
 		return
 	}
+	if p.shared && cmd.kind == "hello" && !p.hello {
+		s.admitSharedHello(p)
+	}
 	if cmd.kind == confirmationGet || cmd.kind == confirmationSet {
 		if err := p.handleConfirmationDefault(cmd); err != nil {
 			s.detach(p)
@@ -993,7 +996,7 @@ func (s *voiceService) attach(conn net.Conn) {
 	protected, paired := conn.(protectedAttachment)
 	negotiated, _ := conn.(interface{ SharedConversation() bool })
 	shared := paired && negotiated != nil && negotiated.SharedConversation()
-	mediaOwner := s.current == nil && len(s.retiring) < maxRetiringWriters
+	mediaOwner := !shared && s.current == nil && len(s.retiring) < maxRetiringWriters
 	if (!mediaOwner && !shared) || len(s.peers) >= maxVoiceAttachments {
 		s.closeConnection(conn)
 		return
@@ -1002,19 +1005,15 @@ func (s *voiceService) attach(conn net.Conn) {
 		s.closeConnection(conn)
 		return
 	}
-	if paired {
+	if paired && !shared {
 		s.shared.open()
 	}
-	p := &voiceAttachment{
-		conn: conn, out: make(chan deliveryItem, deliveryQueueSize), epoch: &deliveryEpoch{},
-		mediaOwner: mediaOwner,
-	}
+	p := &voiceAttachment{conn: conn, out: make(chan deliveryItem, deliveryQueueSize), epoch: &deliveryEpoch{}}
 	if lifecycle := s.config.lifecycle; lifecycle != nil {
-		p.managedAdmit = lifecycle.Observe
-		if p.mediaOwner {
+		if !shared {
 			p.managedAdmit = lifecycle.Admit
 		}
-		if p.managedAdmit != nil {
+		if p.managedAdmit != nil || (shared && (lifecycle.Admit != nil || lifecycle.Observe != nil)) {
 			p.managedHello = make(chan struct{}, 1)
 		}
 	}
@@ -1072,13 +1071,8 @@ func (s *voiceService) attach(conn net.Conn) {
 		p.interrupt = func(c command) (bool, error) { return s.handleInterruption(p, c) }
 	}
 	s.peers[p] = struct{}{}
-	if p.mediaOwner {
-		s.current = p
-		if s.operation != nil && !p.dcsActions {
-			// An unverified media attachment cannot recover action authority
-			// through a later reconnect.
-			s.operation.dcsActions = false
-		}
+	if mediaOwner {
+		s.claimMediaOwner(p)
 	}
 	s.launch(func() {
 		err := readVoiceCommands(conn, shared, func(c command) bool {
@@ -1103,6 +1097,32 @@ func (s *voiceService) attach(conn net.Conn) {
 		s.writeDelivery(p)
 		s.post(s.ctx, writerEnd{p})
 	})
+}
+
+func (s *voiceService) admitSharedHello(p *voiceAttachment) {
+	if s.current != nil && pairingRevoked(s.current.conn) {
+		s.detach(s.current)
+	}
+	s.shared.open()
+	if s.current == nil && len(s.retiring) < maxRetiringWriters {
+		s.claimMediaOwner(p)
+	}
+	if lifecycle := s.config.lifecycle; lifecycle != nil {
+		p.managedAdmit = lifecycle.Observe
+		if p.mediaOwner {
+			p.managedAdmit = lifecycle.Admit
+		}
+	}
+}
+
+func (s *voiceService) claimMediaOwner(p *voiceAttachment) {
+	p.mediaOwner = true
+	s.current = p
+	if s.operation != nil && !p.dcsActions {
+		// An unverified media attachment cannot recover action authority
+		// through a later reconnect.
+		s.operation.dcsActions = false
+	}
 }
 
 func readVoiceCommands(conn net.Conn, shared bool, forward func(command) bool) error {
@@ -1208,7 +1228,7 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 }
 
 func (s *voiceService) writeDeliveryMessage(p *voiceAttachment, message object) error {
-	if p.managedAdmit == nil || message["type"] != "hello_reply" {
+	if message["type"] != "hello_reply" || p.managedHello == nil {
 		return writeMessage(p.conn, message, voiceWriteTimeout)
 	}
 	p.managedMu.Lock()
@@ -1216,12 +1236,17 @@ func (s *voiceService) writeDeliveryMessage(p *voiceAttachment, message object) 
 	if p.managedClosed {
 		return net.ErrClosed
 	}
-	if err := p.managedAdmit(func() error {
+	write := func() error {
 		return writeMessage(p.conn, message, voiceWriteTimeout)
-	}); err != nil {
+	}
+	if p.managedAdmit != nil {
+		if err := p.managedAdmit(write); err != nil {
+			return err
+		}
+		p.managedAdmitted = true
+	} else if err := write(); err != nil {
 		return err
 	}
-	p.managedAdmitted = true
 	p.managedHello <- struct{}{}
 	return nil
 }

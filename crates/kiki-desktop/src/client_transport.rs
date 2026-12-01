@@ -604,6 +604,7 @@ struct SharedRecovery {
     conversation: String,
     cutoff: u64,
     last: Option<u64>,
+    operation_active: bool,
     ready: bool,
 }
 
@@ -1596,14 +1597,23 @@ impl Worker {
         }
     }
     fn end_command(&mut self, reply: Option<Reply>, scoped: bool) {
+        let owns_media = !self.shared_stream || self.ready_sent || self.operation.is_some();
         let id = self
             .operation
             .clone()
             .or_else(|| self.v3.recover_end.clone());
-        if self.endpoint.is_v3() && !self.end_in_flight && self.hello {
+        if owns_media && self.endpoint.is_v3() && !self.end_in_flight && self.hello {
             self.v3.recover_end = id.clone();
         }
         let available = self.prepare_end();
+        if !owns_media {
+            if let Some(reply) = reply {
+                let _ = reply.send(Err(unavailable(
+                    "Only the media attachment can end the operation",
+                )));
+            }
+            return;
+        }
         if !available {
             update_snapshot(&self.snapshot, |s| {
                 s.recovery =
@@ -1960,6 +1970,7 @@ impl Worker {
                 conversation: conversation.into(),
                 cutoff: sequence,
                 last: None,
+                operation_active: false,
                 ready: false,
             });
             self.clear_shared_display();
@@ -2050,6 +2061,9 @@ impl Worker {
 
     fn project_shared_operation(&mut self, state: &Value) {
         let operation = state["operation_id"].as_str();
+        if let Some(recovery) = self.shared_recovery.as_mut() {
+            recovery.operation_active = operation.is_some();
+        }
         if self.operation.is_some() && self.operation.as_deref() != operation {
             let available = self.local_end();
             self.retire_owned(OwnedEffectKind::Press, available);
@@ -3161,6 +3175,23 @@ impl Worker {
     fn update_v3_status(&mut self, value: &Value) -> bool {
         let operation = value["operation_id"].as_str();
         let next = value["next_utterance_id"].as_f64().unwrap_or(1.0) as i32;
+        if self.shared_stream {
+            self.v3.status_seen = true;
+            // Rio also sends the active operation to observers. Its accepted
+            // media readiness reply authorizes the following status for recovery.
+            if self.ready_sent && !self.end_fenced && self.operation.is_none() {
+                if let Some(operation) = operation {
+                    if !self.begin_operation(operation.to_owned(), true) {
+                        self.disconnect("device owner cannot recover shared voice operation");
+                        return false;
+                    }
+                    self.next_utterance = next - 1;
+                }
+            } else if self.operation.as_deref() == operation {
+                self.next_utterance = self.next_utterance.max(next - 1);
+            }
+            return true;
+        }
         if !self.v3.status_seen {
             self.v3.status_seen = true;
             if let Some(op) = operation {
@@ -3170,7 +3201,7 @@ impl Worker {
                 }
                 self.next_utterance = next - 1;
             }
-            if !self.prepare_media_on_attach && !self.shared_stream {
+            if !self.prepare_media_on_attach {
                 update_snapshot(&self.snapshot, |s| {
                     s.service_ready = true;
                     s.authorized = true;
@@ -3818,7 +3849,10 @@ impl Worker {
             }
         }
         update_snapshot(&self.snapshot, |s| {
-            s.operation_active = false;
+            s.operation_active = self
+                .shared_recovery
+                .as_ref()
+                .is_some_and(|recovery| recovery.operation_active);
             s.ptt_pressed = false;
             s.provider_ready = false;
         });
@@ -4135,11 +4169,20 @@ mod managed_windows_tests {
             "result": "ok", "reason": "version_accepted",
             "optional_features": [native_client::CONFIRMATION_FEATURE]
         }));
-        worker.receive(json!({
-            "type": "status", "mode": "general", "operation_id": operation,
-            "provider": "ready", "core": "not_applicable", "reason": "connected"
-        }));
+        worker.receive(shared_status(operation, "connected"));
         worker
+    }
+
+    fn shared_status(operation: Option<&str>, reason: &str) -> Value {
+        let mut status = json!({
+            "type": "status", "mode": "general", "operation_id": operation,
+            "provider": if operation.is_some() { "ready" } else { "unavailable" },
+            "core": "not_applicable", "reason": reason, "input_active": false, "output_active": false
+        });
+        if operation.is_some() {
+            status["next_utterance_id"] = json!(7);
+        }
+        status
     }
 
     #[test]
@@ -4202,6 +4245,18 @@ mod managed_windows_tests {
             worker.snapshot.lock().operation_active,
             "historical idle event replaced the snapshot"
         );
+        assert!(
+            worker.operation.is_none(),
+            "observer inherited the primary's operation"
+        );
+        let (reply, result) = oneshot::channel();
+        worker.end_command(Some(reply), false);
+        assert!(result.blocking_recv().unwrap().is_err());
+        assert!(worker.pending.values().all(|pending| pending.kind != "end"));
+        assert!(
+            worker.snapshot.lock().operation_active,
+            "observer End replaced shared state"
+        );
 
         // The primary receives its End reply. The observer receives this shared event.
         worker.receive(json!({
@@ -4230,6 +4285,35 @@ mod managed_windows_tests {
             "event": {"type": "restarted", "state": {"operation_id": null, "activity": null}}
         }));
         assert!(!worker.snapshot.lock().operation_active);
+    }
+
+    #[test]
+    fn shared_media_owner_recovers_the_operation_after_admission() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+        worker.receive(json!({
+            "type": "conversation_snapshot", "conversation_id": SHARED_CONVERSATION, "seq": "1",
+            "state": {"operation_id": SHARED_OPERATION, "activity": null}, "history_truncated": false
+        }));
+        worker.receive(json!({"type": "conversation_ready", "conversation_id": SHARED_CONVERSATION, "seq": "1"}));
+        let mut media = DeviceMedia::test_ready();
+        media.end();
+        worker.media = Some(media);
+        let id = worker
+            .issue("media_ready", json!({"ready": true}), None)
+            .unwrap();
+        assert!(worker.operation.is_none());
+        worker.receive(json!({
+            "type": "reply", "request_id": id, "operation_id": SHARED_OPERATION,
+            "result": "ok", "reason": "media_updated"
+        }));
+        assert!(
+            worker.operation.is_none(),
+            "media readiness supplied no utterance cursor"
+        );
+        worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
+        assert_eq!(worker.operation.as_deref(), Some(SHARED_OPERATION));
+        assert_eq!(worker.next_utterance, 6);
     }
 
     #[tokio::test]

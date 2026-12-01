@@ -97,8 +97,10 @@ current reference and causes no restart. The voice connection stays selected
 across conversation restart. Stop and process restart discard the live conversation;
 pairings follow their existing lifecycle.
 
-Only one attachment carries media. Additional shared peers can receive history
-and live state and request restart without taking that attachment. Protected
+Only one attachment carries media. Rio selects a shared media attachment after
+a compatible hello. Additional shared peers can receive history and live state
+and request restart. Clients use shared operation state for display and require
+admitted media readiness before recovering a local voice operation. Protected
 admission, LAN disable, and installation revocation apply independently to each
 connection. See the [shared Rio spec](../specs/shared-rio-conversation.md) for
 the product acceptance and the [local lifecycle guide](rio-local-lifecycle.md)
