@@ -65,8 +65,18 @@ pub(super) fn verify_macos_rio_stream(
 ) -> io::Result<bool> {
     let local = stream.local_addr()?;
     let peer = stream.peer_addr()?;
-    if peer != advertised
-        || !local.ip().is_loopback()
+    if peer != advertised {
+        return Ok(false);
+    }
+    verify_macos_rio_tuple(child, local, peer)
+}
+
+pub(super) fn verify_macos_rio_tuple(
+    child: &mut Child,
+    local: SocketAddr,
+    peer: SocketAddr,
+) -> io::Result<bool> {
+    if !local.ip().is_loopback()
         || !peer.ip().is_loopback()
         || [local, peer]
             .into_iter()

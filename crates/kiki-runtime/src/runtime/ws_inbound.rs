@@ -11,6 +11,7 @@ use kiki_api::world_model::WorldModel;
 use kiki_core::contracts::CONTRACT_VERSION;
 use kiki_dcs::transport::RioEnvelope;
 
+use super::dcs_attachment::DcsAttachmentGrant;
 use super::{CoreRuntime, TranscriptEvent};
 
 pub(super) const MAX_INBOUND_TEXT_BYTES: usize = 256 * 1024;
@@ -116,6 +117,8 @@ pub(super) struct InboundDispatchCtx<'a> {
     pub(super) counters: &'a mut InboundCounters,
     pub(super) expected_token: &'a Option<Arc<str>>,
     pub(super) authenticated: bool,
+    pub(super) dcs_attachment: Option<Arc<DcsAttachmentGrant>>,
+    pub(super) control_socket: Option<(std::net::SocketAddr, std::net::SocketAddr)>,
 }
 
 pub(super) fn is_inbound_text_oversized(text_len: usize) -> bool {
@@ -174,6 +177,15 @@ pub(super) async fn handle_inbound_envelope(
     ctx: &mut InboundDispatchCtx<'_>,
     envelope: RioEnvelope,
 ) -> DispatchOutcome {
+    if let Some(grant) = &ctx.dcs_attachment {
+        if !matches!(
+            &envelope,
+            RioEnvelope::ToolRequest { .. } | RioEnvelope::Health { .. }
+        ) || grant.admit(|| ()).is_err()
+        {
+            return DispatchOutcome::Close;
+        }
+    }
     // Reject all non-handshake messages until the client has authenticated.
     if !ctx.authenticated && !matches!(envelope, RioEnvelope::Handshake { .. }) {
         warn!("Rejecting message before handshake authentication");
@@ -198,9 +210,26 @@ pub(super) async fn handle_inbound_envelope(
                 };
             }
 
-            if let Some(expected) = ctx.expected_token.as_ref() {
-                let provided = auth_token.as_deref().unwrap_or("");
-                if !kiki_core::ipc_token::verify_token(expected, provided) {
+            let token = auth_token.as_deref().unwrap_or("");
+            let legacy_authenticated = ctx
+                .expected_token
+                .as_ref()
+                .is_some_and(|expected| kiki_core::ipc_token::verify_token(expected, token));
+            if !legacy_authenticated && token.starts_with(super::dcs_attachment::TOKEN_PREFIX) {
+                let runtime = ctx.runtime.read().await;
+                ctx.dcs_attachment = ctx
+                    .control_socket
+                    .and_then(|socket| runtime.dcs_attachments.authenticate(token, socket));
+                if role != "rio" || ctx.dcs_attachment.is_none() {
+                    return DispatchOutcome::Disconnect {
+                        reason: DisconnectReason::AuthFailed,
+                    };
+                }
+                ctx.authenticated = true;
+                return DispatchOutcome::Continue;
+            }
+            if ctx.expected_token.is_some() {
+                if !legacy_authenticated {
                     let role_display: String = role.chars().take(32).collect();
                     warn!("IPC auth failed: invalid token from {}", role_display);
                     return DispatchOutcome::Disconnect {
@@ -236,8 +265,24 @@ pub(super) async fn handle_inbound_envelope(
                 validation
             };
             let mut rt = ctx.runtime.write().await;
-            let response = rt.process_tool_request(&validation_ctx, payload);
+            let response = match &ctx.dcs_attachment {
+                Some(grant) if ctx.control_socket.is_some_and(|socket| grant.owns(socket)) => {
+                    match grant.admit(|| rt.process_tool_request(&validation_ctx, payload)) {
+                        Ok(response) => response,
+                        Err(_) => return DispatchOutcome::Close,
+                    }
+                }
+                Some(_) => return DispatchOutcome::Close,
+                None => rt.process_tool_request(&validation_ctx, payload),
+            };
             drop(rt);
+            if ctx
+                .dcs_attachment
+                .as_ref()
+                .is_some_and(|grant| grant.admit(|| ()).is_err())
+            {
+                return DispatchOutcome::Close;
+            }
             let response_envelope = RioEnvelope::ToolResponse { payload: response };
             match serde_json::to_string(&response_envelope) {
                 Ok(response_json) => {
@@ -603,6 +648,8 @@ mod tests {
             counters: &mut counters,
             expected_token: &None,
             authenticated: true,
+            dcs_attachment: None,
+            control_socket: None,
         };
 
         let outcome = handle_inbound_envelope(
@@ -649,6 +696,8 @@ mod tests {
             counters: &mut counters,
             expected_token: &None,
             authenticated: true,
+            dcs_attachment: None,
+            control_socket: None,
         };
 
         let outcome = handle_inbound_envelope(
@@ -690,6 +739,8 @@ mod tests {
             counters: &mut counters,
             expected_token: &None,
             authenticated: true,
+            dcs_attachment: None,
+            control_socket: None,
         };
 
         let outcome = handle_inbound_envelope(
@@ -729,6 +780,8 @@ mod tests {
             counters: &mut counters,
             expected_token: &None,
             authenticated: true,
+            dcs_attachment: None,
+            control_socket: None,
         };
 
         let outcome = tokio::time::timeout(
@@ -775,6 +828,8 @@ mod tests {
             counters: &mut counters,
             expected_token: &None,
             authenticated: true,
+            dcs_attachment: None,
+            control_socket: None,
         };
 
         let outcome = handle_inbound_envelope(
@@ -826,6 +881,8 @@ mod tests {
             counters: &mut counters,
             expected_token: &None,
             authenticated: true,
+            dcs_attachment: None,
+            control_socket: None,
         };
 
         let _ = handle_inbound_envelope(
@@ -879,6 +936,8 @@ mod tests {
             counters,
             expected_token,
             authenticated,
+            dcs_attachment: None,
+            control_socket: None,
         }
     }
 

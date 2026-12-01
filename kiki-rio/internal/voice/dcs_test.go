@@ -336,7 +336,7 @@ func TestDCSUnknownIsNotRetried(t *testing.T) {
 	defer cancel()
 	ref := mission
 	binding := coreBinding{Instance: "fixture", Mission: &ref, Sequence: 1, Revision: 1}
-	result := route.execute(ctx, ctx, binding, "COMMS.TANKER_REQUEST_REFUEL", object{"recipient": "Texaco", "input": "radio"}, &providerDispatch{})
+	result := route.execute(ctx, ctx, binding, "COMMS.TANKER_REQUEST_REFUEL", object{"recipient": "Texaco", "input": "radio"}, &providerDispatch{}, nil)
 	if result["outcome"] != "unknown" || result["trace_id"] == nil || writes.Load() != 1 {
 		t.Fatalf("uncertain command was mishandled: result %v, writes %d", result, writes.Load())
 	}
@@ -396,9 +396,18 @@ func TestDCSWithdrawnObservationSuppressesSpeech(t *testing.T) {
 }
 
 func TestDCSAlreadySentSettlesAfterTurnRetirement(t *testing.T) {
+	t.Run("legacy turn", func(t *testing.T) { testDCSAlreadySentRetirement(t, false) })
+	t.Run("owned attachment", func(t *testing.T) { testDCSAlreadySentRetirement(t, true) })
+}
+
+func testDCSAlreadySentRetirement(t *testing.T, owned bool) {
 	var writes atomic.Int32
 	gotRequest := make(chan struct{})
 	allowResult := make(chan struct{})
+	token := fixtureToken
+	if owned {
+		token = dcsAttachmentPrefix + strings.Repeat("1", 32)
+	}
 	state := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		io.WriteString(w, `{"context":{"binding":{"core_instance_id":"fixture","mission_id":"retired","generation":1,"player_revision":1},"lifecycle":{"status":"active"}}}`)
 	}))
@@ -411,7 +420,7 @@ func TestDCSAlreadySentSettlesAfterTurnRetirement(t *testing.T) {
 		defer ws.CloseNow()
 		ctx, stop := context.WithTimeout(req.Context(), time.Second)
 		defer stop()
-		if _, err := coreRead(ctx, ws); err != nil {
+		if hello, err := coreRead(ctx, ws); err != nil || hello["auth_token"] != token {
 			return
 		}
 		writeJSONMessage(ctx, ws, object{"type": "handshake", "version": coreVersion, "role": "core"})
@@ -445,6 +454,12 @@ func TestDCSAlreadySentSettlesAfterTurnRetirement(t *testing.T) {
 	defer cancel()
 	turn, retire := context.WithCancel(session)
 	defer retire()
+	var attachment *integrationDCSConn
+	if owned {
+		lifetime, revoke := context.WithCancel(session)
+		defer revoke()
+		attachment = &integrationDCSConn{token: token, client: route.client, ctx: lifetime, cancel: revoke}
+	}
 	dispatch := &providerDispatch{}
 	results := make(chan object, 1)
 	go func() {
@@ -453,7 +468,7 @@ func TestDCSAlreadySentSettlesAfterTurnRetirement(t *testing.T) {
 		// Keep the finite per-request deadline separate from the service's lifetime.
 		action, stop := context.WithTimeout(turn, time.Second)
 		defer stop()
-		results <- route.execute(action, session, binding, "COMMS.TANKER_REQUEST_REFUEL", object{"recipient": "Texaco"}, dispatch)
+		results <- route.execute(action, session, binding, "COMMS.TANKER_REQUEST_REFUEL", object{"recipient": "Texaco"}, dispatch, attachment)
 	}()
 	select {
 	case <-gotRequest:
@@ -464,10 +479,15 @@ func TestDCSAlreadySentSettlesAfterTurnRetirement(t *testing.T) {
 		t.Fatal("the already-sent command was retired as unsent")
 	}
 	retire()
+	want := "executed"
+	if owned {
+		attachment.cancel()
+		want = "unknown"
+	}
 	close(allowResult)
 	select {
 	case result := <-results:
-		if result["outcome"] != "executed" || result["trace_id"] == "wrong" || writes.Load() != 1 {
+		if result["outcome"] != want || result["trace_id"] == "wrong" || writes.Load() != 1 {
 			t.Fatalf("could not settle original command: %v, writes %d", result, writes.Load())
 		}
 	case <-session.Done():

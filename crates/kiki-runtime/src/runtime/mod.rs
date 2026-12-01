@@ -1,4 +1,5 @@
 mod context_task;
+pub(crate) mod dcs_attachment;
 #[cfg(test)]
 mod journey_tests;
 mod lua_task;
@@ -343,6 +344,7 @@ pub struct RuntimeHandles {
 }
 
 pub struct CoreRuntime {
+    pub(crate) dcs_attachments: Arc<dcs_attachment::DcsAttachmentIssuer>,
     simulation: Option<simulation::SimulatedExecutor>,
     pub(crate) ingest: IngestCoordinator,
     rules: RuleEngine,
@@ -460,6 +462,7 @@ impl CoreRuntime {
             last_checklist_feedback: None,
             last_checklist_mismatch_warning: None,
             session_event_coordinator: None,
+            dcs_attachments: Arc::default(),
         }
     }
 

@@ -29,6 +29,18 @@ func frontendLifetime(stdin io.Reader) (*os.File, error) {
 }
 
 func serveFrontend(ctx context.Context, address, credential string, stdin io.Reader, stdout io.Writer, serve providerServer) error {
+	return serveSupervised(ctx, address, stdin, stdout, func(ctx context.Context, ln net.Listener, _ frontendPeer) error {
+		return serve(ctx, ln, credential)
+	})
+}
+
+func serveIntegrationDCS(ctx context.Context, address string, stdin io.Reader, stdout io.Writer, route *voice.DCSRoute, serve func(context.Context, net.Listener) error) error {
+	return serveSupervised(ctx, address, stdin, stdout, func(ctx context.Context, ln net.Listener, parent frontendPeer) error {
+		return serve(ctx, voice.IntegrationDCSListener(ctx, ln, route, parent.owns))
+	})
+}
+
+func serveSupervised(ctx context.Context, address string, stdin io.Reader, stdout io.Writer, serve func(context.Context, net.Listener, frontendPeer) error) error {
 	pipe, err := frontendLifetime(stdin)
 	if err != nil {
 		return err
@@ -50,7 +62,7 @@ func serveFrontend(ctx context.Context, address, credential string, stdin io.Rea
 	if _, err := fmt.Fprintf(stdout, "Kiki Rio v3 listening on %s\n", ln.Addr()); err != nil {
 		return err
 	}
-	return serve(ctx, ln, credential)
+	return serve(ctx, ln, parent)
 }
 
 func frontendTCPAddrs(conn net.Conn) (local, remote *net.TCPAddr, ok bool) {

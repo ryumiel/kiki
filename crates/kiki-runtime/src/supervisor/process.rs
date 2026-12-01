@@ -163,6 +163,8 @@ pub struct ProcessManager {
     rio_process: Arc<Mutex<Option<ManagedProcess>>>,
     foreground: Mutex<Option<Arc<ForegroundLaunch>>>,
     core_ipc_token: OnceLock<Arc<str>>,
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    integration_dcs_issuer: OnceLock<Arc<crate::runtime::dcs_attachment::DcsAttachmentIssuer>>,
     #[cfg(all(windows, feature = "audio-hardware"))]
     integration_rio_path: OnceLock<IntegrationRioPath>,
     rio_state: Arc<Mutex<ProcessState>>,
@@ -264,6 +266,8 @@ impl ProcessManager {
             rio_process: Arc::new(Mutex::new(None)),
             foreground: Mutex::new(None),
             core_ipc_token: OnceLock::new(),
+            #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+            integration_dcs_issuer: OnceLock::new(),
             #[cfg(all(windows, feature = "audio-hardware"))]
             integration_rio_path: OnceLock::new(),
             rio_state: Arc::new(Mutex::new(ProcessState::Stopped)),
@@ -524,6 +528,14 @@ impl ProcessManager {
         let _ = self.core_ipc_token.set(token);
     }
 
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn set_integration_dcs_issuer(
+        &self,
+        issuer: Arc<crate::runtime::dcs_attachment::DcsAttachmentIssuer>,
+    ) {
+        let _ = self.integration_dcs_issuer.set(issuer);
+    }
+
     #[cfg(all(windows, feature = "audio-hardware"))]
     pub(crate) fn select_integration_rio_path(&self, path: IntegrationRioPath) {
         let _ = self.integration_rio_path.set(path);
@@ -616,14 +628,21 @@ impl ProcessManager {
         .map_err(|source| ProcessError::ProcessSpawn { source })?;
         command.env("KIKI_DATA_DIR", &app_paths.root);
         configure_grok_dcs_profile(&mut command, integration, preferences.provider);
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+        let core_bound_dcs = integration && self.integration_dcs_issuer.get().is_some();
+        #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
+        let core_bound_dcs = false;
         if integration {
             // The existing diagnostic opt-in only applies to definite absence.
             if grok_key_read_failed {
                 command.env_remove("KIKI_RIO_OWNED_DCS");
             }
             inject_core_network_env(&mut command, &self.network);
+            if core_bound_dcs {
+                command.arg("--integration-supervised-dcs");
+            }
         }
-        self.start_foreground_locked(command, Some(preferences.provider))
+        self.start_foreground_locked(command, Some(preferences.provider), core_bound_dcs)
     }
 
     fn foreground_executable(&self) -> std::io::Result<PathBuf> {
@@ -651,6 +670,7 @@ impl ProcessManager {
         &self,
         mut command: Command,
         provider: Option<rio_voice::RioProvider>,
+        core_bound_dcs: bool,
     ) -> Result<(), RuntimeError> {
         let prior_child_exited = {
             let mut process = Self::recover_cleanup_lock(&self.rio_process, "rio process");
@@ -673,13 +693,13 @@ impl ProcessManager {
         #[cfg(windows)]
         command.stdin(std::process::Stdio::null());
         self.admit_rio_start()?;
-        let launch = ForegroundLaunch::new(provider);
+        let launch = ForegroundLaunch::new(provider, core_bound_dcs);
         self.spawn_owned_child(command, false, launch.voice(), false, Some(launch))
     }
 
     #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn start_voice_test_fixture(&self, command: Command) -> Result<(), RuntimeError> {
-        self.start_foreground_locked(command, Some(rio_voice::RioProvider::OpenAi))
+        self.start_foreground_locked(command, Some(rio_voice::RioProvider::OpenAi), false)
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
@@ -693,8 +713,54 @@ impl ProcessManager {
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::NotFound, "no supervised foreground Rio")
             })?;
-        self.connect_foreground_rio(&RioForegroundHandle(launch))
-            .await
+        let connection = self
+            .connect_foreground_rio(&RioForegroundHandle(launch.clone()))
+            .await?;
+        match self
+            .integration_dcs_issuer
+            .get()
+            .filter(|_| launch.core_bound_dcs)
+        {
+            Some(issuer) => {
+                let process = Arc::downgrade(&self.rio_process);
+                let launch = Arc::downgrade(&launch);
+                let voice = connection.socket_addrs()?;
+                connection
+                    .bind_dcs(issuer, move |local, peer| {
+                        let (Some(process), Some(launch)) = (process.upgrade(), launch.upgrade())
+                        else {
+                            return false;
+                        };
+                        let mut process = Self::recover_cleanup_lock(&process, "rio process");
+                        let Some(child) = process.as_mut().filter(|child| {
+                            child
+                                .foreground
+                                .as_ref()
+                                .is_some_and(|current| Arc::ptr_eq(current, &launch))
+                        }) else {
+                            return false;
+                        };
+                        [(local, peer), voice].into_iter().all(|(local, peer)| {
+                            #[cfg(windows)]
+                            return windows_rio_peer::verify_windows_rio_tuple(
+                                child.child.process_handle(),
+                                local,
+                                peer,
+                            )
+                            .is_ok();
+                            #[cfg(target_os = "macos")]
+                            return macos_rio_peer::verify_macos_rio_tuple(
+                                &mut child.child,
+                                local,
+                                peer,
+                            )
+                            .unwrap_or(false);
+                        })
+                    })
+                    .await
+            }
+            None => Ok(connection),
+        }
     }
 
     pub async fn connect_foreground_rio(

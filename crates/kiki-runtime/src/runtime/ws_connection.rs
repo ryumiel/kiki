@@ -14,6 +14,7 @@ use kiki_core::config_registry::NetworkConfig;
 use kiki_core::contracts::{OverlayPayload, CONTRACT_VERSION};
 use kiki_dcs::transport::RioEnvelope;
 
+use super::dcs_attachment::DcsAttachmentGrant;
 use super::ws_capability_stream::spawn_capability_stream_task;
 use super::ws_inbound::{
     classify_inbound_text, handle_inbound_envelope, invalid_inbound_branch_label,
@@ -183,6 +184,7 @@ async fn handle_rio_connection_inner(
         network,
     } = deps;
 
+    let control_socket = stream.local_addr().ok().zip(stream.peer_addr().ok());
     let upgrade = tokio::select! {
         biased;
         _ = shutdown.recv() => return,
@@ -226,6 +228,7 @@ async fn handle_rio_connection_inner(
     let (response_tx, mut response_rx) = mpsc::channel::<String>(64);
     let (capability_request_tx, capability_request_rx) = mpsc::channel::<String>(8);
     let capability_peer_supported = Arc::new(AtomicBool::new(false));
+    let (write_dcs_scope, dcs_scope) = tokio::sync::watch::channel(None::<Arc<DcsAttachmentGrant>>);
 
     let mut write_task = tokio::spawn(async move {
         #[cfg(test)]
@@ -244,7 +247,18 @@ async fn handle_rio_connection_inner(
                 msg = response_rx.recv() => {
                     match msg {
                         Some(msg) => {
-                            if !matches!(tokio::time::timeout(std::time::Duration::from_secs(2), write.send(Message::Text(msg))).await, Ok(Ok(()))) {
+                            let grant = dcs_scope.borrow().clone();
+                            let send = tokio::time::timeout(std::time::Duration::from_secs(2), write.send(Message::Text(msg)));
+                            let sent = if let Some(grant) = grant {
+                                tokio::select! {
+                                    biased;
+                                    _ = grant.retired() => break,
+                                    result = send => result,
+                                }
+                            } else {
+                                send.await
+                            };
+                            if !matches!(sent, Ok(Ok(()))) {
                                 break;
                             }
                         }
@@ -263,6 +277,9 @@ async fn handle_rio_connection_inner(
                     }
                 }
                 Ok(overlay_payload) = overlay_rx.recv() => {
+                    if dcs_scope.borrow().is_some() {
+                        continue;
+                    }
                     let envelope = RioEnvelope::Overlay { payload: overlay_payload };
                     if let Ok(json) = serde_json::to_string(&envelope) {
                         if !matches!(tokio::time::timeout(std::time::Duration::from_secs(2), write.send(Message::Text(json))).await, Ok(Ok(()))) {
@@ -288,6 +305,7 @@ async fn handle_rio_connection_inner(
     let mut rio_lease = None;
     let mut inbound_counters = InboundCounters::default();
     let mut authenticated = expected_token.is_none(); // pre-authenticated if no token configured
+    let mut dcs_attachment = None;
     let mut binary_warned = false;
     let auth_deadline = tokio::time::sleep(std::time::Duration::from_secs(5));
     #[cfg(test)]
@@ -323,6 +341,7 @@ async fn handle_rio_connection_inner(
                         let classification = classify_inbound_text(&text);
                         match classification {
                             InboundTextClassification::Envelope(envelope) => {
+                                let was_scoped = dcs_attachment.is_some();
                                 let mut dispatch_ctx = InboundDispatchCtx {
                                     runtime: &runtime,
                                     world_model: &world_model,
@@ -335,6 +354,8 @@ async fn handle_rio_connection_inner(
                                     counters: &mut inbound_counters,
                                     expected_token: &expected_token,
                                     authenticated,
+                                    dcs_attachment: dcs_attachment.take(),
+                                    control_socket,
                                 };
 
                                 let outcome =
@@ -352,6 +373,10 @@ async fn handle_rio_connection_inner(
                                 }
                                 // Persist authenticated state across messages
                                 authenticated = dispatch_ctx.authenticated;
+                                if !was_scoped && dispatch_ctx.dcs_attachment.is_some() {
+                                    write_dcs_scope.send_replace(dispatch_ctx.dcs_attachment.clone());
+                                }
+                                dcs_attachment = dispatch_ctx.dcs_attachment;
                             }
                             InboundTextClassification::UnknownType { envelope_type } => {
                                 if !authenticated && expected_token.is_some() {

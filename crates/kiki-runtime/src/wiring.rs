@@ -1136,6 +1136,12 @@ impl RuntimeWiring {
         if let Some(token) = bootstrap.ipc_token.clone() {
             services.process_manager.set_core_ipc_token(token);
         }
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+        if resources.integration {
+            let issuer =
+                rt.block_on(async { bootstrap.core_runtime.read().await.dcs_attachments.clone() });
+            services.process_manager.set_integration_dcs_issuer(issuer);
+        }
         #[cfg(all(windows, feature = "audio-hardware"))]
         if let Some(path) = resources
             .direct_inputs

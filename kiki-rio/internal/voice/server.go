@@ -1052,6 +1052,7 @@ func (s *voiceService) attach(conn net.Conn) {
 		s.shared.open()
 	}
 	p := &voiceAttachment{conn: conn, out: make(chan deliveryItem, deliveryQueueSize), epoch: &deliveryEpoch{}}
+	ownedDCS, _ := conn.(*integrationDCSConn)
 	if lifecycle := s.config.lifecycle; lifecycle != nil {
 		if !shared {
 			p.managedAdmit = lifecycle.Admit
@@ -1068,7 +1069,7 @@ func (s *voiceService) attach(conn net.Conn) {
 		session:            &s.state,
 		shared:             shared,
 		dcs:                s.config.dcs,
-		dcsActions:         s.config.dcs != nil && s.config.authorizeDCSActions != nil && s.config.authorizeDCSActions(conn),
+		dcsActions:         s.config.dcs != nil && (ownedDCS != nil || (s.config.authorizeDCSActions != nil && s.config.authorizeDCSActions(conn))),
 		coreStatus:         s.dcsHealth,
 		outcomes:           s.outcomeSnapshot,
 		mode:               s.config.mode,
@@ -1844,7 +1845,8 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	var dcs *dcsTurn
 	if kind == providerCommit && s.config.dcs != nil {
 		ctx, cancel := context.WithCancel(s.operation.ctx)
-		dcs = &dcsTurn{route: s.config.dcs, ctx: ctx, cancelCtx: cancel, routing: in.routing, prompts: s.state.prompts, actions: s.operation.dcsActions && in.origin.dcsActions}
+		attachment, _ := in.origin.conn.(*integrationDCSConn)
+		dcs = &dcsTurn{route: s.config.dcs, ctx: ctx, cancelCtx: cancel, routing: in.routing, prompts: s.state.prompts, actions: s.operation.dcsActions && in.origin.dcsActions, attachment: attachment}
 		if current := s.operation.dcsCurrent; current != nil && current.usable() {
 			dcs.baseline.Store(current)
 		}

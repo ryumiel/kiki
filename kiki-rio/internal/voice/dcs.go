@@ -205,7 +205,7 @@ func (d *DCSRoute) coreStatus() string {
 }
 
 func (d *DCSRoute) probeControl(ctx context.Context) {
-	control, err := d.connect(ctx)
+	control, err := d.connect(ctx, nil)
 	if err != nil {
 		d.readyAt.Store(0)
 		return
@@ -231,11 +231,17 @@ func (d *DCSRoute) probe(ctx context.Context) {
 	}
 }
 
-func (d *DCSRoute) connect(ctx context.Context) (*websocket.Conn, error) {
+func (d *DCSRoute) connect(ctx context.Context, attachment *integrationDCSConn) (*websocket.Conn, error) {
 	// The offline owner admits one control connection. Its lease can still
 	// be retiring while the next turn starts. Retry only connection setup.
 	for attempt := 0; ; attempt++ {
-		control, err := d.connectOnce(ctx)
+		var control *websocket.Conn
+		var err error
+		if attachment == nil {
+			control, err = d.connectOnce(ctx)
+		} else {
+			control, err = d.connectAuthorized(ctx, attachment.token, attachment.client)
+		}
 		if err == nil || attempt == 3 || ctx.Err() != nil {
 			return control, err
 		}
@@ -250,7 +256,11 @@ func (d *DCSRoute) connect(ctx context.Context) (*websocket.Conn, error) {
 }
 
 func (d *DCSRoute) connectOnce(ctx context.Context) (*websocket.Conn, error) {
-	conn, _, err := websocket.Dial(ctx, d.control, &websocket.DialOptions{HTTPClient: d.client})
+	return d.connectAuthorized(ctx, d.token, d.client)
+}
+
+func (d *DCSRoute) connectAuthorized(ctx context.Context, token string, client *http.Client) (*websocket.Conn, error) {
+	conn, _, err := websocket.Dial(ctx, d.control, &websocket.DialOptions{HTTPClient: client})
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +269,7 @@ func (d *DCSRoute) connectOnce(ctx context.Context) (*websocket.Conn, error) {
 		conn.CloseNow()
 		return nil, errors.New("Core handshake unavailable")
 	}
-	if writeJSONMessage(ctx, conn, object{"type": "handshake", "version": coreVersion, "role": "rio", "auth_token": d.token}) != nil {
+	if writeJSONMessage(ctx, conn, object{"type": "handshake", "version": coreVersion, "role": "rio", "auth_token": token}) != nil {
 		return fail()
 	}
 	hello, err := coreRead(ctx, conn)
@@ -285,14 +295,24 @@ func dcsOutcome(outcome, reason string) object {
 	return object{"outcome": outcome, "reason": reason}
 }
 
-func (d *DCSRoute) execute(ctx, settlement context.Context, baseline coreBinding, intent string, args object, dispatch *providerDispatch) object {
+func (d *DCSRoute) execute(ctx, settlement context.Context, baseline coreBinding, intent string, args object, dispatch *providerDispatch, attachment *integrationDCSConn) object {
+	if attachment != nil {
+		if attachment.ctx.Err() != nil {
+			return dcsOutcome("rejected", "request_not_sent")
+		}
+		var cancel context.CancelFunc
+		settlement, cancel = context.WithCancel(settlement)
+		defer cancel()
+		stop := context.AfterFunc(attachment.ctx, cancel)
+		defer stop()
+	}
 	select {
 	case d.controlGate <- struct{}{}:
 		defer func() { <-d.controlGate }()
 	case <-ctx.Done():
 		return dcsOutcome("rejected", "request_not_sent")
 	}
-	conn, err := d.connect(ctx)
+	conn, err := d.connect(ctx, attachment)
 	if err != nil {
 		d.readyAt.Store(0)
 		return dcsOutcome("rejected", "core_unavailable")
@@ -320,7 +340,7 @@ func (d *DCSRoute) execute(ctx, settlement context.Context, baseline coreBinding
 		d.readyAt.Store(0)
 		return object{"outcome": "unknown", "reason": "core_response_unconfirmed", "trace_id": trace, "intent": intent}
 	}
-	if ctx.Err() != nil || !dispatch.start() {
+	if ctx.Err() != nil || (attachment != nil && settlement.Err() != nil) || !dispatch.start() {
 		return dcsOutcome("rejected", "request_not_sent")
 	}
 	deadline, _ := ctx.Deadline()
@@ -331,7 +351,7 @@ func (d *DCSRoute) execute(ctx, settlement context.Context, baseline coreBinding
 	}
 	for {
 		response, err := coreRead(correlated, conn)
-		if err != nil || response["type"] == "shutdown" {
+		if err != nil || response["type"] == "shutdown" || (attachment != nil && attachment.ctx.Err() != nil) {
 			return unknown()
 		}
 		payload, ok := response["payload"].(map[string]any)

@@ -11,6 +11,7 @@ import (
 
 type dcsTurn struct {
 	actions        bool
+	attachment     *integrationDCSConn
 	route          *DCSRoute
 	ctx            context.Context
 	cancelCtx      context.CancelFunc
@@ -153,7 +154,7 @@ func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
 		if payload == nil {
 			return dcsOutcome("rejected", "invalid_arguments")
 		}
-		return t.route.execute(ctx, settlement, baseline.Binding, intent, payload, &t.dispatch)
+		return t.route.execute(ctx, settlement, baseline.Binding, intent, payload, &t.dispatch, t.attachment)
 	}
 	return dcsOutcome("rejected", "unsupported_tool")
 }
