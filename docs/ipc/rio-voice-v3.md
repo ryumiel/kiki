@@ -243,7 +243,9 @@ boundary. The supervised child verifies the Integration peer before sending
 the attachment proof on each Core connection. Core admits the proof only on
 the current child's control connection or to its state snapshot, context
 snapshot, query, and context event stream over HTTP. Retirement ends the
-event stream and removes read and action authority.
+event stream and removes read and action authority. The supervisor requires
+Core IPC authentication to initialize before starting the DCS child. The
+child receives only the attachment proof.
 
 The supervised DCS route supports the existing Core cockpit, navigation,
 captured radio history, and paged mission reference queries. It uses the

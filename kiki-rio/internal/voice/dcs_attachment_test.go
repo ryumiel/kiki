@@ -145,3 +145,91 @@ func TestOwnedDCSBufferedStartRechecksRevokedAttachment(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnedDCSSetupResultIsRejectedAfterAdmissionCloses(t *testing.T) {
+	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	revoke := make(chan struct{})
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		if _, err := coreRead(ctx, ws); err != nil {
+			return
+		}
+		if writeJSONMessage(ctx, ws, object{"type": "handshake", "role": "core", "version": coreVersion}) != nil {
+			return
+		}
+		health, err := coreRead(ctx, ws)
+		if err != nil || writeJSONMessage(ctx, ws, object{"type": "health_ack", "timestamp": health["timestamp"]}) != nil {
+			return
+		}
+		select {
+		case <-revoke:
+		case <-ctx.Done():
+		}
+	}))
+	defer core.Close()
+	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &retiredSetupProvider{ran: make(chan struct{}), closed: make(chan struct{})}
+	var reply object
+	s := &voiceService{ctx: ctx, events: make(chan any, 16), config: serviceConfig{dcs: route, setup: func(context.Context, object) (streamingProvider, error) {
+		return provider, nil
+	}}}
+	p := &voiceAttachment{
+		conn: &integrationDCSConn{ctx: ctx, client: route.client, token: dcsAttachmentPrefix + strings.Repeat("1", 32)},
+		attachment: &attachment{hello: true, session: &s.state, send: func(message object) error {
+			if message["type"] == "reply" {
+				reply = message
+			}
+			return nil
+		}},
+	}
+	setup, stopSetup := context.WithCancel(ctx)
+	defer stopSetup()
+	op := &voiceOperation{origin: p, ctx: ctx, setupCtx: setup, stopSetup: stopSetup, cancel: stop,
+		start: command{data: object{"request_id": 17}}}
+	s.operation, s.current = op, p
+	s.startProviderSetup(op)
+	for {
+		select {
+		case event := <-s.events:
+			result, ok := event.(setupResult)
+			if !ok {
+				continue
+			}
+			if result.err != nil || result.admission == nil || result.admission.Err() != nil {
+				t.Fatalf("setup did not return a live success: %v", result.err)
+			}
+			close(revoke)
+			select {
+			case <-result.admission.Done():
+			case <-ctx.Done():
+				t.Fatal("admission closure was not observed")
+			}
+			s.setupFinished(result)
+			waitForFrontendSignal(t, provider.closed, "revoked setup provider was not closed")
+			select {
+			case <-provider.ran:
+				t.Fatal("revoked provider was activated")
+			default:
+			}
+			if reply["result"] != "not_ready" || reply["request_id"] != 17 || s.operation != nil {
+				t.Fatalf("revoked setup produced an unexpected reply: %v", reply)
+			}
+			s.workers.Wait()
+			return
+		case <-ctx.Done():
+			t.Fatal("provider setup did not produce a result")
+		}
+	}
+}

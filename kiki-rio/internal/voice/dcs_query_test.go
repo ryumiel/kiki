@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -38,8 +39,28 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 		t.Fatal(err)
 	}
 	requests := make(chan object, 4)
+	var biosWithdrawn atomic.Bool
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/context/query" || r.Header.Get("Authorization") != "Bearer "+fixtureToken {
+		if r.Header.Get("Authorization") != "Bearer "+fixtureToken {
+			http.NotFound(w, r)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/state", "/v1/context/snapshot":
+			current := snapshot
+			current.Sources = nil
+			_ = json.Unmarshal([]byte(`[{"source_id":"vaicom_state","connected":true,"stale":false}]`), &current.Sources)
+			if !biosWithdrawn.Load() {
+				current.Sources = snapshot.Sources
+			}
+			if r.URL.Path == "/v1/state" {
+				_ = json.NewEncoder(w).Encode(coreFlightState{Context: current})
+			} else {
+				_ = json.NewEncoder(w).Encode(current)
+			}
+			return
+		case "/v1/context/query":
+		default:
 			http.NotFound(w, r)
 			return
 		}
@@ -50,8 +71,12 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 		}
 		requests <- request
 		query := request["query"].(map[string]any)
+		data := object{"kind": query["kind"], "mission_id": "fixture-mission", "reference_revision": 9}
+		if query["kind"] == "cockpit" {
+			data["readings"] = []object{{"id": "fixture"}}
+		}
 		_ = json.NewEncoder(w).Encode(object{"version": 1, "call_id": request["call_id"], "binding": snapshot.Binding,
-			"observation_id": "sample", "status": "partial", "data": object{"kind": query["kind"], "mission_id": "fixture-mission", "reference_revision": 9}, "next_cursor": "fixture-next"})
+			"observation_id": "sample", "status": "partial", "data": data, "next_cursor": "fixture-next"})
 	}))
 	defer core.Close()
 	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
@@ -92,9 +117,18 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 	}
 	<-requests
 	duplicate := first
-	duplicate.Arguments = `{"select":"ownship","reference_ids":[]}`
+	duplicate.Arguments = `{ "reference_ids": [], "select": "references" }`
 	if result := turn.handle(ctx, duplicate); result["outcome"] != "observed" || len(requests) != 0 {
 		t.Fatalf("repeated call triggered a new observation: %v", result)
+	}
+	duplicate.Arguments = `{"select":"ownship","reference_ids":[]}`
+	if result := turn.currentResult(duplicate, turn.handle(ctx, duplicate)); result["reason"] != "invalid_arguments" || len(requests) != 0 {
+		t.Fatalf("changed arguments reused an observation: %v", result)
+	}
+	duplicate = first
+	duplicate.Name = "query_cockpit"
+	if result := turn.currentResult(duplicate, turn.handle(ctx, duplicate)); result["reason"] != "invalid_arguments" || len(requests) != 0 {
+		t.Fatalf("changed tool reused an observation: %v", result)
 	}
 	detail := dcsToolCall{Name: "query_navigation", Arguments: `{"select":"relative_geometry","reference_ids":["route:fixture"]}`, CallID: "call-2"}
 	if result := turn.handle(ctx, detail); result["outcome"] != "observed" {
@@ -109,5 +143,21 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 	}
 	if result := turn.handle(ctx, dcsToolCall{Name: "query_radio_history", Arguments: `{"cursor":"fixture-cursor"}`, CallID: "call-4"}); result["reason"] != "read_budget_exceeded" || len(requests) != 0 {
 		t.Fatalf("fourth read was not fenced: %v", result)
+	}
+	turn = newTurn()
+	cockpit := dcsToolCall{Name: "query_cockpit", Arguments: `{"select":{"systems":["fixture"]}}`, CallID: "cockpit"}
+	mission := dcsToolCall{Name: "query_mission", Arguments: `{"section":"briefing","cursor":null}`, CallID: "mission"}
+	for _, call := range []dcsToolCall{cockpit, mission} {
+		if result := turn.currentResult(call, turn.handle(ctx, call)); result["outcome"] != "observed" {
+			t.Fatalf("could not qualify %s: %v", call.Name, result)
+		}
+		<-requests
+	}
+	if !turn.observationCurrent() {
+		t.Fatal("current source dependencies rejected")
+	}
+	biosWithdrawn.Store(true)
+	if turn.observationCurrent() {
+		t.Fatal("mission query erased the earlier cockpit source dependency")
 	}
 }

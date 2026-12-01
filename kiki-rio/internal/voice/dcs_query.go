@@ -75,7 +75,7 @@ func ownedDCSQuery(name string, args object, state coreContext) object {
 	return query
 }
 
-func (t *dcsTurn) queryOwnedContext(ctx context.Context, call dcsToolCall, args object, state coreContext) object {
+func (t *dcsTurn) queryOwnedContext(ctx context.Context, call dcsToolCall, args object, state coreContext, pending **dcsObservation) object {
 	query := ownedDCSQuery(call.Name, args, state)
 	if query == nil {
 		return dcsOutcome("rejected", "invalid_arguments")
@@ -95,7 +95,7 @@ func (t *dcsTurn) queryOwnedContext(ctx context.Context, call dcsToolCall, args 
 	if !ok {
 		return dcsOutcome("unavailable", "core_query_unavailable")
 	}
-	t.observed.Store(&observation)
+	*pending = &observation
 	return object{"outcome": "observed", "observation_id": result.Observation, "status": result.Status, "data": result.Data,
 		"limitations": result.Limitations, "omitted_count": result.Omitted, "next_cursor": result.NextCursor}
 }

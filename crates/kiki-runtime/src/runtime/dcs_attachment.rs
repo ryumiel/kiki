@@ -331,6 +331,12 @@ impl DcsAttachmentLease {
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 impl Drop for DcsAttachmentLease {
     fn drop(&mut self) {
+        // Clear the detached socket's Ready state before a new grant can be
+        // issued for this child.
+        let _ = self
+            .0
+            .launch
+            .publish_voice_state(crate::supervisor::VoiceStatusUpdate::ClearReady);
         self.0.active.send_replace(false);
     }
 }
@@ -399,7 +405,6 @@ mod tests {
             let world = Arc::new(RwLock::new(WorldModel::default()));
             let manager = ProcessManager::new(workspace.path().into(), network.clone()).unwrap();
             let core_token: Arc<str> = "fixture-general-ipc-token".into();
-            manager.set_core_ipc_token(core_token.clone());
             manager.set_integration_dcs_issuer(issuer.clone());
             #[cfg(windows)]
             manager.select_integration_rio_path(crate::supervisor::IntegrationRioPath::Foreground);
@@ -436,7 +441,7 @@ mod tests {
                 transcripts,
                 broadcast::channel(4).0,
                 connected.clone(),
-                Some(core_token),
+                Some(core_token.clone()),
                 Arc::new(AtomicBool::new(false)),
                 audio_ready,
                 Arc::new(network),
@@ -451,6 +456,9 @@ mod tests {
                     .unwrap(),
                 )
                 .unwrap();
+            let err = manager.start_integration_rio(&configuration).unwrap_err();
+            assert!(err.to_string().contains("Core IPC authentication is unavailable"));
+            manager.set_core_ipc_token(core_token);
             manager.start_integration_rio(&configuration).unwrap();
             // Issue the grant before registering Core's voice event sink.
             let connection = manager.connect_integration_foreground_rio().await.unwrap();
@@ -504,7 +512,13 @@ mod tests {
             let (_scope, scope) = tokio::sync::watch::channel(Some(grant.clone()));
             let mut buffered = BufWriter::new(crate::runtime::ws_connection::CoreControlStream::new(client, scope));
             buffered.write_all(b"queued fixture result").await.unwrap();
+            grant.launch.publish_voice_state(crate::supervisor::VoiceStatusUpdate::Report(
+                kiki_desktop_contracts::rio_voice::RioVoiceState::Ready,
+            )).unwrap();
+            assert_eq!(manager.get_status()[0].rio_voice.as_ref().unwrap().state,
+                kiki_desktop_contracts::rio_voice::RioVoiceState::Ready);
             drop(voice);
+            assert!(manager.get_status()[0].rio_voice.is_none());
             assert!(grant.admit(|| ()).is_err());
             assert!(grant.report_voice_message(&transcript, Some("fixture-operation")).is_err());
             assert!(matches!(grant.poll_active::<()>(|| panic!("retired response polled")), std::task::Poll::Ready(None)));

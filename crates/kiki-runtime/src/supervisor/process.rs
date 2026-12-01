@@ -619,6 +619,15 @@ impl ProcessManager {
         let core_bound_dcs = integration && self.integration_dcs_issuer.get().is_some();
         #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
         let core_bound_dcs = false;
+        if core_bound_dcs && self.core_ipc_token.get().is_none() {
+            return Err(ProcessError::ProcessSpawn {
+                source: std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Core IPC authentication is unavailable for supervised Rio",
+                ),
+            }
+            .into());
+        }
         let mut command = if core_bound_dcs {
             Ok(owned_rio::supervised_dcs_command(
                 &executable,

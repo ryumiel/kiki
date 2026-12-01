@@ -239,6 +239,7 @@ type setupResult struct {
 	operation *voiceOperation
 	provider  streamingProvider
 	err       error
+	admission context.Context
 }
 type providerUpdate struct {
 	operation *voiceOperation
@@ -1620,6 +1621,7 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 			return
 		}
 		providerContext := setupCtx
+		var admission context.Context
 		if attachment != nil {
 			// The event queue can still contain a Start after Core has
 			// revoked the socket. Obtain admission again before setup.
@@ -1638,6 +1640,7 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 			// on revocation independently of the queued voice-reader EOF.
 			live, stop := context.WithCancel(setupCtx)
 			providerContext = live
+			admission = live
 			finished := make(chan struct{})
 			go func() {
 				defer close(finished)
@@ -1673,7 +1676,13 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 			case <-setupCtx.Done():
 			}
 		}
-		if !s.post(s.ctx, setupResult{op, provider, err}) && provider != nil {
+		if s.post(s.ctx, setupResult{operation: op, provider: provider, err: err, admission: admission}) {
+			if admission != nil {
+				// The actor may still be processing earlier events. Keep the
+				// admission monitor live until setup is accepted or abandoned.
+				<-setupCtx.Done()
+			}
+		} else if provider != nil {
 			provider.close()
 		}
 	})
@@ -1687,6 +1696,9 @@ func (s *voiceService) setupFinished(e setupResult) {
 		return
 	}
 	op := e.operation
+	if e.admission != nil && e.admission.Err() != nil {
+		e.err = e.admission.Err()
+	}
 
 	if e.err != nil || e.provider == nil || setupExpiredAt(op.setupCtx, time.Now()) {
 		op.provider = e.provider
