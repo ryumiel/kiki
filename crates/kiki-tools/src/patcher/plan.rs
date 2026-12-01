@@ -251,6 +251,7 @@ mod tests {
         assert_eq!(branch_key(DcsVersion::Steam), "steam");
     }
 
+    #[cfg(windows)]
     #[test]
     #[serial]
     fn patch_plan_uses_actual_writability_for_elevation() {
