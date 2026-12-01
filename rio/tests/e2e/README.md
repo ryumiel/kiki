@@ -43,9 +43,10 @@ CoreRuntime with synthetic empty world state; a valid blocked response is still 
 The [runtime command bench](../../../crates/kiki-runtime/tests/README.md#parked-f-14b-taxi-command-bench)
 separately proves the queue, executor and serialized UDP command path.
 
-**Targeted invocation**:
+**Targeted invocation from the repository root**
+
 ```bash
-npm test -- ipc-chain.test.ts
+npm run test:shared-fixtures -- rio/tests/e2e/ipc-chain.test.ts
 ```
 
 Cargo and the Rust workspace prerequisites are required. Vitest session setup
@@ -174,7 +175,9 @@ suite is a failure, not a coverage skip. Live xAI and device qualification remai
 
 ---
 
-## Running All Tests
+## Historical Rio package commands
+
+These commands describe the retired v2 package. Use the root shared-fixture command above for the current IPC chain.
 
 ```bash
 # Discover all suites

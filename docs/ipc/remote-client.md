@@ -95,7 +95,7 @@ If the build warns that `llvm-objcopy` is missing and exports remain internalize
 resolve that prerequisite before relying on the resulting linkage. The [dependency build implementation](https://docs.rs/crate/swift-rs/1.0.8/source/src-rs/build.rs)
 owns export detection and repair.
 
-Repository, desktop and Rio npm dependencies and Rust targets
+Repository and desktop npm dependencies and Rust targets
 `aarch64-apple-ios` and `aarch64-apple-ios-sim` must already be installed. No new iOS plugin or provider
 credential belongs in the app. The Tauri-generated Apple project scaffolding is
 checked in under `crates/kiki-desktop/gen/apple`. From the repository root, build
@@ -428,7 +428,7 @@ npm run validate:docs
 ```
 
 The [package scripts](../../package.json) invoke the same actual-peer runner;
-`test:offline-remote` adds `--tcp`, while `test:offline-native` retains Unix.
+`test:legacy-offline-remote` adds `--tcp`, while `test:legacy-offline-native` uses Unix.
 The [offline runbook](../../rio/README.md#offline-native-client-qualification)
 owns prerequisites, build preparation and evidence details. Deterministic fixture
 conformance is completed for TCP and retained Unix: gateway, session, worker,
@@ -438,7 +438,7 @@ does not establish physical audio.
 
 ### Shared shell on macOS and iOS
 
-Use the repository-pinned toolchain and install the root, desktop and Rio
+Use the repository-pinned toolchain and install the root and desktop
 dependencies. Run the software preparation checks and record their result for
 the candidate. The native scenarios also require an unlocked Mac session, an
 owned Simulator and a debug app built from the candidate under test.
