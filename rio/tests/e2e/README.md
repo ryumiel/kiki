@@ -98,7 +98,8 @@ is not evidence that the implemented Kiki conversation path works.
 - **Jester coverage**: Neither this experiment nor the production conversation catalog
   advertises Jester tools. IPC-only tests exercise a separate Core surface.
 
-**Run individually**:
+**Historical v2 package invocation**
+
 ```bash
 npm test -- xai-intent.test.ts
 ```
@@ -131,7 +132,8 @@ Cases use `input_text` and `expected_args`. The harness selects cases containing
 See [adding regression scenarios](#for-mode-3-regression) for the complete format
 and loading example.
 
-**Run individually**:
+**Historical v2 package invocation**
+
 ```bash
 npm test -- regression.test.ts
 ```
@@ -162,7 +164,7 @@ local listener executes its named body, while missing-key and unreachable-listen
 as skipped. This is transport-readiness coverage, not provider authentication or live-service
 qualification.
 
-**Prerequisites and invocation**:
+**Historical v2 package invocation**
 
 ```bash
 npm test -- audio-pipeline.test.ts audio-preflight.test.ts

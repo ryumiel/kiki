@@ -8,6 +8,7 @@ $RepoRoot = Split-Path $PSScriptRoot -Parent
 $Listeners = @()
 $Children = @()
 $CoreSentinel = $null
+$OriginalPeerManifest = $env:KIKI_RIO_E2E_PEER_MANIFEST
 $LogDir = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $LogDir | Out-Null
 try {
@@ -72,10 +73,15 @@ try {
     } finally { Pop-Location }
 
     $Node = (Get-Command node -ErrorAction Stop).Source
-    $RioRoot = Join-Path $RepoRoot 'rio'
-    $Vitest = Join-Path $RioRoot 'node_modules/vitest/vitest.mjs'
+    $Vitest = Join-Path $RepoRoot 'node_modules/vitest/vitest.mjs'
+    if (-not $OriginalPeerManifest) {
+        $env:KIKI_RIO_E2E_PEER_MANIFEST = Join-Path $LogDir 'rio-peer.json'
+        & $Node (Join-Path $RepoRoot 'scripts/prepare-core-peer.cjs')
+        if ($LASTEXITCODE -ne 0) { throw 'Isolation Core peer preparation failed' }
+    }
+    $RioArgs = @(('"' + $Vitest + '"'), 'run', '--config', 'scripts/vaicom-isolation.vitest.config.mjs')
     foreach ($Copy in 1..2) {
-        $Children += Start-Process -FilePath $Node -ArgumentList @(('"' + $Vitest + '"'), 'run', 'tests/e2e/ipc-chain.test.ts', 'tests/e2e/regression.test.ts') -WorkingDirectory $RioRoot -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $LogDir "rio-$Copy.out") -RedirectStandardError (Join-Path $LogDir "rio-$Copy.err")
+        $Children += Start-Process -FilePath $Node -ArgumentList $RioArgs -WorkingDirectory $RepoRoot -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $LogDir "rio-$Copy.out") -RedirectStandardError (Join-Path $LogDir "rio-$Copy.err")
     }
     $Deadline = [DateTime]::UtcNow.AddMinutes(5)
     while (@($Children | Where-Object { -not $_.HasExited }).Count) {
@@ -108,6 +114,7 @@ try {
     if ($CoreSentinel.Pending()) { throw 'Automated tests connected to the production Core endpoint' }
     Write-Host 'PASS: two copies of each DCS/VAICOM and Rio IPC suite; all production sentinels silent.'
 } finally {
+    $env:KIKI_RIO_E2E_PEER_MANIFEST = $OriginalPeerManifest
     foreach ($Child in $Children) {
         if (-not $Child.HasExited) { $Child.Kill($true) }
         $Child.WaitForExit()
