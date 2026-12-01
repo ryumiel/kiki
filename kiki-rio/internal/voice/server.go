@@ -1522,7 +1522,11 @@ func (s *voiceService) startActive(p *voiceAttachment, c command, state conversa
 		return p.reply(c, "busy", "operation_active")
 	}
 	p.rejectedHealthRequests = nil
-	ctx, cancel := context.WithCancel(s.ctx)
+	lifetime := s.ctx
+	if attachment, ok := p.conn.(*integrationDCSConn); ok {
+		lifetime = attachment.ctx
+	}
+	ctx, cancel := context.WithCancel(lifetime)
 	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel, dcsActions: p.dcsActions, sharedID: s.shared.id}
 	s.operation = op
 	if s.config.immediate != nil {
@@ -1575,6 +1579,7 @@ func (s *voiceService) roleAcquired(e roleAcquired) {
 }
 func (s *voiceService) startProviderSetup(op *voiceOperation) {
 	setupCtx := op.setupCtx
+	attachment, _ := op.origin.conn.(*integrationDCSConn)
 	prompts := op.state.prompts
 	if s.config.mode == "training" {
 		prompts = nil
@@ -1589,7 +1594,9 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 		})
 		probeDone = make(chan struct{})
 		s.launch(func() {
-			s.config.dcs.probe(setupCtx)
+			if attachment == nil {
+				s.config.dcs.probe(setupCtx, nil)
+			}
 			close(probeDone)
 			ticker := time.NewTicker(2 * time.Second)
 			defer ticker.Stop()
@@ -1598,7 +1605,7 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 				case <-op.ctx.Done():
 					return
 				case <-ticker.C:
-					s.config.dcs.probe(op.ctx)
+					s.config.dcs.probe(op.ctx, attachment)
 					if !s.post(op.ctx, dcsHealthUpdate{operation: op}) {
 						return
 					}
@@ -1609,6 +1616,22 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 	s.launch(func() {
 		if setupCtx.Err() != nil {
 			return
+		}
+		if attachment != nil {
+			// The event queue can still contain a Start after Core has
+			// revoked the socket. Obtain admission again before setup.
+			admitCtx, cancel := context.WithTimeout(setupCtx, dcsCorePeerTimeout)
+			control, err := s.config.dcs.connect(admitCtx, attachment)
+			cancel()
+			if err != nil {
+				s.post(s.ctx, setupResult{operation: op, err: err})
+				return
+			}
+			control.CloseNow()
+			if setupCtx.Err() != nil {
+				return
+			}
+			s.config.dcs.readyAt.Store(time.Now().UnixNano())
 		}
 		provider, err := s.config.setup(setupCtx, prompts)
 		if err == nil && probeDone != nil {

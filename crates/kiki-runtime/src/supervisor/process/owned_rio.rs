@@ -172,6 +172,8 @@ impl ForegroundLaunch {
             #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
             dcs_lease: None,
             #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+            dcs_voice: None,
+            #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
             voice: self.voice(),
         };
         retirement.while_active(|| Ok(()))?;
@@ -239,6 +241,7 @@ impl OwnedRioConnection {
         })
         .await
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        self.retirement.dcs_voice = Some(lease.weak_grant());
         self.retirement.dcs_lease = Some(lease);
         Ok(self)
     }
@@ -253,6 +256,8 @@ pub struct RioLaunchRetirement {
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     dcs_lease: Option<crate::runtime::dcs_attachment::DcsAttachmentLease>,
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    dcs_voice: Option<std::sync::Weak<crate::runtime::dcs_attachment::DcsAttachmentGrant>>,
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     voice: Option<RioVoiceLaunch>,
 }
 
@@ -263,6 +268,8 @@ impl Clone for RioLaunchRetirement {
             active: self.active.clone(),
             #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
             dcs_lease: None,
+            #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+            dcs_voice: self.dcs_voice.clone(),
             #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
             voice: self.voice.clone(),
         }
@@ -289,6 +296,18 @@ impl RioLaunchRetirement {
             }
             Ok(())
         })
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn publish_dcs_voice_message(
+        &self,
+        message: &serde_json::Value,
+        operation: Option<&str>,
+    ) -> io::Result<()> {
+        if let Some(grant) = self.dcs_voice.as_ref().and_then(std::sync::Weak::upgrade) {
+            grant.report_voice_message(message, operation)?;
+        }
+        Ok(())
     }
 
     /// Linearize a nonblocking I/O or state publication with launch retirement.

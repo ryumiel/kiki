@@ -230,6 +230,20 @@ the pilot explicitly names becomes the requested recipient. For a request
 relative to the current radio, Core uses its own active-radio and recipient
 state when deciding admission.
 
+On Windows and macOS, an Integration-supervised DCS child uses the same
+verified voice socket throughout the attachment. Integration counts the child
+as connected after v3 media readiness. Core authorizes DCS actions for that
+attachment and launch only, and checks the action scope and mission binding on
+every request. Disconnect or launch retirement revokes the authorization. A
+new attachment to the same child receives fresh authorization after peer
+verification. Core state and health connections used by the child also verify
+the Integration peer before sending credentials.
+
+The supervised DCS route supports the existing Core cockpit, navigation,
+captured radio history, and paged mission reference queries. It uses the
+binding captured for the turn. Query data is an observation and supplies no
+action authority.
+
 Core supplies qualified observations and validates action requests. Rio
 correlates each sent request to its Core trace and originating operation.
 After End, request `outcomes` for the original operation ID to inspect a

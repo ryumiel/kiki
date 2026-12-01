@@ -267,7 +267,20 @@ pub(super) async fn handle_inbound_envelope(
             let mut rt = ctx.runtime.write().await;
             let response = match &ctx.dcs_attachment {
                 Some(grant) if ctx.control_socket.is_some_and(|socket| grant.owns(socket)) => {
-                    match grant.admit(|| rt.process_tool_request(&validation_ctx, payload)) {
+                    match grant.admit(|| {
+                        if let Some(reason) = super::dcs_attachment::rejection_reason(&payload) {
+                            return kiki_core::contracts::ToolResponse {
+                                outcome: Some(kiki_core::contracts::ToolOutcome::Blocked),
+                                version: CONTRACT_VERSION.into(),
+                                executed: false,
+                                blocked_reason: Some(reason.into()),
+                                suggestions: None,
+                                trace_id: payload.trace_id,
+                                timestamp: payload.timestamp,
+                            };
+                        }
+                        rt.process_tool_request(&validation_ctx, payload)
+                    }) {
                         Ok(response) => response,
                         Err(_) => return DispatchOutcome::Close,
                     }
@@ -309,43 +322,14 @@ pub(super) async fn handle_inbound_envelope(
             speaker,
             is_final,
         } => {
-            let text_str = text.clone().unwrap_or_default();
-            debug!(
-                "Received transcript: speaker={:?}, final={:?}, text={}",
-                speaker, is_final, text_str
-            );
-
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
-
-            {
-                use kiki_core::transcript::{TranscriptCategory, TranscriptEntry};
-                let mut wm = ctx.world_model.write().await;
-                if let Some(comms) = &mut wm.comms {
-                    comms.transcripts.push(TranscriptEntry {
-                        text: text_str.clone(),
-                        speaker: speaker.clone(),
-                        category: TranscriptCategory::Rio,
-                        timestamp: ts,
-                        is_final,
-                        confidence: None,
-                        recipient_class: None,
-                        session_id: None,
-                        intent_id: None,
-                    });
-                }
-            }
-
-            let event = TranscriptEvent {
-                text: text_str,
-                speaker: speaker.clone(),
+            let mut world = ctx.world_model.write().await;
+            publish_rio_transcript(
+                &mut world,
+                ctx.transcript_tx,
+                text.unwrap_or_default(),
+                speaker,
                 is_final,
-                timestamp: ts,
-            };
-
-            let _ = ctx.transcript_tx.send(event);
+            );
         }
         RioEnvelope::RioStatus { state } => {
             info!("Rio status: {}", state);
@@ -391,6 +375,39 @@ pub(super) async fn handle_inbound_envelope(
     }
 
     DispatchOutcome::Continue
+}
+
+pub(super) fn publish_rio_transcript(
+    world: &mut WorldModel,
+    events: &broadcast::Sender<TranscriptEvent>,
+    text: String,
+    speaker: Option<String>,
+    is_final: Option<bool>,
+) {
+    use kiki_core::transcript::{TranscriptCategory, TranscriptEntry};
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    if let Some(comms) = &mut world.comms {
+        comms.transcripts.push(TranscriptEntry {
+            text: text.clone(),
+            speaker: speaker.clone(),
+            category: TranscriptCategory::Rio,
+            timestamp,
+            is_final,
+            confidence: None,
+            recipient_class: None,
+            session_id: None,
+            intent_id: None,
+        });
+    }
+    let _ = events.send(TranscriptEvent {
+        text,
+        speaker,
+        is_final,
+        timestamp,
+    });
 }
 
 async fn send_tool_response(tx: &mpsc::Sender<String>, response: String) -> DispatchOutcome {

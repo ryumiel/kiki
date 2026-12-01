@@ -38,7 +38,7 @@ impl RioConnections {
         }
     }
 
-    fn acquire(self: &Arc<Self>) -> RioConnectionLease {
+    pub(super) fn acquire(self: &Arc<Self>) -> RioConnectionLease {
         let mut count = self.count.lock().unwrap_or_else(|e| e.into_inner());
         *count += 1;
         self.connected.store(true, Ordering::SeqCst);
@@ -46,7 +46,7 @@ impl RioConnections {
     }
 }
 
-struct RioConnectionLease(Arc<RioConnections>);
+pub(super) struct RioConnectionLease(Arc<RioConnections>);
 
 impl Drop for RioConnectionLease {
     fn drop(&mut self) {
@@ -248,17 +248,24 @@ async fn handle_rio_connection_inner(
                     match msg {
                         Some(msg) => {
                             let grant = dcs_scope.borrow().clone();
-                            let send = tokio::time::timeout(std::time::Duration::from_secs(2), write.send(Message::Text(msg)));
+                            let send = write.send(Message::Text(msg));
                             let sent = if let Some(grant) = grant {
+                                let mut send = std::pin::pin!(send);
+                                // A readiness notification is not an admission fence.
+                                // Poll actual socket writes only while the grant is live.
+                                let fenced = std::future::poll_fn(|cx| {
+                                    use std::future::Future;
+                                    grant.poll_active(|| send.as_mut().poll(cx))
+                                });
                                 tokio::select! {
                                     biased;
                                     _ = grant.retired() => break,
-                                    result = send => result,
+                                    result = tokio::time::timeout(std::time::Duration::from_secs(2), fenced) => result,
                                 }
                             } else {
-                                send.await
+                                tokio::time::timeout(std::time::Duration::from_secs(2), async { Some(send.await) }).await
                             };
-                            if !matches!(sent, Ok(Ok(()))) {
+                            if !matches!(sent, Ok(Some(Ok(())))) {
                                 break;
                             }
                         }

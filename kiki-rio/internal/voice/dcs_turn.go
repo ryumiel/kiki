@@ -31,7 +31,7 @@ type dcsToolCall struct {
 }
 
 func (c dcsToolCall) readOnly() bool {
-	return c.Name == "query_flight_state" || c.Name == "query_mission"
+	return slices.Contains([]string{"query_flight_state", "query_mission", "query_cockpit", "query_navigation", "query_radio_history"}, c.Name)
 }
 
 var dcsComms = []string{
@@ -113,10 +113,14 @@ func (t *dcsTurn) instructions() string {
 }
 
 func (t *dcsTurn) tools() []object {
-	if t.actions {
-		return slices.Concat(dcsReadTools, dcsActions)
+	reads := dcsReadTools
+	if t.attachment != nil {
+		reads = ownedDCSReadTools
 	}
-	return dcsReadTools
+	if t.actions {
+		return slices.Concat(reads, dcsActions)
+	}
+	return reads
 }
 
 func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
@@ -130,6 +134,9 @@ func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
 	}
 	ctx, cancel := context.WithTimeout(t.ctx, providerIOTimeout)
 	defer cancel()
+	if t.attachment != nil && call.readOnly() && call.Name != "query_flight_state" {
+		return t.queryOwnedContext(ctx, call, args, *baseline)
+	}
 	switch call.Name {
 	case "query_flight_state", "query_mission":
 		if len(args) != 0 {
@@ -173,6 +180,14 @@ func (t *dcsTurn) currentResult(call dcsToolCall, result object) object {
 	if !current.Context.usable() || !baseline.Binding.matches(current.Context.Binding) {
 		return dcsOutcome("unavailable", "context_changed")
 	}
+	if t.attachment != nil && call.readOnly() && call.Name != "query_flight_state" {
+		if observation := t.observed.Load(); observation == nil || !observation.matches(current.Context) {
+			return dcsOutcome("unavailable", "context_changed")
+		}
+		// The cursor and the result are from the original observation.
+		// Continuation never repeats a Core query to recreate them.
+		return result
+	}
 	observation := &dcsObservation{ctx: current.Context}
 	if call.Name == "query_flight_state" {
 		result = current.observation()
@@ -191,8 +206,9 @@ func (t *dcsTurn) currentResult(call dcsToolCall, result object) object {
 }
 
 type dcsObservation struct {
-	ctx                 coreContext
-	radio, lua, mission bool
+	ctx                                      coreContext
+	sources                                  []string
+	radio, lua, mission, profile, references bool
 }
 
 func (t *dcsTurn) observationCurrent() bool {
@@ -207,9 +223,16 @@ func (t *dcsTurn) observationCurrent() bool {
 }
 
 func (o *dcsObservation) matches(fresh coreContext) bool {
+	for _, source := range o.sources {
+		if !fresh.fresh(source) {
+			return false
+		}
+	}
 	return fresh.Lifecycle.Status == "active" && o.ctx.Binding.matches(fresh.Binding) &&
 		(!o.radio || fresh.fresh("vaicom_state")) && (!o.lua || fresh.fresh("dcs_lua")) &&
-		(!o.mission || (fresh.fresh("vaicom_state") && fresh.ReferenceRevision == o.ctx.ReferenceRevision))
+		(!o.mission || fresh.fresh("vaicom_state")) &&
+		(!(o.mission || o.references) || fresh.ReferenceRevision == o.ctx.ReferenceRevision) &&
+		(!o.profile || (o.ctx.Aircraft != nil && fresh.Aircraft != nil && *fresh.Aircraft == *o.ctx.Aircraft))
 }
 
 func (s coreFlightState) observation() object {

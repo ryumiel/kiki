@@ -12,15 +12,26 @@ import (
 
 const dcsAttachmentPrefix = "integration-dcs:"
 const dcsAttachmentSize = len(dcsAttachmentPrefix) + 32
+const dcsCorePeerTimeout = time.Second
 
 // Both the incoming voice socket and outgoing Core socket are checked against
 // the retained launcher. The Core independently confirms its attachment grant.
-func IntegrationDCSListener(ctx context.Context, ln net.Listener, route *DCSRoute, owns func(net.Conn) bool) net.Listener {
+func IntegrationDCSListener(ctxForLaunch context.Context, ln net.Listener, route *DCSRoute, owns func(net.Conn) bool) net.Listener {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.DisableKeepAlives = true
+	transport.ResponseHeaderTimeout = providerIOTimeout
 	dial := transport.DialContext
-	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+	transport.DialContext = func(request context.Context, network, addr string) (net.Conn, error) {
+		// net/http detaches the dial from the request deadline. Bound native
+		// peer discovery separately and cancel it when this launch retires.
+		ctx, cancel := context.WithTimeout(request, dcsCorePeerTimeout)
+		defer cancel()
+		stop := context.AfterFunc(ctxForLaunch, cancel)
+		defer stop()
+		if err := ctxForLaunch.Err(); err != nil {
+			return nil, err
+		}
 		conn, err := dial(ctx, network, addr)
 		if err != nil {
 			return nil, err
@@ -34,19 +45,24 @@ func IntegrationDCSListener(ctx context.Context, ln net.Listener, route *DCSRout
 			case <-time.After(5 * time.Millisecond):
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			conn.Close()
+			return nil, err
+		}
 		return conn, nil
 	}
-	client := *route.client
-	client.Transport = transport
-	return &integrationDCSListener{Listener: ln, ctx: ctx, route: route, client: &client, owns: owns}
+	// Snapshot, query and context-stream clients carry the general Core IPC
+	// credential. They must verify the HTTP listener independently of WS.
+	route.client.Transport = transport
+	route.streamClient.Transport = transport
+	return &integrationDCSListener{Listener: ln, ctx: ctxForLaunch, route: route, owns: owns}
 }
 
 type integrationDCSListener struct {
 	net.Listener
-	ctx    context.Context
-	route  *DCSRoute
-	client *http.Client
-	owns   func(net.Conn) bool
+	ctx   context.Context
+	route *DCSRoute
+	owns  func(net.Conn) bool
 }
 
 type integrationDCSConn struct {
@@ -92,7 +108,7 @@ func (l *integrationDCSListener) authorize(conn net.Conn) *integrationDCSConn {
 	if !strings.HasPrefix(token, dcsAttachmentPrefix) {
 		return nil
 	}
-	probe, err := l.route.connectAuthorized(ctx, token, l.client)
+	probe, err := l.route.connectAuthorized(ctx, token, l.route.client)
 	if err != nil {
 		return nil
 	}
@@ -101,5 +117,5 @@ func (l *integrationDCSListener) authorize(conn net.Conn) *integrationDCSConn {
 		return nil
 	}
 	lifetime, retire := context.WithCancel(l.ctx)
-	return &integrationDCSConn{Conn: conn, token: token, client: l.client, ctx: lifetime, cancel: retire}
+	return &integrationDCSConn{Conn: conn, token: token, client: l.route.client, ctx: lifetime, cancel: retire}
 }

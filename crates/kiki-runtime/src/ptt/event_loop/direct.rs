@@ -1513,6 +1513,7 @@ impl Peer {
         if let Some(update) = update {
             launch.publish_voice_state(update)?;
         }
+        launch.publish_dcs_voice_message(message, self.attachment.operation())?;
         Ok(())
     }
 

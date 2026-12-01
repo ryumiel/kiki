@@ -75,7 +75,11 @@ type coreContext struct {
 	Observation       string      `json:"observation_id"`
 	ReferenceRevision uint64      `json:"reference_revision"`
 	Binding           coreBinding `json:"binding"`
-	Lifecycle         struct {
+	Aircraft          *struct {
+		ID      string `json:"id"`
+		Profile string `json:"profile_revision"`
+	} `json:"aircraft"`
+	Lifecycle struct {
 		Status string `json:"status"`
 	} `json:"lifecycle"`
 	Sources []struct {
@@ -204,8 +208,8 @@ func (d *DCSRoute) coreStatus() string {
 	return "unavailable"
 }
 
-func (d *DCSRoute) probeControl(ctx context.Context) {
-	control, err := d.connect(ctx, nil)
+func (d *DCSRoute) probeControl(ctx context.Context, attachment *integrationDCSConn) {
+	control, err := d.connect(ctx, attachment)
 	if err != nil {
 		d.readyAt.Store(0)
 		return
@@ -214,7 +218,7 @@ func (d *DCSRoute) probeControl(ctx context.Context) {
 	d.readyAt.Store(time.Now().UnixNano())
 }
 
-func (d *DCSRoute) probe(ctx context.Context) {
+func (d *DCSRoute) probe(ctx context.Context, attachment *integrationDCSConn) {
 	select {
 	case d.controlGate <- struct{}{}:
 		defer func() { <-d.controlGate }()
@@ -225,7 +229,7 @@ func (d *DCSRoute) probe(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	if state, err := d.readContext(ctx); err == nil && state.usable() {
-		d.probeControl(ctx)
+		d.probeControl(ctx, attachment)
 	} else {
 		d.readyAt.Store(0)
 	}
