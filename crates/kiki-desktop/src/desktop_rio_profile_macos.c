@@ -121,7 +121,7 @@ ptrdiff_t kiki_desktop_pairing_read(const char *service, const unsigned char *ac
     UInt32 size = 0;
     void *value = NULL;
     OSStatus status = SecKeychainFindGenericPassword(keychain, (UInt32)strlen(service),
-        service, 22, account, &size, &value, NULL);
+        service, 22, (const char *)account, &size, &value, NULL);
     CFRelease(keychain);
     ptrdiff_t result = status == errSecItemNotFound ? 0 : -1;
     if (status == errSecSuccess && value != NULL && size > 0 && size <= cap) {
@@ -149,14 +149,14 @@ bool kiki_desktop_pairing_write(const char *service, const unsigned char *accoun
     if (replace) {
         SecKeychainItemRef item = NULL;
         status = SecKeychainFindGenericPassword(keychain, service_size, service,
-            22, account, NULL, NULL, &item);
+            22, (const char *)account, NULL, NULL, &item);
         if (status == errSecSuccess) {
             status = SecKeychainItemModifyContent(item, NULL, (UInt32)size, data);
             CFRelease(item);
         }
     } else {
         status = SecKeychainAddGenericPassword(keychain, service_size, service,
-            22, account, (UInt32)size, data, NULL);
+            22, (const char *)account, (UInt32)size, data, NULL);
     }
     CFRelease(keychain);
     return status == errSecSuccess;
