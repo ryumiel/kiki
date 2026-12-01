@@ -18,8 +18,8 @@ use kiki_desktop_contracts::client::NativeOwnedEffectKind;
 #[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
 pub use kiki_desktop_contracts::client::NativeOwnedEffectReservation;
 pub use kiki_desktop_contracts::client::{
-    ClientSnapshot, ConversationMode, NativeOwnedEffectRequest, NativeStateEnvelope,
-    NativeStateIdentity, NativeStateInvalidation, NativeStateSubscription,
+    ClientSnapshot, ConfirmationOperation, ConversationMode, NativeOwnedEffectRequest,
+    NativeStateEnvelope, NativeStateIdentity, NativeStateInvalidation, NativeStateSubscription,
 };
 #[cfg(any(windows, target_os = "macos", target_os = "ios", test))]
 pub use kiki_desktop_contracts::client::{TranscriptEntry, TranscriptRole};
@@ -807,14 +807,6 @@ fn denied(message: &str) -> DesktopCommandError {
 #[cfg(not(target_os = "ios"))]
 pub fn endpoint(root: &std::path::Path) -> std::path::PathBuf {
     root.join("runtime/rio-client/control.sock")
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum ConfirmationOperation {
-    Availability,
-    Get,
-    Set { value: bool },
 }
 
 #[tauri::command]

@@ -30,7 +30,9 @@ credential stays with the Rio adapter.
 
 The Rust `NativeOwnedEffectRequest` and `NativeOwnedEffectReservation` types
 own the scoped WebView voice command. The [native client IPC guide](../docs/ipc/native-client.md#webview-voice-effects)
-describes admission and cleanup.
+describes admission and cleanup. The Rust `ConfirmationOperation` enum in
+`crates/kiki-desktop-contracts/src/client.rs` owns the paired Rio settings
+request and exports its TypeScript mirror through the same ts-rs roots.
 
 `client.rs` also owns `NativeStateIdentity`, `NativeStateSubscription`,
 `NativeStateEnvelope` and `NativeStateInvalidation`, registered through the same

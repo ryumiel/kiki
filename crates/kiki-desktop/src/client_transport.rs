@@ -1873,8 +1873,12 @@ impl Worker {
         operation: ConfirmationOperation,
         reply: OwnedReply<bool>,
     ) {
-        let available =
-            self.confirmation_available && self.snapshot.owns_confirmation_attachment(epoch);
+        let available = self.confirmation_available
+            && self
+                .shared_recovery
+                .as_ref()
+                .is_some_and(|recovery| recovery.ready)
+            && self.snapshot.owns_confirmation_attachment(epoch);
         if matches!(operation, ConfirmationOperation::Availability) {
             let _ = reply.send(Ok(available));
             return;
@@ -1935,7 +1939,7 @@ impl Worker {
     }
 
     fn receive_shared(&mut self, value: &Value) -> bool {
-        if !self.shared_stream {
+        if !self.shared_stream || !self.v3.status_seen {
             return false;
         }
         let Some(conversation) = value["conversation_id"].as_str() else {
@@ -1959,6 +1963,7 @@ impl Worker {
                 ready: false,
             });
             self.clear_shared_display();
+            self.project_shared_operation(&value["state"]);
             return true;
         }
         let Some(recovery) = self.shared_recovery.as_mut() else {
@@ -1978,6 +1983,7 @@ impl Worker {
             {
                 recovery.last = Some(sequence);
                 recovery.ready = true;
+                self.finish_shared_attachment();
                 return true;
             }
             "conversation_event"
@@ -1994,6 +2000,9 @@ impl Worker {
         recovery.last = Some(sequence);
         if restarted {
             self.clear_shared_display();
+            self.project_shared_operation(&event["state"]);
+        } else if kind == "conversation_event" && event["type"] == "state" {
+            self.project_shared_operation(&event["state"]);
         } else if event["type"] == "transcript" {
             let role = match event["role"].as_str() {
                 Some("tower") => TranscriptRole::Tower,
@@ -2016,6 +2025,44 @@ impl Worker {
             self.outcomes(std::slice::from_ref(&event["record"]));
         }
         true
+    }
+
+    fn finish_shared_attachment(&mut self) {
+        // Rio serializes retained history before later request replies.
+        // Publish authority after recovery so the settings UI can query safely.
+        let guidance = if self.prepare_media_on_attach {
+            "Connected. Check devices, then Start."
+        } else {
+            "Connected. Select Enable audio."
+        };
+        update_snapshot(&self.snapshot, |snapshot| {
+            snapshot.service_ready = true;
+            snapshot.authorized = true;
+            snapshot.recovery = guidance.into();
+        });
+        if self.prepare_media_on_attach {
+            self.prepare_media(
+                #[cfg(target_os = "ios")]
+                None,
+            );
+        }
+    }
+
+    fn project_shared_operation(&mut self, state: &Value) {
+        let operation = state["operation_id"].as_str();
+        if self.operation.is_some() && self.operation.as_deref() != operation {
+            let available = self.local_end();
+            self.retire_owned(OwnedEffectKind::Press, available);
+        }
+        // Shared state drives the view. Media still requires the local
+        // operation and the existing media admission path.
+        let local_operation = self.operation.as_deref();
+        update_snapshot(&self.snapshot, |snapshot| {
+            snapshot.operation_active = operation.is_some();
+            if operation.is_none() || operation != local_operation {
+                snapshot.provider_ready = false;
+            }
+        });
     }
 
     fn clear_shared_display(&self) {
@@ -2426,14 +2473,14 @@ impl Worker {
                 update_snapshot(&self.snapshot, |s| {
                     s.conversation_mode = self.mode;
                     s.core_applicable = Some(mode == Some(ConversationMode::Dcs));
-                    if self.prepare_media_on_attach {
+                    if self.prepare_media_on_attach && !self.shared_stream {
                         s.service_ready = true;
                         s.authorized = true;
                         s.recovery = "Connected; check devices, then Start".into();
                     }
                 });
             }
-            if self.prepare_media_on_attach {
+            if self.prepare_media_on_attach && !self.shared_stream {
                 self.prepare_media(
                     #[cfg(target_os = "ios")]
                     None,
@@ -3123,7 +3170,7 @@ impl Worker {
                 }
                 self.next_utterance = next - 1;
             }
-            if !self.prepare_media_on_attach {
+            if !self.prepare_media_on_attach && !self.shared_stream {
                 update_snapshot(&self.snapshot, |s| {
                     s.service_ready = true;
                     s.authorized = true;
@@ -4055,6 +4102,135 @@ mod managed_windows_tests {
     use std::io::{BufRead, BufReader};
     use std::net::{TcpListener, TcpStream};
     use std::path::PathBuf;
+
+    const SHARED_CONVERSATION: &str = "0123456789abcdef0123456789abcdef";
+    const SHARED_OPERATION: &str = "fedcba9876543210fedcba9876543210";
+
+    fn shared_settings_fixture(operation: Option<&str>) -> Worker {
+        let (_send, commands) = mpsc::sync_channel(1);
+        let (_end, ends) = mpsc::sync_channel(1);
+        let snapshot =
+            crate::client::ClientState::transport_fixture("protected fixture".into()).snapshot();
+        let mut worker = Worker::new(
+            Endpoint::TcpV3("127.0.0.1:1".parse().unwrap()),
+            Arc::new(SnapshotSource::new(snapshot)),
+            commands,
+            ends,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.shared_stream = true;
+        worker.prepare_media_on_attach = false;
+        let id = worker
+            .issue(
+                "hello",
+                json!({
+                    "version": 3, "optional_features": [native_client::CONFIRMATION_FEATURE]
+                }),
+                None,
+            )
+            .unwrap();
+        worker.receive(json!({
+            "type": "hello_reply", "request_id": id, "version": 3, "mode": "general",
+            "result": "ok", "reason": "version_accepted",
+            "optional_features": [native_client::CONFIRMATION_FEATURE]
+        }));
+        worker.receive(json!({
+            "type": "status", "mode": "general", "operation_id": operation,
+            "provider": "ready", "core": "not_applicable", "reason": "connected"
+        }));
+        worker
+    }
+
+    #[test]
+    fn shared_settings_wait_for_recovery_after_reconnect() {
+        let history_end = 1800;
+        let text = "x".repeat(4096);
+        for interrupted in [true, false] {
+            let mut worker = shared_settings_fixture(None);
+            assert!(
+                !worker.snapshot.lock().authorized,
+                "hello and status admitted the attachment"
+            );
+            worker.receive(json!({
+                "type": "conversation_snapshot", "conversation_id": SHARED_CONVERSATION,
+                "seq": history_end.to_string(), "state": {"operation_id": null, "activity": null},
+                "history_truncated": false
+            }));
+            for seq in 1..=if interrupted { 32 } else { history_end } {
+                worker.receive(json!({
+                    "type": "conversation_history", "conversation_id": SHARED_CONVERSATION, "seq": seq.to_string(),
+                    "event": {"type": "transcript", "operation_id": SHARED_OPERATION,
+                              "speaker": "rio", "text": text, "final": true}
+                }));
+            }
+            assert!(
+                !worker.snapshot.lock().authorized,
+                "history admitted the attachment"
+            );
+            assert!(
+                worker.pending.is_empty(),
+                "a control deadline was armed during recovery"
+            );
+            if interrupted {
+                worker.disconnect("fixture connection ended during recovery");
+                assert!(worker.shared_recovery.is_none());
+            } else {
+                worker.receive(json!({
+                    "type": "conversation_ready", "conversation_id": SHARED_CONVERSATION,
+                    "seq": history_end.to_string()
+                }));
+                assert!(worker.snapshot.lock().authorized);
+                assert_eq!(worker.snapshot.lock().transcript.len(), 128);
+            }
+        }
+    }
+
+    #[test]
+    fn shared_observer_projects_primary_end_without_adopting_later_media() {
+        let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+        worker.receive(json!({
+            "type": "conversation_snapshot", "conversation_id": SHARED_CONVERSATION, "seq": "1",
+            "state": {"operation_id": SHARED_OPERATION, "activity": null}, "history_truncated": false
+        }));
+        worker.receive(json!({
+            "type": "conversation_history", "conversation_id": SHARED_CONVERSATION, "seq": "1",
+            "event": {"type": "state", "state": {"operation_id": null, "activity": null}}
+        }));
+        worker.receive(json!({"type": "conversation_ready", "conversation_id": SHARED_CONVERSATION, "seq": "1"}));
+        assert!(
+            worker.snapshot.lock().operation_active,
+            "historical idle event replaced the snapshot"
+        );
+
+        // The primary receives its End reply. The observer receives this shared event.
+        worker.receive(json!({
+            "type": "conversation_event", "conversation_id": SHARED_CONVERSATION, "seq": "2",
+            "event": {"type": "state", "state": {"operation_id": null, "activity": null}}
+        }));
+        assert!(
+            !worker.snapshot.lock().operation_active,
+            "the primary's End left the observer active"
+        );
+        assert!(!worker.snapshot.lock().provider_ready);
+        assert!(worker.operation.is_none());
+
+        worker.receive(json!({
+            "type": "conversation_event", "conversation_id": SHARED_CONVERSATION, "seq": "3",
+            "event": {"type": "state", "state": {"operation_id": SHARED_OPERATION, "activity": null}}
+        }));
+        assert!(worker.snapshot.lock().operation_active);
+        assert!(
+            worker.operation.is_none(),
+            "a shared event acquired local media authority"
+        );
+
+        worker.receive(json!({
+            "type": "conversation_event", "conversation_id": "123456789abcdef0123456789abcdef0", "seq": "4",
+            "event": {"type": "restarted", "state": {"operation_id": null, "activity": null}}
+        }));
+        assert!(!worker.snapshot.lock().operation_active);
+    }
 
     #[tokio::test]
     async fn verified_instance_reconnects_without_start_or_device_readiness() {

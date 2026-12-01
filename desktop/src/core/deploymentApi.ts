@@ -1,5 +1,6 @@
 import type { BootstrapSnapshot } from "../contracts/BootstrapSnapshot";
 import type { ClientSnapshot } from "../contracts/ClientSnapshot";
+import type { ConfirmationOperation } from "../contracts/ConfirmationOperation";
 import type { DeploymentMode } from "../contracts/DeploymentMode";
 import type { NativeOwnedEffectKind } from "../contracts/NativeOwnedEffectKind";
 import type { NativeOwnedEffectRequest } from "../contracts/NativeOwnedEffectRequest";
@@ -36,9 +37,7 @@ export const connectClient = (endpoint: string, foregroundActivity?: string) =>
   );
 export const commandConfirmationDefault = (
   epoch: string,
-  operation:
-    | { action: "availability" | "get" }
-    | { action: "set"; value: boolean },
+  operation: ConfirmationOperation,
 ) =>
   invokeCommand<boolean>("client_command_confirmation_default", {
     epoch,
