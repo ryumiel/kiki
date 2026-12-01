@@ -80,6 +80,7 @@ line is a separate frame on the same connection.
 
 The standalone roster lists up to 16 admitted voice connections, including
 shared observers. Each row has its own ID for the lifetime of the connection.
+Readers reject repeated IDs even when the row labels differ.
 Paired rows show the enrolled app and device names in a single line. An unpaired
 row has a generic label. Admission and disconnection each change the roster
 revision, so a Stop preview must be reopened if the set of connections changes.
@@ -102,6 +103,9 @@ or reuse local Rio** reuses the ready instance if its profile and bound address
 match. If Rio is absent, the action starts the deterministic provider. The
 existing provider stays selected when reusing an instance. Integration connects
 with its saved installation pairing and checks the server identity as usual.
+**Stop local Rio** can also be used with a protected loopback selection that
+omits the Start profile. The service must report the selected bound address.
+When a profile was supplied, it must also match the ready service.
 
 ## Issue a pairing code
 

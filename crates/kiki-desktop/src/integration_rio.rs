@@ -215,7 +215,7 @@ fn selected_ready(
     protected: Option<(std::net::SocketAddr, &str)>,
 ) -> io::Result<wire::Ready> {
     if let Some((address, name)) = protected {
-        if !ready.matches_protected_target(address, name) {
+        if !ready.matches_protected_target(address, Some(name)) {
             return Err(io::Error::other(
                 "Local Rio is running with a different protected profile or address.",
             ));
@@ -345,15 +345,8 @@ impl StopPreview {
 }
 
 async fn stop_service(app: &AppHandle, control: &MenuControl) -> io::Result<Option<String>> {
-    let target = control.0.target.as_ref().map(local_target).transpose()?;
     let preview = StopPreview::open().await?;
-    if let Some((address, name)) = target {
-        if !preview.ready.matches_protected_target(address, name) {
-            return Err(io::Error::other(
-                "Local Rio is running with a different protected profile or address.",
-            ));
-        }
-    }
+    validate_stop_target(&preview.ready, control.0.target.as_ref())?;
     if !show(
         app,
         control,
@@ -367,6 +360,19 @@ async fn stop_service(app: &AppHandle, control: &MenuControl) -> io::Result<Opti
     }
     preview.confirm().await?;
     Ok(Some("The selected local Rio instance stopped.".into()))
+}
+
+fn validate_stop_target(ready: &wire::Ready, target: Option<&LaunchTarget>) -> io::Result<()> {
+    if let Some(target) = target {
+        if !target.address.ip().is_loopback()
+            || !ready.matches_protected_target(target.address, target.local_profile.as_deref())
+        {
+            return Err(io::Error::other(
+                "The selected protected Rio does not match the ready local instance.",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn display_text(value: &str) -> String {

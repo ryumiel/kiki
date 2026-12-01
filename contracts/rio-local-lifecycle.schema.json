@@ -243,6 +243,7 @@
           "$ref": "#/$defs/revision"
         },
         "clients": {
+          "$comment": "Readers reject repeated id values even if labels differ. uniqueItems also rejects identical rows.",
           "type": "array",
           "maxItems": 16,
           "uniqueItems": true,

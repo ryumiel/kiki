@@ -177,6 +177,64 @@ async fn protected_management_reuses_only_the_selected_profile_and_bound_address
     }
 }
 
+#[tokio::test]
+async fn protected_stop_without_a_start_profile_confirms_the_held_roster() {
+    for (address, profile, protected, accepted) in [
+        ("127.0.0.1:58971", None, true, true),
+        ("127.0.0.1:58971", Some("protected"), true, true),
+        ("127.0.0.1:58971", Some("other-profile"), true, false),
+        ("127.0.0.1:58972", None, true, false),
+        ("192.168.1.5:58971", None, true, false),
+        ("127.0.0.1:58971", None, false, false),
+    ] {
+        let target = LaunchTarget {
+            address: address.parse().unwrap(),
+            local_profile: profile.map(str::to_owned),
+        };
+        let (client, server) = duplex(2048);
+        let peer = tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            assert_eq!(read_json(&mut server).await["type"], "status");
+            let mut ready = ready_status("deterministic");
+            if protected {
+                ready["profile"] = json!("protected");
+            }
+            ready["clients"] = json!([
+                {"id": "1", "label": "Integration · Flight PC"},
+                {"id": "2", "label": "Frontend · iPhone"}
+            ]);
+            send_json(&mut server, ready).await;
+            if accepted {
+                assert_eq!(
+                    read_json(&mut server).await,
+                    json!({"type":"stop","version":1,"instance":INSTANCE,"revision":REVISION})
+                );
+                send_json(
+                    &mut server,
+                    json!({"type":"retired","version":1,"instance":INSTANCE}),
+                )
+                .await;
+            } else {
+                let mut line = String::new();
+                assert_eq!(server.read_line(&mut line).await.unwrap(), 0);
+            }
+        });
+        let mut stream = BufReader::new(client);
+        let (ready, _) = wire::inspect_managed(&mut stream, true).await.unwrap();
+        let ready = ready.unwrap();
+        assert_eq!(
+            validate_stop_target(&ready, Some(&target)).is_ok(),
+            accepted
+        );
+        if accepted {
+            assert_eq!(ready.clients.len(), 2);
+            wire::retire(&mut stream, &ready).await.unwrap();
+        }
+        drop(stream);
+        peer.await.unwrap();
+    }
+}
+
 async fn read_json(stream: &mut BufReader<DuplexStream>) -> Value {
     let mut line = String::new();
     stream.read_line(&mut line).await.unwrap();

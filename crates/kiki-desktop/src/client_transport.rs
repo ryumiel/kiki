@@ -650,6 +650,12 @@ struct Pending {
     utterance_id: Option<i32>,
 }
 
+impl Pending {
+    fn survives_operation_end(&self) -> bool {
+        self.restart.is_some() || confirmation_request(self.kind)
+    }
+}
+
 struct RetiredRequest {
     peer_confirmed: bool,
     kind: &'static str,
@@ -4263,7 +4269,7 @@ impl Worker {
                 || line
                     .request_id
                     .and_then(|id| self.pending.get(&id))
-                    .is_some_and(|pending| confirmation_request(pending.kind))
+                    .is_some_and(Pending::survives_operation_end)
         });
         self.media_bytes = self
             .writer
@@ -4278,7 +4284,7 @@ impl Worker {
             .map(|l| l.bytes.len() - l.sent)
             .sum();
         for (id, pending) in self.pending.drain().collect::<Vec<_>>() {
-            if pending.kind == "end" || confirmation_request(pending.kind) {
+            if pending.kind == "end" || pending.survives_operation_end() {
                 self.pending.insert(id, pending);
                 continue;
             }
@@ -4945,6 +4951,62 @@ mod managed_windows_tests {
         );
         assert!(stale.blocking_recv().unwrap().is_err());
         assert_eq!(worker.writer.len(), writes + 2);
+    }
+
+    #[test]
+    fn shared_active_restart_survives_the_server_voice_end_before_acknowledgement() {
+        const NEXT: &str = "123456789abcdef0123456789abcdef0";
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+        let _observation = crate::client_state::Observation::new(&worker.snapshot);
+        finish_active_shared_recovery(&mut worker);
+        let media_ready = issue_shared_readiness(&mut worker);
+        accept_shared_readiness(&mut worker, media_ready);
+        worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
+        assert_eq!(worker.operation.as_deref(), Some(SHARED_OPERATION));
+
+        let epoch = worker.snapshot.attachment_epoch();
+        let (reply, result) = oneshot::channel();
+        worker.command(Command::RestartConversation(
+            epoch.clone(),
+            SHARED_CONVERSATION.into(),
+            reply,
+        ));
+        let sent = worker.writer.pop_back().unwrap();
+        let request_id = sent.request_id.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&sent.bytes).unwrap()["type"],
+            "conversation_restart"
+        );
+        worker.pending.get_mut(&request_id).unwrap().sent = true;
+
+        worker.receive(shared_status(None, "operation_ended"));
+        assert!(worker.operation.is_none());
+        worker.receive(
+            json!({"type": "conversation_event", "conversation_id": NEXT, "seq": "2",
+            "event": {"type": "restarted", "state": {"operation_id": null, "activity": null}}}),
+        );
+        worker.receive(
+            json!({"type": "conversation_restart_reply", "conversation_id": NEXT,
+            "seq": "2", "request_id": request_id, "result": "ok"}),
+        );
+        assert_eq!(
+            result
+                .blocking_recv()
+                .unwrap()
+                .unwrap()
+                .shared_conversation_id
+                .as_deref(),
+            Some(NEXT)
+        );
+        assert!(worker.pending.is_empty());
+        assert!(worker.retired_requests.is_empty());
+        assert!(worker.snapshot.lock().authorized);
+        assert_eq!(worker.snapshot.attachment_epoch(), epoch);
+        assert!(!worker
+            .writer
+            .iter()
+            .any(|line| line.request_id == Some(request_id)));
     }
 
     #[test]

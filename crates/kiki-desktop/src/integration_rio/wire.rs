@@ -163,8 +163,14 @@ impl Ready {
     }
 
     #[cfg(windows)]
-    pub(super) fn matches_protected_target(&self, address: SocketAddr, profile: &str) -> bool {
-        self.profile.as_deref() == Some(profile)
+    pub(super) fn matches_protected_target(
+        &self,
+        address: SocketAddr,
+        profile: Option<&str>,
+    ) -> bool {
+        self.profile
+            .as_deref()
+            .is_some_and(|actual| profile.is_none_or(|expected| actual == expected))
             && self.address.parse::<SocketAddr>() == Ok(address)
     }
 
