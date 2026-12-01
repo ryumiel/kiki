@@ -1187,13 +1187,7 @@ impl Worker {
                 tokio::time::timeout(Duration::from_secs(1), connecting()).await
             })
             .map_err(|_| "Timed out checking managed Rio".to_string())?
-            .map_err(|error| {
-                #[cfg(target_os = "macos")]
-                if error.kind() == std::io::ErrorKind::NotFound {
-                    return "No managed Rio is running. Choose Run General Rio or connect to a configured Rio Host.".to_string();
-                }
-                format!("Cannot verify managed Rio: {error}")
-            })?;
+            .map_err(|error| format!("Cannot verify managed Rio: {error}"))?;
             let socket = socket.into_std().map_err(|error| error.to_string())?;
             return self.pin_managed_socket(socket, instance);
         }
