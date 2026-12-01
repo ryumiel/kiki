@@ -315,7 +315,7 @@ async fn launch_at(binary: &Path, listen: &str) -> io::Result<()> {
 }
 
 async fn exercise_original(binary: &Path, listen: &str, instance: &str) -> io::Result<StopPreview> {
-    let reused = start_service(&MenuControl::default()).await?;
+    let reused = start_service(&MenuControl::default(), |_| None).await?;
     if reused.instance != instance {
         return Err(io::Error::other(
             "Integration did not reuse the fixture instance",

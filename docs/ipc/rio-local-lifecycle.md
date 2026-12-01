@@ -96,13 +96,20 @@ selector. Desktop clients limited to unpaired loopback reject protected
 profiles at launch and attachment. The CLI controls all supported protected
 profiles through the same-user management channel.
 
-On Windows, Integration can start or reuse a protected Rio when launched with
-`--protected-rio tls+v3://127.0.0.1:7202 --local-rio-profile home-rio`. Use the
-protected listener's fixed loopback address and host profile. Selecting **Start
-or reuse local Rio** reuses the ready instance if its profile and bound address
-match. If Rio is absent, the action starts the deterministic provider. The
-existing provider stays selected when reusing an instance. Integration connects
-with its saved installation pairing and checks the server identity as usual.
+On Windows, launch Integration with the protected listener's fixed loopback
+address and host profile. For a new Rio, choose an unused port such as the one in
+this PowerShell example. Core uses `7202` for its audio WebSocket by default.
+
+```powershell
+$rioPort = 17202
+.\kiki-integration.exe --protected-rio "tls+v3://127.0.0.1:$rioPort" --local-rio-profile home-rio
+```
+
+Selecting **Start or reuse local Rio** reuses the ready instance if its profile
+and bound address match. If Rio is absent, the action starts the deterministic
+provider. The existing provider stays selected when reusing an instance.
+Integration connects with its saved installation pairing and checks the server
+identity as usual.
 **Stop local Rio** can also be used with a protected loopback selection that
 omits the Start profile. The service must report the selected bound address.
 When a profile was supplied, it must also match the ready service.

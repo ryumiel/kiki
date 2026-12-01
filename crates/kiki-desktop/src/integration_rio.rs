@@ -5,9 +5,11 @@ mod tcp_owner;
 pub(super) mod wire;
 
 use crate::integration_protected_rio::LaunchTarget;
+use kiki_runtime::supervisor::{LocalRioPortConflict, ProcessManager};
 use native::Connection;
 use std::{
     io,
+    net::SocketAddr,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -122,7 +124,17 @@ pub(super) fn dispatch(app: &AppHandle, id: &str) {
     tauri::async_runtime::spawn(async move {
         let _action = action;
         let result = if start {
-            start_service(&control).await.map(|ready| {
+            start_service(&control, |address| {
+                let wiring = app
+                    .try_state::<crate::DesktopRuntime>()
+                    .and_then(|runtime| runtime.application.wiring());
+                ProcessManager::local_rio_port_conflict(
+                    wiring.as_ref().map(|wiring| wiring.process_manager.as_ref()),
+                    address,
+                )
+            })
+            .await
+            .map(|ready| {
                 Some(format!(
                     "Local Rio is ready.\n\nInstance: {}\nAddress: {}",
                     ready.instance, ready.address
@@ -145,7 +157,10 @@ pub(super) fn dispatch(app: &AppHandle, id: &str) {
     });
 }
 
-async fn start_service(control: &MenuControl) -> io::Result<wire::Ready> {
+async fn start_service(
+    control: &MenuControl,
+    port_conflict: impl FnOnce(SocketAddr) -> Option<LocalRioPortConflict>,
+) -> io::Result<wire::Ready> {
     let target = control.0.target.as_ref();
     let protected = target.map(local_target).transpose()?;
     match connect().await {
@@ -172,18 +187,38 @@ async fn start_service(control: &MenuControl) -> io::Result<wire::Ready> {
     if let Some((address, profile)) = protected {
         command.args(["-pairing-profile", profile, "-listen", &address.to_string()]);
     }
-    let started = launch(command).await;
-    if protected.is_none() {
-        started?;
-    } else if let Err(error) = started {
+    if let Err(error) = launch(command).await {
+        let Some((address, _)) = protected else {
+            return Err(error);
+        };
         // A concurrently started protected instance may have selected a
         // different provider. Reuse it only after checking its actual status.
         return match ready_service(protected).await {
             Ok(ready) => Ok(ready),
-            Err(_) => Err(error),
+            Err(_) => Err(describe_start_failure(error, address, port_conflict(address))),
         };
     }
     ready_service(protected).await
+}
+
+fn describe_start_failure(
+    error: io::Error,
+    address: SocketAddr,
+    conflict: Option<LocalRioPortConflict>,
+) -> io::Error {
+    let cause = match conflict {
+        Some(LocalRioPortConflict::CoreAudio) => "Integration's Core audio WebSocket",
+        Some(LocalRioPortConflict::AddressInUse) => "another local listener",
+        None => return error,
+    };
+    io::Error::new(
+        io::ErrorKind::AddrInUse,
+        format!(
+            "Local Rio could not start at {address}. The address is already used by {cause}. \
+             Choose an unused port in --protected-rio, quit and reopen Integration with that \
+             address, then retry Start."
+        ),
+    )
 }
 
 async fn ready_service(protected: Option<(std::net::SocketAddr, &str)>) -> io::Result<wire::Ready> {
