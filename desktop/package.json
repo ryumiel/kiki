@@ -9,6 +9,7 @@
     "test:settings-preview:browser": "playwright test --config e2e/settings-preview.config.ts",
     "build": "tsc && vite build",
     "build:bundle": "vite build",
+    "bundle:macos": "node ../scripts/bundle-desktop-macos.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "test": "vitest run",
