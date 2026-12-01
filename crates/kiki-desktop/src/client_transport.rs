@@ -773,7 +773,10 @@ impl Worker {
     fn run(&mut self) -> bool {
         while !self.stopped.load(Ordering::Acquire) {
             #[cfg(target_os = "ios")]
-            if self.media.as_ref().is_some_and(DeviceMedia::retired) || self.foreground_retired() {
+            if self.foreground_retired()
+                || (self.media.as_ref().is_some_and(DeviceMedia::retired)
+                    && !self.discard_unadmitted_shared_media())
+            {
                 self.retire_ios_media();
                 break;
             }
@@ -832,6 +835,14 @@ impl Worker {
             && !self
                 .foreground
                 .is_some_and(crate::ios_rio_profile::ForegroundActivity::is_current)
+    }
+
+    fn discard_unadmitted_shared_media(&mut self) -> bool {
+        if !self.shared_stream || self.shared_media_admitted {
+            return false;
+        }
+        self.media = None;
+        true
     }
 
     #[cfg(any(target_os = "ios", all(test, target_os = "macos")))]
@@ -2443,6 +2454,10 @@ impl Worker {
             _ => false,
         };
         let result = value["result"].as_str().unwrap_or_default();
+        let shared_stale_end = self.shared_stream
+            && pending.kind == "end"
+            && result == "stale"
+            && value["reason"] == "operation_stale";
         let operation = value["operation_id"].as_str().map(str::to_owned);
         if pending.kind == "media_ready" && self.readiness_request != Some(id) {
             return;
@@ -2510,15 +2525,14 @@ impl Worker {
             let accepted = result == "ok" && pending.requested_ready == Some(true);
             self.shared_media_admitted |= self.shared_stream && accepted;
             self.ready_sent = accepted && self.media.as_ref().is_some_and(DeviceMedia::is_ready);
-            if self.shared_stream && !self.shared_media_admitted && result != "ok" {
-                // An observer's rejected preparation cannot own the device or
-                // retire the shared connection when its audio route changes.
-                self.media = None;
-            }
             if result != "ok" {
+                self.discard_unadmitted_shared_media();
                 update_snapshot(&self.snapshot, |s| {
                     s.recovery = "Rio rejected media readiness".into()
                 });
+            } else if self.shared_stream && accepted && self.media.is_none() {
+                // The device retired while its readiness reply was in flight.
+                self.revoke_readiness();
             } else if self.ready_sent {
                 update_snapshot(&self.snapshot, |snapshot| {
                     snapshot.input_ready = true;
@@ -2661,12 +2675,14 @@ impl Worker {
             self.v3.recover_end = None;
             self.end_in_flight = false;
             self.end_completed = false;
-            if self.shared_stream && result == "stale" && value["reason"] == "operation_stale" {
+            if shared_stale_end {
                 self.end_fenced = false;
             }
         }
         if pending.kind == "end" {
-            let confirmed = result == "ok";
+            // Rio has already retired the targeted operation on a stale End.
+            // The owned cleanup still retains a local physical failure.
+            let confirmed = result == "ok" || shared_stale_end;
             self.retire_owned(OwnedEffectKind::Start, confirmed);
             self.retire_owned(OwnedEffectKind::Press, confirmed);
         }
@@ -4368,35 +4384,59 @@ mod managed_windows_tests {
     #[test]
     fn shared_observer_releases_rejected_media_and_keeps_settings() {
         let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for route_retires_before_reply in [false, true] {
+            let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+            let _observation = crate::client_state::Observation::new(&worker.snapshot);
+            finish_active_shared_recovery(&mut worker);
+            let id = issue_shared_readiness(&mut worker);
+            if route_retires_before_reply {
+                assert!(worker.discard_unadmitted_shared_media());
+                assert!(worker.snapshot.lock().authorized);
+                assert_eq!(worker.readiness_request, Some(id));
+            }
+            worker.receive(json!({
+                "type": "reply", "request_id": id, "operation_id": SHARED_OPERATION,
+                "result": "not_ready", "reason": "media_not_ready"
+            }));
+            assert!(worker.media.is_none());
+            assert!(worker.snapshot.lock().operation_active);
+            assert!(worker.snapshot.lock().authorized);
+            let epoch = worker.snapshot.attachment_epoch();
+            let (reply, mut result) = oneshot::channel();
+            worker.command(Command::ConfirmationSetting(
+                epoch,
+                ConfirmationOperation::Get,
+                reply,
+            ));
+            let request = worker
+                .pending
+                .iter()
+                .find(|(_, item)| item.kind == CONFIRMATION_GET)
+                .map(|(id, _)| *id)
+                .unwrap();
+            worker.receive(json!({
+                "type": "command_confirmation_default_reply", "request_id": request,
+                "result": "ok", "value": false
+            }));
+            assert!(!result.try_recv().unwrap().unwrap());
+        }
+    }
+
+    #[test]
+    fn shared_admission_revokes_readiness_if_the_prepared_device_retired() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
-        let _observation = crate::client_state::Observation::new(&worker.snapshot);
         finish_active_shared_recovery(&mut worker);
         let id = issue_shared_readiness(&mut worker);
-        worker.receive(json!({
-            "type": "reply", "request_id": id, "operation_id": SHARED_OPERATION,
-            "result": "not_ready", "reason": "media_not_ready"
-        }));
-        assert!(worker.media.is_none());
-        assert!(worker.snapshot.lock().operation_active);
+        assert!(worker.discard_unadmitted_shared_media());
+        accept_shared_readiness(&mut worker, id);
+        worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
         assert!(worker.snapshot.lock().authorized);
-        let epoch = worker.snapshot.attachment_epoch();
-        let (reply, mut result) = oneshot::channel();
-        worker.command(Command::ConfirmationSetting(
-            epoch,
-            ConfirmationOperation::Get,
-            reply,
-        ));
-        let request = worker
-            .pending
-            .iter()
-            .find(|(_, item)| item.kind == "command_confirmation_default_get")
-            .map(|(id, _)| *id)
-            .unwrap();
-        worker.receive(json!({
-            "type": "command_confirmation_default_reply", "request_id": request,
-            "result": "ok", "value": false
-        }));
-        assert!(!result.try_recv().unwrap().unwrap());
+        assert!(worker.shared_media_admitted && !worker.ready_sent);
+        assert!(worker.operation.is_none());
+        assert!(!worker.discard_unadmitted_shared_media());
+        let revoke = worker.readiness_request.unwrap();
+        assert_eq!(worker.pending[&revoke].requested_ready, Some(false));
     }
 
     #[test]
@@ -4439,11 +4479,31 @@ mod managed_windows_tests {
     #[test]
     fn shared_stale_end_after_restart_allows_a_new_start() {
         let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
-        let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
-        finish_active_shared_recovery(&mut worker);
-        let id = issue_shared_readiness(&mut worker);
-        accept_shared_readiness(&mut worker, id);
-        worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
+        let mut worker = shared_settings_fixture(None);
+        worker.receive(json!({
+            "type": "conversation_snapshot", "conversation_id": SHARED_CONVERSATION, "seq": "1",
+            "state": {"operation_id": null, "activity": null}, "history_truncated": false
+        }));
+        worker.receive(json!({
+            "type": "conversation_ready", "conversation_id": SHARED_CONVERSATION, "seq": "1"
+        }));
+        let readiness = issue_shared_readiness(&mut worker);
+        worker.receive(json!({
+            "type": "reply", "request_id": readiness, "operation_id": null,
+            "result": "ok", "reason": "media_updated"
+        }));
+        worker.receive(shared_status(None, "media_updated"));
+        let (start, start_result) = begin_shared_owned_start(&mut worker);
+        worker.receive(json!({
+            "type": "reply", "request_id": start, "operation_id": SHARED_OPERATION,
+            "result": "ok", "reason": "operation_started"
+        }));
+        worker.process_owned_cleanup();
+        assert!(start_result.blocking_recv().unwrap().is_ok());
+        worker.receive(json!({
+            "type": "conversation_event", "conversation_id": SHARED_CONVERSATION, "seq": "2",
+            "event": {"type": "state", "state": {"operation_id": SHARED_OPERATION, "activity": null}}
+        }));
         let (reply, result) = oneshot::channel();
         worker.command(Command::End(Some(reply)));
         let end = worker
@@ -4454,7 +4514,7 @@ mod managed_windows_tests {
             .unwrap();
         worker.receive(json!({
             "type": "conversation_event", "conversation_id": "00112233445566778899aabbccddeeff",
-            "seq": "2", "event": {"type": "restarted", "state": {"operation_id": null, "activity": null}}
+            "seq": "3", "event": {"type": "restarted", "state": {"operation_id": null, "activity": null}}
         }));
         worker.receive(json!({
             "type": "reply", "request_id": end, "operation_id": null,
@@ -4463,9 +4523,30 @@ mod managed_windows_tests {
         assert!(result.blocking_recv().unwrap().is_err());
         assert!(!worker.snapshot.lock().operation_active);
         assert!(!worker.end_fenced);
-        let (reply, _result) = oneshot::channel();
-        worker.command(Command::Start(reply));
-        assert!(worker.pending.values().any(|item| item.kind == "start"));
+        let (next_start, next_result) = begin_shared_owned_start(&mut worker);
+        worker.receive(json!({
+            "type": "reply", "request_id": next_start, "operation_id": "102132435465768798a9bacbdcedfe0f",
+            "result": "ok", "reason": "operation_started"
+        }));
+        worker.process_owned_cleanup();
+        assert!(next_result.blocking_recv().unwrap().is_ok());
+    }
+
+    fn begin_shared_owned_start(
+        worker: &mut Worker,
+    ) -> (i32, oneshot::Receiver<Result<(), DesktopCommandError>>) {
+        let (reserve, token) = oneshot::channel();
+        worker.command(Command::OwnedReserve(OwnedEffectKind::Start, reserve));
+        let token = token.blocking_recv().unwrap().unwrap();
+        let (start, result) = oneshot::channel();
+        worker.command(Command::OwnedBegin(token, start));
+        let request = worker
+            .pending
+            .iter()
+            .find(|(_, item)| item.kind == "start")
+            .map(|(id, _)| *id)
+            .unwrap();
+        (request, result)
     }
 
     #[tokio::test]
