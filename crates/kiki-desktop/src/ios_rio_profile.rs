@@ -111,7 +111,8 @@ pub(super) fn connect(
         &saved.active
     };
     let pairing = pairing.as_ref().ok_or(PairingError::Storage)?;
-    let connected = protected_rio::reconnect(address, pairing, load_or_create_device_id(&account)?);
+    let connected =
+        protected_rio::reconnect(address, pairing, || load_or_create_device_id(&account));
     if recovering && matches!(connected, Err(PairingError::CredentialRejected)) {
         saved.staged = None;
         save(&account, &saved, true)?;
@@ -142,15 +143,20 @@ pub(super) fn enroll(folder: &Path, address: SocketAddr, code: &str) -> Result<(
     if !unsafe { kiki_rio_exclude_marker_from_backup(marker.as_ptr()) } {
         return Err(PairingError::Storage);
     }
-    let device_id = load_or_create_device_id(&account)?;
     let existing = load(&account)?;
     let mut replace = existing.is_some();
     let mut saved = existing.unwrap_or_default();
-    saved.pair_explicitly(address, &invitation, "iPhone", device_id, |profile| {
-        save(&account, profile, replace)?;
-        replace = true;
-        Ok(())
-    })?;
+    saved.pair_explicitly(
+        address,
+        &invitation,
+        "iPhone",
+        || load_or_create_device_id(&account),
+        |profile| {
+            save(&account, profile, replace)?;
+            replace = true;
+            Ok(())
+        },
+    )?;
     remember_address(folder, address)
 }
 

@@ -135,7 +135,7 @@ impl SavedPairings {
         address: SocketAddr,
         invitation: &Invitation,
         device: &str,
-        device_id: [u8; 16],
+        load_device_id: impl Fn() -> Result<[u8; 16], PairingError>,
         persist: impl FnMut(&Self) -> Result<(), PairingError>,
     ) -> Result<(), PairingError> {
         self.pair_for_app(
@@ -143,7 +143,7 @@ impl SavedPairings {
             invitation,
             device,
             "Kiki Frontend",
-            device_id,
+            load_device_id,
             persist,
         )
     }
@@ -154,7 +154,7 @@ impl SavedPairings {
         invitation: &Invitation,
         device: &str,
         app: &'static str,
-        device_id: [u8; 16],
+        load_device_id: impl Fn() -> Result<[u8; 16], PairingError>,
         mut persist: impl FnMut(&Self) -> Result<(), PairingError>,
     ) -> Result<(), PairingError> {
         if let Some(staged) = self
@@ -162,7 +162,7 @@ impl SavedPairings {
             .as_ref()
             .filter(|staged| staged.pin == invitation.pin)
         {
-            match reconnect(address, staged, device_id) {
+            match reconnect(address, staged, &load_device_id) {
                 Ok(stream) => {
                     drop(stream);
                     let mut confirmed = self.staged.take().ok_or(PairingError::Storage)?;
@@ -181,7 +181,7 @@ impl SavedPairings {
             .as_ref()
             .filter(|active| active.pin == invitation.pin)
         {
-            match reconnect(address, active, device_id) {
+            match reconnect(address, active, &load_device_id) {
                 Ok(stream) => {
                     drop(stream);
                     self.reselect_active(address.to_string());
@@ -205,7 +205,7 @@ impl SavedPairings {
             invitation,
             device,
             app,
-            device_id,
+            load_device_id,
             || persist(self),
         );
         match result {
@@ -253,9 +253,10 @@ struct Response {
 pub(super) fn reconnect(
     address: SocketAddr,
     pairing: &InstallationPairing,
-    device_id: [u8; 16],
+    load_device_id: impl FnOnce() -> Result<[u8; 16], PairingError>,
 ) -> Result<AuthenticatedStream, PairingError> {
     let mut stream = connect_pinned(address, pairing.pin, true)?;
+    let device_id = negotiated_device_id(&stream, load_device_id)?;
     exchange(&mut stream, Exchange::Reconnect, pairing, device_id, None)?;
     let socket = &mut stream.get_mut().sock;
     socket.deadline = None;
@@ -280,10 +281,11 @@ pub(super) fn enroll(
     invitation: &Invitation,
     device: &str,
     app: &'static str,
-    device_id: [u8; 16],
+    load_device_id: impl FnOnce() -> Result<[u8; 16], PairingError>,
     stage: impl FnOnce() -> Result<(), PairingError>,
 ) -> Result<(), PairingError> {
     let mut stream = connect_pinned(address, invitation.pin, false)?;
+    let device_id = negotiated_device_id(&stream, load_device_id)?;
     stage()?;
     exchange(
         &mut stream,
@@ -292,6 +294,19 @@ pub(super) fn enroll(
         device_id,
         Some((invitation, device, app)),
     )
+}
+
+fn negotiated_device_id(
+    stream: &PairStream,
+    load: impl FnOnce() -> Result<[u8; 16], PairingError>,
+) -> Result<Option<[u8; 16]>, PairingError> {
+    // Older Rio versions need only the saved installation credential.
+    matches!(
+        stream.get_ref().conn.alpn_protocol(),
+        Some(DEVICE_ALPN | DEVICE_SHARED_ALPN)
+    )
+    .then(load)
+    .transpose()
 }
 
 #[derive(Serialize)]
@@ -318,22 +333,18 @@ fn exchange(
     stream: &mut PairStream,
     operation: Exchange,
     pairing: &InstallationPairing,
-    device_id: [u8; 16],
+    device_id: Option<[u8; 16]>,
     enrollment: Option<(&Invitation, &str, &'static str)>,
 ) -> Result<(), PairingError> {
     let installation = Zeroizing::new(URL_SAFE_NO_PAD.encode(pairing.installation));
     let credential = Zeroizing::new(URL_SAFE_NO_PAD.encode(pairing.credential));
     let secret =
         enrollment.map(|(invite, _, _)| Zeroizing::new(URL_SAFE_NO_PAD.encode(invite.secret)));
-    let device_aware = matches!(
-        stream.get_ref().conn.alpn_protocol(),
-        Some(DEVICE_ALPN | DEVICE_SHARED_ALPN)
-    );
     let request = Request {
         exchange: operation,
         installation: &installation,
         credential: &credential,
-        deviceid: device_aware.then(|| URL_SAFE_NO_PAD.encode(device_id)),
+        deviceid: device_id.map(|id| URL_SAFE_NO_PAD.encode(id)),
         enrollment: enrollment
             .zip(secret.as_deref())
             .map(|((invite, device, app), secret)| Enrollment {
@@ -358,7 +369,7 @@ fn exchange(
         .take(FRAME_LIMIT as u64)
         .read_until(b'\n', &mut line)
         .map_err(|_| PairingError::Unavailable)?;
-    parse_response(&line, operation, device_aware)
+    parse_response(&line, operation, device_id.is_some())
 }
 
 fn parse_response(
@@ -712,6 +723,10 @@ mod tests {
         }
     }
 
+    fn unavailable_device_id() -> Result<[u8; 16], PairingError> {
+        Err(PairingError::Storage)
+    }
+
     fn pairing_script(
         config: Arc<ServerConfig>,
         replies: &[(&'static str, &'static str)],
@@ -768,7 +783,7 @@ mod tests {
         let shared = peer(Arc::new(shared_config), Some("reconnect"));
         assert_ne!(legacy.0, shared.0);
         for ((address, join), expected_shared) in [(legacy, false), (shared, true)] {
-            let mut stream = reconnect(address, &profile, [5; 16]).unwrap();
+            let mut stream = reconnect(address, &profile, unavailable_device_id).unwrap();
             assert_eq!(stream.shared_conversation(), expected_shared);
             stream
                 .write_all(b"{\"type\":\"hello\",\"version\":3,\"request_id\":1}\n")
@@ -810,14 +825,14 @@ mod tests {
         let mut known_host = pairing([0; 32]);
         known_host.address = address.to_string();
         assert!(matches!(
-            reconnect(address, &known_host, [5; 16]),
+            reconnect(address, &known_host, unavailable_device_id),
             Err(PairingError::IdentityChanged)
         ));
         join.join().unwrap();
         Arc::get_mut(&mut config).unwrap().alpn_protocols.clear();
         let (address, join) = peer(config, None);
         assert!(matches!(
-            reconnect(address, &pairing(pin), [5; 16]),
+            reconnect(address, &pairing(pin), unavailable_device_id),
             Err(PairingError::Unavailable)
         ));
         join.join().unwrap();
@@ -840,7 +855,7 @@ mod tests {
                 &invite,
                 "iPhone",
                 "Kiki Frontend",
-                [5; 16],
+                unavailable_device_id,
                 || Err(PairingError::Storage)
             ),
             Err(PairingError::Storage)
@@ -853,7 +868,7 @@ mod tests {
             &invite,
             "iPhone",
             "Kiki Frontend",
-            [5; 16],
+            unavailable_device_id,
             || Ok(()),
         )
         .unwrap();
@@ -888,7 +903,7 @@ mod tests {
             vec![DEVICE_SHARED_ALPN.to_vec(), ALPN.to_vec()];
         let (address, server) = pairing_script(config, &[("reconnect", "reenrollment_required")]);
         assert!(matches!(
-            reconnect(address, &pairing(pin), [5; 16]),
+            reconnect(address, &pairing(pin), || Ok([5; 16])),
             Err(PairingError::ReenrollmentRequired)
         ));
         let requests = server.join().unwrap();
@@ -920,14 +935,20 @@ mod tests {
             secret: [3; 16],
         };
         saved
-            .pair_explicitly(address, &invitation, "iPhone", [5; 16], |current| {
-                if !staged {
-                    assert!(current.staged.is_some());
-                    assert_eq!(current.active.as_ref().unwrap().installation, old_id);
-                    staged = true;
-                }
-                Ok(())
-            })
+            .pair_explicitly(
+                address,
+                &invitation,
+                "iPhone",
+                || Ok([5; 16]),
+                |current| {
+                    if !staged {
+                        assert!(current.staged.is_some());
+                        assert_eq!(current.active.as_ref().unwrap().installation, old_id);
+                        staged = true;
+                    }
+                    Ok(())
+                },
+            )
             .unwrap();
         let requests = server.join().unwrap();
         assert_eq!(requests[0]["deviceid"], URL_SAFE_NO_PAD.encode([5; 16]));
@@ -936,6 +957,43 @@ mod tests {
         assert_ne!(requests[1]["credential"], requests[0]["credential"]);
         assert!(saved.staged.is_none());
         assert_ne!(saved.active.unwrap().installation, old_id);
+    }
+
+    #[test]
+    fn device_aware_storage_failure_sends_no_pairing_frame_and_persists_nothing() {
+        let (mut config, pin) = fixture();
+        Arc::get_mut(&mut config).unwrap().alpn_protocols = vec![
+            DEVICE_SHARED_ALPN.to_vec(),
+            DEVICE_ALPN.to_vec(),
+            ALPN.to_vec(),
+        ];
+        let installation = pairing(pin);
+        let (address, join) = peer(config.clone(), None);
+        assert!(matches!(
+            reconnect(address, &installation, unavailable_device_id),
+            Err(PairingError::Storage)
+        ));
+        join.join().unwrap();
+
+        let (address, join) = peer(config, None);
+        let invitation = Invitation {
+            pin,
+            sequence: 1,
+            secret: [3; 16],
+        };
+        assert_eq!(
+            enroll(
+                address,
+                &installation,
+                &invitation,
+                "iPhone",
+                "Kiki Frontend",
+                unavailable_device_id,
+                || panic!("failed routing storage must not stage a new credential"),
+            ),
+            Err(PairingError::Storage)
+        );
+        join.join().unwrap();
     }
 
     #[test]
@@ -1006,13 +1064,19 @@ mod tests {
                 "ordinary Connect must still select the active pin"
             );
             let mut writes = Vec::new();
-            let result = saved.pair_explicitly(address, &invite, "iPhone", [5; 16], |profile| {
-                writes.push((
-                    profile.active.as_ref().unwrap().pin,
-                    profile.staged.as_ref().map(|stage| stage.pin),
-                ));
-                Ok(())
-            });
+            let result = saved.pair_explicitly(
+                address,
+                &invite,
+                "iPhone",
+                || Ok([5; 16]),
+                |profile| {
+                    writes.push((
+                        profile.active.as_ref().unwrap().pin,
+                        profile.staged.as_ref().map(|stage| stage.pin),
+                    ));
+                    Ok(())
+                },
+            );
             assert_eq!(result, expected_result);
             let requests = peer.join().unwrap();
             assert_eq!(requests[0]["installation"], URL_SAFE_NO_PAD.encode([1; 16]));
@@ -1065,9 +1129,13 @@ mod tests {
             staged: Some(pairing(pin)),
         };
         assert_eq!(
-            saved.pair_explicitly(address, &invite, "iPhone", [5; 16], |_| panic!(
-                "pin mismatch must preserve the profile"
-            )),
+            saved.pair_explicitly(
+                address,
+                &invite,
+                "iPhone",
+                || Ok([5; 16]),
+                |_| panic!("pin mismatch must preserve the profile")
+            ),
             Err(PairingError::IdentityChanged)
         );
         assert!(peer.join().unwrap().is_none());

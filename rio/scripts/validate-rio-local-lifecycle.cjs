@@ -153,6 +153,26 @@ function validateRioLocalLifecycleContract(ajv) {
   assert.ok(request(enroll) && request(reconnect));
   assert.ok(result({ type: "reconnect", status: "ok" }));
   assert.ok(!request({ ...reconnect, secret: enroll.secret }));
+
+  const deviceid = Buffer.alloc(16, 4).toString("base64url");
+  const deviceEnroll = ajv.getSchema(`${pairing.$id}#/$defs/device-enroll`);
+  const deviceReconnect = ajv.getSchema(
+    `${pairing.$id}#/$defs/device-reconnect`,
+  );
+  for (const [legacy, validateDevice] of [
+    [enroll, deviceEnroll],
+    [reconnect, deviceReconnect],
+  ]) {
+    const deviceAware = { ...legacy, deviceid };
+    assert.ok(request(deviceAware) && validateDevice(deviceAware));
+    assert.ok(!validateDevice(legacy));
+    assert.ok(!request({ ...deviceAware, deviceid: `${deviceid}=` }));
+    assert.ok(
+      !request({ ...deviceAware, deviceid: `${deviceid.slice(0, -1)}B` }),
+    );
+  }
+  assert.ok(result({ type: "reconnect", status: "reenrollment_required" }));
+  assert.ok(!result({ type: "enroll", status: "reenrollment_required" }));
 }
 
 module.exports = { validateRioLocalLifecycleContract };

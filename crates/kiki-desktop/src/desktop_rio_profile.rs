@@ -121,7 +121,7 @@ fn connect(
     let connected = protected_rio::reconnect(
         address,
         pairing.as_ref().ok_or(PairingError::Storage)?,
-        device_identity::load_or_create()?,
+        device_identity::load_or_create,
     );
     if recovering && matches!(connected, Err(PairingError::CredentialRejected)) {
         saved.staged = None;
@@ -175,7 +175,6 @@ pub(super) async fn desktop_pair_protected_rio(
     tauri::async_runtime::spawn_blocking(move || {
         let _access = PROFILE_ACCESS.lock();
         let invitation = Invitation::decode(&code)?;
-        let device_id = device_identity::load_or_create()?;
         let profile = Profile::open(&folder, role, true)?;
         let old = profile.load()?;
         let mut replace = old.is_some();
@@ -186,7 +185,7 @@ pub(super) async fn desktop_pair_protected_rio(
             &invitation,
             &device,
             profile.app.label(),
-            device_id,
+            device_identity::load_or_create,
             |value| {
                 profile.save(value, replace)?;
                 replace = true;
