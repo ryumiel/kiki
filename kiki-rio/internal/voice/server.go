@@ -197,7 +197,6 @@ type voiceAttachment struct {
 	managedAdmitted        bool
 	managedAdmit           func(func() error) error
 	mediaOwner             bool
-	shared                 bool
 	restartedOperation     string
 	managedHello           chan struct{}
 	timedOutInstructor     *playbackReceipt
@@ -999,7 +998,7 @@ func (s *voiceService) attach(conn net.Conn) {
 	}
 	p := &voiceAttachment{
 		conn: conn, out: make(chan deliveryItem, deliveryQueueSize), epoch: &deliveryEpoch{},
-		shared: shared, mediaOwner: mediaOwner,
+		mediaOwner: mediaOwner,
 	}
 	if lifecycle := s.config.lifecycle; lifecycle != nil {
 		p.managedAdmit = lifecycle.Observe
@@ -1012,6 +1011,7 @@ func (s *voiceService) attach(conn net.Conn) {
 	}
 	p.attachment = &attachment{
 		session:    &s.state,
+		shared:     shared,
 		dcs:        s.config.dcs,
 		dcsActions: s.config.dcs != nil && s.config.authorizeDCSActions != nil && s.config.authorizeDCSActions(conn),
 		coreStatus: s.dcsHealth,
@@ -2222,7 +2222,6 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	if !pilot.origin.shared {
 		if err := pilot.origin.enqueue(deliveryItem{message: m, epoch: pilot.epoch, turn: pilot.delivery}); err != nil {
 			s.detach(pilot.origin)
-			return
 		}
 	}
 	s.publishSharedRecord(m)
@@ -2763,13 +2762,11 @@ func (s *voiceService) onProvider(f providerFact) {
 		}
 		if err := p.enqueue(completion); err != nil {
 			s.detach(p)
-		} else {
-			if transcript != nil {
-				s.publishSharedRecord(transcript)
-			}
-			if observe := s.config.observeOutputCompletion; observe != nil {
-				observe(p.delivery)
-			}
+		} else if observe := s.config.observeOutputCompletion; observe != nil {
+			observe(p.delivery)
+		}
+		if transcript != nil {
+			s.publishSharedRecord(transcript)
 		}
 		if g.dcsPendingCall == nil {
 			s.finishGeneration()

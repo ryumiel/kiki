@@ -154,7 +154,8 @@ func (s *voiceService) restartShared(requester *voiceAttachment, c command) erro
 	if c.data["conversation_id"] == shared.id {
 		// Fence the old operation before publishing the new identity. Media
 		// readiness and the selected attachment belong to the connection.
-		if p := s.current; p != nil && s.operation != nil {
+		op := s.operation
+		if p := s.current; p != nil && op != nil {
 			p.restartedOperation = s.state.id
 			if err := s.revoke(p, true); err != nil {
 				s.detach(p)
@@ -163,7 +164,9 @@ func (s *voiceService) restartShared(requester *voiceAttachment, c command) erro
 			}
 		}
 		s.end()
-		if p := s.current; p != nil && p.hello {
+		if op != nil && op.provider == nil {
+			s.setupStatus(op, s.current, "not_ready", "operation_ended")
+		} else if p := s.current; p != nil && p.hello {
 			if err := p.status("operation_ended"); err != nil {
 				s.detach(p)
 			}

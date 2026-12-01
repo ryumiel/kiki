@@ -7,23 +7,32 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-type sharedFixtureListener struct{ net.Listener }
+type sharedFixtureListener struct {
+	net.Listener
+	legacyFirst bool
+}
 
-func (l sharedFixtureListener) Accept() (net.Conn, error) {
+func (l *sharedFixtureListener) Accept() (net.Conn, error) {
 	conn, err := l.Listener.Accept()
 	if err != nil {
 		return nil, err
 	}
-	return sharedFixtureConn{conn}, nil
+	peer := sharedFixtureConn{Conn: conn, legacy: l.legacyFirst}
+	l.legacyFirst = false
+	return peer, nil
 }
 
-type sharedFixtureConn struct{ net.Conn }
+type sharedFixtureConn struct {
+	net.Conn
+	legacy bool
+}
 
-func (sharedFixtureConn) SharedConversation() bool     { return true }
+func (p sharedFixtureConn) SharedConversation() bool   { return !p.legacy }
 func (sharedFixtureConn) ClaimPairingAttachment() bool { return true }
 func (sharedFixtureConn) PairingRevoked() bool         { return false }
 func (sharedFixtureConn) PairingAttachmentRetired()    {}
@@ -73,7 +82,7 @@ func restartRequest(id int, snapshot object) object {
 
 func TestSharedConversationRecoveryAndRestart(t *testing.T) {
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
-		return sharedFixtureListener{ln}
+		return &sharedFixtureListener{Listener: ln}
 	}, nil, func(*serviceConfig) {})
 
 	primary, initial := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
@@ -227,8 +236,8 @@ func TestSharedRecoveryQueueCrossesRestartBeforeLateOutcomes(t *testing.T) {
 	if err := client.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	observer := &voiceAttachment{conn: server, shared: true, out: make(chan deliveryItem, 4)}
-	observer.attachment = &attachment{hello: true, send: func(m object) error {
+	observer := &voiceAttachment{conn: server, out: make(chan deliveryItem, 4)}
+	observer.attachment = &attachment{hello: true, shared: true, send: func(m object) error {
 		return observer.enqueue(deliveryItem{message: m})
 	}}
 	s.peers[observer] = struct{}{}
@@ -277,15 +286,15 @@ func TestSharedRestartRetiresActiveDrill(t *testing.T) {
 	old := s.shared.id
 	s.shared.state = sharedState{operation: s.state.id, activity: "training"}
 
-	p := &voiceAttachment{shared: true, epoch: &deliveryEpoch{}, out: make(chan deliveryItem, 8)}
-	p.attachment = &attachment{session: &s.state, hello: true, ready: true, send: func(m object) error {
+	p := &voiceAttachment{epoch: &deliveryEpoch{}, out: make(chan deliveryItem, 8)}
+	p.attachment = &attachment{session: &s.state, hello: true, ready: true, shared: true, send: func(m object) error {
 		return p.enqueue(deliveryItem{message: m})
 	}}
 	s.peers[p] = struct{}{}
 	s.current = p
 	opCtx, cancelOperation := context.WithCancel(ctx)
 	defer cancelOperation()
-	s.operation = &voiceOperation{ctx: opCtx, cancel: cancelOperation, role: role, state: s.state, sharedID: old}
+	s.operation = &voiceOperation{ctx: opCtx, cancel: cancelOperation, role: role, state: s.state, sharedID: old, provider: &trainingCommitFixtureProvider{}}
 	oldEpoch := p.epoch
 	timerStopped := false
 	s.generation = &generation{origin: p, epoch: oldEpoch, role: true, stop: func() { timerStopped = true }}
@@ -303,5 +312,117 @@ func TestSharedRestartRetiresActiveDrill(t *testing.T) {
 	}
 	if s.current != p || !p.ready || s.shared.id == old || s.shared.state.activity != "" {
 		t.Fatal("restart did not preserve voice selection and clear the activity")
+	}
+}
+
+func TestSharedJoinAndRestartDuringLegacyProviderSetup(t *testing.T) {
+	entered := make(chan struct{})
+	var firstSetup atomic.Bool
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &sharedFixtureListener{Listener: ln, legacyFirst: true}
+	}, nil, func(cfg *serviceConfig) {
+		setup := cfg.setup
+		cfg.setup = func(ctx context.Context, prompts object) (streamingProvider, error) {
+			if firstSetup.CompareAndSwap(false, true) {
+				close(entered)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return setup(ctx, prompts)
+		}
+	})
+
+	media := realPeer(t, f.ln)
+	readyPeer(media, nil)
+	media.send(object{"type": "start", "request_id": 3})
+	waitSignal(t, f.ctx, entered)
+
+	observer, original := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+	if state := original["state"].(object); original["seq"] != "0" || state["operation_id"] != nil {
+		t.Fatalf("unexpected recovery during setup: %v", original)
+	}
+	expectSharedFrame(observer, "conversation_ready", original, "0")
+
+	observer.send(restartRequest(4, original))
+	if reply := media.read("reply"); reply["request_id"] != float64(3) || reply["result"] != "not_ready" ||
+		reply["reason"] != "operation_ended" || reply["operation_id"] != nil {
+		t.Fatalf("restart did not settle the media owner's Start: %v", reply)
+	}
+	media.status(nil, false, false)
+	restarted := observer.read("conversation_event")
+	if restarted["conversation_id"] == original["conversation_id"] || restarted["seq"] != "1" ||
+		restarted["event"].(object)["type"] != "restarted" {
+		t.Fatal(restarted)
+	}
+	if reply := expectSharedFrame(observer, "conversation_restart_reply", restarted, "1"); reply["result"] != "ok" {
+		t.Fatal(reply)
+	}
+
+	media.send(object{"type": "start", "request_id": 5})
+	op := media.reply(5)["operation_id"]
+	if !operation(op) {
+		t.Fatalf("the original media connection could not Start again: %v", op)
+	}
+	media.status(op, false, false)
+	expectSharedEvent(observer, "conversation_event", restarted, "2", "state")
+}
+
+func TestSharedTranscriptSurvivesFullMediaQueue(t *testing.T) {
+	for _, speaker := range []string{"pilot", "rio"} {
+		t.Run(speaker, func(t *testing.T) {
+			server, client := net.Pipe()
+			defer server.Close()
+			defer client.Close()
+			s := &voiceService{
+				config: serviceConfig{mode: "general"}, retiring: make(map[*voiceAttachment]struct{}),
+				peers: make(map[*voiceAttachment]struct{}), state: conversation{id: newConversationID()},
+			}
+			s.shared.open()
+			media := &voiceAttachment{conn: server, epoch: &deliveryEpoch{}, out: make(chan deliveryItem, 1)}
+			media.attachment = &attachment{session: &s.state, hello: true, ready: true}
+			media.out <- deliveryItem{}
+
+			observer := &voiceAttachment{out: make(chan deliveryItem, 2)}
+			observer.attachment = &attachment{hello: true, shared: true, send: func(m object) error {
+				return observer.enqueue(deliveryItem{message: m})
+			}}
+			s.peers[media], s.peers[observer] = struct{}{}, struct{}{}
+			s.current = media
+
+			const text = "final exchange"
+			if speaker == "pilot" {
+				s.pilot = &pilotTurn{origin: media, epoch: media.epoch, item: "pilot-1", delivery: &deliveryEpoch{}}
+				s.receivePilotFinal(providerFact{kind: factPilotFinal, item: "pilot-1", text: text})
+			} else {
+				part := assistantPart{item: "assistant-1"}
+				s.generation = &generation{
+					origin: media, epoch: media.epoch, token: 1, stop: func() {},
+					response: "response-1", part: part, donePart: part,
+				}
+				media.output, media.outputSamples = 1, 16
+				media.delivery = &deliveryState{token: 1, response: "response-1", part: part}
+				s.onProvider(providerFact{kind: factTerminal, response: "response-1", token: 1, part: part, text: text})
+			}
+			if s.current != nil {
+				t.Fatal("media queue overflow did not detach its connection")
+			}
+			select {
+			case item := <-observer.out:
+				event := item.message["event"].(object)
+				if item.message["type"] != "conversation_event" || item.message["seq"] != "1" ||
+					event["type"] != "transcript" || event["speaker"] != speaker || event["text"] != text {
+					t.Fatalf("wrong live transcript: %v", item.message)
+				}
+			default:
+				t.Fatal("observer did not receive the final transcript")
+			}
+			if err := s.subscribeShared(observer); err != nil {
+				t.Fatal(err)
+			}
+			recovery := (<-observer.out).recovery
+			if len(recovery.history) != 1 || recovery.history[0].seq != 1 || recovery.history[0].payload["text"] != text {
+				t.Fatalf("final transcript was not retained once: %+v", recovery)
+			}
+		})
 	}
 }
