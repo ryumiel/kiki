@@ -1177,7 +1177,7 @@ impl Worker {
             #[cfg(all(test, windows))]
             Command::FailGeneralPlayback { native, observed } => {
                 assert!(self.endpoint.is_owned_general());
-                const OP: &str = "0123456789abcdef0123456789abcdef";
+                const OP: &str = "fedcba9876543210fedcba9876543210";
                 let media = self.media.as_mut().unwrap();
                 let result = media.new_operation(OP).and_then(|()| {
                     if native {
