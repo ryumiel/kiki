@@ -31,8 +31,8 @@ func TestSharedCommandConfirmationRequiresMutualFeature(t *testing.T) {
 		{name: "mutual", advertised: []string{"command-confirmation-default/1", "future-feature/7"}, negotiated: true},
 	} {
 		t.Run(trial.name, func(t *testing.T) {
-			p, protocol, err := connectConversationFixture(t, ctx, service.local, pin, credential, conversationProtocol)
-			if err != nil || protocol != conversationProtocol {
+			p, protocol, err := connectConversationFixture(t, ctx, service.local, pin, credential, deviceConversationProtocol)
+			if err != nil || protocol != deviceConversationProtocol {
 				t.Fatalf("connect shared peer: %s, %v", protocol, err)
 			}
 			defer p.conn.Close()
@@ -85,7 +85,7 @@ func TestIncompatibleSharedHelloRepliesBeforeJoin(t *testing.T) {
 	}
 	service, _ := serveConversationFixture(t, ctx, host, voice.Lifecycle{Admit: admit, Observe: admit})
 	for _, version := range []int{2, 4} {
-		p, _, err := connectConversationFixture(t, ctx, service.local, pin, credential, conversationProtocol)
+		p, _, err := connectConversationFixture(t, ctx, service.local, pin, credential, deviceConversationProtocol)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -119,7 +119,7 @@ func TestPendingIncompatibleHelloDoesNotReserveSharedMedia(t *testing.T) {
 	service, _ := serveConversationFixture(t, ctx, host, voice.Lifecycle{})
 	connect := func(credential request) protectedConversationPeer {
 		t.Helper()
-		p, _, err := connectConversationFixture(t, ctx, service.local, pin, credential, conversationProtocol)
+		p, _, err := connectConversationFixture(t, ctx, service.local, pin, credential, deviceConversationProtocol)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -135,7 +135,8 @@ func TestPendingIncompatibleHelloDoesNotReserveSharedMedia(t *testing.T) {
 	for {
 		var claimed bool
 		host.mu.Lock()
-		for conn := range host.connections[incompatible.ID] {
+		ref := EnrollmentRef{incompatible.ID, host.store.state.Installations[incompatible.ID].Generation}
+		for conn := range host.connections[ref] {
 			claimed = claimed || conn.retired != nil
 		}
 		host.mu.Unlock()

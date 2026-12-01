@@ -99,6 +99,9 @@ func connectConversationFixture(t *testing.T, ctx context.Context, ingress *prot
 	if err != nil {
 		return protectedConversationPeer{}, "", err
 	}
+	if !deviceAware(conn.ConnectionState().NegotiatedProtocol) {
+		req.DeviceID = nil
+	}
 	reader, err := exchange(ctx, conn, req, ErrCredentialRejected)
 	if err != nil {
 		conn.Close()
@@ -184,8 +187,8 @@ func TestProtectedSharedConversationIngressAndRevocation(t *testing.T) {
 	})
 	connect := func(ingress *protectedListener, credential request) protectedConversationPeer {
 		t.Helper()
-		p, protocol, err := connectConversationFixture(t, ctx, ingress, pin, credential, conversationProtocol, pairProtocol)
-		if err != nil || protocol != conversationProtocol {
+		p, protocol, err := connectConversationFixture(t, ctx, ingress, pin, credential, deviceConversationProtocol, devicePairProtocol)
+		if err != nil || protocol != deviceConversationProtocol {
 			t.Fatalf("unexpected protected connect: %s, %v", protocol, err)
 		}
 		p.hello()
@@ -216,13 +219,13 @@ func TestProtectedSharedConversationIngressAndRevocation(t *testing.T) {
 	rejoined.read("conversation_ready")
 	<-observerAdmissions
 
-	retired, err := host.Revoke(localCredential.ID)
+	retired, err := host.Revoke(host.revocationHandle(localCredential.ID, host.store.state.Installations[localCredential.ID].Generation))
 	if err != nil {
 		t.Fatal(err)
 	}
 	expectRetiredConversationPeer(t, local, retired)
 	rejoined.heartbeat()
-	if _, _, err := connectConversationFixture(t, ctx, listeners.local, pin, localCredential, conversationProtocol, pairProtocol); !errors.Is(err, ErrCredentialRejected) {
+	if _, _, err := connectConversationFixture(t, ctx, listeners.local, pin, localCredential, deviceConversationProtocol, devicePairProtocol); !errors.Is(err, ErrCredentialRejected) {
 		t.Fatalf("revoked installation reconnected: %v", err)
 	}
 	stop()
@@ -235,14 +238,15 @@ func TestProtectedSharedConversationIngressAndRevocation(t *testing.T) {
 	p.read("conversation_ready")
 }
 
-func TestProtectedConversationALPNUpgradeDirections(t *testing.T) {
+func TestProtectedConversationALPNPrefersDeviceAwareModes(t *testing.T) {
 	for _, trial := range []struct {
 		name           string
-		legacyServer   bool
 		clientProtocol []string
+		want           string
 	}{
-		{name: "legacy client with shared server"},
-		{name: "shared client with legacy server", legacyServer: true, clientProtocol: []string{conversationProtocol, pairProtocol}},
+		{name: "legacy only", clientProtocol: []string{conversationProtocol, pairProtocol}},
+		{name: "device pairing", clientProtocol: []string{conversationProtocol, devicePairProtocol}, want: devicePairProtocol},
+		{name: "device shared", clientProtocol: []string{pairProtocol, devicePairProtocol, deviceConversationProtocol}, want: deviceConversationProtocol},
 	} {
 		t.Run(trial.name, func(t *testing.T) {
 			host, client, _ := managementFixture(t)
@@ -251,17 +255,22 @@ func TestProtectedConversationALPNUpgradeDirections(t *testing.T) {
 				t.Fatal(err)
 			}
 			host.tls = hostTLSConfig(cert)
-			if trial.legacyServer {
-				host.tls.NextProtos = []string{pairProtocol}
-			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			listeners, _ := serveConversationFixture(t, ctx, host, voice.Lifecycle{})
 			p, protocol, err := connectConversationFixture(t, ctx, listeners.local, pin, client, trial.clientProtocol...)
-			if err != nil || protocol != pairProtocol {
-				t.Fatalf("legacy pairing failed: %s, %v", protocol, err)
+			if trial.want == "" {
+				requireError(t, err, ErrCredentialRejected)
+				return
+			}
+			if err != nil || protocol != trial.want {
+				t.Fatalf("unexpected pairing protocol: %s, %v", protocol, err)
 			}
 			p.hello()
+			if protocol == deviceConversationProtocol {
+				p.read("conversation_snapshot")
+				p.read("conversation_ready")
+			}
 			p.heartbeat()
 		})
 	}

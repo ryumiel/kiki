@@ -467,7 +467,7 @@ func removeFixtureProfiles(t *testing.T, names []string) {
 			t.Error("invalid test cleanup selector")
 			continue
 		}
-		for _, file := range []string{"pairing.db", "host.dpapi", "client.dpapi", "client.lock"} {
+		for _, file := range []string{"pairing.db", "host.dpapi", "client.dpapi", "client-replacement.dpapi", "client-routing-device.dpapi", "client.lock"} {
 			if err := os.Remove(filepath.Join(root, name, file)); err != nil && !errors.Is(err, os.ErrNotExist) {
 				t.Error("test profile file cleanup failed")
 			}
@@ -476,7 +476,7 @@ func removeFixtureProfiles(t *testing.T, names []string) {
 			t.Error("test profile directory cleanup failed")
 		}
 		if keychain != "" {
-			for _, role := range []string{"host", "client"} {
+			for _, role := range []string{"host", "client", "client-replacement", "client-routing-device"} {
 				if !removeFixtureKeychainItem(keychain, role+"."+name) {
 					t.Error("test Keychain item cleanup could not be verified")
 				}

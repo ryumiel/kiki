@@ -47,7 +47,7 @@ func TestUncertainLANWriteReopensAuthoritativePolicy(t *testing.T) {
 			if got, err := host.Installations(); err != nil || len(got) != 2 {
 				t.Fatalf("pairing state changed: %d records, %v", len(got), err)
 			}
-			conn, _ := managementPeer(t, host, existing.ID)
+			conn, _ := managementPeer(t, host)
 			if got := host.admit(existing, conn); got != "ok" {
 				t.Fatal("reopening affected an existing credential")
 			}

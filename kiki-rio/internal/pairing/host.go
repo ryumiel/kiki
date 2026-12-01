@@ -26,14 +26,16 @@ const (
 
 // Host owns the pairing DB and identity for one managed Rio profile.
 type Host struct {
-	mu              sync.Mutex
-	store           *store
-	db              *bolt.DB
-	path            string
-	pin             [32]byte
-	tls             *tls.Config
-	connections     map[string]map[*installationConn]struct{}
-	lanWriteUnknown bool
+	mu                sync.Mutex
+	store             *store
+	db                *bolt.DB
+	path              string
+	pin               [32]byte
+	tls               *tls.Config
+	connections       map[EnrollmentRef]map[*installationConn]struct{}
+	revocations       map[EnrollmentRef]chan struct{}
+	pendingRevocation *EnrollmentRef
+	lanWriteUnknown   bool
 
 	confirmationWriteUnknown bool
 }
@@ -93,7 +95,7 @@ func OpenHost(profile Profile) (*Host, error) {
 func hostTLSConfig(cert tls.Certificate) *tls.Config {
 	return &tls.Config{
 		Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
-		NextProtos: []string{conversationProtocol, pairProtocol}, SessionTicketsDisabled: true,
+		NextProtos: []string{deviceConversationProtocol, devicePairProtocol, conversationProtocol, pairProtocol}, SessionTicketsDisabled: true,
 	}
 }
 
@@ -187,6 +189,13 @@ func (h *Host) available() bool {
 		return false
 	}
 	h.db = db
+	if ref := h.pendingRevocation; ref != nil {
+		record, exists := h.store.state.Installations[ref.installation]
+		if !exists || record.Generation != ref.generation {
+			h.confirmRevocation(*ref)
+		}
+		h.pendingRevocation = nil
+	}
 	h.lanWriteUnknown = false
 	h.confirmationWriteUnknown = false
 	return true
@@ -207,10 +216,18 @@ func (h *Host) Close() error {
 }
 
 func (h *Host) admit(req request, conn *installationConn) string {
-	credential, validCredential := decodeSized(req.Credential, 32)
-	if !ValidInstallationID(req.ID) || !validCredential {
+	if !conn.deviceAware || req.DeviceID == nil {
 		return "rejected"
 	}
+	deviceBytes, validDevice := decodeSized(*req.DeviceID, 16)
+	if !ValidInstallationID(req.ID) || !validDevice {
+		return "rejected"
+	}
+	credential, validCredential := decodeSized(req.Credential, 32)
+	if !validCredential {
+		return "rejected"
+	}
+	device := routingDeviceID{Value: [16]byte(deviceBytes), Present: true}
 	verifier := proof("installation", credential)
 	clear(credential)
 	h.mu.Lock()
@@ -228,7 +245,9 @@ func (h *Host) admit(req request, conn *installationConn) string {
 		}
 		codeProof := proof("code", secret)
 		clear(secret)
-		err = h.store.redeem(sequence, codeProof, req.ID, installation{DeviceName: req.Device, AppName: req.App, Verifier: verifier})
+		err = h.store.redeem(sequence, codeProof, req.ID, installation{
+			DeviceName: req.Device, AppName: req.App, Verifier: verifier, RoutingDevice: device,
+		})
 		if errors.Is(err, errRejected) {
 			return "rejected"
 		}
@@ -241,10 +260,18 @@ func (h *Host) admit(req request, conn *installationConn) string {
 			subtle.ConstantTimeCompare(record.Verifier[:], verifier[:]) != 1 {
 			return "rejected"
 		}
+		if !record.RoutingDevice.Present {
+			return "reenrollment_required"
+		}
+		if record.RoutingDevice != device {
+			return "rejected"
+		}
+		ref := EnrollmentRef{req.ID, record.Generation}
+		conn.identity = h.enrollmentIdentity(ref, record.RoutingDevice)
 	default:
 		return "rejected"
 	}
-	h.track(req.ID, conn)
+	h.track(EnrollmentRef{req.ID, h.store.state.Installations[req.ID].Generation}, conn)
 	return "ok"
 }
 
@@ -312,23 +339,29 @@ func (l *protectedListener) authenticate(conn net.Conn) net.Conn {
 		return nil
 	}
 	state := protected.ConnectionState()
-	shared := state.NegotiatedProtocol == conversationProtocol
-	if (!shared && state.NegotiatedProtocol != pairProtocol) || state.DidResume {
+	protocol := state.NegotiatedProtocol
+	aware := deviceAware(protocol)
+	shared := protocol == conversationProtocol || protocol == deviceConversationProtocol
+	if (!aware && !shared && protocol != pairProtocol) || state.DidResume {
 		return nil
 	}
 	reader := bufio.NewReaderSize(protected, frameLimit)
 	var req request
 	fields, err := readPairFrame(reader, &req)
-	if err != nil {
+	if err != nil || (req.DeviceID != nil) != aware {
 		return nil
+	}
+	deviceFields := 0
+	if aware {
+		deviceFields = 1
 	}
 	switch req.Type {
 	case "enroll":
-		if fields != 7 {
+		if fields != 7+deviceFields {
 			return nil
 		}
 	case "reconnect":
-		if fields != 3 {
+		if fields != 3+deviceFields {
 			return nil
 		}
 	default:
@@ -337,9 +370,9 @@ func (l *protectedListener) authenticate(conn net.Conn) net.Conn {
 	client := &installationConn{
 		bufferedConn: bufferedConn{Conn: protected, reader: reader, transport: conn},
 		host:         l.host,
-		id:           req.ID,
 		listener:     l,
 		shared:       shared,
+		deviceAware:  aware,
 	}
 	status := l.ready(func() string { return l.host.admit(req, client) })
 	if writePairFrame(client, result{Type: req.Type, Status: status}) != nil || status != "ok" || req.Type != "reconnect" {

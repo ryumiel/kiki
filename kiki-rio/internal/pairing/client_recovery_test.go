@@ -58,7 +58,7 @@ func TestRejectedPendingReconnectReleasesProfile(t *testing.T) {
 					return err
 				}
 				var req request
-				if _, err := readPairFrame(bufio.NewReaderSize(conn, frameLimit), &req); err != nil || req.Type != step.Type {
+				if _, err := readPairFrame(bufio.NewReaderSize(conn, frameLimit), &req); err != nil || req.Type != step.Type || req.DeviceID != nil {
 					return errors.New("unexpected fixture exchange")
 				}
 				if step.Status == "" {
@@ -100,4 +100,101 @@ func TestRejectedPendingReconnectReleasesProfile(t *testing.T) {
 	if err := <-peer; err != nil {
 		t.Fatal("fixture peer exchange was incomplete")
 	}
+}
+
+func TestDeviceAwareReplacementRecoversWithoutRedeemingAnotherCode(t *testing.T) {
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		t.Fatal(err)
+	}
+	profile := Profile{directory: t.TempDir(), name: "fixture-migration-" + hex.EncodeToString(nonce[:])}
+	t.Cleanup(func() {
+		for _, slot := range []string{clientSlot, replacementSlot, deviceSlot} {
+			if err := profile.remove(slot); err != nil && !errors.Is(err, errSecretAbsent) && !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s cleanup failed", slot)
+			}
+		}
+	})
+	cert, pin, err := hostCertificate(make([]byte, ed25519.SeedSize))
+	requireError(t, err, nil)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", hostTLSConfig(cert))
+	requireError(t, err, nil)
+	defer ln.Close()
+	address := ln.Addr().String()
+	active := clientRecord{Pin: pin, Installation: [16]byte{1}, Credential: [32]byte{2}, Address: address}
+	requireError(t, profile.saveClient(clientSlot, active, false), nil)
+
+	peer := make(chan error, 1)
+	go func() {
+		var device, replacementID, replacementCredential string
+		for attempt, step := range []result{
+			{Type: "reconnect", Status: "reenrollment_required"},
+			{Type: "enroll"}, // Commit is assumed but its reply is lost.
+			{Type: "reconnect", Status: "ok"},
+		} {
+			err := func() error {
+				conn, err := ln.Accept()
+				if err != nil {
+					return err
+				}
+				defer conn.Close()
+				if err := conn.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
+					return err
+				}
+				var req request
+				if _, err := readPairFrame(bufio.NewReaderSize(conn, frameLimit), &req); err != nil ||
+					req.Type != step.Type || req.DeviceID == nil {
+					return errors.New("unexpected device-aware exchange")
+				}
+				switch attempt {
+				case 0:
+					device = *req.DeviceID
+					if req.ID != active.request("reconnect").ID {
+						return errors.New("did not check the legacy enrollment")
+					}
+				case 1:
+					replacementID, replacementCredential = req.ID, req.Credential
+					if req.ID == active.request("reconnect").ID || *req.DeviceID != device {
+						return errors.New("replacement used the wrong credential or device")
+					}
+				case 2:
+					if req.ID != replacementID || req.Credential != replacementCredential || *req.DeviceID != device {
+						return errors.New("lost acknowledgement did not recover the staged enrollment")
+					}
+				}
+				if step.Status == "" {
+					return nil
+				}
+				return writePairFrame(conn, step)
+			}()
+			if err != nil {
+				peer <- err
+				return
+			}
+		}
+		peer <- nil
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*handshakeTimeout)
+	defer cancel()
+	code := invitation{pin: pin, sequence: 1, secret: [16]byte{3}}.encode()
+	requireError(t, profile.Enroll(ctx, address, code, "Fixture device", "Fixture client"), ErrUnavailable)
+	saved, err := profile.loadClient()
+	requireError(t, err, nil)
+	if saved != active {
+		t.Fatal("the old profile was changed before the new enrollment was confirmed")
+	}
+	replacement, err := profile.loadClientSlot(replacementSlot)
+	requireError(t, err, nil)
+	code = invitation{pin: pin, sequence: 2, secret: [16]byte{4}}.encode()
+	requireError(t, profile.Enroll(ctx, address, code, "Fixture device", "Fixture client"), nil)
+	requireError(t, <-peer, nil)
+	saved, err = profile.loadClient()
+	requireError(t, err, nil)
+	replacement.Pending = false
+	if saved != replacement {
+		t.Fatal("the recovered credentials were not promoted")
+	}
+	_, err = profile.loadClientSlot(replacementSlot)
+	requireError(t, err, errSecretAbsent)
 }
