@@ -211,6 +211,9 @@ export function createNativeStateObservation(
           replaced();
           break;
         }
+        // A matching snapshot completes the handoff. Bound retries only
+        // while the observation cannot establish a current source.
+        if (!hydrated) replacements = 0;
         hydrated = true;
         store.publish(envelope);
         if (onRead && afterRead === onRead) {
