@@ -26,13 +26,15 @@ async fn integration_entry_keeps_v3_for_owned_and_managed_rio() {
         "invalid" => assert_eq!(std::fs::read(sidecar).unwrap(), b"invalid fixture"),
         _ => panic!("unknown Rio launch fixture: {scenario}"),
     }
-    let (profile, host) = direct_runtime_host().await;
-    let (network, _) = validate_resources(&host.configuration).unwrap();
-    assert_eq!(network.bind_host, "127.0.0.1");
     // Exit the normal startup path before it can acquire any native devices
     // or start Core's VAICOM and DCS-BIOS services.
-    let _occupied = std::net::TcpListener::bind((network.bind_host.as_str(), network.ws_port))
+    let _occupied = std::net::TcpListener::bind("127.0.0.1:0")
         .expect("reserve the fixture's Core control port");
+    let core = _occupied.local_addr().unwrap();
+    let (profile, host) = direct_runtime_host_with_ports(Some(core.port()), None).await;
+    let (network, _) = validate_resources(&host.configuration).unwrap();
+    assert_eq!(network.bind_host, core.ip().to_string());
+    assert_eq!(network.ws_port, core.port());
     let managed_listener = if scenario == "managed" {
         Some(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap())
     } else {

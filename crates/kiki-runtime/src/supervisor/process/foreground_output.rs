@@ -155,7 +155,11 @@ fn foreground_stdout_child() {
         socket.read_exact(&mut bytes).unwrap();
         assert_eq!(&bytes, b"hello\n");
         socket.write_all(b"hello_reply\n").unwrap();
-        assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+        let teardown = socket.read(&mut [0]);
+        if !matches!(teardown, Ok(0)) {
+            println!("fixture child expected TCP EOF after hello: {teardown:?}");
+        }
+        assert_eq!(teardown.unwrap(), 0);
         return;
     }
     assert_eq!(std::io::stdin().read(&mut [0]).unwrap(), 0);
@@ -270,10 +274,11 @@ impl VerifiedForegroundStream {
 #[cfg(windows)]
 #[tokio::test]
 async fn owned_foreground_socket_passes_hello_without_redial() {
+    use std::io::Read;
     use std::time::Duration;
 
     let manager = super::ProcessManager::new(".".into(), super::NetworkConfig::default()).unwrap();
-    let (child, _stdout, endpoint) = foreground_listener_fixture(&manager, "tcp");
+    let (child, mut stdout, endpoint) = foreground_listener_fixture(&manager, "tcp");
     let (retire, retirement) = tokio::sync::watch::channel(false);
     let mut stream = connect_active_fixture(&child, &endpoint, retirement)
         .await
@@ -332,9 +337,14 @@ async fn owned_foreground_socket_passes_hello_without_redial() {
         stream.try_read(&mut [0]).unwrap_err().kind(),
         std::io::ErrorKind::NotConnected
     );
-    drop(stream);
+    // The child expects an orderly EOF. Send FIN explicitly after testing the
+    // retirement fence and keep the socket open until the child confirms it.
+    let socket = stream.stream.into_std().unwrap();
+    socket.shutdown(std::net::Shutdown::Write).unwrap();
     child.wait().unwrap();
-    assert_eq!(child.exit_code().unwrap(), 0);
+    let mut diagnostics = String::new();
+    stdout.read_to_string(&mut diagnostics).unwrap();
+    assert_eq!(child.exit_code().unwrap(), 0, "{diagnostics}");
 }
 
 #[cfg(windows)]

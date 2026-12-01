@@ -881,6 +881,12 @@ async fn acquire(
     }
 
     let isolated_desktop = startup.isolated_desktop();
+    let ephemeral_core = isolated_desktop;
+    #[cfg(all(test, windows, feature = "audio-hardware"))]
+    let ephemeral_core = ephemeral_core
+        || configuration
+            .fixture_ephemeral_core
+            .load(std::sync::atomic::Ordering::Relaxed);
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let integration = !matches!(&startup, StartupConfiguration::Supplied(_));
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
@@ -899,7 +905,7 @@ async fn acquire(
                 .unwrap_or(Err(HeadlessStartupError::Worker))
             {
                 Ok((mut network, model)) => {
-                    if isolated_desktop {
+                    if ephemeral_core {
                         // Let the actual Core listeners own their loopback ports from bind onward.
                         network.bind_host = "127.0.0.1".into();
                         network.ws_port = 0;
@@ -964,7 +970,7 @@ async fn acquire(
             }
         }
     };
-    if isolated_desktop {
+    if ephemeral_core {
         network.ws_port = listeners
             .control
             .local_addr()

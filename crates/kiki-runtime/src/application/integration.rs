@@ -490,6 +490,14 @@ pub(crate) mod windows_tests {
 
     #[cfg(feature = "audio-hardware")]
     pub(super) async fn direct_runtime_host() -> (tempfile::TempDir, IntegrationHost) {
+        direct_runtime_host_with_ports(None, None).await
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    async fn direct_runtime_host_with_ports(
+        blocked_core_port: Option<u16>,
+        configured_http_port: Option<u16>,
+    ) -> (tempfile::TempDir, IntegrationHost) {
         let temp = crate::configuration::test_fixture::storage_test_directory();
         let root = temp.path().join("Kiki");
         let paths = AppPaths {
@@ -505,18 +513,16 @@ pub(crate) mod windows_tests {
         };
         fixture::dir(&root);
         fixture::dir(&paths.config);
-        let http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let core = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        fixture::write(
-            &paths.env_file(),
-            format!(
-                "CORE_HTTP_PORT={}\nCORE_WS_PORT={}\n",
-                http.local_addr().unwrap().port(),
-                core.local_addr().unwrap().port()
-            )
-            .as_bytes(),
-        );
-        drop((http, core));
+        let mut env = String::new();
+        if let Some(port) = blocked_core_port {
+            env.push_str(&format!("CORE_WS_PORT={port}\n"));
+        }
+        if let Some(port) = configured_http_port {
+            env.push_str(&format!("CORE_HTTP_PORT={port}\n"));
+        }
+        if !env.is_empty() {
+            fixture::write(&paths.env_file(), env.as_bytes());
+        }
         identity::run_stopped_identity_action(&paths, identity::IdentityAction::InitializeLegacy)
             .unwrap();
         let IntegrationAdmission::Primary(host) =
@@ -526,6 +532,11 @@ pub(crate) mod windows_tests {
         else {
             panic!("primary expected");
         };
+        if blocked_core_port.is_none() {
+            host.configuration
+                .fixture_ephemeral_core
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         (temp, host)
     }
 
@@ -1915,7 +1926,17 @@ pub(crate) mod windows_tests {
         use tokio_tungstenite::tungstenite::Message;
 
         const WAIT: Duration = Duration::from_secs(12);
-        let (_temp, host) = direct_runtime_host().await;
+        // A parallel fixture may own the configured number before startup.
+        // The actual listener must select and retain its own loopback port.
+        let occupied_http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let occupied_addr = occupied_http.local_addr().unwrap();
+        assert!(tokio::net::TcpListener::bind(occupied_addr).await.is_err());
+        let http_port = occupied_addr.port();
+        let (_temp, host) = direct_runtime_host_with_ports(None, Some(http_port)).await;
+        assert_eq!(
+            validate_resources(&host.configuration).unwrap().0.http_port,
+            http_port
+        );
         let legacy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let legacy_url = format!("ws://{}/", legacy.local_addr().unwrap());
         let (_commands, command_rx) = tokio::sync::mpsc::channel(1);
