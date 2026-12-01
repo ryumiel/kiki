@@ -3,10 +3,8 @@ mod cli;
 mod dialog;
 mod foreground;
 
-use crate::client::{ClientState, SelectedAttachment};
-use crate::client_transport::MANAGED_LABEL;
-#[cfg(windows)]
-use crate::client_transport::OWNED_GENERAL_LABEL;
+use crate::client::{ClientState, ManagedRecovery, SelectedAttachment};
+use crate::client_transport::{MANAGED_LABEL, OWNED_GENERAL_LABEL};
 use kiki_desktop_contracts::rio_voice::RioProvider;
 use std::{
     io,
@@ -256,24 +254,7 @@ fn dispatch_general(app: &AppHandle, action: GeneralAction) {
 async fn recover_general(app: AppHandle) -> io::Result<()> {
     let target = app.clone();
     let recovery = tauri::async_runtime::spawn_blocking(move || {
-        let client = target.state::<ClientState>();
-        let snapshot = client.snapshot();
-        if snapshot.endpoint != OWNED_GENERAL_LABEL {
-            return Err(io::Error::other("Select General Rio before recovering it"));
-        }
-        if snapshot.service_ready {
-            return Ok(None);
-        }
-        // The child serves one attachment. Join the old worker before asking
-        // the supervisor for a new socket to that same child.
-        client
-            .disconnect_owned_general()
-            .map_err(|error| io::Error::other(error.message))?;
-        let recovery = client.managed_recovery();
-        if recovery.endpoint != OWNED_GENERAL_LABEL || !client.attachment_is_current(None) {
-            return Err(io::Error::other("The selected Rio connection changed"));
-        }
-        Ok(Some(recovery))
+        prepare_general_recovery(&target.state::<ClientState>())
     })
     .await
     .map_err(io::Error::other)??;
@@ -285,6 +266,26 @@ async fn recover_general(app: AppHandle) -> io::Result<()> {
         .await
         .map_err(|error| io::Error::other(error.message))?;
     Ok(())
+}
+
+fn prepare_general_recovery(client: &ClientState) -> io::Result<Option<ManagedRecovery>> {
+    let snapshot = client.snapshot();
+    if snapshot.endpoint != OWNED_GENERAL_LABEL {
+        return Err(io::Error::other("Select General Rio before recovering it"));
+    }
+    if snapshot.service_ready && snapshot.input_ready && snapshot.output_ready {
+        return Ok(None);
+    }
+    // The child serves one attachment. Join the old worker before asking
+    // the supervisor for a new socket to that same child.
+    client
+        .disconnect_owned_general()
+        .map_err(|error| io::Error::other(error.message))?;
+    let recovery = client.managed_recovery();
+    if recovery.endpoint != OWNED_GENERAL_LABEL || !client.attachment_is_current(None) {
+        return Err(io::Error::other("The selected Rio connection changed"));
+    }
+    Ok(Some(recovery))
 }
 
 async fn start_general(app: &AppHandle, provider: RioProvider) -> io::Result<()> {

@@ -99,7 +99,8 @@ keep their assigned roles.
 ### Run General Rio
 
 On Windows, launch the installed **kiki-frontend.exe** next to **kiki-rio.exe**.
-On macOS, launch **Kiki.app/Contents/MacOS/kiki-frontend** from the packaged app.
+On macOS, build the bundle with `npm --prefix desktop run package:macos` and
+launch **Kiki.app/Contents/MacOS/kiki-frontend** from the packaged app.
 Its bundled **kiki-rio** is in the same directory. The normal Kiki bundle entry
 opens Integration.
 

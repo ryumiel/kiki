@@ -789,8 +789,14 @@ impl ClientState {
 
     #[cfg(all(test, windows))]
     pub(crate) fn set_transport_fixture(&self, transport: Arc<ClientTransport>) {
-        if transport.snapshot().endpoint == crate::client_transport::MANAGED_LABEL {
-            self.target_id(&Endpoint::Managed(PathBuf::new()));
+        match transport.snapshot().endpoint.as_str() {
+            crate::client_transport::MANAGED_LABEL => {
+                self.target_id(&Endpoint::Managed(PathBuf::new()));
+            }
+            crate::client_transport::OWNED_GENERAL_LABEL => {
+                self.target_id(&Endpoint::OwnedGeneral);
+            }
+            _ => {}
         }
         *self.transport.lock() = Some(transport);
     }

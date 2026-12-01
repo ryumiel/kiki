@@ -365,9 +365,45 @@ mod tests {
             .detach_selected(recovered.snapshot_source().attachment_epoch())
             .unwrap());
         assert!(recovered.cleanup_complete());
-        let reconnected = spawn(general.recover().await.unwrap(), initial);
+        let reconnected = spawn(general.recover().await.unwrap(), initial.clone());
         assert!(!wait_for_general(&reconnected).await.operation_active);
         assert_eq!(pid(), Some(child));
+
+        #[cfg(windows)]
+        let reconnected = {
+            let reconnected = Arc::new(reconnected);
+            state.set_transport_fixture(reconnected.clone());
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let snapshot = state.snapshot();
+                    if snapshot.input_ready && snapshot.output_ready {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(super::super::prepare_general_recovery(&state)
+                .unwrap()
+                .is_none());
+            {
+                // CPAL playback failure revokes media readiness while the
+                // service attachment stays live.
+                let mut snapshot = reconnected.snapshot_source().lock();
+                snapshot.input_ready = false;
+                snapshot.output_ready = false;
+            }
+            assert!(state.snapshot().service_ready);
+            assert!(super::super::prepare_general_recovery(&state)
+                .unwrap()
+                .is_some());
+            assert!(reconnected.cleanup_complete());
+            let replacement = spawn(general.recover().await.unwrap(), initial);
+            assert!(!wait_for_general(&replacement).await.operation_active);
+            assert_eq!(pid(), Some(child));
+            replacement
+        };
         reconnected.stop();
         // Exercise Quit in the gap between OS child custody and the desktop
         // publishing its handle, with the actual supervisor and Go child.
