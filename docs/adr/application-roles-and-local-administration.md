@@ -20,9 +20,11 @@ the settings Rio owns. Only Integration edits cockpit device, binding and VR
 settings. The pilot can open Integration settings on the DCS PC with Frontend
 closed. The cockpit UI also provides conversation Start and End during migration.
 
-Rio remains a separate service and retains native
-provider credentials and conversation policy. Rio owns its process lifecycle
-through a same-user [local management endpoint](../ipc/rio-local-lifecycle.md).
+Rio remains a separate service and retains native provider credentials and
+conversation policy. Standalone Rio owns its process lifecycle through a
+same-user [local management endpoint](../ipc/rio-local-lifecycle.md).
+On Windows and macOS, Frontend supervises the General Rio child it launches
+using [supervised Frontend admission](../ipc/rio-voice-v3.md#supervised-frontend-admission).
 
 The [application behavior](../specs/application-roles-and-lifecycle.md) owns roles,
 settings, lifecycle and support requirements. The
@@ -52,9 +54,10 @@ Explicit entrypoints prevent missing or migrated preferences from starting fligh
 resources in Frontend. One runtime/configuration owner preserves flight lifetime
 when a settings window closes and gives Integration and CLI writers the same
 validation and conflict behavior. Separating credential purposes prevents a Core
-token or voice attachment from becoming administrative authority. Rio owns
-process control so it can confirm the currently observed instance and retire
-that instance even when Integration and its runtime are absent.
+token or voice attachment from becoming administrative authority. Standalone
+Rio can confirm and retire the currently observed instance independently of
+Integration and its runtime. Supervising General Rio gives Frontend custody of
+that specific child, including recovery and retirement.
 
 Separate development custody lets developers work under the same OS account
 without changing installed settings or targeting its administration endpoint.

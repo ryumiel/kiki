@@ -219,6 +219,73 @@ describe("native state observation", () => {
     await vi.advanceTimersByTimeAsync(0);
   });
 
+  it("observes consecutive General Run, Disconnect, Recover, and Stop transitions", async () => {
+    const f = fixture();
+    let current = envelope(0);
+    f.transport.subscribe.mockImplementation(async () => ({
+      identity: current.identity,
+    }));
+    f.transport.read.mockImplementation(async () => current);
+    f.observation.setEligible(true);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const transitions = [
+      { worker: "run", attachment: null },
+      { worker: "run", attachment: "first" },
+      { worker: "run", attachment: null },
+      { worker: "detached", attachment: null },
+      { worker: "recover", attachment: null },
+      { worker: "recover", attachment: "recovered" },
+      { worker: "stopped", attachment: null },
+      { worker: "run-again", attachment: "next" },
+    ];
+    for (const [index, { worker, attachment }] of transitions.entries()) {
+      const previous = current.identity;
+      current = envelope(0, {
+        ...identity,
+        worker_instance_id: worker,
+        rio_attachment_id: attachment,
+        connection_id: `connection-${index}`,
+        subscription_id: `subscription-${index}`,
+      });
+      current.snapshot.service_ready = attachment !== null;
+      current.snapshot.authorized = attachment !== null;
+      f.hint({
+        ...current.identity,
+        subscription_id: previous.subscription_id,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.store.getState().unavailable).toBeNull();
+      expect(f.store.getState().envelope).toEqual(current);
+    }
+
+    expect(f.transport.subscribe).toHaveBeenCalledTimes(transitions.length + 1);
+    expect(f.transport.unsubscribe).toHaveBeenCalledTimes(transitions.length);
+    f.observation.setEligible(false);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("bounds source replacements that never yield a current snapshot", async () => {
+    const f = fixture();
+    f.transport.read.mockRejectedValue(
+      normalizeCommandError({
+        kind: "state",
+        code: "client_unavailable",
+        message: "Native state source was replaced",
+      }),
+    );
+    f.observation.setEligible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.transport.subscribe).toHaveBeenCalledTimes(4);
+    expect(f.transport.unsubscribe).toHaveBeenCalledTimes(4);
+    expect(f.store.getState().unavailable).toBe(
+      "Native state source keeps changing",
+    );
+    expect(f.observation.canRetry()).toBe(true);
+    f.observation.setEligible(false);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
   it("waits for both cleanup operations and Connect before remount", async () => {
     const f = fixture();
     const native = deferred<void>();

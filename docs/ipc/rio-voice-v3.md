@@ -43,6 +43,26 @@ unavailable reconnect ends the stream.
 The [Rio run guide](../../kiki-rio/README.md#protected-deterministic-rio)
 describes private profile storage and recovery.
 
+## Supervised Frontend admission
+
+On Windows and macOS, **Run General Rio** starts the bundled Go child with a
+private loopback listener. Frontend verifies that the established stream belongs
+to its exact live child and uses that stream for v3. Go checks the reverse TCP
+tuple on the accepted socket against the original live launcher before
+registering the attachment or sending Ready. An unavailable process identity
+or socket ownership check fails closed. This path uses the existing v3 frames.
+
+Recover checks a new stream for the same running child and launch lifetime.
+The new attachment waits for the previous writer to finish. Disconnect ends
+the previous attachment's operation and cancels pending provider setup. A
+recovered attachment requires an explicit Start.
+Frontend stops local capture and command admission when retiring a launch.
+The child observes retirement when its inherited stdin closes. If retirement
+wins the admission race, Go creates neither an attachment nor a provider setup.
+If Start was admitted first, retirement cancels setup and discards any late
+result. Frontend confirms Stop after the exact owned child exits.
+See the [packaged Frontend workflow](../../desktop/README.md#run-general-rio).
+
 ## Protected shared conversation
 
 A protected client can offer ALPN `kiki-rio-pair/1+conversation/1` alongside

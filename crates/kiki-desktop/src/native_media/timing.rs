@@ -82,7 +82,11 @@ pub(super) struct OutputWatch {
 }
 
 impl OutputWatch {
-    pub(super) fn start(uid: &str, rate: u32) -> Result<Self, MediaError> {
+    pub(super) fn start(
+        uid: &str,
+        rate: u32,
+        cleanup_failed: &mut bool,
+    ) -> Result<Self, MediaError> {
         if uid.is_empty()
             || OUTPUT_OWNER
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -125,7 +129,9 @@ impl OutputWatch {
             watch.accept_registration(status)?;
             native_registered = true;
             if let Err(error) = watch.check() {
-                return Err(watch.finish().err().unwrap_or(error));
+                let cleanup = watch.finish();
+                *cleanup_failed |= cleanup.is_err();
+                return Err(cleanup.err().unwrap_or(error));
             }
             Ok(watch)
         })();
@@ -450,7 +456,12 @@ pub(super) struct InputWatch {
 }
 
 impl InputWatch {
-    pub(super) fn start(uid: &str, rate: u32, channels: usize) -> Result<Self, MediaError> {
+    pub(super) fn start(
+        uid: &str,
+        rate: u32,
+        channels: usize,
+        cleanup_failed: &mut bool,
+    ) -> Result<Self, MediaError> {
         if INPUT_OWNER
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
@@ -488,13 +499,13 @@ impl InputWatch {
                 )
             } != 0
             {
-                let _ = watch.finish();
+                *cleanup_failed |= watch.finish().is_err();
                 return Err(MediaError::Device);
             }
             watch.registered += 1;
         }
         if watch.check().is_err() {
-            let _ = watch.finish();
+            *cleanup_failed |= watch.finish().is_err();
             return Err(MediaError::Device);
         }
         Ok(watch)

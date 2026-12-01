@@ -30,10 +30,56 @@ function tauriBuild(config) {
   );
 }
 
+function buildRioSidecar(stage) {
+  const architectures = {
+    "aarch64-apple-darwin": "arm64",
+    "x86_64-apple-darwin": "amd64",
+  };
+  const targetPrefix = /^(?:--target(?:=|$)|-[vd]*t=?)/;
+  const targetIndex = cliArgs.findIndex((arg) => targetPrefix.test(arg));
+  const attachedTarget = cliArgs[targetIndex]?.replace(targetPrefix, "");
+  const explicitTarget =
+    targetIndex < 0 ? undefined : attachedTarget || cliArgs[targetIndex + 1];
+  // Without an explicit target, Cargo's host or build.target configuration
+  // selects the filename. Stage every supported target in that case.
+  const target =
+    explicitTarget ?? env.CARGO_BUILD_TARGET ?? "universal-apple-darwin";
+  const sidecar = join(stage, "kiki-rio");
+  const universal = target === "universal-apple-darwin";
+  const targets = universal ? Object.keys(architectures) : [target];
+  const binaries = targets.map((triple) => {
+    if (!Object.hasOwn(architectures, triple)) {
+      throw new Error(`Unsupported macOS Rio sidecar target: ${triple}`);
+    }
+    const binary = `${sidecar}-${triple}`;
+    execFileSync("go", ["build", "-o", binary, "./cmd/kiki-rio"], {
+      cwd: join(repository, "kiki-rio"),
+      env: {
+        ...env,
+        GOOS: "darwin",
+        GOARCH: architectures[triple],
+        CGO_ENABLED: "1",
+      },
+      stdio: "inherit",
+    });
+    return binary;
+  });
+  if (universal) {
+    execFileSync(
+      "lipo",
+      ["-create", ...binaries, "-output", `${sidecar}-${target}`],
+      {
+        stdio: "inherit",
+      },
+    );
+  }
+  return sidecar;
+}
+
 const skipStaging = cliArgs.some(
   (arg) =>
     ["--no-bundle", "--help", "--version"].includes(arg) ||
-    /^-v*[hV]v*$/.test(arg),
+    /^-[vd]*[hV][vdhV]*$/.test(arg),
 );
 if (skipStaging) {
   tauriBuild([]);
@@ -59,11 +105,17 @@ if (skipStaging) {
       { stdio: "inherit" },
     );
     env.KIKI_MACOS_VOSK_STAGE = stage;
+    const sidecar = buildRioSidecar(stage);
     // Tauri applies config overlays in argument order. The package's framework
     // list must include the same Vosk copy the executables linked against.
     tauriBuild([
       "--config",
-      JSON.stringify({ bundle: { macOS: { frameworks: [library] } } }),
+      JSON.stringify({
+        bundle: {
+          externalBin: [sidecar],
+          macOS: { frameworks: [library] },
+        },
+      }),
     ]);
   } finally {
     rmSync(stage, { recursive: true, force: true });

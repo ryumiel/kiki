@@ -1,9 +1,11 @@
 //! Frontend's menu for local service management and remote detach.
 mod cli;
 mod dialog;
+mod foreground;
 
-use crate::client::{ClientState, SelectedAttachment};
-use crate::client_transport::MANAGED_LABEL;
+use crate::client::{ClientState, ManagedRecovery, SelectedAttachment};
+use crate::client_transport::{MANAGED_LABEL, OWNED_GENERAL_LABEL};
+use kiki_desktop_contracts::rio_voice::RioProvider;
 use std::{
     io,
     path::Path,
@@ -23,8 +25,18 @@ use tokio::sync::oneshot;
 const START: &str = "frontend-start-local-rio";
 const STOP: &str = "frontend-stop-local-rio";
 const DISCONNECT: &str = "frontend-disconnect-rio";
+const GENERAL_OPENAI: &str = "frontend-run-general-openai";
+const GENERAL_GROK: &str = "frontend-run-general-grok";
+const GENERAL_RECOVER: &str = "frontend-recover-general-rio";
+const GENERAL_STOP: &str = "frontend-stop-general-rio";
 #[cfg(windows)]
 const CONNECT: &str = "frontend-connect-managed-rio";
+
+enum GeneralAction {
+    Run(RioProvider),
+    Recover,
+    Stop,
+}
 
 struct LocalMenu {
     local_endpoint: String,
@@ -55,6 +67,13 @@ impl Drop for Pending {
 
 pub(super) fn install(app: &AppHandle, default_endpoint: &Path) -> tauri::Result<()> {
     let local = SubmenuBuilder::new(app, "Local Rio").build()?;
+    let general = SubmenuBuilder::new(app, "Run General Rio")
+        .text(GENERAL_OPENAI, "OpenAI")
+        .text(GENERAL_GROK, "Grok")
+        .separator()
+        .text(GENERAL_RECOVER, "Recover General Rio")
+        .text(GENERAL_STOP, "Stop General Rio")
+        .build()?;
     let control = Arc::new(LocalMenu {
         local_endpoint: default_endpoint.display().to_string(),
         retiring: AtomicBool::new(false),
@@ -67,8 +86,10 @@ pub(super) fn install(app: &AppHandle, default_endpoint: &Path) -> tauri::Result
         None => Menu::new(app)?,
     };
     menu.append(&local)?;
+    menu.append(&general)?;
     app.set_menu(menu)?;
     app.manage(control);
+    app.manage(foreground::GeneralRio::default());
     app.on_menu_event(|app, event| dispatch(app, event.id.as_ref()));
     Ok(())
 }
@@ -115,9 +136,29 @@ pub(super) fn retire(app: &AppHandle) {
     if let Some(control) = app.try_state::<Arc<LocalMenu>>() {
         control.retiring.store(true, Ordering::Release);
     }
+    if let Some(general) = app.try_state::<foreground::GeneralRio>() {
+        general.seal();
+    }
+}
+
+pub(super) fn finish_owned_service(app: &AppHandle) -> bool {
+    if let Some(general) = app.try_state::<foreground::GeneralRio>() {
+        if let Err(error) = general.retire() {
+            log::error!("[shutdown] General Rio retirement unconfirmed: {error}");
+            return false;
+        }
+    }
+    true
 }
 
 pub(super) fn dispatch(app: &AppHandle, id: &str) {
+    match id {
+        GENERAL_OPENAI => return dispatch_general(app, GeneralAction::Run(RioProvider::OpenAi)),
+        GENERAL_GROK => return dispatch_general(app, GeneralAction::Run(RioProvider::Grok)),
+        GENERAL_RECOVER => return dispatch_general(app, GeneralAction::Recover),
+        GENERAL_STOP => return dispatch_general(app, GeneralAction::Stop),
+        _ => {}
+    }
     #[cfg(windows)]
     if id == CONNECT {
         if let Some(control) = app.try_state::<Arc<LocalMenu>>() {
@@ -180,6 +221,104 @@ pub(super) fn dispatch(app: &AppHandle, id: &str) {
             log::warn!("Local Rio notice was unavailable: {error}");
         }
     });
+}
+
+fn dispatch_general(app: &AppHandle, action: GeneralAction) {
+    let Some(control) = app
+        .try_state::<Arc<LocalMenu>>()
+        .map(|state| Arc::clone(state.inner()))
+    else {
+        return;
+    };
+    if control.retiring.load(Ordering::Acquire) || control.busy.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let pending = Pending(control.clone());
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _pending = pending;
+        let result = match action {
+            GeneralAction::Run(provider) => start_general(&app, provider).await,
+            GeneralAction::Recover => recover_general(app.clone()).await,
+            GeneralAction::Stop => stop_general(&app, true).await,
+        };
+        if let Err(error) = result {
+            if let Err(notice) = show_prompt(&app, &control, error.to_string(), false, false).await
+            {
+                log::warn!("General Rio notice was unavailable: {notice}");
+            }
+        }
+    });
+}
+
+async fn recover_general(app: AppHandle) -> io::Result<()> {
+    let target = app.clone();
+    let recovery = tauri::async_runtime::spawn_blocking(move || {
+        prepare_general_recovery(&target.state::<ClientState>())
+    })
+    .await
+    .map_err(io::Error::other)??;
+    let Some(recovery) = recovery else {
+        return Ok(());
+    };
+    let connection = app.state::<foreground::GeneralRio>().recover().await?;
+    crate::client::connect_owned_general(app, recovery, connection)
+        .await
+        .map_err(|error| io::Error::other(error.message))?;
+    Ok(())
+}
+
+fn prepare_general_recovery(client: &ClientState) -> io::Result<Option<ManagedRecovery>> {
+    let snapshot = client.snapshot();
+    if snapshot.endpoint != OWNED_GENERAL_LABEL {
+        return Err(io::Error::other("Select General Rio before recovering it"));
+    }
+    if snapshot.service_ready && snapshot.input_ready && snapshot.output_ready {
+        return Ok(None);
+    }
+    // The child serves one attachment. Join the old worker before asking
+    // the supervisor for a new socket to that same child.
+    client
+        .disconnect_owned_general()
+        .map_err(|error| io::Error::other(error.message))?;
+    let recovery = client.managed_recovery();
+    if recovery.endpoint != OWNED_GENERAL_LABEL || !client.attachment_is_current(None) {
+        return Err(io::Error::other("The selected Rio connection changed"));
+    }
+    Ok(Some(recovery))
+}
+
+async fn start_general(app: &AppHandle, provider: RioProvider) -> io::Result<()> {
+    let recovery = app.state::<ClientState>().managed_recovery();
+    let general = app.state::<foreground::GeneralRio>();
+    let connection = general.start(provider).await?;
+    if let Err(error) =
+        crate::client::connect_owned_general(app.clone(), recovery, connection).await
+    {
+        let message = match stop_general(app, false).await {
+            Ok(()) => error.message,
+            Err(stop) => format!("{}\n\nGeneral Rio shutdown failed: {stop}", error.message),
+        };
+        return Err(io::Error::other(message));
+    }
+    Ok(())
+}
+
+async fn stop_general(app: &AppHandle, disconnect: bool) -> io::Result<()> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cleanup = if disconnect {
+            app.state::<ClientState>()
+                .disconnect_owned_general()
+                .map_err(|error| io::Error::other(error.message))
+        } else {
+            Ok(())
+        };
+        app.state::<foreground::GeneralRio>().stop()?;
+        cleanup
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
 fn disconnect(app: &AppHandle) {
@@ -268,18 +407,31 @@ fn should_recover_started_rio(endpoint: &str, service_ready: bool) -> bool {
     endpoint == MANAGED_LABEL && !service_ready
 }
 
-#[cfg(windows)]
 async fn prompt(
     app: &AppHandle,
     control: &Arc<LocalMenu>,
     text: String,
     confirm: bool,
 ) -> io::Result<bool> {
+    show_prompt(app, control, text, confirm, true).await
+}
+
+#[cfg(windows)]
+async fn show_prompt(
+    app: &AppHandle,
+    control: &Arc<LocalMenu>,
+    text: String,
+    confirm: bool,
+    managed_only: bool,
+) -> io::Result<bool> {
     let (sender, receiver) = oneshot::channel();
     let target = app.clone();
     let control = Arc::clone(control);
     app.run_on_main_thread(move || {
-        if !control.active(&target) || sender.is_closed() {
+        if control.retiring.load(Ordering::Acquire)
+            || (managed_only && !control.active(&target))
+            || sender.is_closed()
+        {
             let _ = sender.send(Ok(false));
             return;
         }
@@ -290,18 +442,19 @@ async fn prompt(
 }
 
 #[cfg(target_os = "macos")]
-async fn prompt(
+async fn show_prompt(
     app: &AppHandle,
     control: &Arc<LocalMenu>,
     text: String,
     confirm: bool,
+    managed_only: bool,
 ) -> io::Result<bool> {
     let target = app.clone();
     let control = Arc::clone(control);
     // CoreFoundation's system alert waits synchronously on its calling thread.
     // Keep Frontend's event loop available to process quit and target changes.
     tokio::task::spawn_blocking(move || {
-        if !control.active(&target) {
+        if control.retiring.load(Ordering::Acquire) || (managed_only && !control.active(&target)) {
             return Ok(false);
         }
         dialog::show(&text, confirm)

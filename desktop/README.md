@@ -8,11 +8,12 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 
 ## Build the macOS app bundle
 
-On macOS, materialize the [Vosk library and model](../docs/tools/vosk-macos-setup.md),
+On macOS, install the [Rio Go toolchain](../kiki-rio/README.md#build-and-run),
+materialize the [Vosk library and model](../docs/tools/vosk-macos-setup.md),
 install the desktop dependencies with `npm --prefix desktop ci`, and run
 `npm --prefix desktop run bundle:macos -- --bundles app` from the repository root.
 The command uses Tauri's app bundler and its configured signing identity.
-It sets the macOS framework list to the staged Vosk library.
+It includes the staged Vosk library and the Go Rio sidecar.
 See the [speech architecture notes](../crates/kiki-speech/architecture.md)
 for the Vosk paths used by development builds and the app bundle.
 
@@ -105,6 +106,24 @@ the displayed path and restart. The fixed-role Frontend, Integration and iOS app
 keep their assigned roles.
 
 ## Rio client mode
+
+### Run General Rio
+
+On Windows, launch the installed **kiki-frontend.exe** next to **kiki-rio.exe**.
+On macOS, [build the app bundle](#build-the-macos-app-bundle) and
+launch **Kiki.app/Contents/MacOS/kiki-frontend** from the packaged app.
+Its bundled **kiki-rio** is in the same directory. The normal Kiki bundle entry
+opens Integration.
+
+In **Run General Rio**, choose **OpenAI** or **Grok**. Frontend starts the
+bundled service for General conversation and verifies its connection. Select
+**Start** on the conversation screen to begin provider setup. **Disconnect**
+drops Frontend's attachment. **Recover General Rio** reconnects to the same
+running child after Disconnect or device recovery. **Stop General Rio** closes
+the attachment and stops the child started by this Frontend.
+See [supervised Frontend admission](../docs/ipc/rio-voice-v3.md#supervised-frontend-admission).
+
+### Standalone and remote Rio
 
 On Windows and macOS, Frontend's **Local Rio** menu offers **Start or reuse
 local Rio**, **Disconnect**, and **Stop local Rio**. Put the

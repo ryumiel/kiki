@@ -131,7 +131,7 @@ mod tests {
     }
 }
 
-fn provider_name(provider: RioProvider) -> &'static str {
+pub(super) fn provider_name(provider: RioProvider) -> &'static str {
     match provider {
         RioProvider::Grok => "grok",
         RioProvider::OpenAi => "openai",
@@ -208,10 +208,14 @@ impl RioVoiceLaunch {
                 command.env("RIO_CODEX_AUTH_PATH", path);
             }
         }
+        Self::new(id, preferences.provider)
+    }
+
+    pub(super) fn new(launch: String, provider: RioProvider) -> Self {
         Self(
             Arc::new(Mutex::new(RioVoiceStatus {
-                launch: id,
-                provider: preferences.provider,
+                launch,
+                provider,
                 state: RioVoiceState::Starting,
             })),
             #[cfg(test)]
