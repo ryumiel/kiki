@@ -196,3 +196,59 @@ func TestFrontendRecoveryAttachesAfterPreviousWriterDrains(t *testing.T) {
 	pipe.Close()
 	waitForFrontendStop(t, done)
 }
+
+func TestFrontendDisconnectEndsOperationBeforeRecover(t *testing.T) {
+	_, ln, pipe, done := testFrontendService(t, func(net.Conn) bool { return true },
+		serviceConfig{immediate: &responderProvider{}})
+	first := realPeer(t, ln)
+	oldOperation := beginOperation(first)
+	if oldOperation == nil {
+		t.Fatal("first Start did not begin an operation")
+	}
+	first.c.Close()
+	recovered := realPeer(t, ln)
+	newOperation := beginOperation(recovered)
+	if newOperation == nil || newOperation == oldOperation {
+		t.Fatalf("explicit Start after Recover should begin a fresh operation: %v", newOperation)
+	}
+	pipe.Close()
+	waitForFrontendStop(t, done)
+}
+
+func TestFrontendDisconnectCancelsPendingStartBeforeRecover(t *testing.T) {
+	entered := make(chan struct{})
+	canceled := make(chan struct{})
+	release := make(chan struct{}, 1)
+	defer close(release)
+	provider := &retiredSetupProvider{ran: make(chan struct{}), closed: make(chan struct{})}
+	_, ln, pipe, done := testFrontendService(t, func(net.Conn) bool { return true }, serviceConfig{
+		setupTimeout: 15 * time.Second,
+		setup: func(ctx context.Context, _ object) (streamingProvider, error) {
+			close(entered)
+			<-ctx.Done()
+			close(canceled)
+			<-release
+			return provider, nil
+		},
+	})
+	first := realPeer(t, ln)
+	readyPeer(first, nil)
+	first.send(object{"type": "start", "request_id": 3})
+	waitForFrontendSignal(t, entered, "provider setup did not start")
+	first.c.Close()
+	recovered := realPeer(t, ln)
+	readyPeer(recovered, nil)
+	waitForFrontendSignal(t, canceled, "Disconnect did not cancel provider setup")
+	release <- struct{}{}
+	waitForFrontendSignal(t, provider.closed, "late provider result was not discarded")
+	select {
+	case <-provider.ran:
+		t.Fatal("late provider began streaming")
+	default:
+	}
+	recovered.send(object{"type": "media_ready", "request_id": 3, "ready": true})
+	recovered.reply(3)
+	recovered.status(nil, false, false)
+	pipe.Close()
+	waitForFrontendStop(t, done)
+}

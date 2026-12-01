@@ -638,6 +638,7 @@ pub(crate) struct CaptureSession {
     frames: Arc<Mutex<VecDeque<Vec<i16>>>>,
     failed: Arc<AtomicBool>,
     revision: u64,
+    cleanup_fault: bool,
     #[cfg(target_os = "macos")]
     input_watch: Option<timing::InputWatch>,
 }
@@ -702,6 +703,7 @@ impl CaptureSession {
                 frames,
                 failed,
                 revision,
+                cleanup_fault: false,
                 #[cfg(target_os = "macos")]
                 input_watch: None,
             },
@@ -776,6 +778,7 @@ impl CaptureSession {
             .stream
             .as_ref()
             .is_some_and(|stream| stream.pause().is_err());
+        self.cleanup_fault |= pause_failed;
         log::info!(
             "native media phase=capture_release_pause category=stream outcome={}",
             if pause_failed {
@@ -799,6 +802,7 @@ impl CaptureSession {
             })?
             .join()
             .map_err(|_| {
+                self.cleanup_fault = true;
                 log::info!(
                     "native media phase=capture_release_join category=stream outcome=failed"
                 );
@@ -816,6 +820,7 @@ impl CaptureSession {
                 log::info!("native media phase=capture_release_watch_check category={error:?} outcome=failed");
             }
             let removed = watch.finish();
+            self.cleanup_fault |= removed.is_err();
             log::info!(
                 "native media phase=capture_release_listener_remove category=device outcome={}",
                 if removed.is_err() {
@@ -900,25 +905,24 @@ impl CaptureSession {
             }
         );
         #[cfg(target_os = "macos")]
-        let removal_failed = self.input_watch.take().is_some_and(|mut watch| {
-            let changed = watch.check().is_err();
-            let removed = watch.finish();
-            log::info!(
-                "native media phase=capture_abort_listener_remove category=device outcome={}",
-                if removed.is_err() {
-                    "failed"
-                } else {
-                    "complete"
-                }
-            );
-            changed | removed.is_err()
-        });
+        let (route_changed, removal_failed) =
+            self.input_watch.take().map_or((false, false), |mut watch| {
+                let changed = watch.check().is_err();
+                let removed = watch.finish();
+                log::info!(
+                    "native media phase=capture_abort_listener_remove category=device outcome={}",
+                    if removed.is_err() {
+                        "failed"
+                    } else {
+                        "complete"
+                    }
+                );
+                (changed, removed.is_err())
+            });
         #[cfg(not(target_os = "macos"))]
-        let removal_failed = false;
-        lost || pause_failed
-            || join_failed
-            || removal_failed
-            || timing::input_revision() != self.revision
+        let (route_changed, removal_failed) = (false, false);
+        self.cleanup_fault |= pause_failed || join_failed || removal_failed;
+        lost || route_changed || self.cleanup_fault || timing::input_revision() != self.revision
     }
 }
 
@@ -1931,6 +1935,7 @@ pub(crate) struct DeviceMedia {
     output_id: String,
     input: Option<CaptureSession>,
     output: Option<PlaybackSession>,
+    capture_cleanup_failed: bool,
 }
 
 impl DeviceMedia {
@@ -1968,6 +1973,7 @@ impl DeviceMedia {
             policy: OperationPolicy::ready(),
             input: None,
             output: None,
+            capture_cleanup_failed: false,
         })
     }
     #[cfg(test)]
@@ -1980,6 +1986,7 @@ impl DeviceMedia {
             policy: OperationPolicy::ready(),
             input: None,
             output: None,
+            capture_cleanup_failed: false,
         };
         media
             .policy
@@ -2125,6 +2132,7 @@ impl DeviceMedia {
     ) -> Result<FinalAudio, MediaError> {
         let mut capture = self.input.take().ok_or(MediaError::Identity)?;
         let result = capture.release(operation, utterance);
+        self.capture_cleanup_failed |= capture.cleanup_fault;
         self.policy.retire_capture(&capture.policy.utterance);
         match &result {
             Ok(_) => log::info!(
@@ -2205,6 +2213,11 @@ impl DeviceMedia {
             .expect("test output admitted")
             .route
             .test_fail_remove();
+    }
+    #[cfg(all(test, windows))]
+    pub(crate) fn test_signal_output_stream_fault(&self) {
+        let output = self.output.as_ref().expect("test output admitted");
+        mark_callback_error(&output.faulted, &output.fault_code, MediaError::Stream);
     }
     #[cfg(all(test, windows))]
     pub(crate) fn test_invalidate_output_timing(&self) {
@@ -2354,10 +2367,15 @@ impl DeviceMedia {
             if capture.abort() {
                 self.policy.ready = false;
             }
+            self.capture_cleanup_failed |= capture.cleanup_fault;
             self.policy.retire_capture(&capture.policy.utterance);
         }
         self.retire_faulted_output();
         self.policy.ended = true;
+    }
+
+    pub(crate) fn cleanup_confirmed(&self) -> bool {
+        self.input.is_none() && self.output.is_none() && !self.capture_cleanup_failed
     }
 }
 
@@ -3362,6 +3380,7 @@ mod tests {
         timing::test_input_change();
         media.end();
         assert!(!media.is_ready());
+        assert!(media.cleanup_confirmed());
         assert_eq!(media.new_operation(NEXT_OP), Err(MediaError::Device));
     }
 
@@ -3376,6 +3395,7 @@ mod tests {
         capture.worker = Some(thread::spawn(|| panic!("controlled worker failure")));
         media.end();
         assert!(!media.is_ready());
+        assert!(!media.cleanup_confirmed());
     }
 
     #[test]

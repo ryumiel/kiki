@@ -387,14 +387,13 @@ mod tests {
             assert!(super::super::prepare_general_recovery(&state)
                 .unwrap()
                 .is_none());
-            {
-                // CPAL playback failure revokes media readiness while the
-                // service attachment stays live.
-                let mut snapshot = reconnected.snapshot_source().lock();
-                snapshot.input_ready = false;
-                snapshot.output_ready = false;
-            }
+            let (fault, observed) = tokio::sync::oneshot::channel();
+            reconnected
+                .send(Command::FailGeneralPlayback(fault))
+                .unwrap();
+            observed.await.unwrap();
             assert!(state.snapshot().service_ready);
+            assert!(!state.snapshot().output_ready);
             assert!(super::super::prepare_general_recovery(&state)
                 .unwrap()
                 .is_some());

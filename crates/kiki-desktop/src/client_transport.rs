@@ -160,6 +160,8 @@ pub(crate) enum Command {
     DrainOutput(usize),
     #[cfg(all(test, target_os = "macos"))]
     FailInput,
+    #[cfg(all(test, windows))]
+    FailGeneralPlayback(oneshot::Sender<()>),
     #[cfg(all(test, target_os = "macos"))]
     AbortInputForTest,
     #[cfg(all(test, target_os = "macos"))]
@@ -1169,6 +1171,18 @@ impl Worker {
 
     fn command(&mut self, command: Command) {
         match command {
+            #[cfg(all(test, windows))]
+            Command::FailGeneralPlayback(ready) => {
+                assert!(self.endpoint.is_owned_general());
+                const OP: &str = "0123456789abcdef0123456789abcdef";
+                let media = self.media.as_mut().unwrap();
+                media.new_operation(OP).unwrap();
+                media.begin_output_test(OP, "1", 48_000).unwrap();
+                media.test_signal_output_stream_fault();
+                assert!(media.progress().is_err());
+                self.output_fault("device playback fault");
+                let _ = ready.send(());
+            }
             #[cfg(any(windows, target_os = "macos"))]
             Command::DetachSelected {
                 epoch,
@@ -3909,6 +3923,15 @@ impl Worker {
         self.hello = false;
         self.mode = None;
         let cleanup_confirmed = self.local_end_inner();
+        // A new General attachment constructs a fresh media owner. The old
+        // devices may be unavailable once their streams are fully retired.
+        #[cfg(any(windows, target_os = "macos"))]
+        let cleanup_confirmed = cleanup_confirmed
+            || (self.endpoint.is_owned_general()
+                && self
+                    .media
+                    .as_ref()
+                    .is_some_and(DeviceMedia::cleanup_confirmed));
         #[cfg(all(test, unix))]
         let retirement_gate = { self.owned.lock().retirement_gate.take() };
         #[cfg(all(test, unix))]
@@ -4072,6 +4095,43 @@ fn inspect_endpoint(path: &Path) -> Result<(), String> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn owned_general_recovers_only_after_confirmed_playback_teardown() {
+    let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+    const OP: &str = "0123456789abcdef0123456789abcdef";
+    for cleanup_fails in [false, true] {
+        let (_tx, commands) = mpsc::sync_channel(1);
+        let (_end, ends) = mpsc::sync_channel(1);
+        let mut snapshot =
+            crate::client::ClientState::transport_fixture(OWNED_GENERAL_LABEL.into()).snapshot();
+        snapshot.service_ready = true;
+        snapshot.input_ready = true;
+        snapshot.output_ready = true;
+        let mut worker = Worker::new(
+            Endpoint::OwnedGeneral,
+            Arc::new(SnapshotSource::new(snapshot)),
+            commands,
+            ends,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let mut media = DeviceMedia::test_ready();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        media.test_signal_output_stream_fault();
+        if cleanup_fails {
+            media.test_fail_output_cleanup();
+        }
+        assert!(media.progress().is_err());
+        worker.media = Some(media);
+        worker.output_fault("device playback fault");
+        assert!(worker.snapshot.lock().service_ready);
+        assert!(!worker.snapshot.lock().output_ready);
+        worker.disconnect("recover requested");
+        assert_eq!(worker.media.is_some(), cleanup_fails);
     }
 }
 

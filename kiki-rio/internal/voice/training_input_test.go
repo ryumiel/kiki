@@ -433,6 +433,7 @@ func TestTrainingCommitWithProvisionalFinalNearDeliveryCapacity(t *testing.T) {
 			provider.finals = make(chan string, 1)
 			op := &voiceOperation{state: s.state, ctx: ctx, cancel: cancel, provider: provider, writes: make(chan providerAction, 1)}
 			s.current, s.operation = p, op
+			s.peers = map[*voiceAttachment]struct{}{p: {}}
 			t.Cleanup(func() {
 				s.end()
 				s.workers.Wait()

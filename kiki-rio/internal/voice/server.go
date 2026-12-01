@@ -21,13 +21,14 @@ import (
 )
 
 const (
-	helloTimeout       = 5 * time.Second
-	voiceWriteTimeout  = 5 * time.Second
-	generationTimeout  = 30 * time.Second
-	deliveryQueueSize  = 64
-	maxRetiringWriters = 8
-	providerQueueSize  = 64
-	inputTimeout       = 10 * time.Second
+	helloTimeout        = 5 * time.Second
+	voiceWriteTimeout   = 5 * time.Second
+	generationTimeout   = 30 * time.Second
+	deliveryQueueSize   = 64
+	maxRetiringWriters  = 8
+	maxVoiceAttachments = 16
+	providerQueueSize   = 64
+	inputTimeout        = 10 * time.Second
 )
 
 type serviceConfig struct {
@@ -70,9 +71,10 @@ type serviceConfig struct {
 
 // Lifecycle coordinates managed attachment admission with the host Stop fence.
 type Lifecycle struct {
-	Admit  func(reply func() error) error
-	Detach func()
-	Failed func()
+	Admit   func(reply func() error) error
+	Observe func(reply func() error) error
+	Detach  func()
+	Failed  func()
 }
 
 // Serve keeps the deterministic entry point and uses the same attachment and
@@ -103,6 +105,7 @@ type trainingEpochFence struct {
 
 type deliveryItem struct {
 	message         object
+	recovery        *sharedRecovery
 	transcript      object
 	epoch           *deliveryEpoch
 	turn            *deliveryEpoch
@@ -183,19 +186,22 @@ type deliveryPCM struct {
 
 type voiceAttachment struct {
 	*attachment
-	conn                   net.Conn
-	out                    chan deliveryItem
-	epoch                  *deliveryEpoch
-	epochID                uint64
-	delivery               *deliveryState
-	rejectedHealthRequests map[int]struct{}
-	retireAfterBusy        *voiceOperation
-	managedMu              sync.Mutex
-	managedClosed          bool
-	managedAdmitted        bool
-	managedHello           chan struct{}
-	timedOutInstructor     *playbackReceipt
-	endedPlayback          *playbackReceipt
+	conn                     net.Conn
+	out                      chan deliveryItem
+	epoch                    *deliveryEpoch
+	epochID                  uint64
+	delivery                 *deliveryState
+	rejectedHealthRequests   map[int]struct{}
+	retireAfterBusy          *voiceOperation
+	managedMu                sync.Mutex
+	managedClosed            bool
+	managedAdmitted          bool
+	managedAdmit             func(func() error) error
+	mediaOwner               bool
+	retiredMediaAfterRestart bool
+	managedHello             chan struct{}
+	timedOutInstructor       *playbackReceipt
+	endedPlayback            *playbackReceipt
 }
 
 type acceptedPeer struct{ net.Conn }
@@ -298,6 +304,7 @@ type pilotTurn struct {
 }
 
 type voiceOperation struct {
+	sharedID               string
 	dcsLast, dcsCurrent    *coreContext
 	dcsFenced              *coreBinding
 	dcsActions             bool
@@ -636,6 +643,8 @@ type voiceService struct {
 	events             chan any
 	state              conversation
 	current            *voiceAttachment
+	peers              map[*voiceAttachment]struct{}
+	shared             sharedConversation
 	operation          *voiceOperation
 	generation         *generation
 	input              *inputLease
@@ -659,7 +668,11 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 	}
 	cfg.foreground, _ = ctx.Value(frontendLifetimeKey{}).(*frontendLifetime)
 	ctx, cancel := context.WithCancel(ctx)
-	s := &voiceService{ctx: ctx, config: cfg, events: make(chan any), retiring: make(map[*voiceAttachment]struct{}), fences: make(map[*deliveryEpoch]*voiceAttachment)}
+	s := &voiceService{
+		ctx: ctx, config: cfg, events: make(chan any),
+		peers: make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{}),
+		fences: make(map[*deliveryEpoch]*voiceAttachment),
+	}
 	var pendingFrontend net.Conn
 	var pendingDeadline <-chan time.Time
 	clearPendingFrontend := func() {
@@ -683,8 +696,8 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 		cancel()
 		listenerErr := ln.Close()
 		s.end()
-		if s.current != nil {
-			s.detach(s.current)
+		for p := range s.peers {
+			s.detach(p)
 		}
 		s.workers.Wait()
 		if cfg.lifecycle != nil {
@@ -780,55 +793,16 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				}
 				return e.error
 			case readCommand:
-				if s.current == e.peer {
-					if pairingRevoked(e.peer.conn) {
-						s.detach(e.peer)
-						break
-					}
-					if e.peer.consumeTimedOutInstructor(e.cmd) || e.peer.matchesEndedPlayback(e.cmd) {
-						if observe := s.config.afterVoiceCommand; observe != nil {
-							observe(e.cmd)
-						}
-						break
-					}
-					if (e.cmd.kind == "playback" || e.cmd.kind == "utterance_start") && s.roleTimedOut() {
-						reason := s.trainingTimeoutReason()
-						instructor := s.operation != nil && s.operation.roleDeadlineInstructor
-						s.loseTrainingTimeout()
-						if e.cmd.kind == "utterance_start" {
-							if e.peer.reply(e.cmd, "not_ready", reason) != nil {
-								s.detach(e.peer)
-							}
-						} else if e.peer.consumeTimedOutInstructor(e.cmd) {
-							if observe := s.config.afterVoiceCommand; observe != nil {
-								observe(e.cmd)
-							}
-						} else if instructor && s.current == e.peer {
-							if e.peer.handle(e.cmd) != nil {
-								s.detach(e.peer)
-							}
-						}
-						break
-					}
-					err := e.peer.handle(e.cmd)
-					if observe := s.config.afterVoiceCommand; observe != nil {
-						observe(e.cmd)
-					}
-					if err != nil {
-						s.detach(e.peer)
-					}
-				}
+				s.handleReadCommand(e)
 			case readEnd:
-				if s.current == e.peer {
+				if _, attached := s.peers[e.peer]; attached {
 					s.detach(e.peer)
 					if !errors.Is(e.err, io.EOF) && !errors.Is(e.err, net.ErrClosed) {
 						log.Print("voice attachment input closed")
 					}
 				}
 			case writerEnd:
-				if s.current == e.peer {
-					s.detach(e.peer)
-				}
+				s.detach(e.peer)
 				delete(s.retiring, e.peer)
 				for epoch, peer := range s.fences {
 					if peer == e.peer {
@@ -940,6 +914,68 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 		}
 		s.advanceInterruption()
 		s.advancePendingRole()
+		s.publishSharedState()
+	}
+}
+
+func (s *voiceService) handleReadCommand(e readCommand) {
+	p, cmd := e.peer, e.cmd
+	if _, attached := s.peers[p]; !attached {
+		return
+	}
+	if pairingRevoked(p.conn) || !p.allowsConversationCommand(cmd) {
+		s.detach(p)
+		return
+	}
+	if cmd.kind == "conversation_restart" {
+		if err := s.restartShared(p, cmd); err != nil {
+			s.detach(p)
+		}
+		return
+	}
+	if p != s.current && cmd.kind != "hello" {
+		if err := p.handleObserver(cmd); err != nil {
+			s.detach(p)
+		}
+		return
+	}
+	if p.ignoresRestartedMedia(cmd) {
+		return
+	}
+	observe := s.config.afterVoiceCommand
+	if p.consumeTimedOutInstructor(cmd) || p.matchesEndedPlayback(cmd) {
+		if observe != nil {
+			observe(cmd)
+		}
+		return
+	}
+	if (cmd.kind == "playback" || cmd.kind == "utterance_start") && s.roleTimedOut() {
+		reason := s.trainingTimeoutReason()
+		instructor := s.operation != nil && s.operation.roleDeadlineInstructor
+		s.loseTrainingTimeout()
+		if cmd.kind == "utterance_start" {
+			if p.reply(cmd, "not_ready", reason) != nil {
+				s.detach(p)
+			}
+		} else if p.consumeTimedOutInstructor(cmd) {
+			if observe != nil {
+				observe(cmd)
+			}
+		} else if instructor && s.current == p && p.handle(cmd) != nil {
+			s.detach(p)
+		}
+		return
+	}
+
+	err := p.handle(cmd)
+	if err == nil && p.shared && cmd.kind == "hello" {
+		err = s.subscribeShared(p)
+	}
+	if observe != nil {
+		observe(cmd)
+	}
+	if err != nil {
+		s.detach(p)
 	}
 }
 
@@ -987,20 +1023,37 @@ func (s *voiceService) attach(conn net.Conn) {
 	if s.current != nil && pairingRevoked(s.current.conn) {
 		s.detach(s.current)
 	}
-	if s.current != nil || len(s.retiring) >= maxRetiringWriters {
+	protected, paired := conn.(protectedAttachment)
+	negotiated, _ := conn.(interface{ SharedConversation() bool })
+	shared := paired && negotiated != nil && negotiated.SharedConversation()
+	mediaOwner := s.current == nil && len(s.retiring) < maxRetiringWriters
+	if (!mediaOwner && !shared) || len(s.peers) >= maxVoiceAttachments {
 		s.closeConnection(conn)
 		return
 	}
-	if protected, ok := conn.(protectedAttachment); ok && !protected.ClaimPairingAttachment() {
+	if paired && !protected.ClaimPairingAttachment() {
 		s.closeConnection(conn)
 		return
 	}
-	p := &voiceAttachment{conn: conn, out: make(chan deliveryItem, deliveryQueueSize), epoch: &deliveryEpoch{}}
-	if s.config.lifecycle != nil && s.config.lifecycle.Admit != nil {
-		p.managedHello = make(chan struct{}, 1)
+	if paired {
+		s.shared.open()
+	}
+	p := &voiceAttachment{
+		conn: conn, out: make(chan deliveryItem, deliveryQueueSize), epoch: &deliveryEpoch{},
+		mediaOwner: mediaOwner,
+	}
+	if lifecycle := s.config.lifecycle; lifecycle != nil {
+		p.managedAdmit = lifecycle.Observe
+		if p.mediaOwner {
+			p.managedAdmit = lifecycle.Admit
+		}
+		if p.managedAdmit != nil {
+			p.managedHello = make(chan struct{}, 1)
+		}
 	}
 	p.attachment = &attachment{
 		session:    &s.state,
+		shared:     shared,
 		dcs:        s.config.dcs,
 		dcsActions: s.config.dcs != nil && s.config.authorizeDCSActions != nil && s.config.authorizeDCSActions(conn),
 		coreStatus: s.dcsHealth,
@@ -1047,11 +1100,14 @@ func (s *voiceService) attach(conn net.Conn) {
 		p.discard = func() { s.retireInput(p, false) }
 		p.interrupt = func(c command) (bool, error) { return s.handleInterruption(p, c) }
 	}
-	s.current = p
-	if s.operation != nil && !p.dcsActions {
-		// A provider conversation that admits an unverified attachment
-		// cannot recover action authority through a later reconnect.
-		s.operation.dcsActions = false
+	s.peers[p] = struct{}{}
+	if p.mediaOwner {
+		s.current = p
+		if s.operation != nil && !p.dcsActions {
+			// An unverified media attachment cannot recover action authority
+			// through a later reconnect.
+			s.operation.dcsActions = false
+		}
 	}
 	s.launch(func() {
 		err := readVoiceCommands(conn, func(c command) bool {
@@ -1110,6 +1166,12 @@ func readVoiceCommands(conn net.Conn, forward func(command) bool) error {
 
 func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 	for item := range p.out {
+		if item.recovery != nil {
+			if err := item.recovery.write(p.conn); err != nil {
+				return err
+			}
+			continue
+		}
 		if item.fence != nil {
 			if !s.post(s.ctx, writerFence{item.fence}) {
 				return s.ctx.Err()
@@ -1169,8 +1231,7 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 }
 
 func (s *voiceService) writeDeliveryMessage(p *voiceAttachment, message object) error {
-	lifecycle := s.config.lifecycle
-	if lifecycle == nil || lifecycle.Admit == nil || message["type"] != "hello_reply" {
+	if p.managedAdmit == nil || message["type"] != "hello_reply" {
 		return writeMessage(p.conn, message, voiceWriteTimeout)
 	}
 	p.managedMu.Lock()
@@ -1178,7 +1239,7 @@ func (s *voiceService) writeDeliveryMessage(p *voiceAttachment, message object) 
 	if p.managedClosed {
 		return net.ErrClosed
 	}
-	if err := lifecycle.Admit(func() error {
+	if err := p.managedAdmit(func() error {
 		return writeMessage(p.conn, message, voiceWriteTimeout)
 	}); err != nil {
 		return err
@@ -1201,9 +1262,33 @@ func (s *voiceService) closeConnection(conn net.Conn) {
 }
 
 func (s *voiceService) detach(p *voiceAttachment) {
-	if s.current != p {
+	if _, attached := s.peers[p]; !attached {
 		return
 	}
+	delete(s.peers, p)
+	if s.current == p {
+		s.detachMedia(p)
+	}
+	close(p.out)
+	// Closing the connection first interrupts an in-flight managed hello.
+	s.closeConnection(p.conn)
+	if lifecycle := s.config.lifecycle; lifecycle != nil {
+		p.managedMu.Lock()
+		p.managedClosed = true
+		if p.managedHello != nil {
+			close(p.managedHello)
+		}
+		if p.mediaOwner && p.managedAdmitted && lifecycle.Detach != nil {
+			lifecycle.Detach()
+		}
+		p.managedMu.Unlock()
+	}
+	if protected, ok := p.conn.(protectedAttachment); ok {
+		protected.PairingAttachmentRetired()
+	}
+}
+
+func (s *voiceService) detachMedia(p *voiceAttachment) {
 	s.prepareDCSOutputRetirement(p)
 	s.current = nil
 	p.timedOutInstructor = nil
@@ -1214,28 +1299,11 @@ func (s *voiceService) detach(p *voiceAttachment) {
 	p.rejectedHealthRequests = nil
 	p.retireAfterBusy = nil
 	s.retireEpoch(p.epoch)
-	if s.config.mode == "training" && s.operation != nil {
+	if s.operation != nil && (s.config.mode == "training" || s.config.foreground != nil) {
 		s.end()
 	}
 	s.retireInput(p, false)
 	s.retiring[p] = struct{}{}
-	close(p.out)
-	// Closing the connection first interrupts an in-flight managed hello.
-	s.closeConnection(p.conn)
-	if lifecycle := s.config.lifecycle; lifecycle != nil {
-		p.managedMu.Lock()
-		p.managedClosed = true
-		if p.managedHello != nil {
-			close(p.managedHello)
-		}
-		if p.managedAdmitted && lifecycle.Detach != nil {
-			lifecycle.Detach()
-		}
-		p.managedMu.Unlock()
-	}
-	if protected, ok := p.conn.(protectedAttachment); ok {
-		protected.PairingAttachmentRetired()
-	}
 }
 
 func writeAudio(conn net.Conn, epoch *deliveryEpoch, audio *deliveryPCM) error {
@@ -1409,7 +1477,7 @@ func (s *voiceService) startActive(p *voiceAttachment, c command, state conversa
 	}
 	p.rejectedHealthRequests = nil
 	ctx, cancel := context.WithCancel(s.ctx)
-	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel, dcsActions: p.dcsActions}
+	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel, dcsActions: p.dcsActions, sharedID: s.shared.id}
 	s.operation = op
 	if s.config.immediate != nil {
 		op.provider = s.config.immediate
@@ -2200,8 +2268,13 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	}
 	pilot.published = true
 	m := object{"type": "transcript", "operation_id": pilot.origin.id(), "speaker": "pilot", "text": f.text, "final": true}
-	if err := pilot.origin.enqueue(deliveryItem{message: m, epoch: pilot.epoch, turn: pilot.delivery}); err != nil {
-		s.detach(pilot.origin)
+	if !pilot.origin.shared {
+		if err := pilot.origin.enqueue(deliveryItem{message: m, epoch: pilot.epoch, turn: pilot.delivery}); err != nil {
+			s.detach(pilot.origin)
+		}
+	}
+	s.publishSharedRecord(m)
+	if s.current != pilot.origin {
 		return
 	}
 	if receiver, ok := s.operation.provider.(trainingFinalReceiver); ok {
@@ -2730,10 +2803,19 @@ func (s *voiceService) onProvider(f providerFact) {
 				completion.transcript["role"] = "instructor"
 			}
 		}
+		// Shared peers display the ordered record, while the existing media
+		// queue still delivers completion independently.
+		transcript := completion.transcript
+		if p.shared {
+			completion.transcript = nil
+		}
 		if err := p.enqueue(completion); err != nil {
 			s.detach(p)
 		} else if observe := s.config.observeOutputCompletion; observe != nil {
 			observe(p.delivery)
+		}
+		if transcript != nil {
+			s.publishSharedRecord(transcript)
 		}
 		if g.dcsPendingCall == nil {
 			s.finishGeneration()
