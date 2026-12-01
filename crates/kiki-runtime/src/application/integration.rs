@@ -301,7 +301,7 @@ impl IntegrationHost {
             sink,
             bus,
             super::StartupConfiguration::GuardedIntegration,
-            #[cfg(all(windows, feature = "audio-hardware"))]
+            #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
             direct_inputs,
         )
     }
@@ -311,7 +311,8 @@ impl IntegrationHost {
         sink: Arc<dyn UxEventSink>,
         bus: Arc<dyn RuntimeEventBus>,
         startup: super::StartupConfiguration,
-        #[cfg(all(windows, feature = "audio-hardware"))] direct_inputs: Option<super::DirectInputs>,
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+        direct_inputs: Option<super::DirectInputs>,
     ) -> Result<Arc<DesktopApplication>, kiki_api::integration_admin::AdminError> {
         let start = || {
             let application = Arc::new(DesktopApplication::start_integration(
