@@ -1,6 +1,6 @@
 {
   "build": {
-    "beforeBundleCommand": "node scripts/build-desktop-preview.mjs",
+    "beforeBundleCommand": "node scripts/build-desktop-rio.mjs && node scripts/build-desktop-preview.mjs",
     "windows": {
       "staticVCRuntime": false
     }

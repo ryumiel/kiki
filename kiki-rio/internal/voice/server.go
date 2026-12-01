@@ -65,6 +65,7 @@ type serviceConfig struct {
 	beforeInterruptionResult func(context.Context, interruptionWriteResult)
 	afterInterruptionResult  func(interruptionWriteResult, bool)
 	lifecycle                *Lifecycle
+	foreground               *frontendLifetime
 }
 
 // Lifecycle coordinates managed attachment admission with the host Stop fence.
@@ -656,9 +657,29 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 	if cfg.mode != "dcs" {
 		cfg.dcs = nil
 	}
+	cfg.foreground, _ = ctx.Value(frontendLifetimeKey{}).(*frontendLifetime)
 	ctx, cancel := context.WithCancel(ctx)
 	s := &voiceService{ctx: ctx, config: cfg, events: make(chan any), retiring: make(map[*voiceAttachment]struct{}), fences: make(map[*deliveryEpoch]*voiceAttachment)}
+	var pendingFrontend net.Conn
+	var pendingDeadline <-chan time.Time
+	clearPendingFrontend := func() {
+		if pendingFrontend != nil {
+			s.closeConnection(pendingFrontend)
+			pendingFrontend, pendingDeadline = nil, nil
+		}
+	}
+	attach := func(conn net.Conn) {
+		if !cfg.foreground.whileActive(func() {
+			s.attach(conn)
+			if cfg.foreground != nil && s.current != nil && s.current.conn == conn {
+				cfg.foreground.connection = conn
+			}
+		}) {
+			s.closeConnection(conn)
+		}
+	}
 	defer func() {
+		clearPendingFrontend()
 		cancel()
 		listenerErr := ln.Close()
 		s.end()
@@ -682,6 +703,10 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				}
 				s.post(ctx, listenerEnd{err})
 				return
+			}
+			if cfg.foreground != nil && (cfg.foreground.owns == nil || !cfg.foreground.owns(conn)) {
+				s.closeConnection(conn)
+				continue
 			}
 			if !s.post(ctx, acceptedPeer{conn}) {
 				s.closeConnection(conn)
@@ -713,6 +738,8 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-pendingDeadline:
+			clearPendingFrontend()
 		case cue := <-cfg.roleCues:
 			s.startRole(cue)
 		case <-inputExpired:
@@ -738,7 +765,15 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 		case item := <-s.events:
 			switch e := item.(type) {
 			case acceptedPeer:
-				s.attach(e.Conn)
+				if cfg.foreground != nil && (s.current != nil || len(s.retiring) != 0) {
+					// Recover can finish connecting before the old socket's EOF has
+					// reached the service. Keep only the latest verified attempt and
+					// give its predecessor time to finish without displacing it.
+					clearPendingFrontend()
+					pendingFrontend, pendingDeadline = e.Conn, time.After(helloTimeout)
+				} else {
+					attach(e.Conn)
+				}
 			case listenerEnd:
 				if ctx.Err() != nil {
 					return nil
@@ -805,6 +840,11 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				if s.config.writerSettled != nil {
 					s.config.writerSettled(e.peer.conn)
 				}
+				if pendingFrontend != nil && s.current == nil && len(s.retiring) == 0 {
+					conn := pendingFrontend
+					pendingFrontend, pendingDeadline = nil, nil
+					attach(conn)
+				}
 			case writerFence:
 				peer := s.fences[e.epoch]
 				delete(s.fences, e.epoch)
@@ -847,7 +887,9 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 			case trainingTailResult:
 				s.trainingTailFinished(e)
 			case setupResult:
-				s.setupFinished(e)
+				if !cfg.foreground.whileActive(func() { s.setupFinished(e) }) && e.provider != nil {
+					s.launch(e.provider.close)
+				}
 			case dcsHealthUpdate:
 				if s.operation == e.operation {
 					s.publishDCSHealth()
@@ -1354,7 +1396,14 @@ func (s *voiceService) settleTrainingEpoch(epoch *deliveryEpoch) {
 	}
 }
 
-func (s *voiceService) start(p *voiceAttachment, c command, state conversation) error {
+func (s *voiceService) start(p *voiceAttachment, c command, state conversation) (result error) {
+	if !s.config.foreground.whileActive(func() { result = s.startActive(p, c, state) }) {
+		return net.ErrClosed
+	}
+	return result
+}
+
+func (s *voiceService) startActive(p *voiceAttachment, c command, state conversation) error {
 	if s.operation != nil {
 		return p.reply(c, "busy", "operation_active")
 	}

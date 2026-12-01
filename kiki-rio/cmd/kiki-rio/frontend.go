@@ -1,0 +1,64 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
+)
+
+type frontendPeer interface {
+	owns(net.Conn) bool
+	close()
+}
+
+func frontendLifetime(stdin io.Reader) (*os.File, error) {
+	pipe, ok := stdin.(*os.File)
+	if !ok {
+		return nil, errors.New("Frontend General requires an inherited stdin pipe")
+	}
+	info, err := pipe.Stat()
+	if err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+		return nil, errors.New("Frontend General requires an inherited stdin pipe")
+	}
+	return pipe, nil
+}
+
+func serveFrontend(ctx context.Context, address, credential string, stdin io.Reader, stdout io.Writer, serve providerServer) error {
+	pipe, err := frontendLifetime(stdin)
+	if err != nil {
+		return err
+	}
+	defer pipe.Close()
+	parent, err := nativeFrontendPeer()
+	if err != nil {
+		return err
+	}
+	defer parent.close()
+
+	ctx, retire := voice.WithFrontendLifetime(ctx, pipe, parent.owns)
+	defer retire()
+	ln, err := net.Listen("tcp4", address)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	if _, err := fmt.Fprintf(stdout, "Kiki Rio v3 listening on %s\n", ln.Addr()); err != nil {
+		return err
+	}
+	return serve(ctx, ln, credential)
+}
+
+func frontendTCPAddrs(conn net.Conn) (local, remote *net.TCPAddr, ok bool) {
+	local, localOK := conn.LocalAddr().(*net.TCPAddr)
+	remote, remoteOK := conn.RemoteAddr().(*net.TCPAddr)
+	if !localOK || !remoteOK {
+		return nil, nil, false
+	}
+	return local, remote, local.IP.To4() != nil && remote.IP.To4() != nil &&
+		local.IP.IsLoopback() && remote.IP.IsLoopback() && local.Port != 0 && remote.Port != 0
+}

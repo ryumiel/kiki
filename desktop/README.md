@@ -96,6 +96,23 @@ keep their assigned roles.
 
 ## Rio client mode
 
+### Run General Rio
+
+On Windows, launch the installed **kiki-frontend.exe** next to **kiki-rio.exe**.
+On macOS, launch **Kiki.app/Contents/MacOS/kiki-frontend** from the packaged app.
+Its bundled **kiki-rio** is in the same directory. The normal Kiki bundle entry
+opens Integration.
+
+In **Run General Rio**, choose **OpenAI** or **Grok**. Frontend starts the
+bundled service for General conversation and verifies its connection. Select
+**Start** on the conversation screen to begin provider setup. **Disconnect**
+drops Frontend's attachment. **Recover General Rio** reconnects to the same
+running child after Disconnect or device recovery. **Stop General Rio** closes
+the attachment and stops the child started by this Frontend.
+See [supervised Frontend admission](../docs/ipc/rio-voice-v3.md#supervised-frontend-admission).
+
+### Standalone and remote Rio
+
 On Windows and macOS, Frontend's **Local Rio** menu offers **Start or reuse
 local Rio**, **Disconnect**, and **Stop local Rio**. Put the
 [Rio CLI](../kiki-rio/README.md) beside the Frontend executable or build it in

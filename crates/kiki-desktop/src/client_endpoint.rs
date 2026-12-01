@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) const MANAGED_LABEL: &str = "managed://local-rio";
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) const OWNED_GENERAL_LABEL: &str = "owned://general-rio";
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum Endpoint {
@@ -12,6 +14,8 @@ pub(crate) enum Endpoint {
     Unix(PathBuf),
     #[cfg(any(windows, target_os = "macos"))]
     Managed(PathBuf),
+    #[cfg(any(windows, target_os = "macos"))]
+    OwnedGeneral,
     Tcp(std::net::SocketAddr),
     TcpV3(std::net::SocketAddr),
     #[cfg(target_os = "ios")]
@@ -91,10 +95,21 @@ impl Endpoint {
         match self {
             Self::TcpV3(_) => true,
             #[cfg(any(windows, target_os = "macos"))]
-            Self::Managed(_) => true,
+            Self::Managed(_) | Self::OwnedGeneral => true,
             #[cfg(target_os = "ios")]
             Self::ProtectedV3(..) => true,
             _ => false,
+        }
+    }
+
+    pub(crate) fn is_owned_general(&self) -> bool {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            matches!(self, Self::OwnedGeneral)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            false
         }
     }
 
@@ -104,6 +119,8 @@ impl Endpoint {
             Self::Unix(path) => path.display().to_string(),
             #[cfg(any(windows, target_os = "macos"))]
             Self::Managed(_) => MANAGED_LABEL.into(),
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::OwnedGeneral => OWNED_GENERAL_LABEL.into(),
             Self::Tcp(address) => format!("tcp://{address}"),
             Self::TcpV3(address) => format!("tcp+v3://{address}"),
             #[cfg(target_os = "ios")]
@@ -129,6 +146,10 @@ impl Endpoint {
             }
             #[cfg(any(windows, target_os = "macos"))]
             Self::Managed(_) => return Err("Managed Rio requires a verified voice socket".into()),
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::OwnedGeneral => {
+                return Err("Run General Rio to attach a new owned connection".into())
+            }
             Self::Tcp(address) | Self::TcpV3(address) => {
                 let socket = std::net::TcpStream::connect_timeout(address, std::time::Duration::from_secs(5))
                     .map_err(|_| {
@@ -148,6 +169,8 @@ impl Endpoint {
             #[cfg(unix)]
             ClientStream::Unix(s) => s.set_nonblocking(true),
             ClientStream::Tcp(s) => s.set_nonblocking(true),
+            #[cfg(any(windows, target_os = "macos"))]
+            ClientStream::OwnedGeneral(s, _) => s.set_nonblocking(true),
             #[cfg(target_os = "ios")]
             ClientStream::Protected(_) => Ok(()),
         }
@@ -169,8 +192,25 @@ pub(crate) enum ClientStream {
     #[cfg(unix)]
     Unix(std::os::unix::net::UnixStream),
     Tcp(std::net::TcpStream),
+    #[cfg(any(windows, target_os = "macos"))]
+    OwnedGeneral(
+        std::net::TcpStream,
+        kiki_runtime::supervisor::process::RioLaunchRetirement,
+    ),
     #[cfg(target_os = "ios")]
     Protected(Box<crate::protected_rio::AuthenticatedStream>),
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl ClientStream {
+    pub(crate) fn general_retirement(
+        &self,
+    ) -> Option<&kiki_runtime::supervisor::process::RioLaunchRetirement> {
+        match self {
+            Self::OwnedGeneral(_, retirement) => Some(retirement),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -186,6 +226,8 @@ impl std::io::Read for ClientStream {
             #[cfg(unix)]
             Self::Unix(s) => s.read(bytes),
             Self::Tcp(s) => s.read(bytes),
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::OwnedGeneral(s, retirement) => retirement.while_active(|| s.read(bytes)),
             #[cfg(target_os = "ios")]
             Self::Protected(s) => s.read(bytes),
         }
@@ -197,6 +239,8 @@ impl std::io::Write for ClientStream {
             #[cfg(unix)]
             Self::Unix(s) => s.write(bytes),
             Self::Tcp(s) => s.write(bytes),
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::OwnedGeneral(s, retirement) => retirement.while_active(|| s.write(bytes)),
             #[cfg(target_os = "ios")]
             Self::Protected(s) => s.write(bytes),
         }
@@ -206,6 +250,8 @@ impl std::io::Write for ClientStream {
             #[cfg(unix)]
             Self::Unix(s) => s.flush(),
             Self::Tcp(s) => s.flush(),
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::OwnedGeneral(s, retirement) => retirement.while_active(|| s.flush()),
             #[cfg(target_os = "ios")]
             Self::Protected(s) => s.flush(),
         }

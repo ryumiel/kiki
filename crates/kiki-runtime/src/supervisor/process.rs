@@ -23,6 +23,19 @@ use rio_voice::RioPreferencesExt;
 use rio_voice::RioVoiceLaunch;
 pub use rio_voice::{RioPreferences, RioVoiceState, RioVoiceStatus};
 
+#[cfg(test)]
+#[path = "process/foreground_output.rs"]
+mod foreground_output;
+
+#[cfg(target_os = "macos")]
+#[path = "process/macos_rio_peer.rs"]
+mod macos_rio_peer;
+
+#[path = "process/owned_rio.rs"]
+mod owned_rio;
+use owned_rio::ForegroundLaunch;
+pub use owned_rio::{OwnedRioConnection, RioLaunchRetirement};
+
 #[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 #[cfg(windows)]
@@ -48,6 +61,11 @@ use windows_child::Child;
 #[cfg(windows)]
 #[path = "process/windows_output.rs"]
 mod windows_output;
+#[cfg(windows)]
+#[path = "process/windows_rio_peer.rs"]
+mod windows_rio_peer;
+#[cfg(windows)]
+use windows_rio_peer::verify_windows_rio_stream;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum ProcessState {
@@ -69,11 +87,17 @@ pub struct ProcessStatus {
 }
 
 const STOP_WAIT: Duration = Duration::from_secs(5);
+const FOREGROUND_RIO_BINARY: &str = if cfg!(windows) {
+    "kiki-rio.exe"
+} else {
+    "kiki-rio"
+};
 
 struct ManagedProcess {
     child: Child,
     started_at: Instant,
     voice: Option<RioVoiceLaunch>,
+    foreground: Option<Arc<ForegroundLaunch>>,
 }
 
 impl ManagedProcess {
@@ -82,6 +106,7 @@ impl ManagedProcess {
             child,
             started_at: Instant::now(),
             voice: None,
+            foreground: None,
         }
     }
 }
@@ -91,6 +116,15 @@ struct UnixGroup {
     id: i32,
     anchor: Option<Child>,
     signal_attempted: bool,
+}
+
+#[derive(Clone)]
+pub struct RioForegroundHandle(Arc<ForegroundLaunch>);
+
+impl RioForegroundHandle {
+    pub fn same_launch(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 pub struct ProcessManager {
@@ -112,6 +146,7 @@ pub struct ProcessManager {
     #[cfg(test)]
     after_spawn: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     rio_process: Arc<Mutex<Option<ManagedProcess>>>,
+    foreground: Mutex<Option<Arc<ForegroundLaunch>>>,
     rio_state: Arc<Mutex<ProcessState>>,
     managed_capture: OnceLock<Weak<tokio::sync::Mutex<BridgeClient>>>,
     workspace_path: PathBuf,
@@ -209,6 +244,7 @@ impl ProcessManager {
             #[cfg(test)]
             after_spawn: Mutex::new(None),
             rio_process: Arc::new(Mutex::new(None)),
+            foreground: Mutex::new(None),
             rio_state: Arc::new(Mutex::new(ProcessState::Stopped)),
             managed_capture: OnceLock::new(),
             workspace_path,
@@ -352,20 +388,7 @@ impl ProcessManager {
     }
 
     fn start_rio_locked(&self, preferences: Option<&RioPreferences>) -> Result<(), RuntimeError> {
-        if self.is_retiring() || self.with_launch_admission(|| ()).is_none() {
-            return Err(Self::retiring_error());
-        }
-        {
-            let mut state = self
-                .rio_state
-                .lock()
-                .map_err(|_| ProcessError::ProcessLockPoisoned("rio state"))?;
-            if *state != ProcessState::Stopped {
-                return Err(ProcessError::RioAlreadyRunning.into());
-            }
-
-            *state = ProcessState::Starting;
-        }
+        self.admit_rio_start()?;
 
         let rio_path = self.workspace_path.join("rio");
         #[cfg(windows)]
@@ -427,7 +450,211 @@ impl ProcessManager {
         inject_core_network_env(&mut cmd, &self.network);
 
         let voice = preferences.map(|preferences| RioVoiceLaunch::configure(&mut cmd, preferences));
-        self.spawn_owned_child(cmd, inherit_rio_log, voice, true)
+        self.spawn_owned_child(cmd, inherit_rio_log, voice, true, None)
+    }
+
+    fn admit_rio_start(&self) -> Result<(), RuntimeError> {
+        if self.is_retiring() || self.with_launch_admission(|| ()).is_none() {
+            return Err(Self::retiring_error());
+        }
+        let mut state = self
+            .rio_state
+            .lock()
+            .map_err(|_| ProcessError::ProcessLockPoisoned("Rio state"))?;
+        if *state != ProcessState::Stopped {
+            return Err(ProcessError::RioAlreadyRunning.into());
+        }
+        *state = ProcessState::Starting;
+        Ok(())
+    }
+
+    pub fn start_general_rio(
+        &self,
+        preferences: &RioPreferences,
+    ) -> Result<RioForegroundHandle, RuntimeError> {
+        let _operation = self.lock_rio_operation()?;
+        self.start_configured_foreground(preferences)?;
+        let launch = Self::recover_cleanup_lock(&self.rio_process, "Rio process")
+            .as_ref()
+            .and_then(|process| process.foreground.clone());
+        match launch {
+            Some(launch) => Ok(RioForegroundHandle(launch)),
+            None => {
+                self.stop_owned_child(Instant::now() + STOP_WAIT)?;
+                Err(Self::retiring_error())
+            }
+        }
+    }
+
+    fn start_configured_foreground(
+        &self,
+        preferences: &RioPreferences,
+    ) -> Result<(), RuntimeError> {
+        if !cfg!(any(windows, target_os = "macos")) {
+            return Err(ProcessError::ProcessSpawn {
+                source: std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "foreground Rio ownership verification is unavailable",
+                ),
+            }
+            .into());
+        }
+        let app_paths = Self::profile_paths()?;
+        let executable = self
+            .foreground_executable()
+            .map_err(|source| ProcessError::ProcessSpawn { source })?;
+        let grok_key = if preferences.provider == rio_voice::RioProvider::Grok {
+            std::fs::read_to_string(app_paths.env_file())
+                .ok()
+                .and_then(|contents| {
+                    dotenv::parse_env_entries(&contents)
+                        .into_iter()
+                        .find_map(|entry| match entry {
+                            dotenv::EnvEntry::KeyValue { key, value } if key == "XAI_API_KEY" => {
+                                Some(value)
+                            }
+                            _ => None,
+                        })
+                })
+                .filter(|key| !key.trim().is_empty())
+                .or_else(|| std::env::var("XAI_API_KEY").ok())
+        } else {
+            None
+        };
+        let mut command = owned_rio::command(&executable, preferences, grok_key.as_deref())
+            .map_err(|source| ProcessError::ProcessSpawn { source })?;
+        command.env("KIKI_DATA_DIR", &app_paths.root);
+        self.start_foreground_locked(command, Some(preferences.provider))
+    }
+
+    fn foreground_executable(&self) -> std::io::Result<PathBuf> {
+        let adjacent = Self::foreground_executable_beside(&std::env::current_exe()?);
+        let developer = self
+            .workspace_path
+            .join("kiki-rio")
+            .join(FOREGROUND_RIO_BINARY);
+        [adjacent, developer]
+            .into_iter()
+            .find(|path| path.is_file())
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "build or install the standalone Kiki Rio executable",
+                )
+            })
+    }
+
+    pub(crate) fn foreground_executable_beside(app: &std::path::Path) -> PathBuf {
+        app.with_file_name(FOREGROUND_RIO_BINARY)
+    }
+
+    fn start_foreground_locked(
+        &self,
+        mut command: Command,
+        provider: Option<rio_voice::RioProvider>,
+    ) -> Result<(), RuntimeError> {
+        let prior_child_exited = {
+            let mut process = Self::recover_cleanup_lock(&self.rio_process, "rio process");
+            match process
+                .as_mut()
+                .filter(|process| process.foreground.is_some())
+            {
+                Some(process) => child_exited(&mut process.child)?,
+                None => false,
+            }
+        };
+        if prior_child_exited {
+            self.stop_owned_child(Instant::now() + STOP_WAIT)?;
+        }
+        #[cfg(unix)]
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        command.stdin(std::process::Stdio::null());
+        self.admit_rio_start()?;
+        let launch = ForegroundLaunch::new(provider);
+        self.spawn_owned_child(command, false, launch.voice(), false, Some(launch))
+    }
+
+    pub async fn connect_foreground_rio(
+        &self,
+        handle: &RioForegroundHandle,
+    ) -> std::io::Result<OwnedRioConnection> {
+        use std::io;
+
+        let launch = Arc::clone(&handle.0);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let address = launch.address().await?;
+            use std::{future::Future, task::Poll};
+            let mut connect = std::pin::pin!(tokio::net::TcpStream::connect(address));
+            let stream = std::future::poll_fn(|cx| {
+                launch
+                    .while_listening(address, || connect.as_mut().poll(cx))
+                    .unwrap_or_else(|error| Poll::Ready(Err(error)))
+            })
+            .await?;
+            loop {
+                let verified = self.verify_foreground_connection(&launch, address, &stream)?;
+                if verified {
+                    return launch.connection(stream);
+                }
+                // On macOS the peer's accepted descriptor can appear after connect returns.
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "supervised Rio connection timed out",
+            )
+        })?
+    }
+
+    fn verify_foreground_connection(
+        &self,
+        launch: &Arc<ForegroundLaunch>,
+        address: std::net::SocketAddr,
+        stream: &tokio::net::TcpStream,
+    ) -> std::io::Result<bool> {
+        let mut process = Self::recover_cleanup_lock(&self.rio_process, "rio process");
+        let active = Self::recover_cleanup_lock(&self.foreground, "Rio foreground launch");
+        let owned = process
+            .as_mut()
+            .filter(|managed| {
+                managed
+                    .foreground
+                    .as_ref()
+                    .is_some_and(|owner| Arc::ptr_eq(owner, launch))
+                    && active
+                        .as_ref()
+                        .is_some_and(|owner| Arc::ptr_eq(owner, launch))
+            })
+            .ok_or_else(owned_rio::retired)?;
+        drop(active);
+        if child_exited(&mut owned.child).map_err(std::io::Error::other)? {
+            launch.retire();
+            return Err(owned_rio::retired());
+        }
+        #[cfg(windows)]
+        {
+            verify_windows_rio_stream(owned.child.process_handle(), address, stream)?;
+            Ok(true)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            macos_rio_peer::verify_macos_rio_stream(&mut owned.child, address, stream)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let _ = (address, stream);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "foreground Rio ownership verification is unavailable",
+            ))
+        }
     }
 
     fn is_retiring(&self) -> bool {
@@ -445,6 +672,15 @@ impl ProcessManager {
     /// The lifecycle owner then calls stop to confirm cleanup.
     pub fn begin_retirement(&self) {
         *Self::recover_cleanup_lock(&self.retiring, "Rio retirement") = true;
+        self.retire_foreground();
+    }
+
+    fn retire_foreground(&self) {
+        if let Some(launch) =
+            Self::recover_cleanup_lock(&self.foreground, "Rio foreground launch").take()
+        {
+            launch.retire();
+        }
     }
 
     // The caller holds the operation mutex through setup and any failed-start
@@ -455,6 +691,7 @@ impl ProcessManager {
         inherit_rio_log: bool,
         voice: Option<RioVoiceLaunch>,
         #[cfg_attr(unix, allow(unused_variables))] managed_output: bool,
+        foreground: Option<Arc<ForegroundLaunch>>,
     ) -> Result<(), RuntimeError> {
         #[cfg(test)]
         if let Some(hook) = self.before_spawn.lock().unwrap().take() {
@@ -470,8 +707,21 @@ impl ProcessManager {
             .start_unix_group()
             .and_then(|pgid| self.spawn_before_exec(cmd, pgid));
         #[cfg(windows)]
-        let spawned =
-            windows_child::spawn(cmd, self.job_handle, managed_output).map(|child| (child, None));
+        let (spawned, foreground_stdout) = if let Some(launch) = &foreground {
+            match windows_child::spawn_foreground(&cmd, self.job_handle) {
+                Ok((child, stdout, lifetime)) => {
+                    launch.set_lifetime(lifetime);
+                    (Ok((child, None)), Some(stdout))
+                }
+                Err(error) => (Err(error), None),
+            }
+        } else {
+            (
+                windows_child::spawn(cmd, self.job_handle, managed_output)
+                    .map(|child| (child, None)),
+                None,
+            )
+        };
         let (child, gate_error) = spawned.map_err(|source| {
             self.cleanup_failed_managed_start();
             ProcessError::ProcessSpawn { source }
@@ -479,9 +729,36 @@ impl ProcessManager {
         let pid = child.id();
         let mut managed = ManagedProcess::new(child);
         managed.voice = voice;
+        managed.foreground = foreground;
+        #[cfg(unix)]
+        let missing_lifetime = if let Some(launch) = &managed.foreground {
+            match managed.child.stdin.take() {
+                Some(stdin) => {
+                    launch.set_lifetime(stdin);
+                    false
+                }
+                None => true,
+            }
+        } else {
+            false
+        };
         *Self::recover_cleanup_lock(&self.rio_process, "rio process") = Some(managed);
+        #[cfg(unix)]
+        if missing_lifetime {
+            self.cleanup_failed_managed_start();
+            return Err(ProcessError::ProcessSpawn {
+                source: std::io::Error::other("foreground lifetime pipe unavailable"),
+            }
+            .into());
+        }
 
-        let result = self.configure_owned_child(pid, inherit_rio_log, gate_error);
+        let result = self.configure_owned_child(
+            pid,
+            inherit_rio_log,
+            gate_error,
+            #[cfg(windows)]
+            foreground_stdout,
+        );
         if result.is_err() {
             self.cleanup_failed_managed_start();
         }
@@ -577,6 +854,7 @@ impl ProcessManager {
         pid: u32,
         inherit_rio_log: bool,
         gate_error: Option<std::io::Error>,
+        #[cfg(windows)] foreground_stdout: Option<std::io::PipeReader>,
     ) -> Result<(), RuntimeError> {
         if let Some(source) = gate_error {
             return Err(ProcessError::ProcessSpawn { source }.into());
@@ -598,7 +876,10 @@ impl ProcessManager {
             child
                 .confirm_job(self.job_handle)
                 .map_err(|error| ProcessError::ProcessJobObject(error.to_string()))?;
-            let voice = managed.voice.clone();
+            let voice = managed
+                .voice
+                .clone()
+                .filter(|_| managed.foreground.is_none());
             child
                 .watch_output(
                     move |line| {
@@ -626,22 +907,29 @@ impl ProcessManager {
                     stream: "managed output",
                     source,
                 })?;
+            if let (Some(stdout), Some(launch)) = (foreground_stdout, managed.foreground.clone()) {
+                watch_foreground_stdout(stdout, launch)?;
+            }
         }
         #[cfg(unix)]
         if !inherit_rio_log {
             if let Some(stdout) = child.stdout.take() {
                 let voice = managed.voice.clone();
-                forward_stream(stdout, "stdout", move |line| match line {
-                    Some(line) if !voice.as_ref().is_some_and(|voice| voice.receive(line)) => {
-                        log::info!("[Rio] {line}");
-                    }
-                    None => {
-                        if let Some(voice) = &voice {
-                            voice.stream_closed();
+                if let Some(launch) = managed.foreground.clone() {
+                    watch_foreground_stdout(stdout, launch)?;
+                } else {
+                    forward_stream(stdout, "stdout", move |line| match line {
+                        Some(line) if !voice.as_ref().is_some_and(|voice| voice.receive(line)) => {
+                            log::info!("[Rio] {line}");
                         }
-                    }
-                    Some(_) => {}
-                })?;
+                        None => {
+                            if let Some(voice) = &voice {
+                                voice.stream_closed();
+                            }
+                        }
+                        Some(_) => {}
+                    })?;
+                }
             }
             if let Some(stderr) = child.stderr.take() {
                 forward_stream(stderr, "stderr", |line| {
@@ -663,6 +951,10 @@ impl ProcessManager {
                     "failed to resume contained Rio child: {error}"
                 ))
             })?;
+            if let Some(launch) = &managed.foreground {
+                *Self::recover_cleanup_lock(&self.foreground, "Rio foreground launch") =
+                    Some(launch.clone());
+            }
             self.set_cleanup_state(ProcessState::Running);
             Ok(())
         })
@@ -670,6 +962,23 @@ impl ProcessManager {
         drop(retiring);
         log::info!("[Supervisor] Started Rio with PID {pid}");
         Ok(())
+    }
+
+    pub fn stop_foreground_rio(&self, handle: &RioForegroundHandle) -> Result<(), RuntimeError> {
+        let _operation = self.lock_rio_operation()?;
+        let current = Self::recover_cleanup_lock(&self.rio_process, "Rio process");
+        if !current
+            .as_ref()
+            .and_then(|process| process.foreground.as_ref())
+            .is_some_and(|launch| Arc::ptr_eq(launch, &handle.0))
+        {
+            return Err(ProcessError::ProcessSpawn {
+                source: owned_rio::retired(),
+            }
+            .into());
+        }
+        drop(current);
+        self.stop_owned_child(Instant::now() + STOP_WAIT)
     }
 
     pub fn stop_rio(&self) -> Result<(), RuntimeError> {
@@ -706,10 +1015,19 @@ impl ProcessManager {
     }
 
     fn stop_owned_child(&self, deadline: Instant) -> Result<(), RuntimeError> {
+        self.retire_foreground();
         let mut process = Self::recover_cleanup_lock(&self.rio_process, "rio process");
         let result = match process.as_mut() {
             Some(managed) => {
                 self.set_cleanup_state(ProcessState::Stopping);
+                if managed.foreground.is_some() {
+                    // Give the inherited EOF time to retire Go admission and
+                    // cancel provider work before falling back to termination.
+                    let grace = (Instant::now() + Duration::from_millis(500)).min(deadline);
+                    while !child_exited(&mut managed.child)? && Instant::now() < grace {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
                 self.terminate_owned_child(&mut managed.child, deadline)
             }
             None => {
@@ -917,7 +1235,7 @@ impl ProcessManager {
     }
 
     pub fn get_status(&self) -> Vec<ProcessStatus> {
-        let rio_state = match self.rio_state.lock() {
+        let mut rio_state = match self.rio_state.lock() {
             Ok(state) => state.clone(),
             Err(_) => ProcessState::Failed("Rio state lock poisoned".to_string()),
         };
@@ -925,6 +1243,16 @@ impl ProcessManager {
         // Cleanup may hold custody while waiting for OS exit. Status readers
         // can still observe the supervisor state without waiting for the child.
         let mut rio_process = self.rio_process.try_lock().ok();
+        if rio_state == ProcessState::Running {
+            if let Some(managed) = rio_process.as_deref_mut().and_then(Option::as_mut) {
+                if let Some(launch) = &managed.foreground {
+                    if child_exited(&mut managed.child).unwrap_or(true) {
+                        launch.retire();
+                        rio_state = ProcessState::Failed("Supervised Rio exited".into());
+                    }
+                }
+            }
+        }
         let rio_voice = rio_process
             .as_deref_mut()
             .and_then(Option::as_mut)
@@ -1007,6 +1335,40 @@ fn rio_command(
     let mut command = Command::new(program);
     command.args(args);
     command
+}
+
+fn watch_foreground_stdout(
+    stream: impl std::io::Read + Send + 'static,
+    launch: Arc<ForegroundLaunch>,
+) -> Result<(), ProcessError> {
+    std::thread::Builder::new()
+        .name("rio-foreground-stdout".into())
+        .spawn(move || {
+            use std::io::{BufRead, Read};
+            const MAX_LINE: usize = 512;
+            let mut reader = std::io::BufReader::new(stream);
+            let mut line = Vec::with_capacity(MAX_LINE);
+            loop {
+                line.clear();
+                let count = reader
+                    .by_ref()
+                    .take((MAX_LINE + 1) as u64)
+                    .read_until(b'\n', &mut line);
+                if !matches!(count, Ok(1..=MAX_LINE)) || !line.ends_with(b"\n") {
+                    break;
+                }
+                let Ok(line) = std::str::from_utf8(&line) else {
+                    break;
+                };
+                launch.observe_stdout(line.trim_end_matches(['\r', '\n']));
+            }
+            launch.retire();
+        })
+        .map_err(|source| ProcessError::ProcessThreadSpawn {
+            stream: "foreground stdout",
+            source,
+        })?;
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -1141,7 +1503,7 @@ mod tests {
     fn start_test_command(manager: &ProcessManager, cmd: Command) -> Result<(), RuntimeError> {
         let _operation = manager.operation.lock().unwrap();
         manager.set_cleanup_state(ProcessState::Starting);
-        manager.spawn_owned_child(cmd, true, None, false)
+        manager.spawn_owned_child(cmd, true, None, false, None)
     }
 
     #[cfg(windows)]
@@ -1223,7 +1585,7 @@ mod tests {
             .apply_preferences_with(&owner, grok, true, |_| {
                 manager.stop_owned_child(Instant::now() + STOP_WAIT)?;
                 manager.set_cleanup_state(ProcessState::Starting);
-                manager.spawn_owned_child(test_child_command(), true, None, false)
+                manager.spawn_owned_child(test_child_command(), true, None, false, None)
             })
             .unwrap();
         assert_ne!(manager.get_status()[0].pid.unwrap(), old_pid);
@@ -1264,7 +1626,7 @@ mod tests {
                     requested.recv_timeout(STOP_WAIT).unwrap();
                     manager.stop_owned_child(Instant::now() + STOP_WAIT)?;
                     manager.set_cleanup_state(ProcessState::Starting);
-                    manager.spawn_owned_child(test_child_command(), true, None, false)
+                    manager.spawn_owned_child(test_child_command(), true, None, false, None)
                 })
                 .unwrap();
         });
@@ -1347,7 +1709,7 @@ mod tests {
                 let _operation = manager.lock_rio_operation().unwrap();
                 manager.set_cleanup_state(ProcessState::Starting);
                 manager
-                    .spawn_owned_child(command, false, Some(voice.clone()), true)
+                    .spawn_owned_child(command, false, Some(voice.clone()), true, None)
                     .unwrap_or_else(|error| {
                         let report = anyhow::Error::new(error);
                         panic!(

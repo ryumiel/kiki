@@ -37,7 +37,7 @@ mod client_endpoint;
 use client_endpoint::ClientStream;
 pub(crate) use client_endpoint::Endpoint;
 #[cfg(any(windows, target_os = "macos"))]
-pub(crate) use client_endpoint::MANAGED_LABEL;
+pub(crate) use client_endpoint::{MANAGED_LABEL, OWNED_GENERAL_LABEL};
 
 const TICK: Duration = Duration::from_millis(10);
 const SILENCE: Duration = Duration::from_secs(5);
@@ -99,6 +99,8 @@ struct OwnedEffects {
     priority_checks: u64,
     #[cfg(test)]
     capture_admissions: u64,
+    #[cfg(all(test, any(windows, target_os = "macos")))]
+    capture_prepared: Option<Box<dyn FnOnce() + Send>>,
     #[cfg(all(test, target_os = "macos"))]
     abort_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     #[cfg(all(test, unix))]
@@ -174,7 +176,7 @@ pub(crate) enum Command {
 pub(crate) struct ClientTransport {
     v3: bool,
     #[cfg(windows)]
-    managed: bool,
+    voice_route: WindowsVoiceRoute,
     tx: mpsc::SyncSender<Command>,
     end_tx: mpsc::SyncSender<Command>,
     pub(crate) urgent_end: Arc<AtomicBool>,
@@ -183,6 +185,13 @@ pub(crate) struct ClientTransport {
     cleanup_failed: Arc<AtomicBool>,
     snapshot: Arc<SnapshotSource>,
     owned: Arc<Mutex<OwnedEffects>>,
+}
+
+#[cfg(windows)]
+enum WindowsVoiceRoute {
+    Managed,
+    OwnedGeneral(kiki_runtime::supervisor::process::RioLaunchRetirement),
+    Unverified,
 }
 
 pub(crate) type PromptSource =
@@ -214,10 +223,59 @@ impl ClientTransport {
         #[cfg(any(windows, target_os = "macos"))] expected_instance: Option<String>,
         #[cfg(target_os = "ios")] foreground: Option<crate::ios_rio_profile::ForegroundActivity>,
     ) -> std::io::Result<Self> {
-        let path = path.into();
+        Self::spawn_with_socket(
+            path.into(),
+            snapshot,
+            prompt_source,
+            #[cfg(any(windows, target_os = "macos"))]
+            expected_instance,
+            #[cfg(any(windows, target_os = "macos"))]
+            None,
+            #[cfg(target_os = "ios")]
+            foreground,
+        )
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn spawn_owned_general(
+        connection: kiki_runtime::supervisor::process::OwnedRioConnection,
+        snapshot: Arc<SnapshotSource>,
+        prompt_source: Option<PromptSource>,
+    ) -> std::io::Result<Self> {
+        let (socket, _, retirement) = connection.into_parts();
+        let socket = socket.into_std()?;
+        socket.set_nodelay(true)?;
+        socket.set_nonblocking(true)?;
+        retirement.while_active(|| Ok(()))?;
+        Self::spawn_with_socket(
+            Endpoint::OwnedGeneral,
+            snapshot,
+            prompt_source,
+            None,
+            Some(ClientStream::OwnedGeneral(socket, retirement)),
+        )
+    }
+
+    fn spawn_with_socket(
+        path: Endpoint,
+        snapshot: Arc<SnapshotSource>,
+        prompt_source: Option<PromptSource>,
+        #[cfg(any(windows, target_os = "macos"))] expected_instance: Option<String>,
+        #[cfg(any(windows, target_os = "macos"))] initial_general: Option<ClientStream>,
+        #[cfg(target_os = "ios")] foreground: Option<crate::ios_rio_profile::ForegroundActivity>,
+    ) -> std::io::Result<Self> {
         let v3 = path.is_v3();
         #[cfg(windows)]
-        let managed = matches!(path, Endpoint::Managed(_));
+        let voice_route = if matches!(path, Endpoint::Managed(_)) {
+            WindowsVoiceRoute::Managed
+        } else if let Some(retirement) = initial_general
+            .as_ref()
+            .and_then(ClientStream::general_retirement)
+        {
+            WindowsVoiceRoute::OwnedGeneral(retirement.clone())
+        } else {
+            WindowsVoiceRoute::Unverified
+        };
         let (tx, rx) = mpsc::sync_channel(32);
         let (end_tx, end_rx) = mpsc::sync_channel(1);
         let urgent_end = Arc::new(AtomicBool::new(false));
@@ -239,6 +297,10 @@ impl ClientTransport {
                 let mut worker = Worker::new(path, snapshot, rx, end_rx, end, stop);
                 worker.owned = worker_owned;
                 worker.prompt_source = prompt_source;
+                #[cfg(any(windows, target_os = "macos"))]
+                {
+                    worker.initial_general = initial_general;
+                }
                 #[cfg(target_os = "ios")]
                 {
                     worker.foreground = foreground;
@@ -250,7 +312,7 @@ impl ClientTransport {
         Ok(Self {
             v3,
             #[cfg(windows)]
-            managed,
+            voice_route,
             tx,
             end_tx,
             urgent_end,
@@ -262,8 +324,22 @@ impl ClientTransport {
         })
     }
     #[cfg(windows)]
-    pub(crate) fn is_managed(&self) -> bool {
-        self.managed
+    pub(crate) fn allows_native_voice(&self) -> bool {
+        match &self.voice_route {
+            WindowsVoiceRoute::Managed => true,
+            WindowsVoiceRoute::OwnedGeneral(retirement) => retirement
+                .while_active(|| Ok(self.snapshot.lock().authorized))
+                .unwrap_or(false),
+            WindowsVoiceRoute::Unverified => false,
+        }
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn pause_owned_begin_for_test(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (entered, at_begin) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        self.owned.lock().begin_gate = Some((entered, paused));
+        (at_begin, resume)
     }
 
     #[cfg(any(windows, target_os = "macos", test))]
@@ -600,6 +676,8 @@ struct Worker {
     stopped: Arc<AtomicBool>,
     owned: Arc<Mutex<OwnedEffects>>,
     socket: Option<ClientStream>,
+    #[cfg(any(windows, target_os = "macos"))]
+    initial_general: Option<ClientStream>,
     decoder: Option<Decoder>,
     writer: VecDeque<Line>,
     media_bytes: usize,
@@ -702,6 +780,8 @@ impl Worker {
             stopped,
             owned: Arc::new(Mutex::new(OwnedEffects::default())),
             socket: None,
+            #[cfg(any(windows, target_os = "macos"))]
+            initial_general: None,
             decoder: None,
             writer: VecDeque::new(),
             media_bytes: 0,
@@ -1049,6 +1129,10 @@ impl Worker {
 
     fn connect_socket(&mut self) -> Result<ClientStream, String> {
         #[cfg(any(windows, target_os = "macos"))]
+        if let Some(socket) = self.initial_general.take() {
+            return Ok(socket);
+        }
+        #[cfg(any(windows, target_os = "macos"))]
         if matches!(self.endpoint, Endpoint::Managed(_)) {
             #[cfg(windows)]
             let connecting = crate::integration_rio::connect_voice;
@@ -1100,6 +1184,11 @@ impl Worker {
                 let _ = reply.send(matched);
             }
             Command::OwnedReserve(kind, reply) => {
+                #[cfg(any(windows, target_os = "macos"))]
+                if self.owned_general_retired() {
+                    let _ = reply.send(Err(unavailable("General Rio has stopped")));
+                    return;
+                }
                 if !self.hello || self.snapshot.lock().clone().restart_required {
                     let _ = reply.send(Err(unavailable("Rio attachment is not authenticated")));
                     return;
@@ -1185,18 +1274,26 @@ impl Worker {
                     let _ = entered.send(());
                     let _ = resume.recv();
                 }
+                #[cfg(any(windows, target_os = "macos"))]
+                if self.owned_general_retired() {
+                    self.retire_unused_owned(kind);
+                    let _ = reply.send(Err(unavailable("General Rio has stopped")));
+                    return;
+                }
                 if kind == OwnedEffectKind::Press && self.endpoint.is_v3() {
-                    let result = self.press_v3();
-                    if result.is_ok() && self.pressed.is_some() {
-                        if let Some(record) = self.owned.lock().find(&token) {
+                    let mut reply = Some(reply);
+                    let result = self.admit_v3_press(|worker| {
+                        if let Some(record) = worker.owned.lock().find(&token) {
                             record.phase = OwnedPhase::Active;
-                            record.operation = self.operation.clone();
-                            record.utterance = self.pressed;
+                            record.operation = worker.operation.clone();
+                            record.utterance = worker.pressed;
                         }
-                    } else {
+                        let _ = reply.take().unwrap().send(Ok(()));
+                    });
+                    if let Err(error) = result {
                         self.retire_unused_owned(kind);
+                        let _ = reply.take().unwrap().send(Err(error));
                     }
-                    let _ = reply.send(result);
                     return;
                 }
                 // A legacy no-op must never acquire ownership of a foreign effect.
@@ -1501,6 +1598,16 @@ impl Worker {
                 }
             }
         }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn owned_general_retired(&self) -> bool {
+        self.endpoint.is_owned_general()
+            && self
+                .socket
+                .as_ref()
+                .and_then(ClientStream::general_retirement)
+                .is_none_or(|retirement| retirement.while_active(|| Ok(())).is_err())
     }
     fn retire_owned(&self, kind: OwnedEffectKind, confirmed: bool) {
         self.finish_owned(kind, confirmed, false);
@@ -1813,6 +1920,28 @@ impl Worker {
                         }
                         self.last_received = Instant::now();
                         for value in values {
+                            #[cfg(any(windows, target_os = "macos"))]
+                            let retirement = self
+                                .socket
+                                .as_ref()
+                                .and_then(ClientStream::general_retirement)
+                                .cloned();
+                            #[cfg(any(windows, target_os = "macos"))]
+                            if let Some(retirement) = retirement {
+                                if retirement
+                                    .while_active(|| {
+                                        self.receive(value);
+                                        Ok(())
+                                    })
+                                    .is_err()
+                                {
+                                    self.disconnect("General Rio has stopped");
+                                    return;
+                                }
+                            } else {
+                                self.receive(value);
+                            }
+                            #[cfg(not(any(windows, target_os = "macos")))]
                             self.receive(value);
                             if self.socket.is_none() {
                                 return;
@@ -2175,7 +2304,12 @@ impl Worker {
             let version_matches = crate::native_client::protocol_version(self.endpoint.is_v3())
                 .is_ok_and(|version| value["version"].as_f64() == Some(f64::from(version)));
             let mode = Self::wire_mode(&value);
-            if !version_matches || mode.is_none() || result != "ok" {
+            let mode_matches = if self.endpoint.is_owned_general() {
+                mode == Some(ConversationMode::General)
+            } else {
+                mode.is_some()
+            };
+            if !version_matches || !mode_matches || result != "ok" {
                 self.disconnect(
                     if !version_matches || value["reason"] == "unsupported_version" {
                         "Rio native client version is incompatible. Update both Rio and the client"
@@ -2192,9 +2326,11 @@ impl Worker {
                     s.conversation_mode = self.mode;
                     s.core_applicable = Some(mode == Some(ConversationMode::Dcs));
                     if self.prepare_media_on_attach {
-                        s.service_ready = true;
-                        s.authorized = true;
                         s.recovery = "Connected; check devices, then Start".into();
+                        if !self.endpoint.is_owned_general() {
+                            s.service_ready = true;
+                            s.authorized = true;
+                        }
                     }
                 });
             }
@@ -2425,6 +2561,17 @@ impl Worker {
             let s = self.snapshot.lock().clone();
             (s.selected_input, s.selected_output)
         };
+        #[cfg(all(test, windows))]
+        if self.endpoint.is_owned_general()
+            && input.as_deref() == Some("owned test input")
+            && output.as_deref() == Some("owned test output")
+        {
+            let mut media = DeviceMedia::test_ready();
+            media.end();
+            self.media = Some(media);
+            let _ = self.issue("media_ready", json!({"ready":true}), None);
+            return;
+        }
         #[cfg(all(test, target_os = "macos"))]
         if input.as_deref() == Some("fixture mic") && output.as_deref() == Some("fixture speaker") {
             self.media = Some(DeviceMedia::test_idle());
@@ -2888,11 +3035,13 @@ impl Worker {
                 }
                 self.next_utterance = next - 1;
             }
-            if !self.prepare_media_on_attach {
+            if self.endpoint.is_owned_general() || !self.prepare_media_on_attach {
                 update_snapshot(&self.snapshot, |s| {
                     s.service_ready = true;
                     s.authorized = true;
-                    s.recovery = "Connected; select Enable audio".into();
+                    if !self.prepare_media_on_attach {
+                        s.recovery = "Connected; select Enable audio".into();
+                    }
                 });
             }
             if self
@@ -2942,6 +3091,17 @@ impl Worker {
     }
 
     fn press_v3(&mut self) -> Result<(), DesktopCommandError> {
+        self.admit_v3_press(|_| {})
+    }
+
+    fn admit_v3_press(
+        &mut self,
+        on_admitted: impl FnOnce(&mut Self),
+    ) -> Result<(), DesktopCommandError> {
+        #[cfg(any(windows, target_os = "macos"))]
+        if self.owned_general_retired() {
+            return Err(unavailable("General Rio has stopped"));
+        }
         let Some(operation) = self.operation.clone() else {
             return Err(unavailable("no admitted operation"));
         };
@@ -2976,8 +3136,13 @@ impl Worker {
             self.retire_v3_input("microphone admission failed", true);
             return Err(unavailable("microphone admission failed"));
         }
-        self.v3.capture_id = capture_id;
-        self.pressed = Some(utterance);
+        #[cfg(all(test, any(windows, target_os = "macos")))]
+        {
+            let prepared = self.owned.lock().capture_prepared.take();
+            if let Some(prepared) = prepared {
+                prepared();
+            }
+        }
         if resuming {
             if let Some(upload) = &mut self.upload {
                 upload.count = None;
@@ -2985,8 +3150,36 @@ impl Worker {
         } else {
             self.issue_v3_press(&operation, utterance)?;
         }
-        self.held_since = Some(Instant::now());
-        update_snapshot(&self.snapshot, |s| s.ptt_pressed = true);
+        let publish = |worker: &mut Self| {
+            worker.v3.capture_id = capture_id;
+            worker.pressed = Some(utterance);
+            worker.held_since = Some(Instant::now());
+            update_snapshot(&worker.snapshot, |s| s.ptt_pressed = true);
+            on_admitted(worker);
+        };
+
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(retirement) = self
+            .socket
+            .as_ref()
+            .and_then(ClientStream::general_retirement)
+            .cloned()
+        {
+            // CPAL startup may block. Publish and admit samples only after native
+            // preparation, with the same fence that governs the certified socket.
+            return match retirement.while_active(|| {
+                self.media.as_ref().unwrap().activate_capture();
+                publish(self);
+                Ok(())
+            }) {
+                Ok(()) => Ok(()),
+                Err(_) => {
+                    self.disconnect("General Rio has stopped");
+                    Err(unavailable("General Rio has stopped"))
+                }
+            };
+        }
+        publish(self);
         Ok(())
     }
 
@@ -3033,7 +3226,17 @@ impl Worker {
     }
 
     fn begin_capture(&mut self, operation: &str, id: i32) -> bool {
+        #[cfg(any(windows, target_os = "macos"))]
+        let defer_samples = self.endpoint.is_owned_general();
+        #[cfg(all(test, any(windows, target_os = "macos")))]
+        let synthetic = self.owned.lock().capture_prepared.is_some();
         self.media.as_mut().is_some_and(|media| {
+            #[cfg(all(test, any(windows, target_os = "macos")))]
+            if synthetic {
+                return media
+                    .admit_test(operation, &id.to_string(), 24_000, 1)
+                    .is_ok();
+            }
             #[cfg(all(test, target_os = "macos"))]
             if self.snapshot.lock().selected_input.as_deref() == Some("fixture mic") {
                 let rate = match std::env::var("KIKI_TEST_CAPTURE_RATE").as_deref() {
@@ -3044,7 +3247,14 @@ impl Worker {
                     .admit_test(operation, &id.to_string(), rate, 1)
                     .is_ok();
             }
-            media.admit(operation, &id.to_string()).is_ok()
+            media
+                .admit(
+                    operation,
+                    &id.to_string(),
+                    #[cfg(any(windows, target_os = "macos"))]
+                    defer_samples,
+                )
+                .is_ok()
         })
     }
 
@@ -3792,6 +4002,81 @@ fn inspect_endpoint(path: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[tokio::test]
+#[ignore = "requires a staged Frontend test executable and matching Go sidecar"]
+async fn owned_general_discards_capture_when_launch_retires_during_begin() {
+    use kiki_desktop_contracts::rio_voice::{RioPreferences, RioProvider};
+    use kiki_runtime::supervisor::process::ProcessManager;
+
+    let profile = std::path::PathBuf::from(std::env::var_os("KIKI_DATA_DIR").unwrap());
+    assert!(profile.is_absolute() && profile.join("frontend-sidecar-fixture").is_file());
+    for retire in [false, true] {
+        let manager = Arc::new(ProcessManager::new(profile.clone(), Default::default()).unwrap());
+        let handle = manager
+            .start_general_rio(&RioPreferences {
+                provider: RioProvider::OpenAi,
+                openai_auth_path: Some(profile.join("missing-fixture-auth.json")),
+            })
+            .unwrap();
+        let (stream, _, retirement) = manager
+            .connect_foreground_rio(&handle)
+            .await
+            .unwrap()
+            .into_parts();
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (_tx, commands) = mpsc::sync_channel(1);
+        let (_end, ends) = mpsc::sync_channel(1);
+        let snapshot =
+            crate::client::ClientState::transport_fixture(OWNED_GENERAL_LABEL.into()).snapshot();
+        let mut worker = Worker::new(
+            Endpoint::OwnedGeneral,
+            Arc::new(SnapshotSource::new(snapshot)),
+            commands,
+            ends,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        worker.socket = Some(ClientStream::OwnedGeneral(
+            stream.into_std().unwrap(),
+            retirement,
+        ));
+        worker.hello = true;
+        worker.operation = Some("0123456789abcdef0123456789abcdef".into());
+        worker.media = Some(DeviceMedia::test_ready());
+        worker.ready_sent = true;
+        let (reply, mut reserved) = oneshot::channel();
+        worker.command(Command::OwnedReserve(OwnedEffectKind::Press, reply));
+        let token = reserved.try_recv().unwrap().unwrap();
+        let supervisor = manager.clone();
+        worker.owned.lock().capture_prepared = Some(Box::new(move || {
+            if retire {
+                supervisor.stop_rio().unwrap();
+            }
+        }));
+        let (reply, mut begun) = oneshot::channel();
+        worker.command(Command::OwnedBegin(token, reply));
+        let result = begun.try_recv().unwrap();
+        if retire {
+            assert_eq!(result.unwrap_err().message, "General Rio has stopped");
+            assert!(!worker.snapshot.lock().ptt_pressed);
+            assert!(worker
+                .media
+                .as_ref()
+                .is_none_or(|media| !media.is_capturing()));
+            assert!(worker.owned.lock().press.is_none());
+            assert!(worker.writer.is_empty());
+        } else {
+            result.unwrap();
+            assert!(worker.snapshot.lock().ptt_pressed);
+            assert!(worker.media.as_ref().unwrap().is_capturing());
+            assert!(!worker.writer.is_empty());
+            worker.disconnect("Fixture closed Frontend");
+            manager.stop_rio().unwrap();
+        }
+    }
+}
+
 #[cfg(all(test, windows))]
 mod managed_windows_tests {
     use super::*;
@@ -3919,7 +4204,11 @@ mod managed_windows_tests {
     ) -> Arc<ClientTransport> {
         Arc::new(ClientTransport {
             v3: true,
-            managed,
+            voice_route: if managed {
+                WindowsVoiceRoute::Managed
+            } else {
+                WindowsVoiceRoute::Unverified
+            },
             tx: send.clone(),
             end_tx: end.clone(),
             urgent_end: worker.urgent_end.clone(),
@@ -4019,10 +4308,17 @@ mod managed_windows_tests {
                 worker.command(command);
             };
             let (reservation, ()) = tokio::join!(reserve, run);
-            assert!(reservation.unwrap()["token"]
-                .as_str()
-                .unwrap()
-                .starts_with("native-"));
+            let reservation = reservation.unwrap();
+            let token = reservation["token"].as_str().unwrap();
+            assert!(token.starts_with("native-"));
+            let begin = || NativeOwnedEffectRequest::Begin {
+                token: token.into(),
+            };
+            assert!(dispatch_owned_effect(begin(), Some(raw.clone()))
+                .await
+                .is_err());
+            assert!(dispatch_owned_effect(begin(), None).await.is_err());
+            assert!(worker.rx.try_recv().is_err());
         }
         assert!(!worker.snapshot.lock().operation_active);
         assert!(worker.media.is_none());

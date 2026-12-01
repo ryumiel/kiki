@@ -214,7 +214,8 @@ export function ClientView({
     attachedV3.current =
       (desktopFrontend &&
         (client.endpoint.startsWith("tcp+v3://") ||
-          client.endpoint === "managed://local-rio")) ||
+          client.endpoint === "managed://local-rio" ||
+          client.endpoint === "owned://general-rio")) ||
       (ios && client.endpoint.startsWith("tls+v3://"));
   }
   const [starting, setStarting] = useState(false);
@@ -458,6 +459,12 @@ export function ClientView({
   async function connect(destination: string, pairingActivity?: string) {
     if (!eligible || connecting || restartRequired || detachingV3.current)
       return;
+    if (!ios && destination.trim() === "owned://general-rio") {
+      setError(
+        "Use Run General Rio → Recover General Rio in the application menu.",
+      );
+      return;
+    }
     commandId.current++;
     setError(null);
     const detach = attachedV3.current;

@@ -318,6 +318,38 @@ impl ClientState {
                     denied(message)
                 })?,
         };
+        self.replace_selected(
+            selected,
+            path,
+            #[cfg(any(windows, target_os = "macos"))]
+            frontend,
+            #[cfg(any(windows, target_os = "macos"))]
+            recovery,
+            #[cfg(any(windows, target_os = "macos"))]
+            expected_instance,
+            #[cfg(any(windows, target_os = "macos"))]
+            None,
+            #[cfg(target_os = "ios")]
+            foreground,
+        )
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    fn replace_selected(
+        &self,
+        selected: Endpoint,
+        path: &std::path::Path,
+        #[cfg(any(windows, target_os = "macos"))] frontend: Option<(
+            PathBuf,
+            crate::frontend_preferences::InitialPreferences,
+        )>,
+        #[cfg(any(windows, target_os = "macos"))] recovery: Option<&ManagedRecovery>,
+        #[cfg(any(windows, target_os = "macos"))] expected_instance: Option<String>,
+        #[cfg(any(windows, target_os = "macos"))] owned_connection: Option<
+            kiki_runtime::supervisor::process::OwnedRioConnection,
+        >,
+        #[cfg(target_os = "ios")] foreground: Option<crate::ios_rio_profile::ForegroundActivity>,
+    ) -> Result<ClientSnapshot, DesktopCommandError> {
         let _change = self.connection_change.lock();
         #[cfg(target_os = "ios")]
         if selected.is_v3()
@@ -340,11 +372,6 @@ impl ClientState {
                 "Restart Kiki before reconnecting after a deployment change",
             ));
         }
-        let parent = path
-            .parent()
-            .ok_or_else(|| denied("Cannot resolve endpoint configuration directory"))?;
-        std::fs::create_dir_all(parent)
-            .map_err(|_| denied("Cannot create endpoint configuration directory"))?;
         #[cfg(target_os = "ios")]
         let persist_endpoint = !matches!(selected, Endpoint::ProtectedV3(..));
         #[cfg(target_os = "ios")]
@@ -353,10 +380,17 @@ impl ClientState {
                 Endpoint::protected_address(&old.snapshot_source().lock().endpoint).is_some()
             });
         #[cfg(any(windows, target_os = "macos"))]
-        let (persist_endpoint, defer_endpoint_commit) = (true, false);
+        let (persist_endpoint, defer_endpoint_commit) = (owned_connection.is_none(), false);
         let pending = path.with_extension("pending");
         let storage_error =
             |_| denied("Cannot save endpoint configuration; check application storage");
+        if cfg!(target_os = "ios") || persist_endpoint {
+            let parent = path
+                .parent()
+                .ok_or_else(|| denied("Cannot resolve endpoint configuration directory"))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|_| denied("Cannot create endpoint configuration directory"))?;
+        }
         if persist_endpoint {
             std::fs::write(&pending, selected.label()).map_err(storage_error)?;
             if !defer_endpoint_commit {
@@ -398,28 +432,42 @@ impl ClientState {
             }
             snapshot.input_ready = false;
             snapshot.output_ready = false;
-            snapshot.recovery = if persist_endpoint {
-                "Connecting; grant microphone and local network access if requested"
-            } else {
-                "Connecting to protected Rio; allow Local Network access if requested"
+            snapshot.recovery =
+                "Connecting; grant microphone and local network access if requested".into();
+            #[cfg(target_os = "ios")]
+            if !persist_endpoint {
+                snapshot.recovery =
+                    "Connecting to protected Rio; allow Local Network access if requested".into();
             }
-            .into();
         }
         let snapshot = Arc::clone(&fresh.inner);
         snapshot.set_target(self.target_id(&selected));
-        let successor = ClientTransport::spawn_pinned(
-            selected,
-            snapshot.clone(),
-            #[cfg(any(windows, target_os = "macos"))]
-            self.prompt_source.clone(),
-            #[cfg(target_os = "ios")]
-            None,
-            #[cfg(any(windows, target_os = "macos"))]
-            expected_instance,
-            #[cfg(target_os = "ios")]
-            foreground,
-        )
-        .map_err(|_| denied("Cannot start the native client worker"))?;
+        let spawn_selected = || {
+            ClientTransport::spawn_pinned(
+                selected,
+                snapshot.clone(),
+                #[cfg(any(windows, target_os = "macos"))]
+                self.prompt_source.clone(),
+                #[cfg(target_os = "ios")]
+                None,
+                #[cfg(any(windows, target_os = "macos"))]
+                expected_instance,
+                #[cfg(target_os = "ios")]
+                foreground,
+            )
+        };
+        #[cfg(any(windows, target_os = "macos"))]
+        let successor = match owned_connection {
+            Some(connection) => ClientTransport::spawn_owned_general(
+                connection,
+                snapshot.clone(),
+                self.prompt_source.clone(),
+            ),
+            None => spawn_selected(),
+        };
+        #[cfg(target_os = "ios")]
+        let successor = spawn_selected();
+        let successor = successor.map_err(|_| denied("Cannot start the native client worker"))?;
         let previous = owner
             .as_ref()
             .map_or(self.inner.as_ref(), |old| old.snapshot_source());
@@ -472,6 +520,17 @@ impl ClientState {
                 owner: owner.clone(),
                 epoch: owner.snapshot_source().attachment_epoch(),
             })
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn disconnect_owned_general(&self) -> Result<(), DesktopCommandError> {
+        let selected = self.selected_attachment().filter(|selected| {
+            selected.owner.snapshot().endpoint == crate::client_transport::OWNED_GENERAL_LABEL
+        });
+        if let Some(selected) = selected {
+            self.disconnect(selected)?;
+        }
+        Ok(())
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -639,7 +698,7 @@ impl ClientState {
             return self.start();
         };
         #[cfg(windows)]
-        ensure_managed_voice(&transport)?;
+        ensure_native_voice(&transport)?;
         if transport.snapshot().restart_required {
             return Err(denied("restart Kiki before starting a new operation"));
         }
@@ -680,7 +739,7 @@ impl ClientState {
             return self.ptt(pressed);
         };
         #[cfg(windows)]
-        ensure_managed_voice(&transport)?;
+        ensure_native_voice(&transport)?;
         if transport.snapshot().restart_required {
             return Err(denied("restart Kiki before using PTT"));
         }
@@ -723,8 +782,7 @@ impl ClientState {
     ) -> Result<ClientSnapshot, DesktopCommandError> {
         self.select_device(&kind, &name)
     }
-    #[cfg(test)]
-    #[cfg(windows)]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     pub(crate) fn transport_fixture(endpoint: String) -> Self {
         Self::with_inventory(endpoint, vec![], vec![])
     }
@@ -930,6 +988,35 @@ pub(crate) async fn connect_target(
     .map_err(|_| denied("Endpoint setup failed"))?
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) async fn connect_owned_general(
+    app: tauri::AppHandle,
+    recovery: ManagedRecovery,
+    connection: kiki_runtime::supervisor::process::OwnedRioConnection,
+) -> Result<ClientSnapshot, DesktopCommandError> {
+    use tauri::Manager;
+    let preferences = app.state::<crate::frontend_preferences::FrontendPreferences>();
+    let selection = preferences.device_selection.clone().lock_owned().await;
+    let preferred = preferences.connect_preferences();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _selection = selection;
+        let connected = app.state::<ClientState>().replace_selected(
+            Endpoint::OwnedGeneral,
+            std::path::Path::new(""),
+            Some(preferred),
+            Some(&recovery),
+            None,
+            Some(connection),
+        );
+        if connected.is_ok() {
+            crate::frontend_rio::schedule_menu_refresh(&app);
+        }
+        connected
+    })
+    .await
+    .map_err(|_| denied("General Rio attachment setup failed"))?
+}
+
 #[cfg(target_os = "ios")]
 #[tauri::command]
 pub fn client_foreground_activity(window: tauri::WebviewWindow) -> Option<String> {
@@ -1037,7 +1124,7 @@ pub(crate) async fn dispatch_owned_effect(
 ) -> Result<serde_json::Value, DesktopCommandError> {
     #[cfg(windows)]
     if let Some(owner) = &transport {
-        ensure_managed_voice(owner)?;
+        ensure_native_voice(owner)?;
     }
     match request {
         NativeOwnedEffectRequest::Reserve { effect } => {
@@ -1078,10 +1165,10 @@ pub(crate) async fn dispatch_owned_effect(
 }
 
 #[cfg(windows)]
-fn ensure_managed_voice(transport: &ClientTransport) -> Result<(), DesktopCommandError> {
-    if !transport.is_managed() {
+fn ensure_native_voice(transport: &ClientTransport) -> Result<(), DesktopCommandError> {
+    if !transport.allows_native_voice() {
         return Err(denied(
-            "Native voice controls require a managed Rio attachment",
+            "Native voice controls require a verified managed or General Rio attachment",
         ));
     }
     Ok(())

@@ -198,9 +198,11 @@ impl FrontendLifecycle {
                 let target = app.clone();
                 let voice_retired = tauri::async_runtime::spawn_blocking(move || {
                     close_rio_client(&target);
-                    target
+                    let general_retired = frontend_rio::finish_owned_service(&target);
+                    let worker_retired = target
                         .try_state::<client::ClientState>()
-                        .is_none_or(|voice| voice.cleanup_complete())
+                        .is_none_or(|voice| voice.cleanup_complete());
+                    general_retired && worker_retired
                 })
                 .await
                 .unwrap_or(false);
@@ -251,7 +253,9 @@ impl FrontendLifecycle {
         if let Some(guard) = retire_frontend_for_exit(&self.activation, shutdown_started, |guard| {
             guard.fence();
             close_rio_client(app_handle);
-            let complete = app_handle.state::<client::ClientState>().cleanup_complete();
+            let general_retired = frontend_rio::finish_owned_service(app_handle);
+            let complete =
+                general_retired && app_handle.state::<client::ClientState>().cleanup_complete();
             if !complete {
                 log::error!("[shutdown] Frontend native cleanup unconfirmed; retry Quit");
             }

@@ -501,12 +501,13 @@ unsafe impl Sync for CaptureProducer {}
 #[derive(Clone)]
 struct CaptureCallback {
     producer: Arc<CaptureProducer>,
+    admitted: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
 }
 
 impl CaptureCallback {
     fn on_samples(&self, samples: &[f32]) {
-        if self.failed.load(Ordering::Acquire) {
+        if !self.admitted.load(Ordering::Acquire) || self.failed.load(Ordering::Acquire) {
             return;
         }
         if samples.len() > RAW_CALLBACK_CAP || samples.is_empty() {
@@ -599,6 +600,7 @@ fn capture_worker(
 pub(crate) struct CaptureSession {
     policy: CapturePolicy,
     stream: Option<cpal::Stream>,
+    admitted: Arc<AtomicBool>,
     closing: Arc<AtomicBool>,
     #[cfg(test)]
     test_callback: CaptureCallback,
@@ -616,6 +618,7 @@ impl CaptureSession {
         utterance: &str,
         rate: u32,
         channels: usize,
+        defer_samples: bool,
     ) -> Result<(Self, CaptureCallback), MediaError> {
         let policy = CapturePolicy::new(operation, utterance)?;
         CaptureConversion::new(rate, channels)?;
@@ -646,17 +649,20 @@ impl CaptureSession {
                 result
             })
             .map_err(|_| MediaError::Stream)?;
+        let admitted = Arc::new(AtomicBool::new(!defer_samples));
         let callback = CaptureCallback {
             producer: Arc::new(CaptureProducer {
                 busy: AtomicBool::new(false),
                 ring: UnsafeCell::new(producer),
             }),
+            admitted: Arc::clone(&admitted),
             failed: Arc::clone(&failed),
         };
         Ok((
             Self {
                 policy,
                 stream: None,
+                admitted,
                 closing,
                 #[cfg(test)]
                 test_callback: callback.clone(),
@@ -677,14 +683,19 @@ impl CaptureSession {
         rate: u32,
         channels: usize,
     ) -> Result<Self, MediaError> {
-        Self::spawn(operation, utterance, rate, channels).map(|(session, _)| session)
+        Self::spawn(operation, utterance, rate, channels, false).map(|(session, _)| session)
     }
     #[cfg(test)]
     fn callback(&self) -> CaptureCallback {
         self.test_callback.clone()
     }
     #[cfg(any(windows, target_os = "macos"))]
-    fn start(operation: &str, utterance: &str, device_id: &str) -> Result<Self, MediaError> {
+    fn start(
+        operation: &str,
+        utterance: &str,
+        device_id: &str,
+        defer_samples: bool,
+    ) -> Result<Self, MediaError> {
         let device = find_device(device_id, true)?;
         let supported = device
             .default_input_config()
@@ -702,6 +713,7 @@ impl CaptureSession {
             utterance,
             config.sample_rate,
             config.channels as usize,
+            defer_samples,
         )?;
         #[cfg(target_os = "macos")]
         {
@@ -1933,13 +1945,18 @@ impl DeviceMedia {
             .new_operation(operation, self.input.is_some() || self.output.is_some())
     }
     #[cfg(any(windows, target_os = "macos"))]
-    pub(crate) fn admit(&mut self, operation: &str, utterance: &str) -> Result<(), MediaError> {
+    pub(crate) fn admit(
+        &mut self,
+        operation: &str,
+        utterance: &str,
+        defer_samples: bool,
+    ) -> Result<(), MediaError> {
         if !self.is_ready() {
             return Err(MediaError::Device);
         }
         self.policy
             .admit_capture(operation, utterance, self.input.is_some())?;
-        match CaptureSession::start(operation, utterance, &self.input_id) {
+        match CaptureSession::start(operation, utterance, &self.input_id, defer_samples) {
             Ok(capture) => {
                 log::info!(
                     "native media phase=capture_admission_result category=none outcome=complete"
@@ -1956,6 +1973,13 @@ impl DeviceMedia {
             }
         }
     }
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn activate_capture(&self) {
+        if let Some(input) = &self.input {
+            input.admitted.store(true, Ordering::Release);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn admit_test(
         &mut self,
@@ -2961,6 +2985,17 @@ mod tests {
     }
 
     #[test]
+    fn prepared_capture_ignores_samples_until_admitted() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let (mut capture, callback) = CaptureSession::spawn(OP, "1", 24_000, 1, true).unwrap();
+        callback.on_samples(&[0.1; 100]);
+        callback.on_samples(&[0.1; RAW_CALLBACK_CAP + 1]);
+        capture.admitted.store(true, Ordering::Release);
+        callback.on_samples(&[0.1; 400]);
+        assert_eq!(capture.release(OP, "1").unwrap().final_samples, 400);
+    }
+
+    #[test]
     fn admitted_callback_worker_drains_and_loss_aborts_release() {
         let _media_guard = TEST_MEDIA_LOCK.lock();
         let mut capture = CaptureSession::test_admitted(OP, "1", 24_000, 1).unwrap();
@@ -3911,6 +3946,7 @@ mod tests {
                 busy: AtomicBool::new(false),
                 ring: UnsafeCell::new(producer),
             }),
+            admitted: Arc::new(AtomicBool::new(true)),
             failed: Arc::clone(&failed),
         };
         callback.on_samples(&[0.1; 7]);

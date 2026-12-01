@@ -927,6 +927,71 @@ describe("deployment composition", () => {
     ).toBe(false);
   });
 
+  it.each([
+    "Win32",
+    "MacIntel",
+  ])("uses native v3 Start for General Rio and keeps its endpoint out of manual Connect (%s)", async (platform) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    const general = {
+      ...client,
+      endpoint: "owned://general-rio",
+      service_ready: true,
+      authorized: true,
+      provider_ready: false,
+      input_ready: true,
+      output_ready: true,
+      conversation_mode: "general",
+      core_applicable: false,
+      operation_active: false,
+    };
+    invoke.mockImplementation(
+      async (command: string, args?: { request: NativeOwnedEffectRequest }) => {
+        if (command === "get_bootstrap")
+          return { ...bootstrap, config_path: "C:/test/config/frontend.json" };
+        if (command === "get_frontend_selection")
+          return { last_view: "native" };
+        if (command === "read_native_state") return general;
+        if (command === "client_owned_effect") {
+          return args?.request.action === "reserve"
+            ? { token: "general-start" }
+            : null;
+        }
+        if (command === "client_connect") return null;
+        throw new Error(`unexpected command: ${command}`);
+      },
+    );
+    render(<App />);
+    const endpoint = await screen.findByDisplayValue(general.endpoint);
+    const form = endpoint.closest("form");
+    if (!form) throw new Error("Missing Rio Host form");
+    fireEvent.submit(form);
+    expect(
+      await screen.findByText(/Recover General Rio in the application menu/),
+    ).toBeVisible();
+    expect(invoke.mock.calls.some(([name]) => name === "client_connect")).toBe(
+      false,
+    );
+    expect(
+      invoke.mock.calls.some(([name]) => name === "client_owned_effect"),
+    ).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
+        request: { action: "begin", token: "general-start" },
+      }),
+    );
+    fireEvent.change(endpoint, {
+      target: { value: "tcp+v3://127.0.0.1:7202" },
+    });
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_connect", {
+        endpoint: "tcp+v3://127.0.0.1:7202",
+      }),
+    );
+  });
+
   it("routes Windows no-selection to source selection and a selected disconnect to Retry", async () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
     let emit = () => {};

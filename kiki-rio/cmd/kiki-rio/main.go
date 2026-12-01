@@ -34,6 +34,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	flags := flag.NewFlagSet("kiki-rio", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	dcs := flags.Bool("dcs", false, "enable the explicitly configured DCS route (openai or grok)")
+	frontend := flags.Bool("frontend-supervised", false, "run General Rio owned by the local Frontend")
 	isolated := flags.Bool("isolated", false, "run a separate deterministic foreground Rio")
 	address := flags.String("listen", "127.0.0.1:0", "loopback TCP address")
 	mode := flags.String("mode", "general", "voice mode (general or training)")
@@ -81,6 +82,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if !net.ParseIP(host).IsLoopback() {
 		return errors.New("listen address must use a loopback IP")
 	}
+	if *frontend && (command != "" || *isolated || *dcs || *mode != "general" ||
+		*pairingProfile != "" || serve == nil || *address != "127.0.0.1:0") {
+		return errors.New("supervised Frontend Rio requires a General provider on a private ephemeral loopback listener")
+	}
 	if *isolated {
 		if command != "" || flags.NArg() != 0 || *provider != "deterministic" || *dcs || *pairingProfile != "" {
 			return errors.New("isolated mode requires the deterministic foreground command without DCS or pairing")
@@ -113,6 +118,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	var credential string
 	if setting != "" {
 		credential = lookup(setting)
+	}
+	if *frontend {
+		return serveFrontend(ctx, *address, credential, stdin, stdout, serve)
 	}
 	ln, err := net.Listen("tcp", *address)
 	if err != nil {
