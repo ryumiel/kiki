@@ -313,11 +313,31 @@ mod tests {
         let state = ClientState::transport_fixture(OWNED_GENERAL_LABEL.into());
         let mut initial = state.snapshot();
         #[cfg(windows)]
-        let (input, output) = ("owned test input", "owned test output");
+        let native_output = std::env::var_os("KIKI_TEST_GENERAL_NATIVE_OUTPUT").is_some();
+        #[cfg(windows)]
+        let (input, output) = if native_output {
+            use crate::native_media::{available_devices, DeviceMedia};
+
+            let inputs = available_devices(true);
+            let outputs = available_devices(false);
+            let (input, output) = inputs
+                .iter()
+                .find_map(|input| {
+                    outputs.iter().find_map(|output| {
+                        DeviceMedia::ready(input, output)
+                            .ok()
+                            .map(|_| (input.clone(), output.clone()))
+                    })
+                })
+                .expect("a usable Windows capture configuration and playback device");
+            (input, output)
+        } else {
+            ("owned test input".into(), "owned test output".into())
+        };
         #[cfg(target_os = "macos")]
-        let (input, output) = ("fixture mic", "fixture speaker");
-        initial.available_inputs = vec![input.into()];
-        initial.selected_output = Some(output.into());
+        let (input, output) = ("fixture mic".to_owned(), "fixture speaker".to_owned());
+        initial.available_inputs = vec![input.clone()];
+        initial.selected_output = Some(output);
         let spawn = |connection, initial| {
             ClientTransport::spawn_owned_general(
                 connection,
@@ -344,11 +364,11 @@ mod tests {
 
         let (reply, selected) = tokio::sync::oneshot::channel();
         first
-            .send(Command::Select("input".into(), input.into(), reply))
+            .send(Command::Select("input".into(), input.clone(), reply))
             .unwrap();
         let selected = selected.await.unwrap().unwrap();
         assert!(!selected.service_ready);
-        assert_eq!(selected.selected_input.as_deref(), Some(input));
+        assert_eq!(selected.selected_input.as_deref(), Some(input.as_str()));
         assert!(first
             .detach_selected(first.snapshot_source().attachment_epoch())
             .unwrap());
@@ -357,7 +377,7 @@ mod tests {
         initial.selected_input = selected.selected_input;
         let recovered = spawn(general.recover().await.unwrap(), initial.clone());
         let status = wait_for_general(&recovered).await;
-        assert_eq!(status.selected_input.as_deref(), Some(input));
+        assert_eq!(status.selected_input.as_deref(), Some(input.as_str()));
         assert!(!status.operation_active && !status.provider_ready);
         assert_eq!(pid(), Some(child));
 
@@ -387,11 +407,14 @@ mod tests {
             assert!(super::super::prepare_general_recovery(&state)
                 .unwrap()
                 .is_none());
-            let (fault, observed) = tokio::sync::oneshot::channel();
+            let (observation, fault) = tokio::sync::oneshot::channel();
             reconnected
-                .send(Command::FailGeneralPlayback(fault))
+                .send(Command::FailGeneralPlayback {
+                    native: native_output,
+                    observed: observation,
+                })
                 .unwrap();
-            observed.await.unwrap();
+            fault.await.unwrap().unwrap();
             assert!(state.snapshot().service_ready);
             assert!(!state.snapshot().output_ready);
             assert!(super::super::prepare_general_recovery(&state)

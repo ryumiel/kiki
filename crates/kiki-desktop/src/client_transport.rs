@@ -161,7 +161,10 @@ pub(crate) enum Command {
     #[cfg(all(test, target_os = "macos"))]
     FailInput,
     #[cfg(all(test, windows))]
-    FailGeneralPlayback(oneshot::Sender<()>),
+    FailGeneralPlayback {
+        native: bool,
+        observed: oneshot::Sender<Result<(), crate::error::NativeMediaError>>,
+    },
     #[cfg(all(test, target_os = "macos"))]
     AbortInputForTest,
     #[cfg(all(test, target_os = "macos"))]
@@ -1172,16 +1175,23 @@ impl Worker {
     fn command(&mut self, command: Command) {
         match command {
             #[cfg(all(test, windows))]
-            Command::FailGeneralPlayback(ready) => {
+            Command::FailGeneralPlayback { native, observed } => {
                 assert!(self.endpoint.is_owned_general());
                 const OP: &str = "0123456789abcdef0123456789abcdef";
                 let media = self.media.as_mut().unwrap();
-                media.new_operation(OP).unwrap();
-                media.begin_output_test(OP, "1", 48_000).unwrap();
-                media.test_signal_output_stream_fault();
-                assert!(media.progress().is_err());
-                self.output_fault("device playback fault");
-                let _ = ready.send(());
+                let result = media.new_operation(OP).and_then(|()| {
+                    if native {
+                        media.begin_output_guarded(OP, "1", None)
+                    } else {
+                        media.begin_output_test(OP, "1", 48_000)
+                    }
+                });
+                if result.is_ok() {
+                    media.test_signal_output_stream_fault();
+                    assert!(media.progress().is_err());
+                    self.output_fault("device playback fault");
+                }
+                let _ = observed.send(result);
             }
             #[cfg(any(windows, target_os = "macos"))]
             Command::DetachSelected {
@@ -3926,12 +3936,13 @@ impl Worker {
         // A new General attachment constructs a fresh media owner. The old
         // devices may be unavailable once their streams are fully retired.
         #[cfg(any(windows, target_os = "macos"))]
-        let cleanup_confirmed = cleanup_confirmed
-            || (self.endpoint.is_owned_general()
-                && self
-                    .media
-                    .as_ref()
-                    .is_some_and(DeviceMedia::cleanup_confirmed));
+        let cleanup_confirmed = if self.endpoint.is_owned_general() {
+            self.media
+                .as_ref()
+                .is_none_or(DeviceMedia::cleanup_confirmed)
+        } else {
+            cleanup_confirmed
+        };
         #[cfg(all(test, unix))]
         let retirement_gate = { self.owned.lock().retirement_gate.take() };
         #[cfg(all(test, unix))]
