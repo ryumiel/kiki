@@ -10,6 +10,12 @@ During client migration, the initiating app sends its configured prompt pair
 once at Start. In a shared conversation, the selected voice client supplies both
 prompt sets with its first voice request. See the [delivery sequence](../roadmap/kiki-rio.md).
 
+The current same-host DCS path uses [Rio-defined tools](../../kiki-rio/internal/voice/dcs_turn.go)
+and a [configured, authenticated route to Core](../../kiki-rio/internal/voice/dcs.go).
+Core already owns simulator state, validation, and execution. Provider publication,
+Integration relay, and the shared activity and routing rules below describe the
+target behavior for both OpenAI and Grok.
+
 ## Service lifecycle and pairing
 
 Users can start Rio independently on its host or select **Start local Rio** in a client
@@ -45,6 +51,21 @@ exposes the capabilities both peers support. Voice handoff requires support
 from all participating clients. When the base protocols are incompatible,
 the client identifies which component needs an update.
 
+Frontend and Integration pair separately, including on the same computer. Each
+installation has its own identity and credential. On Windows and macOS, desktop
+Kiki apps under the same OS account share a stable device identity for routing.
+Different accounts have distinct device identities. Settings and credentials are
+stored per app. Revoking one installation leaves the others paired.
+
+When Rio starts requiring a registered device identity, each installation enrolled
+without one needs a fresh one-time code. A client that cannot supply the identity
+needs an update first. An updated client with an older pairing asks for a new code.
+Rio requires explicit re-enrollment before admitting that installation again.
+Re-enrollment preserves local settings and prompts. Ordinary restarts and compatible
+updates preserve the new pairing. An independent module connecting directly pairs
+once per installation with that Rio host and reconnects with its own credential.
+The Core that Integration runs uses Integration's existing pairing.
+
 ### User-editable prompts
 
 Each Frontend and Integration installation stores two sets of prompts on its own
@@ -69,19 +90,20 @@ Joining, reconnecting, and handing voice to another device preserve the copy. Lo
 edits take effect when Rio receives the first voice request of a new conversation from
 that app. Restarting Rio discards the previous copy. Prompts guide forms of address,
 tone, and explanations. The service contract governs tool availability and execution
-authority. Integration supplies the readings for flight reports.
+authority. Core supplies the readings for flight reports.
 
 ## Conversation, voice and activities
 
 All connected, paired clients participate in the same conversation. On joining or
 reconnecting, a client receives current state and the shared history of pilot
 exchanges, activity changes, and command outcomes. It then receives new events without
-gaps or duplicates. Catching up never plays earlier speech or executes a command.
+gaps or duplicates, including changes in provider and capability availability.
+Catching up never plays earlier speech or executes a command.
 Private instructor assessments and raw DCS telemetry stay with their providers.
 
-Restarting Rio preserves pairings and saved settings and opens a fresh General
-Conversation. Saved transcripts remain available for review. Resuming a previous live
-conversation is a future feature.
+Restarting Rio preserves pairings and saved settings, discards live capability
+publications, and opens a fresh General Conversation. Saved transcripts remain
+available for review. Resuming a previous live conversation is a future feature.
 
 In either paired app, the user can select **Restart conversation**. Rio ends the shared
 conversation and opens a new General Conversation for all connected clients with a
@@ -98,7 +120,7 @@ voice on the selected device. If the client carrying voice disconnects, voice pa
 until the pilot selects an available device for voice.
 
 General Conversation and its built-in tools are always available. Rio provides tools to
-list, activate, and deactivate modules. DCS and Flight Training are optional
+list, start, and end optional activities. DCS and Flight Training are optional
 activities. At most one can be active. Starting an app, connecting a module provider,
 or entering a mission leaves the activity selection unchanged. Any paired client can
 request an activity. Rio resolves concurrent requests to one selection and reports it
@@ -106,27 +128,69 @@ to all clients. To move between activities, the user must end the current one an
 a separate request to start the next.
 
 - **DCS.** “End DCS” withdraws Rio’s DCS tools and mission context. The simulator, cockpit voice, channel-specific PTT routing, and local shortcuts continue. Preserve the configured fallback to Rio after local recognition fails and the system-agent channel’s direct route to Rio. The pilot can continue General Conversation or start Flight Training on the same headset.
-- **Flight Training.** Rio hosts the existing Fallon departure drill. “Enable Flight Training” selects the activity and waits. With DCS inactive, “Start Flight Training” or “Start the Fallon drill” begins the briefing. The pilot makes the departure call, hears the clearance, reads it back, and can retry. After completing the drill, the pilot can ask for a review of the latest attempt. “End Flight Training” ends the activity. [Fallon lesson card](../specs/radio-training-fallon-departure.md) · [Radio Training qualification](../specs/radio-training.md)
-- **Module provider recovery.** If an activity provider disconnects, Rio withdraws its commands and marks the last state stale. If the same paired provider rejoins the same conversation, Rio refreshes its state and commands before restoring the selected activity. Ending the activity while the provider is offline cancels restoration. Another provider cannot inherit the selection.
+- **Flight Training.** Rio hosts the existing Fallon departure drill. “Enable Flight Training” selects the activity and waits. With DCS inactive, “Start Flight Training” or “Start the Fallon drill” begins the briefing. The pilot makes the departure call, hears the clearance, reads it back, and can retry. After completing the drill, Flight Training stays selected so the pilot can ask for a review of the latest attempt. “End Flight Training” ends the activity. [Fallon lesson card](../specs/radio-training-fallon-departure.md) · [Radio Training qualification](../specs/radio-training.md)
+
+### Choosing the DCS simulator
+
+On an explicit DCS Start, Rio chooses among authorized, connected Cores with
+current registrations. Rio captures the requesting installation's registered
+device identity when the request begins. For local preference, it compares that
+identity with the one registered by the Integration hosting the Core. A later
+voice handoff applies to subsequent requests.
+
+| Pilot request | Rio behavior |
+|---|---|
+| Names a Core or its host | Select the named eligible Core. Ask if the name identifies several eligible Cores. If the named target is unavailable, report it and leave DCS unselected. |
+| Names no target and the requesting device has an eligible Core | Select the sole eligible Core on that device. Ask if several qualify. |
+| Names no target and the requesting device has no eligible Core | Select the sole eligible remote Core. Ask if several qualify, or report DCS unavailable if there are none. |
+
+A Core with no mission can be selected. Rio confirms that DCS has started and
+reports that no mission is running. Mission-dependent queries and actions become
+available when that Core supplies valid mission context and ready capabilities.
+The selection stays bound to the same Core through voice handoff. Starting Rio,
+using voice, and running a simulator can each happen on a different device.
+
+### DCS availability and recovery
+
+When the selected Core is lost, Integration immediately stops dispatching to it.
+Rio withdraws the affected capabilities as soon as it observes the loss, marks
+the prior simulator state stale, and retains the DCS selection. The same logical Core can
+resume under the same paired enrollment after a fresh capability publication
+and current simulator state. If the recovered Core has no mission, DCS remains
+selected and waits for mission-dependent capabilities to become ready.
+Calls awaiting dispatch to a retired Core expire. A late result can only
+settle its original pending invocation and has no effect on a newer selection.
+
+End DCS works while the Core is offline. A later refresh makes the provider
+eligible for a future Start. Revoking the enrollment clears the selection.
+A fresh enrollment, including after reinstalling Integration on the same device
+with the same name, cannot inherit it.
 
 ## Status queries and custom commands
 
-Pilots ask Rio for flight status from either client. Rio answers from Integration’s
-current readings. Frontend shows the answer as part of the conversation. A later reader
+Pilots ask Rio for flight status from either client. Rio answers from the selected
+Core's current readings. Frontend shows the answer as part of the conversation. A later reader
 sees the report as it stood at the time. Frontend has no DCS telemetry dashboard or
 direct telemetry connection to Integration.
 
 | Pilot asks | Rio uses |
 |---|---|
-| “What time is it?” | Mission time when DCS is active and reports a live mission. Otherwise, the local clock of the device that captured the question. |
+| “What time is it?” | Mission time when the selected Core supplies current mission context. If there is no current mission context, use the local clock of the device that captured the question. |
 | “What time is it in the real world?” | The capturing device’s local clock. If a requested clock is unavailable, explain why and identify the source of any alternative. |
 | “Report status.” | Flight status, such as altitude, airspeed, and fuel, when the DCS activity and mission are active. Otherwise, Kiki’s connection, voice, and module status. |
 | “Report Kiki status” or “Report flight status.” | The explicitly requested subject. Identify missing activity or mission context and unavailable or stale readings. |
 
-Each app can advertise multiple capabilities over one Rio connection and withdraw them
-independently. Integration can disable “Start my flight logger” while continuing to
-offer DCS and cockpit voice. A functionality module can supply commands
-alongside the selected activity, including when another device carries voice.
+For questions about a device, Rio uses the explicitly requested device or defaults
+to the device that supplied the request. If the requested data is unavailable,
+Rio reports it for that device. For example, “Where am I?” on an iPhone uses the
+iPhone's location. “Where is my PC?” asks the PC. Denying the iPhone's location
+permission leaves its location unavailable even when the PC can supply its own.
+
+Each provider can publish and withdraw capabilities independently. On a shared
+Integration connection, Core can go offline while cockpit voice and Integration's
+saved commands remain available. Losing the whole connection withdraws every capability
+carried solely by that connection. A module can supply commands alongside the
+selected activity, including when another device carries voice.
 Clients can show and invoke newly advertised commands from their definitions.
 A specialized view requires support in the client that displays it.
 Closing an app withdraws its commands. Users configure
@@ -136,24 +200,44 @@ definitions. The providing app validates optional named inputs and passes them a
 separate arguments. The target device owns the executable, argument bindings, and OS
 permissions.
 
-Rio binds each invocation to its providing app, device, and request ID. A single match identifies the target. An explicit target narrows the candidates. If several still match,
-Rio asks the user to choose for that invocation. The user sets a default for
-execution confirmation and can override it for each command. When confirmation
-is required, Rio waits for approval before dispatching the command.
+If the pilot names a device for a saved command, Rio considers only registrations
+on that device and reports why the command is unavailable there if it cannot run.
+Otherwise Rio prefers a matching registration on the device that supplied the
+request. If that device has no matching registration, Rio uses the sole match
+elsewhere. When several registrations match at the applicable step, Rio asks
+which device or app to use. With no match, it reports the command as unavailable.
+
+Rio resolves the destination even when execution confirmation is disabled. The
+user sets a default for execution confirmation and can override it per command.
+When required, approval covers the selected registration, command definition,
+and arguments. If the command changes before dispatch, Rio resolves it again
+and discards the previous approval.
 
 The app that provides the command
 checks availability immediately before execution. For confirmed success, the user can
 choose a spoken response from Rio, a preset sound, or silence, with a default and
-per-command overrides. Rio reports failures and unknown outcomes. A lost result remains
-unknown until the app that executed it confirms it. Reconnection never repeats the
-command. Local cockpit shortcuts retain their existing recognition and feedback paths.
+per-command overrides. Rio reports rejections, failures, and unknown outcomes. A
+missing route before dispatch is reported as unavailable. A
+pending invocation can settle once through its original connection. If a command
+may have reached its provider and that connection closes before the result is
+confirmed, Rio records the outcome as unknown and tells the pilot it sent the
+command but could not confirm the result. That outcome is final in shared history.
+Recovery, refresh, and catch-up never repeat an earlier command. A new explicit
+request starts a separate invocation. Local cockpit shortcuts retain their existing
+recognition and feedback paths.
 
 ## Acceptance scenarios
 
-Use these scenarios once multi-client support is implemented:
+Use these scenarios to verify the planned shared service. Provider fixtures can
+exercise routing independently of the local saved-command executor.
 
 1. **Local and remote VR.** With Frontend closed, activate DCS and hold a cockpit conversation with Rio on the DCS PC, then repeat with Rio elsewhere on the LAN. Join from Mac Frontend and end the DCS activity. Both UIs should show General Conversation. The simulator and cockpit PTT should continue.
 2. **Multiple devices and one command.** Run Rio on a Mac, carry voice on an iPhone, and invoke the flight logger provided by Windows Integration. Verify one execution on Windows and a result on the iPhone. Join from another Frontend after the result arrives and verify it appears once. Disconnect that Frontend during a second exchange, then reconnect after the result arrives and verify it appears once. Catch-up must never replay speech or execute the command again.
-3. **Capability withdrawal and recovery.** Withdraw and restore one saved command while other capabilities remain available. Reconnect its provider and check for fresh state. An activity ended while offline must stay inactive. If a command executed but its result was lost, verify that reconnection adds no executions.
-4. **Pairing and upgrades.** Change Rio settings from both paired apps. Revoke a pairing and verify that the device loses read and write access. Test newer Rio with an older client and older Rio with a newer client. Verify shared capabilities, guidance for incompatible peers, and explicit voice handoff where supported.
+3. **Capability withdrawal and recovery.** Withdraw one saved command and verify that the other capabilities remain available. Withdraw Core's entire set and verify that Integration's own commands and voice remain available. Disconnect the whole attachment and verify that all capabilities carried solely by it are withdrawn while providers on other connections remain available. Reconnect and verify that capabilities return only after fresh publications.
+4. **Pairing and upgrades.** Change Rio settings from both paired apps. Revoke one installation and verify that it loses read and write access while the other app on the same device remains paired. Check both upgrade directions, the update and re-enrollment guidance, and preservation of local settings and prompts. Reconnect a directly paired module using its saved credential and verify that revoking it leaves Integration paired.
 5. **Activity selection before first PTT.** Give Mac Frontend and cockpit Integration distinguishable DCS profiles and personas. In a fresh conversation, enable DCS from the Mac. Select cockpit voice and use cockpit PTT for the first request addressed to Rio. Verify that DCS is active and Rio uses Integration’s DCS profile and persona. Hand voice to the Mac and verify that the same prompts still apply. Edit the Mac’s General Conversation prompts and restart the conversation from Integration. Verify that history is fresh, neither activity is selected, and the Mac still carries voice. Address Rio from the Mac and check that the reply uses the edited General Conversation prompts.
+6. **Simulator and device routing.** With two eligible Windows Cores, start DCS from Frontend on the same device as one of them and verify that Rio selects that Core. Transfer voice to an iPhone. Check that an altitude query uses the selected simulator, “Where am I?” uses the iPhone, and a saved shortcut runs on its registering app. If both PCs register the same shortcut and the iPhone has no match, verify that Rio asks for a destination even with confirmation off. Deny iPhone location permission and verify that its location becomes unavailable. From the iPhone in General Conversation, check automatic selection with one remote Core, a choice with two, and no selection when an explicitly named Core is unavailable.
+7. **Mission and activity transitions.** Start DCS with an eligible Core reporting no mission. Verify Rio reports DCS selected and mission-dependent operations unavailable. Enter a mission and check that those operations become available without another Start. Compare implicit and explicit time and status questions in and out of a live mission. Try to start Flight Training while DCS is selected, then end DCS and start the Fallon drill. Check that Flight Training stays selected for review after completion.
+8. **Core replacement and lost outcome.** Replace the selected Core under the same paired Integration. Delay the fresh publication and verify that DCS remains selected with its Core capabilities unavailable. Verify recovery once current mission state and capabilities arrive. Repeat with End DCS during the outage and with a fresh Integration enrollment. In both cases, verify that the old selection stays cleared. Lose the original connection after a command may have executed and before the result arrives. Verify that the final unknown appears once in shared history, with no replay or completion on reconnect.
+9. **Publication and execution authority.** Register Integration's verified local Core using the existing pairing. Submit an invalid replacement publication and verify that the provider's previous capabilities remain available. Have an ordinary paired client claim the Core's name and capability identities and verify that it acquires no Core authority. On a read-only route, verify that Rio exposes only read-only tools and that the executor rejects a disallowed operation even if advertised as read-only. On an authorized route, change the simulator binding before execution and verify that Core rejects the stale call without acting.
+10. **Replacement on an open connection.** Keep Integration connected and delay an invocation for the original Core across its replacement. Verify that the delayed invocation never reaches the replacement and that an old publication cannot withdraw or overwrite the replacement's capabilities. Verify that a fresh invocation can execute after recovery and that a late result can settle only its original pending invocation.

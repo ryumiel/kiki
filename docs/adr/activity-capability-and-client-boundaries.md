@@ -9,13 +9,17 @@ capabilities happen to be connected.
 
 ## Decision
 
-Activities express the user's purpose and determine permitted functionality.
-General, Radio Training, and DCS are the accepted Activity direction.
-Capabilities provide domain functionality and own domain state and validation;
-registration or connectivity does not itself grant an Activity execution rights.
+An activity expresses the user's purpose and determines permitted functionality.
+Rio owns the shared activity selection and routes invocations to the authorized
+publisher. General Conversation, Flight Training, and DCS use distinct domain
+permissions. A capability is a function offered by a provider. Its publisher
+owns the definition, current availability, final validation, execution, and
+outcome. Dispatch requires both activity permission and a current authorized
+provider. Voice ownership and the process that started Rio confer neither.
 
-General and Radio Training do not require Core or DCS and cannot dispatch DCS
-actions. Training owns the fixed scenario and lifecycle. Its Scenario Director
+General Conversation and Flight Training operate independently of Core and have
+no DCS execution authority. Rio hosts Training, whose domain owns the fixed
+scenario and lifecycle. Its Scenario Director
 provides startup and per-turn context, coordinates speakers, generates role
 dialogue through a text model, and chooses scenario actions and progression.
 The Flight Instructor provides private semantic assessment and natural requested
@@ -29,13 +33,70 @@ The Role Voice Provider speaks simulated radio roles; MLX Audio is its initial
 Mac-local implementation. The Flight Instructor speaks through Realtime. Rio
 arbitrates these outputs, hides private routing and grading, and records whether
 speech actually finished playback. End/loss discards both model conversations and
-pending synthesis. Clients do not become owners of training state merely by
-connecting. DCS uses its existing authoritative domain backend; this decision does
-not relocate it.
+pending synthesis. Rio keeps training state on the host.
 
-These authorization boundaries do not require a generic capability registry or
-live Activity switching. The first General delivery uses the smallest explicit
-configuration seam; the [General spec](../specs/general-voice-chat.md) owns
+### Provider authority
+
+Core publishes DCS queries and cockpit or radio actions and remains the authority
+for simulator state and execution. Integration supplies the DCS/VR experience,
+verifies the local Core instance it runs before registering it, and relays that
+Core's publications, invocations, and results. Frontend and Integration can each
+publish and execute their own device capabilities. Independently connected
+modules use their own paired installation and publish their own capabilities.
+
+Rio binds a hosted Core registration to the paired Integration enrollment and
+its current authenticated connection. Calls for that registration go back over
+that connection. The grant covers the verified local Core that Integration runs.
+Rio's separately configured Core route retains its own credentials and authority.
+Pairing, supervisor admission, device identity, and self-reported provider names
+or capability IDs confer no Core authority. Revocation retires the enrollment's
+grants even if a later enrollment presents the same identifiers.
+
+Desktop apps on the same Windows or macOS account share a locally generated,
+persisted random device identity. A common initialization routine reads the
+identity from the current user's local Kiki data directory. First use atomically
+publishes one complete value without replacing an existing one, so concurrent
+launches enroll with the same stored value. The file holds only the device
+identity. Rio uses the recorded association for routing. Display names and
+network addresses carry no evidence of locality. Pairings and credentials
+remain installation-scoped. A device identity grants no access to another
+installation.
+
+A valid publication atomically replaces one authorized logical provider's
+complete capability set on its current connection. Omitted capabilities are
+withdrawn and an empty set withdraws all of that provider's capabilities. Rio
+retains the previous set on invalid input. Core and Integration have separate
+sets even when carried over one connection. A superseded attachment loses
+authority to update state or complete calls for the current attachment.
+
+The publisher classifies each definition for read-only use. On read-only routes
+Rio exposes only explicitly read-only capabilities and rechecks the current
+definition and route immediately before dispatch. The executor independently
+validates the actual operation, arguments, permissions, and current state. Core
+checks the current simulator binding and applicable mission and seat context.
+Publication cannot extend the route's permissions. Rio can route a newly
+published capability within the supported tool model without a name-specific
+change.
+
+### Dispatch and replacement
+
+Rio binds work to the original conversation, selection when applicable, provider
+publication, and authenticated connection. It rechecks that binding at dispatch,
+including for tool decisions made before recovery. Integration closes local
+dispatch on Core loss and suppresses old publications. When replacement uses
+the same connection, withdrawal must take effect and earlier calls must be
+accounted for before Integration publishes fresh state for the verified
+replacement. Integration pins local work to the verified original Core instance
+and checks that binding at the actual write. Retired work cannot reach the
+replacement, including work queued before Core loss or an attachment change.
+
+Only the expected provider on the original connection can settle its pending
+invocation, once. Loss of that connection retires its pending dispatch and result
+authority. The [shared conversation spec](../specs/shared-rio-conversation.md)
+owns selection, device routing, recovery, and the pilot-visible outcome rules.
+
+The first standalone General delivery uses the smallest explicit configuration
+seam. The [General spec](../specs/general-voice-chat.md) owns
 selection, default, readiness, and lifecycle behavior. The
 [training spec](../specs/radio-training.md) owns the limited drill state lifetime
 and fresh-drill recovery behavior.
@@ -49,13 +110,15 @@ state from replacing the selected exercise. Model-led evaluation permits natural
 coaching and equivalent wording beyond literal reference checks, at the cost of
 probabilistic semantic decisions that require live evaluation.
 
-A direct local seam can establish these boundaries before a second concrete
-consumer justifies a reusable framework. General proves independence from Core
-before training adds domain behavior.
+A shared conversation needs to route to the same simulator while voice moves
+between devices. Keeping capability ownership with the executor gives it the
+context to reject stale or unauthorized work. Separate provider sets let a Core
+restart leave the app's own functions available. Binding queued work to the
+original instance prevents a replacement Core from inheriting earlier actions.
 
-One Rio-authoritative Activity selection avoids a client presenting General
-while its Host is configured for DCS. Process-scoped selection avoids introducing
-live transition semantics before the first independent conversation works.
+One Rio-authoritative activity selection keeps the clients in agreement. The
+standalone General delivery can establish its boundary with process-scoped
+selection before shared conversations add live transitions.
 Keeping drill truth on the Host lets the same exercise use Mac or iOS audio
 without a second state model; fresh-drill recovery bounds the initial lifecycle
 without persistence or resume machinery.
@@ -66,6 +129,12 @@ without persistence or resume machinery.
   conversations that need no cockpit state or actions.
 - Grant execution rights from registration or connectivity: exposes domain
   actions unrelated to the selected Activity.
+- Treat Integration as the DCS executor: obscures the Core instance responsible
+  for current simulator state and final validation.
+- Route DCS to the current voice device: a handoff could silently change the
+  simulator answering questions or executing actions.
+- Classify the read-only surface by tool name in Rio: every new capability would
+  need a Rio change and name alone cannot establish the operation's permissions.
 - Build the registry and Activity switching before General: adds mechanisms
   unnecessary for its bounded behavior.
 - Configure client and Host Activity independently: permits misleading mode and
@@ -77,16 +146,18 @@ without persistence or resume machinery.
 
 ## Consequences
 
-The authorization model is accepted direction, not implemented support. General
-requires composition separation and authoritative mode reporting; existing wire
-schemas remain unchanged until contract design lands. Training begins with
-selected existing material and a direct integration, not a framework. The
+The current Go Rio DCS path defines tools in Rio and dispatches over a
+configured authenticated same-host route. The shared authorization model still
+requires Core publications, Integration relay, and shared selection and recovery
+support. The existing route can serve local deployments where its authority is
+established. OpenAI and Grok use the same activity and provider checks. Wire
+definitions and verification belong with their implementing changes. The
 [training specification](../specs/radio-training.md) owns drill acceptance
-criteria; this decision does not assert specification or implementation
-completion. Interface approval, runtime behavior, and physical qualification
-require their own delivery evidence.
+criteria.
 
-The [provider decision](conversation-provider-and-core-simulation.md) owns
+The [application roles decision](application-roles-and-local-administration.md)
+owns Integration's embedded runtime and local configuration. The
+[provider decision](conversation-provider-and-core-simulation.md) owns
 provider, client-media, and cockpit authority. The independently changeable
 [remote-client deployment decision](remote-client-deployment.md) owns iOS roles
 and network boundaries; [native-client transport](native-client-transport.md)
