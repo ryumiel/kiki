@@ -1,0 +1,300 @@
+//! Desktop Integration's in-process boundary for an already authenticated Rio stream.
+
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+use std::{future::Future, pin::Pin, sync::Arc};
+use std::{
+    io,
+    task::{Context, Poll},
+};
+
+use tokio::io::ReadBuf;
+
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+use crate::audio::DesktopAdmission;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProtectedRioAlpn {
+    VoiceV3,
+    SharedConversation,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProtectedRioConnectError {
+    #[error("Protected Rio identity changed")]
+    IdentityChanged,
+    #[error("Protected Rio rejected the saved pairing")]
+    CredentialRejected,
+    #[error("This Rio pairing needs a fresh code. Request a code from Rio and pair this installation again.")]
+    ReenrollmentRequired,
+    #[error("The selected Integration pairing is unavailable")]
+    ProfileUnavailable,
+    #[error("Protected Rio connection failed: {0}")]
+    Transport(#[source] io::Error),
+}
+
+/// Owns the authenticated TLS connection and the complete unread v3 byte stream.
+pub trait ProtectedRioIo: Send {
+    fn alpn(&self) -> ProtectedRioAlpn;
+
+    /// Validates a parsed Shared conversation envelope without I/O or mutation.
+    fn validate_shared_server_frame(&self, frame: &serde_json::Value) -> io::Result<()>;
+
+    /// Reads decrypted bytes without writing TLS records to the socket.
+    fn poll_read_plain(
+        &mut self,
+        cx: &mut Context<'_>,
+        dst: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>>;
+
+    /// Waits for socket readiness without submitting TLS records.
+    fn poll_write_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>>;
+
+    /// Accepts plaintext into TLS for the current frame without touching the socket.
+    fn try_queue_plain(&mut self, bytes: &[u8]) -> io::Result<usize>;
+
+    /// Attempts one bounded socket write. Success means all TLS output is submitted.
+    fn try_flush_tls(&mut self) -> io::Result<()>;
+
+    /// Discards TLS output and closes the owned socket without flushing.
+    fn abort(&mut self);
+}
+
+pub type ProtectedRioStream = Box<dyn ProtectedRioIo>;
+
+/// Authority for this protected dial's Desktop generation.
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+#[derive(Clone)]
+pub struct ProtectedRioConnectAdmission(Arc<DesktopAdmission>);
+
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+impl ProtectedRioConnectAdmission {
+    pub(crate) fn new(admission: Arc<DesktopAdmission>) -> Self {
+        Self(admission)
+    }
+
+    /// Runs an admission decision or one nonblocking socket submission.
+    /// Profile access, readiness and other waits must happen outside this call.
+    pub fn authorize<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
+        self.0.publish(operation)
+    }
+
+    /// Wakes credential work waiting on socket readiness when the gate closes.
+    pub async fn retired(&self) {
+        self.0.closed().await;
+    }
+}
+
+/// Controls a real admission gate in Desktop's cross-crate lifecycle fixtures.
+#[cfg(all(
+    windows,
+    feature = "audio-hardware",
+    feature = "desktop-lifecycle-test"
+))]
+pub fn protected_rio_connect_admission_fixture() -> (ProtectedRioConnectAdmission, impl FnOnce()) {
+    let admission = Arc::new(DesktopAdmission::default());
+    (
+        ProtectedRioConnectAdmission::new(Arc::clone(&admission)),
+        move || {
+            admission.close();
+        },
+    )
+}
+
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+pub type ProtectedRioConnector = Arc<
+    dyn Fn(
+            ProtectedRioConnectAdmission,
+        ) -> Pin<
+            Box<dyn Future<Output = Result<ProtectedRioStream, ProtectedRioConnectError>> + Send>,
+        > + Send
+        + Sync,
+>;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FrameStep {
+    Progress,
+    WaitForSocket,
+    Submitted,
+}
+
+/// Tracks one frame until every accepted plaintext byte has been flushed as TLS.
+pub(crate) struct ProtectedRioFrame {
+    bytes: Vec<u8>,
+    accepted: usize,
+    needs_flush: bool,
+}
+
+impl ProtectedRioFrame {
+    pub(crate) fn new(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            accepted: 0,
+            needs_flush: false,
+        }
+    }
+
+    /// Returns whether retiring this frame closed the connection.
+    pub(crate) fn retire(self, stream: &mut dyn ProtectedRioIo) -> bool {
+        if !self.started() {
+            return false;
+        }
+        stream.abort();
+        true
+    }
+
+    pub(crate) fn started(&self) -> bool {
+        self.accepted != 0
+    }
+
+    /// The caller must obtain a fresh write permit for each step, including flush.
+    pub(crate) fn try_step(&mut self, stream: &mut dyn ProtectedRioIo) -> io::Result<FrameStep> {
+        if self.needs_flush {
+            match stream.try_flush_tls() {
+                Ok(()) => self.needs_flush = false,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return Ok(FrameStep::WaitForSocket);
+                }
+                Err(error) => return Err(error),
+            }
+        } else if self.accepted < self.bytes.len() {
+            let pending = &self.bytes[self.accepted..];
+            match stream.try_queue_plain(pending) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) if n <= pending.len() => {
+                    self.accepted += n;
+                    self.needs_flush = true;
+                }
+                Ok(_) => return Err(io::Error::other("invalid protected Rio write length")),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    self.needs_flush = true;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        if self.accepted == self.bytes.len() && !self.needs_flush {
+            Ok(FrameStep::Submitted)
+        } else {
+            Ok(FrameStep::Progress)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Stream {
+        plaintext_limit: Option<usize>,
+        pending_tls: Vec<u8>,
+        submitted: Vec<u8>,
+        write_blocked: bool,
+        closed: bool,
+    }
+
+    impl ProtectedRioIo for Stream {
+        fn alpn(&self) -> ProtectedRioAlpn {
+            ProtectedRioAlpn::VoiceV3
+        }
+
+        fn validate_shared_server_frame(&self, _: &serde_json::Value) -> io::Result<()> {
+            unreachable!("the writer fixture uses ordinary voice v3")
+        }
+
+        fn poll_read_plain(
+            &mut self,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+
+        fn poll_write_ready(&self, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            if self.write_blocked {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        fn try_queue_plain(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            assert!(!self.closed);
+            let count = self.plaintext_limit.unwrap_or(bytes.len()).min(bytes.len());
+            self.pending_tls.extend_from_slice(&bytes[..count]);
+            Ok(count)
+        }
+
+        fn try_flush_tls(&mut self) -> io::Result<()> {
+            assert!(!self.closed);
+            if self.write_blocked {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.submitted.append(&mut self.pending_tls);
+            Ok(())
+        }
+
+        fn abort(&mut self) {
+            self.closed = true;
+            self.pending_tls.clear();
+        }
+    }
+
+    #[test]
+    fn commits_only_after_the_final_ciphertext_flush() {
+        let mut stream = Stream {
+            plaintext_limit: Some(2),
+            ..Stream::default()
+        };
+        let mut frame = ProtectedRioFrame::new(b"pcm\n".to_vec());
+        assert_eq!(frame.try_step(&mut stream).unwrap(), FrameStep::Progress);
+        assert!(stream.submitted.is_empty());
+        assert_eq!(frame.try_step(&mut stream).unwrap(), FrameStep::Progress);
+        assert_eq!(stream.submitted, b"pc");
+        assert_eq!(frame.try_step(&mut stream).unwrap(), FrameStep::Progress);
+        stream.write_blocked = true;
+        assert_eq!(
+            frame.try_step(&mut stream).unwrap(),
+            FrameStep::WaitForSocket
+        );
+        assert_eq!(stream.submitted, b"pc");
+        stream.write_blocked = false;
+        assert_eq!(frame.try_step(&mut stream).unwrap(), FrameStep::Submitted);
+        assert_eq!(stream.submitted, b"pcm\n");
+    }
+
+    #[test]
+    fn retires_before_submission_or_aborts_a_started_frame() {
+        let mut untouched = Stream::default();
+        assert!(!ProtectedRioFrame::new(b"pcm\n".to_vec()).retire(&mut untouched));
+        assert!(!untouched.closed);
+
+        for (limit, expected_before_close) in [(Some(2), &b"pc"[..]), (None, &b""[..])] {
+            let mut stream = Stream {
+                plaintext_limit: limit,
+                ..Stream::default()
+            };
+            let mut frame = ProtectedRioFrame::new(b"pcm\n".to_vec());
+            assert_eq!(frame.try_step(&mut stream).unwrap(), FrameStep::Progress);
+            if limit.is_some() {
+                assert_eq!(frame.try_step(&mut stream).unwrap(), FrameStep::Progress);
+                assert_eq!(frame.try_step(&mut stream).unwrap(), FrameStep::Progress);
+            }
+            stream.write_blocked = true;
+            assert_eq!(
+                frame.try_step(&mut stream).unwrap(),
+                FrameStep::WaitForSocket
+            );
+            assert!(frame.retire(&mut stream));
+            assert!(stream.closed);
+            assert!(stream.pending_tls.is_empty());
+            assert_eq!(stream.submitted, expected_before_close);
+
+            let mut fresh = Stream::default();
+            let mut hello = ProtectedRioFrame::new(b"hello\n".to_vec());
+            assert_eq!(hello.try_step(&mut fresh).unwrap(), FrameStep::Progress);
+            assert_eq!(hello.try_step(&mut fresh).unwrap(), FrameStep::Submitted);
+            assert_eq!(fresh.submitted, b"hello\n");
+        }
+    }
+}

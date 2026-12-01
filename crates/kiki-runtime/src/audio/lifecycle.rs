@@ -4,6 +4,8 @@ use std::sync::{
 };
 
 use parking_lot::Mutex;
+#[cfg(any(windows, target_os = "macos"))]
+use tokio::sync::Notify;
 use tokio::{runtime::Handle, sync::watch};
 
 use crate::{application::HeadlessAdmission, error::AudioError, RuntimeError};
@@ -19,6 +21,8 @@ pub(crate) enum AudioAdmission {
 pub(crate) struct DesktopAdmission {
     decision: Mutex<()>,
     open: Arc<AtomicBool>,
+    #[cfg(any(windows, target_os = "macos"))]
+    closed: Notify,
     application: Option<HeadlessAdmission>,
     #[cfg(windows)]
     audio: Option<Arc<super::IntegrationAudio>>,
@@ -29,6 +33,8 @@ impl Default for DesktopAdmission {
         Self {
             decision: Mutex::new(()),
             open: Arc::new(AtomicBool::new(true)),
+            #[cfg(any(windows, target_os = "macos"))]
+            closed: Notify::new(),
             application: None,
             #[cfg(windows)]
             audio: None,
@@ -61,12 +67,35 @@ impl DesktopAdmission {
 
     pub(crate) fn close(&self) -> bool {
         let _decision = self.decision.lock();
-        self.open.swap(false, Ordering::AcqRel)
+        let was_open = self.open.swap(false, Ordering::AcqRel);
+        #[cfg(any(windows, target_os = "macos"))]
+        if was_open {
+            self.closed.notify_waiters();
+        }
+        was_open
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) async fn closed(&self) {
+        let closed = self.closed.notified();
+        if self.open.load(Ordering::Acquire) {
+            closed.await;
+        }
     }
 
     pub(crate) fn publish<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
         let _decision = self.decision.lock();
         self.allow(false, operation)
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) async fn wait_for_protected_attach(&self) -> bool {
+        if let Some(mut application) = self.application.clone() {
+            if !application.wait_until_ready().await {
+                return false;
+            }
+        }
+        self.open.load(Ordering::Acquire)
     }
 }
 

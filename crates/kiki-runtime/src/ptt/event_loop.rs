@@ -15,6 +15,12 @@ mod tasks;
 pub(crate) use context::resolve_committed_press;
 #[cfg(all(test, windows, feature = "audio-hardware"))]
 pub(crate) use context::resolve_press_context_from_model;
+#[cfg(all(
+    windows,
+    feature = "audio-hardware",
+    feature = "desktop-lifecycle-test"
+))]
+pub use direct::protected_rio_dial_fixture;
 #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
 pub(crate) use direct::DirectTestControls;
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]

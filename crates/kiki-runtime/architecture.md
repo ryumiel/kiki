@@ -55,6 +55,32 @@ Lifecycle owner commits Ready or retires resources
 - `kiki-core` remains the lower-level execution and state engine; dependency direction stays launcher/headless → runtime → core.
 - Tauri-specific UI state and command wiring remain outside this crate.
 
+For [explicit protected Rio launches](../../docs/tools/integration-lifecycle-cli.md#launch-with-protected-rio),
+Desktop owns pairing, target selection, and pinned TLS authentication. It
+hands the runtime that same authenticated connection with any v3 bytes
+already read during authentication. The runtime owns the attachment and its
+generation. Desktop checks that generation before beginning the credential
+exchange and at each nonblocking socket submission of its TLS ciphertext.
+Profile access, the pinned TLS handshake, and readiness waits happen outside
+the fence. Retirement wakes the exchange and closes the socket without
+flushing its queued ciphertext. A response that arrives after retirement
+cannot start v3 negotiation. The
+[Rio v3 protocol](../../docs/ipc/rio-voice-v3.md) owns the wire rules.
+
+For Shared Conversation, the Desktop adapter checks each conversation
+envelope with the canonical decoder before the runtime advances the
+conversation sequence or admits media. Integration recovers a voice operation
+from the status that follows a successful media readiness reply. It discards
+earlier media frames during negotiation.
+
+The protected writer waits for socket readiness outside the admission fence.
+It checks the current attachment and media lease before accepting plaintext
+or flushing TLS records. A frame leaves the local queue after its ciphertext
+has been submitted to the socket. The writer finishes an authorized started
+frame before handling replies that could replace it. If its authority is
+withdrawn first, the runtime closes the connection, drops the pending frame,
+and clears retired PCM. A later connection starts with its own queues.
+
 `runtime/context_task.rs` consumes admitted producer observations into the Core
 occurrence reducer under WorldModel's atomic publication boundary. Live composition
 shares its full Binding fence with action admission and both final transport writers.

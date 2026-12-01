@@ -20,6 +20,12 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+#[cfg(any(windows, target_os = "macos"))]
+use crate::{
+    desktop_rio_profile::CredentialSubmission,
+    integration_protected_rio::{ReadSocket, WriteSocket},
+};
+
 const ALPN: &[u8] = b"kiki-rio-pair/1";
 const SHARED_ALPN: &[u8] = b"kiki-rio-pair/1+conversation/1";
 const DEVICE_ALPN: &[u8] = b"kiki-rio-pair/2";
@@ -272,7 +278,133 @@ pub(super) fn reconnect(
         .tcp
         .set_nonblocking(true)
         .map_err(|_| PairingError::Unavailable)?;
-    Ok(AuthenticatedStream(stream))
+    Ok(AuthenticatedStream(Some(stream)))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) fn reconnect_integration(
+    address: SocketAddr,
+    pairing: &InstallationPairing,
+    load_device_id: impl FnOnce() -> Result<[u8; 16], PairingError>,
+    submission: &CredentialSubmission<'_>,
+) -> Result<AuthenticatedStream, PairingError> {
+    let pinned = connect_pinned(address, pairing.pin, true)?;
+    let device_id = negotiated_device_id(&pinned, load_device_id)?;
+    let frame = encode_request(Exchange::Reconnect, pairing, device_id, None)?;
+    if !submission.begin_exchange() {
+        return Err(PairingError::Unavailable);
+    }
+    exchange_integration(pinned, &frame, device_id.is_some(), submission)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn exchange_integration(
+    pinned: PairStream,
+    frame: &[u8],
+    device_aware: bool,
+    submission: &CredentialSubmission<'_>,
+) -> Result<AuthenticatedStream, PairingError> {
+    let (mut tls, DeadlineSocket { tcp, deadline }) = pinned.into_inner().into_parts();
+    let deadline = deadline.ok_or(PairingError::Unavailable)?;
+    tcp.set_nonblocking(true)
+        .map_err(|_| PairingError::Unavailable)?;
+    tokio::runtime::Handle::current().block_on(async {
+        let socket = tokio::net::TcpStream::from_std(tcp).map_err(|_| PairingError::Unavailable)?;
+        let live = async {
+            tls.writer()
+                .write_all(frame)
+                .map_err(|_| PairingError::Unavailable)?;
+            flush_credentials(&mut tls, &socket, submission)
+                .await
+                .map_err(|_| PairingError::Unavailable)?;
+            let line = read_credential_reply(&mut tls, &socket)
+                .await
+                .map_err(|_| PairingError::Unavailable)?;
+            parse_response(&line, Exchange::Reconnect, device_aware)
+        };
+        tokio::select! {
+            biased;
+            _ = submission.retired() => return Err(PairingError::Unavailable),
+            result = tokio::time::timeout_at(deadline.into(), live) => {
+                result.map_err(|_| PairingError::Unavailable)??;
+            }
+        }
+        if !submission.is_live() {
+            return Err(PairingError::Unavailable);
+        }
+        let tcp = socket.into_std().map_err(|_| PairingError::Unavailable)?;
+        tcp.set_read_timeout(None)
+            .map_err(|_| PairingError::Unavailable)?;
+        tcp.set_write_timeout(None)
+            .map_err(|_| PairingError::Unavailable)?;
+        Ok(AuthenticatedStream(Some(BufReader::with_capacity(
+            FRAME_LIMIT,
+            StreamOwned::new(
+                tls,
+                DeadlineSocket {
+                    tcp,
+                    deadline: None,
+                },
+            ),
+        ))))
+    })
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+async fn flush_credentials(
+    tls: &mut ClientConnection,
+    socket: &tokio::net::TcpStream,
+    submission: &CredentialSubmission<'_>,
+) -> io::Result<()> {
+    while tls.wants_write() {
+        socket.writable().await?;
+        match submission.submit(|| tls.write_tls(&mut WriteSocket(socket))) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+async fn read_credential_reply(
+    tls: &mut ClientConnection,
+    socket: &tokio::net::TcpStream,
+) -> io::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    loop {
+        let mut reader = tls.reader();
+        match reader.fill_buf() {
+            Ok([]) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(bytes) => {
+                let newline = bytes.iter().position(|byte| *byte == b'\n');
+                let count = newline.map_or(bytes.len(), |position| position + 1);
+                if line.len() + count > FRAME_LIMIT {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                line.extend_from_slice(&bytes[..count]);
+                reader.consume(count);
+                // Keep any v3 plaintext after the reply in this rustls session.
+                if newline.is_some() {
+                    return Ok(line);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                socket.readable().await?;
+                match tls.read_tls(&mut ReadSocket(socket)) {
+                    Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                    Ok(_) => {
+                        tls.process_new_packets().map_err(io::Error::other)?;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 pub(super) fn enroll(
@@ -336,6 +468,25 @@ fn exchange(
     device_id: Option<[u8; 16]>,
     enrollment: Option<(&Invitation, &str, &'static str)>,
 ) -> Result<(), PairingError> {
+    let frame = encode_request(operation, pairing, device_id, enrollment)?;
+    let tls = stream.get_mut();
+    tls.write_all(&frame)
+        .and_then(|()| tls.flush())
+        .map_err(|_| PairingError::Unavailable)?;
+    let mut line = Vec::new();
+    stream
+        .take(FRAME_LIMIT as u64)
+        .read_until(b'\n', &mut line)
+        .map_err(|_| PairingError::Unavailable)?;
+    parse_response(&line, operation, device_id.is_some())
+}
+
+fn encode_request(
+    operation: Exchange,
+    pairing: &InstallationPairing,
+    device_id: Option<[u8; 16]>,
+    enrollment: Option<(&Invitation, &str, &'static str)>,
+) -> Result<Zeroizing<Vec<u8>>, PairingError> {
     let installation = Zeroizing::new(URL_SAFE_NO_PAD.encode(pairing.installation));
     let credential = Zeroizing::new(URL_SAFE_NO_PAD.encode(pairing.credential));
     let secret =
@@ -360,16 +511,7 @@ fn exchange(
         return Err(PairingError::Unavailable);
     }
     frame.push(b'\n');
-    let tls = stream.get_mut();
-    tls.write_all(&frame)
-        .and_then(|()| tls.flush())
-        .map_err(|_| PairingError::Unavailable)?;
-    let mut line = Vec::new();
-    stream
-        .take(FRAME_LIMIT as u64)
-        .read_until(b'\n', &mut line)
-        .map_err(|_| PairingError::Unavailable)?;
-    parse_response(&line, operation, device_id.is_some())
+    Ok(frame)
 }
 
 fn parse_response(
@@ -550,36 +692,54 @@ impl Write for DeadlineSocket {
     }
 }
 
-pub(crate) struct AuthenticatedStream(PairStream);
+pub(crate) struct AuthenticatedStream(Option<PairStream>);
 
 impl AuthenticatedStream {
+    fn stream(&self) -> &PairStream {
+        self.0.as_ref().expect("authenticated Rio stream owns TLS")
+    }
+
+    fn stream_mut(&mut self) -> &mut PairStream {
+        self.0.as_mut().expect("authenticated Rio stream owns TLS")
+    }
+
     pub(super) fn shared_conversation(&self) -> bool {
         matches!(
-            self.0.get_ref().conn.alpn_protocol(),
+            self.stream().get_ref().conn.alpn_protocol(),
             Some(SHARED_ALPN | DEVICE_SHARED_ALPN)
         )
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(super) fn into_integration_parts(mut self) -> (ClientConnection, TcpStream, Vec<u8>) {
+        let stream = self.0.take().expect("authenticated Rio stream owns TLS");
+        let ahead = stream.buffer().to_vec();
+        let (tls, socket) = stream.into_inner().into_parts();
+        (tls, socket.tcp, ahead)
     }
 }
 
 impl Read for AuthenticatedStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.read(buf)
+        self.stream_mut().read(buf)
     }
 }
 
 impl Write for AuthenticatedStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.get_mut().write(buf)
+        self.stream_mut().get_mut().write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.0.get_mut().flush()
+        self.stream_mut().get_mut().flush()
     }
 }
 
 impl Drop for AuthenticatedStream {
     fn drop(&mut self) {
-        let _ = self.0.get_ref().sock.tcp.shutdown(Shutdown::Both);
+        if let Some(stream) = &self.0 {
+            let _ = stream.get_ref().sock.tcp.shutdown(Shutdown::Both);
+        }
     }
 }
 
@@ -815,6 +975,456 @@ mod tests {
                 URL_SAFE_NO_PAD.encode(profile.credential)
             );
             assert!(request.get("deviceid").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn integration_adapter_preserves_negotiated_shared_tls_and_saved_reconnect() {
+        use kiki_runtime::protected_rio_transport::{ProtectedRioAlpn, ProtectedRioIo};
+        use std::{
+            future::poll_fn,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+        use tokio::io::ReadBuf;
+
+        let (config, pin) = fixture();
+        let storage = tempfile::tempdir().unwrap();
+        let pairing_file = storage.path().join("pairing-fixture.json");
+        let device_file = storage.path().join("device-fixture");
+        let device_id = [53; 16];
+        std::fs::write(
+            &pairing_file,
+            serde_json::to_vec(&SavedPairings {
+                active: Some(pairing(pin)),
+                staged: None,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(&device_file, device_id).unwrap();
+
+        for (protocol, loads_device_id) in [(SHARED_ALPN, false), (DEVICE_SHARED_ALPN, true)] {
+            let mut server_config = (*config).clone();
+            server_config.alpn_protocols = vec![protocol.to_vec()];
+            let (address, server) = peer(Arc::new(server_config), Some("reconnect"));
+            let pairing_file = pairing_file.clone();
+            let device_file = device_file.clone();
+            let (authenticated, loads) = tokio::task::spawn_blocking(move || {
+                let saved: SavedPairings =
+                    serde_json::from_slice(&std::fs::read(pairing_file).unwrap()).unwrap();
+                let loads = AtomicUsize::new(0);
+                let load = || {
+                    loads.fetch_add(1, Ordering::Relaxed);
+                    if !loads_device_id {
+                        return Err(PairingError::Storage);
+                    }
+                    std::fs::read(&device_file)
+                        .map_err(|_| PairingError::Storage)?
+                        .try_into()
+                        .map_err(|_| PairingError::Storage)
+                };
+                #[cfg(windows)]
+                let authenticated = {
+                    use kiki_runtime::protected_rio_transport::protected_rio_connect_admission_fixture;
+                    let (admission, _close) = protected_rio_connect_admission_fixture();
+                    CredentialSubmission::fixture(&admission, |submission| {
+                        reconnect_integration(address, saved.active.as_ref().unwrap(), load, submission)
+                    })
+                };
+                #[cfg(not(windows))]
+                let authenticated = reconnect(address, saved.active.as_ref().unwrap(), load);
+                (authenticated.unwrap(), loads.load(Ordering::Relaxed))
+            })
+            .await
+            .unwrap();
+            assert_eq!(loads, usize::from(loads_device_id));
+            assert_eq!(
+                authenticated.stream().get_ref().conn.alpn_protocol(),
+                Some(protocol)
+            );
+            let mut stream =
+                crate::integration_protected_rio::IntegrationRioTls::from_authenticated(
+                    authenticated,
+                )
+                .unwrap();
+            assert_eq!(stream.alpn(), ProtectedRioAlpn::SharedConversation);
+            let hello = b"{\"type\":\"hello\",\"version\":3,\"request_id\":1}\n";
+            assert_eq!(stream.try_queue_plain(hello).unwrap(), hello.len());
+            let mut bytes = [0_u8; 64];
+            let mut read = ReadBuf::new(&mut bytes);
+            poll_fn(|cx| stream.poll_read_plain(cx, &mut read))
+                .await
+                .unwrap();
+            assert_eq!(read.filled(), b"{\"type\":\"heartbeat\"}\n");
+
+            tokio::time::timeout(CONNECT_TIMEOUT, async {
+                loop {
+                    poll_fn(|cx| stream.poll_write_ready(cx)).await.unwrap();
+                    match stream.try_flush_tls() {
+                        Ok(()) => break,
+                        Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+                        Err(error) => panic!("TLS flush failed: {error}"),
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            let request = server.join().unwrap().unwrap();
+            assert_eq!(request["installation"], URL_SAFE_NO_PAD.encode([1; 16]));
+            assert_eq!(request["credential"], URL_SAFE_NO_PAD.encode([2; 32]));
+            if loads_device_id {
+                assert_eq!(request["deviceid"], URL_SAFE_NO_PAD.encode(device_id));
+            } else {
+                assert!(request.get("deviceid").is_none());
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn protected_rio_dial_checks_shared_envelopes_with_the_desktop_contract() {
+        use crate::integration_protected_rio::IntegrationRioTls;
+        use kiki_runtime::{
+            protected_rio_transport::{
+                ProtectedRioConnectError, ProtectedRioConnector, ProtectedRioStream,
+            },
+            ptt::event_loop::protected_rio_dial_fixture,
+        };
+        use serde_json::{json, Value};
+
+        const ID: &str = "0123456789abcdef0123456789abcdef";
+        let (config, pin) = fixture();
+        let ready = json!({"type":"conversation_ready","conversation_id":ID,"seq":"2"});
+        let mut extra_ready = ready.clone();
+        extra_ready["unexpected"] = json!(true);
+        let history = json!({"type":"conversation_history","conversation_id":ID,"seq":"1",
+            "event":{"type":"state","state":{"operation_id":null,"activity":null}}});
+        let mut missing_history_state = history.clone();
+        missing_history_state["event"]
+            .as_object_mut()
+            .unwrap()
+            .remove("state");
+        let snapshot = json!({"type":"conversation_snapshot","conversation_id":ID,"seq":"2",
+            "state":{"operation_id":null,"activity":null},"history_truncated":false});
+        let mut missing_snapshot_flag = snapshot.clone();
+        missing_snapshot_flag
+            .as_object_mut()
+            .unwrap()
+            .remove("history_truncated");
+        let bad_live = json!({"type":"conversation_event","conversation_id":ID,"seq":"3",
+            "event":{"type":"state"}});
+        let cases = [
+            (
+                "valid history and ready",
+                vec![snapshot.clone(), history, ready.clone()],
+                1,
+                true,
+            ),
+            (
+                "extra ready field",
+                vec![snapshot.clone(), extra_ready, ready.clone()],
+                0,
+                false,
+            ),
+            (
+                "missing history payload",
+                vec![snapshot.clone(), missing_history_state, ready.clone()],
+                0,
+                false,
+            ),
+            (
+                "missing snapshot flag",
+                vec![missing_snapshot_flag, ready.clone()],
+                0,
+                false,
+            ),
+            (
+                "malformed live event after ready",
+                vec![snapshot, ready, bad_live],
+                1,
+                false,
+            ),
+        ];
+
+        for protocol in [SHARED_ALPN, DEVICE_SHARED_ALPN] {
+            let device_aware = protocol == DEVICE_SHARED_ALPN;
+            let mut config = (*config).clone();
+            config.alpn_protocols = vec![protocol.to_vec()];
+            let config = Arc::new(config);
+            for (case, catchup, expected_ready, accepted) in cases.clone() {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let address = listener.local_addr().unwrap();
+                let config = config.clone();
+                let server = thread::spawn(move || {
+                    let (tcp, _) = listener.accept().unwrap();
+                    tcp.set_read_timeout(Some(CONNECT_TIMEOUT)).unwrap();
+                    tcp.set_write_timeout(Some(CONNECT_TIMEOUT)).unwrap();
+                    let mut stream = BufReader::new(StreamOwned::new(
+                        ServerConnection::new(config).unwrap(),
+                        tcp,
+                    ));
+                    let mut line = String::new();
+                    stream.read_line(&mut line).unwrap();
+                    let credential: Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(credential["type"], "reconnect");
+                    if device_aware {
+                        assert_eq!(credential["deviceid"], URL_SAFE_NO_PAD.encode([53; 16]));
+                    } else {
+                        assert!(credential.get("deviceid").is_none());
+                    }
+                    stream
+                        .get_mut()
+                        .write_all(b"{\"type\":\"reconnect\",\"status\":\"ok\"}\n")
+                        .unwrap();
+                    stream.get_mut().flush().unwrap();
+                    line.clear();
+                    stream.read_line(&mut line).unwrap();
+                    let hello: Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(hello["type"], "hello");
+                    let frames = [
+                    json!({"type":"hello_reply","request_id":1,"version":3,"result":"ok",
+                        "mode":"general","reason":"version_accepted"}),
+                    json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":null,
+                        "input_active":false,"output_active":false,"reason":"connected","mode":"general"}),
+                ].into_iter().chain(catchup).chain([
+                    json!({"type":"reply","request_id":2,"result":"ok",
+                        "operation_id":null,"reason":"media_updated"})
+                ]);
+                    let mut bytes = Vec::new();
+                    for frame in frames {
+                        serde_json::to_writer(&mut bytes, &frame).unwrap();
+                        bytes.push(b'\n');
+                    }
+                    stream.get_mut().write_all(&bytes).unwrap();
+                    stream.get_mut().flush().unwrap();
+                    let mut media_ready = 0;
+                    loop {
+                        line.clear();
+                        match stream.read_line(&mut line) {
+                            Ok(0) => break,
+                            Ok(_) => {
+                                let frame: Value = serde_json::from_str(&line).unwrap();
+                                assert_eq!(frame["type"], "media_ready");
+                                media_ready += 1;
+                            }
+                            Err(error)
+                                if line.is_empty()
+                                    && matches!(
+                                        error.kind(),
+                                        ErrorKind::UnexpectedEof
+                                            | ErrorKind::ConnectionReset
+                                            | ErrorKind::ConnectionAborted
+                                    ) =>
+                            {
+                                break
+                            }
+                            Err(error) => panic!("{case}: expected TLS connection close: {error}"),
+                        }
+                    }
+                    media_ready
+                });
+                let connect: ProtectedRioConnector = Arc::new(move |admission| {
+                    Box::pin(async move {
+                        let authenticated = tokio::task::spawn_blocking(move || {
+                            CredentialSubmission::fixture(&admission, |submission| {
+                                reconnect_integration(
+                                    address,
+                                    &pairing(pin),
+                                    || {
+                                        assert!(device_aware);
+                                        Ok([53; 16])
+                                    },
+                                    submission,
+                                )
+                            })
+                        })
+                        .await
+                        .map_err(|error| {
+                            ProtectedRioConnectError::Transport(io::Error::other(error))
+                        })?
+                        .map_err(|error| {
+                            ProtectedRioConnectError::Transport(io::Error::other(error))
+                        })?;
+                        IntegrationRioTls::from_authenticated(authenticated)
+                            .map(|socket| Box::new(socket) as ProtectedRioStream)
+                            .map_err(ProtectedRioConnectError::Transport)
+                    })
+                });
+                let dial = protected_rio_dial_fixture(connect).await;
+                assert_eq!(dial.is_ok(), accepted, "{case}: {dial:?}");
+                if !accepted {
+                    assert_eq!(
+                        dial.unwrap_err(),
+                        crate::native_client::CodecError::Message.to_string(),
+                        "{case}"
+                    );
+                }
+                assert_eq!(server.join().unwrap(), expected_ready, "{case}");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn protected_rio_dial_preserves_device_reenrollment_advice() {
+        use crate::integration_protected_rio::{connect_error, IntegrationRioTls};
+        use kiki_runtime::{
+            protected_rio_transport::{
+                ProtectedRioConnectError, ProtectedRioConnector, ProtectedRioStream,
+            },
+            ptt::event_loop::protected_rio_dial_fixture,
+        };
+
+        let (config, pin) = fixture();
+        let mut config = (*config).clone();
+        config.alpn_protocols = vec![DEVICE_SHARED_ALPN.to_vec()];
+        let (address, server) =
+            pairing_script(Arc::new(config), &[("reconnect", "reenrollment_required")]);
+        let connect: ProtectedRioConnector = Arc::new(move |admission| {
+            Box::pin(async move {
+                let authenticated = tokio::task::spawn_blocking(move || {
+                    CredentialSubmission::fixture(&admission, |submission| {
+                        reconnect_integration(address, &pairing(pin), || Ok([53; 16]), submission)
+                    })
+                })
+                .await
+                .map_err(|error| ProtectedRioConnectError::Transport(io::Error::other(error)))?
+                .map_err(connect_error)?;
+                IntegrationRioTls::from_authenticated(authenticated)
+                    .map(|socket| Box::new(socket) as ProtectedRioStream)
+                    .map_err(ProtectedRioConnectError::Transport)
+            })
+        });
+        let diagnostic = protected_rio_dial_fixture(connect).await.unwrap_err();
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["credential"], URL_SAFE_NO_PAD.encode([2; 32]));
+        assert_eq!(requests[0]["deviceid"], URL_SAFE_NO_PAD.encode([53; 16]));
+        assert_eq!(diagnostic, PairingError::ReenrollmentRequired.to_string());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn shared_reconnect_retirement_blocks_credentials_for_legacy_and_device_alpn() {
+        use kiki_runtime::protected_rio_transport::protected_rio_connect_admission_fixture;
+
+        let (config, pin) = fixture();
+        for (protocol, loads_id) in [(SHARED_ALPN, false), (DEVICE_SHARED_ALPN, true)] {
+            let mut config = (*config).clone();
+            config.alpn_protocols = vec![protocol.to_vec()];
+            let (address, server) = peer(Arc::new(config), None);
+            tokio::task::spawn_blocking(move || {
+                let (admission, close) = protected_rio_connect_admission_fixture();
+                let mut close = Some(close);
+                let mut loads = 0;
+                if !loads_id {
+                    close.take().unwrap()();
+                }
+                CredentialSubmission::fixture(&admission, |submission| {
+                    assert!(matches!(
+                        reconnect_integration(
+                            address,
+                            &pairing(pin),
+                            || {
+                                loads += 1;
+                                close.take().expect("legacy mode does not load an ID")();
+                                Ok([53; 16])
+                            },
+                            submission,
+                        ),
+                        Err(PairingError::Unavailable)
+                    ));
+                });
+                assert_eq!(loads, usize::from(loads_id));
+            })
+            .await
+            .unwrap();
+            assert!(server.join().unwrap().is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn generation_close_blocks_credential_submission_before_and_during_flush() {
+        use kiki_runtime::protected_rio_transport::protected_rio_connect_admission_fixture;
+        use tokio::sync::oneshot;
+
+        struct OneByteSocket<'a>(WriteSocket<'a>);
+        impl Write for OneByteSocket<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.write(&bytes[..bytes.len().min(1)])
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        enum CloseAt {
+            BeforeAdmission,
+            BeforeFirstWrite,
+            AfterPartialWrite,
+        }
+        let (config, pin) = fixture();
+        let mut config = (*config).clone();
+        config.alpn_protocols = vec![DEVICE_SHARED_ALPN.to_vec()];
+        let config = Arc::new(config);
+        for phase in [
+            CloseAt::BeforeAdmission,
+            CloseAt::BeforeFirstWrite,
+            CloseAt::AfterPartialWrite,
+        ] {
+            let (address, server) = peer(config.clone(), None);
+            let (admission, close) = protected_rio_connect_admission_fixture();
+            let (reached, wait_for_barrier) = oneshot::channel();
+            let (release, wait_for_close) = oneshot::channel();
+            let worker = tokio::task::spawn_blocking(move || {
+                let pinned = connect_pinned(address, pin, true).unwrap();
+                CredentialSubmission::fixture(&admission, |submission| {
+                    if matches!(phase, CloseAt::BeforeAdmission) {
+                        reached.send(()).unwrap();
+                        wait_for_close.blocking_recv().unwrap();
+                        assert!(!submission.begin_exchange());
+                        return;
+                    }
+                    assert!(submission.begin_exchange());
+                    let (mut tls, socket) = pinned.into_inner().into_parts();
+                    let frame =
+                        encode_request(Exchange::Reconnect, &pairing(pin), Some([53; 16]), None)
+                            .unwrap();
+                    tls.writer().write_all(&frame).unwrap();
+                    socket.tcp.set_nonblocking(true).unwrap();
+                    tokio::runtime::Handle::current().block_on(async {
+                        let socket = tokio::net::TcpStream::from_std(socket.tcp).unwrap();
+                        if matches!(phase, CloseAt::AfterPartialWrite) {
+                            socket.writable().await.unwrap();
+                            let first = submission
+                                .submit(|| tls.write_tls(&mut OneByteSocket(WriteSocket(&socket))))
+                                .unwrap();
+                            assert_eq!(first, 1);
+                            assert!(tls.wants_write());
+                        }
+                        reached.send(()).unwrap();
+                        wait_for_close.await.unwrap();
+                        let error = flush_credentials(&mut tls, &socket, submission)
+                            .await
+                            .unwrap_err();
+                        assert_eq!(error.kind(), io::ErrorKind::NotConnected);
+                        assert!(
+                            tls.wants_write(),
+                            "retired ciphertext must remain unsubmitted"
+                        );
+                    });
+                });
+            });
+            tokio::time::timeout(CONNECT_TIMEOUT, wait_for_barrier)
+                .await
+                .unwrap()
+                .unwrap();
+            close();
+            release.send(()).unwrap();
+            worker.await.unwrap();
+            assert!(server.join().unwrap().is_none());
         }
     }
 

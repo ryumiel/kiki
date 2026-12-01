@@ -10,7 +10,14 @@ use kiki_api::world_model::{ActiveTx, CommittedRadioContext, RadioAccess};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use self::protected::{strip_shared_hello_features, PeerSocket, ProtectedFramed};
 use crate::application::ManagedRioConnector;
+use crate::protected_rio_transport::{
+    FrameStep, ProtectedRioConnectAdmission, ProtectedRioConnectError, ProtectedRioConnector,
+    ProtectedRioFrame,
+};
+
+mod protected;
 use crate::audio::capture::direct_input::{Epochs, Packet};
 use crate::audio::capture::TaggedAudioResampler;
 use crate::audio::{AudioCapture, DesktopAdmission};
@@ -35,6 +42,7 @@ use super::{
 pub(crate) struct DirectDesktopInput {
     pub(crate) endpoint: Option<SocketAddr>,
     pub(crate) managed: Option<ManagedRioConnector>,
+    pub(crate) protected: Option<ProtectedRioConnector>,
     pub(crate) owned_foreground: Option<Arc<crate::supervisor::ProcessManager>>,
     pub(crate) epochs: Arc<Epochs>,
     pub(crate) packets: mpsc::Receiver<Packet>,
@@ -71,7 +79,13 @@ impl DirectDesktopInput {
         published
     }
 
-    fn owned_or_managed_target(&self) -> Option<DialTarget> {
+    fn selected_target(&self) -> Option<DialTarget> {
+        if let Some(connect) = &self.protected {
+            return Some(DialTarget::Protected(
+                connect.clone(),
+                self.admission.clone(),
+            ));
+        }
         self.owned_foreground
             .clone()
             .map(DialTarget::Owned)
@@ -142,6 +156,9 @@ pub(crate) async fn run_selected_desktop_ptt_event_loop(
     let dispatcher = PttDispatcher::new(ctx.core_runtime.clone(), ctx.world_model.clone(), "cli");
     let run = async {
         if let Some(direct) = direct {
+            if direct.protected.is_some() && !direct.admission.wait_for_protected_attach().await {
+                return;
+            }
             run_selected(&ctx, &dispatcher, &mut state, direct).await;
         } else {
             // Installation failure still closes both legacy network paths.
@@ -177,11 +194,12 @@ async fn run_selected(
     }
     let mut generation = 1;
     let mut opening = input
-        .owned_or_managed_target()
+        .selected_target()
         .or_else(|| input.endpoint.map(DialTarget::Loopback))
         .map(|target| dial_peer(target, input.sink.clone(), generation));
     let mut retry_at = tokio::time::Instant::now();
     let mut reported_connect_failure = false;
+    let mut protected_auth_failed = false;
     let mut reconnect = None;
     let mut retired_output = None::<Attachment>;
     let mut unsettled_end = None;
@@ -403,7 +421,11 @@ async fn run_selected(
         }
         if peer.as_ref().is_some_and(|peer| peer.closed) {
             let mut old = peer.take().expect("closed peer");
-            if let Some(operation) = old.unsettled_end.take() {
+            if input.protected.is_some() {
+                early_packets.clear();
+                idle_capture = None;
+                ready_fallback = None;
+            } else if let Some(operation) = old.unsettled_end.take() {
                 unsettled_end = Some((old.instance.take(), operation));
             }
             retry_at = tokio::time::Instant::now();
@@ -421,8 +443,8 @@ async fn run_selected(
         }
         if retired_output.is_none() && opening.is_none() && peer.is_none() {
             let target = reconnect.take().map(DialTarget::Loopback).or_else(|| {
-                if tokio::time::Instant::now() >= retry_at {
-                    input.owned_or_managed_target()
+                if !protected_auth_failed && tokio::time::Instant::now() >= retry_at {
+                    input.selected_target()
                 } else {
                     None
                 }
@@ -517,7 +539,11 @@ async fn run_selected(
             ready = async {
                 opening.as_mut().expect("dialing Rio").await
             }, if opening.is_some() => {
+                if input.protected.is_some() && input.admission.publish(|| ()).is_none() {
+                    break;
+                }
                 opening = None;
+                protected_auth_failed = ready.protected_auth_failed;
                 retry_at = tokio::time::Instant::now() + Duration::from_secs(1);
                 peer = ready.peer.and_then(|mut connection| {
                     connection.operation_floor = ctx.ptt_handler.latest_direct_epoch();
@@ -528,9 +554,9 @@ async fn run_selected(
                 });
                 if peer.is_some() {
                     reported_connect_failure = false;
-                } else if !reported_connect_failure {
+                } else if protected_auth_failed || !reported_connect_failure {
                     if let Some(error) = ready.diagnostic {
-                        log::warn!("Managed Rio voice attachment failed: {error}");
+                        log::warn!("Rio voice attachment failed: {error}");
                         reported_connect_failure = true;
                     }
                 }
@@ -1194,13 +1220,14 @@ struct Pcm {
 }
 
 struct Peer {
-    socket: Framed,
+    socket: PeerSocket,
     instance: Option<String>,
     attachment: Attachment,
     mode: String,
     lease: Option<Lease>,
     capture: Option<Capture>,
     partial: Option<PartialWrite>,
+    protected_write: Option<(Value, ProtectedRioFrame)>,
     #[cfg(test)]
     test_write_limit: Option<usize>,
     closed: bool,
@@ -1214,6 +1241,7 @@ struct Peer {
 type DialPeer = Pin<Box<dyn Future<Output = PeerDial> + Send>>;
 
 enum DialTarget {
+    Protected(ProtectedRioConnector, Arc<DesktopAdmission>),
     Owned(Arc<crate::supervisor::ProcessManager>),
     Managed(ManagedRioConnector),
     Loopback(SocketAddr),
@@ -1222,6 +1250,7 @@ enum DialTarget {
 struct PeerDial {
     peer: Option<Peer>,
     diagnostic: Option<String>,
+    protected_auth_failed: bool,
     #[cfg(test)]
     endpoint: Option<SocketAddr>,
     #[cfg(test)]
@@ -1253,30 +1282,41 @@ impl HandshakeStage {
 
 fn dial_peer(target: DialTarget, sink: Arc<dyn AudioPlaybackSink>, generation: u64) -> DialPeer {
     Box::pin(async move {
+        let protected = matches!(&target, DialTarget::Protected(..));
         let managed = matches!(&target, DialTarget::Owned(_) | DialTarget::Managed(_));
         let deadline = match target {
-            DialTarget::Owned(_) | DialTarget::Managed(_) => Duration::from_secs(6),
+            DialTarget::Owned(_) | DialTarget::Managed(_) | DialTarget::Protected(..) => {
+                Duration::from_secs(6)
+            }
             DialTarget::Loopback(_) => Duration::from_secs(1),
         };
         #[cfg(test)]
         let endpoint = match &target {
             DialTarget::Loopback(endpoint) => Some(*endpoint),
-            DialTarget::Owned(_) | DialTarget::Managed(_) => None,
+            DialTarget::Owned(_) | DialTarget::Managed(_) | DialTarget::Protected(..) => None,
         };
         #[cfg(test)]
         let mut stage = HandshakeStage::TcpConnect;
-        let result = tokio::time::timeout(
-            deadline,
-            Peer::open(
-                target,
-                sink,
-                generation,
-                #[cfg(test)]
-                &mut stage,
-            ),
-        )
-        .await;
-        let diagnostic = if managed {
+        let open = Peer::open(
+            target,
+            sink,
+            generation,
+            #[cfg(test)]
+            &mut stage,
+        );
+        let result = if protected {
+            // The Desktop connector owns the bounded credential exchange. Keep
+            // its terminal result before starting the separate v3 deadline.
+            Ok(open.await)
+        } else {
+            tokio::time::timeout(deadline, open).await
+        };
+        let protected_auth_failed = protected
+            && matches!(&result, Ok(Err(error)) if error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<ProtectedRioConnectError>())
+                .is_some_and(|source| !matches!(source, ProtectedRioConnectError::Transport(_))));
+        let diagnostic = if managed || protected {
             match &result {
                 Ok(Err(error)) if error.kind() != io::ErrorKind::NotFound => {
                     Some(error.to_string())
@@ -1302,12 +1342,33 @@ fn dial_peer(target: DialTarget, sink: Arc<dyn AudioPlaybackSink>, generation: u
         PeerDial {
             peer: result.ok().and_then(Result::ok),
             diagnostic,
+            protected_auth_failed,
             #[cfg(test)]
             endpoint,
             #[cfg(test)]
             failure,
         }
     })
+}
+
+/// Drives the production protected dial using a mixer that opens no device.
+#[cfg(all(windows, feature = "desktop-lifecycle-test"))]
+pub async fn protected_rio_dial_fixture(connect: ProtectedRioConnector) -> Result<(), String> {
+    let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+    let sink = Arc::new(crate::audio::MixerHandle::new(writer));
+    let result = dial_peer(
+        DialTarget::Protected(connect, Arc::new(DesktopAdmission::default())),
+        sink,
+        1,
+    )
+    .await;
+    if result.peer.is_some() {
+        Ok(())
+    } else {
+        Err(result
+            .diagnostic
+            .unwrap_or_else(|| "protected Rio dial failed".to_owned()))
+    }
 }
 
 enum SocketStep {
@@ -1412,35 +1473,111 @@ impl Peer {
         generation: u64,
         #[cfg(test)] stage: &mut HandshakeStage,
     ) -> io::Result<Self> {
-        let (mut socket, instance) = match target {
+        let (socket, instance, admission) = match target {
+            DialTarget::Protected(connect, admission) => {
+                let authorize = || {
+                    admission
+                        .publish(|| ())
+                        .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))
+                };
+                authorize()?;
+                let mut result =
+                    connect(ProtectedRioConnectAdmission::new(admission.clone())).await;
+                if let Err(retired) = authorize() {
+                    if let Ok(stream) = &mut result {
+                        stream.abort();
+                    }
+                    return Err(retired);
+                }
+                let stream = result.map_err(|error| {
+                    let kind = match error {
+                        ProtectedRioConnectError::Transport(_) => io::ErrorKind::Other,
+                        _ => io::ErrorKind::PermissionDenied,
+                    };
+                    io::Error::new(kind, error)
+                })?;
+                (
+                    PeerSocket::Protected(ProtectedFramed::new(stream)),
+                    None,
+                    Some(admission),
+                )
+            }
+
             DialTarget::Owned(manager) => {
                 let (stream, instance, retirement) = manager
                     .connect_integration_foreground_rio()
                     .await?
                     .into_parts();
                 (
-                    Framed::from_owned_stream(stream, retirement),
+                    PeerSocket::Tcp(Framed::from_owned_stream(stream, retirement)),
                     Some(instance),
+                    None,
                 )
             }
             DialTarget::Managed(connect) => {
                 let (stream, instance) = connect().await?;
-                (Framed::from_stream(stream), Some(instance))
+                (
+                    PeerSocket::Tcp(Framed::from_stream(stream)),
+                    Some(instance),
+                    None,
+                )
             }
-            DialTarget::Loopback(endpoint) => (Framed::connect(endpoint).await?, None),
+            DialTarget::Loopback(endpoint) => (
+                PeerSocket::Tcp(Framed::connect(endpoint).await?),
+                None,
+                None,
+            ),
         };
+        let protected = admission.is_some();
+        let negotiate = Self::negotiate(
+            socket,
+            instance,
+            admission,
+            sink,
+            generation,
+            #[cfg(test)]
+            stage,
+        );
+        if protected {
+            tokio::time::timeout(Duration::from_secs(6), negotiate)
+                .await
+                .map_err(|_| {
+                    io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "protected Rio v3 handshake timed out",
+                    )
+                })?
+        } else {
+            negotiate.await
+        }
+    }
+
+    async fn negotiate(
+        mut socket: PeerSocket,
+        instance: Option<String>,
+        admission: Option<Arc<DesktopAdmission>>,
+        sink: Arc<dyn AudioPlaybackSink>,
+        generation: u64,
+        #[cfg(test)] stage: &mut HandshakeStage,
+    ) -> io::Result<Self> {
         #[cfg(test)]
         {
             *stage = HandshakeStage::HelloWrite;
         }
-        socket
-            .send(&json!({"type":"hello","request_id":1,"version":3}))
-            .await?;
+        let shared = socket.protected().is_some_and(|socket| socket.shared());
+        let mut hello = json!({"type":"hello","request_id":1,"version":3});
+        if shared {
+            hello["optional_features"] = json!([]);
+        }
+        socket.send_handshake(&hello, admission.as_deref()).await?;
         #[cfg(test)]
         {
             *stage = HandshakeStage::HelloResponse;
         }
-        let reply = socket.read().await?;
+        let mut reply = socket.read().await?;
+        if shared {
+            strip_shared_hello_features(&mut reply)?;
+        }
         validate_server(&reply).map_err(io::Error::other)?;
         if reply["type"] != "hello_reply"
             || reply["request_id"] != 1
@@ -1448,17 +1585,6 @@ impl Peer {
             || reply["result"] != "ok"
         {
             return Err(io::Error::other("v3 handshake rejected"));
-        }
-        #[cfg(test)]
-        {
-            *stage = HandshakeStage::MediaReadyWrite;
-        }
-        socket
-            .send(&json!({"type":"media_ready","request_id":2,"ready":true}))
-            .await?;
-        #[cfg(test)]
-        {
-            *stage = HandshakeStage::MediaReadyResponse;
         }
         let mut peer = Self {
             socket,
@@ -1468,6 +1594,7 @@ impl Peer {
             lease: None,
             capture: None,
             partial: None,
+            protected_write: None,
             #[cfg(test)]
             test_write_limit: None,
             closed: false,
@@ -1477,6 +1604,28 @@ impl Peer {
             first_status_operation: None,
             unsettled_end: None,
         };
+        while peer
+            .socket
+            .protected()
+            .is_some_and(|socket| socket.waiting_for_catchup())
+        {
+            let message = peer.socket.read().await?;
+            peer.accept_handshake_status(&message)?;
+        }
+        #[cfg(test)]
+        {
+            *stage = HandshakeStage::MediaReadyWrite;
+        }
+        peer.socket
+            .send_handshake(
+                &json!({"type":"media_ready","request_id":2,"ready":true}),
+                admission.as_deref(),
+            )
+            .await?;
+        #[cfg(test)]
+        {
+            *stage = HandshakeStage::MediaReadyResponse;
+        }
         loop {
             let message = peer.socket.read().await?;
             peer.accept_handshake_status(&message)?;
@@ -1491,6 +1640,17 @@ impl Peer {
     }
 
     fn accept_handshake_status(&mut self, message: &Value) -> io::Result<()> {
+        if let Some(socket) = self.socket.protected() {
+            if socket.accept_shared(message)? {
+                return Ok(());
+            }
+            if socket.shared() {
+                // Rio sends observer status before admitting media. Recover
+                // only from the fresh status sent after the successful reply.
+                return validate_server(message)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
+            }
+        }
         self.receive_verified(message, |peer, message| {
             peer.attachment
                 .receive(peer.sink.as_ref(), peer.attachment.generation(), message)
@@ -1636,6 +1796,7 @@ impl Peer {
     }
 
     fn reap(&mut self, epochs: &Epochs) -> io::Result<()> {
+        self.retire_replaced_protected_write()?;
         if let Some(capture) = &self.capture {
             if capture.tagged.timed_out() {
                 epochs.publish_retirement(capture.press.edge);
@@ -1659,11 +1820,20 @@ impl Peer {
     }
 
     fn retire(&mut self) {
+        let closed = self.protected_write.take().is_some_and(|(_, write)| {
+            self.socket
+                .protected()
+                .expect("protected Rio socket")
+                .retire(write)
+        });
         if let Some(lease) = self.lease.take() {
             self.capture = None;
             self.attachment.cancel(&lease.last_press);
             self.attachment
                 .retire_queued(&lease.operation, lease.utterance);
+        }
+        if closed {
+            self.close();
         }
     }
 
@@ -1680,7 +1850,12 @@ impl Peer {
                     .and_then(|lease| lease.radio.as_ref())
                     .is_some_and(|radio| radio.access() == RadioAccess::Busy)
         });
-        if waiting_for_radio && peer.partial.is_some() {
+        let frame_started = peer.partial.is_some()
+            || peer
+                .protected_write
+                .as_ref()
+                .is_some_and(|(_, frame)| frame.started());
+        if waiting_for_radio && frame_started {
             // Keep the already submitted prefix intact. The runner tick or
             // a physical edge will give this owner another write opportunity.
             if let Some(mut launch) = peer.socket.retirement() {
@@ -1688,7 +1863,7 @@ impl Peer {
                 return SocketStep::Read(Err(io::ErrorKind::NotConnected.into()));
             }
             std::future::pending().await
-        } else if peer.partial.is_some() {
+        } else if frame_started {
             SocketStep::Write(peer.socket.writable().await)
         } else if waiting_for_radio || peer.attachment.outgoing_front().is_none() {
             SocketStep::Read(peer.socket.read().await)
@@ -1719,6 +1894,11 @@ impl Peer {
     }
 
     fn apply_message(&mut self, handler: &PttHandler, message: &Value) -> io::Result<()> {
+        if let Some(socket) = self.socket.protected() {
+            if socket.accept_shared(message)? {
+                return Ok(());
+            }
+        }
         let previous = self.attachment.operation().map(str::to_owned);
         let pending_at_output_abort =
             message["type"] == "output_abort" && self.attachment.pending_identity().is_some();
@@ -1746,6 +1926,9 @@ impl Peer {
     }
 
     fn write_one(&mut self, handler: &PttHandler, admission: &DesktopAdmission) -> io::Result<()> {
+        if self.socket.protected().is_some() {
+            return self.write_protected(handler, admission);
+        }
         let front = self.attachment.outgoing_front();
         let offset = match &self.partial {
             Some(partial) if front == Some(&partial.frame) => partial.offset,
@@ -1772,25 +1955,8 @@ impl Peer {
             Some(limit) => &remaining[..limit.min(remaining.len())],
             None => remaining,
         };
-        let write = || self.socket.try_write(remaining);
-        let result = admission
-            .publish(|| match lease {
-                Some(lease) => handler.direct_write_fence(&lease.epochs, |retired| {
-                    if retired {
-                        return None;
-                    }
-                    match &lease.radio {
-                        Some(radio) => match radio.with_current(write) {
-                            RadioAccess::Current(result) => Some(result),
-                            RadioAccess::Busy => Some(Err(io::ErrorKind::WouldBlock.into())),
-                            RadioAccess::Withdrawn => None,
-                        },
-                        None => Some(write()),
-                    }
-                }),
-                None => Some(write()),
-            })
-            .ok_or_else(|| io::Error::other("desktop audio retired"))?;
+        let write = || self.socket.try_write_tcp(remaining);
+        let result = publish_voice_write(handler, admission, lease, write)?;
         let offset = match result {
             Some(Ok(0)) => return Err(io::ErrorKind::WriteZero.into()),
             Some(Ok(written)) => offset + written,
@@ -1813,6 +1979,67 @@ impl Peer {
                 frame: frame.clone(),
                 offset,
             });
+        }
+        Ok(())
+    }
+
+    fn write_protected(
+        &mut self,
+        handler: &PttHandler,
+        admission: &DesktopAdmission,
+    ) -> io::Result<()> {
+        self.retire_replaced_protected_write()?;
+        let socket = self.socket.protected().expect("protected Rio socket");
+        let front = self.attachment.outgoing_front();
+        let Some(frame) = front else { return Ok(()) };
+        let lease = if guarded_input(frame) {
+            let lease = self.lease.as_ref().filter(|lease| lease.owns_frame(frame));
+            if lease.is_none() {
+                if let Some((_, write)) = self.protected_write.take() {
+                    socket.retire(write);
+                }
+                return Err(io::Error::other("v3 frame lost its input lease"));
+            }
+            lease
+        } else {
+            None
+        };
+        if self.protected_write.is_none() {
+            self.protected_write = Some((
+                frame.clone(),
+                ProtectedRioFrame::new(Framed::encode_line(frame)?),
+            ));
+        }
+        let (_, write) = self.protected_write.as_mut().expect("protected Rio write");
+        match publish_voice_write(handler, admission, lease, || socket.try_step(write))? {
+            Some(Ok(FrameStep::Submitted)) => {
+                self.protected_write = None;
+                self.attachment.acknowledge_write();
+                self.clear_settled_lease();
+            }
+            Some(Ok(_)) => {}
+            Some(Err(error)) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Some(Err(error)) => return Err(error),
+            None => self.retire(),
+        }
+        Ok(())
+    }
+
+    fn retire_replaced_protected_write(&mut self) -> io::Result<()> {
+        if self
+            .protected_write
+            .as_ref()
+            .is_some_and(|(frame, _)| Some(frame) != self.attachment.outgoing_front())
+        {
+            let (_, write) = self.protected_write.take().expect("stale protected write");
+            if self
+                .socket
+                .protected()
+                .expect("protected Rio socket")
+                .retire(write)
+            {
+                return Err(io::Error::other("retired protected Rio frame"));
+            }
         }
         Ok(())
     }
@@ -1845,6 +2072,13 @@ impl Peer {
         self.capture = None;
         self.lease = None;
         self.held_grant = None;
+        if let Some((_, write)) = self.protected_write.take() {
+            if let Some(socket) = self.socket.protected() {
+                if socket.retire(write) {
+                    self.close();
+                }
+            }
+        }
         if self
             .partial
             .as_ref()
@@ -1857,10 +2091,43 @@ impl Peer {
     fn close(&mut self) {
         if !self.closed {
             self.closed = true;
+            if let Some(socket) = self.socket.protected() {
+                socket.abort();
+                self.protected_write = None;
+                self.capture = None;
+                self.lease = None;
+                self.held_grant = None;
+            }
             self.unsettled_end = self.attachment.take_unsettled_end();
             self.attachment.detach(self.sink.as_ref());
         }
     }
+}
+
+fn publish_voice_write<T>(
+    handler: &PttHandler,
+    admission: &DesktopAdmission,
+    lease: Option<&Lease>,
+    write: impl FnOnce() -> io::Result<T>,
+) -> io::Result<Option<io::Result<T>>> {
+    admission
+        .publish(|| match lease {
+            Some(lease) => handler.direct_write_fence(&lease.epochs, |retired| {
+                if retired {
+                    return None;
+                }
+                match &lease.radio {
+                    Some(radio) => match radio.with_current(write) {
+                        RadioAccess::Current(result) => Some(result),
+                        RadioAccess::Busy => Some(Err(io::ErrorKind::WouldBlock.into())),
+                        RadioAccess::Withdrawn => None,
+                    },
+                    None => Some(write()),
+                }
+            }),
+            None => Some(write()),
+        })
+        .ok_or_else(|| io::Error::other("desktop audio retired"))
 }
 
 impl Drop for Peer {
@@ -1914,6 +2181,7 @@ async fn retired_owned_tx4_discards_preroll_and_releases_rejected_capture() {
     let (epochs, packets) = capture.install_direct_input().unwrap();
     let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
     let input = DirectDesktopInput {
+        protected: None,
         endpoint: None,
         managed: None,
         owned_foreground: None,

@@ -2,11 +2,14 @@ use crate::{
     bootstrap::{BootstrapState, DeploymentMode},
     protected_rio::{self, AuthenticatedStream, Invitation, PairingError, SavedPairings},
 };
+use kiki_runtime::protected_rio_transport::ProtectedRioConnectAdmission;
 use sha2::{Digest, Sha256};
 use std::{
-    fs,
+    fs, io,
     net::SocketAddr,
     path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
 };
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
@@ -109,6 +112,15 @@ fn connect(
     address: SocketAddr,
 ) -> Result<AuthenticatedStream, PairingError> {
     let _access = PROFILE_ACCESS.lock();
+    connect_locked(folder, app, address, None)
+}
+
+fn connect_locked(
+    folder: &Path,
+    app: AppProfile,
+    address: SocketAddr,
+    submission: Option<CredentialSubmission<'_>>,
+) -> Result<AuthenticatedStream, PairingError> {
     let profile = Profile::open(folder, app, false)?;
     let mut saved = profile.load()?.ok_or(PairingError::Storage)?;
     let label = address.to_string();
@@ -118,11 +130,19 @@ fn connect(
     } else {
         &saved.active
     };
-    let connected = protected_rio::reconnect(
-        address,
-        pairing.as_ref().ok_or(PairingError::Storage)?,
-        device_identity::load_or_create,
-    );
+    let pairing = pairing.as_ref().ok_or(PairingError::Storage)?;
+    let connected = match &submission {
+        Some(submission) => protected_rio::reconnect_integration(
+            address,
+            pairing,
+            device_identity::load_or_create,
+            submission,
+        ),
+        None => protected_rio::reconnect(address, pairing, device_identity::load_or_create),
+    };
+    if submission.is_some_and(|submission| !submission.is_live()) {
+        return Err(PairingError::Unavailable);
+    }
     if recovering && matches!(connected, Err(PairingError::CredentialRejected)) {
         saved.staged = None;
         profile.save(&saved, true)?;
@@ -146,6 +166,151 @@ pub(crate) fn connect_frontend(
     address: SocketAddr,
 ) -> Result<AuthenticatedStream, PairingError> {
     connect(folder, AppProfile::Frontend, address)
+}
+
+const INTEGRATION_PROFILE_LOCK_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+enum ConnectState {
+    #[default]
+    Live,
+    Exchanging,
+    Retired,
+}
+
+#[derive(Default)]
+struct IntegrationConnectAttempt {
+    state: parking_lot::Mutex<ConnectState>,
+    retired: tokio::sync::Notify,
+}
+
+impl IntegrationConnectAttempt {
+    fn is_live(&self) -> bool {
+        !matches!(*self.state.lock(), ConnectState::Retired)
+    }
+
+    fn begin_exchange(&self) -> bool {
+        let mut state = self.state.lock();
+        if matches!(*state, ConnectState::Live) {
+            *state = ConnectState::Exchanging;
+            true
+        } else {
+            false
+        }
+    }
+
+    async fn retired(&self) {
+        let retired = self.retired.notified();
+        if self.is_live() {
+            retired.await;
+        }
+    }
+}
+
+pub(super) struct CredentialSubmission<'a> {
+    attempt: &'a IntegrationConnectAttempt,
+    admission: &'a ProtectedRioConnectAdmission,
+}
+
+impl CredentialSubmission<'_> {
+    pub(super) fn is_live(&self) -> bool {
+        self.admission.authorize(|| self.attempt.is_live()) == Some(true)
+    }
+
+    pub(super) fn begin_exchange(&self) -> bool {
+        self.admission.authorize(|| self.attempt.begin_exchange()) == Some(true)
+    }
+
+    pub(super) fn submit<T>(&self, write: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        self.admission
+            .authorize(|| {
+                let state = self.attempt.state.lock();
+                if matches!(*state, ConnectState::Exchanging) {
+                    write()
+                } else {
+                    Err(io::ErrorKind::NotConnected.into())
+                }
+            })
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?
+    }
+
+    pub(super) async fn retired(&self) {
+        tokio::select! {
+            _ = self.admission.retired() => {}
+            _ = self.attempt.retired() => {}
+        }
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn fixture<T>(
+        admission: &ProtectedRioConnectAdmission,
+        check: impl FnOnce(&CredentialSubmission<'_>) -> T,
+    ) -> T {
+        let attempt = IntegrationConnectAttempt::default();
+        check(&CredentialSubmission {
+            attempt: &attempt,
+            admission,
+        })
+    }
+}
+
+struct RetireIntegrationConnect {
+    attempt: Arc<IntegrationConnectAttempt>,
+    worker: tokio::task::AbortHandle,
+}
+
+impl Drop for RetireIntegrationConnect {
+    fn drop(&mut self) {
+        *self.attempt.state.lock() = ConnectState::Retired;
+        self.attempt.retired.notify_waiters();
+        self.worker.abort();
+    }
+}
+
+async fn run_integration_connect<T: Send + 'static>(
+    connect: impl FnOnce(&IntegrationConnectAttempt) -> T + Send + 'static,
+) -> Result<T, tokio::task::JoinError> {
+    let attempt = Arc::new(IntegrationConnectAttempt::default());
+    let worker_attempt = Arc::clone(&attempt);
+    let worker = tokio::task::spawn_blocking(move || connect(&worker_attempt));
+    let _retire = RetireIntegrationConnect {
+        attempt,
+        worker: worker.abort_handle(),
+    };
+    worker.await
+}
+
+fn with_integration_profile_access<T>(
+    attempt: &IntegrationConnectAttempt,
+    connect: impl FnOnce() -> Result<T, PairingError>,
+) -> Result<T, PairingError> {
+    let _access = PROFILE_ACCESS
+        .try_lock_for(INTEGRATION_PROFILE_LOCK_TIMEOUT)
+        .ok_or(PairingError::Unavailable)?;
+    if !attempt.is_live() {
+        return Err(PairingError::Unavailable);
+    }
+    connect()
+}
+
+pub(super) async fn connect_integration(
+    folder: PathBuf,
+    address: SocketAddr,
+    admission: ProtectedRioConnectAdmission,
+) -> Result<Result<AuthenticatedStream, PairingError>, tokio::task::JoinError> {
+    run_integration_connect(move |attempt| {
+        with_integration_profile_access(attempt, || {
+            let submission = CredentialSubmission {
+                attempt,
+                admission: &admission,
+            };
+            if !submission.is_live() {
+                return Err(PairingError::Unavailable);
+            }
+            connect_locked(&folder, AppProfile::Integration, address, Some(submission))
+        })
+    })
+    .await
 }
 
 fn device_name() -> String {
@@ -229,4 +394,74 @@ pub(super) async fn desktop_reconnect_protected_rio(
     .await
     .map_err(|_| "Desktop Rio reconnect could not run.".to_owned())?
     .map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    };
+    use tokio::{sync::oneshot, time::timeout};
+
+    #[tokio::test]
+    async fn retired_integration_attempt_waiting_for_profile_never_starts_exchange() {
+        let (locked, profile_locked) = oneshot::channel();
+        let (release, release_lock) = mpsc::channel();
+        let lock_holder = std::thread::spawn(move || {
+            let _access = PROFILE_ACCESS.lock();
+            locked.send(()).unwrap();
+            let _ = release_lock.recv();
+        });
+        timeout(Duration::from_secs(2), profile_locked)
+            .await
+            .unwrap()
+            .unwrap();
+        let (entered, worker_entered) = oneshot::channel();
+        let (finished, worker_finished) = oneshot::channel();
+        let exchanges = Arc::new(AtomicUsize::new(0));
+        let worker_exchanges = exchanges.clone();
+        let mut connect = Box::pin(run_integration_connect(move |attempt| {
+            entered.send(()).unwrap();
+            let result = with_integration_profile_access(attempt, || {
+                assert!(attempt.begin_exchange());
+                worker_exchanges.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            });
+            finished.send(result).unwrap();
+        }));
+        timeout(Duration::from_secs(2), async {
+            tokio::select! {
+                _ = &mut connect => panic!("profile worker completed while the lock was held"),
+                started = worker_entered => started.unwrap(),
+            }
+        })
+        .await
+        .unwrap();
+        drop(connect);
+        release.send(()).unwrap();
+        lock_holder.join().unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(2), worker_finished)
+                .await
+                .unwrap()
+                .unwrap(),
+            Err(PairingError::Unavailable)
+        );
+        assert_eq!(exchanges.load(Ordering::Relaxed), 0);
+
+        let worker_exchanges = exchanges.clone();
+        run_integration_connect(move |attempt| {
+            with_integration_profile_access(attempt, || {
+                assert!(attempt.begin_exchange());
+                worker_exchanges.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            })
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(exchanges.load(Ordering::Relaxed), 1);
+    }
 }
