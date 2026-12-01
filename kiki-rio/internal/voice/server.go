@@ -199,6 +199,8 @@ type voiceAttachment struct {
 	mediaOwner               bool
 	retiredMediaAfterRestart bool
 	managedHello             chan struct{}
+	commandConfirmation      confirmationSettings
+	confirmationNegotiated   bool
 	timedOutInstructor       *playbackReceipt
 	endedPlayback            *playbackReceipt
 }
@@ -885,6 +887,12 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		s.detach(p)
 		return
 	}
+	if cmd.kind == confirmationGet || cmd.kind == confirmationSet {
+		if err := p.handleConfirmationDefault(cmd); err != nil {
+			s.detach(p)
+		}
+		return
+	}
 	if cmd.kind == "conversation_restart" {
 		if err := s.restartShared(p, cmd); err != nil {
 			s.detach(p)
@@ -927,6 +935,7 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 
 	err := p.handle(cmd)
 	if err == nil && p.shared && cmd.kind == "hello" {
+		p.negotiateConfirmationDefault(cmd)
 		err = s.subscribeShared(p)
 	}
 	if observe != nil {
@@ -1009,19 +1018,23 @@ func (s *voiceService) attach(conn net.Conn) {
 			p.managedHello = make(chan struct{}, 1)
 		}
 	}
+	if shared {
+		p.commandConfirmation, _ = conn.(confirmationSettings)
+	}
 	p.attachment = &attachment{
-		session:    &s.state,
-		shared:     shared,
-		dcs:        s.config.dcs,
-		dcsActions: s.config.dcs != nil && s.config.authorizeDCSActions != nil && s.config.authorizeDCSActions(conn),
-		coreStatus: s.dcsHealth,
-		outcomes:   s.outcomeSnapshot,
-		mode:       s.config.mode,
-		send:       func(m object) error { return p.enqueue(deliveryItem{message: m}) },
-		start:      func(c command, state conversation) error { return s.start(p, c, state) },
-		end:        s.end,
-		statusHeld: func() bool { return s.operation != nil && s.operation.provider == nil },
-		busy:       s.admissionBlocked,
+		settingsAdvertised: p.commandConfirmation != nil,
+		session:            &s.state,
+		shared:             shared,
+		dcs:                s.config.dcs,
+		dcsActions:         s.config.dcs != nil && s.config.authorizeDCSActions != nil && s.config.authorizeDCSActions(conn),
+		coreStatus:         s.dcsHealth,
+		outcomes:           s.outcomeSnapshot,
+		mode:               s.config.mode,
+		send:               func(m object) error { return p.enqueue(deliveryItem{message: m}) },
+		start:              func(c command, state conversation) error { return s.start(p, c, state) },
+		end:                s.end,
+		statusHeld:         func() bool { return s.operation != nil && s.operation.provider == nil },
+		busy:               s.admissionBlocked,
 		completing: func() bool {
 			g := s.generation
 			return g != nil && (g.dcsPendingCall == nil || !g.terminal || g.donePart != g.terminalPart)
@@ -1068,7 +1081,7 @@ func (s *voiceService) attach(conn net.Conn) {
 		}
 	}
 	s.launch(func() {
-		err := readVoiceCommands(conn, func(c command) bool {
+		err := readVoiceCommands(conn, shared, func(c command) bool {
 			if !s.post(s.ctx, readCommand{p, c}) {
 				return false
 			}
@@ -1092,7 +1105,7 @@ func (s *voiceService) attach(conn net.Conn) {
 	})
 }
 
-func readVoiceCommands(conn net.Conn, forward func(command) bool) error {
+func readVoiceCommands(conn net.Conn, shared bool, forward func(command) bool) error {
 	if err := conn.SetReadDeadline(time.Now().Add(helloTimeout)); err != nil {
 		return err
 	}
@@ -1103,13 +1116,19 @@ func readVoiceCommands(conn net.Conn, forward func(command) bool) error {
 		if err != nil {
 			return err
 		}
-		c, err := decode(line)
+		c, err := decodeShared(line, shared)
 		if err != nil {
 			return err
 		}
 		if first {
 			if c.kind != "hello" {
 				return errWire
+			}
+			if c.num("version") != wireVersion {
+				return writeMessage(conn, object{
+					"type": "hello_reply", "request_id": c.data["request_id"],
+					"version": wireVersion, "result": "invalid", "reason": "unsupported_version",
+				}, voiceWriteTimeout)
 			}
 			if err = conn.SetReadDeadline(time.Time{}); err != nil {
 				return err

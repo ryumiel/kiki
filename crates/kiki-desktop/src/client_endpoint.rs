@@ -173,6 +173,16 @@ pub(crate) enum ClientStream {
     Protected(Box<crate::protected_rio::AuthenticatedStream>),
 }
 
+impl ClientStream {
+    pub(crate) fn shared_conversation(&self) -> bool {
+        match self {
+            #[cfg(target_os = "ios")]
+            Self::Protected(stream) => stream.shared_conversation(),
+            _ => false,
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 impl From<std::os::unix::net::UnixStream> for ClientStream {
     fn from(stream: std::os::unix::net::UnixStream) -> Self {

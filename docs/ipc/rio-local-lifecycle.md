@@ -105,6 +105,17 @@ Stop still requires the local authority and sequence above.
 
 See the [standalone run guide](../../kiki-rio/README.md) for the host commands.
 
+## Read or change the saved-command confirmation default
+
+On the verified same-user connection, query status and use the ready protected
+instance ID in `command_confirmation_default_get` or
+`command_confirmation_default_set`. Both requests use lifecycle version 1.
+Only the set operation includes a boolean `value`. Rio replies with
+`command_confirmation_default_reply`, the same instance and version, and
+`result: "ok"` with the current boolean or `result: "unavailable"` with no
+value. See the [conversation wire guide](rio-voice-v3.md#command-confirmation-default)
+for the shared setting's behavior.
+
 ## List or revoke a paired installation
 
 Query status on the verified same-user connection, then send `pairlist` or

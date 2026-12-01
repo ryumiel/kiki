@@ -95,6 +95,15 @@ func (p Profile) Enroll(ctx context.Context, address, code, device, app string) 
 // Connect reuses the existing installation and enters the authenticated v3
 // stream only when the saved Rio key has been verified.
 func (p Profile) Connect(ctx context.Context) (net.Conn, error) {
+	return p.connect(ctx)
+}
+
+// ConnectSharedConversation requires the shared ALPN while reusing the saved installation.
+func (p Profile) ConnectSharedConversation(ctx context.Context) (net.Conn, error) {
+	return p.connect(ctx, conversationProtocol)
+}
+
+func (p Profile) connect(ctx context.Context, protocols ...string) (net.Conn, error) {
 	lock, err := p.lockClient()
 	if err != nil {
 		return nil, err
@@ -104,7 +113,7 @@ func (p Profile) Connect(ctx context.Context) (net.Conn, error) {
 	if err != nil {
 		return nil, ErrInvalidProfile
 	}
-	conn, err := dialPinned(ctx, record.Address, record.Pin)
+	conn, err := dialPinned(ctx, record.Address, record.Pin, protocols...)
 	if err != nil {
 		return nil, err
 	}

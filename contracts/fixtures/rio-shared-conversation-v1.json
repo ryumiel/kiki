@@ -2,6 +2,109 @@
   "alpn": "kiki-rio-pair/1+conversation/1",
   "wire_cases": [
     {
+      "id": "confirmation_get",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "command_confirmation_default_get",
+        "request_id": 17
+      }
+    },
+    {
+      "id": "confirmation_set_false",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "command_confirmation_default_set",
+        "request_id": 18,
+        "value": false
+      }
+    },
+    {
+      "id": "confirmation_set_reject_number",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "command_confirmation_default_set",
+        "request_id": 19,
+        "value": 0
+      }
+    },
+    {
+      "id": "confirmation_set_reject_null",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "command_confirmation_default_set",
+        "request_id": 20,
+        "value": null
+      }
+    },
+    {
+      "id": "confirmation_get_reject_value",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "command_confirmation_default_get",
+        "request_id": 21,
+        "value": false
+      }
+    },
+    {
+      "id": "confirmation_reply_false",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "command_confirmation_default_reply",
+        "request_id": 18,
+        "result": "ok",
+        "value": false
+      }
+    },
+    {
+      "id": "confirmation_reply_no_value",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "command_confirmation_default_reply",
+        "request_id": 18,
+        "result": "ok"
+      }
+    },
+    {
+      "id": "confirmation_unavailable",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "command_confirmation_default_reply",
+        "request_id": 18,
+        "result": "unavailable"
+      }
+    },
+    {
+      "id": "confirmation_unavailable_reject_value",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "command_confirmation_default_reply",
+        "request_id": 18,
+        "result": "unavailable",
+        "value": true
+      }
+    },
+    {
+      "id": "hello_unsupported_version",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "hello_reply",
+        "request_id": 1,
+        "version": 3,
+        "result": "invalid",
+        "reason": "unsupported_version"
+      }
+    },
+    {
       "id": "hello_features_omitted",
       "direction": "client",
       "valid": true,

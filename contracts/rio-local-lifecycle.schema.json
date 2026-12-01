@@ -308,6 +308,82 @@
         }
       }
     },
+    "command-confirmation-get": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "command_confirmation_default_get"
+        },
+        "version": {
+          "const": 1
+        },
+        "instance": {
+          "$ref": "#/$defs/instance"
+        }
+      },
+      "required": ["type", "version", "instance"],
+      "additionalProperties": false
+    },
+    "command-confirmation-set": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "command_confirmation_default_set"
+        },
+        "version": {
+          "const": 1
+        },
+        "instance": {
+          "$ref": "#/$defs/instance"
+        },
+        "value": {
+          "type": "boolean"
+        }
+      },
+      "required": ["type", "version", "instance", "value"],
+      "additionalProperties": false
+    },
+    "command-confirmation-readback": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "command_confirmation_default_reply"
+        },
+        "version": {
+          "const": 1
+        },
+        "instance": {
+          "$ref": "#/$defs/instance"
+        },
+        "result": {
+          "const": "ok"
+        },
+        "value": {
+          "type": "boolean"
+        }
+      },
+      "required": ["type", "version", "instance", "result", "value"],
+      "additionalProperties": false
+    },
+    "command-confirmation-unavailable": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "command_confirmation_default_reply"
+        },
+        "version": {
+          "const": 1
+        },
+        "instance": {
+          "$ref": "#/$defs/instance"
+        },
+        "result": {
+          "const": "unavailable"
+        }
+      },
+      "required": ["type", "version", "instance", "result"],
+      "additionalProperties": false
+    },
     "client-to-rio": {
       "oneOf": [
         {
@@ -319,6 +395,8 @@
         {
           "$ref": "#/$defs/pair-code-request"
         },
+        { "$ref": "#/$defs/command-confirmation-get" },
+        { "$ref": "#/$defs/command-confirmation-set" },
         { "$ref": "#/$defs/pair-list-request" },
         { "$ref": "#/$defs/pair-revoke-request" },
         { "$ref": "#/$defs/lan-control-request" }
@@ -338,6 +416,8 @@
         {
           "$ref": "#/$defs/pair-code-reply"
         },
+        { "$ref": "#/$defs/command-confirmation-readback" },
+        { "$ref": "#/$defs/command-confirmation-unavailable" },
         { "$ref": "#/$defs/pair-list-reply" },
         { "$ref": "#/$defs/pair-revoke-reply" },
         { "$ref": "#/$defs/lan-control-reply" }

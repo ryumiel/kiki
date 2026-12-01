@@ -1,6 +1,8 @@
 //! One attachment and its device owner. The UI only exchanges bounded commands
 //! and snapshots with this worker; no provider or service process lives here.
-use crate::client::{ClientSnapshot, ConversationMode, TranscriptEntry, TranscriptRole};
+use crate::client::{
+    ClientSnapshot, ConfirmationOperation, ConversationMode, TranscriptEntry, TranscriptRole,
+};
 use crate::client_state::SnapshotSource;
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::native_client::{self, Decoder, Direction};
@@ -47,6 +49,12 @@ const TOTAL_LIMIT: usize = 512 * 1024;
 const MAX_CONTROL: usize = 15;
 const V3_MAX_UTTERANCE_SAMPLES: u64 = 480_000;
 const V3_MAX_BUFFERED_OUTPUT: usize = 2_880_000;
+const CONFIRMATION_GET: &str = "command_confirmation_default_get";
+const CONFIRMATION_SET: &str = "command_confirmation_default_set";
+
+fn confirmation_request(kind: &str) -> bool {
+    matches!(kind, CONFIRMATION_GET | CONFIRMATION_SET)
+}
 
 type Reply = oneshot::Sender<Result<ClientSnapshot, DesktopCommandError>>;
 type OwnedReply<T> = oneshot::Sender<Result<T, DesktopCommandError>>;
@@ -148,6 +156,7 @@ pub(crate) enum Command {
     ScopedEnd(Reply),
     ScopedRelease(Reply),
     Select(String, String, Reply),
+    ConfirmationSetting(String, ConfirmationOperation, OwnedReply<bool>),
     #[cfg(target_os = "ios")]
     EnableAudio(String, Reply),
     #[cfg(all(test, target_os = "macos"))]
@@ -545,6 +554,7 @@ struct Pending {
     kind: &'static str,
     deadline: Instant,
     reply: Option<Reply>,
+    confirmation_reply: Option<(OwnedReply<bool>, Option<bool>)>,
     requested_ready: Option<bool>,
     empty_release: bool,
     sent: bool,
@@ -590,6 +600,13 @@ struct V3Playback {
     final_count: Option<u64>,
 }
 
+struct SharedRecovery {
+    conversation: String,
+    cutoff: u64,
+    last: Option<u64>,
+    ready: bool,
+}
+
 struct Worker {
     endpoint: Endpoint,
     snapshot: Arc<SnapshotSource>,
@@ -627,6 +644,9 @@ struct Worker {
     #[cfg(target_os = "ios")]
     foreground: Option<crate::ios_rio_profile::ForegroundActivity>,
     hello: bool,
+    shared_stream: bool,
+    confirmation_available: bool,
+    shared_recovery: Option<SharedRecovery>,
     mode: Option<ConversationMode>,
     prompt_source: Option<PromptSource>,
     ready_sent: bool,
@@ -729,6 +749,9 @@ impl Worker {
             #[cfg(target_os = "ios")]
             foreground: None,
             hello: false,
+            shared_stream: false,
+            confirmation_available: false,
+            shared_recovery: None,
             mode: None,
             prompt_source: None,
             ready_sent: false,
@@ -1030,19 +1053,21 @@ impl Worker {
     }
 
     fn attach_socket(&mut self, socket: ClientStream) {
+        self.shared_stream = socket.shared_conversation();
         self.socket = Some(socket);
         let v3 = self.endpoint.is_v3();
-        self.decoder = Decoder::new_for(Direction::Server, v3).ok();
+        self.decoder = Decoder::new_stream(Direction::Server, v3, self.shared_stream).ok();
         self.last_received = Instant::now();
         self.last_heartbeat = Instant::now();
         let Ok(version) = crate::native_client::protocol_version(v3) else {
             self.disconnect("Native client profile is invalid");
             return;
         };
-        if self
-            .issue("hello", json!({"version":version}), None)
-            .is_err()
-        {
+        let mut fields = json!({"version":version});
+        if self.shared_stream {
+            fields["optional_features"] = json!([native_client::CONFIRMATION_FEATURE]);
+        }
+        if self.issue("hello", fields, None).is_err() {
             self.disconnect("cannot send hello");
         }
     }
@@ -1085,6 +1110,9 @@ impl Worker {
 
     fn command(&mut self, command: Command) {
         match command {
+            Command::ConfirmationSetting(epoch, operation, reply) => {
+                self.command_confirmation(&epoch, operation, reply)
+            }
             #[cfg(any(windows, target_os = "macos"))]
             Command::DetachSelected {
                 epoch,
@@ -1687,6 +1715,7 @@ impl Worker {
                 kind,
                 deadline,
                 reply,
+                confirmation_reply: None,
                 requested_ready,
                 empty_release,
                 sent: false,
@@ -1714,8 +1743,13 @@ impl Worker {
                     .and_then(|id| id.try_into().ok())
             })
             .flatten();
-        let bytes = native_client::encode_for(Direction::Client, &value, self.endpoint.is_v3())
-            .map_err(|_| ())?;
+        let bytes = native_client::encode_stream(
+            Direction::Client,
+            &value,
+            self.endpoint.is_v3(),
+            self.shared_stream,
+        )
+        .map_err(|_| ())?;
         let length = bytes.len();
         if self.media_bytes + self.control_bytes + length > TOTAL_LIMIT
             || (media && self.media_bytes + length > MEDIA_LIMIT)
@@ -1808,7 +1842,12 @@ impl Worker {
                                 .is_ok()
                         });
                         if !valid {
-                            self.disconnect("Rio sent an incompatible native client frame. Update both Rio and the client");
+                            let message = if self.shared_stream {
+                                "Rio sent an invalid shared conversation frame"
+                            } else {
+                                "Rio sent an incompatible native client frame. Update both Rio and the client"
+                            };
+                            self.disconnect(message);
                             return;
                         }
                         self.last_received = Instant::now();
@@ -1828,6 +1867,164 @@ impl Worker {
             }
         }
     }
+    fn command_confirmation(
+        &mut self,
+        epoch: &str,
+        operation: ConfirmationOperation,
+        reply: OwnedReply<bool>,
+    ) {
+        let available =
+            self.confirmation_available && self.snapshot.owns_confirmation_attachment(epoch);
+        if matches!(operation, ConfirmationOperation::Availability) {
+            let _ = reply.send(Ok(available));
+            return;
+        }
+        if !available {
+            let _ = reply.send(Err(unavailable(
+                "This Rio attachment has no shared command confirmation setting",
+            )));
+            return;
+        }
+        let (kind, fields, expected) = match operation {
+            ConfirmationOperation::Get => (CONFIRMATION_GET, json!({}), None),
+            ConfirmationOperation::Set { value } => {
+                (CONFIRMATION_SET, json!({"value": value}), Some(value))
+            }
+            ConfirmationOperation::Availability => unreachable!(),
+        };
+        if let Ok(id) = self.issue(kind, fields, None) {
+            if let Some(pending) = self.pending.get_mut(&id) {
+                pending.confirmation_reply = Some((reply, expected));
+                return;
+            }
+        }
+        let _ = reply.send(Err(unavailable("Could not send the Rio setting request")));
+    }
+
+    fn confirmation_reply(&mut self, value: Value) {
+        let id = value["request_id"].as_f64().unwrap_or_default() as i32;
+        if !self.confirmation_available
+            || !self
+                .pending
+                .get(&id)
+                .is_some_and(|pending| pending.confirmation_reply.is_some())
+        {
+            self.disconnect("Rio sent an unnegotiated or unmatched command confirmation reply");
+            return;
+        }
+        let Some((reply, expected)) = self
+            .pending
+            .remove(&id)
+            .and_then(|pending| pending.confirmation_reply)
+        else {
+            return;
+        };
+        let result = if value["result"] == "ok" {
+            value["value"]
+                .as_bool()
+                .filter(|current| expected.is_none_or(|request| request == *current))
+                .ok_or_else(|| {
+                    unavailable("Rio returned an inconsistent command confirmation value")
+                })
+        } else {
+            Err(unavailable(
+                "Rio could not confirm the setting. Read the current value before writing again.",
+            ))
+        };
+        let _ = reply.send(result);
+    }
+
+    fn receive_shared(&mut self, value: &Value) -> bool {
+        if !self.shared_stream {
+            return false;
+        }
+        let Some(conversation) = value["conversation_id"].as_str() else {
+            return false;
+        };
+        let Some(sequence) = value["seq"]
+            .as_str()
+            .and_then(|seq| seq.parse::<u64>().ok())
+        else {
+            return false;
+        };
+        let kind = value["type"].as_str().unwrap_or_default();
+        if kind == "conversation_snapshot" {
+            if self.shared_recovery.is_some() {
+                return false;
+            }
+            self.shared_recovery = Some(SharedRecovery {
+                conversation: conversation.into(),
+                cutoff: sequence,
+                last: None,
+                ready: false,
+            });
+            self.clear_shared_display();
+            return true;
+        }
+        let Some(recovery) = self.shared_recovery.as_mut() else {
+            return false;
+        };
+        let event = &value["event"];
+        let restarted = event["type"] == "restarted";
+        let same_conversation = recovery.conversation == conversation;
+        match kind {
+            "conversation_history"
+                if !recovery.ready
+                    && same_conversation
+                    && sequence <= recovery.cutoff
+                    && recovery.last.is_none_or(|last| last < sequence) => {}
+            "conversation_ready"
+                if !recovery.ready && same_conversation && sequence == recovery.cutoff =>
+            {
+                recovery.last = Some(sequence);
+                recovery.ready = true;
+                return true;
+            }
+            "conversation_event"
+                if recovery.ready
+                    && same_conversation != restarted
+                    && recovery.last.and_then(|last| last.checked_add(1)) == Some(sequence) =>
+            {
+                if restarted {
+                    recovery.conversation = conversation.into();
+                }
+            }
+            _ => return false,
+        }
+        recovery.last = Some(sequence);
+        if restarted {
+            self.clear_shared_display();
+        } else if event["type"] == "transcript" {
+            let role = match event["role"].as_str() {
+                Some("tower") => TranscriptRole::Tower,
+                Some("instructor") => TranscriptRole::Instructor,
+                _ if event["speaker"] == "pilot" => TranscriptRole::Pilot,
+                _ => TranscriptRole::Rio,
+            };
+            let text = event["text"].as_str().unwrap_or_default().to_owned();
+            update_snapshot(&self.snapshot, |snapshot| {
+                snapshot.transcript.push(TranscriptEntry {
+                    id: format!("{conversation}:{sequence}"),
+                    role,
+                    text,
+                });
+                if snapshot.transcript.len() > 128 {
+                    snapshot.transcript.remove(0);
+                }
+            });
+        } else if event["type"] == "outcome" {
+            self.outcomes(std::slice::from_ref(&event["record"]));
+        }
+        true
+    }
+
+    fn clear_shared_display(&self) {
+        update_snapshot(&self.snapshot, |snapshot| {
+            snapshot.transcript.clear();
+            snapshot.observed_actions.clear();
+        });
+    }
+
     fn wire_mode(value: &Value) -> Option<ConversationMode> {
         match value["mode"].as_str()? {
             "dcs" => Some(ConversationMode::Dcs),
@@ -1923,6 +2120,15 @@ impl Worker {
                 }
             }
             "heartbeat" => {}
+            "command_confirmation_default_reply" => self.confirmation_reply(value),
+            "conversation_snapshot"
+            | "conversation_history"
+            | "conversation_ready"
+            | "conversation_event" => {
+                if !self.receive_shared(&value) {
+                    self.disconnect("Rio sent an invalid shared conversation sequence");
+                }
+            }
             "status" => {
                 if Self::wire_mode(&value) != self.mode {
                     self.disconnect(
@@ -2147,6 +2353,10 @@ impl Worker {
             );
             return;
         }
+        if confirmation_request(pending.kind) {
+            self.disconnect("Rio sent an unexpected command confirmation reply");
+            return;
+        }
         if pending.kind == "outcomes" {
             self.disconnect("unexpected outcome completion");
             return;
@@ -2174,6 +2384,23 @@ impl Worker {
         if pending.kind == "hello" {
             let version_matches = crate::native_client::protocol_version(self.endpoint.is_v3())
                 .is_ok_and(|version| value["version"].as_f64() == Some(f64::from(version)));
+            if self.shared_stream && value["reason"] == "unsupported_version" && result == "invalid"
+            {
+                let direction = crate::native_client::protocol_version(true)
+                    .ok()
+                    .zip(value["version"].as_f64());
+                let message = match direction {
+                    Some((local, peer)) if f64::from(local) > peer => {
+                        "Rio voice version is older. Update Rio."
+                    }
+                    Some((local, peer)) if f64::from(local) < peer => {
+                        "This app’s voice version is older. Update this app."
+                    }
+                    _ => "Rio reported an incompatible voice version.",
+                };
+                self.disconnect(message);
+                return;
+            }
             let mode = Self::wire_mode(&value);
             if !version_matches || mode.is_none() || result != "ok" {
                 self.disconnect(
@@ -2187,6 +2414,14 @@ impl Worker {
             }
             self.mode = mode;
             self.hello = true;
+            self.confirmation_available = self.shared_stream
+                && value["optional_features"]
+                    .as_array()
+                    .is_some_and(|features| {
+                        features
+                            .iter()
+                            .any(|id| id == native_client::CONFIRMATION_FEATURE)
+                    });
             {
                 update_snapshot(&self.snapshot, |s| {
                     s.conversation_mode = self.mode;
@@ -3495,7 +3730,14 @@ impl Worker {
         if let Some(op) = self.operation.take() {
             self.ended_operation = Some(op);
         }
-        self.writer.retain(|line| line.sent > 0 || line.end);
+        self.writer.retain(|line| {
+            line.sent > 0
+                || line.end
+                || line
+                    .request_id
+                    .and_then(|id| self.pending.get(&id))
+                    .is_some_and(|pending| confirmation_request(pending.kind))
+        });
         self.media_bytes = self
             .writer
             .iter()
@@ -3509,7 +3751,7 @@ impl Worker {
             .map(|l| l.bytes.len() - l.sent)
             .sum();
         for (id, pending) in self.pending.drain().collect::<Vec<_>>() {
-            if pending.kind == "end" {
+            if pending.kind == "end" || confirmation_request(pending.kind) {
                 self.pending.insert(id, pending);
                 continue;
             }
@@ -3552,7 +3794,10 @@ impl Worker {
         update_snapshot(&self.snapshot, |s| {
             for record in records {
                 let op = record["operation_id"].as_str();
-                if op != self.operation.as_deref() && op != self.ended_operation.as_deref() {
+                if !self.shared_stream
+                    && op != self.operation.as_deref()
+                    && op != self.ended_operation.as_deref()
+                {
                     continue;
                 }
                 let entry = format!(
@@ -3624,6 +3869,9 @@ impl Worker {
             s.recovery = reason.into();
         }
         self.hello = false;
+        self.shared_stream = false;
+        self.confirmation_available = false;
+        self.shared_recovery = None;
         self.mode = None;
         let cleanup_confirmed = self.local_end_inner();
         #[cfg(all(test, unix))]
@@ -3664,6 +3912,11 @@ impl Worker {
         for (_, pending) in self.pending.drain() {
             if let Some(reply) = pending.reply {
                 let _ = reply.send(Err(unavailable(reason)));
+            }
+            if let Some((reply, _)) = pending.confirmation_reply {
+                let _ = reply.send(Err(unavailable(
+                    "Rio did not confirm the setting. Read the current value before writing again.",
+                )));
             }
         }
         update_snapshot(&self.snapshot, |s| s.recovery = reason.into());
@@ -8156,6 +8409,7 @@ mod tests {
                     kind: "ptt_release",
                     deadline: Instant::now() + Duration::from_secs(2),
                     reply: None,
+                    confirmation_reply: None,
                     requested_ready: None,
                     empty_release,
                     sent: false,
@@ -9195,6 +9449,7 @@ mod tests {
                 kind: "start",
                 deadline: Instant::now() - TICK,
                 reply: Some(reply),
+                confirmation_reply: None,
                 requested_ready: None,
                 empty_release: false,
                 sent: false,

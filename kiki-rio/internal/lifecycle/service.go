@@ -203,6 +203,11 @@ func (s *service) handle(c stream) bool {
 				s.manageLAN(c, req, fields)
 			}
 			return false
+		case confirmationGet, confirmationSet:
+			if preview.State == "ready" && req.Instance == preview.Instance && time.Now().Before(expires) {
+				s.manageCommandConfirmation(c, req, fields)
+			}
+			return false
 		case "pairlist", "pairrevoke":
 			if preview.State == "ready" && req.Instance == preview.Instance && time.Now().Before(expires) {
 				s.managePairings(c, req, len(fields))

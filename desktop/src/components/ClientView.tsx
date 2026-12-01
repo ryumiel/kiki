@@ -34,6 +34,7 @@ import { ConversationView } from "./ConversationView";
 import { conversationDisplay } from "./conversationDisplay";
 import { DeploymentSettings } from "./DeploymentSettings";
 import { ConversationPromptSettings } from "./settings/ConversationPromptSettings";
+import { RioCommandConfirmation } from "./settings/RioCommandConfirmation";
 
 type VoiceIntent = {
   reservation: Promise<string>;
@@ -100,6 +101,10 @@ export function ClientView({
     nativeClientProjection.getState,
   );
   const client = paused ? null : (envelope?.snapshot ?? null);
+  const rioSettingsEpoch =
+    client?.authorized && client.endpoint.startsWith("tls+v3://")
+      ? envelope?.identity.connection_id.split(":")[1]
+      : undefined;
   const transcriptSource = attachmentIdentity(envelope);
   const [endpoint, setEndpoint] = useState<string | null>(null);
   const [pairing, setPairing] = useState(false);
@@ -557,6 +562,15 @@ export function ClientView({
       }}
       settingsBody={
         <>
+          {settings !== null &&
+            !dismissing &&
+            !restartRequired &&
+            rioSettingsEpoch && (
+              <RioCommandConfirmation
+                key={rioSettingsEpoch}
+                epoch={rioSettingsEpoch}
+              />
+            )}
           <h2>This client</h2>
           <IonList>
             {(["input", "output"] as const).map((kind) => (

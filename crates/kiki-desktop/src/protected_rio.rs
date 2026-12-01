@@ -21,6 +21,7 @@ use std::{
 use zeroize::{Zeroize, Zeroizing};
 
 const ALPN: &[u8] = b"kiki-rio-pair/1";
+const SHARED_ALPN: &[u8] = b"kiki-rio-pair/1+conversation/1";
 const FRAME_LIMIT: usize = 4_096;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const INSTALLATION_MARKER: &str = "rio-installation-id";
@@ -218,7 +219,7 @@ pub(super) fn reconnect(
     address: SocketAddr,
     pairing: &InstallationPairing,
 ) -> Result<AuthenticatedStream, PairingError> {
-    let mut stream = connect_pinned(address, pairing.pin)?;
+    let mut stream = connect_pinned(address, pairing.pin, true)?;
     exchange(&mut stream, Exchange::Reconnect, pairing, None)?;
     let socket = &mut stream.get_mut().sock;
     socket.deadline = None;
@@ -244,7 +245,7 @@ pub(super) fn enroll(
     device: &str,
     stage: impl FnOnce() -> Result<(), PairingError>,
 ) -> Result<(), PairingError> {
-    let mut stream = connect_pinned(address, invitation.pin)?;
+    let mut stream = connect_pinned(address, invitation.pin, false)?;
     stage()?;
     exchange(
         &mut stream,
@@ -337,7 +338,11 @@ fn parse_response(line: &[u8], operation: Exchange) -> Result<(), PairingError> 
 
 type PairStream = BufReader<StreamOwned<ClientConnection, DeadlineSocket>>;
 
-fn connect_pinned(address: SocketAddr, pin: [u8; 32]) -> Result<PairStream, PairingError> {
+fn connect_pinned(
+    address: SocketAddr,
+    pin: [u8; 32],
+    shared: bool,
+) -> Result<PairStream, PairingError> {
     let provider = crypto::ring::default_provider();
     let verifier = PinnedCertificate {
         pin,
@@ -349,7 +354,11 @@ fn connect_pinned(address: SocketAddr, pin: [u8; 32]) -> Result<PairStream, Pair
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
-    config.alpn_protocols = vec![ALPN.to_vec()];
+    config.alpn_protocols = if shared {
+        vec![SHARED_ALPN.to_vec(), ALPN.to_vec()]
+    } else {
+        vec![ALPN.to_vec()]
+    };
     config.resumption = Resumption::disabled();
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     let tcp = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
@@ -376,7 +385,9 @@ fn connect_pinned(address: SocketAddr, pin: [u8; 32]) -> Result<PairStream, Pair
             PairingError::Unavailable
         }
     })?;
-    if tls.is_handshaking() || tls.alpn_protocol() != Some(ALPN) {
+    let alpn = tls.alpn_protocol();
+    let supported = alpn == Some(ALPN) || shared && alpn == Some(SHARED_ALPN);
+    if tls.is_handshaking() || !supported {
         return Err(PairingError::Unavailable);
     }
     Ok(BufReader::with_capacity(
@@ -468,6 +479,12 @@ impl Write for DeadlineSocket {
 }
 
 pub(crate) struct AuthenticatedStream(PairStream);
+
+impl AuthenticatedStream {
+    pub(super) fn shared_conversation(&self) -> bool {
+        self.0.get_ref().conn.alpn_protocol() == Some(SHARED_ALPN)
+    }
+}
 
 impl Read for AuthenticatedStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -680,14 +697,15 @@ mod tests {
     #[test]
     fn reconnect_keeps_the_pin_across_addresses_and_hands_off_the_same_stream() {
         let (config, pin) = fixture();
+        let mut shared_config = (*config).clone();
+        shared_config.alpn_protocols.insert(0, SHARED_ALPN.to_vec());
         let profile = pairing(pin);
-        let peers = [
-            peer(config.clone(), Some("reconnect")),
-            peer(config, Some("reconnect")),
-        ];
-        assert_ne!(peers[0].0, peers[1].0);
-        for (address, join) in peers {
+        let legacy = peer(config, Some("reconnect"));
+        let shared = peer(Arc::new(shared_config), Some("reconnect"));
+        assert_ne!(legacy.0, shared.0);
+        for ((address, join), expected_shared) in [(legacy, false), (shared, true)] {
             let mut stream = reconnect(address, &profile).unwrap();
+            assert_eq!(stream.shared_conversation(), expected_shared);
             stream
                 .write_all(b"{\"type\":\"hello\",\"version\":3,\"request_id\":1}\n")
                 .unwrap();

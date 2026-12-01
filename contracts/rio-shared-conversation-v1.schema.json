@@ -44,6 +44,39 @@
           },
           "required": ["type", "request_id", "conversation_id"],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "command_confirmation_default_get"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          "required": ["type", "request_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "command_confirmation_default_set"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": ["type", "request_id", "value"],
+          "additionalProperties": false
         }
       ]
     },
@@ -219,6 +252,69 @@
             "request_id",
             "result"
           ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "hello_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "version": {
+              "const": 3
+            },
+            "result": {
+              "const": "invalid"
+            },
+            "reason": {
+              "const": "unsupported_version"
+            }
+          },
+          "required": ["type", "request_id", "version", "result", "reason"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "command_confirmation_default_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "const": "ok"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": ["type", "request_id", "result", "value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "command_confirmation_default_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "const": "unavailable"
+            }
+          },
+          "required": ["type", "request_id", "result"],
           "additionalProperties": false
         }
       ]

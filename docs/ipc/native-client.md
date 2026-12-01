@@ -68,6 +68,20 @@ acknowledgment. Connect waits for transport retirement before replacing the
 worker. Explicit End still uses the legacy command and the same physical owner.
 The Rio wire format and timing budgets are unchanged.
 
+## Paired Rio settings
+
+The main client WebView invokes
+`client_command_confirmation_default({ epoch, operation })` from Conversation
+settings. Use the current attachment epoch from `connection_id`. The
+`availability` action returns whether the active paired stream negotiated the
+feature. The `get` action returns the current boolean. The `set` action takes
+a boolean `value` and returns the applied value on confirmation. A stale
+attachment cannot change the setting. The WebView reads the current value when
+the settings screen opens and offers a fresh read after an unconfirmed write.
+
+See the [protected conversation protocol](rio-voice-v3.md#command-confirmation-default)
+for the feature and authorization rules.
+
 ## Conversation mode reporting
 
 The [native transport decision](../adr/native-client-transport.md) requires one

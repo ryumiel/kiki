@@ -34,6 +34,17 @@ export const connectClient = (endpoint: string, foregroundActivity?: string) =>
       ? { endpoint }
       : { endpoint, foregroundActivity },
   );
+export const commandConfirmationDefault = (
+  epoch: string,
+  operation:
+    | { action: "availability" | "get" }
+    | { action: "set"; value: boolean },
+) =>
+  invokeCommand<boolean>("client_command_confirmation_default", {
+    epoch,
+    operation,
+  });
+
 export const getClientForegroundActivity = () =>
   invokeCommand<string | null>("client_foreground_activity");
 export const pairProtectedRio = (endpoint: string) =>
