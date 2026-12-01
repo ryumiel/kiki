@@ -128,7 +128,8 @@
         "state": {
           "operation_id": null,
           "activity": null
-        }
+        },
+        "history_truncated": false
       }
     },
     {
@@ -142,7 +143,52 @@
         "state": {
           "operation_id": "991cfdb2858f5d64f8f4f52637362154",
           "activity": null
+        },
+        "history_truncated": false
+      }
+    },
+    {
+      "id": "snapshot_with_truncated_history",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "conversation_snapshot",
+        "conversation_id": "2812daeba6d3ff278567c04d159cb375",
+        "seq": "4098",
+        "state": {
+          "operation_id": "991cfdb2858f5d64f8f4f52637362154",
+          "activity": null
+        },
+        "history_truncated": true
+      }
+    },
+    {
+      "id": "snapshot_requires_history_truncated",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "conversation_snapshot",
+        "conversation_id": "2812daeba6d3ff278567c04d159cb375",
+        "seq": "3",
+        "state": {
+          "operation_id": "991cfdb2858f5d64f8f4f52637362154",
+          "activity": null
         }
+      }
+    },
+    {
+      "id": "snapshot_requires_a_boolean_history_truncated",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "conversation_snapshot",
+        "conversation_id": "2812daeba6d3ff278567c04d159cb375",
+        "seq": "3",
+        "state": {
+          "operation_id": "991cfdb2858f5d64f8f4f52637362154",
+          "activity": null
+        },
+        "history_truncated": "false"
       }
     },
     {

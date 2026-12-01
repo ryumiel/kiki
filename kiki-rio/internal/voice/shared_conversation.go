@@ -3,17 +3,27 @@ package voice
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
+	"log"
 	"net"
+	"slices"
 	"strconv"
+)
+
+const (
+	maxSharedHistoryRecords   = 4096
+	maxSharedHistoryWireBytes = 8 << 20
 )
 
 // The voice owner alone changes this state. A recovery item reads an immutable
 // prefix of history, and the same attachment writer serializes it with live events.
 type sharedConversation struct {
-	id      string
-	seq     uint64
-	state   sharedState
-	history []sharedEvent
+	id               string
+	seq              uint64
+	state            sharedState
+	history          []sharedEvent
+	historyWireBytes int
+	historyTruncated bool
 }
 
 type sharedState struct {
@@ -33,9 +43,10 @@ func (s sharedState) wire() object {
 }
 
 type sharedEvent struct {
-	id      string
-	seq     uint64
-	payload object
+	id        string
+	seq       uint64
+	payload   object
+	wireBytes int
 }
 
 func (e sharedEvent) wire(kind string) object {
@@ -43,16 +54,18 @@ func (e sharedEvent) wire(kind string) object {
 }
 
 type sharedRecovery struct {
-	id      string
-	seq     uint64
-	state   sharedState
-	history []sharedEvent
+	id               string
+	seq              uint64
+	state            sharedState
+	history          []sharedEvent
+	historyTruncated bool
 }
 
 func (r *sharedRecovery) write(conn net.Conn) error {
 	seq := strconv.FormatUint(r.seq, 10)
 	if err := writeMessage(conn, object{
 		"type": "conversation_snapshot", "conversation_id": r.id, "seq": seq, "state": r.state.wire(),
+		"history_truncated": r.historyTruncated,
 	}, voiceWriteTimeout); err != nil {
 		return err
 	}
@@ -81,7 +94,8 @@ func (c *sharedConversation) open() {
 func (s *voiceService) subscribeShared(peer *voiceAttachment) error {
 	c := &s.shared
 	return peer.enqueue(deliveryItem{recovery: &sharedRecovery{
-		id: c.id, seq: c.seq, state: c.state, history: c.history,
+		id: c.id, seq: c.seq, state: c.state,
+		history: slices.Clone(c.history), historyTruncated: c.historyTruncated,
 	}})
 }
 
@@ -94,11 +108,17 @@ func (s *voiceService) publishSharedEvent(payload object, keep bool) {
 	if c.id == "" {
 		return
 	}
-	c.seq++
-	event := sharedEvent{id: c.id, seq: c.seq, payload: payload}
+	event := sharedEvent{id: c.id, seq: c.seq + 1, payload: payload}
 	if keep {
-		c.history = append(c.history, event)
+		encoded, err := json.Marshal(event.wire("conversation_history"))
+		if err != nil || len(encoded)+1 > maxLine {
+			log.Print("Invalid shared conversation history frame")
+			return
+		}
+		event.wireBytes = len(encoded) + 1
+		c.retain(event)
 	}
+	c.seq = event.seq
 	message := event.wire("conversation_event")
 	for peer := range s.peers {
 		if peer.shared && peer.hello {
@@ -106,6 +126,17 @@ func (s *voiceService) publishSharedEvent(payload object, keep bool) {
 				s.detach(peer)
 			}
 		}
+	}
+}
+
+func (c *sharedConversation) retain(event sharedEvent) {
+	c.history = append(c.history, event)
+	c.historyWireBytes += event.wireBytes
+	for len(c.history) > maxSharedHistoryRecords || c.historyWireBytes > maxSharedHistoryWireBytes {
+		c.historyWireBytes -= c.history[0].wireBytes
+		c.history[0] = sharedEvent{}
+		c.history = c.history[1:]
+		c.historyTruncated = true
 	}
 }
 
@@ -174,6 +205,8 @@ func (s *voiceService) restartShared(requester *voiceAttachment, c command) erro
 		shared.id = newConversationID()
 		shared.state = sharedState{}
 		shared.history = nil
+		shared.historyWireBytes = 0
+		shared.historyTruncated = false
 		s.publishSharedEvent(object{"type": "restarted", "state": shared.state.wire()}, false)
 		result = "ok"
 	}

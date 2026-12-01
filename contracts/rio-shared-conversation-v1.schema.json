@@ -100,9 +100,18 @@
             },
             "state": {
               "$ref": "#/definitions/state"
+            },
+            "history_truncated": {
+              "type": "boolean"
             }
           },
-          "required": ["type", "conversation_id", "seq", "state"],
+          "required": [
+            "type",
+            "conversation_id",
+            "seq",
+            "state",
+            "history_truncated"
+          ],
           "additionalProperties": false
         },
         {

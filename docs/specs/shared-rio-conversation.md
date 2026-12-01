@@ -88,9 +88,13 @@ authority. Core supplies the readings for flight reports.
 ## Conversation, voice and activities
 
 All connected, paired clients participate in the same conversation. On joining or
-reconnecting, a client receives current state and the shared history of pilot
-exchanges, activity changes, and command outcomes. It then receives new events without
-gaps or duplicates, including changes in provider and capability availability.
+reconnecting, a client receives current state and the retained history of pilot
+exchanges, activity changes, and command outcomes. Rio keeps the latest records
+within both 4,096 records and 8 MiB of encoded history. It removes the oldest
+records first and reports when the earlier history was truncated. Clients
+continue receiving new events without gaps or duplicates, including changes in
+provider and capability availability. The recovery window leaves the current
+state and provider conversation context intact.
 Catching up never plays earlier speech or executes a command.
 Private instructor assessments and raw DCS telemetry stay with their providers.
 

@@ -2,11 +2,14 @@ package voice
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -425,4 +428,136 @@ func TestSharedTranscriptSurvivesFullMediaQueue(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSharedHistoryRecordBoundaryFreezesQueuedRecovery(t *testing.T) {
+	s := &voiceService{peers: make(map[*voiceAttachment]struct{})}
+	s.shared.open()
+	ref := object{"conversation_id": s.shared.id}
+	stateEvent := object{"type": "state", "state": s.shared.state.wire()}
+	for range maxSharedHistoryRecords {
+		s.publishSharedRecord(stateEvent)
+	}
+
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	if err := client.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	observer := &voiceAttachment{out: make(chan deliveryItem, 1)}
+	if err := s.subscribeShared(observer); err != nil {
+		t.Fatal(err)
+	}
+	recovery := (<-observer.out).recovery
+	done := make(chan error, 1)
+	go func() { done <- recovery.write(server) }()
+	p := peer{t, client, bufio.NewReaderSize(client, maxLine)}
+	cutoff := strconv.Itoa(maxSharedHistoryRecords)
+	if snap := expectSharedFrame(p, "conversation_snapshot", ref, cutoff); snap["history_truncated"] != false {
+		t.Fatalf("history truncated before the count limit was exceeded: %v", snap)
+	}
+
+	// The recovery writer is sending its captured window while the owner evicts
+	// the first record and prepares another recovery at the greater cutoff.
+	s.publishSharedRecord(stateEvent)
+	if err := s.subscribeShared(observer); err != nil {
+		t.Fatal(err)
+	}
+	next := (<-observer.out).recovery
+	if !next.historyTruncated || next.id != s.shared.id || next.seq != maxSharedHistoryRecords+1 ||
+		len(next.history) != maxSharedHistoryRecords || next.history[0].seq != 2 {
+		t.Fatalf("unexpected recovery after eviction, cutoff=%d, first=%d, count=%d, truncated=%t",
+			next.seq, s.shared.history[0].seq, len(next.history), next.historyTruncated)
+	}
+	for i := 1; i <= maxSharedHistoryRecords; i++ {
+		expectSharedEvent(p, "conversation_history", ref, strconv.Itoa(i), "state")
+	}
+	expectSharedFrame(p, "conversation_ready", ref, cutoff)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	go func() { done <- next.write(server) }()
+	nextCutoff := strconv.FormatUint(next.seq, 10)
+	if snap := expectSharedFrame(p, "conversation_snapshot", ref, nextCutoff); snap["history_truncated"] != true {
+		t.Fatalf("snapshot after eviction omitted the truncation: %v", snap)
+	}
+	observer.attachment = &attachment{send: func(m object) error {
+		return observer.enqueue(deliveryItem{message: m})
+	}}
+	s.peers[observer] = struct{}{}
+	if err := s.restartShared(observer, command{kind: "conversation_restart", data: restartRequest(1, ref)}); err != nil {
+		t.Fatal(err)
+	}
+	<-observer.out // Restart reply.
+	if err := s.subscribeShared(observer); err != nil {
+		t.Fatal(err)
+	}
+	fresh := (<-observer.out).recovery
+	if fresh.historyTruncated || len(fresh.history) != 0 || fresh.id == ref["conversation_id"] ||
+		fresh.seq != next.seq+1 || s.shared.historyWireBytes != 0 {
+		t.Fatal("restart did not reset the history window while preserving the sequence")
+	}
+	for i := 2; i <= maxSharedHistoryRecords+1; i++ {
+		expectSharedEvent(p, "conversation_history", ref, strconv.Itoa(i), "state")
+	}
+	expectSharedFrame(p, "conversation_ready", ref, nextCutoff)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	go func() { done <- fresh.write(server) }()
+	freshCutoff := strconv.FormatUint(fresh.seq, 10)
+	freshRef := object{"conversation_id": fresh.id}
+	if snap := expectSharedFrame(p, "conversation_snapshot", freshRef, freshCutoff); snap["history_truncated"] != false {
+		t.Fatalf("restart retained the previous truncation flag: %v", snap)
+	}
+	expectSharedFrame(p, "conversation_ready", freshRef, freshCutoff)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSharedHistoryEncodedByteBoundary(t *testing.T) {
+	t.Run("exact limit", func(t *testing.T) {
+		var history sharedConversation
+		for n := 1; n <= maxSharedHistoryWireBytes/maxLine; n++ {
+			history.retain(sharedEvent{seq: uint64(n), wireBytes: maxLine})
+		}
+		if history.historyTruncated || history.historyWireBytes != maxSharedHistoryWireBytes {
+			t.Fatal("history at the exact limit was not retained")
+		}
+		history.retain(sharedEvent{seq: history.history[len(history.history)-1].seq + 1, wireBytes: 1})
+		if !history.historyTruncated || history.history[0].seq != 2 || history.historyWireBytes != maxSharedHistoryWireBytes-maxLine+1 {
+			t.Fatal("one encoded byte over the limit did not remove just the oldest record")
+		}
+	})
+
+	t.Run("encoded frames", func(t *testing.T) {
+		s := &voiceService{}
+		s.shared.open()
+		payload := object{"type": "transcript", "operation_id": newConversationID(), "speaker": "pilot",
+			"text": strings.Repeat("\u0001", maxTranscriptRunes), "final": true}
+		var originalSizes []int
+		var originalBytes int
+		for originalBytes <= maxSharedHistoryWireBytes {
+			frame := sharedEvent{id: s.shared.id, seq: s.shared.seq + 1, payload: payload}
+			var wire bytes.Buffer
+			if err := encode(&wire, frame.wire("conversation_history")); err != nil {
+				t.Fatal(err)
+			}
+			originalSizes = append(originalSizes, wire.Len())
+			originalBytes += wire.Len()
+			s.publishSharedRecord(payload)
+			if originalBytes <= maxSharedHistoryWireBytes && (s.shared.historyTruncated || s.shared.historyWireBytes != originalBytes) {
+				t.Fatal("retention did not account for the exact encoded frame size")
+			}
+		}
+		if !s.shared.historyTruncated || len(originalSizes) >= maxSharedHistoryRecords ||
+			len(s.shared.history) != len(originalSizes)-1 || s.shared.history[0].seq != 2 ||
+			s.shared.historyWireBytes != originalBytes-originalSizes[0] {
+			t.Fatal("encoded history did not evict the oldest record at the byte boundary")
+		}
+	})
 }

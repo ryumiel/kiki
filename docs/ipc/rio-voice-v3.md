@@ -67,6 +67,14 @@ decimal strings that increase for the lifetime of the Rio process, including
 across conversation restart. A connection lost during recovery has to start
 with a fresh snapshot. A slow connection can be closed independently.
 
+Rio retains at most 4,096 history records and 8 MiB of encoded history frames,
+including each frame's newline. It removes the oldest records first without
+renumbering them. The snapshot fixes the ID, state, cutoff, retained records,
+and required boolean `history_truncated` together. The flag becomes true when
+Rio first removes a record from that conversation and returns to false when a
+new conversation starts. A recovery already in progress keeps its captured
+history and flag when later publications advance the retention window.
+
 History and live transcript or outcome records populate the display. Audio
 stays on the selected voice connection through the v3 media frames, and queued
 command effects stay with their original executor. Snapshot and history
