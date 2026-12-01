@@ -628,13 +628,13 @@ async function main() {
     ]);
     await run("tsrs-validation", "npm", ["run", "validate:tsrs"]);
     for (const [transport, script] of [
-      ["unix", "test:offline-native"],
-      ["tcp", "test:offline-remote"],
+      ["unix", "test:legacy-offline-native"],
+      ["tcp", "test:legacy-offline-remote"],
     ]) {
       const name = `offline-${transport}`;
       const captureDirectory = join(diagnostics, `${name}-builds`);
       mkdirSync(captureDirectory);
-      const args = ["--prefix", "rio", "run", script];
+      const args = ["run", script];
       const stdout = await run(name, "npm", args, undefined, {
         ...env,
         KIKI_APPLE_BUILD_CAPTURE_DIR: captureDirectory,

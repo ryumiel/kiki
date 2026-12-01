@@ -19,7 +19,7 @@ export function generateContracts({
     sourceRoot: root,
     pipeline: "json",
     check,
-    regenerateCommand: "npm --prefix rio run generate:contracts",
+    regenerateCommand: "npm run generate:contracts",
     async generate(staging) {
       generateEnums(root, staging);
       await generateTypes(root, staging);

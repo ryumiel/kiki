@@ -2,7 +2,7 @@
 
 This directory contains shared binary fixture files consumed by both the Rust and TypeScript test suites to verify byte-for-byte wire format agreement between the two codec implementations.
 
-The directory also holds JSON instance fixtures (`capabilities-catalog.json`, the `capability-*.json` set, the `stream-frame-*.json` set, and `unified-state-full.json`); `rio/scripts/validate-contracts.js` pairs each with its schema. `unified-state-full.json` is a generated, ignored fixture: the Rust producer creates it locally, and CI transfers the current-run artifact to Rio's artifact-mode consumers. The [contract registry](../README.md#generated-verification-artifacts) owns its authority, retention, and consumer rules. The rest of this document covers the binary audio fixtures only.
+The directory also holds JSON instance fixtures (`capabilities-catalog.json`, the `capability-*.json` set, the `stream-frame-*.json` set, and `unified-state-full.json`); `scripts/contracts/validate-contracts.js` pairs each with its schema. `unified-state-full.json` is a generated, ignored fixture: the Rust producer creates it locally, and CI transfers the current-run artifact to Rio's artifact-mode consumers. The [contract registry](../README.md#generated-verification-artifacts) owns its authority, retention, and consumer rules. The rest of this document covers the binary audio fixtures only.
 
 `native-client.json` contains positive and negative directional message fixtures
 for the intended native-client contract, including codec canonicality and action
@@ -55,7 +55,7 @@ After regeneration, run both test suites to confirm both sides agree on the new 
 ```bash
 cargo test -p kiki-core
 cd rio && npx vitest run
-cd rio && npm run validate:contracts
+npm run validate:contracts
 ```
 
 Commit the regenerated `.bin` and `.json` files.
@@ -73,7 +73,7 @@ Commit the regenerated `.bin` and `.json` files.
 - Focused per-fixture tests with explicit sample value assertions
 - Re-encode roundtrip asserts byte-for-byte equality
 
-**validate-contracts.js** (`rio/scripts/validate-contracts.js`):
+**validate-contracts.js** (`scripts/contracts/validate-contracts.js`):
 - Runs via `npm run validate:contracts`
 - Inline JS header decode (no TS module import) reads each `.bin` fixture
 - Validates decoded fields against `manifest.json` entries

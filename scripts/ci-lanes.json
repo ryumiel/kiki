@@ -346,11 +346,11 @@
     "journeys": [
       {
         "transport": "unix",
-        "command": ["npm", "--prefix", "rio", "run", "test:offline-native"]
+        "command": ["npm", "run", "test:legacy-offline-native"]
       },
       {
         "transport": "tcp",
-        "command": ["npm", "--prefix", "rio", "run", "test:offline-remote"]
+        "command": ["npm", "run", "test:legacy-offline-remote"]
       }
     ],
     "phases": [

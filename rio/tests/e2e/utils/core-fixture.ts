@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 
-const { verifyCorePeer } = require("../../../scripts/prepare-core-peer.cjs");
+const { verifyCorePeer } = require("../../../../scripts/prepare-core-peer.cjs");
 
 export interface CoreFixture {
   url: string;

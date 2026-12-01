@@ -1,11 +1,11 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const cargoTimings = require("../../scripts/cargo-timings.cjs");
+const cargoTimings = require("./cargo-timings.cjs");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { execFileSync, spawnSync } = require("node:child_process");
 
-const repositoryRoot = path.resolve(__dirname, "../..");
+const repositoryRoot = path.resolve(__dirname, "..");
 const configuration = Object.freeze({
   configuration: "linux-unified-state-fixture-v1",
   producer: "unified-state-fixture",
@@ -249,7 +249,7 @@ if (require.main === module) {
   assert.equal(
     process.argv.length,
     3,
-    "Usage: node rio/scripts/unified-state-artifact.cjs produce|verify",
+    "Usage: node scripts/unified-state-artifact.cjs produce|verify",
   );
   if (process.argv[2] === "produce") {
     assert.equal(

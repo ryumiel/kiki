@@ -10,8 +10,8 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 if ($env:OS -ne "Windows_NT") { throw "IPC smoke containment requires Windows 10 or later." }
 if (-not $BinaryPath) { $BinaryPath = Join-Path $repoRoot "target/debug/kiki-headless.exe" }
 $BinaryPath = (Resolve-Path -LiteralPath $BinaryPath).Path
-$rioPath = Join-Path $repoRoot "rio/dist/cli-simulation.js"
-if (-not (Test-Path -LiteralPath $rioPath -PathType Leaf)) { throw "Build Rio first: npm --prefix rio run build" }
+$rioPath = Join-Path $PSScriptRoot "ipc-smoke-peer.cjs"
+if (-not (Test-Path -LiteralPath $rioPath -PathType Leaf)) { throw "IPC smoke peer missing: $rioPath" }
 $nodePath = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 if (-not $LogDirectory) {
   $LogDirectory = Join-Path $repoRoot ("logs/ipc-smoke-" + [Guid]::NewGuid().ToString("N"))

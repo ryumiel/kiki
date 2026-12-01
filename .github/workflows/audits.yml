@@ -23,7 +23,6 @@ jobs:
     outputs:
       cargo: ${{ steps.select.outputs.cargo }}
       root: ${{ steps.select.outputs.root }}
-      rio: ${{ steps.select.outputs.rio }}
       desktop: ${{ steps.select.outputs.desktop }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -126,49 +125,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: audit-root
-          path: audit-report/
-          retention-days: 14
-          if-no-files-found: error
-
-  audit-rio:
-    name: Audit npm (rio)
-    needs: [select]
-    if: ${{ needs.select.outputs.rio == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-node
-      - name: Audit dependencies
-        shell: bash
-        working-directory: rio
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/audit-report"
-          node --version > "$GITHUB_WORKSPACE/audit-report/versions.txt"
-          npm --version >> "$GITHUB_WORKSPACE/audit-report/versions.txt"
-          set +e
-          npm audit --package-lock-only --audit-level=moderate --json > "$GITHUB_WORKSPACE/audit-report/report.json" 2> "$GITHUB_WORKSPACE/audit-report/stderr.txt"
-          status=$?
-          echo "$status" > "$GITHUB_WORKSPACE/audit-report/exit-code.txt"
-          exit "$status"
-      - name: Publish audit summary
-        if: ${{ always() }}
-        shell: bash
-        run: |
-          echo '### npm (rio) audit' >> "$GITHUB_STEP_SUMMARY"
-          echo 'Maintainer triage: docs/guidelines/dependency-audit-guideline.md#8-independent-audit-reporting' >> "$GITHUB_STEP_SUMMARY"
-          if test -f audit-report/exit-code.txt; then
-            echo "Exit code: $(cat audit-report/exit-code.txt). Findings and tool versions are in audit-rio." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo 'Audit did not complete: infrastructure/setup failure; inspect the failed step.' >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Retain audit evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: audit-rio
           path: audit-report/
           retention-days: 14
           if-no-files-found: error

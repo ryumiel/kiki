@@ -11,9 +11,9 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import portableProducts from "../rio/scripts/prepare-portable-products.cjs";
 import buildEvidence from "./apple-build-evidence.cjs";
 import { runOwnedCommand } from "./apple-command.mjs";
+import portableProducts from "./prepare-portable-products.cjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");

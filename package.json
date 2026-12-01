@@ -14,7 +14,6 @@
     "lint:rust": "cargo clippy --locked --workspace --all-targets -- -D warnings",
     "lint:web": "biome lint .",
     "typecheck:desktop": "cd desktop && npx --no-install tsc --noEmit",
-    "typecheck:rio": "cd rio && npx --no-install tsc -p tsconfig.json --noEmit",
     "codegen:tsrs-imports": "node scripts/codegen/inject-tsrs-imports.js",
     "test:codegen:tsrs-imports": "node scripts/codegen/inject-tsrs-imports.test.mjs",
     "test:codegen": "npm run test:codegen:tsrs-imports && node scripts/codegen/generate-enums.test.mjs && node --test scripts/codegen/staging.test.mjs",
@@ -26,11 +25,19 @@
     "validate:local": "node scripts/validate-local.mjs",
     "validate:tsrs": "node scripts/codegen/tsrs.js --check",
     "validate:mermaid": "node scripts/validate-mermaid.mjs",
-    "validate:macos-preparation": "npm run validate:toolchain && npm run test:qualification && npm run validate:docs && npm run format:check && npm run lint:web && cargo clippy --locked -p kiki-headless -p kiki-core -p kiki-api -p kiki-runtime -p kiki-speech --no-default-features --all-targets -- -D warnings && cargo test --locked -p kiki-core -p kiki-api -p kiki-runtime -p kiki-speech --no-default-features && node rio/scripts/prepare-portable-products.cjs && npm --prefix rio run test:simulation && npm run validate:tsrs && npm run test:codegen && node scripts/check-desktop-ipc-boundary.mjs && npm run typecheck:desktop && npm --prefix desktop test && npm --prefix desktop run build && npm run typecheck:rio && npm --prefix rio test && npm --prefix rio run generate:contracts -- --check && npm --prefix rio run validate:contracts && node scripts/validate-intent-contracts.mjs",
+    "validate:macos-preparation": "npm run validate:toolchain && npm run test:qualification && npm run validate:docs && npm run format:check && npm run lint:web && cargo clippy --locked -p kiki-headless -p kiki-core -p kiki-api -p kiki-runtime -p kiki-speech --no-default-features --all-targets -- -D warnings && cargo test --locked -p kiki-core -p kiki-api -p kiki-runtime -p kiki-speech --no-default-features && node scripts/prepare-portable-products.cjs && npm run test:legacy-simulation && npm run validate:tsrs && npm run test:codegen && node scripts/check-desktop-ipc-boundary.mjs && npm run typecheck:desktop && npm --prefix desktop test && npm --prefix desktop run build && npm run test:shared-fixtures && npm run generate:contracts -- --check && npm run validate:contracts && node scripts/validate-intent-contracts.mjs",
     "validate:toolchain": "node scripts/validate-toolchain.mjs",
     "test:compiler-cache": "node --test scripts/compiler-cache.test.mjs",
     "test:qualification": "node --test scripts/prepare-lfs-assets.test.mjs scripts/ci-lfs-preparation.test.mjs scripts/ci-policy.test.mjs scripts/ci-coverage.test.mjs scripts/ci-native-workspace.test.mjs scripts/platform-qualification.test.mjs scripts/release-qualification.test.mjs scripts/apple-qualification.test.mjs scripts/unified-state-fixture-workflow.test.mjs scripts/libtest-results.test.mjs scripts/collect-linux-portable.test.mjs scripts/linux-collection.test.mjs scripts/windows-native-setup.test.mjs scripts/windows-hosted-controls.test.mjs scripts/windows-native-comparison.test.mjs scripts/build-desktop-validation.test.mjs",
-    "generate:tsrs": "node scripts/codegen/tsrs.js"
+    "generate:tsrs": "node scripts/codegen/tsrs.js",
+    "generate:contracts": "node scripts/codegen/index.js",
+    "validate:contracts": "node scripts/contracts/validate-contracts.js",
+    "test:shared-fixtures": "vitest run --config scripts/shared-fixtures.vitest.config.mjs",
+    "test:transcript-fixture": "node --require tsx/cjs -e \"require('./rio/tests/sim/transcript.ts')\"",
+    "test:legacy-offline-native": "node --require tsx/cjs -e \"require('./rio/tests/sim/native-client.ts').runOfflineNative()\"",
+    "test:legacy-offline-remote": "node --require tsx/cjs -e \"require('./rio/tests/sim/native-client.ts').runOfflineNative()\" -- --tcp",
+    "test:legacy-simulation": "node --require tsx/cjs -e \"require('./rio/tests/sim/control-loop.ts')\"",
+    "test:legacy-ios-host": "node --require tsx/cjs -e \"require('./rio/tests/sim/ios-host.ts').runIOSHostCLI(process.argv.slice(1))\" --"
   },
   "lint-staged": {
     "*.{css,js,json,jsonc,mjs,ts,tsx}": "biome check --write --linter-enabled=false --no-errors-on-unmatched",
@@ -39,6 +46,9 @@
   "devDependencies": {
     "@biomejs/biome": "^2.4.7",
     "@mermaid-js/mermaid-cli": "^11.12.0",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^2.1.1",
+    "dotenv": "^16.6.1",
     "github-slugger": "^2.0.0",
     "json-schema-to-typescript": "^15.0.4",
     "lint-staged": "^16.4.0",
@@ -46,6 +56,9 @@
     "mdast-util-from-markdown": "^2.0.3",
     "mdast-util-gfm-table": "^2.0.0",
     "micromark-extension-gfm-table": "^2.1.2",
+    "pino": "^10.4.0",
+    "tsx": "^4.23.15",
+    "vitest": "^4.1.12",
     "ws": "^8.17.0"
   },
   "engines": {

@@ -1,30 +1,16 @@
-const fs = require("node:fs");
-const path = require("node:path");
-const { validateRioVoiceV3Contract } = require("./validate-rio-voice-v3.cjs");
-const {
-  validateRioLocalLifecycleContract,
-} = require("./validate-rio-local-lifecycle.cjs");
-const Ajv2020 = require("ajv/dist/2020");
-const addFormats = require("ajv-formats");
-const {
-  validateFrontendActivationContract,
-} = require("./validate-frontend-activation-contract.cjs");
-const {
-  validateIntegrationAdminContract,
-} = require("./validate-integration-admin-contract.cjs");
-const {
-  prepareUnifiedStateFixture,
-} = require("./prepare-unified-state-fixture.cjs");
+import fs from "node:fs";
+import path from "node:path";
+import Ajv2020 from "ajv/dist/2020.js";
+import addFormats from "ajv-formats";
+import { prepareUnifiedStateFixture } from "../prepare-unified-state-fixture.cjs";
+import { validateFrontendActivationContract } from "./validate-frontend-activation-contract.cjs";
+import { validateIntegrationAdminContract } from "./validate-integration-admin-contract.cjs";
+import { validateNativeClientContract } from "./validate-native-client-contract.cjs";
+import { validateRemoteClientContract } from "./validate-remote-client-contract.cjs";
+import { validateRioLocalLifecycleContract } from "./validate-rio-local-lifecycle.cjs";
+import { validateRioVoiceV3Contract } from "./validate-rio-voice-v3.cjs";
 
-const {
-  validateNativeClientContract,
-} = require("./validate-native-client-contract.cjs");
-
-const {
-  validateRemoteClientContract,
-} = require("./validate-remote-client-contract.cjs");
-
-const rootDir = path.resolve(__dirname, "../..");
+const rootDir = path.resolve(import.meta.dirname, "../..");
 const contractsDir = path.join(rootDir, "contracts");
 const fixturesDir = path.join(contractsDir, "fixtures");
 

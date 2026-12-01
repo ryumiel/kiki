@@ -2,10 +2,10 @@ const fs = require("node:fs");
 const { createHash } = require("node:crypto");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const cargoTimings = require("../../scripts/cargo-timings.cjs");
+const cargoTimings = require("./cargo-timings.cjs");
 const { verifyFixtureArtifact } = require("./unified-state-artifact.cjs");
 
-const repositoryRoot = path.resolve(__dirname, "../..");
+const repositoryRoot = path.resolve(__dirname, "..");
 const unifiedStateFixturePath = path.join(
   repositoryRoot,
   "contracts",

@@ -1018,21 +1018,14 @@ export async function collectLinuxPortable(workspace = root) {
       };
       save();
     }
-    await run("products", "node", [
-      "rio/scripts/prepare-portable-products.cjs",
-    ]);
+    await run("products", "node", ["scripts/prepare-portable-products.cjs"]);
     await run(
       "lifecycles",
       "node",
       ["scripts/portable-lifecycle.mjs", output],
       90_000,
     );
-    await run(
-      "simulation",
-      "npm",
-      ["--prefix", "rio", "run", "test:simulation"],
-      180_000,
-    );
+    await run("simulation", "npm", ["run", "test:legacy-simulation"], 180_000);
     assert.equal(
       execFileSync("git", ["rev-parse", "HEAD"], {
         cwd: workspace,

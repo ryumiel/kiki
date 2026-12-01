@@ -187,7 +187,7 @@ consumer-facing data contract owning TCP binding defaults and explicit
 plaintext/operator-managed-network trust metadata. It references the shared
 profile without duplicating messages, version, audio or bounds. The
 [remote guide](../docs/ipc/remote-client.md) owns network setup and access.
-`rio/scripts/validate-remote-client-contract.cjs`, invoked by `validate:contracts`,
+`scripts/contracts/validate-remote-client-contract.cjs`, invoked by `validate:contracts`,
 checks the remote metadata and its shared-profile reference. No generated wire
 mirror changes for the TCP binding. Directional `NativeClientMessage` and
 `NativeServerMessage` types
@@ -198,7 +198,7 @@ These are consumer-facing data contracts. The stateless Rio and desktop codecs
 load them for directional validation, bounded serialization and framing.
 The [local client IPC guide](../docs/ipc/native-client.md) owns ordering and lifecycle
 semantics and the required codec/allowlist formats. The existing
-`npm --prefix rio run validate:contracts` command compiles this schema, exercises
+`npm run validate:contracts` command compiles this schema, exercises
 [`fixtures/native-client.json`](fixtures/native-client.json) and checks the profile
 wire bounds. Codec tests beside `rio/src/transport/native-client.ts` and
 `crates/kiki-desktop/src/native_client.rs` run the shared fixtures through both
@@ -239,14 +239,14 @@ wire contract. Endpoint and continuation semantics live in
 
 ### Generated verification artifacts
 
-Authoritative artifact: the generator or the schema the artifact instantiates. `fixtures/` holds the binary wire fixtures and the fallback metadata frame that `fixtures/gen_fixtures.ps1` writes from the wire format recorded in [fixtures/README.md](fixtures/README.md) and `fixtures/manifest.json`; neither codec writes them, and the Rust and TypeScript codec tests read them to prove byte-for-byte agreement, so a wire-format change updates the script, the fixtures, and both codecs in one PR. The same folder holds the sample JSON payloads (`capabilities-catalog.json`, `capability-*.json`, `stream-frame-*.json`) that Rio's `validate:contracts` checks against their schemas, and `unified-state-full.json`, which the Rust test in `crates/kiki-api/src/server.rs` generates and Rio's state-client integration test and AJV consumer `rio/scripts/validate-contracts.js` (`npm run validate:contracts`) read. The independent CI `unified-state-fixture` job delivers the current-run payload and its provenance to `typescript-tests` and `contract-validation`; see [CI artifact custody](../docs/ci/pipeline-architecture.md#job-topology). Missing or mismatched artifacts fail consumption without Linux regeneration. `fallback-audio-example.json` at the top level is a hand-maintained instance of `fallback-audio.schema.json` checked the same way. These verify agreement between implementations and are never edited to make a test pass.
+Authoritative artifact: the generator or the schema the artifact instantiates. `fixtures/` holds the binary wire fixtures and the fallback metadata frame that `fixtures/gen_fixtures.ps1` writes from the wire format recorded in [fixtures/README.md](fixtures/README.md) and `fixtures/manifest.json`; neither codec writes them, and the Rust and TypeScript codec tests read them to prove byte-for-byte agreement, so a wire-format change updates the script, the fixtures, and both codecs in one PR. The same folder holds the sample JSON payloads (`capabilities-catalog.json`, `capability-*.json`, `stream-frame-*.json`) that Rio's `validate:contracts` checks against their schemas, and `unified-state-full.json`, which the Rust test in `crates/kiki-api/src/server.rs` generates and Rio's state-client integration test and AJV consumer `scripts/contracts/validate-contracts.js` (`npm run validate:contracts`) read. The independent CI `unified-state-fixture` job delivers the current-run payload and its provenance to `typescript-tests` and `contract-validation`; see [CI artifact custody](../docs/ci/pipeline-architecture.md#job-topology). Missing or mismatched artifacts fail consumption without Linux regeneration. `fallback-audio-example.json` at the top level is a hand-maintained instance of `fallback-audio.schema.json` checked the same way. These verify agreement between implementations and are never edited to make a test pass.
 
 `fixtures/unified-state-provenance.json` is ignored generated verification
 metadata owned by the producer and validator in
-[`unified-state-artifact.cjs`](../rio/scripts/unified-state-artifact.cjs).
+[`unified-state-artifact.cjs`](../scripts/unified-state-artifact.cjs).
 That helper owns its shape and current-run payload binding; it is not a runtime
 wire schema. Artifact-mode readers enter through
-[`prepare-unified-state-fixture.cjs`](../rio/scripts/prepare-unified-state-fixture.cjs)
+[`prepare-unified-state-fixture.cjs`](../scripts/prepare-unified-state-fixture.cjs)
 and verify the pair against independently supplied checkout expectations before
 Rio tests or contract validation consume the payload. This registry identifies
 the owner and consumers; the helper remains authoritative for the format.
@@ -255,7 +255,7 @@ the owner and consumers; the helper remains authoritative for the format.
 `fixtures/native-client.json` also belongs to this generated-verification tier.
 It is a hand-maintained set of positive and negative message instances; the
 native-client schema/profile and their required formats remain authoritative.
-`rio/scripts/validate-native-client-contract.cjs`, invoked by `validate:contracts`,
+`scripts/contracts/validate-native-client-contract.cjs`, invoked by `validate:contracts`,
 checks these fixtures and profile/schema consistency. The instances verify the
 intended contract and do not independently define it. The codec tests provide
 runtime evidence for stateless wire parsing and serialization only.
@@ -275,6 +275,6 @@ Not contracts. Crate public APIs, the `WorldModel`, and the `ControlCatalog` tra
 ## Rules
 
 - One authoritative artifact per shape. Consumers, generated code, and prose link to it and do not restate its fields.
-- Generated outputs are committed only where a repository check diffs them against a fresh generation: `generate:contracts -- --check` under `rio/` regenerates and diffs the JSON-schema outputs, and `npm run validate:tsrs` freshly exports and checks the Rust-derived artifacts in private staging; the committed copy is a convenience, not a source of truth. `fixtures/unified-state-full.json` is ignored rather than committed: local consumers generate it with the Rust producer, while CI consumers receive the required current-run artifact described above.
+- Generated outputs are committed only where a repository check diffs them against a fresh generation: `npm run generate:contracts -- --check` at the repository root regenerates and diffs the JSON-schema outputs, and `npm run validate:tsrs` freshly exports and checks the Rust-derived artifacts in private staging; the committed copy is a convenience, not a source of truth. `fixtures/unified-state-full.json` is ignored rather than committed: local consumers generate it with the Rust producer, while CI consumers receive the required current-run artifact described above.
 - A shape that moves between tiers (for example from a hand-written schema to a `ts-rs` export) updates this registry, `docs/arch/contracts.md`, and the decision record for the topic in the same PR.
-- The checks enforce the same-PR update rule only for the artifacts their own input lists name: the schema list in `scripts/codegen/generate-types.js`, the data files `scripts/codegen/generate-enums.js` reads, the schema and instance pairs in `rio/scripts/validate-contracts.js`, the catalog and `intent-ux.json` in `scripts/validate-intent-contracts.mjs`, the Rust export-root registry and its recursively emitted dependencies, and the schemas a Rust or Rio test compiles. Any other artifact is verified by review under the documentation checklist. To see what loads an artifact, run `git grep -l <filename> -- ':!contracts' ':!*.md'` from the repository root; a result that is only a comment is not a reader.
+- The checks enforce the same-PR update rule only for the artifacts their own input lists name: the schema list in `scripts/codegen/generate-types.js`, the data files `scripts/codegen/generate-enums.js` reads, the schema and instance pairs in `scripts/contracts/validate-contracts.js`, the catalog and `intent-ux.json` in `scripts/validate-intent-contracts.mjs`, the Rust export-root registry and its recursively emitted dependencies, and the schemas a Rust or Rio test compiles. Any other artifact is verified by review under the documentation checklist. To see what loads an artifact, run `git grep -l <filename> -- ':!contracts' ':!*.md'` from the repository root; a result that is only a comment is not a reader.

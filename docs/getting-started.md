@@ -274,7 +274,6 @@ cd kiki
 # Run from the repository root with the declared Node/npm baseline.
 # Root tooling is required for generated-binding and documentation checks.
 npm ci
-npm --prefix rio ci
 npm --prefix desktop ci
 ```
 
@@ -375,7 +374,6 @@ From the root of each worktree, check the effective npm download cache:
 ```powershell
 npm config get cache
 npm --prefix desktop config get cache
-npm --prefix rio config get cache
 cargo metadata --locked --no-deps --format-version 1 |
   ConvertFrom-Json | Select-Object -ExpandProperty target_directory
 ```
@@ -643,50 +641,14 @@ Retain Windows responsibilities until a specific current replacement is accepted
 
 ### Terminal 2: Rio
 
-```bash
-cd rio
-npm run dev
-```
-
-**Expected output:**
-```
-[INFO] Rio starting...
-[INFO] Connecting to core at ws://127.0.0.1:7200
-[INFO] Connected to core
-[INFO] xAI Realtime client initializing...
-```
-
-### Terminal 3: Desktop
-
-On a fresh Windows root, initialize identity first as described in
-[Windows desktop roles](#windows-desktop-roles); the `kiki-desktop` alias
-accepts the same stopped initialization flag.
+For a separate local service, run the Go development provider:
 
 ```bash
-# From repo root
-npm exec --prefix desktop -- tauri dev
+cd kiki-rio
+go run ./cmd/kiki-rio -provider deterministic
 ```
 
-**Expected output:**
-- Desktop window appears
-- System tray icon for show/hide toggle
-
-**Desktop E2E tests (optional):**
-
-```bash
-# From repo root (automated lifecycle: start app -> test -> cleanup)
-powershell scripts/run-e2e-launcher.ps1
-
-# With a CDP-enabled Tauri app already running (reuse it without ownership)
-powershell scripts/run-e2e-launcher.ps1 -SkipBuild
-
-# From desktop/ (direct Playwright run; include config so global setup runs)
-npx playwright test --config e2e/playwright.config.ts
-```
-
-Both paths reuse a pre-existing CDP endpoint without taking ownership of it. When either path starts Tauri, it gives only that child a unique temporary WebView2 profile and removes it only after confirming its exact process tree stopped. Shutdown uncertainty retains the exact profile and emits a warning with its path; manually remove it only after confirming the related processes have stopped. The direct Playwright path retains startup logs in `desktop/test-results/`; the PowerShell launcher retains its timestamped logs in `logs/`.
-
-`-SkipBuild` is valid only when a CDP-enabled Tauri app is already ready at `http://localhost:9222`; on a cold path the launcher refuses immediately because Vite alone cannot provide CDP. If the launcher finds a repository-local Vite listener on its configured port, it refuses rather than stopping that unowned process; stop it yourself or use its ready CDP endpoint before retrying.
+The process prints its bound address. See the [Rio service guide](../kiki-rio/README.md#build-and-run) for provider and listener settings.
 
 ---
 
@@ -697,8 +659,7 @@ Both paths reuse a pre-existing CDP endpoint without taking ownership of it. Whe
 Run the isolated control/state IPC smoke on Windows 10 or later:
 
 ```powershell
-npm --prefix rio ci
-npm --prefix rio run build
+npm ci
 cargo build -p kiki-headless --bin kiki-headless --no-default-features --locked
 # Defaults to target/debug/kiki-headless.exe.
 powershell -NoProfile -File scripts/run-ipc-smoke.ps1
@@ -855,13 +816,10 @@ those checks finish.
 | --- | --- | --- |
 | Rust module | `cargo test --locked -p kiki-api stream::tests` (substitute the owning package and filter) | Run the workspace suite for shared behavior, features, or dependency changes. Run the Windows product role check for Desktop startup and role changes. |
 | Desktop UI | `npm --prefix desktop test -- src/__tests__/SettingsPresentation.test.tsx` (substitute the affected file) | Run the full Desktop tests and `npm --prefix desktop run build` for changes that cross views or affect the production bundle. |
-| Rio | `npm --prefix rio test -- src/transport/native-source.test.ts` (substitute the affected file) | Use `npm --prefix rio run validate` for the full Rio suite, child entrypoint changes, and cross-module behavior. Check contracts separately when their sources change. |
+| Rio | Run `go test ./...` in `kiki-rio/`. | Run `npm run test:shared-fixtures` for shared fixtures and IPC peer changes. |
 | Docs or CI policy | `npm run validate:docs` or `npm run test:qualification` | Run the affected platform or workflow when selection, inputs, or artifact handling changes. |
 
-`npm --prefix rio run validate` is the same entrypoint used by local aggregate
-validation and Shared Rio Checks. It type-checks and emits JavaScript once.
-Only a successful build starts the tests, whose native-source children can
-reuse `rio/dist/index.js`. The plain Rio test command supports focused filters.
+The root fixture suite exercises the serialization fixture, runtime IPC peer, and Apple fixture host. The two Apple offline compatibility journeys still launch the TypeScript v2 service under test. Their results cover that legacy peer only.
 
 Cargo's development profile uses debug level 1 and optimization level 0.
 Tests inherit those defaults. To enable full debug symbols for the current
@@ -924,14 +882,14 @@ cargo test --locked --workspace
 # Rust core tests (Windows alternative)
 powershell -ExecutionPolicy Bypass -File scripts/run-tests.ps1
 
-# Rio tests
-npm --prefix rio test
+# Shared fixture and IPC tests
+npm run test:shared-fixtures
 
 # Apple Silicon offline native-client integration (builds test peers)
-npm --prefix rio run test:offline-native
+npm run test:legacy-offline-native
 
 # Same actual peers over TCP loopback, using fixture media
-npm --prefix rio run test:offline-remote
+npm run test:legacy-offline-remote
 
 # Documentation checks, including Mermaid validator unit tests and rendering
 npm run validate:docs
@@ -945,11 +903,11 @@ npm run test:codegen
 
 # Fresh binding checks (generate, normalize and compare in private staging)
 npm run validate:tsrs
-npm --prefix rio run generate:contracts -- --check
+npm run generate:contracts -- --check
 
 # Explicitly publish normalized generated artifacts after source changes
 npm run generate:tsrs
-npm --prefix rio run generate:contracts
+npm run generate:contracts
 ```
 
 Both `validate:local` and `validate:macos-preparation` include the desktop
@@ -995,7 +953,6 @@ defines proof limits and the separate Linux replacement gate.
 ### Validating Contracts
 
 ```bash
-cd rio
 npm run validate:contracts
 ```
 
@@ -1015,7 +972,7 @@ cargo clippy --locked -p kiki-vr-compositor -p kiki-vr --all-targets -- -D warni
 # Desktop and contract surfaces touched by VR health reporting
 npm run lint:desktop
 npm run typecheck:desktop
-npm --prefix rio run validate:contracts
+npm run validate:contracts
 
 # OpenXR consumer smoke test for the checked-in C ABI and snapshot reader
 ./scripts/run-openxr-smoke.ps1
@@ -1042,7 +999,7 @@ kiki/
 │   ├── kiki-vr-compositor/   # VR atlas rendering and shared-memory producer
 │   ├── kiki-cli/             # Runtime-backed command line
 │   └── kiki-tools/           # VAICOM and DCS operational CLIs
-├── rio/                # Node/TypeScript Rio service
+├── rio/                # Legacy TypeScript compatibility fixtures
 ├── desktop/            # Tauri frontend and build config
 ├── contracts/          # JSON schemas and contracts
 ├── scripts/            # Build and run scripts

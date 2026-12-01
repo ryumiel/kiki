@@ -19,11 +19,11 @@ export registration, validation and regeneration procedures.
   `{rio,desktop}/src/contracts/generated-types.ts`.
   `scripts/codegen/generate-enums.js` owns `rio/src/contracts/index.ts` and
   `crates/kiki-core/src/contracts/mod.rs`. The sibling `schema.rs` is handwritten.
-- **Check:** `npm --prefix rio run generate:contracts -- --check` freshly generates
+- **Check:** `npm run generate:contracts -- --check` freshly generates
   and formats all four artifacts in private staging, then compares them with the
   repository. This command needs root `npm ci` and `rustfmt`; it does not compile
   the desktop app or process ts-rs artifacts.
-- **Publish:** `npm --prefix rio run generate:contracts` explicitly publishes the
+- **Publish:** `npm run generate:contracts` explicitly publishes the
   normalized artifacts at their existing paths after successful staging.
 
 ### Pipeline 2 — Rust `#[derive(TS)]` → TypeScript

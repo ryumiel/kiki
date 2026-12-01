@@ -57,15 +57,9 @@ const stages = [
   ["codegen-tests", npm("run", "test:codegen")],
   ["desktop-ipc-boundary", script("scripts/check-desktop-ipc-boundary.mjs")],
   ["desktop-tests", npm("--prefix", "desktop", "test")],
-  ["rio-validate", npm("--prefix", "rio", "run", "validate")],
-  [
-    "rio-codegen-drift",
-    npm("--prefix", "rio", "run", "generate:contracts", "--", "--check"),
-  ],
-  [
-    "rio-contract-validation",
-    npm("--prefix", "rio", "run", "validate:contracts"),
-  ],
+  ["shared-fixtures", npm("run", "test:shared-fixtures")],
+  ["rio-codegen-drift", npm("run", "generate:contracts", "--", "--check")],
+  ["rio-contract-validation", npm("run", "validate:contracts")],
   ["intent-contract-drift", script("scripts/validate-intent-contracts.mjs")],
 ];
 

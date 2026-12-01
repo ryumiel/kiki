@@ -273,7 +273,7 @@ Rio profile with the deterministic provider. [Protected deterministic Rio](../..
 Start the legacy test-owned fixture with:
 
 ```bash
-npm --prefix rio run test:ios-host
+npm run test:legacy-ios-host
 ```
 
 The [fixture Host implementation](../../rio/tests/sim/ios-host.ts) owns its
@@ -291,7 +291,7 @@ unused nonzero port:
 
 ```bash
 RIO_REMOTE_LISTEN="192.168.1.20:${FIXTURE_PORT}" RIO_REMOTE_ALLOW_LAN=1 \
-  npm --prefix rio run test:ios-host -- --lan --lose-capture
+  npm run test:legacy-ios-host -- --lan --lose-capture
 ```
 
 This is a representative invocation; the source linked above defines all
@@ -349,46 +349,7 @@ which modes retain their operation across detachment.
 
 ## Run on one Mac
 
-Use this setup for the TypeScript v2 route.
-
-Use Apple Silicon macOS, the existing [setup prerequisites](../getting-started.md#prerequisites)
-and [macOS preparation](../getting-started.md#offline-macos-preparation).
-Install repository, Rio and desktop dependencies as described there. Keep provider
-credentials in Rio's existing [OpenAI setup](../../rio/README.md#personal-route-credential-recipe).
-General needs no Core. From the repository root, start the Host in one terminal:
-
-```bash
-RIO_CLOUD_SOURCE=kiki_frontend RIO_PROVIDER=openai RIO_CONVERSATION_MODE=general \
-RIO_CLIENT_TRANSPORT=tcp RIO_REMOTE_LISTEN=127.0.0.1:7202 npm --prefix rio run dev
-```
-
-Launch the fixed-role Frontend from a second terminal so it inherits the
-destination. Run the desktop Vite server first when using the debug target.
-
-```bash
-KIKI_RIO_CLIENT_ENDPOINT=tcp://127.0.0.1:7202 cargo run -p kiki-desktop --bin kiki-frontend
-```
-
-Select real microphone/output devices and grant microphone access. Confirm Rio's
-General mode and device readiness, explicitly Start, hold PTT while speaking,
-release, hear the response, then End. Readiness alone never captures audio.
-For Training, stop the owned Host, follow the existing
-[MLX role voice setup](../../rio/README.md#mlx-role-voice-setup), then use the same
-Host command with `RIO_CONVERSATION_MODE=training`. Explicitly Start and say
-“Begin” through PTT; complete the [Fallon drill](../specs/radio-training-fallon-departure.md).
-Do not run two Hosts on the same port. Client End/quit leaves the Host alive.
-
-For later LAN testing, bind Rio to the Mac's actual numeric LAN address with
-`RIO_REMOTE_ALLOW_LAN=1`, and point the client to that same address and port.
-For example, if the Mac owns `192.168.1.20`, use
-`RIO_REMOTE_LISTEN=192.168.1.20:7202` and
-`KIKI_RIO_CLIENT_ENDPOINT=tcp://192.168.1.20:7202`. Arrange OS network access on
-the trusted network. This is configuration guidance, not completed LAN proof.
-
-Loss ends authority and abandons the active drill. Reconnect performs fresh hello
-and shows an idle attachment; PTT remains disabled until explicit Start. Start a
-fresh drill, with no resumed progress or replayed speech. Changing destination
-creates a new attachment; no cryptographic changed-Host detection is available.
+For the supported service use [Run v3 on one Mac](#run-v3-on-one-mac). The root commands `npm run test:legacy-offline-native` and `npm run test:legacy-offline-remote` still start a TypeScript v2 peer for compatibility qualification.
 
 ## Exchange examples and rejection evidence
 
@@ -461,12 +422,12 @@ budgets and cleanup semantics; TCP introduces no new media limits.
 On Apple Silicon macOS, after repository setup and Git LFS assets are available:
 
 ```bash
-npm --prefix rio run test:offline-remote
-npm --prefix rio run test:offline-native
+npm run test:legacy-offline-remote
+npm run test:legacy-offline-native
 npm run validate:docs
 ```
 
-The [package scripts](../../rio/package.json) invoke the same actual-peer runner;
+The [package scripts](../../package.json) invoke the same actual-peer runner;
 `test:offline-remote` adds `--tcp`, while `test:offline-native` retains Unix.
 The [offline runbook](../../rio/README.md#offline-native-client-qualification)
 owns prerequisites, build preparation and evidence details. Deterministic fixture
@@ -538,7 +499,7 @@ changes qualify affected routes on their own candidate builds.
 
 The [backend test procedure](../../crates/kiki-desktop/src/README.md#ios-client-and-native-media)
 owns native build/run commands. The
-[Rio package scripts](../../rio/package.json) and
+[Rio package scripts](../../package.json) and
 [actual-peer runner](../../rio/tests/sim/native-client.ts) define the automated
 TCP/Unix checks. Consult those tests for the current cases and assertions rather
 than treating a recorded test count as coverage.

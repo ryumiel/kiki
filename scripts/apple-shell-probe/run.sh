@@ -7,7 +7,7 @@ printf '%s\n' '{"deployment_mode":"rio_client"}' >"$r/data/config/desktop-client
 app_binary=${1:?Pass the path to the debug desktop executable}
 test -x "$app_binary"
 export KIKI_SHELL_CONTROL="$r/control.json"
-(cd rio; exec node -r ts-node/register ../scripts/apple-shell-probe/host.cjs "$r/control.json") >"$r/host.log" 2>&1 &
+(exec node --require tsx/cjs scripts/apple-shell-probe/host.cjs "$r/control.json") >"$r/host.log" 2>&1 &
 host=$!
 web=
 app=

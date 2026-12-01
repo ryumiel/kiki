@@ -121,7 +121,6 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             desktop/package-lock.json
-            rio/package-lock.json
       - name: Select installed Xcode 26 and provision declared prerequisites
         run: |
           set -euo pipefail
@@ -142,7 +141,6 @@ jobs:
         run: |
           npm ci
           npm --prefix desktop ci
-          npm --prefix rio ci
       - name: Prepare locked dependencies for the offline Linux feature check
         run: cargo fetch --locked --target x86_64-unknown-linux-gnu
       - name: Test workload failure and cleanup checks

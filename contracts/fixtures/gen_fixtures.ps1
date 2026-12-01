@@ -15,7 +15,7 @@
 # After regeneration, run both test suites to confirm agreement:
 #   cargo test -p kiki-dcs
 #   cd rio && npx vitest run
-#   cd rio && npm run validate:contracts
+#   npm run validate:contracts
 #
 # See contracts/fixtures/README.md for full documentation.
 

@@ -61,15 +61,13 @@ test("routine fixture and peer Cargo processes inherit caching without masking c
       signal: null,
     };
   };
-  const {
-    produceFixtureArtifact,
-  } = require("../rio/scripts/unified-state-artifact.cjs");
+  const { produceFixtureArtifact } = require("./unified-state-artifact.cjs");
   assert.throws(
     () =>
       produceFixtureArtifact({ root: directory, env, git: facts, run: build }),
     /Fixture generator failed.*declared compiler failure/,
   );
-  const { prepareCorePeer } = require("../rio/scripts/prepare-core-peer.cjs");
+  const { prepareCorePeer } = require("./prepare-core-peer.cjs");
   assert.throws(
     () => prepareCorePeer({ root: directory, env, run: facts, build }),
     /Prebuilding Rio peer failed.*declared compiler failure/,
@@ -103,8 +101,8 @@ test("only existing routine compiler jobs install caching before their compiler 
       id === "linux-rust"
         ? "cargo test --timings --locked -p kiki-api -p kiki-dcs -p kiki-test-util"
         : id === "unified-state-fixture"
-          ? "node rio/scripts/unified-state-artifact.cjs produce"
-          : "node rio/scripts/prepare-core-peer.cjs";
+          ? "node scripts/unified-state-artifact.cjs produce"
+          : "node scripts/prepare-core-peer.cjs";
     assert(
       body.indexOf("uses: ./.github/actions/setup-rust-cache") <
         body.indexOf(compiler),
@@ -175,7 +173,7 @@ test("binary fixture LFS pointers are rejected by the actual validator", (t) => 
   // Run the capture validator from the production contract command with the
   // temporary fixture directory as its only input.
   const source = fs.readFileSync(
-    path.join(root, "rio/scripts/validate-contracts.js"),
+    path.join(root, "scripts/contracts/validate-contracts.js"),
     "utf8",
   );
   const binaryValidator = source.slice(

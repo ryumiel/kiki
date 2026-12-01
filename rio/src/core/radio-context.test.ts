@@ -15,7 +15,7 @@ import {
   RadioContext,
 } from "./radio-context";
 
-const { loadSchema } = require("../../scripts/load-schema");
+const { loadSchema } = require("../../../scripts/contracts/load-schema.js");
 const schema = loadSchema("context.schema.json");
 const ajv = new Ajv2020({ allErrors: true });
 ajv.addFormat(

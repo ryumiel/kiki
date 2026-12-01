@@ -131,15 +131,15 @@ jobs:
           df -h . /tmp
       - uses: ./.github/actions/setup-node
         with:
-          cache-dependency-path: rio/package-lock.json
+          cache-dependency-path: package-lock.json
       - uses: ./.github/actions/setup-rust
         with:
           components: clippy
-      - name: Install locked Rio dependencies
+      - name: Install locked fixture dependencies
         shell: bash
         run: |
           set -euo pipefail
-          npm --prefix rio ci 2>&1 | tee target/ci/linux-collection-carrier/npm-ci.log
+          npm ci 2>&1 | tee target/ci/linux-collection-carrier/npm-ci.log
       - name: Collect actual inventory without qualification
         shell: bash
         run: |

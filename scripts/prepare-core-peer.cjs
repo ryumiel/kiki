@@ -4,9 +4,9 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { createHash } = require("node:crypto");
 const { execFileSync, spawnSync } = require("node:child_process");
-const cargoTimings = require("../../scripts/cargo-timings.cjs");
+const cargoTimings = require("./cargo-timings.cjs");
 
-const repositoryRoot = path.resolve(__dirname, "../..");
+const repositoryRoot = path.resolve(__dirname, "..");
 const configuration = "rio-runtime-peer-v1";
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 function keys(value, names) {
@@ -229,7 +229,7 @@ function verifyCorePeer({
   const file = manifestFile(root, env);
   assert(
     fs.existsSync(file),
-    `Prebuild the Rio peer before Vitest: node rio/scripts/prepare-core-peer.cjs (missing ${file})`,
+    `Prebuild the Rio peer before Vitest: node scripts/prepare-core-peer.cjs (missing ${file})`,
   );
   assert(fs.lstatSync(file).isFile(), "Peer manifest must be a regular file");
   return validateRecord(
@@ -357,7 +357,7 @@ if (require.main === module) {
   assert.equal(
     process.argv.length,
     2,
-    "Usage: node rio/scripts/prepare-core-peer.cjs",
+    "Usage: node scripts/prepare-core-peer.cjs",
   );
   console.log(prepareCorePeer({ onBuildOutput }));
 }

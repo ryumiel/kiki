@@ -51,7 +51,7 @@ npm test -- ipc-chain.test.ts
 Cargo and the Rust workspace prerequisites are required. Vitest session setup
 prebuilds the private runtime test executable once, before selected E2E suites
 start their test timeouts. Focused unit suites require no peer build. CI can run
-`node rio/scripts/prepare-core-peer.cjs` from the repository root first and set
+`node scripts/prepare-core-peer.cjs` from the repository root first and set
 `KIKI_RIO_E2E_PEER_MANIFEST` to the resulting `target/ci/rio-peer.json`; an explicit
 manifest is verified without regeneration. The per-test helper verifies the
 checkout, host/toolchain, target directory, features and executable digest, then

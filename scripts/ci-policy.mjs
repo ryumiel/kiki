@@ -21,7 +21,7 @@ export const CODE_JOBS = [
   "desktop-ipc-boundary",
 ];
 export const DOCS_JOBS = ["link-check", "markdown-lint", "validate-docs"];
-const AUDITS = ["cargo", "root", "rio", "desktop"];
+const AUDITS = ["cargo", "root", "desktop"];
 const MAX_PATHS = 10000;
 // Deliberately fixed: other frontend inputs still require conservative selection.
 const DESKTOP_CSS = new Set([

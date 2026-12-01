@@ -369,7 +369,7 @@ When the stream emits `resync_required`, Rio must reload `GET /v1/state` and reb
 ### 4. Forbidden Dependency Rules
 In accordance with the repo's architecture dependency rules:
 - **Rule**: "The AI Orchestrator (Rio) shall not invoke simulation APIs directly."
-- **Enforcement**: Any addition of DCS-BIOS or VAICOM-related libraries to `rio/package.json` is strictly forbidden.
+- **Enforcement**: Any addition of DCS-BIOS or VAICOM-related libraries to `kiki-rio/go.mod` is strictly forbidden.
 
 ### 5. No Patcher Dependencies
 Rio must not depend on the patcher implementation, patcher state files, or any Windows elevation helpers.
@@ -381,6 +381,6 @@ Rio must not depend on the patcher implementation, patcher state files, or any W
 
 ## Verification
 The integrity of these boundaries can be verified by:
-1. **Dependency Audit**: `rg -ni "dcs.?bios|vaicom|dcs lua" rio/src rio/package.json` should not reveal direct simulation integration code in Rio.
-2. **Contract Validation**: Run `npm run validate:contracts` in `rio/` to ensure the service adheres to the shared JSON schemas.
+1. **Dependency Audit**: `rg -ni "dcs.?bios|vaicom|dcs lua" kiki-rio` should not reveal direct simulation integration code in Rio.
+2. **Contract Validation**: Run `npm run validate:contracts` from the repository root to ensure the service adheres to the shared JSON schemas.
 3. **State Consumption Audit**: Confirm Rio-side state clients consume [../../contracts/unified-state.schema.json](../../contracts/unified-state.schema.json) and [../../contracts/stream-frame.schema.json](../../contracts/stream-frame.schema.json) rather than recreating DCS-specific parsing logic.

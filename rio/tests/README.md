@@ -4,11 +4,8 @@
 Tests are powered by [Vitest](https://vitest.dev/).
 
 ```bash
-# Run all tests
-npm test
-
-# Run in watch mode
-npm run test:watch
+# Run shared fixture and IPC tests from the repository root
+npm run test:shared-fixtures
 ```
 
 ## Contract Validation
@@ -22,9 +19,9 @@ npm run validate:contracts
 ### Unified-state fixture
 
 The cross-language state-client test and
-[`validate:contracts`](../package.json#scripts) need
+[`validate:contracts`](../../package.json) need
 `contracts/fixtures/unified-state-full.json`. With the default local mode, the
-[fixture helper](../scripts/prepare-unified-state-fixture.cjs) invokes the Rust
+[fixture helper](../../scripts/prepare-unified-state-fixture.cjs) invokes the Rust
 producer, so Cargo and the workspace's Rust prerequisites must be available. CI
 downloads the current-run Rust artifact first and sets
 `KIKI_UNIFIED_STATE_FIXTURE_MODE=artifact`; that mode requires the payload and

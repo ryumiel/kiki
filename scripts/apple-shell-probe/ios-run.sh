@@ -3,7 +3,7 @@ set -euo pipefail
 sid=${1:?Pass the ID of the booted owned Simulator}
 r=$(mktemp -d "${TMPDIR:-/tmp}/kiki-ios-shell.XXXXXX")
 printf 'Qualification logs: %s\n' "$r"
-(cd rio; exec node -r ts-node/register ../scripts/apple-shell-probe/host.cjs) >"$r/host.log" 2>&1 &
+(exec node --require tsx/cjs scripts/apple-shell-probe/host.cjs) >"$r/host.log" 2>&1 &
 host=$!
 app_started=false
 settings_started=false
