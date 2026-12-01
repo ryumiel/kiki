@@ -2,10 +2,12 @@
 
 ## Delivery boundary
 
-These requirements apply to the planned shared service. The current standalone
-General service accepts one voice client at a time and defaults to loopback.
-A protected deterministic, OpenAI, or Grok profile can also accept
+The standalone General service defaults to loopback. A protected deterministic,
+OpenAI, or Grok profile can also accept
 [explicitly enabled LAN connections](../ipc/rio-local-lifecycle.md#manage-protected-lan-access).
+The [protected conversation transport](../ipc/rio-voice-v3.md#protected-shared-conversation)
+covers server attachment, recovery, and restart. See the delivery sequence for
+the remaining client and activity work.
 During client migration, the initiating app sends its configured prompt pair
 once at Start. In a shared conversation, the selected voice client supplies both
 prompt sets with its first voice request. See the [delivery sequence](../roadmap/kiki-rio.md).

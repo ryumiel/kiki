@@ -64,6 +64,7 @@ type installationConn struct {
 	host     *Host
 	id       string
 	listener *protectedListener
+	shared   bool
 	revoked  atomic.Bool
 	retired  chan struct{} // Set and closed under host.mu.
 }
@@ -131,6 +132,9 @@ func (c *installationConn) PairingAttachmentRetired() {
 	c.host.untrack(c)
 	close(c.retired)
 }
+
+// SharedConversation reports the mode selected during protected authentication.
+func (c *installationConn) SharedConversation() bool { return c.shared }
 
 func (c *installationConn) PairingRevoked() bool {
 	return c.revoked.Load()

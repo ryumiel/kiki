@@ -128,6 +128,16 @@ func (s *service) join(reply func() error) error {
 	return nil
 }
 
+// admitObserver shares the Stop fence without replacing the voice roster entry.
+func (s *service) admitObserver(reply func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state != "ready" {
+		return errNotReady
+	}
+	return reply()
+}
+
 func (s *service) leave() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -348,7 +358,7 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 	onReady(listener.Addr().String())
 	voiceDone := make(chan error, 1)
 	go func() {
-		lifecycle := voice.Lifecycle{Admit: s.join, Detach: s.leave, Failed: s.withdraw}
+		lifecycle := voice.Lifecycle{Admit: s.join, Observe: s.admitObserver, Detach: s.leave, Failed: s.withdraw}
 		voiceDone <- runVoice(ctx, listener, lifecycle)
 	}()
 

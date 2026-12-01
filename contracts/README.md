@@ -4,7 +4,9 @@ Registry of which artifact is authoritative for each shape that crosses a bounda
 
 Every artifact under `contracts/` belongs to exactly one tier below. Two kinds of file here are not artifacts: the `README.md` files, which are this registry and the folder guides, and `intents/_example.json`, the authoring template that [intents/README.md](intents/README.md) owns; every loader skips it (`scripts/codegen/generate-enums.js`, `scripts/validate-intent-contracts.mjs`, and `IntentCatalog::load` in `crates/kiki-core/src/intents/catalog.rs`) and it defines nothing. A PR that adds an artifact registers it here; if two artifacts claim the same shape, the PR reconciles them.
 
-The [v3 test vectors](fixtures/rio-voice-v3.json) are curated examples for both clients. The contract check validates their wire messages.
+The [v3 test vectors](fixtures/rio-voice-v3.json) are curated examples for both
+clients. The contract check also validates the
+[shared conversation test vectors](fixtures/rio-shared-conversation-v1.json).
 
 ## Tiers
 
@@ -157,6 +159,11 @@ lifecycle remain runtime responsibilities.
 `checklist-action.schema.json` owns the strict action object for checklist tool requests. `tool-request.schema.json` conditionally applies it to canonical `CHK.*` and legacy `CHECKLIST.*` envelopes; checklist content remains owned by `checklists.json`.
 
 [Rio voice v3 schema](rio-voice-v3.schema.json) and [profile](rio-voice-v3.json) define the proposed Kiki Rio v3 wire contract. The [IPC guide](../docs/ipc/rio-voice-v3.md) describes admission and reconnect ordering.
+
+[Rio shared conversation schema](rio-shared-conversation-v1.schema.json) owns
+the protected initial exchange and ordered conversation messages. The
+[IPC guide](../docs/ipc/rio-voice-v3.md#protected-shared-conversation) owns the
+recovery and restart ordering. There are no generated mirrors.
 
 [Rio local lifecycle schema](rio-local-lifecycle.schema.json) owns the versioned
 host-local management messages in each direction. The [IPC guide](../docs/ipc/rio-local-lifecycle.md)

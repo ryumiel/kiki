@@ -1,8 +1,9 @@
 # Kiki Rio
 
-The standalone Go v3 service accepts one active client and listens on loopback
-by default. A [protected General profile](#protected-openai-and-grok-general)
-can add an explicit LAN listener. Omit `-provider` to use the CLI's deterministic development and
+The standalone Go v3 service listens on loopback by default and accepts one
+voice client at a time. A [protected General profile](#protected-openai-and-grok-general)
+can add an explicit LAN listener and admit
+[shared conversation peers](../docs/ipc/rio-voice-v3.md#protected-shared-conversation). Omit `-provider` to use the CLI's deterministic development and
 verification provider. It needs no credentials and returns fixed PCM for each
 completed General Conversation input. Select a live provider explicitly.
 Use the configured DCS route for Core flight observations and actions.

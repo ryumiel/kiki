@@ -1,0 +1,268 @@
+package pairing
+
+import (
+	"bufio"
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
+)
+
+type conversationListeners struct {
+	closed   chan struct{}
+	accepted chan net.Conn
+	local    *protectedListener
+}
+
+func (l conversationListeners) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.accepted:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l conversationListeners) Addr() net.Addr { return l.local.Addr() }
+func (l conversationListeners) Close() error {
+	close(l.closed)
+	return l.local.Close()
+}
+
+func (l conversationListeners) watch(ingress *protectedListener) {
+	for {
+		conn, err := ingress.Accept()
+		if err != nil {
+			return
+		}
+		select {
+		case l.accepted <- conn:
+		case <-l.closed:
+			conn.Close()
+			return
+		}
+	}
+}
+
+func newConversationIngress(t *testing.T, host *Host) *protectedListener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingress := host.Protect(ln, func(next func() string) string { return next() })
+	t.Cleanup(func() { ingress.Close() })
+	return ingress
+}
+
+func serveConversationFixture(t *testing.T, ctx context.Context, host *Host, lifecycle voice.Lifecycle) (conversationListeners, func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	listeners := conversationListeners{make(chan struct{}), make(chan net.Conn), newConversationIngress(t, host)}
+	go listeners.watch(listeners.local)
+	done := make(chan error, 1)
+	go func() { done <- voice.ServeManaged(ctx, listeners, voice.DeterministicReply, lifecycle) }()
+	stopped := false
+	stop := func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Error("conversation service did not stop")
+		}
+	}
+	t.Cleanup(stop)
+	return listeners, stop
+}
+
+type protectedConversationPeer struct {
+	t      *testing.T
+	conn   net.Conn
+	reader *bufio.Reader
+}
+
+func connectConversationFixture(t *testing.T, ctx context.Context, ingress *protectedListener, pin [32]byte, req request, protocols ...string) (protectedConversationPeer, string, error) {
+	t.Helper()
+	conn, err := dialPinned(ctx, ingress.Addr().String(), pin, protocols...)
+	if err != nil {
+		return protectedConversationPeer{}, "", err
+	}
+	reader, err := exchange(ctx, conn, req, ErrCredentialRejected)
+	if err != nil {
+		conn.Close()
+		return protectedConversationPeer{}, "", err
+	}
+	t.Cleanup(func() { conn.Close() })
+	return protectedConversationPeer{t, conn, reader}, conn.ConnectionState().NegotiatedProtocol, nil
+}
+
+func (p protectedConversationPeer) send(message map[string]any) {
+	p.t.Helper()
+	if err := json.NewEncoder(p.conn).Encode(message); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+func (p protectedConversationPeer) read(kind string) map[string]any {
+	p.t.Helper()
+	line, err := p.reader.ReadBytes('\n')
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	var message map[string]any
+	if err := json.Unmarshal(line, &message); err != nil || message["type"] != kind {
+		p.t.Fatalf("expected %s, got %s (%v)", kind, line, err)
+	}
+	return message
+}
+
+func (p protectedConversationPeer) hello() {
+	p.t.Helper()
+	p.send(map[string]any{"type": "hello", "request_id": 1, "version": 3})
+	p.read("hello_reply")
+	p.read("status")
+}
+
+func (p protectedConversationPeer) heartbeat() {
+	p.t.Helper()
+	p.send(map[string]any{"type": "heartbeat"})
+	p.read("heartbeat")
+}
+
+func expectRetiredConversationPeer(t *testing.T, peer protectedConversationPeer, retired []<-chan struct{}) {
+	t.Helper()
+	if len(retired) != 1 {
+		t.Fatalf("expected one claimed attachment retirement, got %d", len(retired))
+	}
+	select {
+	case <-retired[0]:
+	case <-time.After(2 * time.Second):
+		t.Fatal("application did not retire the connection")
+	}
+	if err := peer.conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := peer.reader.ReadBytes('\n'); err == nil {
+		t.Fatalf("retired connection received %s", line)
+	} else if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+		t.Fatal("retired connection remained open")
+	}
+}
+
+func TestProtectedSharedConversationIngressAndRevocation(t *testing.T) {
+	host, localCredential, lanCredential := managementFixture(t)
+	cert, pin, err := hostCertificate(make([]byte, ed25519.SeedSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.tls, host.pin = hostTLSConfig(cert), pin
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
+	primaryAdmissions := make(chan struct{}, 2)
+	observerAdmissions := make(chan struct{}, 2)
+	admit := func(entered chan<- struct{}) func(func() error) error {
+		return func(reply func() error) error {
+			entered <- struct{}{}
+			return reply()
+		}
+	}
+	listeners, stop := serveConversationFixture(t, ctx, host, voice.Lifecycle{
+		Admit: admit(primaryAdmissions), Observe: admit(observerAdmissions),
+	})
+	connect := func(ingress *protectedListener, credential request) protectedConversationPeer {
+		t.Helper()
+		p, protocol, err := connectConversationFixture(t, ctx, ingress, pin, credential, conversationProtocol, pairProtocol)
+		if err != nil || protocol != conversationProtocol {
+			t.Fatalf("unexpected protected connect: %s, %v", protocol, err)
+		}
+		p.hello()
+		return p
+	}
+	local := connect(listeners.local, localCredential)
+	initial := local.read("conversation_snapshot")
+	local.read("conversation_ready")
+	<-primaryAdmissions
+
+	lan := newConversationIngress(t, host)
+	go listeners.watch(lan)
+	remote := connect(lan, lanCredential)
+	if m := remote.read("conversation_snapshot"); m["conversation_id"] != initial["conversation_id"] {
+		t.Fatal(m)
+	}
+	remote.read("conversation_ready")
+	<-observerAdmissions
+
+	expectRetiredConversationPeer(t, remote, lan.Retire())
+	local.heartbeat()
+	lan = newConversationIngress(t, host)
+	go listeners.watch(lan)
+	rejoined := connect(lan, lanCredential)
+	if m := rejoined.read("conversation_snapshot"); m["conversation_id"] != initial["conversation_id"] {
+		t.Fatal(m)
+	}
+	rejoined.read("conversation_ready")
+	<-observerAdmissions
+
+	retired, err := host.Revoke(localCredential.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectRetiredConversationPeer(t, local, retired)
+	rejoined.heartbeat()
+	if _, _, err := connectConversationFixture(t, ctx, listeners.local, pin, localCredential, conversationProtocol, pairProtocol); !errors.Is(err, ErrCredentialRejected) {
+		t.Fatalf("revoked installation reconnected: %v", err)
+	}
+	stop()
+
+	fresh, _ := serveConversationFixture(t, ctx, host, voice.Lifecycle{})
+	p := connect(fresh.local, lanCredential)
+	if snapshot := p.read("conversation_snapshot"); snapshot["conversation_id"] == initial["conversation_id"] || snapshot["seq"] != "0" {
+		t.Fatalf("new service reused the prior conversation: %v", snapshot)
+	}
+	p.read("conversation_ready")
+}
+
+func TestProtectedConversationALPNUpgradeDirections(t *testing.T) {
+	for _, trial := range []struct {
+		name           string
+		legacyServer   bool
+		clientProtocol []string
+	}{
+		{name: "legacy client with shared server"},
+		{name: "shared client with legacy server", legacyServer: true, clientProtocol: []string{conversationProtocol, pairProtocol}},
+	} {
+		t.Run(trial.name, func(t *testing.T) {
+			host, client, _ := managementFixture(t)
+			cert, pin, err := hostCertificate(make([]byte, ed25519.SeedSize))
+			if err != nil {
+				t.Fatal(err)
+			}
+			host.tls = hostTLSConfig(cert)
+			if trial.legacyServer {
+				host.tls.NextProtos = []string{pairProtocol}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			listeners, _ := serveConversationFixture(t, ctx, host, voice.Lifecycle{})
+			p, protocol, err := connectConversationFixture(t, ctx, listeners.local, pin, client, trial.clientProtocol...)
+			if err != nil || protocol != pairProtocol {
+				t.Fatalf("legacy pairing failed: %s, %v", protocol, err)
+			}
+			p.hello()
+			p.heartbeat()
+		})
+	}
+}

@@ -4,6 +4,8 @@ const { addNativeClientFormats } = require("./native-client-formats.cjs");
 const schema = require("../../contracts/rio-voice-v3.schema.json");
 const fixture = require("../../contracts/fixtures/rio-voice-v3.json");
 const profile = require("../../contracts/rio-voice-v3.json");
+const sharedSchema = require("../../contracts/rio-shared-conversation-v1.schema.json");
+const sharedFixture = require("../../contracts/fixtures/rio-shared-conversation-v1.json");
 
 function samplesFromRuns(runs) {
   return Buffer.concat(
@@ -68,8 +70,15 @@ function validateRioVoiceV3Contract() {
       Buffer.byteLength(text, "utf8") <= profile.limits.max_prompt_field_bytes,
   );
   ajv.addSchema(schema);
-  const validateWire = (direction, message, expected, name) => {
-    const validate = ajv.getSchema(schema.$id + "#/definitions/" + direction);
+  ajv.addSchema(sharedSchema);
+  const validateWire = (
+    direction,
+    message,
+    expected,
+    name,
+    contract = schema,
+  ) => {
+    const validate = ajv.getSchema(contract.$id + "#/definitions/" + direction);
     assert.ok(validate, direction);
     assert.equal(
       validate(message),
@@ -80,6 +89,14 @@ function validateRioVoiceV3Contract() {
   assert.equal(profile.version, fixture.version);
   for (const test of fixture.wire_cases)
     validateWire(test.direction, test.message, test.valid, test.id);
+  for (const test of sharedFixture.wire_cases)
+    validateWire(
+      test.direction,
+      test.message,
+      test.valid,
+      test.id,
+      sharedSchema,
+    );
   for (const scenario of fixture.scenarios) {
     let capture = [];
     let sent = 0;

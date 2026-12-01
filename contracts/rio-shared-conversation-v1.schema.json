@@ -1,0 +1,345 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://kiki.local/contracts/rio-shared-conversation-v1.schema.json",
+  "title": "Kiki Rio protected shared conversation extension",
+  "description": "Initial exchange and additional NDJSON messages for kiki-rio-pair/1+conversation/1. Existing pairing and voice media messages keep their own contracts.",
+  "definitions": {
+    "client": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "hello"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "version": {
+              "const": 3
+            },
+            "optional_features": {
+              "$ref": "#/definitions/optional_features"
+            }
+          },
+          "required": ["type", "request_id", "version"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "conversation_restart"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "conversation_id": {
+              "$ref": "#/definitions/conversation_id"
+            }
+          },
+          "required": ["type", "request_id", "conversation_id"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "server": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "hello_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "version": {
+              "const": 3
+            },
+            "result": {
+              "const": "ok"
+            },
+            "mode": {
+              "enum": ["general", "dcs", "training"]
+            },
+            "reason": {
+              "const": "version_accepted"
+            },
+            "optional_features": {
+              "$ref": "#/definitions/optional_features"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "version",
+            "result",
+            "mode",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "conversation_snapshot"
+            },
+            "conversation_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "seq": {
+              "$ref": "#/definitions/sequence"
+            },
+            "state": {
+              "$ref": "#/definitions/state"
+            }
+          },
+          "required": ["type", "conversation_id", "seq", "state"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "conversation_history"
+            },
+            "conversation_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "seq": {
+              "$ref": "#/definitions/sequence"
+            },
+            "event": {
+              "oneOf": [
+                {
+                  "$ref": "#/definitions/state_event"
+                },
+                {
+                  "$ref": "#/definitions/transcript"
+                },
+                {
+                  "$ref": "#/definitions/outcome"
+                }
+              ]
+            }
+          },
+          "required": ["type", "conversation_id", "seq", "event"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "conversation_ready"
+            },
+            "conversation_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "seq": {
+              "$ref": "#/definitions/sequence"
+            }
+          },
+          "required": ["type", "conversation_id", "seq"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "conversation_event"
+            },
+            "conversation_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "seq": {
+              "$ref": "#/definitions/sequence"
+            },
+            "event": {
+              "oneOf": [
+                {
+                  "$ref": "#/definitions/state_event"
+                },
+                {
+                  "$ref": "#/definitions/transcript"
+                },
+                {
+                  "$ref": "#/definitions/outcome"
+                },
+                {
+                  "$ref": "#/definitions/restart_event"
+                }
+              ]
+            }
+          },
+          "required": ["type", "conversation_id", "seq", "event"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "conversation_restart_reply"
+            },
+            "conversation_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "seq": {
+              "$ref": "#/definitions/sequence"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "enum": ["ok", "stale"]
+            }
+          },
+          "required": [
+            "type",
+            "conversation_id",
+            "seq",
+            "request_id",
+            "result"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "conversation_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "sequence": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "optional_features": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "maxLength": 64,
+        "pattern": "^[a-z0-9][a-z0-9._/-]*$"
+      }
+    },
+    "state": {
+      "type": "object",
+      "properties": {
+        "operation_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/conversation_id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "activity": {
+          "anyOf": [
+            {
+              "enum": ["dcs", "training"]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["operation_id", "activity"],
+      "additionalProperties": false
+    },
+    "state_event": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "state"
+        },
+        "state": {
+          "$ref": "#/definitions/state"
+        }
+      },
+      "required": ["type", "state"],
+      "additionalProperties": false
+    },
+    "restart_event": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "restarted"
+        },
+        "state": {
+          "$ref": "#/definitions/state"
+        }
+      },
+      "required": ["type", "state"],
+      "additionalProperties": false
+    },
+    "transcript": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "transcript"
+        },
+        "operation_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "speaker": {
+          "enum": ["pilot", "rio"]
+        },
+        "role": {
+          "enum": ["tower", "instructor"]
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "final": {
+          "const": true
+        }
+      },
+      "required": ["type", "operation_id", "speaker", "text", "final"],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "role": {}
+            },
+            "required": ["role"]
+          },
+          "then": {
+            "properties": {
+              "speaker": {
+                "const": "rio"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "outcome": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "outcome"
+        },
+        "record": {
+          "$ref": "https://kiki.local/contracts/rio-voice-v3.schema.json#/definitions/outcome_record"
+        }
+      },
+      "required": ["type", "record"],
+      "additionalProperties": false
+    }
+  }
+}
