@@ -46,6 +46,36 @@ fn debug_context_configures_webview2_remote_debugging_programmatically() {
 static NATIVE_SCENARIO: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(windows)]
+pub(super) fn native_integration_fixture() -> bool {
+    lifecycle_scenario().is_some()
+        || std::env::var_os("KIKI_TEST_READY_FAILURE").as_deref()
+            == Some(std::ffi::OsStr::new("integration"))
+}
+
+#[cfg(windows)]
+fn native_child_command() -> std::process::Command {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.env_clear();
+    for name in [
+        "SystemRoot",
+        "SystemDrive",
+        "WINDIR",
+        "PATH",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command
+}
+
+#[cfg(windows)]
 pub(super) fn native_child_stage(stage: &str) {
     if std::env::var_os("KIKI_TEST_READY_FAILURE").is_none() && lifecycle_scenario().is_none() {
         return;
@@ -328,7 +358,13 @@ async fn actual_setup_failures_exit_and_rebind() {
         if stage == "integration" {
             run_stopped_identity_action(&paths, IdentityAction::InitializeLegacy).unwrap();
         }
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        let mut command = if stage == "integration" {
+            let mut command = native_child_command();
+            command.current_dir(temp.path());
+            command
+        } else {
+            std::process::Command::new(std::env::current_exe().unwrap())
+        };
         command
             .args([
                 "--exact",
@@ -369,6 +405,10 @@ async fn actual_setup_failures_exit_and_rebind() {
             "unexpected failure: {error}"
         );
         if stage == "integration" {
+            assert!(
+                error.contains("stage=isolated-integration-start"),
+                "{error}"
+            );
             assert!(
                 root.join("webview").is_dir(),
                 "private WebView profile missing"
@@ -438,7 +478,9 @@ fn test_ptt_binding_clear_removes_hashmap_entry() {
 #[test]
 fn embedded_scripts_match_current_frontend_bundle() {
     let context = desktop_context(ApplicationRole::Integration, build_tauri_context);
-    let dist = std::env::current_dir().expect("test package directory").join("../../desktop/dist");
+    let dist = std::env::current_dir()
+        .expect("test package directory")
+        .join("../../desktop/dist");
     let index = context
         .assets()
         .get(&"/index.html".into())

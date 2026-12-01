@@ -24,6 +24,11 @@ pub(crate) fn control_absent() -> bool {
 }
 
 pub(crate) async fn connect_voice() -> io::Result<(TcpStream, String)> {
+    let (mut control, pid) = open_control()?;
+    connect_observed(&mut control, pid).await
+}
+
+pub(crate) fn open_control() -> io::Result<(BufReader<UnixStream>, i32)> {
     let mut pid = 0;
     // SAFETY: the pointer is writable and a nonnegative result is an owned FD.
     let fd = unsafe { kiki_rio_open_control(&mut pid) };
@@ -32,8 +37,7 @@ pub(crate) async fn connect_voice() -> io::Result<(TcpStream, String)> {
     }
     // SAFETY: the verified helper returned a unique, nonblocking Unix socket.
     let stream = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
-    let mut control = BufReader::new(UnixStream::from_std(stream)?);
-    connect_observed(&mut control, pid).await
+    Ok((BufReader::new(UnixStream::from_std(stream)?), pid))
 }
 
 async fn connect_observed(

@@ -297,13 +297,14 @@ pub(crate) struct CriticalListeners {
     pub control: tokio::net::TcpListener,
     pub http: tokio::net::TcpListener,
     pub admission: HeadlessAdmission,
+    pub(crate) isolated_desktop: bool,
     #[cfg(test)]
     pub(crate) isolate_external_adapters: bool,
-    #[cfg(all(test, windows))]
+    #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
     pub(crate) fixture_ipc_token_dir: Option<std::path::PathBuf>,
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
 fn start_fixture_vaicom(
     mut commands: mpsc::Receiver<DcsCommand>,
     mut shutdown: broadcast::Receiver<()>,
@@ -1230,11 +1231,11 @@ impl CoreRuntime {
         listeners: Option<CriticalListeners>,
     ) -> (RuntimeHandles, [tokio::task::AbortHandle; 2]) {
         let ipc_token_dir = config.data_dir.clone();
-        #[cfg(all(test, windows))]
+        #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
         let guarded_fixture_token_dir = listeners
             .as_ref()
             .and_then(|listeners| listeners.fixture_ipc_token_dir.as_ref());
-        #[cfg(all(test, windows))]
+        #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
         let ipc_token_dir = guarded_fixture_token_dir.cloned().or(ipc_token_dir);
 
         // Generate IPC auth token before spawning any server tasks.
@@ -1358,24 +1359,35 @@ impl CoreRuntime {
             }
         }));
 
-        #[cfg(all(test, windows))]
+        #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
         let guarded_fixture = guarded_fixture_token_dir.is_some();
         #[cfg(test)]
         let start_external_adapters = listeners
             .as_ref()
             .is_none_or(|listeners| !listeners.isolate_external_adapters);
-        #[cfg(all(test, windows))]
-        let start_external_adapters = start_external_adapters && !guarded_fixture;
         #[cfg(not(test))]
         let start_external_adapters = true;
+        #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
+        let start_external_adapters = start_external_adapters && !guarded_fixture;
         #[cfg(test)]
         assert!(
             !start_external_adapters
                 || std::env::var_os("KIKI_TEST_REQUIRE_ISOLATED_CORE").is_none(),
             "Core fixture attempted to start installed simulator or audio adapters"
         );
+        if listeners
+            .as_ref()
+            .is_some_and(|listeners| listeners.isolated_desktop)
+        {
+            assert!(!start_external_adapters && config.vaicom_mode);
+            assert_eq!(config.network.bind_host, "127.0.0.1");
+            assert_eq!(config.network.audio_ws_port, 0);
+            log::info!(
+                "Native Integration fixture owns loopback Core IPC and no installed adapters"
+            );
+        }
         let installed_vaicom = async move {
-            #[cfg(all(test, windows))]
+            #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
             assert!(
                 !guarded_fixture,
                 "guarded Core fixture attempted to start installed VAICOM"
@@ -1385,7 +1397,7 @@ impl CoreRuntime {
         let dcs_lua_command_rx = match config.vaicom_mode {
             false => command_rx,
             // The per-instance token directory marks guarded Integration tests.
-            #[cfg(all(test, windows))]
+            #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
             true if guarded_fixture => {
                 start_fixture_vaicom(command_rx, shutdown_rx.resubscribe(), &mut handles)
             }

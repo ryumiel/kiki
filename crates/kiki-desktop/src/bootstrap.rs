@@ -80,6 +80,11 @@ impl BootstrapState {
         })
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn pairing_context(&self) -> Option<&Path> {
+        self.fixed.then_some(self.path.as_path())
+    }
+
     #[cfg(test)]
     fn error(path: PathBuf, message: String) -> Self {
         Self {

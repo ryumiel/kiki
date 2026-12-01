@@ -308,12 +308,28 @@ enum StartupConfiguration {
     Supplied(NetworkConfig),
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     GuardedIntegration,
+    #[cfg(all(windows, feature = "desktop-lifecycle-test"))]
+    DesktopLifecycleFixture,
 }
 
-#[cfg(all(test, windows))]
 impl StartupConfiguration {
+    fn isolated_desktop(&self) -> bool {
+        #[cfg(all(windows, feature = "desktop-lifecycle-test"))]
+        {
+            matches!(self, Self::DesktopLifecycleFixture)
+        }
+        #[cfg(not(all(windows, feature = "desktop-lifecycle-test")))]
+        {
+            false
+        }
+    }
+
+    #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
     fn fixture_ipc_token_dir(&self, owner: &ConfigurationOwner) -> Option<std::path::PathBuf> {
-        matches!(self, Self::GuardedIntegration).then(|| owner.fixture_ipc_token_dir())
+        let isolated = self.isolated_desktop();
+        #[cfg(test)]
+        let isolated = isolated || matches!(self, Self::GuardedIntegration);
+        isolated.then(|| owner.fixture_ipc_token_dir())
     }
 }
 
@@ -555,12 +571,13 @@ impl DesktopApplication {
         settings: Arc<settings_session::SettingsSessionOwner>,
         sink: Arc<dyn UxEventSink>,
         bus: Arc<dyn RuntimeEventBus>,
+        startup: StartupConfiguration,
         #[cfg(all(windows, feature = "audio-hardware"))] direct_inputs: Option<DirectInputs>,
     ) -> Self {
         Self(
             Application::start(
                 configuration,
-                StartupConfiguration::GuardedIntegration,
+                startup,
                 Some(DesktopAdapters {
                     sink,
                     bus,
@@ -776,7 +793,9 @@ async fn acquire(
     async fn bind(
         network: &NetworkConfig,
         admission: HeadlessAdmission,
-        #[cfg(all(test, windows))] fixture_ipc_token_dir: Option<std::path::PathBuf>,
+        isolated_desktop: bool,
+        #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
+        fixture_ipc_token_dir: Option<std::path::PathBuf>,
     ) -> Result<CriticalListeners, HeadlessStartupError> {
         let listener = |port| TcpListener::bind((network.bind_host.as_str(), port));
         let control =
@@ -802,31 +821,42 @@ async fn acquire(
             control,
             http,
             admission,
+            isolated_desktop,
             #[cfg(test)]
             isolate_external_adapters: false,
-            #[cfg(all(test, windows))]
+            #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
             fixture_ipc_token_dir,
         })
     }
 
+    let isolated_desktop = startup.isolated_desktop();
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    let integration = matches!(startup, StartupConfiguration::GuardedIntegration);
+    let integration = !matches!(&startup, StartupConfiguration::Supplied(_));
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     let integration = false;
 
-    #[cfg(all(test, windows))]
+    #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
     let fixture_ipc_token_dir = startup.fixture_ipc_token_dir(&configuration);
 
-    let (network, model_input) = match startup {
+    let (mut network, model_input) = match startup {
         StartupConfiguration::Supplied(network) => (network, None),
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        StartupConfiguration::GuardedIntegration => {
+        _ => {
             let owner = configuration.clone();
             match tokio::task::spawn_blocking(move || integration::validate_resources(&owner))
                 .await
                 .unwrap_or(Err(HeadlessStartupError::Worker))
             {
-                Ok((network, model)) => (network, Some(model)),
+                Ok((mut network, model)) => {
+                    if isolated_desktop {
+                        // Let the actual Core listeners own their loopback ports from bind onward.
+                        network.bind_host = "127.0.0.1".into();
+                        network.ws_port = 0;
+                        network.http_port = 0;
+                        network.audio_ws_port = 0;
+                    }
+                    (network, Some(model))
+                }
                 Err(error) => {
                     return Acquired {
                         resources: HeadlessResources::default(),
@@ -841,6 +871,10 @@ async fn acquire(
     #[cfg(all(windows, feature = "audio-hardware"))]
     let desktop = if let Some(mut adapters) = desktop {
         if let Some(inputs) = adapters.direct_inputs.take() {
+            assert!(
+                !isolated_desktop,
+                "isolated desktop selected a voice connector"
+            );
             let mut retiring = admission.clone();
             adapters.direct_inputs = tokio::select! {
                 biased;
@@ -863,7 +897,8 @@ async fn acquire(
     let listeners = match bind(
         &network,
         admission,
-        #[cfg(all(test, windows))]
+        isolated_desktop,
+        #[cfg(all(windows, any(test, feature = "desktop-lifecycle-test")))]
         fixture_ipc_token_dir,
     )
     .await
@@ -878,6 +913,18 @@ async fn acquire(
             }
         }
     };
+    if isolated_desktop {
+        network.ws_port = listeners
+            .control
+            .local_addr()
+            .expect("bound loopback Core")
+            .port();
+        network.http_port = listeners
+            .http
+            .local_addr()
+            .expect("bound loopback HTTP")
+            .port();
+    }
     let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         let mut resources = HeadlessResources::default();
@@ -1054,6 +1101,7 @@ mod tests {
                         control,
                         http,
                         admission,
+                        isolated_desktop: false,
                         isolate_external_adapters: true,
                         #[cfg(windows)]
                         fixture_ipc_token_dir: None,

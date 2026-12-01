@@ -8,6 +8,7 @@ import { useSettingsSession } from "../../core/useSettingsSession";
 import { useUiStore } from "../../stores/uiStore";
 import { DeploymentSettings } from "../DeploymentSettings";
 import { ConversationPromptSettings } from "../settings/ConversationPromptSettings";
+import { HostRioPairing } from "../settings/HostRioPairing";
 import { IntegrationSettingsHost } from "../settings/SettingsModule";
 import { useSettingsNavigation } from "../settings/SettingsNavigation";
 
@@ -74,13 +75,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
       {view?.error && <p role="status">{view.error}</p>}
       {(!settings || settings.section === "Services & startup") && (
-        <button
-          type="button"
-          disabled={restarting}
-          onClick={() => void restartRuntime()}
-        >
-          Restart runtime
-        </button>
+        <>
+          {/^(Win|Mac)/.test(navigator.platform) && (
+            <HostRioPairing active={active} />
+          )}
+          <button
+            type="button"
+            disabled={restarting}
+            onClick={() => void restartRuntime()}
+          >
+            Restart runtime
+          </button>
+        </>
       )}
       {restartResult && <p role="status">{restartResult}</p>}
     </div>

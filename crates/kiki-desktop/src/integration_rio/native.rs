@@ -36,13 +36,18 @@ use windows::{
     },
 };
 
-pub(super) struct Connection {
-    pub(super) stream: BufReader<NamedPipeClient>,
+pub(crate) struct Connection {
+    pub(crate) stream: BufReader<NamedPipeClient>,
     pub(super) process: ObservedProcess,
 }
 
 impl Connection {
-    pub(super) fn open() -> io::Result<Self> {
+    pub(crate) fn open() -> io::Result<Self> {
+        #[cfg(test)]
+        assert!(
+            !super::super::tests::native_integration_fixture(),
+            "isolated desktop attempted to contact installed Rio"
+        );
         let user = Account::read(unsafe { GetCurrentProcess() })?;
         let name = format!(r"\\.\pipe\KikiRioLifecycle-{}", user.text()?);
         // Match Rio's narrow access: in particular, omit FILE_CREATE_PIPE_INSTANCE,
