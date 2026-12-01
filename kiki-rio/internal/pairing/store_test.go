@@ -1,7 +1,9 @@
 package pairing
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/gob"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -205,7 +207,7 @@ func runFixtureStep(t *testing.T, file *fixtureDB, backend *boltBackend, s **sto
 		}
 		return (*s).redeem(sequences[step.Code], proof, step.Installation, fixtureInstallation(step.Installation))
 	case "revoke":
-		return (*s).revoke(step.Installation)
+		return (*s).revoke(step.Installation, (*s).state.Installations[step.Installation].Generation)
 	case "restart":
 		*backend = file.reopen(t)
 		assertStoredSnapshot(t, *backend, (*s).state)
@@ -235,7 +237,12 @@ func assertFixtureState(t *testing.T, state snapshot, now time.Time, step fixtur
 		t.Fatal("wrong installation set")
 	}
 	for _, id := range step.Installations {
-		if state.Installations[id] != fixtureInstallation(id) {
+		record := state.Installations[id]
+		if record.Generation == 0 {
+			t.Fatal("new installation has no enrollment generation")
+		}
+		record.Generation = 0
+		if record != fixtureInstallation(id) {
 			t.Fatal("wrong installation metadata or verifier")
 		}
 	}
@@ -272,10 +279,83 @@ func TestConcurrentRedemption(t *testing.T) {
 	}
 	requireError(t, first.err, nil)
 	requireError(t, second.err, errRejected)
-	if s.state.Active != nil || len(s.state.Installations) != 1 || s.state.Installations[first.id] != fixtureInstallation(first.id) {
+	expected := fixtureInstallation(first.id)
+	expected.Generation = sequence
+	if s.state.Active != nil || len(s.state.Installations) != 1 || s.state.Installations[first.id] != expected {
 		t.Fatal("the concurrent winner must be the sole stored installation")
 	}
 	assertStoredSnapshot(t, file.reopen(t), s.state)
+}
+
+func TestOldRevocationCannotRemoveReplacementEnrollment(t *testing.T) {
+	file := newFixtureDB(t)
+	s := openFixtureStore(t, boltBackend{file.db}, time.Now)
+	const id = "same installation"
+	code := fixtureVerifier("code")
+	record := fixtureInstallation(id)
+
+	first, err := s.issue(code)
+	requireError(t, err, nil)
+	requireError(t, s.redeem(first, code, id, record), nil)
+	requireError(t, s.revoke(id, first), nil)
+
+	second, err := s.issue(code)
+	requireError(t, err, nil)
+	requireError(t, s.redeem(second, code, id, record), nil)
+	s = openFixtureStore(t, file.reopen(t), time.Now)
+
+	requireError(t, s.revoke(id, 0), errRejected)
+	requireError(t, s.revoke(id, first), errRejected)
+	if current := s.state.Installations[id]; current.Generation != second || current.Verifier != record.Verifier {
+		t.Fatal("the replacement enrollment was changed by an older revocation")
+	}
+	requireError(t, s.revoke(id, second), nil)
+}
+
+func TestLegacySnapshotAndDeviceAssociationPersistTogether(t *testing.T) {
+	file := newFixtureDB(t)
+	type legacyInstallation struct {
+		DeviceName string
+		AppName    string
+		Verifier   verifier
+	}
+	legacy := struct {
+		Sequence      uint64
+		Installations map[string]legacyInstallation
+	}{
+		Sequence: 4,
+		Installations: map[string]legacyInstallation{
+			"legacy": {"Shared computer", "Legacy app", fixtureVerifier("legacy")},
+		},
+	}
+	var encoded bytes.Buffer
+	requireError(t, gob.NewEncoder(&encoded).Encode(legacy), nil)
+	requireError(t, file.db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(snapshotBucket)).Put([]byte(snapshotKey), encoded.Bytes())
+	}), nil)
+	s := openFixtureStore(t, boltBackend{file.db}, time.Now)
+	device := routingDeviceID{Value: [16]byte{42}, Present: true}
+	for _, id := range []string{"frontend", "integration"} {
+		code := fixtureVerifier(id + " code")
+		sequence, err := s.issue(code)
+		requireError(t, err, nil)
+		record := fixtureInstallation(id)
+		record.RoutingDevice = device
+		requireError(t, s.redeem(sequence, code, id, record), nil)
+	}
+	s = openFixtureStore(t, file.reopen(t), time.Now)
+	if old := s.state.Installations["legacy"]; old.Generation != 0 || old.RoutingDevice.Present {
+		t.Fatal("loading or updating a legacy snapshot assigned an identity to its existing enrollment")
+	}
+	frontend, integration := s.state.Installations["frontend"], s.state.Installations["integration"]
+	if frontend.RoutingDevice != device || integration.RoutingDevice != device ||
+		frontend.Generation == integration.Generation || frontend.Verifier == integration.Verifier {
+		t.Fatal("shared routing identity did not preserve distinct enrollments")
+	}
+	requireError(t, s.revoke("frontend", frontend.Generation), nil)
+	if s.state.Installations["integration"] != integration {
+		t.Fatal("revoking one installation changed another on the same device")
+	}
 }
 
 func TestStaleChallengeAndCommitDeadline(t *testing.T) {
@@ -329,7 +409,7 @@ func TestUncertainCommitReopen(t *testing.T) {
 			requireError(t, s.redeem(sequence, proof, "one", fixtureInstallation("one")), errCommitUnknown)
 			candidate := *s.pending
 			requireError(t, s.redeem(sequence, proof, "other", fixtureInstallation("other")), errCommitUnknown)
-			requireError(t, s.revoke("existing"), errCommitUnknown)
+			requireError(t, s.revoke("existing", existing), errCommitUnknown)
 			_, err = s.issue(fixtureVerifier("blocked replacement"))
 			requireError(t, err, errCommitUnknown)
 

@@ -33,6 +33,15 @@ type installation struct {
 	DeviceName string
 	AppName    string
 	Verifier   verifier
+	// Older snapshots decode with generation zero.
+	Generation    uint64
+	RoutingDevice routingDeviceID
+}
+
+// A missing value never establishes that two installations are local.
+type routingDeviceID struct {
+	Value   [16]byte
+	Present bool
 }
 
 type snapshot struct {
@@ -48,16 +57,26 @@ func (s snapshot) valid() bool {
 	if s.Active != nil && (uint64(len(s.Installations)) == s.Sequence || s.Active.ExpiresAt.IsZero() || s.Active.Verifier == (verifier{})) {
 		return false
 	}
+	generations := make(map[uint64]struct{}, len(s.Installations))
 	for id, record := range s.Installations {
-		if !validInstallation(id, record) {
+		if !validInstallation(id, record) || record.Generation > s.Sequence ||
+			(record.Generation == 0 && record.RoutingDevice.Present) {
 			return false
+		}
+		if record.Generation != 0 {
+			if _, exists := generations[record.Generation]; exists ||
+				(s.Active != nil && record.Generation == s.Sequence) {
+				return false
+			}
+			generations[record.Generation] = struct{}{}
 		}
 	}
 	return true
 }
 
 func validInstallation(id string, record installation) bool {
-	return id != "" && record.DeviceName != "" && record.AppName != "" && record.Verifier != (verifier{})
+	return id != "" && record.DeviceName != "" && record.AppName != "" && record.Verifier != (verifier{}) &&
+		(record.RoutingDevice.Present || record.RoutingDevice.Value == [16]byte{})
 }
 
 func (s snapshot) equal(other snapshot) bool {
@@ -135,6 +154,7 @@ func (s *store) redeem(sequence uint64, proof verifier, id string, record instal
 	}
 	next := s.state
 	next.Installations = maps.Clone(s.state.Installations)
+	record.Generation = sequence
 	next.Installations[id] = record
 	next.Active = nil
 	return s.commit(next, func() error {
@@ -145,13 +165,13 @@ func (s *store) redeem(sequence uint64, proof verifier, id string, record instal
 	})
 }
 
-func (s *store) revoke(id string) error {
+func (s *store) revoke(id string, generation uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.pending != nil {
 		return errCommitUnknown
 	}
-	if _, exists := s.state.Installations[id]; !exists {
+	if record, exists := s.state.Installations[id]; !exists || record.Generation != generation {
 		return errRejected
 	}
 	next := s.state

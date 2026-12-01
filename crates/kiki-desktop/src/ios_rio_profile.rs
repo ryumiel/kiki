@@ -3,6 +3,8 @@ use crate::protected_rio::{
     self, account, AuthenticatedStream, Invitation, PairingError, SavedPairings,
     INSTALLATION_MARKER,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use sha2::{Digest, Sha256};
 use std::{
     ffi::{c_char, c_void, CString},
     fs,
@@ -61,6 +63,32 @@ fn save(account: &[u8; 22], profile: &SavedPairings, replace: bool) -> Result<()
     }
 }
 
+fn load_or_create_device_id(installation: &[u8; 22]) -> Result<[u8; 16], PairingError> {
+    let mut key = Sha256::new();
+    key.update(b"kiki-ios-routing-device-v1");
+    key.update(installation);
+    // Pairing profile accounts use only base64url characters.
+    let mut account = [b'.'; 22];
+    account[1..].copy_from_slice(&URL_SAFE_NO_PAD.encode(&key.finalize()[..16]).as_bytes()[..21]);
+    let read = || {
+        let mut id = [0; 16];
+        // SAFETY: the Keychain helper borrows the live buffers during the call.
+        match unsafe { kiki_rio_keychain_read(account.as_ptr(), id.as_mut_ptr(), id.len()) } {
+            0 => Ok(None),
+            16 => Ok(Some(id)),
+            _ => Err(PairingError::Storage),
+        }
+    };
+    if let Some(id) = read()? {
+        return Ok(id);
+    }
+    let id = protected_rio::random::<16>()?;
+    // SAFETY: the Keychain helper copies the live buffers synchronously.
+    // Adding without replacement keeps any value published by a concurrent caller.
+    unsafe { kiki_rio_keychain_write(account.as_ptr(), id.as_ptr(), id.len(), false) };
+    read()?.ok_or(PairingError::Storage)
+}
+
 fn remember_address(folder: &Path, address: SocketAddr) -> Result<(), PairingError> {
     let endpoint = folder.join(ENDPOINT);
     let staged = folder.join("rio-protected-endpoint.pending");
@@ -83,7 +111,8 @@ pub(super) fn connect(
         &saved.active
     };
     let pairing = pairing.as_ref().ok_or(PairingError::Storage)?;
-    let connected = protected_rio::reconnect(address, pairing);
+    let connected =
+        protected_rio::reconnect(address, pairing, || load_or_create_device_id(&account));
     if recovering && matches!(connected, Err(PairingError::CredentialRejected)) {
         saved.staged = None;
         save(&account, &saved, true)?;
@@ -117,11 +146,17 @@ pub(super) fn enroll(folder: &Path, address: SocketAddr, code: &str) -> Result<(
     let existing = load(&account)?;
     let mut replace = existing.is_some();
     let mut saved = existing.unwrap_or_default();
-    saved.pair_explicitly(address, &invitation, "iPhone", |profile| {
-        save(&account, profile, replace)?;
-        replace = true;
-        Ok(())
-    })?;
+    saved.pair_explicitly(
+        address,
+        &invitation,
+        "iPhone",
+        || load_or_create_device_id(&account),
+        |profile| {
+            save(&account, profile, replace)?;
+            replace = true;
+            Ok(())
+        },
+    )?;
     remember_address(folder, address)
 }
 

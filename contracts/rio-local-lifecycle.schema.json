@@ -77,8 +77,9 @@
         }
       }
     },
-    "installation-id": {
+    "enrollment-handle": {
       "type": "string",
+      "description": "Rio-issued management handle for one saved enrollment. Query pairlist for the current handle.",
       "pattern": "^[A-Za-z0-9_-]{21}[AQgw]$"
     },
     "pair-list-request": {
@@ -110,7 +111,7 @@
             "additionalProperties": false,
             "required": ["id", "device", "app"],
             "properties": {
-              "id": { "$ref": "#/$defs/installation-id" },
+              "id": { "$ref": "#/$defs/enrollment-handle" },
               "device": { "type": "string", "minLength": 1, "maxLength": 128 },
               "app": { "type": "string", "minLength": 1, "maxLength": 128 }
             }
@@ -126,7 +127,7 @@
         "type": { "const": "pairrevoke" },
         "version": { "const": 1 },
         "instance": { "$ref": "#/$defs/instance" },
-        "id": { "$ref": "#/$defs/installation-id" }
+        "id": { "$ref": "#/$defs/enrollment-handle" }
       }
     },
     "pair-revoke-reply": {
@@ -137,7 +138,7 @@
         "type": { "const": "pairrevoke" },
         "version": { "const": 1 },
         "instance": { "$ref": "#/$defs/instance" },
-        "id": { "$ref": "#/$defs/installation-id" },
+        "id": { "$ref": "#/$defs/enrollment-handle" },
         "result": { "enum": ["revoked", "not-found", "unavailable"] }
       }
     },

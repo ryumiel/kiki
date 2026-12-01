@@ -66,6 +66,87 @@ static bool safe_metadata(const char *path, uid_t uid, bool leaf) {
     return safe;
 }
 
+static bool safe_device_parents(char *path, uid_t uid) {
+    for (char *part = path + 1, *slash = strchr(part, '/'); slash; slash = strchr(part, '/')) {
+        size_t count = (size_t)(slash - part);
+        if (!count || (count == 1 && part[0] == '.')
+            || (count == 2 && memcmp(part, "..", 2) == 0)) {
+            return false;
+        }
+        *slash = '\0';
+        bool safe = safe_metadata(path, uid, false);
+        *slash = '/';
+        if (!safe) {
+            return false;
+        }
+        part = slash + 1;
+    }
+    return true;
+}
+
+int kiki_desktop_sync_device_directory(const char *path) {
+    int directory = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (directory < 0) {
+        return -1;
+    }
+    int result;
+    do {
+        result = fsync(directory);
+    } while (result < 0 && errno == EINTR);
+    int saved = errno;
+    (void)close(directory);
+    errno = saved;
+    return result;
+}
+
+static bool create_device_subdir(char *path, size_t cap, size_t *used,
+                                const char *name, uid_t uid) {
+    size_t end = *used;
+    int appended = snprintf(path + end, cap - end, "/%s", name);
+    if (appended < 0 || (size_t)appended >= cap - end
+        || (mkdir(path, 0700) != 0 && errno != EEXIST)
+        || !safe_metadata(path, uid, false)) {
+        return false;
+    }
+    path[end] = '\0';
+    bool synced = kiki_desktop_sync_device_directory(path) == 0;
+    path[end] = '/';
+    *used += (size_t)appended;
+    return synced;
+}
+
+bool kiki_desktop_device_directory(char *path, size_t cap) {
+    uid_t uid = geteuid();
+    struct passwd account, *found = NULL;
+    char buffer[16384];
+    if (getpwuid_r(uid, &account, buffer, sizeof(buffer), &found) != 0
+        || !found || account.pw_uid != uid || !account.pw_dir
+        || account.pw_dir[0] != '/' || account.pw_dir[1] == '\0') {
+        return false;
+    }
+    int size = snprintf(path, cap, "%s/Library", account.pw_dir);
+    if (size < 0 || (size_t)size >= cap || !safe_device_parents(path, uid)
+        || !safe_metadata(path, uid, false)) {
+        return false;
+    }
+    size_t used = (size_t)size;
+    if (!create_device_subdir(path, cap, &used, "Application Support", uid)
+        || !create_device_subdir(path, cap, &used, "Kiki", uid)
+        || !create_device_subdir(path, cap, &used, "DeviceIdentity", uid)) {
+        return false;
+    }
+    struct stat info;
+    return lstat(path, &info) == 0 && info.st_uid == uid && (info.st_mode & 0077) == 0;
+}
+
+int kiki_desktop_publish_device_id(const char *from, const char *to) {
+    return renameatx_np(AT_FDCWD, from, AT_FDCWD, to, RENAME_EXCL);
+}
+
+int kiki_desktop_open_device_id(const char *path) {
+    return open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+}
+
 static bool login_keychain_path(char path[PATH_MAX]) {
     uid_t uid = geteuid();
     struct passwd account, *found = NULL;

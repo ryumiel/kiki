@@ -18,7 +18,7 @@ for its offline verification scope.
 ## Protected entry
 
 The opt-in protected General service accepts TLS 1.3 with ALPN
-`kiki-rio-pair/1`. Provider access begins on an explicit v3 Start after pairing
+`kiki-rio-pair/2`. Provider access begins on an explicit v3 Start after pairing
 and reconnect have admitted the client.
 Every connection performs a full handshake and proves possession of the pinned
 host key. The client checks the SHA-256 hash of the certificate's DER
@@ -36,10 +36,22 @@ records the installation in one write.
 After TLS, exchange one UTF-8 JSON object per LF-terminated frame, up to 4,096
 bytes including LF. Use unique lowercase keys and the
 [protected pairing schema](../../contracts/rio-protected-pairing.schema.json).
-Installation IDs, credentials and code secrets use unpadded base64url.
+Installation IDs, credentials and code secrets use unpadded base64url. In
+pairing version 2, enrollment and reconnect supply `deviceid`, a canonical
+unpadded base64url encoding of the client's 16-byte routing device identity.
+Rio records it with the successful enrollment. A reconnect must present the
+recorded value.
 Rio closes an enrollment stream after its result. A successful reconnect
 continues on the same TLS stream with the regular v3 `hello`. A rejected or
 unavailable reconnect ends the stream.
+
+When a saved credential is valid and its enrollment predates device IDs, a
+version 2 reconnect gets `reenrollment_required`. Update old clients and use
+one fresh code per affected installation. The explicit re-enrollment preserves
+local settings and prompts. A compatible new client speaking to an older Rio
+uses the original version 1 frame when selected by TLS. Current Rio uses the
+existing `rejected` reply for version 1. A failed pairing exchange ends the
+attempt.
 The [Rio run guide](../../kiki-rio/README.md#protected-deterministic-rio)
 describes private profile storage and recovery.
 
@@ -65,8 +77,10 @@ See the [packaged Frontend workflow](../../desktop/README.md#run-general-rio).
 
 ## Protected shared conversation
 
-A protected client can offer ALPN `kiki-rio-pair/1+conversation/1` alongside
-`kiki-rio-pair/1`. Rio prefers the shared identifier when both peers offer it.
+A protected client can offer ALPN `kiki-rio-pair/2+conversation/1` alongside
+`kiki-rio-pair/2` and the corresponding version 1 identifiers for older hosts.
+Rio prefers the newest mutually supported pairing version and the shared
+identifier within that version.
 The selected identifier determines the voice protocol after the same pinned TLS
 and installation reconnect exchange. A peer that supports only the original
 identifier uses the existing single voice attachment protocol.

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -99,6 +100,9 @@ func connectConversationFixture(t *testing.T, ctx context.Context, ingress *prot
 	if err != nil {
 		return protectedConversationPeer{}, "", err
 	}
+	if !deviceAware(conn.ConnectionState().NegotiatedProtocol) {
+		req.DeviceID = nil
+	}
 	reader, err := exchange(ctx, conn, req, ErrCredentialRejected)
 	if err != nil {
 		conn.Close()
@@ -184,8 +188,8 @@ func TestProtectedSharedConversationIngressAndRevocation(t *testing.T) {
 	})
 	connect := func(ingress *protectedListener, credential request) protectedConversationPeer {
 		t.Helper()
-		p, protocol, err := connectConversationFixture(t, ctx, ingress, pin, credential, conversationProtocol, pairProtocol)
-		if err != nil || protocol != conversationProtocol {
+		p, protocol, err := connectConversationFixture(t, ctx, ingress, pin, credential, deviceConversationProtocol, devicePairProtocol)
+		if err != nil || protocol != deviceConversationProtocol {
 			t.Fatalf("unexpected protected connect: %s, %v", protocol, err)
 		}
 		p.hello()
@@ -216,13 +220,13 @@ func TestProtectedSharedConversationIngressAndRevocation(t *testing.T) {
 	rejoined.read("conversation_ready")
 	<-observerAdmissions
 
-	retired, err := host.Revoke(localCredential.ID)
+	retired, err := host.Revoke(host.revocationHandle(localCredential.ID, host.store.state.Installations[localCredential.ID].Generation))
 	if err != nil {
 		t.Fatal(err)
 	}
 	expectRetiredConversationPeer(t, local, retired)
 	rejoined.heartbeat()
-	if _, _, err := connectConversationFixture(t, ctx, listeners.local, pin, localCredential, conversationProtocol, pairProtocol); !errors.Is(err, ErrCredentialRejected) {
+	if _, _, err := connectConversationFixture(t, ctx, listeners.local, pin, localCredential, deviceConversationProtocol, devicePairProtocol); !errors.Is(err, ErrCredentialRejected) {
 		t.Fatalf("revoked installation reconnected: %v", err)
 	}
 	stop()
@@ -235,14 +239,99 @@ func TestProtectedSharedConversationIngressAndRevocation(t *testing.T) {
 	p.read("conversation_ready")
 }
 
-func TestProtectedConversationALPNUpgradeDirections(t *testing.T) {
+func TestRevokingNonAdmittingLegacyEnrollmentPreservesItsReplacement(t *testing.T) {
+	host, _, _ := managementFixture(t)
+	cert, pin, err := hostCertificate(make([]byte, ed25519.SeedSize))
+	requireError(t, err, nil)
+	host.tls, host.pin = hostTLSConfig(cert), pin
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	const label = "Legacy migration fixture"
+	old := clientRecord{Installation: [16]byte{7}, Credential: [32]byte{8}}
+	device := base64url.EncodeToString(make([]byte, 16))
+	oldRequest := old.request("reconnect")
+	oldRequest.DeviceID = &device
+	code := fixtureVerifier("legacy invitation")
+	sequence, err := host.store.issue(code)
+	requireError(t, err, nil)
+	requireError(t, host.store.redeem(sequence, code, oldRequest.ID, installation{
+		DeviceName: label, AppName: label, Verifier: proof("installation", old.Credential[:]),
+	}), nil)
+	listeners, _ := serveConversationFixture(t, ctx, host, voice.Lifecycle{})
+	list := func() []string {
+		t.Helper()
+		records, err := host.Installations()
+		requireError(t, err, nil)
+		var handles []string
+		for _, record := range records {
+			if record.Device == label && record.App == label {
+				handles = append(handles, record.ID)
+			}
+		}
+		return handles
+	}
+	legacyHandles := list()
+	if len(legacyHandles) != 1 {
+		t.Fatal("legacy enrollment is missing from the management list")
+	}
+	legacyHandle := legacyHandles[0]
+	_, _, err = connectConversationFixture(t, ctx, listeners.local, pin, oldRequest, deviceConversationProtocol)
+	requireError(t, err, ErrReenrollmentRequired)
+
+	freshCode, err := host.IssueCode()
+	requireError(t, err, nil)
+	invite, err := decodeCode(freshCode)
+	requireError(t, err, nil)
+	fresh := clientRecord{Installation: [16]byte{9}, Credential: [32]byte{10}}
+	enroll := fresh.request("enroll")
+	enroll.Sequence = strconv.FormatUint(invite.sequence, 10)
+	enroll.Secret = base64url.EncodeToString(invite.secret[:])
+	enroll.Device, enroll.App, enroll.DeviceID = label, label, &device
+	_, _, err = connectConversationFixture(t, ctx, listeners.local, pin, enroll, devicePairProtocol)
+	requireError(t, err, nil)
+	freshRequest := fresh.request("reconnect")
+	freshRequest.DeviceID = &device
+	connectFresh := func() protectedConversationPeer {
+		t.Helper()
+		p, _, err := connectConversationFixture(t, ctx, listeners.local, pin, freshRequest, deviceConversationProtocol)
+		requireError(t, err, nil)
+		p.hello()
+		p.read("conversation_snapshot")
+		p.read("conversation_ready")
+		return p
+	}
+	live := connectFresh()
+	if handles := list(); len(handles) != 2 {
+		t.Fatal("re-enrollment did not preserve the independently managed legacy row")
+	}
+
+	retired, err := host.Revoke(legacyHandle)
+	requireError(t, err, nil)
+	if len(retired) != 0 {
+		t.Fatal("revoking a non-admitting enrollment retired an attachment")
+	}
+	if handles := list(); len(handles) != 1 || handles[0] == legacyHandle {
+		t.Fatal("revocation did not remove only the legacy row")
+	}
+	live.heartbeat()
+	connectFresh().heartbeat()
+	_, _, err = connectConversationFixture(t, ctx, listeners.local, pin, oldRequest, deviceConversationProtocol)
+	requireError(t, err, ErrCredentialRejected)
+	_, err = host.Revoke(legacyHandle)
+	requireError(t, err, ErrInstallationNotFound)
+	live.heartbeat()
+}
+
+func TestProtectedConversationALPNPrefersDeviceAwareModes(t *testing.T) {
 	for _, trial := range []struct {
 		name           string
-		legacyServer   bool
 		clientProtocol []string
+		want           string
 	}{
-		{name: "legacy client with shared server"},
-		{name: "shared client with legacy server", legacyServer: true, clientProtocol: []string{conversationProtocol, pairProtocol}},
+		{name: "legacy only", clientProtocol: []string{conversationProtocol, pairProtocol}},
+		{name: "device pairing", clientProtocol: []string{conversationProtocol, devicePairProtocol}, want: devicePairProtocol},
+		{name: "device shared", clientProtocol: []string{pairProtocol, devicePairProtocol, deviceConversationProtocol}, want: deviceConversationProtocol},
 	} {
 		t.Run(trial.name, func(t *testing.T) {
 			host, client, _ := managementFixture(t)
@@ -251,17 +340,22 @@ func TestProtectedConversationALPNUpgradeDirections(t *testing.T) {
 				t.Fatal(err)
 			}
 			host.tls = hostTLSConfig(cert)
-			if trial.legacyServer {
-				host.tls.NextProtos = []string{pairProtocol}
-			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			listeners, _ := serveConversationFixture(t, ctx, host, voice.Lifecycle{})
 			p, protocol, err := connectConversationFixture(t, ctx, listeners.local, pin, client, trial.clientProtocol...)
-			if err != nil || protocol != pairProtocol {
-				t.Fatalf("legacy pairing failed: %s, %v", protocol, err)
+			if trial.want == "" {
+				requireError(t, err, ErrCredentialRejected)
+				return
+			}
+			if err != nil || protocol != trial.want {
+				t.Fatalf("unexpected pairing protocol: %s, %v", protocol, err)
 			}
 			p.hello()
+			if protocol == deviceConversationProtocol {
+				p.read("conversation_snapshot")
+				p.read("conversation_ready")
+			}
 			p.heartbeat()
 		})
 	}

@@ -110,8 +110,12 @@ For [protected iPhone v3](../../../docs/ipc/remote-client.md#iphone-v3-on-a-pair
 the [iOS profile](ios_rio_profile.rs) owns staged and active pairing state. Its
 [native bridge](../ios/ProtectedRio.swift) receives the one-time code and keeps
 credentials in the non-synchronizing, device-bound Keychain. An app-container
-installation ID scopes the Keychain item. A fresh installation creates its own
-ID and an app update reuses the existing ID. The [connector](protected_rio.rs)
+installation ID scopes the distinct credential and routing identity items.
+A fresh installation creates its own ID and an app update reuses the existing
+ID. On desktop, [device identity](device_identity.rs) shares the routing ID
+under the OS account's non-roaming application data while
+[pairing profiles](desktop_rio_profile.rs) keep the credentials per installation.
+The [connector](protected_rio.rs)
 hands the same authenticated TLS stream to the common v3 worker. The WebView
 passes the host address and presents explicit pairing and audio actions.
 
