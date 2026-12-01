@@ -2523,10 +2523,12 @@ impl Worker {
         } else if pending.kind == "media_ready" {
             self.readiness_request = None;
             let accepted = result == "ok" && pending.requested_ready == Some(true);
-            self.shared_media_admitted |= self.shared_stream && accepted;
             self.ready_sent = accepted && self.media.as_ref().is_some_and(DeviceMedia::is_ready);
-            if result != "ok" {
+            if result != "ok" || (accepted && !self.ready_sent) {
                 self.discard_unadmitted_shared_media();
+            }
+            self.shared_media_admitted |= self.shared_stream && accepted;
+            if result != "ok" {
                 update_snapshot(&self.snapshot, |s| {
                     s.recovery = "Rio rejected media readiness".into()
                 });
@@ -4425,18 +4427,25 @@ mod managed_windows_tests {
     #[test]
     fn shared_admission_revokes_readiness_if_the_prepared_device_retired() {
         let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
-        let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
-        finish_active_shared_recovery(&mut worker);
-        let id = issue_shared_readiness(&mut worker);
-        assert!(worker.discard_unadmitted_shared_media());
-        accept_shared_readiness(&mut worker, id);
-        worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
-        assert!(worker.snapshot.lock().authorized);
-        assert!(worker.shared_media_admitted && !worker.ready_sent);
-        assert!(worker.operation.is_none());
-        assert!(!worker.discard_unadmitted_shared_media());
-        let revoke = worker.readiness_request.unwrap();
-        assert_eq!(worker.pending[&revoke].requested_ready, Some(false));
+        for retired_handle_still_installed in [false, true] {
+            let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+            finish_active_shared_recovery(&mut worker);
+            let id = issue_shared_readiness(&mut worker);
+            if retired_handle_still_installed {
+                worker.media.as_mut().unwrap().test_retire_prepared_device();
+            } else {
+                assert!(worker.discard_unadmitted_shared_media());
+            }
+            accept_shared_readiness(&mut worker, id);
+            worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
+            assert!(worker.snapshot.lock().authorized);
+            assert!(worker.shared_media_admitted && !worker.ready_sent);
+            assert!(worker.media.is_none());
+            assert!(worker.operation.is_none());
+            assert!(!worker.discard_unadmitted_shared_media());
+            let revoke = worker.readiness_request.unwrap();
+            assert_eq!(worker.pending[&revoke].requested_ready, Some(false));
+        }
     }
 
     #[test]

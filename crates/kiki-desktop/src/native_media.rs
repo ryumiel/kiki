@@ -1889,6 +1889,10 @@ impl DeviceMedia {
             .unwrap();
         media
     }
+    #[cfg(all(test, windows))]
+    pub(crate) fn test_retire_prepared_device(&mut self) {
+        self.policy.ready = false;
+    }
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn test_idle() -> Self {
         let mut media = Self::test_ready();
