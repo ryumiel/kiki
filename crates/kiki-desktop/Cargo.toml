@@ -94,6 +94,9 @@ async-trait = { workspace = true }
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+kiki-runtime = { path = "../kiki-runtime", features = ["desktop-lifecycle-test"] }
+
 [target.'cfg(target_os = "ios")'.dev-dependencies]
 kiki-desktop-contracts = { workspace = true, features = ["typegen"] }
 ts-rs = "10"

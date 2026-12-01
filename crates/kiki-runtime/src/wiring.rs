@@ -511,6 +511,7 @@ struct SpeechPipelineStageOutputs {
 
 #[derive(Default)]
 pub(crate) struct HeadlessResources {
+    isolated_desktop: bool,
     integration: bool,
     #[cfg(all(windows, feature = "audio-hardware"))]
     direct_inputs: Option<crate::application::DirectInputs>,
@@ -680,6 +681,7 @@ impl HeadlessResources {
                 .and_then(|desktop| desktop.direct_inputs.clone());
         }
         let admission = listeners.admission.clone();
+        self.isolated_desktop = listeners.isolated_desktop;
         self.admission = Some(admission.clone());
         self.integration = integration;
         let wiring = RuntimeWiring::build(rt, network, configuration, Some(listeners), self)?;
@@ -737,6 +739,7 @@ impl HeadlessResources {
             &mut self.services,
             &mut self.joystick,
             self.headless.then_some((admission, &mut self.ptt)),
+            !self.isolated_desktop,
         );
         if let Some(message) = wiring.startup_speech_error_for_ui() {
             log::warn!("Speech pipeline warning: {message}");
@@ -1144,7 +1147,7 @@ impl RuntimeWiring {
             .is_some_and(|inputs| inputs.selected());
         #[cfg(not(all(windows, feature = "audio-hardware")))]
         let managed_capture = true;
-        if !resources.headless && managed_capture {
+        if !resources.headless && managed_capture && !resources.isolated_desktop {
             services
                 .process_manager
                 .attach_managed_capture(&bridge_client);
@@ -1264,7 +1267,12 @@ impl RuntimeWiring {
         #[cfg(not(all(test, not(windows))))]
         let vaicom_mode = true;
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
-        let (dcs_bios_dir, dcs_install_dir) = {
+        let isolated_desktop = listeners
+            .as_ref()
+            .is_some_and(|listeners| listeners.isolated_desktop);
+        let (dcs_bios_dir, dcs_install_dir) = if isolated_desktop {
+            (None, None)
+        } else {
             let compatibility_settings;
             let settings = match settings {
                 Some(settings) => Some(settings),
@@ -2035,7 +2043,14 @@ impl RuntimeWiring {
         event_sink: Arc<dyn UxEventSink>,
         event_bus: Arc<dyn RuntimeEventBus>,
     ) {
-        self.start_services_tracked(event_sink, event_bus, &mut Vec::new(), &mut None, None);
+        self.start_services_tracked(
+            event_sink,
+            event_bus,
+            &mut Vec::new(),
+            &mut None,
+            None,
+            true,
+        );
     }
 
     fn start_launcher_ptt(
@@ -2137,6 +2152,7 @@ impl RuntimeWiring {
             crate::application::HeadlessAdmission,
             &mut Option<JoinHandle<bool>>,
         )>,
+        enable_voice: bool,
     ) {
         // 1. PTT event loop — take active_tx_tx from Option (panics if called twice)
         let active_tx_tx = self
@@ -2177,12 +2193,12 @@ impl RuntimeWiring {
                         self.shutdown_tx.subscribe(),
                     )),
             );
-        } else {
+        } else if enable_voice {
             self.start_launcher_ptt(ptt_ctx, tasks);
         }
 
         // 2. Joystick listener
-        if std::env::var("KIKI_DISABLE_JOYSTICK_LISTENER").is_err() {
+        if enable_voice && std::env::var("KIKI_DISABLE_JOYSTICK_LISTENER").is_err() {
             let joystick_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
             #[cfg(feature = "gamepad")]
             let thread = crate::ptt::start_source_listener(
@@ -2196,7 +2212,7 @@ impl RuntimeWiring {
                 joystick_stop.clone(),
             );
             *joystick = Some((joystick_stop, thread));
-        } else {
+        } else if enable_voice {
             log::info!("KIKI_DISABLE_JOYSTICK_LISTENER set — joystick listener skipped");
         }
 
@@ -2208,7 +2224,7 @@ impl RuntimeWiring {
             .is_some_and(|inputs| inputs.selected());
         #[cfg(not(all(windows, feature = "audio-hardware")))]
         let direct_selected = false;
-        if !direct_selected {
+        if enable_voice && !direct_selected {
             let bridge_connect = self.bridge_client.clone();
             spawn_service(&self.rt, tasks, async move {
                 BridgeClient::connect_in_background(&bridge_connect).await;
@@ -4511,6 +4527,7 @@ mod tests {
                 control: tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
                 http: tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
                 admission,
+                isolated_desktop: false,
                 isolate_external_adapters: true,
                 // Use the same local VAICOM fake as guarded Integration tests.
                 #[cfg(windows)]
@@ -4914,6 +4931,7 @@ mod tests {
                 control: tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
                 http: tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
                 admission,
+                isolated_desktop: false,
                 isolate_external_adapters: true,
                 #[cfg(windows)]
                 fixture_ipc_token_dir: Some(fixture.path().to_path_buf()),

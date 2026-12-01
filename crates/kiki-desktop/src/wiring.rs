@@ -106,6 +106,12 @@ pub(crate) fn start_application(
 ) -> Result<Arc<DesktopApplication>, kiki_runtime::IntegrationAdminError> {
     let sink = Arc::new(crate::ux_events::TauriEventSink(app.clone()));
     let bus = Arc::new(TauriEventBus(app.clone()));
+    #[cfg(all(test, windows))]
+    if super::tests::native_integration_fixture() {
+        let application = host.start_lifecycle_fixture(sink, bus)?;
+        super::tests::native_child_stage("isolated-integration-start");
+        return Ok(application);
+    }
     #[cfg(windows)]
     return host.start_with_managed_rio(sink, bus, super::integration_rio::connect_voice);
     #[cfg(not(windows))]
