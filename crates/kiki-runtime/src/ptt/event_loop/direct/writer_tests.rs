@@ -260,7 +260,7 @@ impl WriterFixture {
         assert!(!edge.release && !edge.forced);
         assert_eq!(edge.slot, PttTxSlot::TX4);
         let press = Press {
-            control: format!("{:?}", edge.button),
+            control: edge.control(),
             edge: edge.id,
             generation: 1,
             operation: OPERATION.into(),
