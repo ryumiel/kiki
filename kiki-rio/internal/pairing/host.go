@@ -85,10 +85,14 @@ func OpenHost(profile Profile) (*Host, error) {
 		_ = db.Close()
 		return nil, ErrInvalidProfile
 	}
-	return &Host{store: s, db: db, path: path, pin: pin, tls: &tls.Config{
+	return &Host{store: s, db: db, path: path, pin: pin, tls: hostTLSConfig(cert)}, nil
+}
+
+func hostTLSConfig(cert tls.Certificate) *tls.Config {
+	return &tls.Config{
 		Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
-		NextProtos: []string{pairProtocol}, SessionTicketsDisabled: true,
-	}}, nil
+		NextProtos: []string{conversationProtocol, pairProtocol}, SessionTicketsDisabled: true,
+	}
 }
 
 func initializePairingDB(path string) error {
@@ -305,7 +309,8 @@ func (l *protectedListener) authenticate(conn net.Conn) net.Conn {
 		return nil
 	}
 	state := protected.ConnectionState()
-	if state.NegotiatedProtocol != pairProtocol || state.DidResume {
+	shared := state.NegotiatedProtocol == conversationProtocol
+	if (!shared && state.NegotiatedProtocol != pairProtocol) || state.DidResume {
 		return nil
 	}
 	reader := bufio.NewReaderSize(protected, frameLimit)
@@ -331,6 +336,7 @@ func (l *protectedListener) authenticate(conn net.Conn) net.Conn {
 		host:         l.host,
 		id:           req.ID,
 		listener:     l,
+		shared:       shared,
 	}
 	status := l.ready(func() string { return l.host.admit(req, client) })
 	if writePairFrame(client, result{Type: req.Type, Status: status}) != nil || status != "ok" || req.Type != "reconnect" {

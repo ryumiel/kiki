@@ -43,6 +43,60 @@ unavailable reconnect ends the stream.
 The [Rio run guide](../../kiki-rio/README.md#protected-deterministic-rio)
 describes private profile storage and recovery.
 
+## Protected shared conversation
+
+A protected client can offer ALPN `kiki-rio-pair/1+conversation/1` alongside
+`kiki-rio-pair/1`. Rio prefers the shared identifier when both peers offer it.
+The selected identifier determines the voice protocol after the same pinned TLS
+and installation reconnect exchange. A peer that supports only the original
+identifier uses the existing single voice attachment protocol.
+
+The [shared conversation schema](../../contracts/rio-shared-conversation-v1.schema.json)
+owns the additional frames. Both peers can advertise optional features in
+their initial hello messages. Omission is equivalent to an empty list. Unknown
+identifiers and an empty intersection still permit base conversation access.
+A feature may use its messages only when both sides advertise its identifier.
+
+A shared client receives the v3 hello reply and status, then a
+`conversation_snapshot` with the conversation ID, state, and sequence cutoff.
+Replace the local conversation view on receipt. Rio sends each retained
+`conversation_history` record in sequence order through the cutoff, then sends
+`conversation_ready` with the same ID and cutoff. A single writer sends all
+subsequent `conversation_event` frames in publication order. Sequence numbers are
+decimal strings that increase for the lifetime of the Rio process, including
+across conversation restart. A connection lost during recovery has to start
+with a fresh snapshot. A slow connection can be closed independently.
+
+Rio retains at most 4,096 history records and 8 MiB of encoded history frames,
+including each frame's newline. It removes the oldest records first without
+renumbering them. The snapshot fixes the ID, state, cutoff, retained records,
+and required boolean `history_truncated` together. The flag becomes true when
+Rio first removes a record from that conversation and returns to false when a
+new conversation starts. A recovery already in progress keeps its captured
+history and flag when later publications advance the retention window.
+
+History and live transcript or outcome records populate the display. Audio
+stays on the selected voice connection through the v3 media frames, and queued
+command effects stay with their original executor. Snapshot and history
+reception produce no playback or command request. Shared connections receive
+transcripts and outcomes through the ordered stream.
+
+Either shared participant can send `conversation_restart` with the displayed
+conversation ID. Rio fences the old voice operation, clears history and activity,
+and publishes a `restarted` event with a new ID and sequence. The `restarted` event
+replaces the conversation on all subscribed clients. Rio acknowledges the request
+after publishing the event. A request with an older ID returns `stale` with the
+current reference and causes no restart. The voice connection stays selected
+across conversation restart. Stop and process restart discard the live conversation;
+pairings follow their existing lifecycle.
+
+Only one attachment carries media. Additional shared peers can receive history
+and live state and request restart without taking that attachment. Protected
+admission, LAN disable, and installation revocation apply independently to each
+connection. See the [shared Rio spec](../specs/shared-rio-conversation.md) for
+the product acceptance and the [local lifecycle guide](rio-local-lifecycle.md)
+for host management.
+
 ## Voice stream
 
 Validate NDJSON messages by direction. Apply the profile limits to the encoded
