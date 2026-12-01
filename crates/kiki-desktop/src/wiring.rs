@@ -103,6 +103,7 @@ impl RuntimeEventBus for TauriEventBus {
 pub(crate) fn start_application(
     app: &tauri::AppHandle,
     host: &kiki_runtime::application::integration::IntegrationHost,
+    #[cfg(any(windows, target_os = "macos"))] protected_rio: Option<std::net::SocketAddr>,
 ) -> Result<Arc<DesktopApplication>, kiki_runtime::IntegrationAdminError> {
     let sink = Arc::new(crate::ux_events::TauriEventSink(app.clone()));
     let bus = Arc::new(TauriEventBus(app.clone()));
@@ -111,6 +112,11 @@ pub(crate) fn start_application(
         let application = host.start_lifecycle_fixture(sink, bus)?;
         super::tests::native_child_stage("isolated-integration-start");
         return Ok(application);
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Some(address) = protected_rio {
+        let connector = crate::integration_protected_rio::connector(app, address);
+        return host.start_with_protected_rio(sink, bus, connector);
     }
     #[cfg(windows)]
     return host.start_with_managed_rio(sink, bus, super::integration_rio::connect_voice);

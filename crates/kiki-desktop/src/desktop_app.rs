@@ -23,6 +23,8 @@ mod host_rio_pairing;
 #[cfg(windows)]
 mod integration_cli;
 mod integration_lifecycle;
+#[cfg(any(windows, target_os = "macos"))]
+mod integration_protected_rio;
 #[cfg(windows)]
 mod integration_rio;
 #[cfg(target_os = "macos")]
@@ -335,8 +337,15 @@ fn run_product(
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     #[cfg(all(test, windows))]
     let args: Vec<std::ffi::OsString> = Vec::new();
+    #[cfg(any(windows, target_os = "macos"))]
+    let protected_rio = if role == ApplicationRole::Integration {
+        integration_protected_rio::launch_target(&args)?
+    } else {
+        None
+    };
     #[cfg(windows)]
     if !args.is_empty()
+        && protected_rio.is_none()
         && !(role == ApplicationRole::Frontend && args == ["--recover-stale-activation"])
     {
         use kiki_runtime::application::identity::{run_stopped_identity_action, IdentityAction};
@@ -367,7 +376,11 @@ fn run_product(
         });
         wait.recv()?;
     }
-    let result = run_product_with_runtime(&runtime, role, args, build_context);
+    let result = run_product_with_runtime(
+        &runtime, role, args, build_context,
+        #[cfg(any(windows, target_os = "macos"))]
+        protected_rio,
+    );
     #[cfg(windows)]
     if result.is_err() {
         runtime.shutdown_background();
@@ -380,6 +393,7 @@ fn run_product_with_runtime(
     role: ApplicationRole,
     args: Vec<std::ffi::OsString>,
     build_context: BuildContext,
+    #[cfg(any(windows, target_os = "macos"))] protected_rio: Option<std::net::SocketAddr>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let frontend = if role == ApplicationRole::Frontend {
         let Some(frontend) = FrontendLifecycle::admit(runtime, &args)? else {
@@ -523,6 +537,8 @@ fn run_product_with_runtime(
                     .setup(
                         app,
                         &show,
+                        #[cfg(any(windows, target_os = "macos"))]
+                        protected_rio,
                         #[cfg(windows)]
                         &mut setup_stage,
                         #[cfg(all(test, windows))]

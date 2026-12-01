@@ -801,6 +801,31 @@ fn valid_message(direction: Direction, value: &Value, contract: &Contract) -> bo
     })
 }
 
+static SHARED_CONTRACT: std::sync::OnceLock<Result<Contract, CodecError>> =
+    std::sync::OnceLock::new();
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) struct SharedServerContract(&'static Contract);
+
+#[cfg(any(windows, target_os = "macos"))]
+impl SharedServerContract {
+    pub(crate) fn load() -> Result<Self, CodecError> {
+        SHARED_CONTRACT
+            .get_or_init(Contract::load_shared)
+            .as_ref()
+            .map(Self)
+            .map_err(|_| CodecError::Contract)
+    }
+
+    pub(crate) fn validate(&self, frame: &Value) -> Result<(), CodecError> {
+        if valid_message(Direction::Server, frame, self.0) {
+            Ok(())
+        } else {
+            Err(CodecError::Message)
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn encode(direction: Direction, message: &Value) -> Result<Vec<u8>, CodecError> {
     encode_for(direction, message, false)
@@ -823,9 +848,8 @@ pub(crate) fn encode_stream(
 ) -> Result<Vec<u8>, CodecError> {
     static V2: std::sync::OnceLock<Result<Contract, CodecError>> = std::sync::OnceLock::new();
     static V3: std::sync::OnceLock<Result<Contract, CodecError>> = std::sync::OnceLock::new();
-    static SHARED: std::sync::OnceLock<Result<Contract, CodecError>> = std::sync::OnceLock::new();
     let contract = if shared {
-        SHARED.get_or_init(Contract::load_shared)
+        SHARED_CONTRACT.get_or_init(Contract::load_shared)
     } else {
         (if v3 { &V3 } else { &V2 }).get_or_init(|| Contract::load(v3))
     }

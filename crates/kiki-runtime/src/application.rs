@@ -269,6 +269,7 @@ impl ForegroundSelection {
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 #[derive(Clone)]
 pub(crate) struct DirectInputs {
+    pub(crate) protected: Option<crate::protected_rio_transport::ProtectedRioConnector>,
     pub(crate) foreground: ForegroundSelection,
     pub endpoint: Option<std::net::SocketAddr>,
     pub(crate) managed: Option<ManagedRioConnector>,
@@ -294,7 +295,10 @@ impl DirectInputs {
     }
 
     pub(crate) fn selected(&self) -> bool {
-        self.uses_owned_foreground() || self.managed.is_some() || self.endpoint.is_some()
+        self.protected.is_some()
+            || self.uses_owned_foreground()
+            || self.managed.is_some()
+            || self.endpoint.is_some()
     }
 
     #[cfg(windows)]
@@ -317,6 +321,9 @@ impl DirectInputs {
     }
 
     async fn select_for_generation(mut self) -> Option<Self> {
+        if self.protected.is_some() {
+            return Some(self);
+        }
         if self.uses_owned_foreground() {
             self.managed = None;
             return Some(self);
@@ -1052,6 +1059,7 @@ mod tests {
             ("0.0.0.0:1234", false),
         ] {
             let inputs = DirectInputs {
+                protected: None,
                 foreground: ForegroundSelection::Existing,
                 managed: None,
                 controls: None,
@@ -1065,6 +1073,7 @@ mod tests {
     #[tokio::test]
     async fn foreground_selection_never_probes_the_external_managed_instance() {
         let inputs = DirectInputs {
+            protected: None,
             foreground: ForegroundSelection::Owned,
             endpoint: None,
             managed: Some(Arc::new(|| panic!("unexpected external managed probe"))),
@@ -1098,6 +1107,7 @@ mod tests {
             io::ErrorKind::TimedOut,
         ] {
             let inputs = DirectInputs {
+                protected: None,
                 foreground: preference,
                 endpoint: None,
                 managed: Some(Arc::new(move || {
@@ -1149,6 +1159,7 @@ mod tests {
         ] {
             let first = AtomicBool::new(true);
             let inputs = DirectInputs {
+                protected: None,
                 foreground: ForegroundSelection::Existing,
                 endpoint: None,
                 managed: Some(Arc::new(move || {
@@ -1183,6 +1194,7 @@ mod tests {
         let dials = Arc::new(AtomicUsize::new(0));
         let attempts = dials.clone();
         let inputs = DirectInputs {
+            protected: None,
             foreground: ForegroundSelection::OnManagedAbsence,
             endpoint: None,
             managed: Some(Arc::new(move || {

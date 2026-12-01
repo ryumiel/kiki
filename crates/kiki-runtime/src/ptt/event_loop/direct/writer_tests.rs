@@ -39,6 +39,149 @@ async fn rejected_managed_connection_sends_no_hello() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn protected_auth_result_survives_the_v3_handshake_deadline() {
+    let connect: ProtectedRioConnector = Arc::new(|_| {
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_secs(7)).await;
+            Err(ProtectedRioConnectError::IdentityChanged)
+        })
+    });
+    let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+    let sink = Arc::new(crate::audio::MixerHandle::new(writer));
+    let dial = dial_peer(
+        DialTarget::Protected(connect, Arc::new(DesktopAdmission::default())),
+        sink,
+        1,
+    )
+    .await;
+    assert!(dial.peer.is_none());
+    assert!(dial.protected_auth_failed);
+    assert_eq!(
+        dial.diagnostic.as_deref(),
+        Some("Protected Rio identity changed")
+    );
+}
+
+#[tokio::test]
+async fn protected_reenrollment_stops_retry_but_tls_permission_denied_does_not() {
+    for (terminal, diagnostic) in [
+        (
+            true,
+            "This Rio pairing needs a fresh code. Request a code from Rio and pair this installation again.",
+        ),
+        (false, "Protected Rio connection failed: TLS I/O permission denied"),
+    ] {
+        let connect: ProtectedRioConnector = Arc::new(move |_| {
+            Box::pin(async move {
+                Err(if terminal {
+                    ProtectedRioConnectError::ReenrollmentRequired
+                } else {
+                    ProtectedRioConnectError::Transport(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "TLS I/O permission denied",
+                    ))
+                })
+            })
+        });
+        let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+        let sink = Arc::new(crate::audio::MixerHandle::new(writer));
+        let dial = dial_peer(
+            DialTarget::Protected(connect, Arc::new(DesktopAdmission::default())),
+            sink,
+            1,
+        )
+        .await;
+        assert!(dial.peer.is_none());
+        assert_eq!(dial.protected_auth_failed, terminal);
+        assert_eq!(dial.diagnostic.as_deref(), Some(diagnostic));
+    }
+}
+
+#[tokio::test]
+async fn protected_hello_tls_permission_denied_is_retryable_after_authentication() {
+    let io_state = Arc::new(parking_lot::Mutex::new(IoState {
+        flush_error: Some(io::ErrorKind::PermissionDenied),
+        ..IoState::default()
+    }));
+    let fixture_state = io_state.clone();
+    let connect: ProtectedRioConnector = Arc::new(move |_| {
+        let socket: crate::protected_rio_transport::ProtectedRioStream = Box::new(TlsFixture {
+            state: fixture_state.clone(),
+            max_queue: usize::MAX,
+            alpn: ProtectedRioAlpn::SharedConversation,
+        });
+        Box::pin(async move { Ok(socket) })
+    });
+    let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+    let sink = Arc::new(crate::audio::MixerHandle::new(writer));
+    let dial = dial_peer(
+        DialTarget::Protected(connect, Arc::new(DesktopAdmission::default())),
+        sink,
+        1,
+    )
+    .await;
+    assert!(dial.peer.is_none());
+    let io = io_state.lock();
+    assert!(
+        io.flush_error.is_none(),
+        "hello never reached TLS submission"
+    );
+    assert!(io.submitted.is_empty());
+    assert!(io.closed);
+    assert!(
+        !dial.protected_auth_failed,
+        "a TLS submission failure must allow redial"
+    );
+}
+
+#[tokio::test]
+async fn protected_dial_discards_authentication_result_after_generation_close() {
+    for auth_succeeded in [false, true] {
+        let admission = Arc::new(DesktopAdmission::default());
+        let io_state = Arc::new(parking_lot::Mutex::new(IoState::default()));
+        let (started, waiting) = oneshot::channel();
+        let (finish, released) = oneshot::channel();
+        let barrier = parking_lot::Mutex::new(Some((started, released)));
+        let connect: ProtectedRioConnector = Arc::new({
+            let io_state = io_state.clone();
+            move |_| {
+                let (started, released) = barrier.lock().take().unwrap();
+                let io_state = io_state.clone();
+                Box::pin(async move {
+                    started.send(()).unwrap();
+                    released.await.unwrap();
+                    if !auth_succeeded {
+                        return Err(ProtectedRioConnectError::IdentityChanged);
+                    }
+                    let socket: crate::protected_rio_transport::ProtectedRioStream =
+                        Box::new(TlsFixture {
+                            state: io_state,
+                            max_queue: usize::MAX,
+                            alpn: ProtectedRioAlpn::SharedConversation,
+                        });
+                    Ok(socket)
+                })
+            }
+        });
+        let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+        let sink = Arc::new(crate::audio::MixerHandle::new(writer));
+        let (result, ()) = tokio::join!(
+            dial_peer(DialTarget::Protected(connect, admission.clone()), sink, 1),
+            async {
+                waiting.await.unwrap();
+                assert!(admission.close());
+                finish.send(()).unwrap();
+            }
+        );
+        assert!(result.peer.is_none());
+        assert!(!result.protected_auth_failed);
+        let io = io_state.lock();
+        assert!(io.submitted.is_empty());
+        assert_eq!(io.closed, auth_succeeded);
+    }
+}
+
 struct WriterFixture {
     _mixer: crate::audio::AudioMixer,
     peer: Peer,
@@ -81,13 +224,14 @@ impl WriterFixture {
         Self {
             _mixer: mixer,
             peer: Peer {
-                socket,
+                socket: PeerSocket::Tcp(socket),
                 instance: None,
                 attachment,
                 mode: "general".into(),
                 lease: None,
                 capture: None,
                 partial: None,
+                protected_write: None,
                 test_write_limit: None,
                 closed: false,
                 sink: Arc::new(crate::audio::MixerHandle::new(writer)).estimated_sink(),
@@ -295,6 +439,346 @@ async fn writer_closes_before_more_bytes_of_its_retired_partial_media() {
         .unwrap()
         .unwrap();
     assert_eq!(bytes, 0, "the retired frame must send no suffix before EOF");
+}
+
+use crate::protected_rio_transport::{ProtectedRioAlpn, ProtectedRioIo};
+use std::task::{Context, Poll};
+use tokio::io::ReadBuf;
+
+#[derive(Default)]
+struct IoState {
+    received: io::Cursor<Vec<u8>>,
+    pending: Vec<u8>,
+    submitted: Vec<u8>,
+    blocked: bool,
+    closed: bool,
+    flush_error: Option<io::ErrorKind>,
+}
+struct TlsFixture {
+    state: Arc<parking_lot::Mutex<IoState>>,
+    max_queue: usize,
+    alpn: ProtectedRioAlpn,
+}
+impl ProtectedRioIo for TlsFixture {
+    fn alpn(&self) -> ProtectedRioAlpn {
+        self.alpn
+    }
+
+    fn validate_shared_server_frame(&self, _: &Value) -> io::Result<()> {
+        assert_eq!(self.alpn, ProtectedRioAlpn::SharedConversation);
+        Ok(())
+    }
+
+    fn poll_read_plain(
+        &mut self,
+        _: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let mut state = self.state.lock();
+        let read = io::Read::read(&mut state.received, buffer.initialize_unfilled())?;
+        if read == 0 {
+            return Poll::Pending;
+        }
+        buffer.advance(read);
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_write_ready(&self, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.state.lock().blocked {
+            Poll::Pending
+        } else {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    fn try_queue_plain(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut state = self.state.lock();
+        assert!(!state.closed);
+        let count = self.max_queue.min(bytes.len());
+        state.pending.extend_from_slice(&bytes[..count]);
+        Ok(count)
+    }
+
+    fn try_flush_tls(&mut self) -> io::Result<()> {
+        let mut state = self.state.lock();
+        assert!(!state.closed);
+        if let Some(kind) = state.flush_error.take() {
+            return Err(kind.into());
+        }
+        if state.blocked {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let pending = std::mem::take(&mut state.pending);
+        state.submitted.extend(pending);
+        Ok(())
+    }
+
+    fn abort(&mut self) {
+        let mut state = self.state.lock();
+        state.pending.clear();
+        state.closed = true;
+    }
+}
+
+#[tokio::test]
+async fn protected_rio_writer_discards_pending_tls_on_ptt_retirement() {
+    for max_queue in [17, usize::MAX] {
+        let mut fixture = WriterFixture::connect().await;
+        let press = fixture.queue_press().await;
+        fixture.admit(1).await;
+        fixture.peer.attachment.capture(&press, &[301, 302, 303]);
+        fixture.peer.attachment.release(&press);
+        assert_eq!(
+            fixture.peer.attachment.outgoing_front().unwrap()["type"],
+            "input_audio"
+        );
+        let state = Arc::new(parking_lot::Mutex::new(IoState::default()));
+        fixture.peer.socket = PeerSocket::Protected(ProtectedFramed::new(Box::new(TlsFixture {
+            state: state.clone(),
+            max_queue,
+            alpn: ProtectedRioAlpn::VoiceV3,
+        })));
+        fixture
+            .peer
+            .write_one(&fixture.handler, &fixture.admission)
+            .unwrap();
+        if max_queue == 17 {
+            fixture
+                .peer
+                .write_one(&fixture.handler, &fixture.admission)
+                .unwrap();
+            fixture
+                .peer
+                .write_one(&fixture.handler, &fixture.admission)
+                .unwrap();
+        }
+        state.lock().blocked = true;
+        fixture
+            .peer
+            .write_one(&fixture.handler, &fixture.admission)
+            .unwrap();
+        assert_eq!(
+            fixture.peer.attachment.outgoing_front().unwrap()["type"],
+            "input_audio"
+        );
+        let submitted = state.lock().submitted.len();
+        fixture.force_release(&press).await;
+        fixture.peer.reap(&fixture.epochs).unwrap();
+        assert!(fixture.peer.closed);
+        assert!(fixture.peer.attachment.outgoing_front().is_none());
+        let state = state.lock();
+        assert!(state.closed);
+        assert!(state.pending.is_empty());
+        assert_eq!(state.submitted.len(), submitted);
+    }
+}
+
+#[tokio::test]
+async fn protected_writer_finishes_pinned_tls_frame_before_processing_output_abort() {
+    for max_queue in [17, usize::MAX] {
+        let mut fixture = WriterFixture::connect().await;
+        let audio = json!({"type":"output_audio","operation_id":OPERATION,"output_id":1,
+            "start_sample":0,"pcm_base64":encode_pcm(&[321])});
+        fixture
+            .peer
+            .attachment
+            .receive(fixture.peer.sink.as_ref(), 1, &audio)
+            .unwrap();
+        fixture.queue_press().await;
+        fixture
+            .peer
+            .attachment
+            .interrupt_output(fixture.peer.sink.as_ref());
+        let start = fixture.peer.attachment.outgoing_front().unwrap().clone();
+        assert_eq!(start["interruption"]["output_id"], 1);
+        let abort = json!({"type":"output_abort","operation_id":OPERATION,
+            "output_id":1,"reason":"cancelled"});
+        let state = Arc::new(parking_lot::Mutex::new(IoState {
+            received: io::Cursor::new(Framed::encode_line(&abort).unwrap()),
+            ..IoState::default()
+        }));
+        fixture.peer.socket = PeerSocket::Protected(ProtectedFramed::new(Box::new(TlsFixture {
+            state: state.clone(),
+            max_queue,
+            alpn: ProtectedRioAlpn::VoiceV3,
+        })));
+        fixture
+            .peer
+            .write_one(&fixture.handler, &fixture.admission)
+            .unwrap();
+        assert!(matches!(
+            timeout(WAIT, Peer::next(Some(&mut fixture.peer)))
+                .await
+                .unwrap(),
+            SocketStep::Write(Ok(()))
+        ));
+        fixture.flush().await;
+        assert_eq!(state.lock().submitted, Framed::encode_line(&start).unwrap());
+        let step = timeout(WAIT, Peer::next(Some(&mut fixture.peer)))
+            .await
+            .unwrap();
+        assert!(matches!(&step, SocketStep::Read(Ok(message)) if message == &abort));
+        fixture
+            .peer
+            .apply(&fixture.handler, &fixture.admission, step)
+            .unwrap();
+        fixture.peer.reap(&fixture.epochs).unwrap();
+        assert!(!fixture.peer.closed);
+        assert_eq!(fixture.peer.attachment.pending_identity().unwrap().1, 1);
+    }
+}
+
+#[tokio::test]
+async fn protected_shared_hello_must_be_valid_before_media_ready() {
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+    let snapshot = json!({"type":"conversation_snapshot","conversation_id":ID,"seq":"0",
+        "state":{"operation_id":null,"activity":null},"history_truncated":false});
+    let cases = [
+        (None, true),
+        (Some(json!([])), true),
+        (Some(json!(["future-feature/7"])), true),
+        (Some(json!(["repeat", "repeat"])), false),
+        (Some(json!(["WrongCase"])), false),
+        (Some(Value::Null), false),
+    ];
+    for (offer, accepted) in cases {
+        let mut hello = json!({"type":"hello_reply","request_id":1,"version":3,
+            "result":"ok","mode":"general","reason":"version_accepted"});
+        if let Some(offer) = offer {
+            hello["optional_features"] = offer;
+        }
+        let received = [
+            hello,
+            json!({"type":"status","provider":"ready","core":"not_applicable","operation_id":null,
+                "input_active":false,"output_active":false,"reason":"connected","mode":"general"}),
+            snapshot.clone(),
+            json!({"type":"conversation_ready","conversation_id":snapshot["conversation_id"],
+                "seq":snapshot["seq"]}),
+            json!({"type":"reply","request_id":2,"result":"ok",
+                "operation_id":null,"reason":"media_updated"}),
+        ]
+        .iter()
+        .flat_map(|frame| Framed::encode_line(frame).unwrap())
+        .collect();
+        let state = Arc::new(parking_lot::Mutex::new(IoState {
+            received: io::Cursor::new(received),
+            ..IoState::default()
+        }));
+        let fixture_state = state.clone();
+        let connect: ProtectedRioConnector = Arc::new(move |_| {
+            let socket: crate::protected_rio_transport::ProtectedRioStream = Box::new(TlsFixture {
+                state: fixture_state.clone(),
+                max_queue: usize::MAX,
+                alpn: ProtectedRioAlpn::SharedConversation,
+            });
+            Box::pin(async move { Ok(socket) })
+        });
+        let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+        let sink = Arc::new(crate::audio::MixerHandle::new(writer));
+        let dial = dial_peer(
+            DialTarget::Protected(connect, Arc::new(DesktopAdmission::default())),
+            sink,
+            1,
+        )
+        .await;
+        assert_eq!(dial.peer.is_some(), accepted, "{:?}", dial.diagnostic);
+        let state = state.lock();
+        let sent: Vec<Value> = state
+            .submitted
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect();
+        assert_eq!(sent[0]["optional_features"], json!([]));
+        if accepted {
+            assert_eq!(sent[1]["type"], "media_ready");
+        } else {
+            assert_eq!(sent.len(), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn protected_shared_playback_requires_status_after_media_admission() {
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+    let status = json!({"type":"status","provider":"ready","core":"not_applicable",
+        "operation_id":OPERATION,"input_active":false,"output_active":true,
+        "next_utterance_id":1,"reason":"connected","mode":"general"});
+    let audio = |id| {
+        json!({"type":"output_audio","operation_id":OPERATION,
+        "output_id":id,"start_sample":0,"pcm_base64":encode_pcm(&[100; 64])})
+    };
+    let mut observed = Vec::new();
+    for during_catchup in [true, false] {
+        let mut frames = vec![
+            json!({"type":"hello_reply","request_id":1,"version":3,"result":"ok",
+                "mode":"general","reason":"version_accepted"}),
+            status.clone(),
+            json!({"type":"conversation_snapshot","conversation_id":ID,"seq":"0",
+                "state":{"operation_id":OPERATION,"activity":null},"history_truncated":false}),
+        ];
+        if during_catchup {
+            frames.push(audio(1));
+        }
+        frames.push(json!({"type":"conversation_ready","conversation_id":ID,"seq":"0"}));
+        if !during_catchup {
+            frames.push(audio(1));
+        }
+        frames.push(json!({"type":"reply","request_id":2,"result":"ok",
+            "operation_id":OPERATION,"reason":"media_updated"}));
+        // An ACK and pre-admission status are not enough. A fresh status
+        // must arrive before live audio can recover the operation.
+        frames.push(audio(2));
+        frames.push(status.clone());
+        frames.push(audio(3));
+
+        let received = frames
+            .iter()
+            .flat_map(|f| Framed::encode_line(f).unwrap())
+            .collect();
+        let state = Arc::new(parking_lot::Mutex::new(IoState {
+            received: io::Cursor::new(received),
+            ..IoState::default()
+        }));
+        let connect: ProtectedRioConnector = Arc::new(move |_| {
+            let socket: crate::protected_rio_transport::ProtectedRioStream = Box::new(TlsFixture {
+                state: state.clone(),
+                max_queue: usize::MAX,
+                alpn: ProtectedRioAlpn::SharedConversation,
+            });
+            Box::pin(async move { Ok(socket) })
+        });
+        let fixture = WriterFixture::connect().await;
+        let mut peer = dial_peer(
+            DialTarget::Protected(connect, Arc::new(DesktopAdmission::default())),
+            fixture.peer.sink.clone(),
+            1,
+        )
+        .await
+        .peer
+        .unwrap();
+        let before_status = peer.attachment.operation().is_some() || peer.sink.pending() != 0;
+        let before_status_audio = peer.socket.read().await.unwrap();
+        peer.apply_message(&fixture.handler, &before_status_audio)
+            .unwrap();
+        let played_without_status = peer.sink.pending() != 0;
+        let live_status = peer.socket.read().await.unwrap();
+        peer.apply_message(&fixture.handler, &live_status).unwrap();
+        let live_audio = peer.socket.read().await.unwrap();
+        peer.apply_message(&fixture.handler, &live_audio).unwrap();
+        let played_after_status =
+            peer.attachment.operation() == Some(OPERATION) && peer.sink.pending() > 0;
+        observed.push((
+            during_catchup,
+            before_status,
+            played_without_status,
+            played_after_status,
+        ));
+    }
+    assert_eq!(
+        observed,
+        [(true, false, false, true), (false, false, false, true)]
+    );
 }
 
 #[tokio::test]
@@ -724,6 +1208,7 @@ async fn owned_tx4_capture_fences_retirement_during_native_build() {
 
     let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
     let input = DirectDesktopInput {
+        protected: None,
         endpoint: None,
         managed: None,
         owned_foreground: None,
@@ -825,7 +1310,7 @@ async fn verified_voice_status_clears_after_context_denial_end_and_provider_loss
     receive(&mut peer, &handler, &admission).await;
     assert_eq!(state(), Some(RioVoiceState::Ready));
     peer.socket
-        .send(&json!({"type":"heartbeat","request_id":101}))
+        .send_handshake(&json!({"type":"heartbeat","request_id":101}), None)
         .await
         .unwrap();
     let lost = receive(&mut peer, &handler, &admission).await;

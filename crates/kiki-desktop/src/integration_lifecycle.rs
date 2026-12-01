@@ -86,6 +86,7 @@ impl IntegrationLifecycle {
         &self,
         app: &tauri::App,
         show: &watch::Sender<Option<AppHandle>>,
+        #[cfg(any(windows, target_os = "macos"))] protected_rio: Option<std::net::SocketAddr>,
         #[cfg(windows)] setup_stage: &mut &'static str,
         #[cfg(all(test, windows))] paths: &AppPaths,
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -93,7 +94,11 @@ impl IntegrationLifecycle {
         {
             *setup_stage = "Runtime";
         }
-        let application = wiring::start_application(app.handle(), &self.host)?;
+        let application = wiring::start_application(
+            app.handle(), &self.host,
+            #[cfg(any(windows, target_os = "macos"))]
+            protected_rio,
+        )?;
         app.manage(self.host.clone());
         show.send_replace(Some(app.handle().clone()));
         app.manage(DesktopRuntime {

@@ -233,6 +233,7 @@ impl IntegrationHost {
             None,
             #[cfg(all(target_os = "macos", feature = "audio-hardware"))]
             Some(super::DirectInputs {
+                protected: None,
                 foreground: super::ForegroundSelection::Owned,
                 endpoint: None,
                 managed: None,
@@ -264,9 +265,32 @@ impl IntegrationHost {
             sink,
             bus,
             Some(super::DirectInputs {
+                protected: None,
                 foreground: super::ForegroundSelection::for_integration(preference.as_deref()),
                 endpoint: None,
                 managed: Some(Arc::new(move || Box::pin(connect()))),
+                #[cfg(test)]
+                controls: None,
+            }),
+        )
+    }
+
+    /// Starts Integration with an explicitly selected protected Rio route.
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub fn start_with_protected_rio(
+        &self,
+        sink: Arc<dyn UxEventSink>,
+        bus: Arc<dyn RuntimeEventBus>,
+        connect: crate::protected_rio_transport::ProtectedRioConnector,
+    ) -> Result<Arc<DesktopApplication>, kiki_api::integration_admin::AdminError> {
+        self.start_inner(
+            sink,
+            bus,
+            Some(super::DirectInputs {
+                protected: Some(connect),
+                foreground: super::ForegroundSelection::OnManagedAbsence,
+                endpoint: None,
+                managed: None,
                 #[cfg(test)]
                 controls: None,
             }),
@@ -599,6 +623,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    protected: None,
                     foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
                     endpoint: Some(endpoint),
@@ -720,6 +745,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    protected: None,
                     foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
                     endpoint: Some("127.0.0.1:0".parse().unwrap()),
@@ -888,6 +914,7 @@ pub(crate) mod windows_tests {
                 sink.clone(),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    protected: None,
                     foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
                     endpoint: Some(selected.local_addr().unwrap()),
@@ -1265,6 +1292,7 @@ pub(crate) mod windows_tests {
                 sink.clone(),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    protected: None,
                     foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
                     endpoint: Some(endpoint),
@@ -1947,6 +1975,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    protected: None,
                     foreground: crate::application::ForegroundSelection::Existing,
                     endpoint: None,
                     managed: None,
@@ -2044,6 +2073,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    protected: None,
                     foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
                     endpoint: Some(listener.local_addr().unwrap()),

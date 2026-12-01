@@ -23,6 +23,24 @@ identity-maintenance commands fail before command delivery. No-argument GUI laun
 and the separate stopped identity-maintenance commands keep their existing behavior.
 These lifecycle commands do not apply to Frontend, headless, macOS or iOS.
 
+## Launch with protected Rio
+
+On Windows and macOS, pair the Integration installation in Settings before
+selecting a protected voice target. Quit any running Integration and launch its
+product executable with the saved pairing's numeric address and port.
+
+```sh
+kiki-integration --protected-rio tls+v3://192.168.1.20:7202
+```
+
+The flag selects the voice target for that launch. Pairing alone keeps the
+normal launch behavior. Integration authenticates with its saved credential
+and pinned host identity, then uses that TLS connection for voice. A rejected
+credential or changed pin stops automatic connection attempts. Use a fresh
+pairing when the host has revoked this installation.
+
+## Command output
+
 The release executable retains its Windows GUI subsystem and allocates no console.
 Scripts must create a child with inherited/redirected handles and explicitly wait;
 some shells otherwise detach GUI executables. For example, in PowerShell:

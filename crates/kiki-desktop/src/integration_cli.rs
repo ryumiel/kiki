@@ -70,6 +70,7 @@ pub(crate) fn run_if_requested(role: Option<ApplicationRole>) -> Option<u8> {
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.is_empty()
+        || args.first().is_some_and(|flag| flag == "--protected-rio")
         || matches!(args.as_slice(), [flag] if flag == "--initialize-identity" || flag == "--finish-pending-identity")
     {
         return None;
