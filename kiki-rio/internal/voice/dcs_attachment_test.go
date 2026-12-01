@@ -393,3 +393,49 @@ func TestOwnedDCSRetirementClosesUpgradedProviderTransport(t *testing.T) {
 		t.Fatal("provider transport did not close")
 	}
 }
+
+type ownedVoiceCloseFixture struct {
+	net.Conn
+	closing, finish chan struct{}
+	writes          atomic.Int32
+}
+
+func (c *ownedVoiceCloseFixture) Close() error {
+	close(c.closing)
+	<-c.finish
+	return c.Conn.Close()
+}
+
+func (c *ownedVoiceCloseFixture) Write(data []byte) (int, error) {
+	c.writes.Add(1)
+	return len(data), nil
+}
+
+func TestOwnedDCSRetirementRejectsQueuedVoiceOutcomeAtTransport(t *testing.T) {
+	local, remote := net.Pipe()
+	defer local.Close()
+	defer remote.Close()
+	lifetime, retire := context.WithCancel(context.Background())
+	defer retire()
+	raw := &ownedVoiceCloseFixture{Conn: local, closing: make(chan struct{}), finish: make(chan struct{})}
+	conn := &integrationDCSConn{Conn: raw, ctx: lifetime, cancel: retire}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		_ = conn.Close()
+	}()
+	defer func() {
+		close(raw.finish)
+		waitForFrontendSignal(t, closed, "voice transport close did not finish")
+	}()
+	waitForFrontendSignal(t, raw.closing, "voice retirement did not reach the transport")
+
+	// The actor queued this before retirement. The writer reaches the
+	// transport while the underlying OS close is still pending.
+	service := &voiceService{}
+	peer := &voiceAttachment{conn: conn}
+	err := service.writeDeliveryMessage(peer, object{"type": "outcome"})
+	if !errors.Is(err, net.ErrClosed) || raw.writes.Load() != 0 {
+		t.Fatalf("queued outcome reached retired voice transport: %v, writes %d", err, raw.writes.Load())
+	}
+}

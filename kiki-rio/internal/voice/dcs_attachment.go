@@ -89,12 +89,12 @@ type integrationDCSListener struct {
 
 type integrationDCSConn struct {
 	net.Conn
-	token      string
-	client     *http.Client
-	ctx        context.Context
-	cancel     context.CancelFunc
-	providerMu sync.Mutex
-	provider   *ownedDCSProviderStream
+	token    string
+	client   *http.Client
+	ctx      context.Context
+	cancel   context.CancelFunc
+	mu       sync.Mutex
+	provider *ownedDCSProviderStream
 }
 
 func (c *integrationDCSConn) Close() error {
@@ -105,12 +105,22 @@ func (c *integrationDCSConn) Close() error {
 	return err
 }
 
+func (c *integrationDCSConn) Write(data []byte) (int, error) {
+	c.mu.Lock()
+	admitted := c.ctx.Err() == nil
+	c.mu.Unlock()
+	if !admitted {
+		return 0, net.ErrClosed
+	}
+	return c.Conn.Write(data)
+}
+
 func (c *integrationDCSConn) revokeAndCloseVoice() (*ownedDCSProviderStream, error) {
-	c.providerMu.Lock()
+	c.mu.Lock()
 	c.cancel()
 	provider := c.provider
 	c.provider = nil
-	c.providerMu.Unlock()
+	c.mu.Unlock()
 	return provider, c.Conn.Close()
 }
 
@@ -125,9 +135,9 @@ type ownedDCSProviderStream struct {
 }
 
 func (s *ownedDCSProviderStream) Write(data []byte) (int, error) {
-	s.owner.providerMu.Lock()
+	s.owner.mu.Lock()
 	admitted := s.owner.provider == s && s.owner.ctx.Err() == nil
-	s.owner.providerMu.Unlock()
+	s.owner.mu.Unlock()
 	if !admitted {
 		return 0, net.ErrClosed
 	}
@@ -138,11 +148,11 @@ func (s *ownedDCSProviderStream) Write(data []byte) (int, error) {
 
 func (s *ownedDCSProviderStream) Close() error {
 	s.closed.Do(func() {
-		s.owner.providerMu.Lock()
+		s.owner.mu.Lock()
 		if s.owner.provider == s {
 			s.owner.provider = nil
 		}
-		s.owner.providerMu.Unlock()
+		s.owner.mu.Unlock()
 		s.closeErr = s.ReadWriteCloser.Close()
 	})
 	return s.closeErr
@@ -169,15 +179,15 @@ func (t ownedDCSProviderTransport) RoundTrip(request *http.Request) (*http.Respo
 		return nil, errors.New("provider upgrade transport is unavailable")
 	}
 	stream := &ownedDCSProviderStream{ReadWriteCloser: body, owner: t.owner}
-	t.owner.providerMu.Lock()
+	t.owner.mu.Lock()
 	if t.owner.ctx.Err() != nil || request.Context().Err() != nil {
-		t.owner.providerMu.Unlock()
+		t.owner.mu.Unlock()
 		_ = stream.Close()
 		return nil, net.ErrClosed
 	}
 	previous := t.owner.provider
 	t.owner.provider = stream
-	t.owner.providerMu.Unlock()
+	t.owner.mu.Unlock()
 	if previous != nil {
 		// A new Start can reach its upgrade before the retired operation's
 		// asynchronous Close has finished.
