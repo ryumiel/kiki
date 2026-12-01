@@ -105,8 +105,8 @@ fn response(kind: &str, version: u8, instance: &str, request: &Request<'_>) -> b
     kind == request.kind && version == request.version && instance == request.instance
 }
 
-fn valid_installation(id: &str) -> bool {
-    // A canonical raw URL-safe base64 encoding of a 16-byte installation ID.
+fn valid_enrollment_handle(id: &str) -> bool {
+    // Enrollment handles use canonical unpadded base64url for 16 bytes.
     id.len() == 22
         && id
             .bytes()
@@ -239,7 +239,7 @@ pub(super) async fn host_rio_pair_list() -> Result<InstallationList, String> {
             if !response(&reply.kind, reply.version, &reply.instance, request)
                 || reply.result != "listed"
                 || !reply.installations.iter().all(|entry| {
-                    valid_installation(&entry.id)
+                    valid_enrollment_handle(&entry.id)
                         && valid_text(&entry.device)
                         && valid_text(&entry.app)
                         && seen.insert(&entry.id)
@@ -259,7 +259,7 @@ pub(super) async fn host_rio_pair_list() -> Result<InstallationList, String> {
 
 #[tauri::command]
 pub(super) async fn host_rio_pair_revoke(instance: String, id: String) -> Result<(), String> {
-    if !valid_installation(&id) {
+    if !valid_enrollment_handle(&id) {
         return Err("Refresh the pairing list and select an installation.".into());
     }
     bounded(async {

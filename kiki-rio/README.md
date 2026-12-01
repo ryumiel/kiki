@@ -78,9 +78,10 @@ client. Keep the code out of shell history, shared output and logs. A new code
 invalidates the previous one.
 
 Run `kiki-rio pair-list` from the same OS account to list saved installations
-by ID, device and app. Run `kiki-rio pair-revoke <installation-id>` to remove
-one pairing and disconnect that installation. An unavailable or unknown
-installation makes the command fail. See the
+by enrollment handle, device and app. Run `kiki-rio pair-revoke <enrollment-handle>`
+with the handle from that list to remove the selected pairing and disconnect it.
+Automation needs the current handle from `pair-list`. An unavailable or
+unknown enrollment makes the command fail. See the
 [local lifecycle contract](../docs/ipc/rio-local-lifecycle.md#list-or-revoke-a-paired-installation)
 for reply and storage failure behavior.
 

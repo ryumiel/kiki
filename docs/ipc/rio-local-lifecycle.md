@@ -131,13 +131,17 @@ Query status on the verified same-user connection, then send `pairlist` or
 operation ends the exchange. A stale instance cannot authorize either action.
 
 A `listed` reply returns `installations` ordered by ID. Each record contains
-the stable installation `id`, device name (`device`) and app name (`app`).
+the Rio-issued handle (`id`) for the saved enrollment, device name
+(`device`) and app name (`app`).
 This is the saved installation list. The voice roster in status still
 describes current attachments. A list that cannot be read or returned within
 the frame limit returns `unavailable` and omits `installations`. An empty array
 represents a verified empty list.
 
-Revoke targets one installation ID. `revoked` confirms the stored deletion,
+Revoke targets the current enrollment handle from the list. After a new
+enrollment, refresh the list to get its handle. A stale handle or a
+client-provided installation ID returns `not-found`.
+`revoked` confirms the stored deletion,
 closure of the selected installation's authenticated transports, and retirement
 of its voice attachment through the normal disconnect path. The deleted
 credential is rejected on reconnect. `not-found` means the ID is absent.

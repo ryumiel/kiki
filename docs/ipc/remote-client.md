@@ -325,6 +325,10 @@ or `kiki-rio lan-enable`, such as `192.168.1.20:7202`. Choose **Pair with Rio**
 and enter the one-time code from `kiki-rio pair-code` in the native prompt.
 The client uses the [protected v3 entry](rio-voice-v3.md#protected-entry).
 
+If an updated Rio reports that the iPhone pairing needs a fresh code, choose
+**Pair with Rio** and enter a new code for this installation. The app retains its
+local settings and prompts.
+
 After initial pairing, use **Connect / Recover**. Connection and authentication
 failures keep recovery on the protected v3 path. If Rio changes address,
 enter the new address. The app remembers it after authenticating the same Rio

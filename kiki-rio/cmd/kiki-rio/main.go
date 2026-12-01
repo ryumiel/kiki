@@ -178,7 +178,7 @@ func runManagement(ctx context.Context, args []string, stdin io.Reader, stdout i
 	}
 	if args[0] == "pair-revoke" {
 		if len(args) != 2 {
-			return errors.New("usage: kiki-rio pair-revoke <installation-id>")
+			return errors.New("usage: kiki-rio pair-revoke <enrollment-handle>")
 		}
 		reply, err := lifecycle.PairRevoke(ctx, args[1])
 		if err != nil {

@@ -20,19 +20,22 @@ import (
 )
 
 const (
-	pairProtocol         = "kiki-rio-pair/1"
-	conversationProtocol = "kiki-rio-pair/1+conversation/1"
-	codePrefix           = "kiki1."
-	frameLimit           = 4096
-	handshakeTimeout     = 5 * time.Second
+	pairProtocol               = "kiki-rio-pair/1"
+	conversationProtocol       = "kiki-rio-pair/1+conversation/1"
+	devicePairProtocol         = "kiki-rio-pair/2"
+	deviceConversationProtocol = "kiki-rio-pair/2+conversation/1"
+	codePrefix                 = "kiki1."
+	frameLimit                 = 4096
+	handshakeTimeout           = 5 * time.Second
 )
 
 var (
-	ErrIdentityChanged    = errors.New("Rio identity changed; pair again")
-	ErrInvalidCode        = errors.New("invalid or expired Rio pairing code")
-	ErrCredentialRejected = errors.New("Rio pairing credential rejected; pair again")
-	ErrUnavailable        = errors.New("Rio pairing is unavailable")
-	ErrInvalidProfile     = errors.New("invalid or unavailable Rio pairing profile")
+	ErrIdentityChanged      = errors.New("Rio identity changed; pair again")
+	ErrInvalidCode          = errors.New("invalid or expired Rio pairing code")
+	ErrCredentialRejected   = errors.New("Rio pairing credential rejected; pair again")
+	ErrReenrollmentRequired = errors.New("Rio requires a fresh pairing code for this installation")
+	ErrUnavailable          = errors.New("Rio pairing is unavailable")
+	ErrInvalidProfile       = errors.New("invalid or unavailable Rio pairing profile")
 )
 
 type invitation struct {
@@ -79,13 +82,18 @@ func proof(label string, secret []byte) verifier {
 }
 
 type request struct {
-	Type       string `json:"type"`
-	ID         string `json:"installation"`
-	Credential string `json:"credential"`
-	Sequence   string `json:"sequence,omitempty"`
-	Secret     string `json:"secret,omitempty"`
-	Device     string `json:"device,omitempty"`
-	App        string `json:"app,omitempty"`
+	Type       string  `json:"type"`
+	ID         string  `json:"installation"`
+	Credential string  `json:"credential"`
+	Sequence   string  `json:"sequence,omitempty"`
+	Secret     string  `json:"secret,omitempty"`
+	Device     string  `json:"device,omitempty"`
+	App        string  `json:"app,omitempty"`
+	DeviceID   *string `json:"deviceid,omitempty"`
+}
+
+func deviceAware(protocol string) bool {
+	return protocol == devicePairProtocol || protocol == deviceConversationProtocol
 }
 
 type result struct {

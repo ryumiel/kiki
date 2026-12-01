@@ -1,7 +1,13 @@
 use super::{PairingError, MAX_PROFILE};
 use std::{
     ffi::{c_char, c_int, CStr, CString},
-    path::Path,
+    fs::{File, Metadata},
+    io,
+    os::{
+        fd::FromRawFd,
+        unix::{ffi::OsStrExt, fs::MetadataExt},
+    },
+    path::{Path, PathBuf},
 };
 use zeroize::Zeroizing;
 
@@ -78,6 +84,55 @@ pub(super) fn save(
 
 extern "C" {
     fn gethostname(name: *mut c_char, size: usize) -> c_int;
+    fn geteuid() -> u32;
+    fn kiki_desktop_device_directory(path: *mut c_char, cap: usize) -> bool;
+    fn kiki_desktop_open_device_id(path: *const c_char) -> c_int;
+    fn kiki_desktop_publish_device_id(from: *const c_char, to: *const c_char) -> c_int;
+    fn kiki_desktop_sync_device_directory(path: *const c_char) -> c_int;
+}
+
+pub(super) fn device_directory() -> Result<PathBuf, PairingError> {
+    let mut path = [0u8; 4096];
+    // SAFETY: the adapter writes a bounded, NUL-terminated path into path.
+    if !unsafe { kiki_desktop_device_directory(path.as_mut_ptr().cast(), path.len()) } {
+        return Err(PairingError::Storage);
+    }
+    let bytes = CStr::from_bytes_until_nul(&path).map_err(|_| PairingError::Storage)?;
+    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(bytes.to_bytes())))
+}
+
+pub(super) fn safe_device_metadata(metadata: &Metadata) -> bool {
+    // SAFETY: geteuid takes no arguments and returns the calling account.
+    metadata.uid() == unsafe { geteuid() } && metadata.mode() & 0o077 == 0
+}
+
+pub(super) fn open_device_id(path: &Path) -> io::Result<File> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: the C string remains live. The call transfers an owned file descriptor.
+    let fd = unsafe { kiki_desktop_open_device_id(path.as_ptr()) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+pub(super) fn publish_device_id(from: &Path, to: &Path) -> io::Result<()> {
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both C strings remain valid for the duration of the call.
+    if unsafe { kiki_desktop_publish_device_id(from.as_ptr(), to.as_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub(super) fn sync_device_directory(path: &Path) -> io::Result<()> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: the C string remains valid for the duration of the call.
+    if unsafe { kiki_desktop_sync_device_directory(path.as_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 pub(super) fn host_name() -> Option<String> {

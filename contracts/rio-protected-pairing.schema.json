@@ -1,7 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.kiki.dev/rio-protected-pairing.schema.json",
-  "title": "Kiki Rio protected pairing version 1",
+  "title": "Kiki Rio protected pairing",
+  "description": "Pairing frames for ALPN pairing versions 1 and 2. Version 2 requires the device variants of client requests. The reenrollment_required reply is valid only for a version 2 reconnect.",
   "oneOf": [
     { "$ref": "#/$defs/client-to-rio" },
     { "$ref": "#/$defs/rio-to-client" }
@@ -58,15 +59,61 @@
       }
     },
     "client-to-rio": {
-      "oneOf": [{ "$ref": "#/$defs/enroll" }, { "$ref": "#/$defs/reconnect" }]
+      "oneOf": [
+        { "$ref": "#/$defs/enroll" },
+        { "$ref": "#/$defs/reconnect" },
+        { "$ref": "#/$defs/device-enroll" },
+        { "$ref": "#/$defs/device-reconnect" }
+      ]
+    },
+    "device-enroll": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "installation",
+        "credential",
+        "sequence",
+        "secret",
+        "device",
+        "app",
+        "deviceid"
+      ],
+      "properties": {
+        "type": { "const": "enroll" },
+        "installation": { "$ref": "#/$defs/base64url-16" },
+        "credential": { "$ref": "#/$defs/credential" },
+        "sequence": { "$ref": "#/$defs/enroll/properties/sequence" },
+        "secret": { "$ref": "#/$defs/base64url-16" },
+        "device": { "$ref": "#/$defs/label" },
+        "app": { "$ref": "#/$defs/label" },
+        "deviceid": { "$ref": "#/$defs/base64url-16" }
+      }
+    },
+    "device-reconnect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "installation", "credential", "deviceid"],
+      "properties": {
+        "type": { "const": "reconnect" },
+        "installation": { "$ref": "#/$defs/base64url-16" },
+        "credential": { "$ref": "#/$defs/credential" },
+        "deviceid": { "$ref": "#/$defs/base64url-16" }
+      }
     },
     "rio-to-client": {
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "status"],
+      "if": {
+        "properties": { "status": { "const": "reenrollment_required" } }
+      },
+      "then": { "properties": { "type": { "const": "reconnect" } } },
       "properties": {
         "type": { "enum": ["enroll", "reconnect"] },
-        "status": { "enum": ["ok", "rejected", "unavailable"] }
+        "status": {
+          "enum": ["ok", "rejected", "unavailable", "reenrollment_required"]
+        }
       }
     }
   }

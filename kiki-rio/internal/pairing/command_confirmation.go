@@ -16,7 +16,7 @@ func (c *installationConn) CommandConfirmationDefault(value *bool) (bool, error)
 	if c.revoked.Load() || !c.shared || c.retired == nil {
 		return false, ErrUnavailable
 	}
-	if _, tracked := c.host.connections[c.id][c]; !tracked {
+	if _, tracked := c.host.connections[c.enrollment][c]; !tracked {
 		return false, ErrUnavailable
 	}
 	return c.host.applyCommandConfirmationDefault(value)

@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://kiki.local/contracts/rio-shared-conversation-v1.schema.json",
   "title": "Kiki Rio protected shared conversation extension",
-  "description": "Initial exchange and additional NDJSON messages for kiki-rio-pair/1+conversation/1. Existing pairing and voice media messages keep their own contracts.",
+  "description": "Initial exchange and additional NDJSON messages for the +conversation/1 ALPN modes. Pairing and voice media messages have their own contracts.",
   "definitions": {
     "client": {
       "oneOf": [
