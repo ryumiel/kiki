@@ -5,8 +5,6 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-#[link(name = "Security", kind = "framework")]
-#[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     fn kiki_desktop_pairing_read(
         service: *const c_char,
