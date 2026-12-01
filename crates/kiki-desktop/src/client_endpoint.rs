@@ -36,24 +36,13 @@ impl Endpoint {
 
     #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn local(path: PathBuf) -> Self {
-        #[cfg(target_os = "macos")]
-        if crate::managed_darwin::control_absent() {
-            return Self::Unix(path);
-        }
         Self::Managed(path)
     }
 
     #[cfg(any(windows, target_os = "macos"))]
-    pub(crate) fn select_frontend_local(
-        default: &Path,
-        requested: &str,
-        discover: impl FnOnce(PathBuf) -> Self,
-    ) -> Option<Self> {
-        if requested == MANAGED_LABEL {
-            Some(Self::Managed(default.to_path_buf()))
-        } else {
-            (default.to_string_lossy() == requested).then(|| discover(default.to_path_buf()))
-        }
+    pub(crate) fn select_frontend_local(default: &Path, requested: &str) -> Option<Self> {
+        (requested == MANAGED_LABEL || default.to_string_lossy() == requested)
+            .then(|| Self::local(default.to_path_buf()))
     }
 
     pub(crate) fn select(
@@ -69,7 +58,7 @@ impl Endpoint {
             } else {
                 ""
             };
-            format!("Invalid KIKI_RIO_CLIENT_ENDPOINT: use tcp://127.0.0.1:7202 or tcp://[::1]:7202 with a numeric address and nonzero port{v3}; omit it for private Unix transport")
+            format!("Invalid KIKI_RIO_CLIENT_ENDPOINT: use tcp://127.0.0.1:7202 or tcp://[::1]:7202 with a numeric address and nonzero port{v3}; omit it to use the default local target")
         };
         let value = configured.to_str().ok_or_else(invalid)?;
         let (address, v3) = match value.strip_prefix("tcp+v3://") {
@@ -282,24 +271,18 @@ mod tests {
     fn frontend_recovers_the_default_local_target_without_rediscovering_remote_targets() {
         let local = Path::new("/private/tmp/runtime/rio-client/control.sock");
         let default = local.to_string_lossy();
-        assert!(matches!(
-            Endpoint::select_frontend_local(local, &default, Endpoint::Managed),
-            Some(Endpoint::Managed(path)) if path == local
-        ));
-        #[cfg(target_os = "macos")]
-        assert!(matches!(
-            Endpoint::select_frontend_local(local, &default, Endpoint::Unix),
-            Some(Endpoint::Unix(path)) if path == local
-        ));
-        assert!(matches!(
-            Endpoint::select_frontend_local(local, MANAGED_LABEL, |_| panic!("explicit managed target")),
-            Some(Endpoint::Managed(path)) if path == local
-        ));
+        assert_eq!(
+            Endpoint::local(local.to_path_buf()),
+            Endpoint::Managed(local.to_path_buf())
+        );
+        for saved in [default.as_ref(), MANAGED_LABEL] {
+            assert_eq!(
+                Endpoint::select_frontend_local(local, saved),
+                Some(Endpoint::Managed(local.to_path_buf()))
+            );
+        }
         let remote = "tcp://192.0.2.1:7202";
-        assert!(Endpoint::select_frontend_local(local, remote, |_| panic!(
-            "explicit remote target"
-        ))
-        .is_none());
+        assert!(Endpoint::select_frontend_local(local, remote).is_none());
         assert!(matches!(
             Endpoint::select(local.to_path_buf(), Some(OsStr::new(remote))),
             Ok(Endpoint::Tcp(_))

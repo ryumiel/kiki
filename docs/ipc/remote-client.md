@@ -38,7 +38,8 @@ syntax. This setup uses the following subset:
 - Rio rejects empty/unknown transport, DNS names, malformed/zero ports, wildcard
   binds (even with opt-in), remote settings with Unix, and invalid opt-in values.
   These checks precede provider or endpoint allocation. Occupied binds fail.
-- Omit `KIKI_RIO_CLIENT_ENDPOINT` to preserve Unix, or set a numeric destination
+- The legacy qualification worker uses Unix when `KIKI_RIO_CLIENT_ENDPOINT` is absent.
+  The macOS Frontend default checks for a verified managed Rio. For the explicit TCP fixture, set a numeric destination
   such as `tcp://127.0.0.1:7202` or `tcp://[::1]:7202`. Empty values, DNS,
   credentials, paths, queries and fragments are invalid. Failed TCP never falls
   back to Unix. Connection attempts are bounded by the client endpoint owner.

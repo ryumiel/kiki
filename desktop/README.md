@@ -177,8 +177,9 @@ describes Kiki Integration and Kiki Frontend voice. Client mode uses the shared
 Frontend gateway without Integration PCM or Core audio.
 The [remote guide](../docs/ipc/remote-client.md) owns optional TCP destination
 configuration, Mac invocation, plaintext trust and its separate acoustic
-qualification record. On macOS the private Unix route is used when the default
-local target has no managed service.
+qualification record. On macOS, Connect / Recover for the default local target or its previously
+saved socket path checks the same-account managed Rio. If it is absent, choose
+**Run General Rio** for an app-owned service or select a configured Rio Host.
 
 The Rust/Tauri Frontend is Kiki's first native Rio client under
 [ADR-021](../docs/adr/conversation-provider-and-core-simulation.md). Its Rust

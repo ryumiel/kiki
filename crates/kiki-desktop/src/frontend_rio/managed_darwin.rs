@@ -13,14 +13,8 @@ use tokio::{
 
 #[link(name = "kiki_darwin_peer", kind = "static")]
 unsafe extern "C" {
-    fn kiki_rio_control_absent() -> i32;
     fn kiki_rio_open_control(peer: *mut i32) -> i32;
     fn kiki_rio_verify_tcp_peer(tcp: i32, peer: i32) -> i32;
-}
-
-pub(crate) fn control_absent() -> bool {
-    // SAFETY: the native helper queries the effective account without caller pointers.
-    unsafe { kiki_rio_control_absent() != 0 }
 }
 
 pub(crate) async fn connect_voice() -> io::Result<(TcpStream, String)> {
