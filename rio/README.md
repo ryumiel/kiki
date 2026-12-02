@@ -38,6 +38,13 @@ JSON field is `xai.reasoning_effort`; old files default to `high`. Restart Rio t
 apply model, voice or reasoning changes. `none` disables provider reasoning but
 does not guarantee uninterrupted audio delivery.
 
+When manually restarting Rio for a running Integration instance, export
+`KIKI_DATA_DIR` in the launch shell with the absolute path to the private data
+directory used by that user's Core. This lets Rio find the instance's existing
+[Core IPC credentials](../docs/ipc/core-rio.md#token-distribution). If Core
+uses custom ports, set `CORE_WS_URL` to its existing command WebSocket URL and
+`CORE_HTTP_URL` to its existing state HTTP URL in the same shell.
+
 ```bash
 cd rio
 npm ci
