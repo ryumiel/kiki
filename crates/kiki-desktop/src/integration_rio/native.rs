@@ -38,7 +38,7 @@ use windows::{
 
 pub(crate) struct Connection {
     pub(crate) stream: BufReader<NamedPipeClient>,
-    pub(super) process: ObservedProcess,
+    pub(crate) process: ObservedProcess,
 }
 
 impl Connection {
@@ -213,7 +213,7 @@ fn verify_pipe(pipe: &File, account: &Account) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) struct ObservedProcess(OwnedHandle);
+pub(crate) struct ObservedProcess(OwnedHandle);
 
 impl ObservedProcess {
     pub(super) fn verify_voice_stream(
@@ -254,7 +254,7 @@ impl ObservedProcess {
         Ok(Self(owned))
     }
 
-    pub(super) async fn wait_clean_exit(&self) -> io::Result<()> {
+    pub(crate) async fn wait_clean_exit(&self) -> io::Result<()> {
         loop {
             // SAFETY: the process is pinned, and this is a nonblocking wait.
             match unsafe { WaitForSingleObject(handle(&self.0), 0) } {
@@ -285,4 +285,15 @@ fn refused() -> io::Error {
         io::ErrorKind::PermissionDenied,
         "Rio local endpoint ownership could not be verified",
     )
+}
+
+pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(crate) async fn timed<T>(
+    duration: Duration,
+    future: impl std::future::Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    tokio::time::timeout(duration, future)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Local Rio did not respond in time"))?
 }
