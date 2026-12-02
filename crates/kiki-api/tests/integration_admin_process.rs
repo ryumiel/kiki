@@ -420,7 +420,7 @@ mod macos {
             let mut line = String::new();
             read.read_line(&mut line).await.unwrap();
             let hello: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(hello["version"], 4);
+            assert_eq!(hello["version"], 5);
             let old_reply = json!({
                 "type":"hello_reply", "request_id":hello["request_id"],
                 "protocol":"integration-admin", "version":1,
@@ -454,7 +454,7 @@ mod macos {
             ("version", json!(3), "version_mismatch"),
             ("version", json!(5), "version_mismatch"),
         ] {
-            let mut hello = json!({"type":"hello","request_id":"test","protocol":"integration-admin","version":4,"role":"frontend","target_id":"test-target","credential":"independent-integration-test-credential"});
+            let mut hello = json!({"type":"hello","request_id":"test","protocol":"integration-admin","version":5,"role":"frontend","target_id":"test-target","credential":"independent-integration-test-credential"});
             hello[field] = value;
             assert_eq!(raw_reply(&peer, hello).await["code"], code);
         }

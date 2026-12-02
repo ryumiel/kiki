@@ -2,4 +2,5 @@
 
 export type SavedSelection =
   | { status: "name"; name: string }
+  | { status: "windows_endpoint"; endpoint_id: string }
   | { status: "ambiguous" };

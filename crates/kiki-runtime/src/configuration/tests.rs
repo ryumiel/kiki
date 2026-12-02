@@ -855,6 +855,42 @@ fn unconfirmed_migration_durability_reports_committed_generation_and_revision() 
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_audio_endpoint_settings_reopen_and_preserve_backup() {
+    let resource = ConfigurationResource::RuntimeSettings;
+    let mut legacy = document_value(&decode(&resource, None).unwrap().0);
+    legacy["audio"]["input_device"] = serde_json::json!("Unique microphone");
+    let backup = serde_json::to_vec(&legacy).unwrap();
+    let (legacy_doc, _, _) = classify_settings(&backup).unwrap();
+    let mut first = legacy.clone();
+    first["audio"]["input_device"] = serde_json::json!({ "wasapi_endpoint_id": "{capture-id-a}" });
+    let bytes = serde_json::to_vec(&first).unwrap();
+    let (reopened, _, _) = classify_settings(&bytes).unwrap();
+    assert_eq!(
+        document_value(&reopened)["audio"]["input_device"],
+        first["audio"]["input_device"]
+    );
+    assert_eq!(
+        changed_fields(&legacy_doc, &reopened),
+        ["audio.input_device"]
+    );
+
+    let mut second = first;
+    second["audio"]["input_device"] = serde_json::json!({ "wasapi_endpoint_id": "{capture-id-b}" });
+    let (switched, _, _) = classify_settings(&serde_json::to_vec(&second).unwrap()).unwrap();
+    assert_eq!(changed_fields(&reopened, &switched), ["audio.input_device"]);
+
+    let (restored, _) = decode(&resource, Some(&backup)).unwrap();
+    assert_eq!(
+        document_value(&restored)["audio"]["input_device"],
+        serde_json::json!("Unique microphone")
+    );
+    assert!(document_value(&restored)["audio"]["output_device"].is_null());
+    second["audio"]["input_device"]["wasapi_endpoint_id"] = serde_json::json!("");
+    assert!(classify_settings(&serde_json::to_vec(&second).unwrap()).is_err());
+}
+
 #[test]
 fn raw_legacy_numeric_bounds_and_string_values() {
     let mut value = legacy_fixture();
@@ -864,7 +900,14 @@ fn raw_legacy_numeric_bounds_and_string_values() {
     let ConfigurationDocument::RuntimeSettings(settings) = doc else {
         panic!("settings")
     };
-    assert_eq!(settings.audio.input_device.as_deref(), Some("inf"));
+    assert_eq!(
+        settings
+            .audio
+            .input_device
+            .as_ref()
+            .map(|device| device.configured_value()),
+        Some("inf")
+    );
     value["audio"]["input_volume"] = serde_json::json!(1.0000000001);
     let root = storage_test_directory();
     let path = root.path().join("config/settings.json");
@@ -1178,7 +1221,13 @@ fn absent_version_v1_preserves_fields_and_reports_rebind() {
     assert!(report.resources[0].ptt_rebind_required);
     let s = settings(&owner.read(ConfigurationResource::RuntimeSettings).unwrap());
     assert!(!s.ptt.enabled);
-    assert_eq!(s.audio.input_device.as_deref(), Some("mic"));
+    assert_eq!(
+        s.audio
+            .input_device
+            .as_ref()
+            .map(|device| device.configured_value()),
+        Some("mic")
+    );
     assert_eq!(s.vr.subtitle.width_m, 1.25);
     assert!(s.vr.accessibility.shape_coding);
     assert_eq!(s.speech_session_timeout_secs, 45);

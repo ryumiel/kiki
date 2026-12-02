@@ -78,6 +78,7 @@ function validateIntegrationAdminContract() {
   const withoutRetirement = { ...ready };
   delete withoutRetirement.retirement_event;
   assert(!server(withoutRetirement));
+  assert(!server({ ...ready, version: profile.version - 1 }));
   assert(!server({ ...ready, version: profile.version + 1 }));
   for (const type of ["show", "hide", "quit", "lifecycle_status"]) {
     assert(client({ type, ...base }));
@@ -102,6 +103,33 @@ function validateIntegrationAdminContract() {
     ],
   };
   assert(server(choices), JSON.stringify(server.errors));
+  const endpoint = {
+    ...choices.entries[0],
+    saved_selection: {
+      status: "windows_endpoint",
+      endpoint_id: "{0.0.1.00000000}.{microphone-fixture}",
+    },
+  };
+  assert(
+    server({ ...choices, entries: [endpoint] }),
+    JSON.stringify(server.errors),
+  );
+  for (const invalid of ["", "x".repeat(1025), "one\0two"]) {
+    assert(
+      !server({
+        ...choices,
+        entries: [
+          {
+            ...endpoint,
+            saved_selection: {
+              status: "windows_endpoint",
+              endpoint_id: invalid,
+            },
+          },
+        ],
+      }),
+    );
+  }
   const ambiguous = {
     ...choices.entries[0],
     saved_selection: { status: "ambiguous" },

@@ -620,6 +620,8 @@ pub struct AudioCapture {
     admission: Option<AudioAdmission>,
     #[cfg(windows)]
     claim: Mutex<Option<super::AudioClaim>>,
+    #[cfg(windows)]
+    configured_input: Option<kiki_desktop_contracts::settings::AudioDeviceSelection>,
     stream: Mutex<Option<ActiveCaptureStream>>,
     ring_buffer: Arc<Mutex<HeapRb<i16>>>,
     ptt_active: Arc<AtomicBool>,
@@ -1136,6 +1138,8 @@ impl AudioCapture {
             admission: None,
             #[cfg(windows)]
             claim: Mutex::new(None),
+            #[cfg(windows)]
+            configured_input: None,
             stream: Mutex::new(None),
             ring_buffer: Arc::new(Mutex::new(HeapRb::new(PREROLL_SAMPLES))),
             ptt_active: Arc::new(AtomicBool::new(false)),
@@ -1165,6 +1169,15 @@ impl AudioCapture {
         capture
     }
 
+    #[cfg(windows)]
+    pub(crate) fn with_configured_input(
+        mut self,
+        selection: Option<kiki_desktop_contracts::settings::AudioDeviceSelection>,
+    ) -> Self {
+        self.configured_input = selection;
+        self
+    }
+
     fn check_admission(&self) -> Result<(), RuntimeError> {
         if self
             .admission
@@ -1188,7 +1201,10 @@ impl AudioCapture {
             .as_ref()
             .and_then(AudioAdmission::integration_audio)
         {
-            return self.start_integration_locked(owner, device_name.as_deref());
+            let override_name =
+                device_name.map(kiki_desktop_contracts::settings::AudioDeviceSelection::LegacyName);
+            let selection = self.configured_input.as_ref().or(override_name.as_ref());
+            return self.start_integration_locked(owner, selection);
         }
         self.restart_locked(|| {
             self.start_device(
@@ -1376,12 +1392,12 @@ impl AudioCapture {
     fn start_integration_locked(
         &self,
         owner: &super::IntegrationAudio,
-        device_name: Option<&str>,
+        selection: Option<&kiki_desktop_contracts::settings::AudioDeviceSelection>,
     ) -> Result<(), RuntimeError> {
         self.check_admission()?;
         let incumbent = self.claim.lock().as_ref().map(super::AudioClaim::id);
         let selected =
-            owner.reserve_flight(super::AudioDirection::Input, device_name, incumbent)?;
+            owner.reserve_selected_flight(super::AudioDirection::Input, selection, incumbent)?;
         if !self.stop_locked() {
             selected.claim.finish(true);
             return Err(AudioError::Hardware("capture cleanup failed".into()).into());

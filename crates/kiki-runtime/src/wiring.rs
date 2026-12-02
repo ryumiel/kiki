@@ -1128,8 +1128,23 @@ impl RuntimeWiring {
             #[cfg(feature = "audio-hardware")]
             &rt,
             resources,
+            #[cfg(all(windows, feature = "audio-hardware"))]
+            settings
+                .as_ref()
+                .and_then(|settings| settings.audio.input_device.clone()),
             #[cfg(feature = "audio-hardware")]
             |admission, cleanup_failed| {
+                #[cfg(windows)]
+                if let Some(selection) = settings
+                    .as_ref()
+                    .and_then(|settings| settings.audio.output_device.as_ref())
+                {
+                    return AudioMixer::new_with_configured_output(
+                        Some(selection),
+                        admission,
+                        cleanup_failed,
+                    );
+                }
                 AudioMixer::new_with_admission(None, admission, cleanup_failed)
             },
         )?;
@@ -1416,6 +1431,9 @@ impl RuntimeWiring {
         network: NetworkConfig,
         #[cfg(feature = "audio-hardware")] rt: &tokio::runtime::Handle,
         resources: &mut HeadlessResources,
+        #[cfg(all(windows, feature = "audio-hardware"))] configured_input: Option<
+            kiki_desktop_contracts::settings::AudioDeviceSelection,
+        >,
         #[cfg(feature = "audio-hardware")] acquire_mixer: impl FnOnce(
             Option<&AudioAdmission>,
             &mut bool,
@@ -1443,11 +1461,14 @@ impl RuntimeWiring {
         }
         let process_manager = Arc::new(process_manager);
         #[cfg(feature = "audio-hardware")]
-        let audio_capture = Arc::new(
-            admission
+        let audio_capture = {
+            let capture = admission
                 .clone()
-                .map_or_else(AudioCapture::new, AudioCapture::with_admission),
-        );
+                .map_or_else(AudioCapture::new, AudioCapture::with_admission);
+            #[cfg(windows)]
+            let capture = capture.with_configured_input(configured_input);
+            Arc::new(capture)
+        };
         #[cfg(not(feature = "audio-hardware"))]
         let audio_capture = Arc::new(AudioCapture::new());
         #[cfg(feature = "audio-hardware")]
@@ -4184,6 +4205,8 @@ mod tests {
                 NetworkConfig::default(),
                 &tokio::runtime::Handle::current(),
                 &mut HeadlessResources::default(),
+                #[cfg(windows)]
+                None,
                 |admission, _| {
                     AudioMixer::new_with_test_stream(admission, || Stream {
                         stopped: initial_stopped.clone(),
@@ -4285,6 +4308,8 @@ mod tests {
             NetworkConfig::default(),
             &tokio::runtime::Handle::current(),
             &mut resources,
+            #[cfg(windows)]
+            None,
             |_, _| Ok(AudioMixer::new_test(48_000)),
         )
         .unwrap();
@@ -4324,6 +4349,8 @@ mod tests {
             NetworkConfig::default(),
             &tokio::runtime::Handle::current(),
             &mut HeadlessResources::default(),
+            #[cfg(windows)]
+            None,
             |_, _| Ok(AudioMixer::new_test(48_000)),
         )
         .unwrap();
@@ -4439,6 +4466,8 @@ mod tests {
             NetworkConfig::default(),
             &tokio::runtime::Handle::current(),
             &mut resources,
+            #[cfg(windows)]
+            None,
             |admission, _| {
                 assert!(admission.unwrap().allows_startup_acquisition());
                 let (mut mixer, writer) = AudioMixer::new_test(48_000);

@@ -11,6 +11,7 @@ use cpal::{
     traits::{DeviceTrait, HostTrait},
     Device, SampleFormat, SupportedStreamConfig,
 };
+use kiki_desktop_contracts::settings::AudioDeviceSelection;
 use parking_lot::Mutex;
 use uuid::Uuid;
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -144,33 +145,43 @@ struct ChoiceDevice {
     config: Option<SupportedStreamConfig>,
 }
 
-fn saved_selection(
-    name: &str,
-    names: impl Iterator<Item = impl AsRef<str>>,
-) -> Option<SavedSelection> {
-    if names.filter(|candidate| candidate.as_ref() == name).count() > 1 {
-        Some(SavedSelection::Ambiguous)
-    } else if !name.is_empty() && name.chars().count() <= 256 {
-        Some(SavedSelection::Name {
-            name: name.to_owned(),
-        })
-    } else {
-        None
+fn configured_or_default<T>(
+    selection: Option<&AudioDeviceSelection>,
+    configured: impl FnOnce(&AudioDeviceSelection) -> Result<Option<T>, RuntimeError>,
+    system_default: impl FnOnce() -> Option<T>,
+) -> Result<Option<T>, RuntimeError> {
+    match selection {
+        Some(selection) => configured(selection),
+        None => Ok(system_default()),
     }
+}
+
+fn exactly_one<T>(
+    devices: impl IntoIterator<Item = T>,
+    mut matches: impl FnMut(&T) -> Result<bool, RuntimeError>,
+) -> Result<Option<T>, RuntimeError> {
+    let mut found = None;
+    for device in devices {
+        if matches(&device)? && found.replace(device).is_some() {
+            return Err(AudioError::Config("configured audio device is ambiguous".into()).into());
+        }
+    }
+    Ok(found)
 }
 
 fn choice_for(
     direction: AudioDirection,
     index: usize,
     row: &(&Identity, SettingsChoiceAvailability),
-    devices: &[(&Identity, SettingsChoiceAvailability)],
 ) -> SettingsChoice {
     SettingsChoice {
         id: direction.choice_id(index),
         label: row.0.label.clone(),
         is_default: row.0.is_default,
         availability: row.1,
-        saved_selection: saved_selection(&row.0.name, devices.iter().map(|device| &device.0.name)),
+        saved_selection: Some(SavedSelection::WindowsEndpoint {
+            endpoint_id: row.0.endpoint.clone(),
+        }),
     }
 }
 
@@ -182,7 +193,7 @@ fn assemble_choices(
     rows.iter()
         .enumerate()
         .map(|(index, row)| {
-            let choice = choice_for(direction, index, row, rows);
+            let choice = choice_for(direction, index, row);
             let bytes = choice_entry_bytes(&choice).map_err(|_| SelectionError::Unavailable)?;
             remaining = remaining
                 .checked_sub(bytes)
@@ -471,34 +482,39 @@ impl IntegrationAudio {
         reserve(selected)
     }
 
-    pub(crate) fn reserve_flight(
+    pub(crate) fn reserve_selected_flight(
         &self,
         direction: AudioDirection,
-        name: Option<&str>,
+        selection: Option<&AudioDeviceSelection>,
         incumbent: Option<Uuid>,
     ) -> Result<ClaimedAudioDevice, RuntimeError> {
         let host = WasapiHost::new().map_err(|error| AudioError::Hardware(error.to_string()))?;
-        let device = if let Some(name) = name {
-            let devices = direction
-                .devices(&host)
-                .map_err(|_| AudioError::Hardware("audio endpoint enumeration failed".into()))?;
-            let mut found = None;
-            for device in devices {
-                let description = device
-                    .description()
-                    .map_err(|error| AudioError::Hardware(error.to_string()))?;
-                if description.name() == name && found.replace(device).is_some() {
-                    return Err(AudioError::Config(
-                        "configured audio device name is ambiguous".into(),
-                    )
-                    .into());
-                }
-            }
-            found
-        } else {
-            direction.default(&host)
-        }
-        .ok_or_else(|| direction.configured_error(name))?;
+        let device = configured_or_default(
+            selection,
+            |selection| {
+                let devices = direction.devices(&host).map_err(|_| {
+                    AudioError::Hardware("audio endpoint enumeration failed".into())
+                })?;
+                exactly_one(devices, |device| match selection {
+                    AudioDeviceSelection::LegacyName(name) => device
+                        .description()
+                        .map(|description| description.name() == name)
+                        .map_err(|error| AudioError::Hardware(error.to_string()).into()),
+                    AudioDeviceSelection::WindowsEndpoint { wasapi_endpoint_id } => {
+                        endpoint_id(device)
+                            .map(|id| id == *wasapi_endpoint_id)
+                            .map_err(|_| {
+                                AudioError::Hardware("audio endpoint identity unavailable".into())
+                                    .into()
+                            })
+                    }
+                })
+            },
+            || direction.default(&host),
+        )?
+        .ok_or_else(|| {
+            direction.configured_error(selection.map(AudioDeviceSelection::configured_value))
+        })?;
 
         let endpoint = endpoint_id(&device)
             .map_err(|_| AudioError::Hardware("audio endpoint identity unavailable".into()))?;
@@ -587,63 +603,48 @@ mod tests {
         }
     }
     #[test]
-    fn saved_names_use_complete_inventory_and_exact_native_names() {
-        let names = ["Native A", "Native B", "duplicate", "duplicate"];
+    fn windows_endpoint_selection_does_not_pick_a_same_named_replacement() {
+        let endpoints = [("a", "Microphone"), ("b", "Microphone"), ("c", "Other")];
         assert_eq!(
-            saved_selection("Native A", names.iter()),
-            Some(SavedSelection::Name {
-                name: "Native A".into()
-            })
+            exactly_one(endpoints, |(id, _)| Ok(*id == "b")).unwrap(),
+            Some(endpoints[1])
         );
         assert_eq!(
-            saved_selection("Native B", names.iter()),
-            Some(SavedSelection::Name {
-                name: "Native B".into()
-            })
+            exactly_one([endpoints[0], endpoints[2]], |(id, _)| Ok(*id == "b")).unwrap(),
+            None
         );
+        assert!(exactly_one(endpoints, |(_, name)| Ok(*name == "Microphone")).is_err());
         assert_eq!(
-            saved_selection("duplicate", names.iter()),
-            Some(SavedSelection::Ambiguous)
+            exactly_one(endpoints, |(_, name)| Ok(*name == "Other")).unwrap(),
+            Some(endpoints[2])
         );
-        assert_eq!(saved_selection("", [""].iter()), None);
-        let overlong = "x".repeat(257);
-        assert_eq!(saved_selection(&overlong, [&overlong].iter()), None);
     }
 
     #[test]
-    fn unavailable_duplicate_still_makes_name_ambiguous() {
-        let rows = [
-            Identity {
-                endpoint: "one".into(),
-                label: "Same label".into(),
-                name: "shared".into(),
-                is_default: false,
-                config: Some((48_000, 1)),
-            },
-            Identity {
-                endpoint: "two".into(),
-                label: "Other label".into(),
-                name: "shared".into(),
-                is_default: false,
-                config: None,
-            },
-            Identity {
-                endpoint: "three".into(),
-                label: "Same label".into(),
-                name: "distinct".into(),
-                is_default: false,
-                config: Some((48_000, 1)),
-            },
-        ];
+    fn an_explicit_missing_endpoint_never_consults_the_system_default() {
+        let chosen = AudioDeviceSelection::WindowsEndpoint {
+            wasapi_endpoint_id: "saved-endpoint".into(),
+        };
         assert_eq!(
-            saved_selection(&rows[0].name, rows.iter().map(|row| &row.name)),
-            Some(SavedSelection::Ambiguous)
+            configured_or_default(
+                Some(&chosen),
+                |request| {
+                    assert_eq!(request, &chosen);
+                    Ok(None::<&str>)
+                },
+                || panic!("explicit configuration must never open the default device"),
+            )
+            .unwrap(),
+            None
         );
         assert_eq!(
-            saved_selection(&rows[2].name, rows.iter().map(|row| &row.name)),
-            Some(SavedSelection::Name {
-                name: "distinct".into()
-            })
+            configured_or_default(
+                None,
+                |_| panic!("System default must not resolve a named endpoint"),
+                || Some("default"),
+            )
+            .unwrap(),
+            Some("default")
         );
     }
 
@@ -686,20 +687,14 @@ mod tests {
             (&rows[3], SettingsChoiceAvailability::Unavailable),
         ];
         let choices = assemble_choices(AudioDirection::Input, &inventory, 4096).unwrap();
-        assert_eq!(
-            choices[0].saved_selection,
-            Some(SavedSelection::Name {
-                name: "Native A".into()
-            })
-        );
-        assert_eq!(choices[1].saved_selection, Some(SavedSelection::Ambiguous));
-        assert_eq!(
-            choices[2].saved_selection,
-            Some(SavedSelection::Name {
-                name: "Native D".into()
-            })
-        );
-        assert_eq!(choices[3].saved_selection, Some(SavedSelection::Ambiguous));
+        for (choice, (row, _)) in choices.iter().zip(inventory) {
+            assert_eq!(
+                choice.saved_selection,
+                Some(SavedSelection::WindowsEndpoint {
+                    endpoint_id: row.endpoint.clone()
+                })
+            );
+        }
         let without_metadata: usize = choices
             .iter()
             .map(|choice| {

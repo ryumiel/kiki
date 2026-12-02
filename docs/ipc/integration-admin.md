@@ -71,15 +71,36 @@ unknown. Operation IDs do not become replay keys. A lost admission reply is stil
 unknown and cannot cause automatic retry. After connection replacement, re-read
 current state; no cross-attachment operation recovery guarantee is introduced.
 
-The matched administration protocol is v4; update and restart Integration and
-Frontend together. Audio choices may include `saved_selection`: `name` carries
-the exact native name used by the existing settings resolver, while `ambiguous`
-means multiple endpoints share that name. Absence is not the default-device
-selection. This mapping is based on the complete direction inventory, independent
-of temporary availability, and does not identify a physical device permanently:
-renames and name reuse can change resolution after restart. Choice IDs and labels
-remain scoped presentation values and must not be persisted as device names.
-Non-audio choices omit this metadata.
+The matched administration protocol is v5; update and restart Integration and
+Frontend together. Windows audio choices carry the native WASAPI endpoint ID in
+`saved_selection`. The choice ID and its generation scope UI interactions. Labels are
+for display and can be shared by distinct endpoints. A saved Windows selection
+puts the native ID in the runtime settings audio field. The runtime opens this
+exact endpoint in the selected direction on startup and when it acquires audio.
+An unavailable endpoint leaves the selection in place. If the selected output
+prevents startup, reconnect it or restore a known-good settings backup with
+Integration stopped. You can also repair this setting offline. Stop all writers
+to the affected settings root and run the matching `kiki-cli` as the same
+Windows user with that exact Integration settings root. To explicitly select
+System default, pass an empty argument from Windows Command Prompt (`cmd.exe`):
+
+```cmd
+kiki-cli config set --offline audio.output-device ""
+```
+
+To select a named output during recovery, pass the quoted name of an active
+output that is unique among active outputs. This CLI field accepts legacy names
+and the empty value. After startup, use Settings to select a specific replacement
+and save its native WASAPI endpoint ID.
+
+Legacy device name strings still resolve when the exact name identifies a single
+endpoint among the active Windows endpoints in that direction. The match includes
+endpoints without compatible stream formats when checking ambiguity. Opening
+existing settings leaves legacy names in place. An explicit new Windows selection
+saves an endpoint ID.
+Back up the runtime settings before selecting Windows endpoint IDs if returning
+to a build that only accepts device names. Restore that backup with both older
+applications stopped before running the matched older builds.
 
 Hello validates protocol/version, Frontend role, expected target and independent
 authorization before state or mutation. Success binds fresh connection/process
@@ -343,8 +364,8 @@ cross-restart request ledger or distributed coordination is required.
 
 ## Temporary resources and lifecycle
 
-Administration v4 requires matched Integration and Frontend builds. Older and
-future hellos are rejected with `version_mismatch` before admission. A v4
+Administration v5 requires matched Integration and Frontend builds. Older and
+future hellos are rejected with `version_mismatch` before admission. A v5
 client rejects a hello reply from a different version.
 Windows transport and backend consumers must repeat their applicable acceptance
 against the current boundary in [#526](https://github.com/ryumiel/kiki/issues/526)

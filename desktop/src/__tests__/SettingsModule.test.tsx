@@ -63,6 +63,46 @@ it("saves the discovered authoritative name rather than the opaque ID or label",
   );
 });
 
+it("saves an exact Windows endpoint across same-name selections and reload", async () => {
+  const f = fixture();
+  const a = "{0.0.1.00000000}.{first-endpoint}";
+  const b = "{0.0.1.00000000}.{second-endpoint}";
+  f.adapter.audioChoices = async (category) => ({
+    category,
+    generation: "current",
+    supported_kinds: [],
+    admission_health: "available",
+    entries: [a, b].map((endpoint_id, index) => ({
+      id: `input-${index}`,
+      label: "Microphone",
+      is_default: false,
+      availability: "available",
+      saved_selection: { status: "windows_endpoint", endpoint_id },
+    })),
+  });
+  const view = render(<FrontendSettingsHost adapter={f.adapter} />);
+  const input = await screen.findByLabelText("Integration input device");
+  const first = await within(input).findByRole("option", {
+    name: /Microphone.*1 of 2/,
+  });
+  expect(first).not.toBeDisabled();
+  expect(
+    within(input).getByRole("option", { name: /Microphone.*2 of 2/ }),
+  ).not.toBeDisabled();
+  fireEvent.change(input, { target: { value: "choice:input-1" } });
+  fireEvent.click(screen.getByText("Save Runtime settings"));
+  await waitFor(() =>
+    expect(f.current().audio.input_device).toEqual({ wasapi_endpoint_id: b }),
+  );
+  view.unmount();
+  render(<FrontendSettingsHost adapter={f.adapter} />);
+  await waitFor(() =>
+    expect(screen.getByLabelText("Integration input device")).toHaveValue(
+      "choice:input-1",
+    ),
+  );
+});
+
 it("retains an unavailable saved name and disables ambiguous or unmapped choices", async () => {
   const f = fixture();
   f.current().audio.input_device = "Previously saved";

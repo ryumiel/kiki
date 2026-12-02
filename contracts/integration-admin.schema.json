@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:kiki:integration-admin:v4",
-  "title": "Integration administration v4",
-  "description": "Administration v4 envelopes for matched Integration and Frontend peers. Domain payloads use their owning validators. Framing, admission, and ordering are runtime obligations.",
+  "$id": "urn:kiki:integration-admin:v5",
+  "title": "Integration administration v5",
+  "description": "Administration v5 envelopes for matched Integration and Frontend peers. Domain payloads use their owning validators. Framing, admission, and ordering are runtime obligations.",
   "oneOf": [
     {
       "$ref": "#/$defs/client"
@@ -1520,7 +1520,7 @@
               "const": "integration-admin"
             },
             "version": {
-              "const": 4
+              "const": 5
             },
             "target_id": {
               "$ref": "#/$defs/id"
@@ -2006,6 +2006,20 @@
                           }
                         },
                         "required": ["status", "name"],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "status": { "const": "windows_endpoint" },
+                          "endpoint_id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1024,
+                            "pattern": "^[^\\u0000]+$"
+                          }
+                        },
+                        "required": ["status", "endpoint_id"],
                         "additionalProperties": false
                       },
                       {
