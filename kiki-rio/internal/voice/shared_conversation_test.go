@@ -124,6 +124,11 @@ func TestSharedConversationRecoveryAndRestart(t *testing.T) {
 	}
 	f.provider(pilotFinal("pilot-1", "duplicate final"))
 
+	primary.send(restartRequest(6, object{"conversation_id": newConversationID()}))
+	if got := expectSharedFrame(primary, "conversation_restart_reply", initial, "2"); got["result"] != "stale" {
+		t.Fatal(got)
+	}
+
 	rejoined, snapshot := joinShared(t, f.ln, object{
 		"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{"future-feature/7"},
 	})
