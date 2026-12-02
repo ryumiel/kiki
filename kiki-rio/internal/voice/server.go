@@ -204,6 +204,8 @@ type voiceAttachment struct {
 	confirmationNegotiated   bool
 	capabilityEnrollment     capabilityEnrollment
 	capabilityNegotiated     bool
+	lastVoiceSelection       int
+	demotedVoice             bool
 	capabilityProvider       string
 	publication              *capabilityPublication
 	timedOutInstructor       *playbackReceipt
@@ -657,6 +659,9 @@ type voiceService struct {
 	current            *voiceAttachment
 	peers              map[*voiceAttachment]struct{}
 	shared             sharedConversation
+	voiceRevision      uint64
+	voicePaused        bool
+	voiceHandoffUsed   bool
 	capabilityCalls    map[string]*capabilityCall
 	nextCapabilityCall uint64
 	operation          *voiceOperation
@@ -950,10 +955,23 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		return
 	}
 	if p.shared && cmd.kind == "hello" && !p.hello {
+		if cmd.data["version"] == float64(wireVersion) {
+			s.negotiateVoiceHandoff(p, cmd)
+		}
 		s.admitSharedHello(p)
 		if cmd.data["version"] == float64(wireVersion) {
 			s.negotiateCapabilities(p, cmd)
 		}
+	}
+	if cmd.kind == voiceSelect {
+		if !p.voiceHandoff || !p.hello || s.selectVoice(p, cmd) != nil {
+			s.detach(p)
+		}
+		return
+	}
+	if _, sets := cmd.data["prompt_sets"]; sets && !p.voiceHandoff {
+		s.detach(p)
+		return
 	}
 	if cmd.kind == capabilityPublish || cmd.kind == capabilityResult {
 		if !p.capabilityAccess() {
@@ -1071,7 +1089,7 @@ func (s *voiceService) attach(conn net.Conn) {
 	protected, paired := conn.(protectedAttachment)
 	negotiated, _ := conn.(interface{ SharedConversation() bool })
 	shared := paired && negotiated != nil && negotiated.SharedConversation()
-	mediaOwner := !shared && s.current == nil && len(s.retiring) < maxRetiringWriters
+	mediaOwner := !shared && !s.voicePaused && s.current == nil && len(s.retiring) < maxRetiringWriters
 	if (!mediaOwner && !shared) || len(s.peers) >= MaxVoiceAttachments {
 		s.closeConnection(conn)
 		return
@@ -1184,8 +1202,9 @@ func (s *voiceService) admitSharedHello(p *voiceAttachment) {
 		s.detach(s.current)
 	}
 	s.shared.open()
-	if s.current == nil && len(s.retiring) < maxRetiringWriters {
+	if !s.voicePaused && s.current == nil && len(s.retiring) < maxRetiringWriters {
 		s.claimMediaOwner(p)
+		s.voiceRevision++
 	}
 }
 
@@ -1363,7 +1382,15 @@ func (s *voiceService) detach(p *voiceAttachment) {
 	delete(s.peers, p)
 	s.detachCapabilities(p)
 	if s.current == p {
+		pause := p.shared && s.voiceHandoffUsed
+		if pause {
+			s.voicePaused = true
+			s.voiceRevision++
+		}
 		s.detachMedia(p)
+		if pause {
+			s.broadcastVoiceState(nil)
+		}
 	}
 	close(p.out)
 	// Closing the connection first interrupts an in-flight managed hello.
@@ -1395,7 +1422,7 @@ func (s *voiceService) detachMedia(p *voiceAttachment) {
 	p.rejectedHealthRequests = nil
 	p.retireAfterBusy = nil
 	s.retireEpoch(p.epoch)
-	if s.operation != nil && (s.config.mode == "training" || s.config.foreground != nil) {
+	if s.operation != nil && !s.voicePaused && (s.config.mode == "training" || s.config.foreground != nil) {
 		s.end()
 	}
 	s.retireInput(p, false)
@@ -1570,6 +1597,18 @@ func (s *voiceService) start(p *voiceAttachment, c command, state conversation) 
 func (s *voiceService) startActive(p *voiceAttachment, c command, state conversation) error {
 	if s.operation != nil {
 		return p.reply(c, "busy", "operation_active")
+	}
+	if p.shared && (s.config.mode == "general" || s.config.mode == "dcs") {
+		if s.shared.promptSets == nil {
+			if sets, ok := c.data["prompt_sets"].(object); ok {
+				s.shared.promptSets = sets
+			} else if p.voiceHandoff {
+				s.shared.promptSets = object{s.config.mode: state.prompts}
+			}
+		}
+		if s.shared.promptSets != nil {
+			state.prompts, _ = s.shared.promptSets[s.config.mode].(object)
+		}
 	}
 	p.rejectedHealthRequests = nil
 	lifetime := s.ctx

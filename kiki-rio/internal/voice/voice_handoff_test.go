@@ -1,0 +1,228 @@
+package voice
+
+import (
+	"bufio"
+	"context"
+	"net"
+	"testing"
+	"time"
+)
+
+func joinVoiceHandoff(t *testing.T, ln net.Listener, role string) (peer, object) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{voiceHandoffFeature}})
+	h := p.read("hello_reply")
+	features, _ := h["optional_features"].([]any)
+	if len(features) != 1 || features[0] != voiceHandoffFeature {
+		t.Fatalf("voice handoff negotiation: %v", h)
+	}
+	p.read("status")
+	snapshot := p.read("conversation_snapshot")
+	p.read("conversation_ready")
+	state := p.read(voiceStateType)
+	if state["role"] != role || state["conversation_id"] != snapshot["conversation_id"] {
+		t.Fatalf("expected %s for current conversation: %v", role, state)
+	}
+	return p, state
+}
+
+func selectVoiceRequest(ref object, request int) object {
+	return object{
+		"type": voiceSelect, "request_id": request,
+		"conversation_id": ref["conversation_id"], "voice_revision": ref["voice_revision"],
+	}
+}
+
+func TestSharedVoiceHandoffTransfersAndPauses(t *testing.T) {
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &sharedFixtureListener{Listener: ln}
+	}, nil, func(*serviceConfig) {})
+	a, first := joinVoiceHandoff(t, f.ln, "owner")
+	b, observed := joinVoiceHandoff(t, f.ln, "observer")
+	b.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	if got := b.read("reply"); got["result"] != "not_ready" {
+		t.Fatalf("observer acquired voice from media readiness: %v", got)
+	}
+	b.send(selectVoiceRequest(observed, 3))
+	selected := b.read(voiceStateType)
+	if got := b.read(voiceSelectReply); got["result"] != "ok" || got["voice_revision"] != selected["voice_revision"] {
+		t.Fatalf("unconfirmed voice selection: %v", got)
+	}
+	if got := a.read(voiceStateType); got["role"] != "observer" || got["voice_revision"] != selected["voice_revision"] {
+		t.Fatalf("old owner not demoted: %v", got)
+	}
+	b.send(object{"type": "media_ready", "request_id": 4, "ready": true})
+	b.reply(4)
+	b.status(nil, false, false)
+	a.send(selectVoiceRequest(first, 2))
+	if got := a.read(voiceSelectReply); got["result"] != "stale" {
+		t.Fatalf("outdated revision accepted: %v", got)
+	}
+	if err := b.c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	paused := a.read(voiceStateType)
+	if paused["role"] != "paused" || paused["conversation_id"] != first["conversation_id"] {
+		t.Fatalf("owner disconnect did not pause the same conversation: %v", paused)
+	}
+	c, _ := joinVoiceHandoff(t, f.ln, "paused")
+	c.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	if got := c.read("reply"); got["result"] != "not_ready" {
+		t.Fatalf("join resumed voice without selection: %v", got)
+	}
+	a.send(selectVoiceRequest(paused, 3))
+	if got := a.read(voiceStateType); got["role"] != "owner" {
+		t.Fatalf("explicit recovery failed: %v", got)
+	}
+	if got := a.read(voiceSelectReply); got["result"] != "ok" {
+		t.Fatalf("explicit recovery not acknowledged: %v", got)
+	}
+}
+
+func TestSharedVoiceHandoffRequiresCompatibleOwner(t *testing.T) {
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &sharedFixtureListener{Listener: ln}
+	}, nil, func(*serviceConfig) {})
+	a, ref := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+	expectSharedFrame(a, "conversation_ready", ref, "0")
+	b, observed := joinVoiceHandoff(t, f.ln, "observer")
+	b.send(selectVoiceRequest(observed, 2))
+	if got := b.read(voiceSelectReply); got["result"] != "incompatible" {
+		t.Fatalf("incompatible owner allowed handoff: %v", got)
+	}
+	a.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	a.reply(2)
+	a.status(nil, false, false)
+}
+
+func TestSharedVoiceHandoffBusyDoesNotQueueSelection(t *testing.T) {
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &sharedFixtureListener{Listener: ln}
+	}, nil, func(*serviceConfig) {})
+	a, first := joinVoiceHandoff(t, f.ln, "owner")
+	b, observed := joinVoiceHandoff(t, f.ln, "observer")
+	a.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	a.reply(2)
+	a.status(nil, false, false)
+	a.send(object{"type": "start", "request_id": 3})
+	op := a.reply(3)["operation_id"]
+	a.status(op, false, false)
+	for _, client := range []peer{a, b} {
+		expectSharedEvent(client, "conversation_event", first, "1", "state")
+	}
+	f.watch(f.peers)
+	requestTurn(a, op, 4, 1, false)
+	b.send(selectVoiceRequest(observed, 2))
+	if got := b.read(voiceSelectReply); got["result"] != "busy_input" {
+		t.Fatalf("active input admitted handoff: %v", got)
+	}
+	pcm := testPCM(17, 41)
+	sendInputFrame(a, op, 1, 0, pcm)
+	endInput(a, op, 5, 1, len(pcm)/2)
+	f.commit(pcm)
+	f.provider(f.committed("pilot-1"))
+	f.provider(responseCreated("r1", f.responseCreate()))
+	a.reply(5)
+	f.provider(assistantItem("r1", "assistant-r1"))
+	output := sendAnswer(f, a, op, 32, true)
+	b.send(selectVoiceRequest(observed, 3))
+	if got := b.read(voiceSelectReply); got["result"] != "busy_reply" {
+		t.Fatalf("active reply admitted handoff: %v", got)
+	}
+	a.send(object{"type": "playback", "operation_id": op, "output_id": output, "played_samples": 32, "state": "complete"})
+	a.status(op, false, false)
+	heartbeat(b)
+	b.send(selectVoiceRequest(observed, 3))
+	if got := b.read(voiceSelectReply); got["result"] != "stale" {
+		t.Fatalf("duplicate request admitted after idle: %v", got)
+	}
+	b.send(selectVoiceRequest(observed, 4))
+	if got := b.read(voiceStateType); got["role"] != "owner" {
+		t.Fatalf("fresh idle selection failed: %v", got)
+	}
+	if got := b.read(voiceSelectReply); got["result"] != "ok" {
+		t.Fatalf("fresh idle selection not acknowledged: %v", got)
+	}
+}
+
+func TestSharedVoicePromptsStayPinnedUntilConversationRestart(t *testing.T) {
+	s := &voiceService{
+		ctx: context.Background(),
+		config: serviceConfig{
+			mode: "general", immediate: &responderProvider{respond: DeterministicReply, slot: make(chan struct{}, 1)},
+		},
+	}
+	s.shared.open()
+	peer := &voiceAttachment{attachment: &attachment{
+		session: &s.state, shared: true, voiceHandoff: true, send: func(object) error { return nil },
+	}}
+	start := func(general, dcs string) {
+		t.Helper()
+		cmd := command{data: object{"prompt_sets": object{
+			"general": object{"user_profile": general}, "dcs": object{"ai_persona": dcs},
+		}}}
+		if err := s.startActive(peer, cmd, conversation{id: newConversationID()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(general, dcs string) {
+		t.Helper()
+		if s.state.prompts["user_profile"] != general || s.shared.promptSets["dcs"].(object)["ai_persona"] != dcs {
+			t.Fatalf("wrong conversation prompt snapshot: %v", s.shared.promptSets)
+		}
+	}
+	start("original General", "original DCS")
+	check("original General", "original DCS")
+	s.end()
+	start("edited General", "edited DCS")
+	check("original General", "original DCS")
+	s.end()
+	s.shared.restart()
+	start("edited General", "edited DCS")
+	check("edited General", "edited DCS")
+	s.end()
+	s.workers.Wait()
+}
+
+func TestSharedVoiceHandoffKeepsAnAlreadyBoundCapability(t *testing.T) {
+	old := &voiceAttachment{
+		attachment: &attachment{hello: true, voiceHandoff: true},
+		epoch:      &deliveryEpoch{}, out: make(chan deliveryItem, 2),
+	}
+	next := &voiceAttachment{
+		attachment: &attachment{hello: true, voiceHandoff: true},
+		epoch:      &deliveryEpoch{}, out: make(chan deliveryItem, 2),
+	}
+	for _, p := range []*voiceAttachment{old, next} {
+		p.send = func(message object) error { return p.enqueue(deliveryItem{message: message}) }
+	}
+	core := &coreContext{}
+	op := &voiceOperation{origin: old, provider: &responderProvider{}, dcsActions: true, dcsCurrent: core}
+	publication := &capabilityPublication{peer: old}
+	call := &capabilityCall{selection: capabilitySelection{publication: publication}}
+	s := &voiceService{
+		peers:   map[*voiceAttachment]struct{}{old: {}, next: {}},
+		current: old, operation: op, capabilityCalls: map[string]*capabilityCall{"1": call},
+	}
+	s.shared.open()
+	if err := s.selectVoice(next, command{data: object{
+		"request_id": float64(1), "conversation_id": s.shared.id, "voice_revision": "0",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if s.current != next || s.operation != op || op.origin != old || !op.dcsActions || op.dcsCurrent != core {
+		t.Fatal("voice selection rebound the operation instead of only the media attachment")
+	}
+	if got := s.capabilityCalls["1"]; got != call || got.selection.publication.peer != old {
+		t.Fatal("voice selection rebound the already selected capability")
+	}
+}

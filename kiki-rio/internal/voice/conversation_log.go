@@ -23,6 +23,7 @@ type sharedConversation struct {
 	history          []sharedEvent
 	historyWireBytes int
 	historyTruncated bool
+	promptSets       object
 }
 
 type sharedState struct {
@@ -59,6 +60,7 @@ type sharedRecovery struct {
 	history          []sharedEvent
 	historyTruncated bool
 	availability     object
+	voiceState       object
 }
 
 func newConversationID() string {

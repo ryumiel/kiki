@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use kiki_api::world_model::{ActiveTx, CommittedRadioContext, RadioAccess};
 use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
+use kiki_desktop_contracts::voice_handoff;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -495,7 +496,13 @@ async fn run_selected(
                 if let Some(request) = restart {
                     if let Some(peer) = peer.as_mut().filter(|peer| !peer.closed) {
                         if let Some(socket) = peer.socket.protected() {
-                            socket.restart(request, |conversation| peer.attachment.queue_conversation_restart(conversation));
+                            if request.select_voice {
+                                socket.select_voice(request, |conversation, revision| {
+                                    peer.attachment.queue_voice_selection(conversation, revision)
+                                });
+                            } else {
+                                socket.restart(request, |conversation| peer.attachment.queue_conversation_restart(conversation));
+                            }
                             continue;
                         }
                     }
@@ -817,15 +824,23 @@ async fn run_selected(
                     if let Some(peer) = peer.as_mut().filter(|peer| {
                         peer.attachment.generation() == generation && peer.accepts_idle_epoch(epoch)
                     }) {
+                        let prompt_sets = peer.socket.protected().is_some_and(|socket| socket.has_voice_handoff());
                         let prompts = if matches!(peer.mode.as_str(), "general" | "dcs") {
                             input.configuration.conversation_prompts(None)
-                                .map(|prompts| prompts.snapshot(&peer.mode))
+                                .map(|prompts| if prompt_sets {
+                                    Some(json!(prompts))
+                                } else {
+                                    prompts.snapshot(&peer.mode)
+                                })
                         } else {
                             Ok(None)
                         };
                         let mut prompt_load_failed = false;
                         ctx.ptt_handler.publish_local_start(epoch, || {
                             match prompts {
+                                Ok(Some(sets)) if prompt_sets => {
+                                    peer.attachment.start_with_prompt_sets(sets);
+                                }
                                 Ok(prompts) => {
                                     peer.attachment.start_with_prompts(prompts);
                                 }
@@ -1521,11 +1536,7 @@ impl Peer {
                     };
                     io::Error::new(kind, error)
                 })?;
-                (
-                    PeerSocket::Protected(ProtectedFramed::new(stream)),
-                    None,
-                    Some(admission),
-                )
+                (PeerSocket::new_protected(stream), None, Some(admission))
             }
 
             DialTarget::Owned(manager) => {
@@ -1592,7 +1603,8 @@ impl Peer {
         let shared = socket.protected().is_some_and(|socket| socket.shared());
         let mut hello = json!({"type":"hello","request_id":1,"version":3});
         if shared {
-            hello["optional_features"] = json!([device_capabilities::FEATURE]);
+            hello["optional_features"] =
+                json!([device_capabilities::FEATURE, voice_handoff::FEATURE]);
         }
         socket.send_handshake(&hello, admission.as_deref()).await?;
         #[cfg(test)]
@@ -1642,34 +1654,36 @@ impl Peer {
         {
             *stage = HandshakeStage::MediaReadyWrite;
         }
-        peer.socket
-            .send_handshake(
-                &json!({"type":"media_ready","request_id":2,"ready":true}),
-                admission.as_deref(),
-            )
-            .await?;
-        #[cfg(test)]
-        {
-            *stage = HandshakeStage::MediaReadyResponse;
-        }
-        loop {
-            let message = peer.socket.read().await?;
-            peer.accept_handshake_status(&message)?;
-            if message["type"] == "reply" && message["request_id"] == 2 {
-                if shared
-                    && message["result"] == "not_ready"
-                    && message["reason"] == "media_not_ready"
-                {
-                    peer.socket
-                        .protected()
-                        .expect("shared protected socket")
-                        .observe_only();
+        if !peer.socket.observes_only() {
+            peer.socket
+                .send_handshake(
+                    &json!({"type":"media_ready","request_id":2,"ready":true}),
+                    admission.as_deref(),
+                )
+                .await?;
+            #[cfg(test)]
+            {
+                *stage = HandshakeStage::MediaReadyResponse;
+            }
+            loop {
+                let message = peer.socket.read().await?;
+                peer.accept_handshake_status(&message)?;
+                if message["type"] == "reply" && message["request_id"] == 2 {
+                    if shared
+                        && message["result"] == "not_ready"
+                        && message["reason"] == "media_not_ready"
+                    {
+                        peer.socket
+                            .protected()
+                            .expect("shared protected socket")
+                            .observe_only();
+                        break;
+                    }
+                    if message["result"] != "ok" {
+                        return Err(io::Error::other("v3 media readiness rejected"));
+                    }
                     break;
                 }
-                if message["result"] != "ok" {
-                    return Err(io::Error::other("v3 media readiness rejected"));
-                }
-                break;
             }
         }
         if let Some(protected) = peer
@@ -1856,6 +1870,13 @@ impl Peer {
         {
             self.attachment.cancel_queued_restart(id);
         }
+        if let Some(id) = self
+            .socket
+            .protected()
+            .and_then(ProtectedFramed::take_cancelled_voice_selection)
+        {
+            self.attachment.cancel_queued_voice_selection(id);
+        }
         self.retire_replaced_protected_write()?;
         if let Some(capture) = &self.capture {
             if capture.tagged.timed_out() {
@@ -1957,8 +1978,34 @@ impl Peer {
         if self.accept_device_capability(message)? {
             return Ok(());
         }
+        let previously_observing = self.socket.observes_only();
         if let Some(socket) = self.socket.protected() {
+            if message["type"] == "reply" {
+                validate_server(message).map_err(io::Error::other)?;
+                if socket.confirm_voice_admission(message) {
+                    self.operation_floor = handler.latest_direct_epoch();
+                    return Ok(());
+                }
+            }
             if socket.accept_shared(message)? {
+                if let Some(request) = socket.take_selected_voice() {
+                    let id = self
+                        .attachment
+                        .queue_voice_readiness()
+                        .ok_or_else(|| io::Error::other("Rio request identifiers exhausted"))?;
+                    socket.expect_voice_admission(id, request);
+                }
+                if message["type"] == voice_handoff::STATE
+                    && !previously_observing
+                    && self.socket.observes_only()
+                {
+                    self.attachment.demote_shared_voice(self.sink.as_ref());
+                    self.operation_floor = handler.latest_direct_epoch();
+                    self.capture = None;
+                    self.lease = None;
+                    self.held_grant = None;
+                    self.first_status_operation = None;
+                }
                 if message["type"] == "conversation_event"
                     && message["event"]["type"] == "restarted"
                 {

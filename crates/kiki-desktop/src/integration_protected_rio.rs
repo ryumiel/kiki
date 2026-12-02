@@ -23,15 +23,26 @@ use crate::{
 };
 
 pub(super) const RESTART: &str = "integration-restart-rio-conversation";
+pub(super) const SELECT_VOICE: &str = "integration-select-rio-voice";
 
-pub(super) fn restart_from_menu(app: &tauri::AppHandle) {
+pub(super) fn control_from_menu(app: &tauri::AppHandle, select_voice: bool) {
     use tauri::Manager;
     let Some(control) =
         app.try_state::<kiki_runtime::protected_rio_transport::ConversationRestart>()
     else {
         return;
     };
-    let requested = control.restart_conversation();
+    if select_voice {
+        finish_control(app, control.select_voice());
+    } else {
+        finish_control(app, control.restart_conversation());
+    }
+}
+
+fn finish_control(
+    app: &tauri::AppHandle,
+    requested: io::Result<impl std::future::Future<Output = io::Result<()>> + Send + 'static>,
+) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let outcome = match requested {

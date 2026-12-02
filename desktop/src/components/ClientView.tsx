@@ -23,6 +23,7 @@ import {
   reserveOwnedEffect,
   restartClientConversation,
   selectClientDevice,
+  selectClientVoice,
   selectLocalIntegrationTarget,
 } from "../core/deploymentApi";
 import {
@@ -564,6 +565,19 @@ export function ClientView({
           ? () =>
               void run(() =>
                 restartClientConversation(rioSettingsEpoch, sharedConversation),
+              )
+          : undefined
+      }
+      onSelectVoice={
+        eligible &&
+        !connecting &&
+        rioSettingsEpoch &&
+        sharedConversation &&
+        (client?.shared_voice_role === "observer" ||
+          client?.shared_voice_role === "paused")
+          ? () =>
+              void run(() =>
+                selectClientVoice(rioSettingsEpoch, sharedConversation),
               )
           : undefined
       }

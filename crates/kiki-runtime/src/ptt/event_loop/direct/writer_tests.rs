@@ -533,11 +533,11 @@ async fn protected_rio_writer_discards_pending_tls_on_ptt_retirement() {
             "input_audio"
         );
         let state = Arc::new(parking_lot::Mutex::new(IoState::default()));
-        fixture.peer.socket = PeerSocket::Protected(ProtectedFramed::new(Box::new(TlsFixture {
+        fixture.peer.socket = PeerSocket::new_protected(Box::new(TlsFixture {
             state: state.clone(),
             max_queue,
             alpn: ProtectedRioAlpn::VoiceV3,
-        })));
+        }));
         fixture
             .peer
             .write_one(&fixture.handler, &fixture.admission)
@@ -597,11 +597,11 @@ async fn protected_writer_finishes_pinned_tls_frame_before_processing_output_abo
             received: io::Cursor::new(Framed::encode_line(&abort).unwrap()),
             ..IoState::default()
         }));
-        fixture.peer.socket = PeerSocket::Protected(ProtectedFramed::new(Box::new(TlsFixture {
+        fixture.peer.socket = PeerSocket::new_protected(Box::new(TlsFixture {
             state: state.clone(),
             max_queue,
             alpn: ProtectedRioAlpn::VoiceV3,
-        })));
+        }));
         fixture
             .peer
             .write_one(&fixture.handler, &fixture.admission)
@@ -695,7 +695,7 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
             .collect();
         assert_eq!(
             sent[0]["optional_features"],
-            json!([device_capabilities::FEATURE])
+            json!([device_capabilities::FEATURE, voice_handoff::FEATURE])
         );
         if accepted {
             assert_eq!(sent[1]["type"], "media_ready");

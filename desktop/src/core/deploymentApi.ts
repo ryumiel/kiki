@@ -25,6 +25,11 @@ export const restartClientConversation = (
   });
 export const clientPtt = (pressed: boolean) =>
   invokeCommand<ClientSnapshot>("client_ptt", { pressed });
+export const selectClientVoice = (epoch: string, conversationId: string) =>
+  invokeCommand<ClientSnapshot>("client_select_voice", {
+    epoch,
+    conversationId,
+  });
 const ownedEffect = <T>(request: NativeOwnedEffectRequest) =>
   invokeCommand<T>("client_owned_effect", { request });
 export const reserveOwnedEffect = (effect: NativeOwnedEffectKind) =>

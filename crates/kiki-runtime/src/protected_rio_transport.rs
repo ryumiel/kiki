@@ -123,11 +123,13 @@ pub struct ConversationRestart {
 pub(crate) struct ConversationRef {
     pub(crate) connection: Arc<()>,
     pub(crate) id: String,
+    pub(crate) voice: Option<kiki_desktop_contracts::voice_handoff::VoiceState>,
 }
 
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 pub(crate) struct RestartRequest {
     pub(crate) target: ConversationRef,
+    pub(crate) select_voice: bool,
     pub(crate) result: tokio::sync::oneshot::Sender<io::Result<()>>,
 }
 
@@ -147,21 +149,38 @@ impl Default for ConversationRestart {
 impl ConversationRestart {
     /// Capture the displayed conversation and socket at the user's menu action.
     pub fn restart_conversation(&self) -> io::Result<impl Future<Output = io::Result<()>>> {
+        self.request(false)
+    }
+
+    pub fn select_voice(&self) -> io::Result<impl Future<Output = io::Result<()>>> {
+        self.request(true)
+    }
+
+    fn request(&self, select_voice: bool) -> io::Result<impl Future<Output = io::Result<()>>> {
         let target = self
             .current
             .lock()
             .clone()
             .ok_or_else(|| io::Error::other("Connect to a shared Rio conversation"))?;
+        if select_voice && target.voice.is_none() {
+            return Err(io::Error::other(
+                "This Rio connection does not support voice handoff",
+            ));
+        }
         let (result, completed) = tokio::sync::oneshot::channel();
         self.queue
-            .try_send(RestartRequest { target, result })
-            .map_err(|_| io::Error::other("Rio is already handling a restart request"))?;
+            .try_send(RestartRequest {
+                target,
+                select_voice,
+                result,
+            })
+            .map_err(|_| io::Error::other("Rio is already handling a conversation request"))?;
         Ok(async move {
             tokio::time::timeout(std::time::Duration::from_secs(5), completed)
                 .await
                 .ok()
                 .and_then(Result::ok)
-                .ok_or_else(|| io::Error::other("Rio did not confirm the restart"))?
+                .ok_or_else(|| io::Error::other("Rio did not confirm the conversation request"))?
         })
     }
 

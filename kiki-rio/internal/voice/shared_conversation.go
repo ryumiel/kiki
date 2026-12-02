@@ -24,7 +24,12 @@ func (r *sharedRecovery) write(conn net.Conn) error {
 		return err
 	}
 	if r.availability != nil {
-		return writeMessage(conn, r.availability, voiceWriteTimeout)
+		if err := writeMessage(conn, r.availability, voiceWriteTimeout); err != nil {
+			return err
+		}
+	}
+	if r.voiceState != nil {
+		return writeMessage(conn, r.voiceState, voiceWriteTimeout)
 	}
 	return nil
 }
@@ -33,6 +38,9 @@ func (s *voiceService) subscribeShared(peer *voiceAttachment) error {
 	recovery := s.shared.snapshot()
 	if peer.capabilityAccess() {
 		recovery.availability = s.capabilityAvailability(nil, nil)
+	}
+	if peer.attachment != nil && peer.voiceHandoff {
+		recovery.voiceState = s.voiceState(peer)
 	}
 	return peer.enqueue(deliveryItem{recovery: recovery})
 }
@@ -88,6 +96,9 @@ func (p *voiceAttachment) handleObserver(c command) error {
 	case "heartbeat":
 		return p.handle(c)
 	case "input_audio", "playback":
+		if p.demotedVoice {
+			return nil
+		}
 		return errWire
 	default:
 		return p.reply(c, "not_ready", "media_not_ready")
@@ -131,6 +142,7 @@ func (s *voiceService) restartShared(requester *voiceAttachment, c command) erro
 		}
 		s.deliverSharedEvent(shared.restart())
 		s.broadcastCapabilities()
+		s.broadcastVoiceState(nil)
 		result = "ok"
 	}
 	if _, attached := s.peers[requester]; !attached {

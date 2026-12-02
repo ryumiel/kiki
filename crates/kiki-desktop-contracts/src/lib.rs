@@ -14,6 +14,7 @@ pub mod settings;
 pub mod settings_session;
 pub mod shared_conversation;
 pub mod telemetry;
+pub mod voice_handoff;
 
 #[cfg(all(test, feature = "typegen"))]
 extern crate self as kiki_desktop_contracts;

@@ -25,6 +25,7 @@ export type ClientSnapshot = {
   }>;
   observed_actions: Array<string>;
   shared_conversation_id?: string;
+  shared_voice_role?: "owner" | "observer" | "paused";
   recovery: string;
   restart_required: boolean;
 };
