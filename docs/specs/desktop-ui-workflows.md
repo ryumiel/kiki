@@ -44,11 +44,19 @@ validation, persistence and application remain authoritative in
   it must not submit a previous value. An explicit successful reload replaces
   both typed and raw edits, while a failed reload retains them. Stale or unknown
   save outcomes require explicit reconciliation before another save.
-- **Audio:** Device selection saves only the authoritative discovered name or
-  null for system default. A concrete default remains a concrete name. Existing
-  unrepresentable names remain visible and unchanged; ambiguous or unmapped new
-  selections are disabled. Refresh never changes the draft or starts media.
-  Five volume controls accept finite fractional percentages from 0 to 100.
+- **Audio:** Windows shows device names and distinguishes endpoints that share a
+  name. Choice IDs are scoped to the current list generation. Selecting a
+  concrete Windows device saves its exact native endpoint ID, including a
+  device marked Default. Platforms with name-based choices save the authoritative discovered
+  name. Selecting **System default** saves null. A saved Windows legacy name
+  stays in place until an explicit selection and resolves only when the name
+  uniquely identifies an active endpoint in that direction. Settings retains an
+  unavailable saved selection and shows its status. Ambiguous or unmapped new
+  choices and unavailable Windows choices are disabled. Refresh never changes
+  the draft or starts media. The
+  [administration IPC guide](../ipc/integration-admin.md#identity-trust-and-framing)
+  describes the settings representation and recovery. Five volume controls
+  accept finite fractional percentages from 0 to 100.
 - **PTT:** Global bindings apply without aircraft context; aircraft bindings
   apply to the selected aircraft. Each TX slot may be absent or manually edited;
   removing one leaves the others unchanged. Native types and validators govern
@@ -63,7 +71,7 @@ validation, persistence and application remain authoritative in
   save configuration implicitly. This client, selected Integration, global and
   aircraft contexts are identified separately. Audio tests identify the selected
   Integration as the device owner and retain distinguishing selection labels in
-  feedback. Saved device names are not assumed to identify a test device.
+  feedback. Temporary audio tests use their own current device selection.
   Refreshing sample choices announces that both selections must be made again;
   it does not play audio. Unsupported tests are explained before their controls.
 
@@ -71,10 +79,12 @@ validation, persistence and application remain authoritative in
 
 Component and controller tests cover complete saves, invalid raw input, reload,
 revision conflicts, unknown outcomes, owner replacement and candidate retirement.
-Device tests distinguish opaque IDs, display labels and authoritative names,
-including duplicate, unavailable and default choices. Browser checks exercise
-Integration Settings, Frontend preferences, keyboard access and narrow modal layout. Passive preview and actual
-host test graphs remain separate and excluded from production. Native owner tests
+Device tests distinguish transient choice IDs, display labels and persisted
+device identities, including duplicate names, unavailable endpoints, legacy
+names, a concrete default endpoint, and **System default**. Browser checks
+exercise Integration Settings, Frontend preferences, keyboard access and narrow
+modal layout. Passive preview and actual host test graphs remain separate and
+excluded from production. Native owner tests
 verify persisted application outcomes and explicit retry; mocked browser evidence
 does not establish physical device operation.
 
