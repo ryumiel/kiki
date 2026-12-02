@@ -637,6 +637,7 @@ type generation struct {
 	part, donePart, terminalPart assistantPart
 	finalTranscript              string
 	terminal                     bool
+	completionSent               bool
 	retired                      bool
 	cancelWrite                  *providerDispatch
 	assistantItems               map[string]struct{}
@@ -2978,11 +2979,12 @@ func (s *voiceService) onProvider(f providerFact) {
 		g.dcsTerminalItems = f.terminalIDs
 		g.finalTranscript = f.text
 	}
-	if s.current == p && g.terminal && g.donePart == g.terminalPart {
+	if s.current == p && g.terminal && !g.completionSent && g.donePart == g.terminalPart {
 		if g.trainingReservation != nil && !g.trainingAudible {
 			s.loseReason(s.trainingTimeoutReason())
 			return
 		}
+		g.completionSent = true
 		if g.dcs != nil && p.delivery != nil {
 			p.delivery.dcsHistory = g.outputHistory(s.operation, g.dcsTerminalItems)
 		}

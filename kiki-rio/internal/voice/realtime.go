@@ -845,6 +845,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	var isFollowup bool
 	var activeSequence uint8
 	var endAssistantItems map[string]struct{}
+	var clockTerminalAccepted bool
 	var settlement realtimeDCSSettlement
 	seenCalls := make(map[string]struct{})
 	seenResponses := make(map[string]struct{})
@@ -989,6 +990,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				}
 			}
 			token, response = expected, id
+			clockTerminalAccepted = false
 			if create.endTool || create.clockTool {
 				endAssistantItems = make(map[string]struct{})
 			}
@@ -1086,6 +1088,9 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				}
 				break
 			}
+			if h.Type == "response.done" && clockTerminalAccepted {
+				continue
+			}
 			if h.Type == "response.done" &&
 				((create.endTool && decodeEndConversationTerminal(raw, &fact)) ||
 					(create.clockTool && decodeDeviceClockTerminal(raw, &fact))) {
@@ -1094,6 +1099,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					(fact.item != "" && len(endAssistantItems) == maxRealtimeResponses) {
 					continue
 				}
+				clockTerminalAccepted = fact.kind == factDeviceClock
 				break
 			}
 			lateAudio := dcs && settlement.terminal

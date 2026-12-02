@@ -151,13 +151,15 @@ func TestDeviceCapabilityRoutingUsesPairedDevicesAndReadOnlyDefinitions(t *testi
 
 func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T) {
 	for _, trial := range []struct {
-		name     string
-		lost     bool
-		preamble bool
+		name          string
+		lost          bool
+		preamble      bool
+		terminalFirst bool
 	}{
 		{name: "confirmed"},
 		{name: "lost_after_write", lost: true},
 		{name: "confirmed_after_audio_preamble", preamble: true},
+		{name: "confirmed_after_audio_preamble_terminal_first", preamble: true, terminalFirst: true},
 	} {
 		t.Run(trial.name, func(t *testing.T) {
 			f := newRealtimeFixture(t, func(ln net.Listener) net.Listener {
@@ -219,22 +221,39 @@ func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T)
 			f.provider(responseCreated("clock-first", response["metadata"].(object)["turn"].(string)))
 			capture.reply(7)
 			terminal := clockTerminal("clock-first")
+			outcomeSeq := "2"
 			if trial.preamble {
 				f.provider(responsePCM("clock-first", pcm))
 				capture.status(op, false, true)
 				audio := capture.read("output_audio")
-				f.provider(responsePartDone("clock-first"))
 				parts := terminal["response"].(object)
 				preamble := responseTerminal("clock-first")["response"].(object)["output"].([]object)
+				preamble[0]["content"].([]object)[0]["transcript"] = "Checking the local time."
 				parts["output"] = append(preamble, parts["output"].([]object)...)
+				if !trial.terminalFirst {
+					f.provider(responsePartDone("clock-first"))
+				}
 				f.provider(terminal)
+				if trial.terminalFirst {
+					f.provider(responsePartDone("clock-first"))
+				}
 				capture.read("output_done")
+				for _, p := range []peer{capture, observer, other} {
+					if event := expectSharedEvent(p, "conversation_event", initial, "2", "transcript"); event["text"] != "Checking the local time." {
+						t.Fatal(event)
+					}
+				}
+				outcomeSeq = "3"
+				f.provider(responsePartDone("clock-first"))
 				duplicate := clockTerminal("clock-first")
 				duplicateResponse := duplicate["response"].(object)
 				duplicateCall := duplicateResponse["output"].([]object)[0]
 				duplicateCall["id"], duplicateCall["call_id"] = "replacement-item", "replacement-call"
 				duplicateResponse["output"] = append(preamble, duplicateCall)
 				f.provider(duplicate)
+				f.provider(object{"type": "response.done", "response": object{
+					"id": "clock-first", "status": "completed", "output": "malformed duplicate",
+				}})
 				f.wsBarrier()
 				capture.send(object{"type": "playback", "operation_id": op, "output_id": audio["output_id"],
 					"played_samples": len(pcm) / 2, "state": "complete"})
@@ -291,11 +310,11 @@ func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T)
 			heartbeat(other)
 			capture.send(result)
 			capture.send(result)
-			outcome := expectSharedEvent(observer, "conversation_event", initial, "2", "outcome")["record"].(object)
+			outcome := expectSharedEvent(observer, "conversation_event", initial, outcomeSeq, "outcome")["record"].(object)
 			if outcome["result"] != "executed" {
 				t.Fatal(outcome)
 			}
-			expectSharedEvent(capture, "conversation_event", initial, "2", "outcome")
+			expectSharedEvent(capture, "conversation_event", initial, outcomeSeq, "outcome")
 			item := f.wsCommand("conversation.item.create")["item"].(object)
 			var value object
 			if err := json.Unmarshal([]byte(item["output"].(string)), &value); err != nil ||
