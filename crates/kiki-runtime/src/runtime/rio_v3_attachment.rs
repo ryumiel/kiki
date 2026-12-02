@@ -175,6 +175,11 @@ pub(crate) struct Attachment {
     end_target: Option<EndTarget>,
 }
 
+fn keep_during_operation_reset(message: &Value) -> bool {
+    message["type"] == "conversation_restart"
+        || (message["type"] == "media_ready" && message["ready"] == false)
+}
+
 impl Attachment {
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn operation(&self) -> Option<&str> {
@@ -304,8 +309,7 @@ impl Attachment {
         let same_operation = self.operation == operation;
         if !same_operation {
             self.pending = None;
-            self.outgoing
-                .retain(|m| m["type"] == "conversation_restart");
+            self.outgoing.retain(keep_during_operation_reset);
             self.interruption = None;
         }
         self.operation = operation;
@@ -746,10 +750,7 @@ impl Attachment {
         self.starting = false;
         self.pending = None;
         self.interruption = None;
-        self.outgoing.retain(|message| {
-            message["type"] == "conversation_restart"
-                || (message["type"] == "media_ready" && message["ready"] == false)
-        });
+        self.outgoing.retain(keep_during_operation_reset);
         self.status(None, None);
         self.cursor = 1;
     }

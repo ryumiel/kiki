@@ -180,14 +180,22 @@ func TestSharedVoiceLegacyOwnerRecoversAndRefreshesExistingObserver(t *testing.T
 }
 
 func TestSharedVoiceHandoffLatePilotFinalIsHistoryOnlyOnce(t *testing.T) {
-	for _, disconnect := range []bool{false, true} {
-		t.Run(fmt.Sprintf("disconnect=%t", disconnect), func(t *testing.T) {
-			testSharedVoiceLatePilotFinal(t, disconnect)
+	for _, tc := range []struct {
+		name       string
+		disconnect bool
+		saturated  bool
+	}{
+		{name: "direct handoff"},
+		{name: "paused slot with a new commit", disconnect: true},
+		{name: "paused slot at capacity", disconnect: true, saturated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testSharedVoiceLatePilotFinal(t, tc.disconnect, tc.saturated)
 		})
 	}
 }
 
-func testSharedVoiceLatePilotFinal(t *testing.T, disconnect bool) {
+func testSharedVoiceLatePilotFinal(t *testing.T, disconnect, saturated bool) {
 	attachment := func() *voiceAttachment {
 		conn, remote := net.Pipe()
 		t.Cleanup(func() { conn.Close(); remote.Close() })
@@ -205,11 +213,13 @@ func testSharedVoiceLatePilotFinal(t *testing.T, disconnect bool) {
 	}
 	s.shared.open()
 	op.sharedID = s.shared.id
-	if disconnect {
+	if saturated {
 		op.handoffPilotFinals = make(map[string]bool, maxRealtimeResponses)
 		for n := 1; n < maxRealtimeResponses; n++ {
 			op.handoffPilotFinals[fmt.Sprint(n)] = true
 		}
+	}
+	if disconnect {
 		s.detach(old)
 		delete(s.retiring, old)
 		if s.current != nil || !s.voicePaused || s.operation != op {
@@ -224,7 +234,7 @@ func testSharedVoiceLatePilotFinal(t *testing.T, disconnect bool) {
 	if s.current != next || s.pilot != nil {
 		t.Fatal("retired pilot retained active input eligibility")
 	}
-	if disconnect {
+	if saturated {
 		if len(op.handoffPilotFinals) != maxRealtimeResponses {
 			t.Fatal("paused owner departure did not reserve the last history slot")
 		}
@@ -240,13 +250,21 @@ func testSharedVoiceLatePilotFinal(t *testing.T, disconnect bool) {
 			t.Fatalf("history saturation did not fence a new input: %v", refused)
 		}
 	}
-	s.receivePilotFinal(providerFact{item: "old-item", text: "late final"})
+	if !disconnect || saturated {
+		s.receivePilotFinal(providerFact{item: "old-item", text: "late final"})
+	}
 
 	next.ready = true
 	dispatch := &providerDispatch{}
 	dispatch.start()
 	s.input = &inputLease{origin: next, epoch: next.epoch, transition: providerCommit, transitionDispatch: dispatch}
 
+	if disconnect && !saturated {
+		s.receivePilotFinal(providerFact{item: "old-item", text: "late final"})
+		if s.pilot != nil || s.generation != nil || len(s.input.provisional) != 0 {
+			t.Fatal("the first late final entered the new commit or activated a provider turn")
+		}
+	}
 	s.receivePilotFinal(providerFact{item: "old-item", text: "duplicate"})
 	s.receivePilotFinal(providerFact{item: "new-item", text: "fresh final"})
 	if text, ok := s.input.provisional["new-item"]; !ok || text != "fresh final" || len(s.input.provisional) != 1 {

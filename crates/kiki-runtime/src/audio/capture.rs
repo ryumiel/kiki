@@ -2454,13 +2454,26 @@ mod tests {
         assert!(released.load(Ordering::Acquire));
         assert_eq!(epochs.current_producer(), None);
         assert!(capture.ring_buffer.lock().is_empty());
+        assert!(capture.on_ptt_press().is_empty());
+        assert!(
+            !capture.is_running(),
+            "a late press did not reacquire the dropped stream"
+        );
+        let _ = capture.on_ptt_release();
 
         let released = Arc::new(AtomicBool::new(false));
         let (producer, preparation) = prepare(released.clone());
-        capture.adopt_voice_capture(producer);
+        assert!(capture.is_running());
+        assert!(
+            capture.on_ptt_press().is_empty(),
+            "an empty preroll can still own live capture"
+        );
         drop(preparation.expect("adopted voice capture"));
         assert_eq!(epochs.current_producer(), Some(producer));
+        assert!(capture.is_running());
+        assert!(capture.is_active());
         assert!(!released.load(Ordering::Acquire));
+        let _ = capture.on_ptt_release();
         let (existing, preparation) = capture
             .prepare_voice_capture_with(|| panic!("already running"))
             .unwrap();

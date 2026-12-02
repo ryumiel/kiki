@@ -455,6 +455,7 @@ struct IoState {
     closed: bool,
     flush_error: Option<io::ErrorKind>,
     queue_would_block: bool,
+    next_queue_limit: Option<usize>,
 }
 struct TlsFixture {
     state: Arc<parking_lot::Mutex<IoState>>,
@@ -499,7 +500,8 @@ impl ProtectedRioIo for TlsFixture {
         if std::mem::take(&mut state.queue_would_block) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        let count = self.max_queue.min(bytes.len());
+        let limit = state.next_queue_limit.take().unwrap_or(self.max_queue);
+        let count = limit.min(bytes.len());
         state.pending.extend_from_slice(&bytes[..count]);
         Ok(count)
     }
@@ -818,6 +820,11 @@ async fn protected_voice_selection_checks_local_media_and_cancels_on_restart() {
         "input before reply",
         "route before write",
         "route before ack",
+        "cancel queued readiness",
+        "cancel partial readiness",
+        "cancel submitted readiness",
+        "cancel submitted readiness before restart",
+        "cancel while readiness ack arrives",
         "restart before write",
         "restart after write",
     ] {
@@ -968,6 +975,127 @@ async fn protected_voice_selection_checks_local_media_and_cancels_on_restart() {
         }
 
         let readiness = peer.attachment.outgoing_front().unwrap()["request_id"].clone();
+        if interruption.starts_with("cancel") {
+            let partial = interruption == "cancel partial readiness";
+            let ack_before_reap = interruption == "cancel while readiness ack arrives";
+            let restart_after_cancel = interruption == "cancel submitted readiness before restart";
+            let submitted = ack_before_reap
+                || restart_after_cancel
+                || interruption == "cancel submitted readiness";
+            let reply = |id: &Value| {
+                json!({"type":"reply", "request_id":id, "result":"ok",
+                    "operation_id":null, "reason":"media_updated"})
+            };
+            if partial {
+                state.lock().next_queue_limit = Some(17);
+                peer.write_one(&fixture.handler, &fixture.admission)
+                    .unwrap();
+                assert_eq!(state.lock().pending.len(), 17);
+            } else if submitted {
+                submit(peer);
+            }
+            let written = state.lock().submitted.len();
+            drop(result);
+            if ack_before_reap {
+                peer.apply_message(&fixture.handler, &reply(&readiness))
+                    .unwrap();
+            }
+            let reaped = peer.reap(&epochs);
+            assert_eq!(reaped.is_err(), partial);
+            assert!(
+                peer.voice_media.is_none(),
+                "cancelled attempt retained its capture preparation"
+            );
+            assert!(peer
+                .socket
+                .protected()
+                .unwrap()
+                .voice_admission_id()
+                .is_none());
+            assert!(peer.socket.observes_only());
+            assert!(!peer.accepts_epoch(1));
+            assert!(
+                capture.is_running(),
+                "the cancelled attempt did not own the existing producer"
+            );
+            assert_eq!(state.lock().closed, partial);
+            assert!(state.lock().pending.is_empty());
+            assert_eq!(state.lock().submitted.len(), written);
+            if partial {
+                assert!(peer.attachment.outgoing_front().is_none());
+                continue;
+            }
+            peer.reap(&epochs).unwrap();
+            if !ack_before_reap && submitted {
+                peer.apply_message(&fixture.handler, &reply(&readiness))
+                    .unwrap();
+                assert!(
+                    peer.socket.observes_only(),
+                    "a late success opened cancelled readiness"
+                );
+            }
+            let conversation = if restart_after_cancel {
+                let withdrawal = peer.attachment.outgoing_front().unwrap().clone();
+                peer.apply_message(
+                    &fixture.handler,
+                    &json!({"type":"conversation_event",
+                        "conversation_id":NEXT, "seq":"1", "event":{"type":"restarted",
+                        "state":{"operation_id":null,"activity":null}}
+                    }),
+                )
+                .unwrap();
+                peer.apply_message(
+                    &fixture.handler,
+                    &json!({"type":voice_handoff::STATE,
+                        "conversation_id":NEXT, "voice_revision":"2", "role":"owner"
+                    }),
+                )
+                .unwrap();
+                assert_eq!(peer.attachment.outgoing_front(), Some(&withdrawal));
+                NEXT
+            } else {
+                OPERATION
+            };
+            if submitted {
+                let withdrawal = peer.attachment.outgoing_front().unwrap();
+                assert_eq!(withdrawal["type"], "media_ready");
+                assert_eq!(withdrawal["ready"], false);
+                submit(peer);
+            } else {
+                assert!(peer.attachment.outgoing_front().is_none());
+            }
+            let retry = control.select_voice().unwrap();
+            peer.socket.protected().unwrap().select_voice(
+                control.receive().await.unwrap(),
+                |conversation, revision| {
+                    let media = VoiceMediaPreparation::prepare(
+                        capture.clone(),
+                        epochs.clone(),
+                        peer.sink.as_ref(),
+                        Some(mixer.clone()),
+                    )?;
+                    let id = peer
+                        .attachment
+                        .queue_voice_selection(conversation, revision)
+                        .unwrap();
+                    peer.voice_media = Some(media);
+                    Ok(id)
+                },
+            );
+            let retry_selection = peer.attachment.outgoing_front().unwrap()["request_id"].clone();
+            submit(peer);
+            peer.apply_message(&fixture.handler, &json!({"type":voice_handoff::REPLY,
+                "request_id":retry_selection, "result":"ok", "conversation_id":conversation, "voice_revision":"2"
+            })).unwrap();
+            let retry_readiness = peer.attachment.outgoing_front().unwrap()["request_id"].clone();
+            assert_ne!(retry_readiness, readiness);
+            submit(peer);
+            peer.apply_message(&fixture.handler, &reply(&retry_readiness))
+                .unwrap();
+            assert!(retry.await.is_ok());
+            assert!(!peer.socket.observes_only());
+            continue;
+        }
         if interruption == "route before write" {
             let _mixer = replace_output();
             peer.write_one(&fixture.handler, &fixture.admission)

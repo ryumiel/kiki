@@ -353,15 +353,34 @@ impl ProtectedFramed {
         self.voice_admission.as_ref().map(|(id, _, _)| *id)
     }
 
-    pub(super) fn voice_admission_is_current(&self) -> bool {
+    fn voice_admission_is_current(&self) -> bool {
         self.voice_admission
             .as_ref()
             .is_some_and(|(_, selected, request)| {
                 self.voice_state == Some(*selected)
                     && selected.role == VoiceRole::Owner
                     && self.owns_voice_conversation(request)
-                    && !request.result.is_closed()
             })
+    }
+
+    pub(super) fn can_publish_voice_admission(&self) -> bool {
+        self.voice_admission_is_current()
+            && self
+                .voice_admission
+                .as_ref()
+                .is_some_and(|(_, _, request)| !request.result.is_closed())
+    }
+
+    pub(super) fn take_cancelled_voice_admission(&mut self) -> Option<u32> {
+        if self
+            .voice_admission
+            .as_ref()
+            .is_some_and(|(_, _, request)| request.result.is_closed())
+        {
+            self.voice_admission.take().map(|(id, _, _)| id)
+        } else {
+            None
+        }
     }
 
     pub(super) fn cancel_voice_admission(&mut self, reason: &str) -> Option<u32> {
@@ -390,18 +409,21 @@ impl ProtectedFramed {
         if message["type"] != "reply" || message["request_id"] != *id {
             return None;
         }
-        let accepted =
+        let ready =
             message["result"] == "ok" && local_media_ready && self.voice_admission_is_current();
         let (_, _, requested) = self
             .voice_admission
             .take()
             .expect("matched media admission");
-        self.observes_only = !accepted;
-        let _ = requested.result.send(if accepted {
-            Ok(())
+        let accepted = if ready {
+            requested.result.send(Ok(())).is_ok()
         } else {
-            Err(io::Error::other("Rio did not admit local voice"))
-        });
+            let _ = requested
+                .result
+                .send(Err(io::Error::other("Rio did not admit local voice")));
+            false
+        };
+        self.observes_only = !accepted;
         Some(accepted)
     }
 

@@ -1984,6 +1984,15 @@ impl Peer {
             self.voice_media = None;
             self.attachment.cancel_queued_voice_selection(id);
         }
+        if let Some(id) = self
+            .socket
+            .protected()
+            .and_then(ProtectedFramed::take_cancelled_voice_admission)
+        {
+            if self.discard_voice_readiness(id)? {
+                self.withdraw_voice_readiness()?;
+            }
+        }
         self.retire_replaced_protected_write()?;
         if let Some(capture) = &self.capture {
             if capture.tagged.timed_out() {
@@ -2004,6 +2013,23 @@ impl Peer {
             }
             self.retire();
         }
+        Ok(())
+    }
+
+    fn discard_voice_readiness(&mut self, id: u32) -> io::Result<bool> {
+        let queued = self.attachment.cancel_queued_voice_readiness(id);
+        let retired = self.retire_replaced_protected_write();
+        self.voice_media = None;
+        retired?;
+        Ok(!queued)
+    }
+
+    fn withdraw_voice_readiness(&mut self) -> io::Result<()> {
+        // Rio may already have granted readiness. Withdraw it before any
+        // following selection can write on this connection.
+        self.attachment
+            .queue_voice_readiness(false)
+            .ok_or_else(|| io::Error::other("Rio request identifiers exhausted"))?;
         Ok(())
     }
 
@@ -2101,9 +2127,7 @@ impl Peer {
                         }
                         self.operation_floor = handler.latest_direct_epoch();
                     } else if message["result"] == "ok" {
-                        self.attachment
-                            .queue_voice_readiness(false)
-                            .ok_or_else(|| io::Error::other("Rio request identifiers exhausted"))?;
+                        self.withdraw_voice_readiness()?;
                     }
                     return Ok(());
                 }
@@ -2147,20 +2171,19 @@ impl Peer {
                 if message["type"] == "conversation_event"
                     && message["event"]["type"] == "restarted"
                 {
-                    let cancel_submitted = self
+                    let cancelled = self
                         .socket
                         .protected()
-                        .and_then(ProtectedFramed::cancel_voice_selection_for_restart)
-                        .is_some_and(|id| !self.attachment.cancel_queued_voice_readiness(id));
-                    // A readiness frame already submitted to Rio belongs to
-                    // the connection. Undo it if the request was still pending.
+                        .and_then(ProtectedFramed::cancel_voice_selection_for_restart);
+                    let submitted = match cancelled {
+                        Some(id) => self.discard_voice_readiness(id)?,
+                        None => false,
+                    };
                     self.voice_media = None;
                     self.attachment
                         .shared_conversation_restarted(self.sink.as_ref());
-                    if cancel_submitted {
-                        self.attachment
-                            .queue_voice_readiness(false)
-                            .ok_or_else(|| io::Error::other("Rio request identifiers exhausted"))?;
+                    if submitted {
+                        self.withdraw_voice_readiness()?;
                     }
                     self.operation_floor = handler.latest_direct_epoch();
                     self.capture = None;
@@ -2319,7 +2342,7 @@ impl Peer {
             self.voice_media.as_ref().and_then(|media| {
                 media.publish(admission, || {
                     let current = (selection.is_none() || socket.voice_selection_is_current(frame))
-                        && (readiness.is_none() || socket.voice_admission_is_current());
+                        && (readiness.is_none() || socket.can_publish_voice_admission());
                     current.then(|| socket.try_step(write))
                 })
             })
