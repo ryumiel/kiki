@@ -314,6 +314,7 @@ type pilotTurn struct {
 
 type voiceOperation struct {
 	sharedID               string
+	handoffPilotFinals     map[string]bool // false until the final is recorded for display
 	dcsLast, dcsCurrent    *coreContext
 	dcsFenced              *coreBinding
 	dcsActions             bool
@@ -661,7 +662,6 @@ type voiceService struct {
 	shared             sharedConversation
 	voiceRevision      uint64
 	voicePaused        bool
-	voiceHandoffUsed   bool
 	capabilityCalls    map[string]*capabilityCall
 	nextCapabilityCall uint64
 	operation          *voiceOperation
@@ -1205,6 +1205,7 @@ func (s *voiceService) admitSharedHello(p *voiceAttachment) {
 	if !s.voicePaused && s.current == nil && len(s.retiring) < maxRetiringWriters {
 		s.claimMediaOwner(p)
 		s.voiceRevision++
+		s.broadcastVoiceState(p)
 	}
 }
 
@@ -1382,7 +1383,7 @@ func (s *voiceService) detach(p *voiceAttachment) {
 	delete(s.peers, p)
 	s.detachCapabilities(p)
 	if s.current == p {
-		pause := p.shared && s.voiceHandoffUsed
+		pause := p.shared && p.voiceHandoff
 		if pause {
 			s.voicePaused = true
 			s.voiceRevision++
@@ -2470,8 +2471,15 @@ func (s *voiceService) retirePilot() {
 }
 
 func (s *voiceService) receivePilotFinal(f providerFact) {
-	if s.operation != nil {
-		if _, training := s.operation.provider.(trainingFinalReceiver); training && strings.TrimSpace(f.text) == "" {
+	if op := s.operation; op != nil {
+		if _, training := op.provider.(trainingFinalReceiver); training && strings.TrimSpace(f.text) == "" {
+			return
+		}
+		if published, retained := op.handoffPilotFinals[f.item]; retained {
+			if !published && op.sharedID == s.shared.id {
+				op.handoffPilotFinals[f.item] = true
+				s.publishSharedRecord(object{"type": "transcript", "operation_id": op.state.id, "speaker": "pilot", "text": f.text, "final": true})
+			}
 			return
 		}
 	}

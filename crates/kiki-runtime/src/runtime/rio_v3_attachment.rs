@@ -667,11 +667,19 @@ impl Attachment {
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-    pub(crate) fn queue_voice_readiness(&mut self) -> Option<u32> {
+    pub(crate) fn queue_voice_readiness(&mut self, ready: bool) -> Option<u32> {
         let request = self.reserve_capability_request()?;
         self.outgoing
-            .push(json!({"type": "media_ready", "request_id": request, "ready": true}));
+            .push(json!({"type": "media_ready", "request_id": request, "ready": ready}));
         Some(request)
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn cancel_queued_voice_readiness(&mut self, id: u32) -> bool {
+        let before = self.outgoing.len();
+        self.outgoing
+            .retain(|message| message["type"] != "media_ready" || message["request_id"] != id);
+        self.outgoing.len() != before
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
@@ -738,8 +746,10 @@ impl Attachment {
         self.starting = false;
         self.pending = None;
         self.interruption = None;
-        self.outgoing
-            .retain(|message| message["type"] == "conversation_restart");
+        self.outgoing.retain(|message| {
+            message["type"] == "conversation_restart"
+                || (message["type"] == "media_ready" && message["ready"] == false)
+        });
         self.status(None, None);
         self.cursor = 1;
     }

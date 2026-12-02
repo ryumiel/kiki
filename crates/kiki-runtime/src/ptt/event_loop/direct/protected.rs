@@ -179,7 +179,7 @@ pub(super) struct ProtectedFramed {
     voice_negotiated: bool,
     voice_state: Option<VoiceState>,
     pending_voice: Option<(u32, RestartRequest)>,
-    voice_admission: Option<(u32, RestartRequest)>,
+    voice_admission: Option<(u32, VoiceState, RestartRequest)>,
     selected_voice: Option<RestartRequest>,
 }
 
@@ -262,7 +262,7 @@ impl ProtectedFramed {
     pub(super) fn select_voice(
         &mut self,
         request: RestartRequest,
-        queue: impl FnOnce(&str, u64) -> Option<u32>,
+        queue: impl FnOnce(&str, u64) -> io::Result<u32>,
     ) {
         let owns_target = Arc::ptr_eq(&request.target.connection, &self.connection)
             && self
@@ -283,10 +283,13 @@ impl ProtectedFramed {
                     let _ = request.result.send(Ok(()));
                     return;
                 }
-                if let Some(id) = queue(&request.target.id, state.revision) {
-                    self.pending_voice = Some((id, request));
-                    return;
+                match queue(&request.target.id, state.revision) {
+                    Ok(id) => self.pending_voice = Some((id, request)),
+                    Err(error) => {
+                        let _ = request.result.send(Err(error));
+                    }
                 }
+                return;
             }
         }
         let _ = request.result.send(Err(io::Error::other(
@@ -296,6 +299,10 @@ impl ProtectedFramed {
 
     pub(super) fn take_selected_voice(&mut self) -> Option<RestartRequest> {
         self.selected_voice.take()
+    }
+
+    pub(super) fn has_pending_voice_selection(&self) -> bool {
+        self.pending_voice.is_some()
     }
 
     pub(super) fn take_cancelled_voice_selection(&mut self) -> Option<u32> {
@@ -311,32 +318,62 @@ impl ProtectedFramed {
     }
 
     pub(super) fn expect_voice_admission(&mut self, id: u32, request: RestartRequest) {
-        self.voice_admission = Some((id, request));
+        self.voice_admission = Some((id, self.voice_state.expect("selected voice role"), request));
     }
 
-    pub(super) fn confirm_voice_admission(&mut self, message: &Value) -> bool {
-        if !self
-            .voice_admission
+    pub(super) fn voice_admission_id(&self) -> Option<u32> {
+        self.voice_admission.as_ref().map(|(id, _, _)| *id)
+    }
+
+    pub(super) fn voice_admission_is_current(&self) -> bool {
+        self.voice_admission
             .as_ref()
-            .is_some_and(|(id, _)| message["type"] == "reply" && message["request_id"] == *id)
-        {
-            return false;
+            .is_some_and(|(_, selected, request)| {
+                self.voice_state == Some(*selected)
+                    && selected.role == VoiceRole::Owner
+                    && !request.result.is_closed()
+            })
+    }
+
+    pub(super) fn cancel_voice_admission(&mut self, reason: &str) -> Option<u32> {
+        let (id, _, request) = self.voice_admission.take()?;
+        let _ = request
+            .result
+            .send(Err(io::Error::other(reason.to_owned())));
+        Some(id)
+    }
+
+    pub(super) fn cancel_voice_selection_for_restart(&mut self) -> Option<u32> {
+        let reason = "The shared conversation restarted before voice was admitted";
+        let pending = self.pending_voice.take().map(|(_, request)| request);
+        if let Some(request) = pending.or_else(|| self.selected_voice.take()) {
+            let _ = request.result.send(Err(io::Error::other(reason)));
         }
-        let (_, requested) = self
+        self.cancel_voice_admission(reason)
+    }
+
+    pub(super) fn confirm_voice_admission(
+        &mut self,
+        message: &Value,
+        local_media_ready: bool,
+    ) -> Option<bool> {
+        let (id, _, _) = self.voice_admission.as_ref()?;
+        if message["type"] != "reply" || message["request_id"] != *id {
+            return None;
+        }
+        let accepted =
+            message["result"] == "ok" && local_media_ready && self.voice_admission_is_current();
+        let (_, _, requested) = self
             .voice_admission
             .take()
             .expect("matched media admission");
-        let accepted = message["result"] == "ok"
-            && self
-                .voice_state
-                .is_some_and(|state| state.role == VoiceRole::Owner);
         self.observes_only = !accepted;
         let _ = requested.result.send(if accepted {
             Ok(())
         } else {
             Err(io::Error::other("Rio did not admit local voice"))
         });
-        true
+        Some(accepted)
     }
 
     pub(super) fn shared(&self) -> bool {
@@ -682,7 +719,7 @@ mod tests {
         let finished = control.select_voice().unwrap();
         socket.select_voice(control.receive().await.unwrap(), |id, revision| {
             assert_eq!((id, revision), (CONVERSATION, 4));
-            Some(3)
+            Ok(3)
         });
         socket.accept_shared(&state("5", "owner")).unwrap();
         assert!(socket.observes_only);
@@ -695,8 +732,12 @@ mod tests {
         let request = socket.take_selected_voice().expect("correlated selection");
         socket.expect_voice_admission(4, request);
         assert!(socket.observes_only);
-        assert!(
-            socket.confirm_voice_admission(&json!({"type":"reply", "request_id":4, "result":"ok"}))
+        assert_eq!(
+            socket.confirm_voice_admission(
+                &json!({"type":"reply", "request_id":4, "result":"ok"}),
+                true
+            ),
+            Some(true)
         );
         assert!(!socket.observes_only);
         assert!(finished.await.is_ok());

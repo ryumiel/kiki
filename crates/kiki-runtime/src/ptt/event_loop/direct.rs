@@ -22,7 +22,7 @@ use crate::protected_rio_transport::{
 mod protected;
 use crate::audio::capture::direct_input::{Epochs, Packet};
 use crate::audio::capture::TaggedAudioResampler;
-use crate::audio::{AudioCapture, DesktopAdmission};
+use crate::audio::{AudioCapture, AudioSource, DesktopAdmission};
 use crate::runtime::rio_v3_attachment::{
     validate_server, Attachment, Framed, Press, MAX_UTTERANCE_SAMPLES,
 };
@@ -498,7 +498,17 @@ async fn run_selected(
                         if let Some(socket) = peer.socket.protected() {
                             if request.select_voice {
                                 socket.select_voice(request, |conversation, revision| {
-                                    peer.attachment.queue_voice_selection(conversation, revision)
+                                    let owner = ctx.session_owner.lock();
+                                    if !matches!(*owner, SessionOwner::Idle) || input.capture.is_active() {
+                                        return Err(io::Error::other("Local voice is in use"));
+                                    }
+                                    let media = VoiceMediaPreparation::prepare(
+                                        input.capture.clone(), input.epochs.clone(), peer.sink.as_ref(),
+                                    )?;
+                                    let id = peer.attachment.queue_voice_selection(conversation, revision)
+                                        .ok_or_else(|| io::Error::other("Rio request identifiers exhausted"))?;
+                                    peer.voice_media = Some(media);
+                                    Ok(id)
                                 });
                             } else {
                                 socket.restart(request, |conversation| peer.attachment.queue_conversation_restart(conversation));
@@ -1262,6 +1272,7 @@ struct Peer {
     mode: String,
     lease: Option<Lease>,
     capture: Option<Capture>,
+    voice_media: Option<VoiceMediaPreparation>,
     partial: Option<PartialWrite>,
     protected_write: Option<(Value, ProtectedRioFrame)>,
     #[cfg(test)]
@@ -1272,6 +1283,61 @@ struct Peer {
     held_grant: Option<Value>,
     first_status_operation: Option<Option<String>>,
     unsettled_end: Option<String>,
+}
+
+struct VoiceMediaPreparation {
+    capture: Arc<AudioCapture>,
+    epochs: Arc<Epochs>,
+    producer: u64,
+    output_route: u64,
+}
+
+impl VoiceMediaPreparation {
+    fn prepare(
+        capture: Arc<AudioCapture>,
+        epochs: Arc<Epochs>,
+        sink: &dyn AudioPlaybackSink,
+    ) -> io::Result<Self> {
+        let output_route = sink
+            .route()
+            .filter(|route| route.healthy)
+            .ok_or_else(|| io::Error::other("Local voice playback is unavailable"))?
+            .id;
+        if !capture.allows_capture() {
+            return Err(io::Error::other("Local voice capture is unavailable"));
+        }
+        // Prepare the selected Integration stream. No PTT lease or PCM
+        // forwarding is enabled by opening the stream.
+        if !capture.is_running() {
+            capture.start(None).map_err(io::Error::other)?;
+        }
+        let producer = epochs
+            .current_producer()
+            .ok_or_else(|| io::Error::other("Local voice capture is unavailable"))?;
+        let prepared = Self {
+            capture,
+            epochs,
+            producer,
+            output_route,
+        };
+        if !prepared.is_ready(sink) {
+            return Err(io::Error::other(
+                "Local voice devices changed during preparation",
+            ));
+        }
+        Ok(prepared)
+    }
+
+    fn is_ready(&self, sink: &dyn AudioPlaybackSink) -> bool {
+        self.capture.allows_capture()
+            && self.capture.is_running()
+            && !self.capture.has_error()
+            && !self.capture.is_active()
+            && self.epochs.current_producer() == Some(self.producer)
+            && sink
+                .route()
+                .is_some_and(|route| route.healthy && route.id == self.output_route)
+    }
 }
 
 type DialPeer = Pin<Box<dyn Future<Output = PeerDial> + Send>>;
@@ -1420,7 +1486,9 @@ impl Peer {
     }
 
     fn accepts_epoch(&self, epoch: u64) -> bool {
-        self.attachment.operation().is_some() && epoch > self.operation_floor
+        !self.socket.observes_only()
+            && self.attachment.operation().is_some()
+            && epoch > self.operation_floor
     }
 
     fn radio_route(&self, epoch: u64) -> Option<(u64, String)> {
@@ -1631,6 +1699,7 @@ impl Peer {
             mode: reply["mode"].as_str().unwrap_or_default().to_owned(),
             lease: None,
             capture: None,
+            voice_media: None,
             partial: None,
             protected_write: None,
             #[cfg(test)]
@@ -1875,6 +1944,7 @@ impl Peer {
             .protected()
             .and_then(ProtectedFramed::take_cancelled_voice_selection)
         {
+            self.voice_media = None;
             self.attachment.cancel_queued_voice_selection(id);
         }
         self.retire_replaced_protected_write()?;
@@ -1982,18 +2052,46 @@ impl Peer {
         if let Some(socket) = self.socket.protected() {
             if message["type"] == "reply" {
                 validate_server(message).map_err(io::Error::other)?;
-                if socket.confirm_voice_admission(message) {
-                    self.operation_floor = handler.latest_direct_epoch();
+                let ready = self
+                    .voice_media
+                    .as_ref()
+                    .is_some_and(|media| media.is_ready(self.sink.as_ref()));
+                if let Some(accepted) = socket.confirm_voice_admission(message, ready) {
+                    self.voice_media = None;
+                    if accepted {
+                        self.operation_floor = handler.latest_direct_epoch();
+                    } else if message["result"] == "ok" {
+                        self.attachment
+                            .queue_voice_readiness(false)
+                            .ok_or_else(|| io::Error::other("Rio request identifiers exhausted"))?;
+                    }
                     return Ok(());
                 }
             }
             if socket.accept_shared(message)? {
                 if let Some(request) = socket.take_selected_voice() {
-                    let id = self
-                        .attachment
-                        .queue_voice_readiness()
-                        .ok_or_else(|| io::Error::other("Rio request identifiers exhausted"))?;
-                    socket.expect_voice_admission(id, request);
+                    if !request.result.is_closed()
+                        && self
+                            .voice_media
+                            .as_ref()
+                            .is_some_and(|media| media.is_ready(self.sink.as_ref()))
+                    {
+                        let id = self
+                            .attachment
+                            .queue_voice_readiness(true)
+                            .ok_or_else(|| io::Error::other("Rio request identifiers exhausted"))?;
+                        socket.expect_voice_admission(id, request);
+                    } else {
+                        self.voice_media = None;
+                        let _ = request.result.send(Err(io::Error::other(
+                            "Local voice devices changed before admission",
+                        )));
+                    }
+                } else if message["type"] == voice_handoff::REPLY
+                    && !socket.has_pending_voice_selection()
+                    && socket.voice_admission_id().is_none()
+                {
+                    self.voice_media = None;
                 }
                 if message["type"] == voice_handoff::STATE
                     && !previously_observing
@@ -2009,8 +2107,21 @@ impl Peer {
                 if message["type"] == "conversation_event"
                     && message["event"]["type"] == "restarted"
                 {
+                    let cancel_submitted = self
+                        .socket
+                        .protected()
+                        .and_then(ProtectedFramed::cancel_voice_selection_for_restart)
+                        .is_some_and(|id| !self.attachment.cancel_queued_voice_readiness(id));
+                    // A readiness frame already submitted to Rio belongs to
+                    // the connection. Undo it if the request was still pending.
+                    self.voice_media = None;
                     self.attachment
                         .shared_conversation_restarted(self.sink.as_ref());
+                    if cancel_submitted {
+                        self.attachment
+                            .queue_voice_readiness(false)
+                            .ok_or_else(|| io::Error::other("Rio request identifiers exhausted"))?;
+                    }
                     self.operation_floor = handler.latest_direct_epoch();
                     self.capture = None;
                     self.lease = None;
@@ -2132,6 +2243,24 @@ impl Peer {
         handler: &PttHandler,
         admission: &DesktopAdmission,
     ) -> io::Result<()> {
+        let socket = self.socket.protected().expect("protected Rio socket");
+        if socket.voice_admission_id().is_some_and(|id| {
+            self.attachment
+                .outgoing_front()
+                .is_some_and(|frame| frame["type"] == "media_ready" && frame["request_id"] == id)
+                && !(socket.voice_admission_is_current()
+                    && self
+                        .voice_media
+                        .as_ref()
+                        .is_some_and(|media| media.is_ready(self.sink.as_ref())))
+        }) {
+            if let Some(id) =
+                socket.cancel_voice_admission("Local voice devices changed before admission")
+            {
+                self.attachment.cancel_queued_voice_readiness(id);
+            }
+            self.voice_media = None;
+        }
         self.retire_replaced_protected_write()?;
         let socket = self.socket.protected().expect("protected Rio socket");
         let front = self.attachment.outgoing_front();

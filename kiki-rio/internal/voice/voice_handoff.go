@@ -25,7 +25,6 @@ func validVoiceRevision(value any) bool {
 func (s *voiceService) negotiateVoiceHandoff(p *voiceAttachment, c command) {
 	features, _ := c.data["optional_features"].([]any)
 	p.voiceHandoff = slices.Contains(features, any(voiceHandoffFeature))
-	s.voiceHandoffUsed = s.voiceHandoffUsed || p.voiceHandoff
 }
 
 func (s *voiceService) voiceState(p *voiceAttachment) object {
@@ -100,6 +99,9 @@ func (s *voiceService) selectVoice(p *voiceAttachment, c command) error {
 		return errors.New("voice selection delivery queue full")
 	}
 	if previous := s.current; previous != nil {
+		if !s.retainHandoffPilotFinal(previous) {
+			return reply("busy_transition")
+		}
 		previous.demotedVoice, previous.mediaOwner, previous.ready = true, false, false
 		s.retireEpoch(previous.epoch)
 		previous.epoch = &deliveryEpoch{}
@@ -117,4 +119,23 @@ func (s *voiceService) selectVoice(p *voiceAttachment, c command) error {
 	}
 	s.broadcastVoiceState(p)
 	return nil
+}
+
+func (s *voiceService) retainHandoffPilotFinal(previous *voiceAttachment) bool {
+	pilot, op := s.pilot, s.operation
+	if pilot == nil || pilot.origin != previous || pilot.epoch != previous.epoch ||
+		op == nil || op.sharedID != s.shared.id {
+		return true
+	}
+	if _, retained := op.handoffPilotFinals[pilot.item]; !retained {
+		if len(op.handoffPilotFinals) >= maxRealtimeResponses {
+			return false
+		}
+		if op.handoffPilotFinals == nil {
+			op.handoffPilotFinals = make(map[string]bool)
+		}
+		op.handoffPilotFinals[pilot.item] = pilot.published
+	}
+	s.retirePilot()
+	return true
 }

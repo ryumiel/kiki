@@ -104,6 +104,110 @@ func TestSharedVoiceHandoffRequiresCompatibleOwner(t *testing.T) {
 	a.status(nil, false, false)
 }
 
+func TestSharedVoiceLegacyOwnerRecoversAndRefreshesExistingObserver(t *testing.T) {
+	s := &voiceService{
+		peers: make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{}),
+	}
+	attach := func(upgraded bool, send func(object) error) *voiceAttachment {
+		conn, remote := net.Pipe()
+		t.Cleanup(func() { conn.Close(); remote.Close() })
+		p := &voiceAttachment{
+			attachment: &attachment{shared: true, send: send}, conn: conn,
+			epoch: &deliveryEpoch{}, out: make(chan deliveryItem, 4),
+		}
+		if upgraded {
+			s.negotiateVoiceHandoff(p, command{data: object{"optional_features": []any{voiceHandoffFeature}}})
+		}
+		s.peers[p] = struct{}{}
+		s.admitSharedHello(p)
+		p.hello = true
+		return p
+	}
+	ignore := func(object) error { return nil }
+	legacy := attach(false, ignore)
+	departedObserver := attach(true, ignore)
+	s.detach(departedObserver)
+	s.detach(legacy)
+	delete(s.retiring, legacy) // Detached writer has finished.
+	recovered := attach(false, ignore)
+	if s.current != recovered || s.voicePaused {
+		t.Fatal("departed upgraded observer stranded legacy voice recovery")
+	}
+
+	var notices []object
+	observer := attach(true, func(message object) error {
+		notices = append(notices, message)
+		return nil
+	})
+	before := s.voiceState(observer)
+	s.detach(recovered)
+	delete(s.retiring, recovered)
+	next := attach(true, ignore)
+	if s.current != next || len(notices) != 1 {
+		t.Fatalf("implicit owner selection did not notify the existing observer: %v", notices)
+	}
+	updated := notices[0]
+	if updated["role"] != "observer" || updated["conversation_id"] != before["conversation_id"] ||
+		updated["voice_revision"] == before["voice_revision"] || s.shared.seq != 0 {
+		t.Fatalf("role update changed the shared cursor or used a stale revision: %v", updated)
+	}
+	request := selectVoiceRequest(updated, 2)
+	request["request_id"] = float64(2)
+	if err := s.selectVoice(observer, command{data: request}); err != nil {
+		t.Fatal(err)
+	}
+	if s.current != observer || notices[len(notices)-1]["result"] != "ok" {
+		t.Fatalf("refreshed observer could not select voice: %v", notices)
+	}
+}
+
+func TestSharedVoiceHandoffLatePilotFinalIsHistoryOnlyOnce(t *testing.T) {
+	attachment := func() *voiceAttachment {
+		return &voiceAttachment{
+			attachment: &attachment{shared: true, voiceHandoff: true, hello: true, send: func(object) error { return nil }},
+			epoch:      &deliveryEpoch{}, out: make(chan deliveryItem, 4),
+		}
+	}
+	old, next := attachment(), attachment()
+	op := &voiceOperation{state: conversation{id: newConversationID()}, provider: &responderProvider{}}
+	s := &voiceService{
+		current: old, operation: op, peers: map[*voiceAttachment]struct{}{old: {}, next: {}},
+		pilot: &pilotTurn{origin: old, epoch: old.epoch, delivery: &deliveryEpoch{}, item: "old-item"},
+	}
+	s.shared.open()
+	op.sharedID = s.shared.id
+	request := selectVoiceRequest(s.voiceState(next), 2)
+	request["request_id"] = float64(2)
+	if err := s.selectVoice(next, command{data: request}); err != nil {
+		t.Fatal(err)
+	}
+	if s.current != next || s.pilot != nil {
+		t.Fatal("retired pilot retained active input eligibility")
+	}
+	s.receivePilotFinal(providerFact{item: "old-item", text: "late final"})
+
+	next.ready = true
+	dispatch := &providerDispatch{}
+	dispatch.start()
+	s.input = &inputLease{origin: next, epoch: next.epoch, transition: providerCommit, transitionDispatch: dispatch}
+
+	s.receivePilotFinal(providerFact{item: "old-item", text: "duplicate"})
+	s.receivePilotFinal(providerFact{item: "new-item", text: "fresh final"})
+	if text, ok := s.input.provisional["new-item"]; !ok || text != "fresh final" || len(s.input.provisional) != 1 {
+		t.Fatalf("retired pilot reached the current provisional commit: %v", s.input.provisional)
+	}
+	history := s.shared.snapshot().history
+	if len(history) != 1 {
+		t.Fatalf("expected exactly one history record for the retired pilot: %v", history)
+	}
+	record := history[0]
+	if record.id != op.sharedID || record.seq != 1 || record.payload["type"] != "transcript" ||
+		record.payload["operation_id"] != op.state.id || record.payload["text"] != "late final" ||
+		record.payload["speaker"] != "pilot" || record.payload["final"] != true {
+		t.Fatalf("incorrect late-final history record: %v", record)
+	}
+}
+
 func TestSharedVoiceHandoffBusyDoesNotQueueSelection(t *testing.T) {
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &sharedFixtureListener{Listener: ln}
