@@ -2575,9 +2575,12 @@ func (s *voiceService) transferTrainingVoice(next *voiceAttachment, retired *del
 		fmt.Sprintf("%p", final.Peer) == scene.owner.Peer {
 		// The detached owner may already have retired this epoch. Only its
 		// exact unfinished assessment is retired here, never a later lease.
-		id := scene.owner
-		id.Turn = final.Turn
-		scene.assess(id, trainingUnavailable, nil, false)
+		// A later ungraded turn can replace the final without replacing
+		// the last graded attempt. Settle that preserved attempt's identity.
+		if attempt := scene.attempt; attempt != nil && attempt.ID.Operation == op.state.id &&
+			attempt.ID.Peer == scene.owner.Peer && attempt.ID.Epoch == scene.owner.Epoch {
+			scene.assess(attempt.ID, trainingUnavailable, nil, false)
+		}
 		op.assessmentFinal = nil
 		if pending := op.assessmentPending; pending != nil && pending.job.input.Epoch == final.Epoch {
 			op.assessmentPending = nil

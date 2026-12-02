@@ -406,7 +406,10 @@ func TestSharedVoiceHandoffKeepsAnAlreadyBoundCapability(t *testing.T) {
 }
 
 func TestSharedVoiceHandoffContinuesTrainingAndFencesAssessment(t *testing.T) {
-	for _, name := range []string{"assessment_before_select", "assessment_after_select", "paused_recovery"} {
+	for _, name := range []string{
+		"assessment_before_select", "assessment_after_select", "paused_recovery",
+		"coach_then_assessment_before_select", "coach_then_assessment_after_select",
+	} {
 		t.Run(name, func(t *testing.T) {
 			newPeer := func() *voiceAttachment {
 				p := &voiceAttachment{
@@ -419,7 +422,7 @@ func TestSharedVoiceHandoffContinuesTrainingAndFencesAssessment(t *testing.T) {
 			}
 			a, b := newPeer(), newPeer()
 			scene := newTrainingScene()
-			provider := &trainingProvider{scene: scene}
+			provider := &trainingProvider{scene: scene, assessmentJobs: make(chan trainingAssessmentJob, 1)}
 			op := &voiceOperation{origin: a, state: conversation{id: "operation"}, provider: provider}
 			s := &voiceService{peers: map[*voiceAttachment]struct{}{a: {}, b: {}}, current: a, operation: op}
 			s.shared.open()
@@ -494,7 +497,21 @@ func TestSharedVoiceHandoffContinuesTrainingAndFencesAssessment(t *testing.T) {
 			}
 			want := trainingUnavailable
 			revision := "0"
-			if name == "assessment_before_select" {
+			if name == "coach_then_assessment_before_select" || name == "coach_then_assessment_after_select" {
+				coach := turn(a, 3)
+				if err := scene.begin(coach, "please explain that", false); err != nil {
+					t.Fatal(err)
+				}
+				deliver(coach, trainingDirection{Action: trainingCoach, Speaker: trainingInstructor}, "coach")
+				coachInput := in
+				coachInput.Turn, coachInput.Item = coach.Turn, "coach-item"
+				s.startTrainingAssessment(op, provider, coachInput)
+				if scene.attempt.ID != attempt || scene.attempt.State != trainingPending || op.assessmentFinal.Turn != coach.Turn {
+					t.Fatal("coach turn should replace the final while preserving the pending graded attempt")
+				}
+			}
+			previousTurn := scene.lastTurn
+			if name == "assessment_before_select" || name == "coach_then_assessment_before_select" {
 				s.onProvider(assessment)
 				want = trainingAssessed
 			}
@@ -511,9 +528,9 @@ func TestSharedVoiceHandoffContinuesTrainingAndFencesAssessment(t *testing.T) {
 				}
 			}
 			selectVoice(b, 4, revision, "ok")
-			bTurn := turn(b, 3)
+			bTurn := turn(b, previousTurn+1)
 			if bTurn.Epoch != attempt.Epoch || s.current != b || s.operation != op || b.ready ||
-				scene.lastTurn != attempt.Turn || scene.stage != trainingInitial ||
+				scene.lastTurn != previousTurn || scene.stage != trainingInitial ||
 				scene.attempt.ID != attempt || scene.attempt.State != want || ctx.Err() == nil || op.assessmentFinal != nil {
 				t.Fatal("selection changed the drill or failed to settle the displaced assessment")
 			}
@@ -522,7 +539,7 @@ func TestSharedVoiceHandoffContinuesTrainingAndFencesAssessment(t *testing.T) {
 				t.Fatal("late assessment modified the previously settled attempt")
 			}
 			oldTurn := attempt
-			oldTurn.Turn++
+			oldTurn.Turn = bTurn.Turn
 			if err := scene.begin(oldTurn, "old turn", false); err == nil {
 				t.Fatal("displaced peer could begin a turn")
 			}
@@ -535,14 +552,15 @@ func TestSharedVoiceHandoffContinuesTrainingAndFencesAssessment(t *testing.T) {
 			}
 			if name != "paused_recovery" {
 				selectVoice(a, 1, "1", "ok")
-				if a.epoch == oldEpoch || turn(a, 4).Epoch == attempt.Epoch {
+				returnTurn := turn(a, bTurn.Turn+1)
+				if a.epoch == oldEpoch || returnTurn.Epoch == attempt.Epoch {
 					t.Fatal("return reused the retired owner epoch")
 				}
-				if err := scene.begin(turn(a, 4), "runway three one left", true); err != nil {
+				if err := scene.begin(returnTurn, "runway three one left", true); err != nil {
 					t.Fatal(err)
 				}
 				s.onProvider(assessment)
-				if scene.attempt.ID != turn(a, 4) || scene.attempt.State != trainingPending {
+				if scene.attempt.ID != returnTurn || scene.attempt.State != trainingPending {
 					t.Fatal("old epoch modified the new attempt after return")
 				}
 			}
