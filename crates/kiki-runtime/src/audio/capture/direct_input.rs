@@ -108,6 +108,13 @@ pub(super) struct Producer {
     pub(super) id: u64,
 }
 
+#[cfg(windows)]
+impl Producer {
+    pub(super) fn is_current(&self) -> bool {
+        self.epochs.current_producer() == Some(self.id)
+    }
+}
+
 impl Drop for Producer {
     fn drop(&mut self) {
         self.epochs.retire_producer(self.id);

@@ -439,7 +439,7 @@ func (s *voiceService) trainingPreviewFinished(result trainingPreviewResult) {
 	op.roleBusy = false
 	preview.cancel()
 	preview.done = true
-	if s.operation == op && op.draft == preview.draft && !preview.draft.fence.Load() && s.current != nil && s.current == op.origin && s.current.epoch == preview.draft.epoch && !preview.draft.epoch.revoked.Load() {
+	if s.operation == op && op.draft == preview.draft && !preview.draft.fence.Load() && s.current != nil && s.current.epoch == preview.draft.epoch && !preview.draft.epoch.revoked.Load() {
 		preview.pcm, preview.err = result.pcm, result.err
 		s.finishTrainingDraft(op)
 	}
@@ -2556,6 +2556,38 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 
 type trainingDraftReceiver interface {
 	acceptTrainingDraft(*voiceOperation, *voiceAttachment, *deliveryEpoch, uint64, string, string) bool
+}
+
+// Only the serialized, successful voice-selection commit may move this
+// scene identity. The operation and older attempt identities stay immutable.
+func (s *voiceService) transferTrainingVoice(next *voiceAttachment, retired *deliveryEpoch) {
+	op := s.operation
+	if op == nil {
+		return
+	}
+	provider, ok := op.provider.(*trainingProvider)
+	if !ok || !provider.scene.owner.valid() {
+		return
+	}
+	scene := provider.scene
+	if final := op.assessmentFinal; final != nil && final.Operation == op && final.Peer != nil &&
+		final.Epoch != nil && final.Epoch.revoked.Load() && (retired == nil || final.Epoch == retired) &&
+		fmt.Sprintf("%p", final.Peer) == scene.owner.Peer {
+		// The detached owner may already have retired this epoch. Only its
+		// exact unfinished assessment is retired here, never a later lease.
+		id := scene.owner
+		id.Turn = final.Turn
+		scene.assess(id, trainingUnavailable, nil, false)
+		op.assessmentFinal = nil
+		if pending := op.assessmentPending; pending != nil && pending.job.input.Epoch == final.Epoch {
+			op.assessmentPending = nil
+		}
+		if op.assessmentEpochCancel != nil {
+			op.assessmentEpochCancel()
+			op.assessmentEpochCancel, op.assessmentEpochCtx = nil, nil
+		}
+	}
+	scene.transferVoice(fmt.Sprintf("%p", next), next.epochID+1)
 }
 
 func (s *voiceService) startTrainingAssessment(op *voiceOperation, provider *trainingProvider, in trainingInput) {

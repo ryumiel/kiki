@@ -1230,7 +1230,19 @@ impl AudioCapture {
         let _operation = self.operation.lock();
         self.check_admission()?;
         let opened = !self.is_running();
+        #[cfg(windows)]
+        let opened = opened
+            || (!self.is_active()
+                && self.stream.lock().as_ref().is_some_and(|stream| {
+                    !stream.voice_preflight
+                        && stream
+                            .direct_stream
+                            .as_ref()
+                            .is_some_and(|producer| !producer.is_current())
+                }));
         if opened {
+            // The exact Windows device path replaces only this retired input
+            // under the same capture operation lock; a failed open is retryable.
             open()?;
         }
         let producer = {
@@ -2512,6 +2524,60 @@ mod tests {
         preparation.expect("admitted voice capture").commit();
         assert_eq!(epochs.current_producer(), Some(producer));
         assert!(capture.is_running());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn voice_preflight_reopens_only_an_idle_retired_producer() {
+        let capture = Arc::new(AudioCapture::new());
+        let (epochs, _packets) = capture.install_direct_input().unwrap();
+        let (_, mut report_error) = capture.start_with_direct_test_callbacks().unwrap();
+        let retired = epochs.current_producer().unwrap();
+        report_error(cpal::StreamError::DeviceNotAvailable);
+        assert!(capture.has_error());
+        assert_eq!(epochs.current_producer(), None);
+        assert!(capture.is_running(), "native stream remains in its slot");
+
+        let _ = capture.on_ptt_press();
+        let (active, claim) = capture
+            .prepare_voice_capture_with(|| panic!("an active stream cannot be replaced"))
+            .unwrap();
+        assert_eq!(active, retired);
+        assert!(claim.is_none());
+        let _ = capture.on_ptt_release();
+
+        assert!(capture
+            .prepare_voice_capture_with(|| Err(AudioError::NoDefaultInputDevice.into()))
+            .is_err());
+        assert_eq!(epochs.current_producer(), None);
+        assert!(
+            capture.is_running(),
+            "a failed device lookup leaves the retryable slot"
+        );
+
+        let released = Arc::new(AtomicBool::new(false));
+        let (new_producer, claim) = capture
+            .prepare_voice_capture_with(|| {
+                capture.restart_locked(|| {
+                    capture.acquire_stream(
+                        24_000,
+                        1,
+                        |_, _| Ok(TestStream(released.clone())),
+                        |_| Ok(()),
+                    )
+                })
+            })
+            .unwrap();
+        assert_ne!(new_producer, retired);
+        assert_eq!(epochs.current_producer(), Some(new_producer));
+        claim.expect("owns the recovered producer").commit();
+        let (existing, claim) = capture
+            .prepare_voice_capture_with(|| panic!("a live producer must not be replaced"))
+            .unwrap();
+        assert_eq!(existing, new_producer);
+        assert!(claim.is_none());
+        assert!(!released.load(Ordering::Acquire));
+        assert!(capture.stop_confirmed());
     }
 
     #[tokio::test]

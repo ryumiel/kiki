@@ -2234,9 +2234,24 @@ impl Worker {
         {
             self.ready_sent = false;
             self.shared_media_admitted = false;
+            #[cfg(any(windows, target_os = "macos"))]
+            self.local_end_inner();
+            #[cfg(any(windows, target_os = "macos"))]
+            let confirmed = self
+                .media
+                .as_ref()
+                .is_none_or(DeviceMedia::cleanup_confirmed);
+            #[cfg(target_os = "ios")]
             let confirmed = self.local_end_inner();
             self.retire_owned(OwnedEffectKind::Press, confirmed);
             self.retire_owned(OwnedEffectKind::Start, confirmed);
+            if !confirmed {
+                self.disconnect("Device cleanup failed after losing voice ownership; restart Kiki");
+                return true;
+            }
+            // The next owner may recover the same shared operation. Its local
+            // media must be freshly prepared, since End retired this policy.
+            self.media = None;
         }
         update_snapshot(&self.snapshot, |snapshot| {
             snapshot.shared_voice_role = Some(next.role);
@@ -5185,6 +5200,79 @@ mod managed_windows_tests {
             "event":{"type":"state", "state":{"operation_id":null, "activity":null}},
         }));
         assert_eq!(worker.shared_cursor.ready(), Some((SHARED_CONVERSATION, 2)));
+    }
+
+    #[test]
+    fn shared_voice_return_reopens_media_for_the_same_operation() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for cleanup_fails in [false, true] {
+            let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+            let _observation = crate::client_state::Observation::new(&worker.snapshot);
+            finish_active_shared_recovery(&mut worker);
+            worker.voice_handoff_negotiated = true;
+            let role = |revision, role| {
+                json!({
+                    "type": voice_handoff::STATE, "conversation_id": SHARED_CONVERSATION,
+                    "voice_revision": revision, "role": role,
+                })
+            };
+            let epoch = worker.snapshot.attachment_epoch();
+            let mut media = DeviceMedia::test_ready();
+            media.end();
+            worker.media = Some(media);
+            worker.receive(role("1", "owner"));
+            let ready = worker.readiness_request.unwrap();
+            accept_shared_readiness(&mut worker, ready);
+            worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
+            assert_eq!(worker.operation.as_deref(), Some(SHARED_OPERATION));
+            if cleanup_fails {
+                let media = worker.media.as_mut().unwrap();
+                media
+                    .begin_output_test(SHARED_OPERATION, "1", 48_000)
+                    .unwrap();
+                media.test_fail_output_cleanup();
+            }
+
+            worker.receive(role("2", "observer"));
+            if cleanup_fails {
+                assert!(!worker.snapshot.owns_authorized_attachment(&epoch));
+                assert!(worker.media.is_some());
+                assert!(!worker.ready_sent);
+                continue;
+            }
+            assert!(worker.snapshot.owns_authorized_attachment(&epoch));
+            assert!(worker.snapshot.lock().operation_active);
+            assert!(worker.operation.is_none());
+            assert!(worker.media.is_none());
+            assert_eq!(worker.shared_cursor.ready(), Some((SHARED_CONVERSATION, 1)));
+
+            // A prepared local device has its own new operation policy.
+            let mut media = DeviceMedia::test_ready();
+            media.end();
+            worker.media = Some(media);
+            let (reply, result) = oneshot::channel();
+            worker.command(Command::SelectVoice(
+                epoch.clone(),
+                SHARED_CONVERSATION.into(),
+                reply,
+            ));
+            let request = worker.voice_selection.as_ref().unwrap().0;
+            worker.receive(role("3", "owner"));
+            assert!(worker.readiness_request.is_none());
+            worker.receive(json!({
+                "type": voice_handoff::REPLY, "request_id": request,
+                "conversation_id": SHARED_CONVERSATION, "voice_revision": "3", "result": "ok",
+            }));
+            assert!(result.blocking_recv().unwrap().is_ok());
+            assert!(worker.operation.is_none());
+            let ready = worker.readiness_request.unwrap();
+            accept_shared_readiness(&mut worker, ready);
+            worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
+            assert!(worker.snapshot.owns_authorized_attachment(&epoch));
+            assert!(worker.shared_media_admitted && worker.ready_sent);
+            assert_eq!(worker.operation.as_deref(), Some(SHARED_OPERATION));
+            assert_eq!(worker.next_utterance, 6);
+        }
     }
 
     #[test]

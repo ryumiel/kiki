@@ -254,6 +254,14 @@ func trainingLessonFacts() map[string]string {
 	return map[string]string{"Callsign": "Gunfighter One One", "Runway": "31 Left", "Clearance": "Cleared for takeoff", "Heading": "040 degrees", "Frequency": "360.2"}
 }
 
+// transferVoice keeps the lesson and its previous attempt while admitting
+// future turns from the selected attachment. Epoch numbers are peer-local.
+func (s *trainingScene) transferVoice(peer string, epoch uint64) {
+	s.owner.Peer, s.owner.Epoch = peer, epoch
+	s.current = trainingTurnID{}
+	s.reservation = nil
+}
+
 // advanceEpoch is called only after the coordinator retires the previous writer.
 func (s *trainingScene) advanceEpoch(operation, peer string, epoch uint64) bool {
 	if !s.owner.valid() || operation != s.owner.Operation || peer != s.owner.Peer || epoch <= s.owner.Epoch {

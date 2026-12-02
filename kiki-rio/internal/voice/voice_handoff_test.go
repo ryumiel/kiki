@@ -404,3 +404,148 @@ func TestSharedVoiceHandoffKeepsAnAlreadyBoundCapability(t *testing.T) {
 		t.Fatal("voice selection rebound the already selected capability")
 	}
 }
+
+func TestSharedVoiceHandoffContinuesTrainingAndFencesAssessment(t *testing.T) {
+	for _, name := range []string{"assessment_before_select", "assessment_after_select", "paused_recovery"} {
+		t.Run(name, func(t *testing.T) {
+			newPeer := func() *voiceAttachment {
+				p := &voiceAttachment{
+					attachment: &attachment{hello: true, voiceHandoff: true},
+					epoch:      &deliveryEpoch{},
+					out:        make(chan deliveryItem, 8),
+				}
+				p.send = func(m object) error { return p.enqueue(deliveryItem{message: m}) }
+				return p
+			}
+			a, b := newPeer(), newPeer()
+			scene := newTrainingScene()
+			provider := &trainingProvider{scene: scene}
+			op := &voiceOperation{origin: a, state: conversation{id: "operation"}, provider: provider}
+			s := &voiceService{peers: map[*voiceAttachment]struct{}{a: {}, b: {}}, current: a, operation: op}
+			s.shared.open()
+
+			turn := func(p *voiceAttachment, n uint64) trainingTurnID {
+				return trainingTurnID{Operation: op.state.id, Peer: fmt.Sprintf("%p", p), Epoch: p.epochID + 1, Turn: n}
+			}
+			deliver := func(id trainingTurnID, direction trainingDirection, output string) {
+				t.Helper()
+				r, err := scene.direct(id, direction, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, bound := scene.bindOutput(r, output)
+				if !bound || !scene.delivered(r, trainingDelivery{ID: id, Output: output, Complete: true, Validated: true, Samples: 1, ExpectedSamples: 1}) {
+					t.Fatalf("could not deliver %s", output)
+				}
+			}
+			selectVoice := func(p *voiceAttachment, request int, revision, want string) {
+				t.Helper()
+				err := s.selectVoice(p, command{data: object{"request_id": float64(request), "conversation_id": s.shared.id, "voice_revision": revision}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var result any
+				for len(p.out) > 0 {
+					m := (<-p.out).message
+					if m["type"] == voiceSelectReply {
+						result = m["result"]
+					}
+				}
+				if result != want {
+					t.Fatalf("select result = %v, want %s", result, want)
+				}
+			}
+
+			brief := turn(a, 1)
+			if err := scene.begin(brief, "begin the drill", false); err != nil {
+				t.Fatal(err)
+			}
+			deliver(brief, trainingDirection{Action: trainingBrief, Speaker: trainingInstructor}, "brief")
+			attempt := turn(a, 2)
+			if err := scene.begin(attempt, "ready for departure", true); err != nil {
+				t.Fatal(err)
+			}
+			oldEpoch := a.epoch
+			in := trainingInput{Operation: op, Peer: a, Epoch: oldEpoch, Turn: attempt.Turn, Item: "pilot-item"}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			op.assessmentFinal, op.assessmentEpochCtx, op.assessmentEpochCancel = &in, ctx, cancel
+			assessment := providerFact{kind: factTrainingAssessment, assessment: &trainingAssessmentResult{
+				job: trainingAssessmentJob{input: in, id: attempt}, result: "correct",
+			}}
+
+			a.input = 1
+			selectVoice(b, 1, "0", "busy_input")
+			a.input = 0
+			selectVoice(b, 2, "1", "stale")
+			if s.current != a || scene.owner.Peer != attempt.Peer || scene.attempt.State != trainingPending ||
+				op.assessmentFinal != &in || ctx.Err() != nil || oldEpoch.revoked.Load() {
+				t.Fatal("rejected selection altered the active assessment or scene")
+			}
+			for len(b.out) < cap(b.out)-1 {
+				b.out <- deliveryItem{}
+			}
+			err := s.selectVoice(b, command{data: object{"request_id": float64(3), "conversation_id": s.shared.id, "voice_revision": "0"}})
+			if err == nil || s.current != a || op.assessmentFinal != &in || ctx.Err() != nil || scene.owner.Peer != attempt.Peer {
+				t.Fatal("unreservable selection altered the active assessment or scene")
+			}
+			for len(b.out) != 0 {
+				<-b.out
+			}
+			want := trainingUnavailable
+			revision := "0"
+			if name == "assessment_before_select" {
+				s.onProvider(assessment)
+				want = trainingAssessed
+			}
+			if name == "paused_recovery" {
+				s.retiring = make(map[*voiceAttachment]struct{})
+				s.voicePaused = true
+				s.detachMedia(a)
+				delete(s.retiring, a)
+				delete(s.peers, a)
+				s.voiceRevision++
+				revision = "1"
+				if s.current != nil || s.operation != op || scene.owner.Peer != attempt.Peer {
+					t.Fatal("detach should preserve the paused drill without selecting a new owner")
+				}
+			}
+			selectVoice(b, 4, revision, "ok")
+			bTurn := turn(b, 3)
+			if bTurn.Epoch != attempt.Epoch || s.current != b || s.operation != op || b.ready ||
+				scene.lastTurn != attempt.Turn || scene.stage != trainingInitial ||
+				scene.attempt.ID != attempt || scene.attempt.State != want || ctx.Err() == nil || op.assessmentFinal != nil {
+				t.Fatal("selection changed the drill or failed to settle the displaced assessment")
+			}
+			s.onProvider(assessment)
+			if scene.attempt.State != want || (provider.latestAssessment != nil) != (want == trainingAssessed) {
+				t.Fatal("late assessment modified the previously settled attempt")
+			}
+			oldTurn := attempt
+			oldTurn.Turn++
+			if err := scene.begin(oldTurn, "old turn", false); err == nil {
+				t.Fatal("displaced peer could begin a turn")
+			}
+			if err := scene.begin(bTurn, "ready for departure", true); err != nil {
+				t.Fatal(err)
+			}
+			deliver(bTurn, trainingDirection{Action: trainingClearance, Speaker: trainingTower, Dialogue: "cleared for takeoff"}, "clearance")
+			if scene.stage != trainingReadback {
+				t.Fatal("the new owner did not advance the existing drill")
+			}
+			if name != "paused_recovery" {
+				selectVoice(a, 1, "1", "ok")
+				if a.epoch == oldEpoch || turn(a, 4).Epoch == attempt.Epoch {
+					t.Fatal("return reused the retired owner epoch")
+				}
+				if err := scene.begin(turn(a, 4), "runway three one left", true); err != nil {
+					t.Fatal(err)
+				}
+				s.onProvider(assessment)
+				if scene.attempt.ID != turn(a, 4) || scene.attempt.State != trainingPending {
+					t.Fatal("old epoch modified the new attempt after return")
+				}
+			}
+		})
+	}
+}

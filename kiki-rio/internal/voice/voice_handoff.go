@@ -98,18 +98,22 @@ func (s *voiceService) selectVoice(p *voiceAttachment, c command) error {
 	if cap(p.out)-len(p.out) < 2 {
 		return errors.New("voice selection delivery queue full")
 	}
+	var retired *deliveryEpoch
 	if previous := s.current; previous != nil {
 		if !s.retainHandoffPilotFinal(previous) {
 			return reply("busy_transition")
 		}
 		previous.demotedVoice, previous.mediaOwner, previous.ready = true, false, false
-		s.retireEpoch(previous.epoch)
+		retired = previous.epoch
+		s.retireEpoch(retired)
 		previous.epoch = &deliveryEpoch{}
+		previous.epochID++
 		previous.resetMedia()
 	}
 	p.mediaOwner, p.ready = true, false
 	p.resetMedia()
 	s.current, s.voicePaused = p, false
+	s.transferTrainingVoice(p, retired)
 	s.voiceRevision++
 	if err := p.send(s.voiceState(p)); err != nil {
 		return err
