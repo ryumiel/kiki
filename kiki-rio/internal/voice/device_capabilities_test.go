@@ -69,6 +69,33 @@ func publishClock(p peer, request int, readOnly any) object {
 	return p.read("capability_publish_reply")
 }
 
+func TestCapabilityPublicationCorrelatesOnlyExactRequestIDs(t *testing.T) {
+	test := func(id, body string, want uint64) {
+		t.Helper()
+		line := []byte(`{"type":"capability_publish","request_id":` + id + `,"capabilities":` + body + `}`)
+		command, err := decodeShared(line, true)
+		if want == 0 {
+			if err == nil {
+				t.Fatalf("accepted ambiguous request ID %s", id)
+			}
+			return
+		}
+		if err != nil || command.data["request_id"] != want || command.invalidCapabilityBody != (body != "[]") {
+			t.Fatalf("decode %s with body %s: %#v (%v)", id, body, command, err)
+		}
+	}
+	for _, body := range []string{"[]", "[1e999]"} {
+		test("22", body, 22)
+		test("0.22e2", body, 22)
+		test("2200e-2", body, 22)
+		test("2147483647.000000e0", body, maxID)
+		test("22.0000000000000001", body, 0)
+		test("2147483647.0000000000000001", body, 0)
+		test("2147483648", body, 0)
+		test("0", body, 0)
+	}
+}
+
 func TestDeviceCapabilityRoutingUsesPairedDevicesAndReadOnlyDefinitions(t *testing.T) {
 	state := voiceService{peers: make(map[*voiceAttachment]struct{})}
 	provider := func(device byte, readOnly bool) (*voiceAttachment, chan struct{}) {
