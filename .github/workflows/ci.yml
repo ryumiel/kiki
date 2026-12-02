@@ -470,7 +470,7 @@ jobs:
         run: |
           npm ci
           npm run build
-          npm exec --offline -- vitest run src/transport/native-source.test.ts src/transport/remote-endpoint.test.ts
+          npm exec --offline -- vitest run src/transport/native-source.test.ts src/transport/remote-endpoint.test.ts src/conversation/role-voice.test.ts
 
       - name: Prepare linker observation for the Rio peer
         working-directory: .
