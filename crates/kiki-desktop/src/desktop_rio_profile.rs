@@ -327,6 +327,51 @@ fn parse(address: &str) -> Result<SocketAddr, String> {
         .ok_or_else(|| "Enter a numeric Rio host address and a nonzero port.".into())
 }
 
+fn enroll_profile(
+    folder: &Path,
+    role: AppProfile,
+    address: SocketAddr,
+    code: &str,
+    device: &str,
+) -> Result<(), PairingError> {
+    let _access = PROFILE_ACCESS.lock();
+    let invitation = Invitation::decode(code)?;
+    let profile = Profile::open(folder, role, true)?;
+    let old = profile.load()?;
+    let mut replace = old.is_some();
+    let mut saved = old.unwrap_or_default();
+    saved.pair_for_app(
+        address,
+        &invitation,
+        device,
+        profile.app.label(),
+        device_identity::load_or_create,
+        |value| {
+            profile.save(value, replace)?;
+            replace = true;
+            Ok(())
+        },
+    )
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn setup_file_audio_profile(folder: &Path) -> Result<bool, PairingError> {
+    platform::create_private_device_directory(folder)?;
+    device_identity::isolate_file_audio_identity(folder.join("device-identity"))?;
+    let profile = Profile::open(folder, AppProfile::Frontend, true)?;
+    Ok(profile.load()?.is_some_and(|saved| saved.active.is_some()))
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn enroll_file_audio_profile(
+    folder: &Path,
+    address: SocketAddr,
+    code: &str,
+    device: &str,
+) -> Result<(), PairingError> {
+    enroll_profile(folder, AppProfile::Frontend, address, code, device)
+}
+
 #[tauri::command]
 pub(super) async fn desktop_pair_protected_rio(
     app: AppHandle,
@@ -338,25 +383,7 @@ pub(super) async fn desktop_pair_protected_rio(
     let folder = folder(&app).map_err(|err| err.to_string())?;
     let code = Zeroizing::new(code);
     tauri::async_runtime::spawn_blocking(move || {
-        let _access = PROFILE_ACCESS.lock();
-        let invitation = Invitation::decode(&code)?;
-        let profile = Profile::open(&folder, role, true)?;
-        let old = profile.load()?;
-        let mut replace = old.is_some();
-        let mut saved = old.unwrap_or_default();
-        let device = device_name();
-        saved.pair_for_app(
-            address,
-            &invitation,
-            &device,
-            profile.app.label(),
-            device_identity::load_or_create,
-            |value| {
-                profile.save(value, replace)?;
-                replace = true;
-                Ok(())
-            },
-        )?;
+        enroll_profile(&folder, role, address, &code, &device_name())?;
         Ok::<_, PairingError>(format!("tls+v3://{address}"))
     })
     .await

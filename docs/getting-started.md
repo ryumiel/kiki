@@ -920,6 +920,44 @@ build as required checks; documentation conformance and coverage remain
 advisory. The frontend bundle does not qualify native Tauri packaging. See the
 [CI architecture](ci/pipeline-architecture.md) for job and contract-check ownership.
 
+### Protected Frontend file-audio handoff on Windows
+
+From the repository root, run the two-Frontend test with the Windows build
+prerequisites above and Go on `PATH`. Materialize Git LFS assets in a fresh
+worktree before building the Rust test binary.
+
+```powershell
+node scripts/frontend-file-audio.mjs
+```
+
+The runner starts actual Go Rio on a TCP loopback port with the deterministic
+provider. Two Frontend worker processes use separate test settings, routing
+identities, and protected pairing stores. A fresh run enrolls both through
+normal registration using invitations passed over private process pipes. The
+second pass restarts all three processes and checks that both saved
+installations reconnect. To rerun against those credentials later, pass
+`--profile <directory>` with the parent of the printed evidence directory.
+
+Each pass uses generated mono 24 kHz PCM WAV files in the `A` and `B` profile
+directories. It checks the committed input hash at Rio and the deterministic
+response at the selected client's file sink. A → B → A uses one General
+conversation. Each observer attempts PTT and must see zero new capture and
+playback. While B owns voice, the runner temporarily makes A's input WAV
+unavailable. A must fail local preparation before requesting selection and B
+must still complete its turn. The runner restores the WAV before retrying A.
+
+The printed `run-*` directory holds the build logs and a `pass-*.jsonl` event
+trace for each pass. Each client writes a separate `run-*-<pass>.pcm` file in
+its profile directory, using signed 16-bit little-endian mono PCM at 24 kHz.
+On failure, the runner reports the last observed Frontend stages. Check the
+trace for device preparation, queued selection, Rio's decision, applied roles,
+and the playback completion report. The runner shuts down its children and
+checks that the listener has closed. All state is below the worktree's
+`.ephemeral` directory. The test uses synthetic audio and measures file-sink
+delivery. Physical audio routing requires its usual platform check.
+
+### Shared state fixtures
+
 When run on its own, Rio's cross-language state-client test generates the Rust
 fixture in the ignored `contracts/fixtures/unified-state-full.json`. The full
 `validate:local` run shares the workspace test's private fixture between Rio's

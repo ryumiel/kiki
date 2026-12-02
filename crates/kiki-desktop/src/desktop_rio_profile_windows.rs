@@ -124,7 +124,7 @@ fn real_directory(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_dir() && safe_device_metadata(&metadata))
 }
 
-fn create_private_device_directory(path: &Path) -> Result<(), PairingError> {
+pub(super) fn create_private_device_directory(path: &Path) -> Result<(), PairingError> {
     let sid = current_user_sid()?;
     let sddl = wide(std::ffi::OsStr::new(&format!(
         "O:{sid}D:P(A;OICI;FA;;;{sid})"

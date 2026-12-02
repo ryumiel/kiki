@@ -1,0 +1,108 @@
+//! Private Frontend subprocess for the protected Windows file-audio run.
+use super::*;
+use crate::desktop_rio_profile::{enroll_file_audio_profile, setup_file_audio_profile};
+use crate::native_media::file_audio;
+use std::io::{self, BufRead};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use zeroize::Zeroizing;
+
+fn emit(event: Value) {
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "\n{event}").expect("write Frontend event");
+    stdout.flush().expect("flush Frontend event");
+}
+
+#[test]
+#[ignore = "run only as an owned child of the Frontend file-audio runner"]
+fn file_audio_frontend_driver() {
+    let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+    let root = PathBuf::from(std::env::var_os("KIKI_FILE_AUDIO_FRONTEND").expect("owned profile"));
+    let address: SocketAddr = std::env::var("KIKI_FILE_AUDIO_ADDRESS")
+        .expect("loopback Rio address")
+        .parse()
+        .expect("numeric address");
+    let label = std::env::var("KIKI_FILE_AUDIO_LABEL").expect("Frontend label A or B");
+    assert!(root.is_absolute() && root.file_name().unwrap() == label.as_str());
+    assert!(label == "A" || label == "B");
+    assert!(address.ip().is_loopback() && address.port() != 0);
+    assert!(root.join("file-audio-profile").is_file());
+    let profile = root.join("pairing");
+    let reuse =
+        setup_file_audio_profile(&profile).expect("read dedicated Frontend pairing profile");
+
+    let stdin = io::stdin();
+    let mut lines = stdin.lock().lines();
+    emit(json!({"event": "profile", "reuse": reuse}));
+    if !reuse {
+        let invite = Zeroizing::new(
+            lines
+                .next()
+                .expect("invitation line")
+                .expect("read invitation"),
+        );
+        enroll_file_audio_profile(&profile, address, &invite, &format!("File Audio {label}"))
+            .expect("protected Frontend enrollment");
+        emit(json!({"event": "enrolled"}));
+    }
+
+    let output = PathBuf::from(std::env::var_os("KIKI_FILE_AUDIO_PCM").expect("owned sink"));
+    assert_eq!(output.parent(), Some(root.as_path()));
+    file_audio::install(root.join("input.wav"), output).expect("install file devices");
+    let endpoint = Endpoint::ProtectedV3(address, profile);
+    let client = crate::client::ClientState::transport_fixture(endpoint.label());
+    let mut initial = client.snapshot();
+    initial.selected_input = Some(file_audio::INPUT.into());
+    initial.selected_output = Some(file_audio::OUTPUT.into());
+    let snapshot = Arc::new(SnapshotSource::new(initial));
+    let _observation = crate::client_state::Observation::new(&snapshot);
+    let worker = ClientTransport::spawn(endpoint, Arc::clone(&snapshot));
+
+    for line in lines {
+        let operation = line.expect("read Frontend command");
+        let (tx, mut rx) = oneshot::channel();
+        let result = match operation.as_str() {
+            "snapshot" => Ok(snapshot.lock().clone()),
+            "start" | "press" | "release" | "select" => {
+                let command = match operation.as_str() {
+                    "start" => Command::Start(tx),
+                    "press" => Command::Ptt(true, tx),
+                    "release" => Command::Ptt(false, tx),
+                    "select" => {
+                        let conversation = snapshot
+                            .lock()
+                            .shared_conversation_id
+                            .clone()
+                            .expect("select requires a conversation");
+                        Command::SelectVoice(snapshot.attachment_epoch(), conversation, tx)
+                    }
+                    _ => unreachable!(),
+                };
+                worker.send(command).expect("submit Frontend command");
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    match rx.try_recv() {
+                        Ok(result) => break result,
+                        Err(oneshot::error::TryRecvError::Closed) => {
+                            panic!("Frontend worker closed command")
+                        }
+                        Err(oneshot::error::TryRecvError::Empty) => {
+                            assert!(Instant::now() < deadline, "Frontend command timed out");
+                            thread::sleep(TICK);
+                        }
+                    }
+                }
+            }
+            _ => panic!("unknown Frontend file-audio command"),
+        };
+        let current = snapshot.lock().clone();
+        emit(json!({
+            "event": operation,
+            "ok": result.is_ok(),
+            "error": result.err().map(|error| error.message),
+            "snapshot": current,
+            "media": file_audio::device().expect("installed file devices").report(),
+        }));
+    }
+    drop(worker);
+}

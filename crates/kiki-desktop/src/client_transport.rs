@@ -33,6 +33,10 @@ use tokio::sync::oneshot;
 #[path = "client_transport_offline_peer_driver.rs"]
 mod client_transport_offline_peer_driver;
 
+#[cfg(all(test, windows))]
+#[path = "client_transport_file_audio_driver.rs"]
+mod client_transport_file_audio_driver;
+
 #[cfg(all(test, target_os = "macos"))]
 #[path = "client_transport_live_training_driver.rs"]
 mod client_transport_live_training_driver;
@@ -2218,6 +2222,10 @@ impl Worker {
             Some(reply),
         ) {
             self.voice_selection = Some((request, conversation, revision));
+            #[cfg(all(test, windows))]
+            if let Some(device) = crate::native_media::file_audio::device() {
+                device.stage(json!({"stage": "selection_queued", "revision": revision}));
+            }
         }
     }
 
@@ -2260,6 +2268,12 @@ impl Worker {
                 snapshot.output_ready = false;
             }
         });
+        #[cfg(all(test, windows))]
+        if let Some(device) = crate::native_media::file_audio::device() {
+            device.stage(
+                json!({"stage": "role_applied", "role": next.role, "revision": next.revision}),
+            );
+        }
         if old.is_none()
             && next.role == VoiceRole::Owner
             && self.media.as_ref().is_some_and(DeviceMedia::is_ready)
@@ -2278,6 +2292,10 @@ impl Worker {
         }
         let (request, conversation, revision) = (*request, conversation.clone(), *revision);
         self.voice_selection = None;
+        #[cfg(all(test, windows))]
+        if let Some(device) = crate::native_media::file_audio::device() {
+            device.stage(json!({"stage": "rio_decision", "result": frame["result"], "revision": frame["voice_revision"]}));
+        }
         let confirmed = frame["result"] == "ok"
             && frame["conversation_id"] == conversation
             && self
@@ -3596,6 +3614,10 @@ impl Worker {
                     }
                 }
                 if done {
+                    #[cfg(all(test, windows))]
+                    if let Some(device) = crate::native_media::file_audio::device() {
+                        device.stage(json!({"stage": "playback_complete_queued", "samples": progress.cursor}));
+                    }
                     self.retired_outputs.insert(id);
                     self.output = None;
                 }
@@ -4569,6 +4591,10 @@ impl Worker {
         }
     }
     fn disconnect(&mut self, reason: &str) {
+        #[cfg(all(test, windows))]
+        if let Some(device) = crate::native_media::file_audio::device() {
+            device.stage(json!({"stage": "disconnected", "reason": reason}));
+        }
         self.disconnect_inner(reason, false);
     }
 
