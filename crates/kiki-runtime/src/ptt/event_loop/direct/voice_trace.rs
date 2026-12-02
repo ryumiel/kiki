@@ -22,11 +22,20 @@ pub(super) struct VoiceTrace {
     operation_sequence: u64,
     start: Option<u64>,
     grant: Option<(u64, u64)>,
-    commit: Option<(u64, u64, u64, u64)>,
+    commit: Option<PendingCommit>,
     input: Option<Flow>,
     output: Option<Flow>,
     #[cfg(test)]
     receipts: Vec<String>,
+}
+
+struct PendingCommit {
+    request: u64,
+    utterance: u64,
+    operation: u64,
+    declared: u64,
+    frames: u64,
+    samples: u64,
 }
 
 #[derive(Default)]
@@ -191,10 +200,17 @@ impl VoiceTrace {
             }
             Some("utterance_end") => {
                 let declared = frame["final_samples"].as_u64().unwrap_or(0);
-                self.commit = frame["request_id"]
-                    .as_u64()
-                    .map(|id| (id, utterance, declared, op));
                 let (frames, samples) = Flow::for_id(&self.input, utterance);
+                // A new PTT can be submitted before Rio replies to this commit.
+                // Keep the committed utterance's counters with its request.
+                self.commit = frame["request_id"].as_u64().map(|request| PendingCommit {
+                    request,
+                    utterance,
+                    operation: op,
+                    declared,
+                    frames,
+                    samples,
+                });
                 self.record("input_commit_submitted", format_args!(
                     "op={op} utterance={utterance} sent_frames={frames} sent_samples={samples} final_samples={declared}"
                 ));
@@ -247,10 +263,15 @@ impl VoiceTrace {
                         "input_grant",
                         format_args!("result={result} op={op} utterance={utterance}"),
                     );
-                } else if let Some((_, utterance, declared, submitted_op)) =
-                    self.commit.take_if(|(id, _, _, _)| *id == request)
+                } else if let Some(PendingCommit {
+                    utterance,
+                    operation: submitted_op,
+                    declared,
+                    frames,
+                    samples,
+                    ..
+                }) = self.commit.take_if(|commit| commit.request == request)
                 {
-                    let (frames, samples) = Flow::for_id(&self.input, utterance);
                     // Rio's successful reply to utterance_end confirms the
                     // declared contiguous sample count, not one ACK per frame.
                     let accepted = result == "ok"
@@ -262,7 +283,6 @@ impl VoiceTrace {
                         "result={result} op={op} utterance={utterance} sent_frames={frames} sent_samples={samples} commit_confirmed={accepted} accepted_samples={}",
                         if accepted { samples } else { 0 }
                     ));
-                    self.input = None;
                 }
             }
             Some("output_audio") => {
@@ -441,5 +461,39 @@ mod tests {
         for sensitive in ["SECRET_", "127.0.0.1", "NBI=", op, "fedcba9876543210"] {
             assert!(!output.contains(sensitive));
         }
+    }
+
+    #[test]
+    fn late_commit_reply_reports_the_committed_utterance_after_a_fresh_press() {
+        let op = "001122aabbcc001122aabbcc001122aa";
+        let mut trace = VoiceTrace::new(
+            Some(OsStr::new("001122aa")),
+            Some(OsStr::new(r"D:\isolated\logs")),
+        )
+        .unwrap();
+        trace.received(&json!({"type":"status", "operation_id":op}), Some(op));
+
+        for message in [
+            json!({"type":"utterance_start", "request_id":4, "operation_id":op, "utterance_id":1}),
+            json!({"type":"input_audio", "operation_id":op, "utterance_id":1, "pcm_base64":"NBI="}),
+            json!({"type":"utterance_end", "request_id":5, "operation_id":op, "utterance_id":1, "final_samples":1}),
+            json!({"type":"utterance_start", "request_id":6, "operation_id":op, "utterance_id":2}),
+        ] {
+            trace.submitted(&message);
+        }
+        trace.received(
+            &json!({"type":"reply", "request_id":6, "operation_id":op, "result":"busy"}),
+            Some(op),
+        );
+        trace.received(
+            &json!({"type":"reply", "request_id":5, "operation_id":op, "result":"ok"}),
+            Some(op),
+        );
+
+        let output = trace.receipts.join("\n");
+        assert!(output.contains("event=input_grant result=busy op=1 utterance=2"));
+        assert!(output.contains(
+            "event=input_commit_reply result=ok op=1 utterance=1 sent_frames=1 sent_samples=1 commit_confirmed=true accepted_samples=1"
+        ));
     }
 }
