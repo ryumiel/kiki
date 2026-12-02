@@ -641,7 +641,9 @@ Retain Windows responsibilities until a specific current replacement is accepted
 
 ### Terminal 2: Rio
 
-For a separate local service, run the Go development provider:
+To run standalone Go Rio v3 in General mode with the deterministic provider, use
+the following command. For local development with Linux Integration, follow the
+[TypeScript Rio host procedure](../rio/README.md#provider-selection).
 
 ```bash
 cd kiki-rio
