@@ -3061,6 +3061,7 @@ func (s *voiceService) resumeToolAfterAudio(p *voiceAttachment) {
 	// The pilot item belongs to the discussion already heard in the first output.
 	g.dcsInputItem = ""
 	g.part, g.donePart, g.terminalPart = assistantPart{}, assistantPart{}, assistantPart{}
+	g.completionSent = false
 	g.terminal, g.dcsTerminalItems, g.finalTranscript = false, nil, ""
 	p.delivery = nil
 	if call != nil {

@@ -327,6 +327,30 @@ func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T)
 				t.Fatal(followup)
 			}
 			f.provider(object{"type": "response.created", "response": object{"id": "clock-second", "metadata": meta}})
+			if trial.preamble {
+				f.provider(responsePCM("clock-second", pcm))
+				capture.status(op, false, true)
+				audio := capture.read("output_audio")
+				final := responseTerminal("clock-second")
+				content := final["response"].(object)["output"].([]object)[0]["content"].([]object)
+				content[0]["transcript"] = "The local time is " + localTime + "."
+				f.provider(responsePartDone("clock-second"))
+				f.provider(final)
+				completion := capture.read("output_done")
+				if completion["output_id"] != audio["output_id"] || completion["final_samples"] != float64(len(pcm)/2) {
+					t.Fatal(completion)
+				}
+				for _, p := range []peer{capture, observer} {
+					if event := expectSharedEvent(p, "conversation_event", initial, "4", "transcript"); event["text"] != content[0]["transcript"] {
+						t.Fatal(event)
+					}
+				}
+				capture.send(object{"type": "playback", "operation_id": op, "output_id": audio["output_id"],
+					"played_samples": len(pcm) / 2, "state": "complete"})
+				capture.status(op, false, false)
+				heartbeat(observer)
+				return
+			}
 			f.provider(object{"type": "response.done", "response": object{
 				"id": "clock-second", "status": "completed", "output": []object{},
 			}})
