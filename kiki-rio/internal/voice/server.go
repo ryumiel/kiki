@@ -204,6 +204,8 @@ type voiceAttachment struct {
 	confirmationNegotiated   bool
 	capabilityEnrollment     capabilityEnrollment
 	capabilityNegotiated     bool
+	lastVoiceSelection       int
+	demotedVoice             bool
 	capabilityProvider       string
 	publication              *capabilityPublication
 	timedOutInstructor       *playbackReceipt
@@ -312,6 +314,7 @@ type pilotTurn struct {
 
 type voiceOperation struct {
 	sharedID               string
+	handoffPilotFinals     map[string]bool // false until the final is recorded for display
 	dcsLast, dcsCurrent    *coreContext
 	dcsFenced              *coreBinding
 	dcsActions             bool
@@ -436,7 +439,7 @@ func (s *voiceService) trainingPreviewFinished(result trainingPreviewResult) {
 	op.roleBusy = false
 	preview.cancel()
 	preview.done = true
-	if s.operation == op && op.draft == preview.draft && !preview.draft.fence.Load() && s.current != nil && s.current == op.origin && s.current.epoch == preview.draft.epoch && !preview.draft.epoch.revoked.Load() {
+	if s.operation == op && op.draft == preview.draft && !preview.draft.fence.Load() && s.current != nil && s.current.epoch == preview.draft.epoch && !preview.draft.epoch.revoked.Load() {
 		preview.pcm, preview.err = result.pcm, result.err
 		s.finishTrainingDraft(op)
 	}
@@ -657,6 +660,8 @@ type voiceService struct {
 	current            *voiceAttachment
 	peers              map[*voiceAttachment]struct{}
 	shared             sharedConversation
+	voiceRevision      uint64
+	voicePaused        bool
 	capabilityCalls    map[string]*capabilityCall
 	nextCapabilityCall uint64
 	operation          *voiceOperation
@@ -950,10 +955,23 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		return
 	}
 	if p.shared && cmd.kind == "hello" && !p.hello {
+		if cmd.data["version"] == float64(wireVersion) {
+			s.negotiateVoiceHandoff(p, cmd)
+		}
 		s.admitSharedHello(p)
 		if cmd.data["version"] == float64(wireVersion) {
 			s.negotiateCapabilities(p, cmd)
 		}
+	}
+	if cmd.kind == voiceSelect {
+		if !p.voiceHandoff || !p.hello || s.selectVoice(p, cmd) != nil {
+			s.detach(p)
+		}
+		return
+	}
+	if _, sets := cmd.data["prompt_sets"]; sets && !p.voiceHandoff {
+		s.detach(p)
+		return
 	}
 	if cmd.kind == capabilityPublish || cmd.kind == capabilityResult {
 		if !p.capabilityAccess() {
@@ -1006,6 +1024,15 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 				observe(cmd)
 			}
 		} else if instructor && s.current == p && p.handle(cmd) != nil {
+			s.detach(p)
+		}
+		return
+	}
+	if cmd.kind == "utterance_start" && p.ready && s.operation != nil &&
+		cmd.data["operation_id"] == s.state.id && len(s.operation.handoffPilotFinals) == maxRealtimeResponses {
+		// Reserve space for the acknowledged item if the current attachment
+		// must retire before its final transcription arrives.
+		if err := p.reply(cmd, "capacity", "utterance_capacity"); err != nil {
 			s.detach(p)
 		}
 		return
@@ -1071,7 +1098,7 @@ func (s *voiceService) attach(conn net.Conn) {
 	protected, paired := conn.(protectedAttachment)
 	negotiated, _ := conn.(interface{ SharedConversation() bool })
 	shared := paired && negotiated != nil && negotiated.SharedConversation()
-	mediaOwner := !shared && s.current == nil && len(s.retiring) < maxRetiringWriters
+	mediaOwner := !shared && !s.voicePaused && s.current == nil && len(s.retiring) < maxRetiringWriters
 	if (!mediaOwner && !shared) || len(s.peers) >= MaxVoiceAttachments {
 		s.closeConnection(conn)
 		return
@@ -1184,7 +1211,7 @@ func (s *voiceService) admitSharedHello(p *voiceAttachment) {
 		s.detach(s.current)
 	}
 	s.shared.open()
-	if s.current == nil && len(s.retiring) < maxRetiringWriters {
+	if !s.voicePaused && s.current == nil && len(s.retiring) < maxRetiringWriters {
 		s.claimMediaOwner(p)
 	}
 }
@@ -1197,6 +1224,8 @@ func (s *voiceService) claimMediaOwner(p *voiceAttachment) {
 		// through a later reconnect.
 		s.operation.dcsActions = false
 	}
+	s.voiceRevision++
+	s.broadcastVoiceState(p)
 }
 
 func readVoiceCommands(conn net.Conn, shared bool, forward func(command) bool) error {
@@ -1363,7 +1392,10 @@ func (s *voiceService) detach(p *voiceAttachment) {
 	delete(s.peers, p)
 	s.detachCapabilities(p)
 	if s.current == p {
+		s.voicePaused = p.shared && p.voiceHandoff
+		s.voiceRevision++
 		s.detachMedia(p)
+		s.broadcastVoiceState(nil)
 	}
 	close(p.out)
 	// Closing the connection first interrupts an in-flight managed hello.
@@ -1386,6 +1418,11 @@ func (s *voiceService) detach(p *voiceAttachment) {
 
 func (s *voiceService) detachMedia(p *voiceAttachment) {
 	s.prepareDCSOutputRetirement(p)
+	if !s.retainHandoffPilotFinal(p) {
+		// Input admission reserves this slot. A failed reservation cannot
+		// let the retired item reach a later turn of this operation.
+		s.end()
+	}
 	s.current = nil
 	p.timedOutInstructor = nil
 	s.dropInterruption(p, "")
@@ -1395,7 +1432,7 @@ func (s *voiceService) detachMedia(p *voiceAttachment) {
 	p.rejectedHealthRequests = nil
 	p.retireAfterBusy = nil
 	s.retireEpoch(p.epoch)
-	if s.operation != nil && (s.config.mode == "training" || s.config.foreground != nil) {
+	if s.operation != nil && !s.voicePaused && (s.config.mode == "training" || s.config.foreground != nil) {
 		s.end()
 	}
 	s.retireInput(p, false)
@@ -1570,6 +1607,18 @@ func (s *voiceService) start(p *voiceAttachment, c command, state conversation) 
 func (s *voiceService) startActive(p *voiceAttachment, c command, state conversation) error {
 	if s.operation != nil {
 		return p.reply(c, "busy", "operation_active")
+	}
+	if p.shared && (s.config.mode == "general" || s.config.mode == "dcs") {
+		if s.shared.promptSets == nil {
+			if sets, ok := c.data["prompt_sets"].(object); ok {
+				s.shared.promptSets = sets
+			} else if p.voiceHandoff {
+				s.shared.promptSets = object{s.config.mode: state.prompts}
+			}
+		}
+		if s.shared.promptSets != nil {
+			state.prompts, _ = s.shared.promptSets[s.config.mode].(object)
+		}
 	}
 	p.rejectedHealthRequests = nil
 	lifetime := s.ctx
@@ -2431,8 +2480,15 @@ func (s *voiceService) retirePilot() {
 }
 
 func (s *voiceService) receivePilotFinal(f providerFact) {
-	if s.operation != nil {
-		if _, training := s.operation.provider.(trainingFinalReceiver); training && strings.TrimSpace(f.text) == "" {
+	if op := s.operation; op != nil {
+		if _, training := op.provider.(trainingFinalReceiver); training && strings.TrimSpace(f.text) == "" {
+			return
+		}
+		if published, retained := op.handoffPilotFinals[f.item]; retained {
+			if !published && op.sharedID == s.shared.id {
+				op.handoffPilotFinals[f.item] = true
+				s.publishSharedRecord(object{"type": "transcript", "operation_id": op.state.id, "speaker": "pilot", "text": f.text, "final": true})
+			}
 			return
 		}
 	}
@@ -2500,6 +2556,41 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 
 type trainingDraftReceiver interface {
 	acceptTrainingDraft(*voiceOperation, *voiceAttachment, *deliveryEpoch, uint64, string, string) bool
+}
+
+// Only the serialized, successful voice-selection commit may move this
+// scene identity. The operation and older attempt identities stay immutable.
+func (s *voiceService) transferTrainingVoice(next *voiceAttachment, retired *deliveryEpoch) {
+	op := s.operation
+	if op == nil {
+		return
+	}
+	provider, ok := op.provider.(*trainingProvider)
+	if !ok || !provider.scene.owner.valid() {
+		return
+	}
+	scene := provider.scene
+	if final := op.assessmentFinal; final != nil && final.Operation == op && final.Peer != nil &&
+		final.Epoch != nil && final.Epoch.revoked.Load() && (retired == nil || final.Epoch == retired) &&
+		fmt.Sprintf("%p", final.Peer) == scene.owner.Peer {
+		// The detached owner may already have retired this epoch. Only its
+		// exact unfinished assessment is retired here, never a later lease.
+		// A later ungraded turn can replace the final without replacing
+		// the last graded attempt. Settle that preserved attempt's identity.
+		if attempt := scene.attempt; attempt != nil && attempt.ID.Operation == op.state.id &&
+			attempt.ID.Peer == scene.owner.Peer && attempt.ID.Epoch == scene.owner.Epoch {
+			scene.assess(attempt.ID, trainingUnavailable, nil, false)
+		}
+		op.assessmentFinal = nil
+		if pending := op.assessmentPending; pending != nil && pending.job.input.Epoch == final.Epoch {
+			op.assessmentPending = nil
+		}
+		if op.assessmentEpochCancel != nil {
+			op.assessmentEpochCancel()
+			op.assessmentEpochCancel, op.assessmentEpochCtx = nil, nil
+		}
+	}
+	scene.transferVoice(fmt.Sprintf("%p", next), next.epochID+1)
 }
 
 func (s *voiceService) startTrainingAssessment(op *voiceOperation, provider *trainingProvider, in trainingInput) {

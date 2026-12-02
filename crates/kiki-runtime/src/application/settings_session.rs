@@ -187,10 +187,16 @@ pub(crate) fn choice_entry_bytes(entry: &SettingsChoice) -> Result<usize, Settin
     {
         return Err(SettingsSessionCode::Unavailable);
     }
-    if let Some(SavedSelection::Name { name }) = &entry.saved_selection {
-        if name.is_empty() || name.chars().count() > 256 {
+    match &entry.saved_selection {
+        Some(SavedSelection::Name { name }) if name.is_empty() || name.chars().count() > 256 => {
             return Err(SettingsSessionCode::Unavailable);
         }
+        Some(SavedSelection::WindowsEndpoint { endpoint_id })
+            if !kiki_desktop_contracts::settings::valid_windows_endpoint_id(endpoint_id) =>
+        {
+            return Err(SettingsSessionCode::Unavailable);
+        }
+        _ => {}
     }
     serde_json::to_vec(entry)
         .map(|json| json.len() + 1)

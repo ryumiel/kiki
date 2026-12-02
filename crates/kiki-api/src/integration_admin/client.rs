@@ -104,7 +104,7 @@ impl AdminClient {
         #[cfg(windows)]
         let (reader, mut writer) = tokio::io::split(stream);
         let mut reader = BufReader::new(reader);
-        write_frame(&mut writer,&json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":4,"role":"frontend","target_id":target,"credential":credential.value()}),&limits,true).await?;
+        write_frame(&mut writer,&json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":5,"role":"frontend","target_id":target,"credential":credential.value()}),&limits,true).await?;
         let hello = tokio::time::timeout(
             Duration::from_millis(limits.attachment_timeout_ms),
             read_frame(&mut reader, &limits, false),
@@ -124,6 +124,7 @@ impl AdminClient {
             ));
         }
         if hello["type"] != "hello_reply"
+            || hello["version"] != 5
             || hello["request_id"] != "hello"
             || hello["target_id"] != target
         {

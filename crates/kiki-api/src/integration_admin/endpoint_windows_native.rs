@@ -938,7 +938,7 @@ mod reservation_tests {
         assert_ne!(raw as isize, -1);
         // SAFETY: CreateFileW returned an owned client handle.
         let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
-        let hello = serde_json::json!({"type":"hello","request_id":"h","protocol":"integration-admin","version":4,"role":"frontend","target_id":"dummy-target","credential":"dummy-credential"});
+        let hello = serde_json::json!({"type":"hello","request_id":"h","protocol":"integration-admin","version":5,"role":"frontend","target_id":"dummy-target","credential":"dummy-credential"});
         super::super::wire::validate(&hello, true).unwrap();
         let frame = format!("{}\n", hello);
         assert!(frame.len() <= super::super::Limits::default().max_frame_bytes_including_lf);

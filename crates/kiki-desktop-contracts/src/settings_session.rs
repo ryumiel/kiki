@@ -237,6 +237,7 @@ pub enum SettingsChoiceAvailability {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub enum SavedSelection {
     Name { name: String },
+    WindowsEndpoint { endpoint_id: String },
     Ambiguous,
 }
 

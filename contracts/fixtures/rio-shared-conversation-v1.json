@@ -2,6 +2,118 @@
   "alpn": "kiki-rio-pair/1+conversation/1",
   "wire_cases": [
     {
+      "id": "voice_prompt_sets",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "start",
+        "request_id": 5,
+        "prompt_sets": {
+          "general": {
+            "user_profile": "General"
+          },
+          "dcs": {
+            "ai_persona": "Cockpit"
+          }
+        }
+      }
+    },
+    {
+      "id": "voice_prompt_sets_reject_missing_mode",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "start",
+        "request_id": 5,
+        "prompt_sets": {
+          "general": {
+            "user_profile": "General"
+          }
+        }
+      }
+    },
+    {
+      "id": "voice selection",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "conversation_voice_select",
+        "request_id": 4,
+        "conversation_id": "00000000000000000000000000000001",
+        "voice_revision": "1"
+      }
+    },
+    {
+      "id": "voice selection cannot nominate another peer",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "conversation_voice_select",
+        "request_id": 4,
+        "conversation_id": "00000000000000000000000000000001",
+        "voice_revision": "1",
+        "device_id": "00000000000000000000000000000001"
+      }
+    },
+    {
+      "id": "voice selection revision is canonical",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "conversation_voice_select",
+        "request_id": 4,
+        "conversation_id": "00000000000000000000000000000001",
+        "voice_revision": "01"
+      }
+    },
+    {
+      "id": "voice selection correlated response",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "conversation_voice_select_reply",
+        "request_id": 4,
+        "conversation_id": "00000000000000000000000000000001",
+        "voice_revision": "1",
+        "result": "busy_reply"
+      }
+    },
+    {
+      "id": "voice selection response is server-only",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "conversation_voice_select_reply",
+        "request_id": 4,
+        "conversation_id": "00000000000000000000000000000001",
+        "voice_revision": "1",
+        "result": "busy_reply"
+      }
+    },
+    {
+      "id": "voice selection per-attachment role",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "conversation_voice_state",
+        "conversation_id": "00000000000000000000000000000001",
+        "voice_revision": "2",
+        "role": "owner"
+      }
+    },
+    {
+      "id": "voice selection role is not an ordered event",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "conversation_voice_state",
+        "conversation_id": "00000000000000000000000000000001",
+        "voice_revision": "2",
+        "role": "owner",
+        "seq": "2"
+      }
+    },
+    {
       "id": "capability_publish",
       "direction": "client",
       "valid": true,

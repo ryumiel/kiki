@@ -9,6 +9,7 @@ use std::{
 
 use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
 use kiki_desktop_contracts::shared_conversation::{Cursor, FrameKind};
+use kiki_desktop_contracts::voice_handoff::{self, VoiceRole, VoiceState};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncRead, BufReader, ReadBuf};
 
@@ -55,10 +56,14 @@ pub(super) fn strip_shared_hello_features(reply: &mut Value) -> io::Result<()> {
 
 pub(super) enum PeerSocket {
     Tcp(Framed),
-    Protected(ProtectedFramed),
+    Protected(Box<ProtectedFramed>),
 }
 
 impl PeerSocket {
+    pub(super) fn new_protected(stream: ProtectedRioStream) -> Self {
+        Self::Protected(Box::new(ProtectedFramed::new(stream)))
+    }
+
     pub(super) fn retirement(&self) -> Option<crate::supervisor::RioLaunchRetirement> {
         match self {
             Self::Tcp(socket) => socket.retirement(),
@@ -141,7 +146,7 @@ impl PeerSocket {
     pub(super) fn protected(&mut self) -> Option<&mut ProtectedFramed> {
         match self {
             Self::Tcp(_) => None,
-            Self::Protected(socket) => Some(socket),
+            Self::Protected(socket) => Some(socket.as_mut()),
         }
     }
 
@@ -171,6 +176,11 @@ pub(super) struct ProtectedFramed {
     connection: Arc<()>,
     restart_control: Option<ConversationRestart>,
     pending_restart: Option<(u32, RestartRequest)>,
+    voice_negotiated: bool,
+    voice_state: Option<VoiceState>,
+    pending_voice: Option<(u32, RestartRequest)>,
+    voice_admission: Option<(u32, VoiceState, RestartRequest)>,
+    selected_voice: Option<RestartRequest>,
 }
 
 impl ProtectedFramed {
@@ -186,6 +196,11 @@ impl ProtectedFramed {
             connection: Arc::new(()),
             restart_control: None,
             pending_restart: None,
+            voice_negotiated: false,
+            voice_state: None,
+            pending_voice: None,
+            voice_admission: None,
+            selected_voice: None,
         }
     }
 
@@ -207,6 +222,7 @@ impl ProtectedFramed {
             control.publish(Some(ConversationRef {
                 connection: Arc::clone(&self.connection),
                 id: id.to_owned(),
+                voice: self.voice_state,
             }));
         }
     }
@@ -243,16 +259,189 @@ impl ProtectedFramed {
             .then(|| self.pending_restart.take().expect("cancelled restart").0)
     }
 
+    pub(super) fn select_voice(
+        &mut self,
+        request: RestartRequest,
+        queue: impl FnOnce(&str, u64) -> io::Result<u32>,
+    ) {
+        if !request.result.is_closed()
+            && self.owns_voice_conversation(&request)
+            && self.pending_voice.is_none()
+            && self.voice_admission.is_none()
+        {
+            if let Some(state) = self
+                .voice_state
+                .filter(|state| Some(*state) == request.target.voice)
+            {
+                if state.role == VoiceRole::Owner && !self.observes_only {
+                    let _ = request.result.send(Ok(()));
+                    return;
+                }
+                match queue(&request.target.id, state.revision) {
+                    Ok(id) => self.pending_voice = Some((id, request)),
+                    Err(error) => {
+                        let _ = request.result.send(Err(error));
+                    }
+                }
+                return;
+            }
+        }
+        let _ = request.result.send(Err(io::Error::other(
+            "The displayed voice selection is unavailable",
+        )));
+    }
+
+    fn owns_voice_conversation(&self, request: &RestartRequest) -> bool {
+        Arc::ptr_eq(&request.target.connection, &self.connection)
+            && self
+                .shared
+                .as_ref()
+                .and_then(|shared| shared.cursor.ready())
+                .is_some_and(|(id, _)| id == request.target.id)
+    }
+
+    pub(super) fn voice_selection_id(&self) -> Option<u32> {
+        self.pending_voice.as_ref().map(|(id, _)| *id)
+    }
+
+    pub(super) fn voice_selection_is_current(&self, frame: &Value) -> bool {
+        self.pending_voice.as_ref().is_some_and(|(_, request)| {
+            !request.result.is_closed()
+                && self.owns_voice_conversation(request)
+                && self.voice_state == request.target.voice
+                && frame["conversation_id"] == request.target.id
+                && frame["voice_revision"]
+                    .as_str()
+                    .and_then(|value| value.parse().ok())
+                    == request.target.voice.map(|state| state.revision)
+        })
+    }
+
+    pub(super) fn cancel_voice_selection(&mut self, reason: &str) {
+        if let Some((_, request)) = self.pending_voice.take() {
+            let _ = request
+                .result
+                .send(Err(io::Error::other(reason.to_owned())));
+        }
+    }
+
+    pub(super) fn take_selected_voice(&mut self) -> Option<RestartRequest> {
+        self.selected_voice.take()
+    }
+
+    pub(super) fn has_pending_voice_selection(&self) -> bool {
+        self.pending_voice.is_some()
+    }
+
+    pub(super) fn take_cancelled_voice_selection(&mut self) -> Option<u32> {
+        self.pending_voice
+            .as_ref()
+            .is_some_and(|(_, request)| request.result.is_closed())
+            .then(|| {
+                self.pending_voice
+                    .take()
+                    .expect("cancelled voice selection")
+                    .0
+            })
+    }
+
+    pub(super) fn expect_voice_admission(&mut self, id: u32, request: RestartRequest) {
+        self.voice_admission = Some((id, self.voice_state.expect("selected voice role"), request));
+    }
+
+    pub(super) fn voice_admission_id(&self) -> Option<u32> {
+        self.voice_admission.as_ref().map(|(id, _, _)| *id)
+    }
+
+    fn voice_admission_is_current(&self) -> bool {
+        self.voice_admission
+            .as_ref()
+            .is_some_and(|(_, selected, request)| {
+                self.voice_state == Some(*selected)
+                    && selected.role == VoiceRole::Owner
+                    && self.owns_voice_conversation(request)
+            })
+    }
+
+    pub(super) fn can_publish_voice_admission(&self) -> bool {
+        self.voice_admission_is_current()
+            && self
+                .voice_admission
+                .as_ref()
+                .is_some_and(|(_, _, request)| !request.result.is_closed())
+    }
+
+    pub(super) fn take_cancelled_voice_admission(&mut self) -> Option<u32> {
+        if self
+            .voice_admission
+            .as_ref()
+            .is_some_and(|(_, _, request)| request.result.is_closed())
+        {
+            self.voice_admission.take().map(|(id, _, _)| id)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn cancel_voice_admission(&mut self, reason: &str) -> Option<u32> {
+        let (id, _, request) = self.voice_admission.take()?;
+        let _ = request
+            .result
+            .send(Err(io::Error::other(reason.to_owned())));
+        Some(id)
+    }
+
+    pub(super) fn cancel_voice_selection_for_restart(&mut self) -> Option<u32> {
+        let reason = "The shared conversation restarted before voice was admitted";
+        let pending = self.pending_voice.take().map(|(_, request)| request);
+        if let Some(request) = pending.or_else(|| self.selected_voice.take()) {
+            let _ = request.result.send(Err(io::Error::other(reason)));
+        }
+        self.cancel_voice_admission(reason)
+    }
+
+    pub(super) fn confirm_voice_admission(
+        &mut self,
+        message: &Value,
+        local_media_ready: bool,
+    ) -> Option<bool> {
+        let (id, _, _) = self.voice_admission.as_ref()?;
+        if message["type"] != "reply" || message["request_id"] != *id {
+            return None;
+        }
+        let ready =
+            message["result"] == "ok" && local_media_ready && self.voice_admission_is_current();
+        let (_, _, requested) = self
+            .voice_admission
+            .take()
+            .expect("matched media admission");
+        let accepted = if ready {
+            requested.result.send(Ok(())).is_ok()
+        } else {
+            let _ = requested
+                .result
+                .send(Err(io::Error::other("Rio did not admit local voice")));
+            false
+        };
+        self.observes_only = !accepted;
+        Some(accepted)
+    }
+
     pub(super) fn shared(&self) -> bool {
         self.shared.is_some()
     }
 
     pub(super) fn negotiate_capabilities(&mut self, reply: &Value) {
         self.device_capabilities.negotiate(self.shared(), reply);
+        self.voice_negotiated = voice_handoff::negotiated(self.shared(), reply);
     }
 
     pub(super) fn has_device_capabilities(&self) -> bool {
         self.device_capabilities.negotiated()
+    }
+
+    pub(super) fn has_voice_handoff(&self) -> bool {
+        self.voice_negotiated
     }
 
     pub(super) fn publish_device_clock(&mut self, request: u32) -> Value {
@@ -288,9 +477,9 @@ impl ProtectedFramed {
     }
 
     pub(super) fn waiting_for_catchup(&self) -> bool {
-        self.shared
-            .as_ref()
-            .is_some_and(|shared| shared.cursor.ready().is_none())
+        self.shared.as_ref().is_some_and(|shared| {
+            shared.cursor.ready().is_none() || (self.voice_negotiated && self.voice_state.is_none())
+        })
     }
 
     /// Handles shared envelopes before passing ordinary v3 voice frames to Attachment.
@@ -299,6 +488,55 @@ impl ProtectedFramed {
             return Ok(false);
         };
         match message["type"].as_str() {
+            Some(voice_handoff::STATE | voice_handoff::REPLY) => {
+                if !self.voice_negotiated {
+                    return Err(io::Error::other("Unnegotiated Rio voice handoff frame"));
+                }
+                self.reader
+                    .get_ref()
+                    .0
+                    .validate_shared_server_frame(message)?;
+                let (id, _) = shared.cursor.ready().ok_or_else(|| {
+                    io::Error::other("Rio voice handoff before conversation recovery")
+                })?;
+                if message["type"] == voice_handoff::STATE {
+                    let next = voice_handoff::role(message, id, self.voice_state)
+                        .ok_or_else(|| io::Error::other("Invalid Rio voice role"))?;
+                    if next.role != VoiceRole::Owner {
+                        self.observes_only = true;
+                    }
+                    self.voice_state = Some(next);
+                    self.publish_conversation();
+                } else if self
+                    .pending_voice
+                    .as_ref()
+                    .is_some_and(|(request, _)| message["request_id"] == *request)
+                {
+                    let (_, request) = self.pending_voice.take().expect("matched voice selection");
+                    let confirmed = message["result"] == "ok"
+                        && message["conversation_id"] == id
+                        && id == request.target.id
+                        && self.voice_state.is_some_and(|state| {
+                            state.role == VoiceRole::Owner
+                                && request.target.voice.is_some_and(|old| {
+                                    state.revision > old.revision
+                                        || (old.role == VoiceRole::Owner && state == old)
+                                })
+                                && message["voice_revision"]
+                                    .as_str()
+                                    .and_then(|value| value.parse().ok())
+                                    == Some(state.revision)
+                        });
+                    if confirmed {
+                        self.selected_voice = Some(request);
+                    } else {
+                        let _ = request
+                            .result
+                            .send(Err(io::Error::other(voice_handoff::failure(message))));
+                    }
+                }
+                Ok(true)
+            }
             Some("status") => {
                 shared.status_seen = true;
                 Ok(false)
@@ -386,6 +624,9 @@ impl ProtectedFramed {
             control.withdraw(&self.connection);
         }
         self.pending_restart = None;
+        self.pending_voice = None;
+        self.selected_voice = None;
+        self.voice_admission = None;
         self.reader.get_mut().0.abort();
     }
 }
@@ -505,6 +746,61 @@ mod tests {
                 "event": {"type": "state"}
             }))
             .unwrap());
+    }
+
+    #[tokio::test]
+    async fn shared_voice_handoff_keeps_integration_observing_until_media_admission() {
+        const CONVERSATION: &str = "0123456789abcdef0123456789abcdef";
+        let control = ConversationRestart::default();
+        let mut socket = ProtectedFramed::new(Box::new(EnvelopeFixture));
+        socket.negotiate_capabilities(&json!({"optional_features":[voice_handoff::FEATURE]}));
+        socket.enable_restart(control.clone());
+        for kind in ["status", "conversation_snapshot", "conversation_ready"] {
+            socket
+                .accept_shared(&json!({
+                    "type": kind, "conversation_id": CONVERSATION, "seq":"2",
+                }))
+                .unwrap();
+        }
+        assert!(socket.waiting_for_catchup());
+        let state = |revision, role| {
+            json!({
+                "type": voice_handoff::STATE, "conversation_id": CONVERSATION,
+                "voice_revision": revision, "role": role,
+            })
+        };
+        socket.accept_shared(&state("4", "observer")).unwrap();
+        let finished = control.select_voice().unwrap();
+        socket.select_voice(control.receive().await.unwrap(), |id, revision| {
+            assert_eq!((id, revision), (CONVERSATION, 4));
+            Ok(3)
+        });
+        socket.accept_shared(&state("5", "owner")).unwrap();
+        assert!(socket.observes_only);
+        socket
+            .accept_shared(&json!({
+                "type": voice_handoff::REPLY, "request_id":3, "result":"ok",
+                "conversation_id": CONVERSATION, "voice_revision":"5",
+            }))
+            .unwrap();
+        let request = socket.take_selected_voice().expect("correlated selection");
+        socket.expect_voice_admission(4, request);
+        assert!(socket.observes_only);
+        assert_eq!(
+            socket.confirm_voice_admission(
+                &json!({"type":"reply", "request_id":4, "result":"ok"}),
+                true
+            ),
+            Some(true)
+        );
+        assert!(!socket.observes_only);
+        assert!(finished.await.is_ok());
+        socket
+            .accept_shared(&json!({
+                "type":"conversation_event", "conversation_id":CONVERSATION, "seq":"3",
+                "event":{"type":"state"},
+            }))
+            .unwrap();
     }
 
     #[tokio::test]

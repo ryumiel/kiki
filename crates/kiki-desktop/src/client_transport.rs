@@ -10,6 +10,7 @@ use crate::native_media::{DeviceMedia, FinalAudio};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
 use kiki_desktop_contracts::shared_conversation::{Cursor, FrameKind};
+use kiki_desktop_contracts::voice_handoff::{self, VoiceRole};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -162,6 +163,7 @@ pub(crate) enum Command {
     Select(String, String, Reply),
     ConfirmationSetting(String, ConfirmationOperation, OwnedReply<bool>),
     RestartConversation(String, String, Reply),
+    SelectVoice(String, String, Reply),
     #[cfg(target_os = "ios")]
     EnableAudio(String, Reply),
     #[cfg(all(test, target_os = "macos"))]
@@ -217,7 +219,7 @@ fn supports_verified_voice(endpoint: &Endpoint) -> bool {
 }
 
 pub(crate) type PromptSource =
-    Arc<dyn Fn(ConversationMode) -> Result<Option<Value>, &'static str> + Send + Sync>;
+    Arc<dyn Fn(Option<ConversationMode>) -> Result<Option<Value>, &'static str> + Send + Sync>;
 
 impl ClientTransport {
     #[cfg(any(windows, target_os = "macos", test))]
@@ -635,6 +637,7 @@ struct Line {
     sent: usize,
     media: bool,
     end: bool,
+    capability_result: bool,
     request_id: Option<i32>,
     media_utterance: Option<i32>,
 }
@@ -654,7 +657,9 @@ struct Pending {
 
 impl Pending {
     fn survives_operation_end(&self) -> bool {
-        self.restart.is_some() || confirmation_request(self.kind)
+        self.restart.is_some()
+            || self.kind == voice_handoff::SELECT
+            || confirmation_request(self.kind)
     }
 }
 
@@ -737,6 +742,9 @@ struct Worker {
     hello: bool,
     shared_stream: bool,
     shared_media_admitted: bool,
+    voice_handoff_negotiated: bool,
+    voice_state: Option<voice_handoff::VoiceState>,
+    voice_selection: Option<(i32, String, u64)>,
     confirmation_available: bool,
     device_capabilities: DeviceCapabilities,
     shared_cursor: Cursor,
@@ -847,6 +855,9 @@ impl Worker {
             hello: false,
             shared_stream: false,
             shared_media_admitted: false,
+            voice_handoff_negotiated: false,
+            voice_state: None,
+            voice_selection: None,
             confirmation_available: false,
             device_capabilities: DeviceCapabilities::default(),
             shared_cursor: Cursor::default(),
@@ -1173,7 +1184,8 @@ impl Worker {
         if self.shared_stream {
             fields["optional_features"] = json!([
                 native_client::CONFIRMATION_FEATURE,
-                device_capabilities::FEATURE
+                device_capabilities::FEATURE,
+                voice_handoff::FEATURE
             ]);
         }
         if self.issue("hello", fields, None).is_err() {
@@ -1247,6 +1259,9 @@ impl Worker {
             }
             Command::RestartConversation(epoch, conversation, reply) => {
                 self.restart_conversation(epoch, conversation, reply);
+            }
+            Command::SelectVoice(epoch, conversation, reply) => {
+                self.select_voice(epoch, conversation, reply);
             }
             #[cfg(any(windows, target_os = "macos"))]
             Command::DetachSelected {
@@ -1549,7 +1564,7 @@ impl Worker {
                     if self.media.is_none() {
                         self.prepare_media(Some(attachment));
                     } else {
-                        let _ = self.issue("media_ready", json!({"ready":true}), None);
+                        self.advertise_media_ready();
                     }
                 }
                 let _ = reply.send(Ok(self.snapshot.lock().clone()));
@@ -1573,21 +1588,26 @@ impl Worker {
                     (
                         Some(read),
                         Some(mode @ (ConversationMode::General | ConversationMode::Dcs)),
-                    ) if self.endpoint.is_v3() => match read(mode) {
-                        Ok(prompts) => prompts,
-                        Err(_) => {
-                            let _ = reply.send(Err(unavailable(
-                                "Cannot start: saved conversation prompts could not be loaded",
-                            )));
-                            return;
+                    ) if self.endpoint.is_v3() => {
+                        match read((!self.voice_handoff_negotiated).then_some(mode)) {
+                            Ok(prompts) => prompts,
+                            Err(_) => {
+                                let _ = reply.send(Err(unavailable(
+                                    "Cannot start: saved conversation prompts could not be loaded",
+                                )));
+                                return;
+                            }
                         }
-                    },
+                    }
                     _ => None,
                 };
                 self.end_fenced = false;
                 self.end_completed = false;
-                let fields =
-                    prompts.map_or_else(|| json!({}), |prompts| json!({"prompts": prompts}));
+                let fields = if self.voice_handoff_negotiated {
+                    prompts.map_or_else(|| json!({}), |sets| json!({"prompt_sets": sets}))
+                } else {
+                    prompts.map_or_else(|| json!({}), |prompts| json!({"prompts": prompts}))
+                };
                 let _ = self.issue("start", fields, Some(reply));
             }
             Command::Ptt(pressed, reply) => {
@@ -1912,6 +1932,7 @@ impl Worker {
     }
     fn queue(&mut self, value: Value, media: bool) -> Result<(), ()> {
         let end = value["type"] == "end";
+        let capability_result = value["type"] == "capability_result";
         let request_id = value["request_id"]
             .as_i64()
             .and_then(|id| id.try_into().ok());
@@ -1949,6 +1970,7 @@ impl Worker {
             sent: 0,
             media,
             end,
+            capability_result,
             request_id,
             media_utterance,
         });
@@ -2159,6 +2181,134 @@ impl Worker {
         ) {
             self.pending.get_mut(&id).expect("issued request").restart =
                 Some((epoch, conversation));
+        }
+    }
+
+    fn select_voice(&mut self, epoch: String, conversation: String, reply: Reply) {
+        let target = self
+            .shared_cursor
+            .ready()
+            .is_some_and(|(id, _)| id == conversation)
+            && self.snapshot.owns_authorized_attachment(&epoch);
+        let available = self
+            .voice_state
+            .filter(|state| state.role != VoiceRole::Owner);
+        if !target || available.is_none() || self.voice_selection.is_some() || reply.is_closed() {
+            let _ = reply.send(Err(unavailable(
+                "Voice cannot be selected for this connection",
+            )));
+            return;
+        }
+        if self.media.as_ref().is_none_or(|media| !media.is_ready()) {
+            self.prepare_media(
+                #[cfg(target_os = "ios")]
+                Some(epoch),
+            );
+        }
+        if self.media.as_ref().is_none_or(|media| !media.is_ready()) {
+            let _ = reply.send(Err(unavailable(
+                "Prepare the local microphone and speakers first",
+            )));
+            return;
+        }
+        let revision = available.expect("available voice").revision;
+        if let Ok(request) = self.issue(
+            voice_handoff::SELECT,
+            json!({"conversation_id": conversation, "voice_revision": revision.to_string()}),
+            Some(reply),
+        ) {
+            self.voice_selection = Some((request, conversation, revision));
+        }
+    }
+
+    fn receive_voice_state(&mut self, frame: &Value) -> bool {
+        let Some(next) = self
+            .shared_cursor
+            .ready()
+            .and_then(|(id, _)| voice_handoff::role(frame, id, self.voice_state))
+        else {
+            return false;
+        };
+        let old = self.voice_state.replace(next);
+        if old.is_some_and(|state| state.role == VoiceRole::Owner) && next.role != VoiceRole::Owner
+        {
+            self.ready_sent = false;
+            self.shared_media_admitted = false;
+            #[cfg(any(windows, target_os = "macos"))]
+            self.local_end_inner();
+            #[cfg(any(windows, target_os = "macos"))]
+            let confirmed = self
+                .media
+                .as_ref()
+                .is_none_or(DeviceMedia::cleanup_confirmed);
+            #[cfg(target_os = "ios")]
+            let confirmed = self.local_end_inner();
+            self.retire_owned(OwnedEffectKind::Press, confirmed);
+            self.retire_owned(OwnedEffectKind::Start, confirmed);
+            if !confirmed {
+                self.disconnect("Device cleanup failed after losing voice ownership; restart Kiki");
+                return true;
+            }
+            // The next owner may recover the same shared operation. Its local
+            // media must be freshly prepared, since End retired this policy.
+            self.media = None;
+        }
+        update_snapshot(&self.snapshot, |snapshot| {
+            snapshot.shared_voice_role = Some(next.role);
+            if next.role != VoiceRole::Owner {
+                snapshot.input_ready = false;
+                snapshot.output_ready = false;
+            }
+        });
+        if old.is_none()
+            && next.role == VoiceRole::Owner
+            && self.media.as_ref().is_some_and(DeviceMedia::is_ready)
+        {
+            self.advertise_media_ready();
+        }
+        true
+    }
+
+    fn voice_selection_reply(&mut self, frame: &Value) {
+        let Some((request, conversation, revision)) = self.voice_selection.as_ref() else {
+            return;
+        };
+        if frame["request_id"] != *request {
+            return;
+        }
+        let (request, conversation, revision) = (*request, conversation.clone(), *revision);
+        self.voice_selection = None;
+        let confirmed = frame["result"] == "ok"
+            && frame["conversation_id"] == conversation
+            && self
+                .shared_cursor
+                .ready()
+                .is_some_and(|(id, _)| id == conversation)
+            && self.voice_state.is_some_and(|state| {
+                state.role == VoiceRole::Owner
+                    && state.revision > revision
+                    && frame["voice_revision"]
+                        .as_str()
+                        .and_then(|value| value.parse().ok())
+                        == Some(state.revision)
+            });
+        if confirmed {
+            self.end_fenced = false;
+            self.end_completed = false;
+            self.v3.recover_end = None;
+            self.advertise_media_ready();
+        }
+        if let Some(reply) = self
+            .pending
+            .remove(&request)
+            .and_then(|pending| pending.reply)
+        {
+            let result = if confirmed {
+                Ok(self.snapshot.lock().clone())
+            } else {
+                Err(unavailable(voice_handoff::failure(frame)))
+            };
+            let _ = reply.send(result);
         }
     }
 
@@ -2452,6 +2602,17 @@ impl Worker {
             "heartbeat" => {}
             "command_confirmation_default_reply" => self.confirmation_reply(value),
             kind if DeviceCapabilities::is_frame(kind) => self.receive_device_capability(&value),
+            voice_handoff::STATE if self.voice_handoff_negotiated => {
+                if !self.receive_voice_state(&value) {
+                    self.disconnect("Rio sent an invalid voice role");
+                }
+            }
+            voice_handoff::REPLY if self.voice_handoff_negotiated => {
+                self.voice_selection_reply(&value)
+            }
+            voice_handoff::STATE | voice_handoff::REPLY => {
+                self.disconnect("Rio sent an unnegotiated voice handoff frame");
+            }
             "conversation_restart_reply" => self.restart_reply(value),
             "conversation_snapshot"
             | "conversation_history"
@@ -2757,6 +2918,7 @@ impl Worker {
             self.hello = true;
             self.device_capabilities
                 .negotiate(self.shared_stream, &value);
+            self.voice_handoff_negotiated = voice_handoff::negotiated(self.shared_stream, &value);
             self.confirmation_available = self.shared_stream
                 && value["optional_features"]
                     .as_array()
@@ -2996,6 +3158,18 @@ impl Worker {
             let _ = reply.send(response);
         }
     }
+    fn advertise_media_ready(&mut self) {
+        if self.voice_handoff_negotiated
+            && (!self
+                .voice_state
+                .is_some_and(|state| state.role == VoiceRole::Owner)
+                || self.voice_selection.is_some())
+        {
+            return;
+        }
+        let _ = self.issue("media_ready", json!({"ready": true}), None);
+    }
+
     fn prepare_media(&mut self, #[cfg(target_os = "ios")] attachment: Option<String>) {
         #[cfg(target_os = "ios")]
         let authority: Option<crate::native_media::PreparationAuthority> =
@@ -3024,13 +3198,13 @@ impl Worker {
             let mut media = DeviceMedia::test_ready();
             media.end();
             self.media = Some(media);
-            let _ = self.issue("media_ready", json!({"ready":true}), None);
+            self.advertise_media_ready();
             return;
         }
         #[cfg(all(test, target_os = "macos"))]
         if input.as_deref() == Some("fixture mic") && output.as_deref() == Some("fixture speaker") {
             self.media = Some(DeviceMedia::test_idle());
-            let _ = self.issue("media_ready", json!({"ready":true}), None);
+            self.advertise_media_ready();
             return;
         }
         #[cfg(all(test, target_os = "macos"))]
@@ -3059,11 +3233,11 @@ impl Worker {
                                 return;
                             }
                             drop(old);
-                            let _ = self.issue("media_ready", json!({"ready":true}), None);
+                            self.advertise_media_ready();
                             return;
                         }
                         self.media = Some(media);
-                        let _ = self.issue("media_ready", json!({"ready":true}), None);
+                        self.advertise_media_ready();
                     }
                     Err(error) => update_snapshot(&self.snapshot, |s| {
                         s.recovery = format!("Device media unavailable: {error}")
@@ -3092,7 +3266,7 @@ impl Worker {
                 }) {
                     Ok(media) => {
                         self.media = Some(media);
-                        let _ = self.issue("media_ready", json!({"ready":true}), None);
+                        self.advertise_media_ready();
                     }
                     Err(error) => {
                         update_snapshot(&self.snapshot, |s| {
@@ -4275,6 +4449,7 @@ impl Worker {
         self.writer.retain(|line| {
             line.sent > 0
                 || line.end
+                || line.capability_result
                 || line
                     .request_id
                     .and_then(|id| self.pending.get(&id))
@@ -4413,6 +4588,9 @@ impl Worker {
         self.hello = false;
         self.shared_stream = false;
         self.shared_media_admitted = false;
+        self.voice_handoff_negotiated = false;
+        self.voice_state = None;
+        self.voice_selection = None;
         self.confirmation_available = false;
         self.device_capabilities = DeviceCapabilities::default();
         self.shared_cursor = Cursor::default();
@@ -4943,6 +5121,158 @@ mod managed_windows_tests {
         assert_eq!(worker.writer.len(), writes);
         assert!(worker.pending.is_empty());
         assert!(worker.media.is_none());
+    }
+
+    #[test]
+    fn shared_voice_start_sends_both_prompt_sets_only_after_negotiation() {
+        for negotiated in [false, true] {
+            let mut worker = shared_settings_fixture(None);
+            finish_active_shared_recovery(&mut worker);
+            worker.voice_handoff_negotiated = negotiated;
+            worker.ready_sent = true;
+            worker.prompt_source = Some(Arc::new(|mode| {
+                let general = json!({"user_profile": "General"});
+                let dcs = json!({"ai_persona": "Cockpit"});
+                Ok(Some(if mode.is_none() {
+                    json!({"general": general, "dcs": dcs})
+                } else {
+                    general
+                }))
+            }));
+            let (reply, _result) = oneshot::channel();
+            worker.command(Command::Start(reply));
+            let start: Value =
+                serde_json::from_slice(&worker.writer.back().unwrap().bytes).unwrap();
+            assert_eq!(start["type"], "start");
+            if negotiated {
+                assert_eq!(start["prompt_sets"]["general"]["user_profile"], "General");
+                assert_eq!(start["prompt_sets"]["dcs"]["ai_persona"], "Cockpit");
+                assert!(start.get("prompts").is_none());
+            } else {
+                assert_eq!(start["prompts"]["user_profile"], "General");
+                assert!(start.get("prompt_sets").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn shared_voice_handoff_requires_role_then_correlated_admission() {
+        let mut worker = shared_settings_fixture(None);
+        let _observation = crate::client_state::Observation::new(&worker.snapshot);
+        finish_active_shared_recovery(&mut worker);
+        worker.voice_handoff_negotiated = true;
+        worker.end_fenced = true;
+        worker.end_completed = true;
+        worker.v3.recover_end = Some(SHARED_OPERATION.into());
+        worker.media = Some(DeviceMedia::test_ready());
+        let epoch = worker.snapshot.attachment_epoch();
+        let role = |revision, role| {
+            json!({
+                "type": voice_handoff::STATE, "conversation_id": SHARED_CONVERSATION,
+                "voice_revision": revision, "role": role,
+            })
+        };
+        worker.receive(role("1", "observer"));
+        let (reply, result) = oneshot::channel();
+        worker.command(Command::SelectVoice(
+            epoch,
+            SHARED_CONVERSATION.into(),
+            reply,
+        ));
+        let (request, _, _) = worker
+            .voice_selection
+            .as_ref()
+            .expect("queued voice selection");
+        let request = *request;
+        worker.receive(role("2", "owner"));
+        assert!(worker.readiness_request.is_none());
+        worker.receive(json!({
+            "type": voice_handoff::REPLY, "request_id": request,
+            "conversation_id": SHARED_CONVERSATION, "voice_revision": "2", "result": "ok",
+        }));
+        assert!(result.blocking_recv().unwrap().is_ok());
+        assert!(worker.readiness_request.is_some());
+        assert!(!worker.ready_sent);
+        assert!(!worker.end_fenced);
+        assert!(worker.v3.recover_end.is_none());
+        worker.receive(json!({
+            "type":"conversation_event", "conversation_id":SHARED_CONVERSATION, "seq":"2",
+            "event":{"type":"state", "state":{"operation_id":null, "activity":null}},
+        }));
+        assert_eq!(worker.shared_cursor.ready(), Some((SHARED_CONVERSATION, 2)));
+    }
+
+    #[test]
+    fn shared_voice_return_reopens_media_for_the_same_operation() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for cleanup_fails in [false, true] {
+            let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+            let _observation = crate::client_state::Observation::new(&worker.snapshot);
+            finish_active_shared_recovery(&mut worker);
+            worker.voice_handoff_negotiated = true;
+            let role = |revision, role| {
+                json!({
+                    "type": voice_handoff::STATE, "conversation_id": SHARED_CONVERSATION,
+                    "voice_revision": revision, "role": role,
+                })
+            };
+            let epoch = worker.snapshot.attachment_epoch();
+            let mut media = DeviceMedia::test_ready();
+            media.end();
+            worker.media = Some(media);
+            worker.receive(role("1", "owner"));
+            let ready = worker.readiness_request.unwrap();
+            accept_shared_readiness(&mut worker, ready);
+            worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
+            assert_eq!(worker.operation.as_deref(), Some(SHARED_OPERATION));
+            if cleanup_fails {
+                let media = worker.media.as_mut().unwrap();
+                media
+                    .begin_output_test(SHARED_OPERATION, "1", 48_000)
+                    .unwrap();
+                media.test_fail_output_cleanup();
+            }
+
+            worker.receive(role("2", "observer"));
+            if cleanup_fails {
+                assert!(!worker.snapshot.owns_authorized_attachment(&epoch));
+                assert!(worker.media.is_some());
+                assert!(!worker.ready_sent);
+                continue;
+            }
+            assert!(worker.snapshot.owns_authorized_attachment(&epoch));
+            assert!(worker.snapshot.lock().operation_active);
+            assert!(worker.operation.is_none());
+            assert!(worker.media.is_none());
+            assert_eq!(worker.shared_cursor.ready(), Some((SHARED_CONVERSATION, 1)));
+
+            // A prepared local device has its own new operation policy.
+            let mut media = DeviceMedia::test_ready();
+            media.end();
+            worker.media = Some(media);
+            let (reply, result) = oneshot::channel();
+            worker.command(Command::SelectVoice(
+                epoch.clone(),
+                SHARED_CONVERSATION.into(),
+                reply,
+            ));
+            let request = worker.voice_selection.as_ref().unwrap().0;
+            worker.receive(role("3", "owner"));
+            assert!(worker.readiness_request.is_none());
+            worker.receive(json!({
+                "type": voice_handoff::REPLY, "request_id": request,
+                "conversation_id": SHARED_CONVERSATION, "voice_revision": "3", "result": "ok",
+            }));
+            assert!(result.blocking_recv().unwrap().is_ok());
+            assert!(worker.operation.is_none());
+            let ready = worker.readiness_request.unwrap();
+            accept_shared_readiness(&mut worker, ready);
+            worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
+            assert!(worker.snapshot.owns_authorized_attachment(&epoch));
+            assert!(worker.shared_media_admitted && worker.ready_sent);
+            assert_eq!(worker.operation.as_deref(), Some(SHARED_OPERATION));
+            assert_eq!(worker.next_utterance, 6);
+        }
     }
 
     #[test]
@@ -5746,6 +6076,7 @@ mod tests {
             transcript: vec![],
             observed_actions: vec![],
             shared_conversation_id: None,
+            shared_voice_role: None,
             recovery: String::new(),
             restart_required: false,
         }))
@@ -5983,6 +6314,7 @@ mod tests {
             let reads = Arc::new(AtomicU64::new(0));
             let (source, calls) = (saved.clone(), reads.clone());
             worker.prompt_source = Some(Arc::new(move |mode| {
+                let mode = mode.expect("legacy single-mode prompts");
                 calls.fetch_add(1, Ordering::Relaxed);
                 (*source.lock()).map(|profile| {
                     profile.map(|profile| json!({"user_profile":format!("{mode:?} {profile}")}))

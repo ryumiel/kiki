@@ -61,6 +61,19 @@ impl MixerHandle {
         Arc::new(EstimatedMixerSink(self.clone()))
     }
 
+    /// Keep the current writer installed across a nonblocking voice write.
+    /// The callback polls native route health again at the publication point.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn with_voice_route<T>(
+        &self,
+        route: u64,
+        write: impl FnOnce(&dyn Fn() -> bool) -> T,
+    ) -> Option<T> {
+        let state = self.state.lock();
+        let table = state.writer.owner_table();
+        (table.route_id() == route).then(|| write(&|| table.estimated_route_healthy()))
+    }
+
     #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn take_estimated_completion(&self, id: u64, route: u64) -> Option<u64> {
         let mut state = self.state.lock();
@@ -358,4 +371,42 @@ impl AudioPlaybackSink for EstimatedMixerSink {
     fn has_output(&self, id: u64) -> bool {
         self.0.has_output(id)
     }
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[test]
+fn voice_route_permit_orders_mixer_swap_across_one_step() {
+    use std::sync::Barrier;
+
+    let (_output, initial) = super::mixer::AudioMixer::new_test(24_000);
+    let (_replacement_output, replacement) = super::mixer::AudioMixer::new_test(24_000);
+    let first_route = initial.owner_table().route_id();
+    let replacement_route = replacement.owner_table().route_id();
+    let mixer = MixerHandle::new(initial);
+    let entry = Barrier::new(2);
+    let attempted = Barrier::new(2);
+    std::thread::scope(|scope| {
+        let swap = scope.spawn(|| {
+            entry.wait();
+            let guarded = mixer.state.try_lock().is_none();
+            attempted.wait();
+            mixer.swap_state(replacement);
+            guarded
+        });
+        let step = mixer.with_voice_route(first_route, |healthy| {
+            entry.wait();
+            attempted.wait();
+            healthy()
+        });
+        assert_eq!(step, Some(true));
+        assert!(swap.join().unwrap());
+    });
+    assert_eq!(
+        mixer.with_voice_route(first_route, |healthy| healthy()),
+        None
+    );
+    assert_eq!(
+        mixer.with_voice_route(replacement_route, |healthy| healthy()),
+        Some(true)
+    );
 }

@@ -280,11 +280,35 @@ impl Default for XaiSettings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
+pub enum AudioDeviceSelection {
+    LegacyName(String),
+    WindowsEndpoint { wasapi_endpoint_id: String },
+}
+
+pub const MAX_WINDOWS_ENDPOINT_ID_CHARS: usize = 1024;
+
+pub fn valid_windows_endpoint_id(id: &str) -> bool {
+    !id.is_empty() && !id.contains('\0') && id.chars().count() <= MAX_WINDOWS_ENDPOINT_ID_CHARS
+}
+
+impl AudioDeviceSelection {
+    pub fn configured_value(&self) -> &str {
+        match self {
+            Self::LegacyName(name) => name,
+            Self::WindowsEndpoint { wasapi_endpoint_id } => wasapi_endpoint_id,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct AudioSettings {
-    pub input_device: Option<String>,
-    pub output_device: Option<String>,
+    pub input_device: Option<AudioDeviceSelection>,
+    pub output_device: Option<AudioDeviceSelection>,
     pub input_volume: f32,
     pub output_volume: f32,
     #[serde(default = "default_volume", alias = "agent_volume")]
@@ -372,5 +396,45 @@ impl Default for ServiceSettings {
             auto_start: true,
             start_on_boot: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod audio_device_selection_tests {
+    use super::*;
+
+    #[test]
+    fn windows_endpoint_round_trip_keeps_legacy_backup_readable() {
+        let legacy = AudioSettings {
+            input_device: Some(AudioDeviceSelection::LegacyName("Unique mic".into())),
+            ..Default::default()
+        };
+        let backup = serde_json::to_vec(&legacy).unwrap();
+        let selected = AudioSettings {
+            input_device: Some(AudioDeviceSelection::WindowsEndpoint {
+                wasapi_endpoint_id: "{0.0.1.00000000}.{input-endpoint}".into(),
+            }),
+            ..legacy
+        };
+        let written = serde_json::to_vec(&selected).unwrap();
+        let restored: AudioSettings = serde_json::from_slice(&written).unwrap();
+        assert_eq!(restored.input_device, selected.input_device);
+        assert_eq!(restored.output_device, None);
+
+        #[derive(Deserialize)]
+        struct LegacySettings {
+            input_device: Option<String>,
+            output_device: Option<String>,
+        }
+        assert!(serde_json::from_slice::<LegacySettings>(&written).is_err());
+        let rolled_back: LegacySettings = serde_json::from_slice(&backup).unwrap();
+        assert_eq!(rolled_back.input_device.as_deref(), Some("Unique mic"));
+        assert!(rolled_back.output_device.is_none());
+        assert_eq!(
+            serde_json::from_slice::<AudioSettings>(&backup)
+                .unwrap()
+                .input_device,
+            Some(AudioDeviceSelection::LegacyName("Unique mic".into()))
+        );
     }
 }

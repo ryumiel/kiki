@@ -1098,22 +1098,16 @@ impl AudioMixer {
         check_admission()?;
         #[cfg(windows)]
         if let Some(owner) = admission.and_then(AudioAdmission::integration_audio) {
-            let selected =
-                owner.reserve_flight(super::AudioDirection::Output, device_name, incumbent)?;
-            let mut candidate_cleanup_failed = false;
-            let result =
-                Self::new_on_device(&selected.device, admission, &mut candidate_cleanup_failed);
-            *cleanup_failed |= candidate_cleanup_failed;
-            return match result {
-                Ok((mut mixer, writer)) => {
-                    mixer.claim = Some(selected.claim);
-                    Ok((mixer, writer))
-                }
-                Err(error) => {
-                    selected.claim.finish(!candidate_cleanup_failed);
-                    Err(error)
-                }
-            };
+            let selection = device_name.map(|name| {
+                kiki_desktop_contracts::settings::AudioDeviceSelection::LegacyName(name.to_owned())
+            });
+            return Self::new_on_integration_output(
+                owner,
+                selection.as_ref(),
+                admission,
+                cleanup_failed,
+                incumbent,
+            );
         }
         let host = cpal::default_host();
         let device = if let Some(name) = device_name {
@@ -1127,6 +1121,49 @@ impl AudioMixer {
         };
 
         Self::new_on_device(&device, admission, cleanup_failed)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn new_with_configured_output(
+        selection: Option<&kiki_desktop_contracts::settings::AudioDeviceSelection>,
+        admission: Option<&AudioAdmission>,
+        cleanup_failed: &mut bool,
+    ) -> Result<(Self, RioWriteState), RuntimeError> {
+        let owner = admission
+            .and_then(AudioAdmission::integration_audio)
+            .ok_or_else(|| {
+                AudioError::Hardware("Integration output authority unavailable".into())
+            })?;
+        Self::new_on_integration_output(owner, selection, admission, cleanup_failed, None)
+    }
+
+    #[cfg(windows)]
+    fn new_on_integration_output(
+        owner: &super::IntegrationAudio,
+        selection: Option<&kiki_desktop_contracts::settings::AudioDeviceSelection>,
+        admission: Option<&AudioAdmission>,
+        cleanup_failed: &mut bool,
+        incumbent: Option<uuid::Uuid>,
+    ) -> Result<(Self, RioWriteState), RuntimeError> {
+        if admission.is_some_and(|admission| !admission.allows_startup_acquisition()) {
+            return Err(AudioError::Hardware("playback admission closed".into()).into());
+        }
+        let selected =
+            owner.reserve_selected_flight(super::AudioDirection::Output, selection, incumbent)?;
+        let mut candidate_cleanup_failed = false;
+        let result =
+            Self::new_on_device(&selected.device, admission, &mut candidate_cleanup_failed);
+        *cleanup_failed |= candidate_cleanup_failed;
+        match result {
+            Ok((mut mixer, writer)) => {
+                mixer.claim = Some(selected.claim);
+                Ok((mixer, writer))
+            }
+            Err(error) => {
+                selected.claim.finish(!candidate_cleanup_failed);
+                Err(error)
+            }
+        }
     }
 
     pub(super) fn new_on_device(

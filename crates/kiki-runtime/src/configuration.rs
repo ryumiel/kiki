@@ -1796,6 +1796,23 @@ fn validate(
                 return Err(invalid());
             }
             validate_settings_registry(s, |_| true)?;
+            for selection in [&s.audio.input_device, &s.audio.output_device]
+                .into_iter()
+                .flatten()
+            {
+                if let kiki_desktop_contracts::settings::AudioDeviceSelection::WindowsEndpoint {
+                    wasapi_endpoint_id,
+                } = selection
+                {
+                    if !cfg!(windows)
+                        || !kiki_desktop_contracts::settings::valid_windows_endpoint_id(
+                            wasapi_endpoint_id,
+                        )
+                    {
+                        return Err(ConfigurationError::new("invalid_request"));
+                    }
+                }
+            }
             validate_vr_fields(&s.vr)?;
             Ok(())
         }
@@ -1940,6 +1957,10 @@ fn effective_grok_model(model: Option<&str>) -> &str {
 fn changed_fields(old: &ConfigurationDocument, new: &ConfigurationDocument) -> Vec<String> {
     fn visit(old: &Value, new: &Value, path: String, keys: &mut Vec<String>) {
         if old == new {
+            return;
+        }
+        if matches!(path.as_str(), "audio.input_device" | "audio.output_device") {
+            keys.push(path);
             return;
         }
         if let (Some(a), Some(b)) = (old.as_object(), new.as_object()) {

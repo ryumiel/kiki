@@ -405,9 +405,22 @@ mod macos {
         .unwrap();
         serde_json::from_str(&line).unwrap()
     }
+    fn valid_hello() -> Value {
+        json!({
+            "type":"hello", "request_id":"test", "protocol":"integration-admin",
+            "version":5, "role":"frontend", "target_id":"test-target",
+            "credential":"independent-integration-test-credential"
+        })
+    }
+
     #[tokio::test]
-    async fn v2_client_rejects_a_v1_hello_reply_before_subscribing() {
+    async fn v5_client_rejects_a_well_formed_v4_hello_reply_before_subscribing() {
         let mut peer = Peer::new("normal").await;
+        let mut old_reply = raw_reply(&peer, valid_hello()).await;
+        assert_eq!(old_reply["type"], "hello_reply");
+        assert_eq!(old_reply["version"], 5);
+        assert!(old_reply.get("retirement_event").is_some());
+        old_reply["version"] = json!(4);
         peer.stop();
         let socket = peer.root.join("integration.sock");
         fs::remove_file(&socket).unwrap();
@@ -420,13 +433,8 @@ mod macos {
             let mut line = String::new();
             read.read_line(&mut line).await.unwrap();
             let hello: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(hello["version"], 4);
-            let old_reply = json!({
-                "type":"hello_reply", "request_id":hello["request_id"],
-                "protocol":"integration-admin", "version":1,
-                "target_id":"test-target", "instance_id":"old", "connection_id":"old",
-                "runtime_instance_id":null, "runtime_ready":false, "capabilities":[]
-            });
+            assert_eq!(hello["version"], 5);
+            old_reply["request_id"] = hello["request_id"].clone();
             write
                 .write_all(format!("{old_reply}\n").as_bytes())
                 .await
@@ -451,10 +459,10 @@ mod macos {
         for (field, value, code) in [
             ("credential", json!("wrong"), "unauthorized"),
             ("target_id", json!("wrong"), "target_mismatch"),
-            ("version", json!(3), "version_mismatch"),
-            ("version", json!(5), "version_mismatch"),
+            ("version", json!(4), "version_mismatch"),
+            ("version", json!(6), "version_mismatch"),
         ] {
-            let mut hello = json!({"type":"hello","request_id":"test","protocol":"integration-admin","version":4,"role":"frontend","target_id":"test-target","credential":"independent-integration-test-credential"});
+            let mut hello = valid_hello();
             hello[field] = value;
             assert_eq!(raw_reply(&peer, hello).await["code"], code);
         }

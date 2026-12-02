@@ -175,6 +175,11 @@ pub(crate) struct Attachment {
     end_target: Option<EndTarget>,
 }
 
+fn keep_during_operation_reset(message: &Value) -> bool {
+    message["type"] == "conversation_restart"
+        || (message["type"] == "media_ready" && message["ready"] == false)
+}
+
 impl Attachment {
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn operation(&self) -> Option<&str> {
@@ -257,10 +262,23 @@ impl Attachment {
         all(any(windows, target_os = "macos"), feature = "audio-hardware")
     ))]
     pub(crate) fn start_with_prompts(&mut self, prompts: Option<Value>) -> bool {
+        self.start_with_prompt_field("prompts", prompts)
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn start_with_prompt_sets(&mut self, sets: Value) -> bool {
+        self.start_with_prompt_field("prompt_sets", Some(sets))
+    }
+
+    #[cfg(any(
+        test,
+        all(any(windows, target_os = "macos"), feature = "audio-hardware")
+    ))]
+    fn start_with_prompt_field(&mut self, field: &str, prompts: Option<Value>) -> bool {
         if self.operation.is_some() || self.starting || self.ending {
             return false;
         }
-        if let Some(p) = &prompts {
+        if let Some(p) = prompts.as_ref().filter(|_| field == "prompts") {
             let Some(fields) = p.as_object() else {
                 return false;
             };
@@ -276,7 +294,7 @@ impl Attachment {
         self.start_request = Some(id);
         let mut message = json!({"type":"start","request_id":id});
         if let Some(prompts) = prompts {
-            message["prompts"] = prompts;
+            message[field] = prompts;
         }
         self.outgoing.push(message);
         true
@@ -291,8 +309,7 @@ impl Attachment {
         let same_operation = self.operation == operation;
         if !same_operation {
             self.pending = None;
-            self.outgoing
-                .retain(|m| m["type"] == "conversation_restart");
+            self.outgoing.retain(keep_during_operation_reset);
             self.interruption = None;
         }
         self.operation = operation;
@@ -639,6 +656,57 @@ impl Attachment {
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn queue_voice_selection(
+        &mut self,
+        conversation: &str,
+        revision: u64,
+    ) -> Option<u32> {
+        let request = self.reserve_capability_request()?;
+        self.outgoing.push(json!({
+            "type": kiki_desktop_contracts::voice_handoff::SELECT,
+            "request_id": request, "conversation_id": conversation,
+            "voice_revision": revision.to_string(),
+        }));
+        Some(request)
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn queue_voice_readiness(&mut self, ready: bool) -> Option<u32> {
+        let request = self.reserve_capability_request()?;
+        self.outgoing
+            .push(json!({"type": "media_ready", "request_id": request, "ready": ready}));
+        Some(request)
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn cancel_queued_voice_readiness(&mut self, id: u32) -> bool {
+        let before = self.outgoing.len();
+        self.outgoing
+            .retain(|message| message["type"] != "media_ready" || message["request_id"] != id);
+        self.outgoing.len() != before
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn demote_shared_voice(&mut self, sink: &dyn super::AudioPlaybackSink) {
+        if let Some(output) = &mut self.output {
+            output.report_interruption = false;
+        }
+        self.retire_output(sink);
+        self.operation = None;
+        self.starting = false;
+        self.pending = None;
+        self.interruption = None;
+        self.outgoing.retain(|message| {
+            matches!(
+                message["type"].as_str(),
+                Some("conversation_restart" | "conversation_voice_select" | "capability_result")
+            )
+        });
+        self.status(None, None);
+        self.cursor = 1;
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn reserve_capability_request(&mut self) -> Option<u32> {
         (self.next_request <= i32::MAX as u32).then(|| self.request())
     }
@@ -666,6 +734,14 @@ impl Attachment {
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn cancel_queued_voice_selection(&mut self, id: u32) {
+        self.outgoing.retain(|message| {
+            message["type"] != kiki_desktop_contracts::voice_handoff::SELECT
+                || message["request_id"] != id
+        });
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn shared_conversation_restarted(&mut self, sink: &dyn super::AudioPlaybackSink) {
         if let Some(output) = &mut self.output {
             output.report_interruption = false;
@@ -674,8 +750,7 @@ impl Attachment {
         self.starting = false;
         self.pending = None;
         self.interruption = None;
-        self.outgoing
-            .retain(|message| message["type"] == "conversation_restart");
+        self.outgoing.retain(keep_during_operation_reset);
         self.status(None, None);
         self.cursor = 1;
     }

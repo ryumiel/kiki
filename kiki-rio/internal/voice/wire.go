@@ -205,7 +205,7 @@ func decodeShared(line []byte, shared bool) (command, error) {
 		return decodeCapabilityPublication(line, shared)
 	}
 	kind, _ := m["type"].(string)
-	if ((shared && kind == "hello") || kind == confirmationGet || kind == confirmationSet) && !uniqueVoiceFields(line) {
+	if ((shared && kind == "hello") || kind == confirmationGet || kind == confirmationSet || kind == voiceSelect) && !uniqueVoiceFields(line) {
 		return command{}, errWire
 	}
 	if kind == capabilityResult && !uniqueCapabilityFields(line) {
@@ -245,6 +245,9 @@ func decodeShared(line []byte, shared bool) (command, error) {
 	case "conversation_restart":
 		required = "request_id conversation_id"
 		valid = operation(m["conversation_id"])
+	case voiceSelect:
+		required = "request_id conversation_id voice_revision"
+		valid = shared && operation(m["conversation_id"]) && validVoiceRevision(m["voice_revision"])
 	case "media_ready":
 		required = "request_id ready"
 		_, valid = m["ready"].(bool)
@@ -253,6 +256,12 @@ func decodeShared(line []byte, shared bool) (command, error) {
 		optional = "prompts"
 		if v, ok := m["prompts"]; ok {
 			valid = prompts(v)
+		}
+		if v, exists := m["prompt_sets"]; exists && shared {
+			optional = "prompt_sets"
+			sets, ok := v.(object)
+			valid = ok && fields(sets, "general dcs", "") && prompts(sets["general"]) &&
+				prompts(sets["dcs"]) && uniqueVoiceFields(line)
 		}
 	case "end", "outcomes":
 		required = "request_id operation_id"

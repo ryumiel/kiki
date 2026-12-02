@@ -618,3 +618,114 @@ provider, without speech recognition. Voice Processing was enabled on both route
 AGC was observed off on Bluetooth HFP and on for the built-in route. This establishes
 route-loss retirement and explicit recovery, not headset acoustic quality or
 broader device coverage. Keep wider qualification separate from this baseline.
+
+### Physical iPhone and Windows voice handoff (protected v3)
+
+Use this procedure to qualify one shared General conversation on an iPhone
+Frontend and Windows Integration. The [v3 handoff protocol](rio-voice-v3.md#voice-handoff)
+defines the roles, revisions and selection replies used below. Record the
+procedure commit separately from the commits used to build the products.
+
+#### Before the joint window
+
+1. **Reserve the equipment and identify both builds.** Agree on a joint window
+   (allow 35 minutes), check for overlapping phone or account use, and identify
+   who can hear the physical output. Record the exact commit and tree, signed
+   IPA digest, Windows Integration and Rio artifact identities, device model,
+   OS, bundle ID, provisioning and selected audio routes. Check the phone's
+   existing installations, microphone and Local Network access, and reachability
+   of the test endpoint on the trusted LAN. Version and build numbers alone do
+   not establish source identity.
+
+2. **Match the PTT runner to the installed app.** The repository's
+   [iPhone UI tests](../../crates/kiki-desktop/ios/UITests/ClientIdleUITests.swift)
+   target `com.kiki.desktop`. A candidate signed for that ID can use the default
+   target on a device where installing it is authorized and will not replace an
+   operational app. For the signed #827 copy (`com.kiki.desktop.phase1825`),
+   bind every app lookup in the test runner to that ID and verify the resolved
+   target before launch. Record the runner build separately. Reuse the physical
+   long-press gesture. The single-turn test ends its session, so use a handoff
+   sequence that keeps the conversation open across the checks below.
+
+3. **Qualify each installation separately.** Start the test-owned
+   [protected deterministic Rio](../../kiki-rio/README.md#protected-deterministic-rio)
+   and enable its test LAN endpoint. Verify the instance and endpoint. Issue one
+   invitation at a time, submit it in the intended client's secure pairing field
+   and verify enrollment. Use an authorized encrypted transfer bound to the
+   instance and recipient, with decryption at input, or enter the displayed
+   code directly. Keep plaintext codes out of chat, logs and screenshots.
+   On iPhone, reopen the app and select **Connect / Recover** for the saved
+   protected target. On Windows, select **Quit Integration**, then relaunch
+   with the same isolated `KIKI_DATA_DIR` and
+   `kiki-integration --protected-rio tls+v3://<numeric-address>:<port>`,
+   substituting the saved numeric endpoint. For debug builds, start the
+   loopback Vite assets as described in [Windows desktop roles](../getting-started.md#windows-desktop-roles).
+   Record Windows lifecycle runtime readiness separately. For each client,
+   verify authentication with its stored credential, attachment to the expected
+   Rio and General Ready in the protected session.
+
+4. **Complete one local physical turn per device.** In a separate preparation
+   conversation, use the device's actual PTT, microphone and output with remote
+   screen interaction off. On iPhone, hold PTT physically or with the bound
+   XCUITest runner. After this turn's native `capture_started`, speak or play a
+   known phrase into the microphone. Silence the stimulus speaker, release PTT
+   and listen for the fixture reply. On Windows, verify physical TX4, the
+   selected microphone and headset output. Dev TX4, SAPI and virtual PCM
+   provide supplementary evidence. Record the route, capture, playback and
+   listening result separately. The deterministic reply uses short, fixed PCM
+   and supplies no acoustic transcription evidence.
+
+5. **Close the preparation conversation.** Between runs, close test clients and
+   collectors, disable the test LAN listener and stop test processes. Preserve
+   the approved profile, valid test enrollments, stored pin and numeric endpoint
+   for the next run. After restarting Rio, verify the new live instance ID and
+   that the test owner controls the listener and profile. Reuse valid enrollments.
+   Repeat only checks affected by a changed credential, endpoint, pin or audio
+   route. On cancellation or final completion, revoke all test
+   enrollments before stopping the fixture and releasing the equipment.
+
+#### During the joint window
+
+Reconnect both prepared installations to the same protected Rio and open a
+fresh General conversation. Record its ID and each client's initial role and
+voice revision. Keep remote screen interaction off during physical voice turns.
+
+| Turn | Action | Expected result |
+| --- | --- | --- |
+| A (iPhone) | Establish iPhone ownership and media readiness. Open the conversation on Windows, then use iPhone PTT. | Opening the observer leaves ownership intact. The reply plays on iPhone and Windows stays silent. |
+| B (Windows) | While idle, select **Use voice here** on Windows. Check the correlated reply, both roles and Windows media readiness, then use Windows PTT. | Windows owns the sole voice path. The reply plays on Windows and iPhone stays silent. |
+| A (iPhone) | While idle, explicitly select iPhone again. Check the reply, roles and iPhone media readiness, then use iPhone PTT. | The reply plays on iPhone and Windows stays silent. Both clients retain the same conversation ID and ordered history across all three turns. |
+
+For each turn observe both physical outputs **during the same reply interval**.
+Record what was heard at each device, native media telemetry and any synthetic
+input separately. Mark a route unobserved if nobody listened to it. Record
+timestamps and a visible history marker on both clients across each transfer.
+At completion or cancellation, perform the cleanup above and confirm test
+ports and processes are released before returning the device/account window.
+
+#### Evidence and failure diagnosis
+
+For each [#827 acceptance item](https://github.com/ryumiel/kiki/issues/827)
+and [shared conversation criterion](../specs/shared-rio-conversation.md),
+record the build SHA, exact test or observation, and result. The case names
+below refer to the [Go Rio tests](../../kiki-rio/internal/voice/voice_handoff_test.go),
+[Windows direct transport fixtures](../../crates/kiki-runtime/src/ptt/event_loop/direct/writer_tests.rs)
+and [Frontend transport fixtures](../../crates/kiki-desktop/src/client_transport.rs).
+
+| Acceptance check | Existing component evidence | Product observation to record |
+| --- | --- | --- |
+| Joining or pressing inactive PTT preserves the owner. Explicit compatible selection transfers the sole voice path. | Go `TestSharedVoiceHandoffTransfersAndPauses` rejects observer media readiness. Frontend `shared_voice_handoff_requires_role_then_correlated_admission` checks role, reply and readiness. | Before the first transfer, press observer PTT and verify no capture or ownership change. Record the three physical turns, both output routes and ordered history. |
+| Compatible and legacy participants negotiate handoff. | Go `TestSharedVoiceHandoffRequiresCompatibleOwner` and `TestSharedVoiceLegacyOwnerRecoversAndRefreshesExistingObserver` cover incompatible selection and legacy owner recovery. | Identify the version and role for each compatibility combination claimed. Mark unexercised product combinations unverified. |
+| Busy input and busy reply each preserve ownership until a fresh idle selection. | Go `TestSharedVoiceHandoffBusyDoesNotQueueSelection` checks both reasons, rejection of a duplicate and acceptance of a fresh request. | Observe the reason shown to the requester in each interval and roles after idle. Mark a playback challenge unexecuted if the fixture reply is too short to exercise it. |
+| Owner loss pauses voice until explicit recovery in the same conversation. | Go `TestSharedVoiceHandoffTransfersAndPauses` checks paused join and explicit recovery. Go `TestSharedVoiceHandoffLatePilotFinalIsHistoryOnlyOnce` covers late-final history. | Observe pause through reconnect, then select a device and verify a fresh turn and retained history. |
+| The first voice client supplies General and DCS prompts. Joining, handoff and local edits preserve the snapshot. Observer restart resets history and preserves voice selection. | Go `TestSharedVoicePromptsStayPinnedUntilConversationRestart` checks prompt reuse and refresh. Windows `protected_voice_selection_checks_local_media_and_cancels_on_restart` and Frontend `shared_restart_is_bound_to_the_displayed_attachment_and_waits_for_the_ordered_event` check local restart handling. | Trace the initial prompt source and retained copy. Restart from the observer, check fresh history and unchanged owner, then verify the new first request supplies its prompts. Keep the combined scenario unverified until observed. |
+| Handoff preserves the active drill, selected DCS Core and saved command provider. | Go `TestSharedVoiceHandoffKeepsAnAlreadyBoundCapability` checks the operation, Core and an already-bound call's providing peer. | Record drill continuity, selected Core and saved-command execution authority separately. Keep product-level preservation unverified without matching evidence. |
+
+An automated run combining the two actual product transports has yet to be
+verified. Keep outstanding physical criteria open until observed on the candidate.
+
+Diagnose the first missing or failed event in order: fixture identity and
+enrollment, active attachment and conversation ID, role/revision and selection
+reply, local media readiness and capture, Rio turn and reply PCM, playback
+route and listening. Record the native error when available and mark dependent
+checks unobserved. A failed capture cannot establish capture-time rejection.

@@ -216,7 +216,8 @@ fn handle_presentation_menu(app: &AppHandle, event: tauri::menu::MenuEvent) {
         "hide" => commands::process::hide_window(app.clone()),
         "quit" => app.exit(0),
         #[cfg(any(windows, target_os = "macos"))]
-        integration_protected_rio::RESTART => integration_protected_rio::restart_from_menu(app),
+        integration_protected_rio::RESTART => integration_protected_rio::control_from_menu(app, false),
+        integration_protected_rio::SELECT_VOICE => integration_protected_rio::control_from_menu(app, true),
         #[cfg(windows)]
         id @ (integration_rio::START | integration_rio::STOP) => integration_rio::dispatch(app, id),
         _ => {}
@@ -594,6 +595,7 @@ fn run_product_with_runtime(
                 client::client_owned_effect,
                 client::client_end,
                 client::client_restart_conversation,
+                client::client_select_voice,
                 client::client_ptt,
                 client::client_select_device,
                 frontend_preferences::get_frontend_selection,
@@ -734,6 +736,7 @@ fn run_product_with_runtime(
                         | "client_owned_effect"
                         | "client_end"
                         | "client_restart_conversation"
+                        | "client_select_voice"
                         | "client_ptt"
                         | "client_select_device"
                         | "get_frontend_selection"

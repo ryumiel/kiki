@@ -551,8 +551,50 @@ struct ActiveCaptureStream {
     stream: Box<dyn NativeStream>,
     rms_level: Arc<AtomicU32>,
     direct_stream: Option<direct_input::Producer>,
+    #[cfg(any(windows, target_os = "macos"))]
+    voice_preflight: bool,
     #[cfg(target_os = "macos")]
     owned: Option<OwnedCapture>,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) struct VoiceCapturePreparation {
+    capture: Arc<AudioCapture>,
+    producer: Option<u64>,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl VoiceCapturePreparation {
+    pub(crate) fn commit(mut self) {
+        if let Some(producer) = self.producer.take() {
+            self.capture.adopt_voice_capture(producer);
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl Drop for VoiceCapturePreparation {
+    fn drop(&mut self) {
+        let Some(producer) = self.producer else {
+            return;
+        };
+        let _operation = self.capture.operation.lock();
+        let mut stream = self.capture.stream.lock();
+        let Some(prepared) = stream.as_mut().filter(|stream| {
+            stream.voice_preflight
+                && stream
+                    .direct_stream
+                    .as_ref()
+                    .is_some_and(|p| p.id == producer)
+        }) else {
+            return;
+        };
+        if self.capture.is_active() {
+            prepared.voice_preflight = false;
+        } else if !self.capture.stop_stream_locked(stream) {
+            log::error!("[audio] voice preflight capture cleanup failed");
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -578,6 +620,8 @@ pub struct AudioCapture {
     admission: Option<AudioAdmission>,
     #[cfg(windows)]
     claim: Mutex<Option<super::AudioClaim>>,
+    #[cfg(windows)]
+    configured_input: Option<kiki_desktop_contracts::settings::AudioDeviceSelection>,
     stream: Mutex<Option<ActiveCaptureStream>>,
     ring_buffer: Arc<Mutex<HeapRb<i16>>>,
     ptt_active: Arc<AtomicBool>,
@@ -1094,6 +1138,8 @@ impl AudioCapture {
             admission: None,
             #[cfg(windows)]
             claim: Mutex::new(None),
+            #[cfg(windows)]
+            configured_input: None,
             stream: Mutex::new(None),
             ring_buffer: Arc::new(Mutex::new(HeapRb::new(PREROLL_SAMPLES))),
             ptt_active: Arc::new(AtomicBool::new(false)),
@@ -1123,6 +1169,15 @@ impl AudioCapture {
         capture
     }
 
+    #[cfg(windows)]
+    pub(crate) fn with_configured_input(
+        mut self,
+        selection: Option<kiki_desktop_contracts::settings::AudioDeviceSelection>,
+    ) -> Self {
+        self.configured_input = selection;
+        self
+    }
+
     fn check_admission(&self) -> Result<(), RuntimeError> {
         if self
             .admission
@@ -1135,21 +1190,97 @@ impl AudioCapture {
     }
 
     pub fn start(&self, device_name: Option<String>) -> Result<(), RuntimeError> {
+        let _operation = self.operation.lock();
+        self.start_locked(device_name)
+    }
+
+    fn start_locked(&self, device_name: Option<String>) -> Result<(), RuntimeError> {
         #[cfg(windows)]
         if let Some(owner) = self
             .admission
             .as_ref()
             .and_then(AudioAdmission::integration_audio)
         {
-            return self.start_integration(owner, device_name.as_deref());
+            let override_name =
+                device_name.map(kiki_desktop_contracts::settings::AudioDeviceSelection::LegacyName);
+            let selection = self.configured_input.as_ref().or(override_name.as_ref());
+            return self.start_integration_locked(owner, selection);
         }
-        self.restart_with(|| {
+        self.restart_locked(|| {
             self.start_device(
                 device_name,
                 #[cfg(target_os = "macos")]
                 None,
             )
         })
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn prepare_voice_capture(
+        self: &Arc<Self>,
+    ) -> Result<(u64, Option<VoiceCapturePreparation>), RuntimeError> {
+        self.prepare_voice_capture_with(|| self.start_locked(None))
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn prepare_voice_capture_with(
+        self: &Arc<Self>,
+        open: impl FnOnce() -> Result<(), RuntimeError>,
+    ) -> Result<(u64, Option<VoiceCapturePreparation>), RuntimeError> {
+        let _operation = self.operation.lock();
+        self.check_admission()?;
+        let opened = !self.is_running();
+        #[cfg(windows)]
+        let opened = opened
+            || (!self.is_active()
+                && self.stream.lock().as_ref().is_some_and(|stream| {
+                    !stream.voice_preflight
+                        && stream
+                            .direct_stream
+                            .as_ref()
+                            .is_some_and(|producer| !producer.is_current())
+                }));
+        if opened {
+            // The exact Windows device path replaces only this retired input
+            // under the same capture operation lock; a failed open is retryable.
+            open()?;
+        }
+        let producer = {
+            let mut stream = self.stream.lock();
+            stream.as_mut().and_then(|stream| {
+                let producer = stream.direct_stream.as_ref()?.id;
+                if stream.voice_preflight {
+                    return None;
+                }
+                if opened {
+                    stream.voice_preflight = !self.is_active();
+                }
+                Some(producer)
+            })
+        };
+        let Some(producer) = producer else {
+            if opened {
+                self.stop_locked();
+            }
+            return Err(AudioError::Hardware("local voice capture is unavailable".into()).into());
+        };
+        let owned = opened.then(|| VoiceCapturePreparation {
+            capture: self.clone(),
+            producer: Some(producer),
+        });
+        Ok((producer, owned))
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn adopt_voice_capture(&self, producer: u64) {
+        if let Some(stream) = self.stream.lock().as_mut().filter(|stream| {
+            stream
+                .direct_stream
+                .as_ref()
+                .is_some_and(|p| p.id == producer)
+        }) {
+            stream.voice_preflight = false;
+        }
     }
 
     /// Commit the selected producer's TX4 lease before enabling a new callback.
@@ -1237,7 +1368,7 @@ impl AudioCapture {
         {
             return Ok(false);
         }
-        self.with_owned_rio_admission(launch, || {
+        let published = self.with_owned_rio_admission(launch, || {
             let published = publish(producer);
             if published {
                 if let Some(owned) = &owned {
@@ -1245,7 +1376,11 @@ impl AudioCapture {
                 }
             }
             published
-        })
+        })?;
+        if published {
+            self.adopt_voice_capture(producer);
+        }
+        Ok(published)
     }
 
     #[cfg(target_os = "macos")]
@@ -1266,16 +1401,15 @@ impl AudioCapture {
     }
 
     #[cfg(windows)]
-    fn start_integration(
+    fn start_integration_locked(
         &self,
         owner: &super::IntegrationAudio,
-        device_name: Option<&str>,
+        selection: Option<&kiki_desktop_contracts::settings::AudioDeviceSelection>,
     ) -> Result<(), RuntimeError> {
-        let _operation = self.operation.lock();
         self.check_admission()?;
         let incumbent = self.claim.lock().as_ref().map(super::AudioClaim::id);
         let selected =
-            owner.reserve_flight(super::AudioDirection::Input, device_name, incumbent)?;
+            owner.reserve_selected_flight(super::AudioDirection::Input, selection, incumbent)?;
         if !self.stop_locked() {
             selected.claim.finish(true);
             return Err(AudioError::Hardware("capture cleanup failed".into()).into());
@@ -1293,11 +1427,10 @@ impl AudioCapture {
         }
     }
 
-    fn restart_with(
+    fn restart_locked(
         &self,
         acquire: impl FnOnce() -> Result<(), RuntimeError>,
     ) -> Result<(), RuntimeError> {
-        let _operation = self.operation.lock();
         self.check_admission()?;
         if !self.stop_locked() {
             if self.admission.is_some() || self.stream_release_failed.load(Ordering::Acquire) {
@@ -1307,6 +1440,15 @@ impl AudioCapture {
             self.drain_join_failed.store(false, Ordering::Release);
         }
         acquire()
+    }
+
+    #[cfg(test)]
+    fn restart_with(
+        &self,
+        acquire: impl FnOnce() -> Result<(), RuntimeError>,
+    ) -> Result<(), RuntimeError> {
+        let _operation = self.operation.lock();
+        self.restart_locked(acquire)
     }
 
     #[cfg(test)]
@@ -1905,6 +2047,8 @@ impl AudioCapture {
             stream: Box::new(stream),
             rms_level,
             direct_stream,
+            #[cfg(any(windows, target_os = "macos"))]
+            voice_preflight: false,
             #[cfg(target_os = "macos")]
             owned,
         });
@@ -1987,18 +2131,25 @@ impl AudioCapture {
     }
 
     fn stop_locked(&self) -> bool {
+        self.stop_stream_locked(self.stream.lock())
+    }
+
+    fn stop_stream_locked(
+        &self,
+        mut slot: parking_lot::MutexGuard<'_, Option<ActiveCaptureStream>>,
+    ) -> bool {
         let stream = {
-            let mut stream = self.stream.lock();
             #[cfg(target_os = "macos")]
-            if let Some(owned) = stream.as_ref().and_then(|capture| capture.owned.as_ref()) {
+            if let Some(owned) = slot.as_ref().and_then(|capture| capture.owned.as_ref()) {
                 let _callback = owned.startup_error.lock();
                 owned.active.store(false, Ordering::Release);
                 // Keep the launch associated with pre-roll until the old
                 // buffer is empty and its drain can no longer repopulate it.
                 self.ring_buffer.lock().clear();
             }
-            stream.take()
+            slot.take()
         };
+        drop(slot);
         self.release_stream_and_drain(stream.map(|capture| {
             drop(capture.direct_stream);
             capture.stream
@@ -2096,6 +2247,10 @@ impl AudioCapture {
             }
         } else {
             self.ptt_active.store(true, Ordering::Release);
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(stream) = self.stream.lock().as_mut() {
+            stream.voice_preflight = false;
         }
         preroll
     }
@@ -2301,6 +2456,128 @@ mod tests {
         fn drop(&mut self) {
             self.0.store(true, Ordering::Release);
         }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[tokio::test]
+    async fn voice_preflight_cleans_only_its_unadopted_capture_and_preroll() {
+        use ringbuf::traits::Observer;
+
+        let capture = Arc::new(AudioCapture::new());
+        let (epochs, _packets) = capture.install_direct_input().unwrap();
+        let prepare = |released: Arc<AtomicBool>| {
+            capture
+                .prepare_voice_capture_with(|| {
+                    capture.acquire_stream(24_000, 1, |_, _| Ok(TestStream(released)), |_| Ok(()))
+                })
+                .unwrap()
+        };
+
+        let released = Arc::new(AtomicBool::new(false));
+        let (producer, preparation) = prepare(released.clone());
+        assert_eq!(epochs.current_producer(), Some(producer));
+        assert!(capture.ring_buffer.lock().try_push(7).is_ok());
+        drop(preparation.expect("opened voice capture"));
+        assert!(!capture.is_running());
+        assert!(released.load(Ordering::Acquire));
+        assert_eq!(epochs.current_producer(), None);
+        assert!(capture.ring_buffer.lock().is_empty());
+        assert!(capture.on_ptt_press().is_empty());
+        assert!(
+            !capture.is_running(),
+            "a late press did not reacquire the dropped stream"
+        );
+        let _ = capture.on_ptt_release();
+
+        let released = Arc::new(AtomicBool::new(false));
+        let (producer, preparation) = prepare(released.clone());
+        assert!(capture.is_running());
+        assert!(
+            capture.on_ptt_press().is_empty(),
+            "an empty preroll can still own live capture"
+        );
+        drop(preparation.expect("adopted voice capture"));
+        assert_eq!(epochs.current_producer(), Some(producer));
+        assert!(capture.is_running());
+        assert!(capture.is_active());
+        assert!(!released.load(Ordering::Acquire));
+        let _ = capture.on_ptt_release();
+        let (existing, preparation) = capture
+            .prepare_voice_capture_with(|| panic!("already running"))
+            .unwrap();
+        assert_eq!(existing, producer);
+        assert!(preparation.is_none());
+        assert!(capture.stop_confirmed());
+
+        let (_, preparation) = prepare(Arc::new(AtomicBool::new(false)));
+        let successor = Arc::new(AtomicBool::new(false));
+        capture
+            .start_with_test_stream(|| TestStream(successor.clone()))
+            .unwrap();
+        let successor_producer = epochs.current_producer().unwrap();
+        drop(preparation.expect("retired voice capture"));
+        assert_eq!(epochs.current_producer(), Some(successor_producer));
+        assert!(!successor.load(Ordering::Acquire));
+        assert!(capture.stop_confirmed());
+
+        let (producer, preparation) = prepare(Arc::new(AtomicBool::new(false)));
+        preparation.expect("admitted voice capture").commit();
+        assert_eq!(epochs.current_producer(), Some(producer));
+        assert!(capture.is_running());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn voice_preflight_reopens_only_an_idle_retired_producer() {
+        let capture = Arc::new(AudioCapture::new());
+        let (epochs, _packets) = capture.install_direct_input().unwrap();
+        let (_, mut report_error) = capture.start_with_direct_test_callbacks().unwrap();
+        let retired = epochs.current_producer().unwrap();
+        report_error(cpal::StreamError::DeviceNotAvailable);
+        assert!(capture.has_error());
+        assert_eq!(epochs.current_producer(), None);
+        assert!(capture.is_running(), "native stream remains in its slot");
+
+        let _ = capture.on_ptt_press();
+        let (active, claim) = capture
+            .prepare_voice_capture_with(|| panic!("an active stream cannot be replaced"))
+            .unwrap();
+        assert_eq!(active, retired);
+        assert!(claim.is_none());
+        let _ = capture.on_ptt_release();
+
+        assert!(capture
+            .prepare_voice_capture_with(|| Err(AudioError::NoDefaultInputDevice.into()))
+            .is_err());
+        assert_eq!(epochs.current_producer(), None);
+        assert!(
+            capture.is_running(),
+            "a failed device lookup leaves the retryable slot"
+        );
+
+        let released = Arc::new(AtomicBool::new(false));
+        let (new_producer, claim) = capture
+            .prepare_voice_capture_with(|| {
+                capture.restart_locked(|| {
+                    capture.acquire_stream(
+                        24_000,
+                        1,
+                        |_, _| Ok(TestStream(released.clone())),
+                        |_| Ok(()),
+                    )
+                })
+            })
+            .unwrap();
+        assert_ne!(new_producer, retired);
+        assert_eq!(epochs.current_producer(), Some(new_producer));
+        claim.expect("owns the recovered producer").commit();
+        let (existing, claim) = capture
+            .prepare_voice_capture_with(|| panic!("a live producer must not be replaced"))
+            .unwrap();
+        assert_eq!(existing, new_producer);
+        assert!(claim.is_none());
+        assert!(!released.load(Ordering::Acquire));
+        assert!(capture.stop_confirmed());
     }
 
     #[tokio::test]

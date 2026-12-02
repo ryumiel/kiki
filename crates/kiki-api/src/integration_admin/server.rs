@@ -310,7 +310,7 @@ impl AdminServer {
         .map_err(|_| AdminError::Timeout)??;
         let code = if hello["type"] != "hello" {
             Some("invalid_request")
-        } else if hello["version"] != 4 {
+        } else if hello["version"] != 5 {
             Some("version_mismatch")
         } else if hello["target_id"] != self.target {
             Some("target_mismatch")
@@ -341,7 +341,7 @@ impl AdminServer {
         capabilities.sort();
         capabilities.dedup();
         let (runtime, ready) = self.owner.runtime();
-        write_frame(&mut writer,&json!({"type":"hello_reply","request_id":hello["request_id"],"protocol":"integration-admin","version":4,"target_id":self.target,"instance_id":instance,"connection_id":connection,"retirement_event":retirement_event,"runtime_instance_id":runtime,"runtime_ready":ready,"capabilities":capabilities}),&limits,false).await?;
+        write_frame(&mut writer,&json!({"type":"hello_reply","request_id":hello["request_id"],"protocol":"integration-admin","version":5,"target_id":self.target,"instance_id":instance,"connection_id":connection,"retirement_event":retirement_event,"runtime_instance_id":runtime,"runtime_ready":ready,"capabilities":capabilities}),&limits,false).await?;
         let base =
             json!({"target_id":self.target,"instance_id":instance,"connection_id":connection});
         let mut subscription: Option<Subscription> = None;
@@ -881,7 +881,7 @@ mod tests {
             &mut write,
             &json!({
                 "type":"hello","request_id":"hello","protocol":"integration-admin",
-                "version":4,"role":"frontend","target_id":"target","credential":"credential"
+                "version":5,"role":"frontend","target_id":"target","credential":"credential"
             }),
             &limits,
             true,
@@ -1047,7 +1047,7 @@ mod tests {
         let (reader, mut writer) = client.into_split();
         let mut reader = BufReader::new(reader);
         let limits = Limits::default();
-        write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":4,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
+        write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":5,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
         let hello = bounded(read_frame(&mut reader, &limits, false), &mut task)
             .await
             .unwrap();
@@ -1264,7 +1264,7 @@ mod tests {
             let (reader, mut writer) = client.into_split();
             let mut reader = BufReader::new(reader);
             let limits = Limits::default();
-            write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":4,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
+            write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":5,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
             let hello = bounded(read_frame(&mut reader, &limits, false), &mut task)
                 .await
                 .unwrap();
@@ -1376,7 +1376,7 @@ mod tests {
         let (reader, mut writer) = client.into_split();
         let mut reader = BufReader::new(reader);
         let limits = Limits::default();
-        write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":4,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
+        write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":5,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
         let hello = bounded(read_frame(&mut reader, &limits, false), &mut task)
             .await
             .unwrap();
@@ -1534,7 +1534,7 @@ mod windows_lease_tests {
             &mut write,
             &json!({
                 "type":"hello","request_id":"hello","protocol":"integration-admin",
-                "version":4,"role":"frontend","target_id":"target","credential":"credential"
+                "version":5,"role":"frontend","target_id":"target","credential":"credential"
             }),
             &limits,
             true,

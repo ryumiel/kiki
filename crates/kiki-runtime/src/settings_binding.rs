@@ -6,6 +6,7 @@
 //! [`crate::settings::clamp_settings_to_spec`].
 
 use crate::settings::Settings;
+use kiki_desktop_contracts::settings::AudioDeviceSelection;
 
 /// Type-preserving accessor for a single [`Settings`] field.
 ///
@@ -115,8 +116,24 @@ pub(crate) fn find_binding(dot_key: &str) -> Option<FieldAccessor> {
     // ── Binding table ───────────────────────────────────────────────
     Some(match dot_key {
         // ── Audio (7) ──
-        "audio.input-device" => opt_str_bind!(audio.input_device),
-        "audio.output-device" => opt_str_bind!(audio.output_device),
+        "audio.input-device" => FieldAccessor::OptionStr {
+            get: |s| {
+                s.audio
+                    .input_device
+                    .as_ref()
+                    .map(AudioDeviceSelection::configured_value)
+            },
+            set: |s, v| s.audio.input_device = v.map(AudioDeviceSelection::LegacyName),
+        },
+        "audio.output-device" => FieldAccessor::OptionStr {
+            get: |s| {
+                s.audio
+                    .output_device
+                    .as_ref()
+                    .map(AudioDeviceSelection::configured_value)
+            },
+            set: |s, v| s.audio.output_device = v.map(AudioDeviceSelection::LegacyName),
+        },
         "audio.input-volume" => f32_bind!(audio.input_volume),
         "audio.output-volume" => f32_bind!(audio.output_volume),
         "audio.rio-volume" => f32_bind!(audio.rio_volume),
