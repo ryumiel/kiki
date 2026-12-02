@@ -41,9 +41,10 @@ does not guarantee uninterrupted audio delivery.
 When manually restarting Rio for a running Integration instance, export
 `KIKI_DATA_DIR` in the launch shell with the absolute path to the private data
 directory used by that user's Core. This lets Rio find the instance's existing
-[Core IPC credentials](../docs/ipc/core-rio.md#token-distribution). If Core
-uses custom ports, set `CORE_WS_URL` to its existing command WebSocket URL and
-`CORE_HTTP_URL` to its existing state HTTP URL in the same shell.
+[Core IPC credentials](../docs/ipc/core-rio.md#token-distribution). If the
+connection address or either port differs from the defaults, set `CORE_WS_URL`
+to the running Core's command WebSocket URL and `CORE_HTTP_URL` to its state
+HTTP URL in the same shell.
 
 ```bash
 cd rio
