@@ -291,7 +291,8 @@ impl Attachment {
         let same_operation = self.operation == operation;
         if !same_operation {
             self.pending = None;
-            self.outgoing.clear();
+            self.outgoing
+                .retain(|m| m["type"] == "conversation_restart");
             self.interruption = None;
         }
         self.operation = operation;
@@ -623,6 +624,40 @@ impl Attachment {
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn outgoing_front(&self) -> Option<&Value> {
         self.outgoing.first()
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn queue_conversation_restart(&mut self, conversation: &str) -> Option<u32> {
+        if self.next_request > i32::MAX as u32 {
+            return None;
+        }
+        let id = self.request();
+        self.outgoing.push(json!({
+            "type":"conversation_restart", "request_id": id, "conversation_id": conversation
+        }));
+        Some(id)
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn cancel_queued_restart(&mut self, id: u32) {
+        self.outgoing.retain(|message| {
+            message["type"] != "conversation_restart" || message["request_id"] != id
+        });
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn shared_conversation_restarted(&mut self, sink: &dyn super::AudioPlaybackSink) {
+        if let Some(output) = &mut self.output {
+            output.report_interruption = false;
+        }
+        self.retire_output(sink);
+        self.starting = false;
+        self.pending = None;
+        self.interruption = None;
+        self.outgoing
+            .retain(|message| message["type"] == "conversation_restart");
+        self.status(None, None);
+        self.cursor = 1;
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]

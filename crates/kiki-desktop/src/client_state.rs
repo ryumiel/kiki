@@ -125,7 +125,7 @@ impl SnapshotSource {
     }
 
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
-    pub(crate) fn owns_confirmation_attachment(&self, epoch: &str) -> bool {
+    pub(crate) fn owns_authorized_attachment(&self, epoch: &str) -> bool {
         let source = self.0.lock();
         source.selected.is_some()
             && source.snapshot.authorized
@@ -180,6 +180,7 @@ impl SnapshotGuard<'_> {
         self.ptt_pressed = false;
         self.transcript.clear();
         self.observed_actions.clear();
+        self.shared_conversation_id = None;
     }
 }
 

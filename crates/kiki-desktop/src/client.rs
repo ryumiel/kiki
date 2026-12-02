@@ -227,6 +227,7 @@ impl ClientState {
             device_names,
             transcript: vec![],
             observed_actions: vec![],
+            shared_conversation_id: None,
             recovery: recovery.into(),
             restart_required: false,
         }));
@@ -1270,6 +1271,31 @@ pub async fn client_end(
     state.end_attached().await
 }
 #[tauri::command]
+pub async fn client_restart_conversation(
+    window: tauri::Webview,
+    state: State<'_, ClientState>,
+    epoch: String,
+    conversation_id: String,
+) -> Result<ClientSnapshot, DesktopCommandError> {
+    if window.label() != "main" {
+        return Err(denied("Restart the conversation from the main window"));
+    }
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    {
+        let transport = state.transport.lock().clone();
+        if let Some(transport) = transport {
+            let (send, receive) = tokio::sync::oneshot::channel();
+            transport.send(Command::RestartConversation(epoch, conversation_id, send))?;
+            return receive
+                .await
+                .map_err(|_| denied("Rio did not confirm the restart"))?;
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
+    let _ = (state, epoch, conversation_id);
+    Err(denied("Connect to a shared Rio conversation"))
+}
+#[tauri::command]
 pub async fn client_ptt(
     pressed: bool,
     state: State<'_, ClientState>,
@@ -1320,7 +1346,7 @@ pub(crate) fn command_allowed(command: &str, has_client: bool, role: Application
                 && (cfg!(target_os = "macos")
                     || (cfg!(windows) && role == ApplicationRole::Frontend))
         }
-        "client_start" | "client_ptt" => {
+        "client_start" | "client_ptt" | "client_restart_conversation" => {
             has_client && (!cfg!(windows) || role == ApplicationRole::Frontend)
         }
         "get_bootstrap"

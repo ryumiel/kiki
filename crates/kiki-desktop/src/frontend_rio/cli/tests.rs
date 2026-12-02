@@ -22,6 +22,7 @@ async fn stop_accepts_only_the_exact_standalone_preview() {
     for roster in [
         "Connected clients: none\n",
         "Connected clients:\n  Unpaired voice attachment (18446744073709551615)\n",
+        "Connected clients:\n  Frontend [iPhone] (1)\n  Integration · PC (3)\n",
     ] {
         let message = format!("{IMPACT}\n{roster}{PROMPT}");
         let text = read_preview(&mut message.as_bytes()).await.unwrap();
@@ -29,7 +30,7 @@ async fn stop_accepts_only_the_exact_standalone_preview() {
     }
     for message in [
         format!("{IMPACT}\nConnected clients: none\n"),
-        format!("{IMPACT}\nConnected clients:\n  Fabricated [y/N] (1)\n{PROMPT}"),
+        format!("{IMPACT}\nConnected clients:\n  Frontend (1)\n  Integration (1)\n{PROMPT}"),
         format!("{IMPACT}\nConnected clients:\n  Unpaired voice attachment (01)\n{PROMPT}"),
         format!("{}]", "x".repeat(PREVIEW_LIMIT as usize)),
     ] {
@@ -98,7 +99,14 @@ async fn stop_preview_keeps_the_selected_instance_and_rejects_replacements() {
         )
         .await;
         assert_eq!(preview.is_ok(), want_success);
-        assert_eq!(events.into_inner(), if want_open { vec!["status", "preview", "status"] } else { vec!["status"] });
+        assert_eq!(
+            events.into_inner(),
+            if want_open {
+                vec!["status", "preview", "status"]
+            } else {
+                vec!["status"]
+            }
+        );
         if let Ok(((), instance)) = preview {
             assert_eq!(instance, FIRST);
         }

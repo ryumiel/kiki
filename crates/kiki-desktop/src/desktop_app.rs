@@ -213,6 +213,8 @@ fn handle_presentation_menu(app: &AppHandle, event: tauri::menu::MenuEvent) {
         "show" => commands::process::show_window(app.clone()),
         "hide" => commands::process::hide_window(app.clone()),
         "quit" => app.exit(0),
+        #[cfg(any(windows, target_os = "macos"))]
+        integration_protected_rio::RESTART => integration_protected_rio::restart_from_menu(app),
         #[cfg(windows)]
         id @ (integration_rio::START | integration_rio::STOP) => integration_rio::dispatch(app, id),
         _ => {}
@@ -377,7 +379,10 @@ fn run_product(
         wait.recv()?;
     }
     let result = run_product_with_runtime(
-        &runtime, role, args, build_context,
+        &runtime,
+        role,
+        args,
+        build_context,
         #[cfg(any(windows, target_os = "macos"))]
         protected_rio,
     );
@@ -393,7 +398,9 @@ fn run_product_with_runtime(
     role: ApplicationRole,
     args: Vec<std::ffi::OsString>,
     build_context: BuildContext,
-    #[cfg(any(windows, target_os = "macos"))] protected_rio: Option<std::net::SocketAddr>,
+    #[cfg(any(windows, target_os = "macos"))] protected_rio: Option<
+        integration_protected_rio::LaunchTarget,
+    >,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let frontend = if role == ApplicationRole::Frontend {
         let Some(frontend) = FrontendLifecycle::admit(runtime, &args)? else {
@@ -538,7 +545,7 @@ fn run_product_with_runtime(
                         app,
                         &show,
                         #[cfg(any(windows, target_os = "macos"))]
-                        protected_rio,
+                        protected_rio.as_ref(),
                         #[cfg(windows)]
                         &mut setup_stage,
                         #[cfg(all(test, windows))]
@@ -584,6 +591,7 @@ fn run_product_with_runtime(
                 client::client_start,
                 client::client_owned_effect,
                 client::client_end,
+                client::client_restart_conversation,
                 client::client_ptt,
                 client::client_select_device,
                 frontend_preferences::get_frontend_selection,
@@ -723,6 +731,7 @@ fn run_product_with_runtime(
                         | "client_start"
                         | "client_owned_effect"
                         | "client_end"
+                        | "client_restart_conversation"
                         | "client_ptt"
                         | "client_select_device"
                         | "get_frontend_selection"

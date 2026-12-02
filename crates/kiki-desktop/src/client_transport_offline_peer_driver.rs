@@ -58,6 +58,7 @@ fn offline_native_peer_driver() {
         device_names: Default::default(),
         transcript: vec![],
         observed_actions: vec![],
+        shared_conversation_id: None,
         recovery: String::new(),
         restart_required: false,
     }));

@@ -1669,6 +1669,42 @@ describe("deployment composition", () => {
     );
   });
 
+  it("restarts the displayed paired conversation without audio admission", async () => {
+    const sharedConversation = "0123456789abcdef0123456789abcdef";
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+      if (command === "read_native_state") {
+        return Promise.resolve({
+          ...client,
+          endpoint: "tls+v3://127.0.0.1:7202",
+          service_ready: true,
+          authorized: true,
+          input_ready: false,
+          output_ready: false,
+          shared_conversation_id: sharedConversation,
+        });
+      }
+      if (command === "client_restart_conversation")
+        return Promise.resolve(client);
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Restart conversation" }),
+    );
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("client_restart_conversation", {
+        epoch: identity?.connection_id.split(":")[1],
+        conversationId: sharedConversation,
+      });
+    });
+    expect(
+      invoke.mock.calls.filter(
+        ([command]) => command === "client_restart_conversation",
+      ),
+    ).toHaveLength(1);
+  });
+
   it("allows another Start when the admitted operation retires before its post-acknowledgement read", async () => {
     let generation = 0;
     invoke.mockImplementation(

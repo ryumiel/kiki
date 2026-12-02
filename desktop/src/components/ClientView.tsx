@@ -21,6 +21,7 @@ import {
   endClient,
   pairProtectedRio,
   reserveOwnedEffect,
+  restartClientConversation,
   selectClientDevice,
   selectLocalIntegrationTarget,
 } from "../core/deploymentApi";
@@ -107,6 +108,7 @@ export function ClientView({
       ? envelope?.identity.connection_id.split(":")[1]
       : undefined;
   const transcriptSource = attachmentIdentity(envelope);
+  const sharedConversation = client?.shared_conversation_id;
   const [endpoint, setEndpoint] = useState<string | null>(null);
   const [pairing, setPairing] = useState(false);
   const activityGeneration = useRef(0);
@@ -557,6 +559,14 @@ export function ClientView({
       }}
       onStart={() => beginIntent("start")}
       onEnd={end}
+      onRestartConversation={
+        eligible && !connecting && rioSettingsEpoch && sharedConversation
+          ? () =>
+              void run(() =>
+                restartClientConversation(rioSettingsEpoch, sharedConversation),
+              )
+          : undefined
+      }
       onPress={(gesture) => beginIntent("press", gesture)}
       onRelease={releasePress}
       onOpenSettings={() => {

@@ -64,6 +64,7 @@ pub fn run() {
             client::client_owned_effect,
             client::client_ptt,
             client::client_end,
+            client::client_restart_conversation,
             client::client_select_device,
         ])
         .build(tauri::tauri_build_context!())
