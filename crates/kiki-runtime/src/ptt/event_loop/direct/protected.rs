@@ -264,14 +264,8 @@ impl ProtectedFramed {
         request: RestartRequest,
         queue: impl FnOnce(&str, u64) -> io::Result<u32>,
     ) {
-        let owns_target = Arc::ptr_eq(&request.target.connection, &self.connection)
-            && self
-                .shared
-                .as_ref()
-                .and_then(|shared| shared.cursor.ready())
-                .is_some_and(|(id, _)| id == request.target.id);
         if !request.result.is_closed()
-            && owns_target
+            && self.owns_voice_conversation(&request)
             && self.pending_voice.is_none()
             && self.voice_admission.is_none()
         {
@@ -295,6 +289,40 @@ impl ProtectedFramed {
         let _ = request.result.send(Err(io::Error::other(
             "The displayed voice selection is unavailable",
         )));
+    }
+
+    fn owns_voice_conversation(&self, request: &RestartRequest) -> bool {
+        Arc::ptr_eq(&request.target.connection, &self.connection)
+            && self
+                .shared
+                .as_ref()
+                .and_then(|shared| shared.cursor.ready())
+                .is_some_and(|(id, _)| id == request.target.id)
+    }
+
+    pub(super) fn voice_selection_id(&self) -> Option<u32> {
+        self.pending_voice.as_ref().map(|(id, _)| *id)
+    }
+
+    pub(super) fn voice_selection_is_current(&self, frame: &Value) -> bool {
+        self.pending_voice.as_ref().is_some_and(|(_, request)| {
+            !request.result.is_closed()
+                && self.owns_voice_conversation(request)
+                && self.voice_state == request.target.voice
+                && frame["conversation_id"] == request.target.id
+                && frame["voice_revision"]
+                    .as_str()
+                    .and_then(|value| value.parse().ok())
+                    == request.target.voice.map(|state| state.revision)
+        })
+    }
+
+    pub(super) fn cancel_voice_selection(&mut self, reason: &str) {
+        if let Some((_, request)) = self.pending_voice.take() {
+            let _ = request
+                .result
+                .send(Err(io::Error::other(reason.to_owned())));
+        }
     }
 
     pub(super) fn take_selected_voice(&mut self) -> Option<RestartRequest> {
@@ -331,6 +359,7 @@ impl ProtectedFramed {
             .is_some_and(|(_, selected, request)| {
                 self.voice_state == Some(*selected)
                     && selected.role == VoiceRole::Owner
+                    && self.owns_voice_conversation(request)
                     && !request.result.is_closed()
             })
     }
@@ -573,6 +602,9 @@ impl ProtectedFramed {
             control.withdraw(&self.connection);
         }
         self.pending_restart = None;
+        self.pending_voice = None;
+        self.selected_voice = None;
+        self.voice_admission = None;
         self.reader.get_mut().0.abort();
     }
 }

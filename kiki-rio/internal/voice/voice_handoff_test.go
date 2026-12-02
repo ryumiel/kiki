@@ -3,6 +3,7 @@ package voice
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -140,15 +141,32 @@ func TestSharedVoiceLegacyOwnerRecoversAndRefreshesExistingObserver(t *testing.T
 		return nil
 	})
 	before := s.voiceState(observer)
+	revision := s.voiceRevision
 	s.detach(recovered)
 	delete(s.retiring, recovered)
+	if len(notices) != 1 || notices[0]["role"] != "paused" || notices[0]["voice_revision"] == before["voice_revision"] ||
+		notices[0]["conversation_id"] != before["conversation_id"] || s.shared.seq != 0 || s.voicePaused ||
+		s.voiceRevision != revision+1 {
+		t.Fatalf("legacy departure did not publish the empty slot while keeping implicit recovery: %v", notices)
+	}
+	paused := notices[0]
+	if err := s.restartShared(observer, command{data: object{
+		"request_id": float64(2), "conversation_id": before["conversation_id"],
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(notices) != 4 || notices[1]["type"] != "conversation_event" || notices[2]["role"] != "paused" ||
+		notices[2]["voice_revision"] != paused["voice_revision"] || notices[2]["conversation_id"] == before["conversation_id"] ||
+		notices[3]["type"] != "conversation_restart_reply" || s.shared.seq != 1 {
+		t.Fatalf("restart did not keep the observer's current empty-slot role: %v", notices)
+	}
 	next := attach(true, ignore)
-	if s.current != next || len(notices) != 1 {
+	if s.current != next || len(notices) != 5 || s.voiceRevision != revision+2 {
 		t.Fatalf("implicit owner selection did not notify the existing observer: %v", notices)
 	}
-	updated := notices[0]
-	if updated["role"] != "observer" || updated["conversation_id"] != before["conversation_id"] ||
-		updated["voice_revision"] == before["voice_revision"] || s.shared.seq != 0 {
+	updated := notices[4]
+	if updated["role"] != "observer" || updated["conversation_id"] != s.shared.id ||
+		updated["voice_revision"] == paused["voice_revision"] || s.shared.seq != 1 {
 		t.Fatalf("role update changed the shared cursor or used a stale revision: %v", updated)
 	}
 	request := selectVoiceRequest(updated, 2)
@@ -162,20 +180,42 @@ func TestSharedVoiceLegacyOwnerRecoversAndRefreshesExistingObserver(t *testing.T
 }
 
 func TestSharedVoiceHandoffLatePilotFinalIsHistoryOnlyOnce(t *testing.T) {
+	for _, disconnect := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disconnect=%t", disconnect), func(t *testing.T) {
+			testSharedVoiceLatePilotFinal(t, disconnect)
+		})
+	}
+}
+
+func testSharedVoiceLatePilotFinal(t *testing.T, disconnect bool) {
 	attachment := func() *voiceAttachment {
+		conn, remote := net.Pipe()
+		t.Cleanup(func() { conn.Close(); remote.Close() })
 		return &voiceAttachment{
 			attachment: &attachment{shared: true, voiceHandoff: true, hello: true, send: func(object) error { return nil }},
-			epoch:      &deliveryEpoch{}, out: make(chan deliveryItem, 4),
+			conn:       conn, epoch: &deliveryEpoch{}, out: make(chan deliveryItem, 4),
 		}
 	}
 	old, next := attachment(), attachment()
 	op := &voiceOperation{state: conversation{id: newConversationID()}, provider: &responderProvider{}}
 	s := &voiceService{
 		current: old, operation: op, peers: map[*voiceAttachment]struct{}{old: {}, next: {}},
-		pilot: &pilotTurn{origin: old, epoch: old.epoch, delivery: &deliveryEpoch{}, item: "old-item"},
+		pilot:    &pilotTurn{origin: old, epoch: old.epoch, delivery: &deliveryEpoch{}, item: "old-item"},
+		retiring: make(map[*voiceAttachment]struct{}),
 	}
 	s.shared.open()
 	op.sharedID = s.shared.id
+	if disconnect {
+		op.handoffPilotFinals = make(map[string]bool, maxRealtimeResponses)
+		for n := 1; n < maxRealtimeResponses; n++ {
+			op.handoffPilotFinals[fmt.Sprint(n)] = true
+		}
+		s.detach(old)
+		delete(s.retiring, old)
+		if s.current != nil || !s.voicePaused || s.operation != op {
+			t.Fatal("disconnect failed to preserve the paused operation")
+		}
+	}
 	request := selectVoiceRequest(s.voiceState(next), 2)
 	request["request_id"] = float64(2)
 	if err := s.selectVoice(next, command{data: request}); err != nil {
@@ -183,6 +223,22 @@ func TestSharedVoiceHandoffLatePilotFinalIsHistoryOnlyOnce(t *testing.T) {
 	}
 	if s.current != next || s.pilot != nil {
 		t.Fatal("retired pilot retained active input eligibility")
+	}
+	if disconnect {
+		if len(op.handoffPilotFinals) != maxRealtimeResponses {
+			t.Fatal("paused owner departure did not reserve the last history slot")
+		}
+		next.ready = true
+		next.session, s.state = &s.state, op.state
+		var refused object
+		next.send = func(message object) error { refused = message; return nil }
+		s.handleReadCommand(readCommand{peer: next, cmd: command{
+			kind: "utterance_start",
+			data: object{"request_id": float64(9), "operation_id": op.state.id},
+		}})
+		if refused["result"] != "capacity" || refused["reason"] != "utterance_capacity" || s.input != nil {
+			t.Fatalf("history saturation did not fence a new input: %v", refused)
+		}
 	}
 	s.receivePilotFinal(providerFact{item: "old-item", text: "late final"})
 

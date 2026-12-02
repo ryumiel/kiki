@@ -454,6 +454,7 @@ struct IoState {
     blocked: bool,
     closed: bool,
     flush_error: Option<io::ErrorKind>,
+    queue_would_block: bool,
 }
 struct TlsFixture {
     state: Arc<parking_lot::Mutex<IoState>>,
@@ -495,6 +496,9 @@ impl ProtectedRioIo for TlsFixture {
     fn try_queue_plain(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let mut state = self.state.lock();
         assert!(!state.closed);
+        if std::mem::take(&mut state.queue_would_block) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let count = self.max_queue.min(bytes.len());
         state.pending.extend_from_slice(&bytes[..count]);
         Ok(count)
@@ -806,6 +810,11 @@ async fn protected_voice_selection_checks_local_media_and_cancels_on_restart() {
 
     for interruption in [
         "input before select",
+        "no playback permit",
+        "producer before select write",
+        "route before select write",
+        "route after partial select",
+        "route after would block",
         "input before reply",
         "route before write",
         "route before ack",
@@ -813,11 +822,16 @@ async fn protected_voice_selection_checks_local_media_and_cancels_on_restart() {
         "restart after write",
     ] {
         let mut fixture = WriterFixture::connect().await;
-        let state = Arc::new(parking_lot::Mutex::new(IoState::default()));
+        let would_block = interruption == "route after would block";
+        let state = Arc::new(parking_lot::Mutex::new(IoState {
+            queue_would_block: would_block,
+            ..IoState::default()
+        }));
+        let partial_select = interruption == "route after partial select";
         let control = ConversationRestart::default();
         let mut socket = ProtectedFramed::new(Box::new(TlsFixture {
             state: state.clone(),
-            max_queue: usize::MAX,
+            max_queue: if partial_select { 17 } else { usize::MAX },
             alpn: ProtectedRioAlpn::SharedConversation,
         }));
         socket.negotiate_capabilities(&json!({"optional_features":[voice_handoff::FEATURE]}));
@@ -846,12 +860,19 @@ async fn protected_voice_selection_checks_local_media_and_cancels_on_restart() {
             capture.start_with_test_stream(|| LiveInput).unwrap();
         }
         let peer = &mut fixture.peer;
+        let (_output, writer) = crate::audio::AudioMixer::new_test(24_000);
+        let mixer = Arc::new(MixerHandle::new(writer));
+        peer.sink = mixer.estimated_sink();
         let result = control.select_voice().unwrap();
         socket.select_voice(
             control.receive().await.unwrap(),
             |conversation, revision| {
-                let media =
-                    VoiceMediaPreparation::prepare(capture.clone(), epochs, peer.sink.as_ref())?;
+                let media = VoiceMediaPreparation::prepare(
+                    capture.clone(),
+                    epochs.clone(),
+                    peer.sink.as_ref(),
+                    (interruption != "no playback permit").then(|| mixer.clone()),
+                )?;
                 let id = peer
                     .attachment
                     .queue_voice_selection(conversation, revision)
@@ -860,13 +881,56 @@ async fn protected_voice_selection_checks_local_media_and_cancels_on_restart() {
                 Ok(id)
             },
         );
-        if interruption == "input before select" {
+        if matches!(interruption, "input before select" | "no playback permit") {
             assert!(result.await.is_err());
             assert!(peer.attachment.outgoing_front().is_none());
             continue;
         }
 
         peer.socket = PeerSocket::Protected(Box::new(socket));
+        let replace_output = || {
+            let (output, writer) = crate::audio::AudioMixer::new_test(24_000);
+            mixer.swap_state(writer);
+            output
+        };
+        if partial_select
+            || would_block
+            || matches!(
+                interruption,
+                "route before select write" | "producer before select write"
+            )
+        {
+            if partial_select || would_block {
+                peer.write_one(&fixture.handler, &fixture.admission)
+                    .unwrap();
+                assert_eq!(
+                    state.lock().pending.len(),
+                    if partial_select { 17 } else { 0 }
+                );
+            }
+            let _output = if interruption == "producer before select write" {
+                let producer = epochs.current_producer().unwrap();
+                capture.start_with_test_stream(|| LiveInput).unwrap();
+                assert_ne!(epochs.current_producer(), Some(producer));
+                None
+            } else {
+                Some(replace_output())
+            };
+            let write = peer.write_one(&fixture.handler, &fixture.admission);
+            assert_eq!(write.is_err(), partial_select);
+            assert!(result.await.is_err());
+            assert!(peer.socket.observes_only());
+            assert!(peer.attachment.outgoing_front().is_none());
+            assert!(
+                capture.is_running(),
+                "the pre-existing stream is not owned by the attempt"
+            );
+            let io = state.lock();
+            assert!(io.submitted.is_empty());
+            assert!(io.pending.is_empty());
+            assert_eq!(io.closed, partial_select);
+            continue;
+        }
         let submit = |peer: &mut Peer| {
             let frame = Framed::encode_line(peer.attachment.outgoing_front().unwrap()).unwrap();
             let submitted = state.lock().submitted.len();
@@ -903,14 +967,9 @@ async fn protected_voice_selection_checks_local_media_and_cancels_on_restart() {
             continue;
         }
 
-        let replace_output = |peer: &mut Peer| {
-            let (mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
-            peer.sink = Arc::new(crate::audio::MixerHandle::new(writer)).estimated_sink();
-            mixer
-        };
         let readiness = peer.attachment.outgoing_front().unwrap()["request_id"].clone();
         if interruption == "route before write" {
-            let _mixer = replace_output(peer);
+            let _mixer = replace_output();
             peer.write_one(&fixture.handler, &fixture.admission)
                 .unwrap();
             assert!(result.await.is_err());
@@ -924,7 +983,7 @@ async fn protected_voice_selection_checks_local_media_and_cancels_on_restart() {
             submit(peer);
         }
         let _replacement = if interruption == "route before ack" {
-            Some(replace_output(peer))
+            Some(replace_output())
         } else {
             peer.apply_message(
                 &fixture.handler,
@@ -1418,6 +1477,7 @@ async fn owned_tx4_capture_fences_retirement_during_native_build() {
         packets,
         edges: mpsc::channel(1).1,
         sink: Arc::new(crate::audio::MixerHandle::new(writer)).estimated_sink(),
+        voice_mixer: None,
         qualified_drain: None,
         admission,
         capture: capture.clone(),

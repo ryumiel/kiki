@@ -1028,6 +1028,15 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		}
 		return
 	}
+	if cmd.kind == "utterance_start" && p.ready && s.operation != nil &&
+		cmd.data["operation_id"] == s.state.id && len(s.operation.handoffPilotFinals) == maxRealtimeResponses {
+		// Reserve space for the acknowledged item if the current attachment
+		// must retire before its final transcription arrives.
+		if err := p.reply(cmd, "capacity", "utterance_capacity"); err != nil {
+			s.detach(p)
+		}
+		return
+	}
 
 	err := p.handle(cmd)
 	if err == nil && p.shared && cmd.kind == "hello" {
@@ -1204,8 +1213,6 @@ func (s *voiceService) admitSharedHello(p *voiceAttachment) {
 	s.shared.open()
 	if !s.voicePaused && s.current == nil && len(s.retiring) < maxRetiringWriters {
 		s.claimMediaOwner(p)
-		s.voiceRevision++
-		s.broadcastVoiceState(p)
 	}
 }
 
@@ -1217,6 +1224,8 @@ func (s *voiceService) claimMediaOwner(p *voiceAttachment) {
 		// through a later reconnect.
 		s.operation.dcsActions = false
 	}
+	s.voiceRevision++
+	s.broadcastVoiceState(p)
 }
 
 func readVoiceCommands(conn net.Conn, shared bool, forward func(command) bool) error {
@@ -1383,15 +1392,10 @@ func (s *voiceService) detach(p *voiceAttachment) {
 	delete(s.peers, p)
 	s.detachCapabilities(p)
 	if s.current == p {
-		pause := p.shared && p.voiceHandoff
-		if pause {
-			s.voicePaused = true
-			s.voiceRevision++
-		}
+		s.voicePaused = p.shared && p.voiceHandoff
+		s.voiceRevision++
 		s.detachMedia(p)
-		if pause {
-			s.broadcastVoiceState(nil)
-		}
+		s.broadcastVoiceState(nil)
 	}
 	close(p.out)
 	// Closing the connection first interrupts an in-flight managed hello.
@@ -1414,6 +1418,11 @@ func (s *voiceService) detach(p *voiceAttachment) {
 
 func (s *voiceService) detachMedia(p *voiceAttachment) {
 	s.prepareDCSOutputRetirement(p)
+	if !s.retainHandoffPilotFinal(p) {
+		// Input admission reserves this slot. A failed reservation cannot
+		// let the retired item reach a later turn of this operation.
+		s.end()
+	}
 	s.current = nil
 	p.timedOutInstructor = nil
 	s.dropInterruption(p, "")

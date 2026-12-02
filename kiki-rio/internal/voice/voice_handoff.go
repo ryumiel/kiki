@@ -124,7 +124,7 @@ func (s *voiceService) selectVoice(p *voiceAttachment, c command) error {
 func (s *voiceService) retainHandoffPilotFinal(previous *voiceAttachment) bool {
 	pilot, op := s.pilot, s.operation
 	if pilot == nil || pilot.origin != previous || pilot.epoch != previous.epoch ||
-		op == nil || op.sharedID != s.shared.id {
+		op == nil || op.sharedID == "" || op.sharedID != s.shared.id {
 		return true
 	}
 	if _, retained := op.handoffPilotFinals[pilot.item]; !retained {
