@@ -729,3 +729,37 @@ enrollment, active attachment and conversation ID, role/revision and selection
 reply, local media readiness and capture, Rio turn and reply PCM, playback
 route and listening. Record the native error when available and mark dependent
 checks unobserved. A failed capture cannot establish capture-time rejection.
+
+#### Windows protected voice diagnostics
+
+Windows Integration can emit local metadata for a protected v3 session. It is
+off by default. Close the existing Integration instance before launching the
+test instance so it inherits these process environment variables. Use the
+normal protected target and a local directory reserved for the test.
+
+```powershell
+$env:KIKI_PROTECTED_VOICE_TRACE = [guid]::NewGuid().ToString("N").Substring(0, 8)
+$env:KIKI_LOG_DIR = Join-Path $PWD ".ephemeral/protected-voice-logs"
+$env:RUST_LOG = "warn,kiki_protected_voice=info"
+# Launch Integration with the usual --protected-rio target for this test.
+```
+
+The trace requires an eight-character lowercase hexadecimal run tag and an
+absolute log directory. In the local diagnostics, select the records with that
+run tag. Connection numbers and operation aliases correlate records within the
+process. Operation alias 0 means no known active match. The elapsed time is
+monotonic within each connection. The records contain no raw operation IDs,
+audio, transcripts, device IDs, addresses, or pairing data. Keep full logs local.
+
+| Observe | How to interpret it |
+| --- | --- |
+| `hello`, `role`, `voice_selection`, `media_ready_ack` | Check negotiation, the role revision, whether selection was confirmed, and whether media was admitted. |
+| `idle_capture`, `local_start`, `start_reply` | Separate an unavailable or silent capture from recognizer output, exact phrase match, the score threshold, and Start queueing or rejection. |
+| `input_grant`, `input_first_frame_submitted`, `input_commit_reply` | Compare the submitted sample count to the count confirmed by Rio at commit. |
+| `output_done`, `qualified_drain`, `playback_complete_submitted` | Compare received and declared output samples with local playback completion. Use endpoint measurements or listening to verify the physical route and audibility. |
+
+To verify the default protected transport and the synthetic trace cases on
+Windows, leave the opt-in unset and run
+`cargo test --locked -p kiki-runtime ptt::event_loop`. After a diagnostic
+session, exit the test instance and clear the test environment variables or
+close the PowerShell session.
