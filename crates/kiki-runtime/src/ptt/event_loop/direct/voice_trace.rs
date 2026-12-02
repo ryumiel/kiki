@@ -101,6 +101,8 @@ impl VoiceTrace {
     fn observe_operation(&mut self, operation: Option<&str>) {
         if self.active_operation.as_deref() != operation {
             self.active_operation = operation.map(str::to_owned);
+            // A new operation can reuse the same numeric output ID.
+            self.output = None;
             if operation.is_some() {
                 self.operation_sequence += 1;
             }
@@ -285,7 +287,7 @@ impl VoiceTrace {
                     ));
                 }
             }
-            Some("output_audio") => {
+            Some("output_audio") if op != 0 => {
                 let id = frame["output_id"].as_u64().unwrap_or(0);
                 let samples = samples(frame);
                 if Flow::count(&mut self.output, id, samples) {
@@ -295,14 +297,20 @@ impl VoiceTrace {
                     );
                 }
             }
-            Some("output_done") => {
+            Some("output_done") if op != 0 => {
                 let id = frame["output_id"].as_u64().unwrap_or(0);
                 let final_samples = frame["final_samples"].as_u64().unwrap_or(0);
-                let (frames, samples) = Flow::for_id(&self.output, id);
+                let (frames, samples) = self
+                    .output
+                    .take_if(|output| output.id == id)
+                    .map_or((0, 0), |output| (output.frames, output.samples));
                 self.record("output_done", format_args!(
                     "op={op} output={id} received_frames={frames} received_samples={samples} final_samples={final_samples}"
                 ));
-                self.output = None;
+            }
+            Some("output_abort") if op != 0 => {
+                let id = frame["output_id"].as_u64().unwrap_or(0);
+                let _ = self.output.take_if(|output| output.id == id);
             }
             _ => {}
         }
@@ -408,7 +416,7 @@ mod tests {
             Some(op),
         );
         trace.received(
-            &json!({"type":"output_audio","output_id":2,"pcm_base64":"NBI="}),
+            &json!({"type":"output_audio","operation_id":op,"output_id":2,"pcm_base64":"NBI="}),
             Some(op),
         );
         trace.received(
@@ -495,5 +503,57 @@ mod tests {
         assert!(output.contains(
             "event=input_commit_reply result=ok op=1 utterance=1 sent_frames=1 sent_samples=1 commit_confirmed=true accepted_samples=1"
         ));
+    }
+
+    #[test]
+    fn restarted_operation_counts_its_own_output_after_id_reuse() {
+        let first = "001122aabbcc001122aabbcc001122aa";
+        let next = "fedcba9876543210fedcba9876543210";
+        let mut trace = VoiceTrace::new(
+            Some(OsStr::new("001122aa")),
+            Some(OsStr::new(r"D:\isolated\logs")),
+        )
+        .unwrap();
+        trace.received(&json!({"type":"status", "operation_id":first}), Some(first));
+        trace.received(
+            &json!({"type":"output_audio", "operation_id":first, "output_id":1, "pcm_base64":"NBI="}),
+            Some(first),
+        );
+        trace.received(&json!({"type":"status", "operation_id":null}), None);
+        trace.received(&json!({"type":"status", "operation_id":next}), Some(next));
+        trace.received(
+            &json!({"type":"output_audio", "operation_id":first, "output_id":1, "pcm_base64":"NBI="}),
+            Some(next),
+        );
+        trace.received(
+            &json!({"type":"output_audio", "operation_id":next, "output_id":1, "pcm_base64":"AQACAA=="}),
+            Some(next),
+        );
+        trace.received(
+            &json!({"type":"output_abort", "operation_id":first, "output_id":1}),
+            Some(next),
+        );
+        trace.received(
+            &json!({"type":"output_done", "operation_id":next, "output_id":1, "final_samples":2}),
+            Some(next),
+        );
+
+        let output = trace.receipts.join("\n");
+        assert!(output.contains("event=output_first_frame_received op=1 output=1 samples=1"));
+        assert!(output.contains("event=output_first_frame_received op=2 output=1 samples=2"));
+        assert!(!output.contains("event=output_first_frame_received op=0"));
+        assert!(output.contains(
+            "event=output_done op=2 output=1 received_frames=1 received_samples=2 final_samples=2"
+        ));
+
+        trace.received(
+            &json!({"type":"output_audio", "operation_id":next, "output_id":2, "pcm_base64":"NBI="}),
+            Some(next),
+        );
+        trace.received(
+            &json!({"type":"output_abort", "operation_id":next, "output_id":2}),
+            Some(next),
+        );
+        assert!(trace.output.is_none());
     }
 }
