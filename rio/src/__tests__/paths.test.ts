@@ -86,7 +86,13 @@ describe("AppPaths resolution", () => {
             "-e",
             "process.stdout.write(JSON.stringify(require('./paths.ts').resolveAppPaths()))",
           ],
-          { cwd: member, env, encoding: "utf8" },
+          {
+            cwd: member,
+            env,
+            encoding: "utf8",
+            timeout: 4000,
+            killSignal: "SIGKILL",
+          },
         ),
       );
       const name =
