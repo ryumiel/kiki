@@ -2922,6 +2922,9 @@ func (s *voiceService) onProvider(f providerFact) {
 		g.donePart = f.part
 	case factDeviceClock, factDCSTool:
 		if f.kind == factDeviceClock {
+			if g.terminal {
+				return
+			}
 			if g.part.item == "" {
 				s.dispatchDeviceClock(g, f.clockCall)
 				return

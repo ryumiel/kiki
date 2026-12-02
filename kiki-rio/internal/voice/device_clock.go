@@ -52,7 +52,11 @@ func decodeDeviceClockTerminal(raw []byte, f *providerFact) bool {
 			} `json:"output"`
 		} `json:"response"`
 	}
-	if json.Unmarshal(raw, &event) != nil || event.Response.Status != "completed" {
+	if json.Unmarshal(raw, &event) != nil {
+		return false
+	}
+	cancelled := event.Response.Status == "cancelled"
+	if event.Response.Status != "completed" && !cancelled {
 		return false
 	}
 	callIndex := -1
@@ -74,13 +78,12 @@ func decodeDeviceClockTerminal(raw []byte, f *providerFact) bool {
 		return false
 	}
 	item := event.Response.Output[callIndex]
-	if item.Status != "completed" ||
-		!validRealtimeID(item.ID) || !validRealtimeID(item.CallID) {
-		return false
-	}
-	var args object
-	if json.Unmarshal([]byte(item.Arguments), &args) != nil || args == nil || len(args) != 0 {
-		return false
+	if !cancelled {
+		var args object
+		if item.Status != "completed" || !validRealtimeID(item.ID) || !validRealtimeID(item.CallID) ||
+			json.Unmarshal([]byte(item.Arguments), &args) != nil || args == nil || len(args) != 0 {
+			return false
+		}
 	}
 	var media realtimeEnvelope
 	if json.Unmarshal(raw, &media) != nil {
@@ -91,8 +94,12 @@ func decodeDeviceClockTerminal(raw []byte, f *providerFact) bool {
 	if err != nil {
 		return false
 	}
-	f.kind, f.item, f.clockCall = factDeviceClock, item.ID, item.CallID
 	f.part, f.text = part, text
+	if cancelled {
+		f.kind, f.cancelled = factTerminal, true
+	} else {
+		f.kind, f.item, f.clockCall = factDeviceClock, item.ID, item.CallID
+	}
 	return true
 }
 

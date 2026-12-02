@@ -62,6 +62,23 @@ func clockTerminal(responseID string) object {
 	}}
 }
 
+func TestDeviceClockCancelledTerminalDoesNotYieldInvocation(t *testing.T) {
+	terminal := clockTerminal("cancelled")
+	response := terminal["response"].(object)
+	response["status"] = "cancelled"
+	call := response["output"].([]object)[0]
+	call["status"] = "in_progress"
+	call["arguments"] = "{"
+	raw, err := json.Marshal(terminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact := providerFact{response: "cancelled"}
+	if !decodeDeviceClockTerminal(raw, &fact) || fact.kind != factTerminal || !fact.cancelled || fact.clockCall != "" {
+		t.Fatalf("cancelled clock call must not execute: %+v", fact)
+	}
+}
+
 func publishClock(p peer, request int, readOnly any) object {
 	p.send(object{"type": capabilityPublish, "request_id": request, "capabilities": []object{
 		{"id": deviceClockCapability, "readOnly": readOnly, "tool": deviceClockTool},
@@ -212,6 +229,13 @@ func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T)
 				parts["output"] = append(preamble, parts["output"].([]object)...)
 				f.provider(terminal)
 				capture.read("output_done")
+				duplicate := clockTerminal("clock-first")
+				duplicateResponse := duplicate["response"].(object)
+				duplicateCall := duplicateResponse["output"].([]object)[0]
+				duplicateCall["id"], duplicateCall["call_id"] = "replacement-item", "replacement-call"
+				duplicateResponse["output"] = append(preamble, duplicateCall)
+				f.provider(duplicate)
+				f.wsBarrier()
 				capture.send(object{"type": "playback", "operation_id": op, "output_id": audio["output_id"],
 					"played_samples": len(pcm) / 2, "state": "complete"})
 			} else {
