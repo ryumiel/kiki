@@ -157,6 +157,28 @@ TypeScript gateway can still use its numeric `tcp://` LAN endpoint on a trusted
 network. Rio selects the conversation mode. Use **Connect / Recover** to create
 a fresh idle attachment, then choose **Start**. Foreground loss retires local
 media. After returning, explicitly reconnect and start a fresh operation.
+
+To restart that host from its checkout, install its locked dependencies with
+`npm --prefix rio ci`. Keep the existing host's data directory and absolute
+`RIO_CODEX_AUTH_PATH`. DCS uses the configured Core endpoints and IPC token.
+Fallon Training also needs the configured [MLX role voice provider](../../rio/README.md#mlx-role-voice-setup).
+Stop the previous host before reusing its address. From the repository root,
+set `RIO_REMOTE_LISTEN` to the host's existing numeric LAN address and port,
+then run the following command with `dcs` or `training` as the mode:
+
+```bash
+RIO_CLOUD_SOURCE=kiki_frontend RIO_PROVIDER=openai RIO_CONVERSATION_MODE=dcs \
+RIO_CLIENT_TRANSPORT=tcp RIO_REMOTE_ALLOW_LAN=1 RIO_REMOTE_LISTEN="${RIO_REMOTE_LISTEN:?set the existing LAN address and port}" \
+npm --prefix rio run dev
+```
+
+Hosts using formatted development logs can use `npm --prefix rio run dev:pretty`.
+For a host previously launched from compiled output, run
+`npm --prefix rio run build` and then `npm --prefix rio start` with its existing
+environment. Keep the same launch method so development and installed data
+paths retain their original meaning. On the iPhone, select the saved numeric
+`tcp://` endpoint, **Connect / Recover**, verify the mode and readiness, and choose **Start**.
+
 [Legacy TCP access and configuration](#access-and-configuration)
 
 ### Passive audio status

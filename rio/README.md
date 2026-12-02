@@ -1,6 +1,6 @@
 # Rio v2 compatibility reference
 
-The TypeScript package has been retired. For current setup and launch, use the [Go service guide](../kiki-rio/README.md). Package commands below describe the historical v2 service. The root `test:legacy-*` commands retain offline compatibility coverage.
+Go v3 is the default service. Existing iPhone DCS and Fallon Training hosts retain the TypeScript package's `dev`, `dev:pretty`, `build` and `start` commands during migration. Follow the [iPhone host restart instructions](../docs/ipc/remote-client.md#legacy-iphone-tcp-compatibility) for those deployments. Other v2 package recipes below are historical. The root `test:legacy-*` commands run compatibility fixtures. See the [Go service guide](../kiki-rio/README.md) for new installations.
 
 Rio owns Kiki conversation policy and maps provider tool proposals to Core-owned execution.
 See [architecture.md](architecture.md) for lifecycle ownership and the provider boundary.
