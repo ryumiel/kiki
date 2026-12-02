@@ -1,0 +1,1111 @@
+package voice
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"maps"
+	"net"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestSavedProgramOriginRetirementAndWriterClaim(t *testing.T) {
+	for _, trial := range []string{"epoch_first", "detach_first", "authority_first", "operation_first", "setting_first", "writer_first", "writer_first_unknown"} {
+		t.Run(trial, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			newPeer := func() *voiceAttachment {
+				conn, remote := net.Pipe()
+				t.Cleanup(func() { conn.Close(); remote.Close() })
+				p := &voiceAttachment{
+					attachment: &attachment{hello: true}, conn: conn, epoch: &deliveryEpoch{},
+					out: make(chan deliveryItem, 4), capabilityNegotiated: true,
+					capabilityProvider:   newConversationID(),
+					capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})},
+				}
+				p.programAuthority.Store(true)
+				return p
+			}
+			origin, provider := newPeer(), newPeer()
+			opCtx, cancelOp := context.WithCancel(ctx)
+			t.Cleanup(cancelOp)
+			op := &voiceOperation{ctx: opCtx, cancel: cancelOp}
+			s := &voiceService{
+				ctx: ctx, events: make(chan any, 4), current: origin,
+				peers:    map[*voiceAttachment]struct{}{origin: {}, provider: {}},
+				retiring: make(map[*voiceAttachment]struct{}),
+			}
+			if trial == "operation_first" {
+				s.operation = op
+			}
+			s.shared.open()
+			publication := &capabilityPublication{peer: provider, revision: newConversationID()}
+			provider.publication = publication
+			definition := object{
+				"id": "test_program", "readOnly": false, "saved_program": object{"success": "started"},
+				"tool": object{"parameters": object{"properties": object{}, "required": []any{}}},
+			}
+			settingsEntered, allowSettings := make(chan struct{}), make(chan struct{})
+			var settingChanged atomic.Bool
+			writeEntered, allowWrite := make(chan struct{}), make(chan struct{})
+			wire := make(chan []byte, 4)
+			provider.conn = &savedProgramWriterConn{Conn: provider.conn, write: func(data []byte) (int, error) {
+				close(writeEntered)
+				select {
+				case <-allowWrite:
+					wire <- slices.Clone(data)
+					return len(data), nil
+				case <-ctx.Done():
+					return 0, ctx.Err()
+				}
+			}}
+			authorization := &capabilityAuthorization{
+				origin: origin, operation: op, epoch: origin.epoch, expires: time.Now().Add(time.Minute),
+				claimWithPolicy: func(claim func() bool) bool {
+					close(settingsEntered)
+					select {
+					case <-allowSettings:
+						return !settingChanged.Load() && claim()
+					case <-ctx.Done():
+						return false
+					}
+				},
+			}
+			var outcomes []string
+			if !s.invokeDeviceCapability(capabilitySelection{publication, definition}, s.shared.id, newConversationID(), object{},
+				func(result, _ string, _ object) { outcomes = append(outcomes, result) }, authorization) {
+				t.Fatal("could not queue the saved-program call")
+			}
+			call := s.capabilityCalls["1"]
+			defer call.timer.Stop()
+			done := make(chan error, 1)
+			close(provider.out)
+			go func() { done <- s.writeDelivery(provider) }()
+			waitForFrontendSignal(t, settingsEntered, "writer did not reach settings read")
+
+			retire := func() {
+				t.Helper()
+				retired := make(chan struct{})
+				go func() {
+					switch trial {
+					case "detach_first":
+						s.detach(origin)
+					case "authority_first":
+						origin.withdrawProgramAuthority()
+					case "operation_first":
+						s.end()
+					default:
+						s.retireEpoch(authorization.epoch)
+					}
+					close(retired)
+				}()
+				waitForFrontendSignal(t, retired, "origin retirement waited for settings or transport IO")
+			}
+
+			want, writes := "rejected", 0
+			switch trial {
+			case "epoch_first", "detach_first", "authority_first", "operation_first":
+				retire()
+				close(allowSettings)
+			case "setting_first":
+				settingChanged.Store(true)
+				close(allowSettings)
+			default:
+				close(allowSettings)
+				waitForFrontendSignal(t, writeEntered, "writer did not claim the queued call")
+				settingChanged.Store(true)
+				retire()
+				want, writes = "executed", 1
+			}
+			close(allowWrite)
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("writer did not stop")
+			}
+			if len(wire) != writes {
+				t.Fatalf("invoke frames = %d, want %d", len(wire), writes)
+			}
+			result := command{data: object{
+				"call_id": call.id, "conversation_id": s.shared.id, "provider_id": provider.capabilityProvider,
+				"publication_id": publication.revision, "result": "executed", "output": object{"status": "started"},
+			}}
+			switch trial {
+			case "epoch_first", "detach_first", "authority_first", "operation_first", "setting_first":
+				select {
+				case event := <-s.events:
+					if event != (capabilityExpired{call.id}) {
+						t.Fatalf("unexpected event: %v", event)
+					}
+					s.retireCapability(call, true)
+				default:
+					t.Fatal("no settlement queued for the skipped write")
+				}
+			case "writer_first":
+				s.receiveCapabilityResult(origin, result)
+				if len(outcomes) != 0 {
+					t.Fatal("origin settled the provider's call")
+				}
+				s.receiveCapabilityResult(provider, result)
+			case "writer_first_unknown":
+				s.retireCapability(call, true)
+				want = "unknown"
+			}
+			s.receiveCapabilityResult(provider, result)
+			if !slices.Equal(outcomes, []string{want}) || len(s.capabilityCalls) != 0 || len(wire) != writes {
+				t.Fatalf("outcomes=%v pending=%d invoke frames=%d", outcomes, len(s.capabilityCalls), len(wire))
+			}
+		})
+	}
+}
+
+type savedProgramWriterConn struct {
+	net.Conn
+	write func([]byte) (int, error)
+}
+
+func (c *savedProgramWriterConn) Write(data []byte) (int, error) { return c.write(data) }
+
+func TestSavedProgramVoiceDecision(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		wire string
+		want savedProgramDecision
+	}{
+		{"Confirm command.", `[{"bytes":[67,111,110,102,105,114,109],"logprob":-0.01},{"bytes":[32,99,111,109,109,97,110,100,46],"logprob":-0.02}]`, savedProgramApprove},
+		{"Cancel command", `[{"bytes":[67,97,110,99,101,108,32,99,111,109,109,97,110,100],"logprob":-0.01}]`, savedProgramDeny},
+		{"Confirm command", `null`, savedProgramUnclear},
+		{"Confirm command", `[{"bytes":[67,111,110,102,105,114,109,32,99,111,109,109,97,110,100],"logprob":-0.5}]`, savedProgramUnclear},
+		{"Confirm command", `[{"bytes":[67,111,110,102,105,114,109,32,99,111,109,109,97,110,100]}]`, savedProgramUnclear},
+		{"Confirm command", `[{"bytes":[67,97,110,99,101,108,32,99,111,109,109,97,110,100],"logprob":-0.01}]`, savedProgramUnclear},
+		{"Confirm command", `[{"bytes":[67,111,110,102,105,114,109],"logprob":-0.01}]`, savedProgramUnclear},
+		{"Confirm command?", `[{"bytes":[67,111,110,102,105,114,109,32,99,111,109,109,97,110,100,63],"logprob":-0.01}]`, savedProgramUnclear},
+		{"Confirm or cancel?", `[{"bytes":[67,111,110,102,105,114,109,32,111,114,32,99,97,110,99,101,108,63],"logprob":-0.01}]`, savedProgramUnclear},
+	} {
+		t.Run(tc.text+"/"+tc.wire, func(t *testing.T) {
+			var tokens []savedProgramASRToken
+			if err := json.Unmarshal([]byte(tc.wire), &tokens); err != nil {
+				t.Fatal(err)
+			}
+			if got := classifySavedProgramReply(tc.text, reliableSavedProgramTranscript(tc.text, tokens)); got != tc.want {
+				t.Fatalf("decision = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSavedProgramASROnlyUsesCompleteCoverageForItsItem(t *testing.T) {
+	raw := func(text string, score float64) []byte {
+		wire, err := json.Marshal(savedProgramFinal("ignored", text, score))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wire
+	}
+	const final = `{"type":"conversation.item.input_audio_transcription.completed","transcript":"Confirm command"}`
+	asr := make(savedProgramASR)
+	asr.add("old-item", "Confirm", raw("Confirm", -0.01))
+	asr.add("new-item", " command", raw(" command", -0.01))
+	if asr.finish("new-item", "Confirm command", []byte(final)) {
+		t.Fatal("accepted scores from different items")
+	}
+	asr.add("current", "Confirm", raw("Confirm", -0.01))
+	asr.add("current", " command", raw(" command", -0.02))
+	if !asr.finish("current", "Confirm command", []byte(final)) ||
+		asr.finish("current", "Confirm command", []byte(final)) {
+		t.Fatal("delta evidence did not cover the final once")
+	}
+}
+
+func TestSavedProgramClarificationDoesNotTreatApprovalAsAStringValue(t *testing.T) {
+	if matchesClarifiedInput("Yes", "title", "Yes") || matchesClarifiedInput("Yes?", "enabled", true) {
+		t.Fatal("accepted an approval or question as a field value")
+	}
+	if !matchesClarifiedInput("Title is Yes", "title", "Yes") || !matchesClarifiedInput("Yes", "enabled", true) {
+		t.Fatal("rejected an explicit field value")
+	}
+	for _, control := range []string{"Cancel", "Stop", "Abort", "Never mind"} {
+		if matchesClarifiedInput(control, "title", control) {
+			t.Fatalf("accepted cancellation as a field value: %q", control)
+		}
+	}
+	if !matchesClarifiedInput("Title is Cancel", "title", "Cancel") || !matchesClarifiedInput("Title is Abort", "title", "Abort") {
+		t.Fatal("rejected an explicitly named cancellation word used as a field value")
+	}
+}
+
+func TestSavedProgramDeviceChoicesKeepsCompatibleCandidates(t *testing.T) {
+	choices := make([]capabilitySelection, 0, 3)
+	for _, device := range []string{"Knight", "Night", "Nite"} {
+		kind := "string"
+		if device == "Nite" {
+			kind = "integer"
+		}
+		definition := object{
+			"id": "flight_log", "saved_program": object{"device": device},
+			"tool": dcsTool("flight_log", "Save a title.", object{"title": object{"type": kind}}),
+		}
+		definition["tool"].(object)["parameters"].(object)["required"] = []any{}
+		choices = append(choices, capabilitySelection{&capabilityPublication{}, definition})
+	}
+	proposal := &savedProgramProposal{command: "flight_log", device: "Knight", inputs: object{"title": "Practice"}}
+	devices := savedProgramDeviceChoices(`Run flight log on Knight with title "Practice"`, proposal, choices)
+	if len(devices) != 2 || devices[0].publication != choices[0].publication || devices[1].publication != choices[1].publication {
+		t.Fatalf("expected both compatible provider choices, got %+v", devices)
+	}
+}
+
+func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
+	for _, trial := range []string{
+		"approve_after_unclear", "deny", "confirmation_disabled", "inherited_off", "lost_result",
+		"registration_changed", "registration_rejects_inputs", "registration_adds_competitor", "direct_input_mismatch", "direct_weak_asr", "direct_missing_asr",
+		"direct_command_prefix", "direct_competing_command_period", "direct_unquoted_condition", "direct_single_word", "direct_no_inputs",
+		"readback_case_changed", "readback_spaces_changed", "readback_command_collision", "readback_input_collision",
+		"readback_target_collision",
+		"registration_during_nomination", "invalid_registration_during_nomination",
+		"optional_prefix_conflict", "competitor_withdrawn_during_nomination", "readback_homophone",
+		"clarify_input", "clarify_input_extra", "clarify_input_republished", "clarify_input_unrelated", "clarify_input_wrong_item", "clarify_input_multiple",
+		"clarify_command_homophone", "clarify_device", "clarify_device_competitor_withdrawn",
+		"clarify_device_competing_command", "cross_provider_homophones_direct", "cross_provider_homophones_readback",
+		"clarify_input_cancellation", "clarify_input_abort", "clarify_input_ungrounded", "clarify_input_numeric", "cross_provider_one_won", "unrelated_registration_readback",
+		"clarify_input_same_provider_homophones", "clarify_replacement_forced_approval",
+		"clarify_named_device_competing_command", "clarify_device_with_unresolved_value", "clarify_input_decimal",
+		"clarify_device_mixed_types", "clarify_prefix_with_unresolved_value",
+	} {
+		t.Run(trial, func(t *testing.T) {
+			f := newRealtimeFixture(t, func(ln net.Listener) net.Listener {
+				return savedProgramSettingsListener{&capabilityFixtureListener{Listener: ln}, trial != "inherited_off" && trial != "deny"}
+			})
+			requester, initial := savedProgramPeer(t, f.ln, true)
+			executor, _ := savedProgramPeer(t, f.ln, true)
+			legacy, _ := savedProgramPeer(t, f.ln, false)
+			policy := "always"
+			switch trial {
+			case "confirmation_disabled", "direct_input_mismatch", "direct_weak_asr", "direct_missing_asr",
+				"clarify_input", "clarify_input_extra", "clarify_input_republished", "clarify_input_unrelated", "clarify_input_wrong_item", "clarify_input_multiple",
+				"clarify_command_homophone", "clarify_device", "clarify_device_competitor_withdrawn",
+				"clarify_device_competing_command", "cross_provider_homophones_direct", "clarify_input_cancellation", "clarify_input_abort", "clarify_input_ungrounded", "clarify_input_numeric", "cross_provider_one_won", "clarify_input_same_provider_homophones",
+				"clarify_named_device_competing_command", "clarify_device_with_unresolved_value", "clarify_input_decimal",
+				"clarify_device_mixed_types", "clarify_prefix_with_unresolved_value",
+				"direct_command_prefix", "direct_competing_command_period", "direct_unquoted_condition", "direct_single_word", "direct_no_inputs",
+				"optional_prefix_conflict", "competitor_withdrawn_during_nomination":
+				policy = "never"
+			case "approve_after_unclear", "inherited_off":
+				policy = "inherit"
+			}
+			publication := object{"type": capabilityPublish, "request_id": 2, "capabilities": []object{{
+				"id": "flight_log", "readOnly": false,
+				"saved_program": object{"device": "Office PC", "confirmation": policy, "success": "completed", "feedback": "quiet"},
+				"tool":          dcsTool("flight_log", "Write a flight label.", object{"title": object{"type": "string"}}),
+			}}}
+			descriptor := publication["capabilities"].([]object)[0]
+			proposedCommand := "flight_log"
+			var competitor *peer
+			if strings.HasPrefix(trial, "clarify_input") {
+				properties := object{
+					"title": object{"type": "string"}, "category": object{"type": "string"},
+				}
+				required := []string{"title", "category"}
+				if trial == "clarify_input_multiple" {
+					properties["callsign"] = object{"type": "string"}
+					required = append(required, "callsign")
+				}
+				if trial == "clarify_input_numeric" {
+					properties["title"] = object{"type": "integer"}
+				}
+				if trial == "clarify_input_decimal" {
+					properties["title"] = object{"type": "number"}
+				}
+				descriptor["tool"] = dcsTool("flight_log", "Write a flight label.", properties, required...)
+			}
+			switch trial {
+			case "clarify_input_same_provider_homophones":
+				publication["capabilities"] = append(publication["capabilities"].([]object), object{
+					"id": "flite_log", "readOnly": false, "saved_program": descriptor["saved_program"],
+					"tool": dcsTool("flite_log", "Save a different label.", object{"category": object{"type": "string"}, "title": object{"type": "string"}}, "category", "title"),
+				})
+			case "clarify_replacement_forced_approval":
+				publication["capabilities"] = append(publication["capabilities"].([]object), object{
+					"id": "archive_flight", "readOnly": false,
+					"saved_program": object{"device": "Office PC", "confirmation": "never", "success": "completed", "feedback": "quiet"},
+					"tool":          dcsTool("archive_flight", "Archive a flight.", object{"title": object{"type": "string"}}),
+				})
+			case "direct_competing_command_period", "readback_command_collision", "readback_target_collision", "optional_prefix_conflict", "clarify_named_device_competing_command", "clarify_prefix_with_unresolved_value", "readback_homophone", "clarify_command_homophone":
+				competingID, competingDevice := "flight-log", "Office PC"
+				switch trial {
+				case "direct_competing_command_period":
+					competingID = "flight_log_on_office_pc"
+				case "optional_prefix_conflict", "clarify_named_device_competing_command", "clarify_prefix_with_unresolved_value":
+					competingID = "the_command_flight_log"
+				case "readback_homophone", "clarify_command_homophone":
+					competingID = "flight_lawg"
+				case "readback_target_collision":
+					competingID, competingDevice = "flight_log_on_office", "PC"
+					descriptor["saved_program"].(object)["device"] = "Office on PC"
+				}
+				inputs := object{}
+				if trial == "clarify_command_homophone" || trial == "clarify_named_device_competing_command" || trial == "clarify_prefix_with_unresolved_value" {
+					inputs["title"] = object{"type": "string"}
+				}
+				publication["capabilities"] = append(publication["capabilities"].([]object), object{
+					"id": competingID, "readOnly": false,
+					"saved_program": object{"device": competingDevice, "confirmation": policy, "success": "completed", "feedback": "quiet"},
+					"tool":          dcsTool(competingID, "Alternate flight label.", inputs),
+				})
+			case "competitor_withdrawn_during_nomination", "clarify_device", "clarify_device_competitor_withdrawn", "clarify_device_competing_command",
+				"cross_provider_homophones_direct", "cross_provider_homophones_readback", "cross_provider_one_won", "unrelated_registration_readback", "clarify_device_with_unresolved_value", "clarify_device_mixed_types":
+				id, device := "the_command_flight_log", "Office PC"
+				switch trial {
+				case "clarify_device":
+					id, device = "flight_log", "Hangar PC"
+				case "clarify_device_competitor_withdrawn":
+					id, device = "flight_log", "Office-PC"
+				case "clarify_device_competing_command":
+					id, device = "flight_log", "Hangar PC"
+					prefix := "the_command_flight_log"
+					publication["capabilities"] = append(publication["capabilities"].([]object), object{
+						"id": prefix, "readOnly": false, "saved_program": descriptor["saved_program"],
+						"tool": dcsTool(prefix, "Run a different command.", object{"title": object{"type": "string"}}),
+					})
+				case "cross_provider_homophones_direct", "cross_provider_homophones_readback":
+					id, device = "right_log", "Night"
+					proposedCommand = "write_log"
+					descriptor["id"] = proposedCommand
+					descriptor["saved_program"].(object)["device"] = "Knight"
+					descriptor["tool"] = dcsTool(proposedCommand, "Write a flight label.", object{"title": object{"type": "string"}})
+				case "cross_provider_one_won":
+					id, device, proposedCommand = "won_log", "Night", "one_log"
+					descriptor["id"] = proposedCommand
+					descriptor["saved_program"].(object)["device"] = "Knight"
+					descriptor["tool"] = dcsTool(proposedCommand, "Write a flight label.", object{"title": object{"type": "string"}})
+				case "unrelated_registration_readback":
+					id, device = "check_clock", "Hangar"
+					proposedCommand = "prepare_mission_training_flight_debrief_summary_and_export"
+					descriptor["id"] = proposedCommand
+					descriptor["tool"] = dcsTool(proposedCommand, "Prepare flight debrief.", object{})
+				case "clarify_device_with_unresolved_value", "clarify_device_mixed_types":
+					id, device = "flight_log", "Night"
+					descriptor["saved_program"].(object)["device"] = "Knight"
+				}
+				alternative := object{
+					"id": id, "readOnly": false,
+					"saved_program": object{"device": device, "confirmation": policy, "success": "completed", "feedback": "quiet"},
+					"tool":          dcsTool(id, "Write another flight label.", object{"title": object{"type": "string"}}),
+				}
+				if trial == "clarify_device_mixed_types" {
+					alternative["tool"] = dcsTool(id, "Write another flight label.", object{"title": object{"type": "integer"}})
+				}
+				executor2, _ := savedProgramPeer(t, f.ln, true)
+				t.Cleanup(func() { executor2.c.Close() })
+				executor2.send(object{"type": capabilityPublish, "request_id": 2, "capabilities": []object{alternative}})
+				if executor2.read("capability_publish_reply")["result"] != "ok" {
+					t.Fatal("failed to publish competing command")
+				}
+				requester.read("capability_availability")
+				executor.read("capability_availability")
+				legacy.read("capability_availability")
+				competitor = &executor2
+			case "readback_input_collision":
+				descriptor["tool"] = dcsTool("flight_log", "Write a flight label.", object{
+					"flight_title": object{"type": "string"},
+					"flight-title": object{"type": "string"},
+				})
+			}
+			executor.send(publication)
+			registered := executor.read("capability_publish_reply")
+			if registered["result"] != "ok" {
+				t.Fatal(registered)
+			}
+			if got := legacy.read("capability_availability"); len(got["providers"].([]any)) != 0 {
+				t.Fatalf("legacy peer saw program: %v", got)
+			}
+			requester.read("capability_availability")
+			executor.read("capability_availability")
+			if competitor != nil {
+				competitor.read("capability_availability")
+				competitor.read("capability_availability")
+			}
+			requester.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+			requester.reply(2)
+			requester.status(nil, false, false)
+			requester.send(object{"type": "start", "request_id": 3})
+			op := requester.reply(3)["operation_id"]
+			requester.status(op, false, false)
+			expectSharedEvent(requester, "conversation_event", initial, "1", "state")
+			f.watch(f.peers)
+
+			republish := func(numericTitle bool) object {
+				t.Helper()
+				publication["request_id"] = 3
+				descriptor["saved_program"].(object)["confirmation"] = "never"
+				if numericTitle {
+					descriptor["tool"] = dcsTool("flight_log", "Write a numeric flight label.", object{"title": object{"type": "integer"}})
+				}
+				if trial == "registration_adds_competitor" {
+					id := "the_command_flight_log"
+					publication["capabilities"] = append(publication["capabilities"].([]object), object{
+						"id": id, "readOnly": false, "saved_program": descriptor["saved_program"],
+						"tool": dcsTool(id, "Alternate flight label.", object{}),
+					})
+				}
+				executor.send(publication)
+				next := expectSavedProgramFrame(t, executor, "capability_publish_reply", "")
+				if next["result"] != "ok" || next["publication_id"] == registered["publication_id"] {
+					t.Fatal(next)
+				}
+				requester.read("capability_availability")
+				return next
+			}
+
+			proposedInputs := object{"title": "Test Flight"}
+			proposedDevice := "Office PC"
+			speech := `Run flight log on Office PC with title "Test Flight"`
+			score := -0.02
+			switch trial {
+			case "direct_input_mismatch":
+				proposedInputs["title"] = "Other Flight"
+			case "direct_weak_asr":
+				score = -1
+			case "direct_command_prefix":
+				proposedDevice = ""
+				speech = `Run flight log archive with title "Test Flight"`
+			case "direct_competing_command_period", "direct_no_inputs":
+				speech = "Run flight log on Office PC."
+				proposedInputs = object{}
+			case "direct_unquoted_condition":
+				proposedInputs["title"] = "Test Flight if I say go"
+				speech = "Run flight log on Office PC with title Test Flight if I say go"
+			case "direct_single_word":
+				proposedInputs["title"] = "Training"
+				speech = "Run flight log on Office PC with title Training"
+			case "readback_input_collision":
+				proposedInputs = object{"flight_title": "Test Flight"}
+				speech = `Run flight log on Office PC with flight title "Test Flight"`
+			case "readback_target_collision":
+				proposedDevice = "Office on PC"
+				speech = `Run flight log on Office on PC with title "Test Flight"`
+			case "optional_prefix_conflict", "competitor_withdrawn_during_nomination", "registration_adds_competitor", "clarify_named_device_competing_command":
+				speech = `Run the command flight log on Office PC with title "Test Flight"`
+			case "registration_during_nomination":
+				proposedInputs["title"] = "Test, Flight"
+				speech = `Run flight log on Office PC with title "Test, Flight"`
+			case "clarify_device":
+				proposedDevice = ""
+				speech = `Run flight log with title "Test Flight"`
+			case "clarify_device_competing_command":
+				proposedDevice = ""
+				speech = `Run the command flight log with title "Test Flight"`
+			case "cross_provider_homophones_direct", "cross_provider_homophones_readback":
+				proposedDevice = "Knight"
+				speech = `Run write log on Knight with title "Test Flight"`
+			case "cross_provider_one_won":
+				proposedDevice = "Knight"
+				speech = `Run one log on Knight with title "Test Flight"`
+			case "clarify_device_with_unresolved_value":
+				proposedInputs["title"] = "Officer Briefing"
+				proposedDevice = "Knight"
+				speech = "Run flight log on Knight with title Officer Briefing"
+			case "clarify_device_mixed_types":
+				proposedInputs["title"], proposedDevice = "123", "Knight"
+				speech = "Run flight log on Knight with title 123"
+			case "clarify_prefix_with_unresolved_value":
+				proposedInputs["title"] = "Officer Briefing"
+				speech = "Run the command flight log on Office PC with title Officer Briefing"
+			case "unrelated_registration_readback":
+				proposedInputs = object{}
+				speech = "Run " + spokenProgramName(proposedCommand) + " on Office PC"
+			}
+			if strings.HasPrefix(trial, "clarify_input") {
+				proposedInputs = object{"category": "Practice"}
+				speech = `Run flight log on Office PC with category Practice`
+			}
+			if trial == "clarify_input_ungrounded" || trial == "clarify_input_same_provider_homophones" {
+				proposedInputs["title"] = "Officer Briefing"
+				speech = `Run flight log on Office PC with category "Practice", title Officer Briefing`
+			}
+			if trial == "clarify_input_numeric" {
+				proposedInputs["title"] = float64(1000)
+				speech = `Run flight log on Office PC with category "Practice", title one thousand`
+			}
+			if trial == "clarify_input_decimal" {
+				proposedInputs["title"] = float64(1.5)
+				speech = `Run flight log on Office PC with category "Practice", title one point five`
+			}
+			arguments, err := json.Marshal(object{"command": proposedCommand, "device": proposedDevice, "inputs": proposedInputs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pcm := testPCM(12, 9)
+			sendTurn(requester, op, 4, 1, pcm)
+			f.commit(pcm)
+			f.provider(f.committed("program-request"))
+			proposalResponse := f.wsCommand("response.create")["response"].(object)
+			requester.reply(5)
+			if trial == "competitor_withdrawn_during_nomination" || trial == "clarify_device_competitor_withdrawn" {
+				competitor.send(object{"type": capabilityPublish, "request_id": 3, "capabilities": []object{}})
+				if expectSavedProgramFrame(t, *competitor, "capability_publish_reply", "")["result"] != "ok" {
+					t.Fatal("failed to withdraw competing command")
+				}
+				requester.read("capability_availability")
+			}
+			if trial == "registration_during_nomination" || trial == "invalid_registration_during_nomination" {
+				registered = republish(trial == "invalid_registration_during_nomination")
+			}
+			f.provider(responseCreated("program-proposal", proposalResponse["metadata"].(object)["turn"].(string)))
+			f.provider(object{"type": "response.done", "response": object{
+				"id": "program-proposal", "status": "completed", "output": []object{
+					{"type": "function_call", "status": "completed", "id": "program-tool-item", "call_id": "program-tool-call",
+						"name": savedProgramToolName, "arguments": string(arguments)},
+				},
+			}})
+			final := savedProgramFinal("program-request", speech, score)
+			if trial == "direct_missing_asr" {
+				delete(final, "logprobs")
+			}
+			f.provider(final)
+			expectSharedEvent(requester, "conversation_event", initial, "2", "transcript")
+			if receipt := f.wsCommand("conversation.item.create")["item"].(object); receipt["call_id"] != "program-tool-call" {
+				t.Fatal(receipt)
+			}
+
+			readBackText := `Command: flight log. Device: Office PC. Input name: title. Value: "Test Flight", exact spelling: uppercase T, lowercase e, lowercase s, lowercase t, space, uppercase F, lowercase l, lowercase i, lowercase g, lowercase h, lowercase t, end spelling. Should I run it? Say confirm command or cancel command.`
+			if trial == "registration_during_nomination" {
+				readBackText = strings.Replace(readBackText, `"Test Flight"`, `"Test, Flight"`, 1)
+				readBackText = strings.Replace(readBackText, "lowercase t, space, uppercase F", "lowercase t, Unicode code point 002C, space, uppercase F", 1)
+			}
+			if trial == "readback_homophone" {
+				readBackText = strings.Replace(readBackText, "Command: flight log.", "Command: flight log, spelled lowercase f, lowercase l, lowercase i, lowercase g, lowercase h, lowercase t, Unicode code point 005F, lowercase l, lowercase o, lowercase g.", 1)
+			}
+			readBack := func(responseID, spoken string) {
+				t.Helper()
+				next := f.wsCommand("response.create")["response"].(object)
+				expected := readBackText
+				if responseID == "original-confirmation" {
+					// Let the prior source reach the replacement decision even if it spells the unrelated original command.
+					prior := strings.Replace(expected, "Command: flight log.", "Command: "+spelledSavedProgramLabel("flight_log")+".", 1)
+					if encoded, _ := json.Marshal(prior); strings.Contains(next["instructions"].(string), string(encoded)) {
+						expected, spoken = prior, prior
+					}
+				}
+				encoded, err := json.Marshal(expected)
+				if err != nil || next["conversation"] != "none" || next["tool_choice"] != "none" ||
+					!strings.Contains(next["instructions"].(string), string(encoded)) {
+					t.Fatal(next)
+				}
+				f.provider(responseCreated(responseID, next["metadata"].(object)["turn"].(string)))
+				f.provider(responsePCM(responseID, pcm))
+				requester.status(op, false, true)
+				audio := requester.read("output_audio")
+				f.provider(responsePartDone(responseID))
+				terminal := responseTerminal(responseID)
+				message := terminal["response"].(object)["output"].([]object)[0]
+				message["content"].([]object)[0]["transcript"] = spoken
+				f.provider(terminal)
+				requester.read("output_done")
+				requester.send(object{"type": "playback", "operation_id": op, "output_id": audio["output_id"], "played_samples": len(pcm) / 2, "state": "complete"})
+				requester.status(op, false, false)
+			}
+			answer := func(request, utterance int, item, phrase string, score float64, early bool) {
+				t.Helper()
+				sendTurn(requester, op, request, utterance, pcm)
+				f.commit(pcm)
+				if early {
+					f.provider(savedProgramFinal(item, phrase, score))
+				}
+				f.provider(f.committed(item))
+				requester.reply(request + 1)
+				if !early {
+					f.provider(savedProgramFinal(item, phrase, score))
+				}
+			}
+			expectRejection := func(reason string) {
+				t.Helper()
+				record := expectSavedProgramFrame(t, executor, "conversation_event", "outcome")["event"].(object)["record"].(object)
+				if record["result"] != "rejected" || record["reason"] != "saved_program_"+reason {
+					t.Fatal(record)
+				}
+				executor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, executor, "heartbeat", "")
+			}
+			switch trial {
+			case "clarify_input_same_provider_homophones":
+				readBackText = "Which saved command should I run? You can spell the part of the name that differs."
+				readBack("same-provider-conflict", readBackText)
+				answer(6, 2, "which-flight-log", "flight log", -0.01, false)
+				choice := f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-ambiguous-label", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("ambiguous-label", savedProgramToolName, `{"command":"flight_log","inputs":{}}`))
+				readBack("still-ambiguous", readBackText)
+				executor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, executor, "heartbeat", "")
+				return
+			case "clarify_replacement_forced_approval":
+				readBack("original-confirmation", readBackText)
+				answer(6, 2, "replacement-request", "Run archive flight on Office PC with title Officer Briefing", -0.01, false)
+				choice := f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-replacement-nomination", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("replacement-nomination", savedProgramToolName, `{"command":"archive_flight","device":"Office PC","inputs":{"title":"Officer Briefing"}}`))
+				expectSharedEvent(requester, "conversation_event", initial, "3", "transcript")
+				f.wsCommand("conversation.item.create")
+				readBackText = "What value should I use for title?"
+				readBack("replacement-field-question", readBackText)
+				answer(8, 3, "replacement-title", "Training", -0.01, false)
+				choice = f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-replacement-value", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("replacement-value", savedProgramToolName, `{"command":"archive_flight","inputs":{"title":"Training"}}`))
+				readBackText = `Command: archive flight. Device: Office PC. Input name: title. Value: "Training", exact spelling: ` + spellSavedProgramString("Training") + ", end spelling. Should I run it? Say confirm command or cancel command."
+				readBack("replacement-fresh-confirmation", readBackText)
+				executor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, executor, "heartbeat", "")
+				answer(10, 4, "replacement-approval", "Confirm command", -0.01, false)
+				proposedCommand, proposedInputs = "archive_flight", object{"title": "Training"}
+			case "cross_provider_homophones_direct", "cross_provider_one_won":
+				expectRejection("ambiguous_command")
+				return
+			case "clarify_device_competing_command", "clarify_named_device_competing_command", "clarify_prefix_with_unresolved_value":
+				readBackText = "Which saved command should I run? You can spell the part of the name that differs."
+				readBack("which-command-after-ambiguous-target", readBackText)
+				answer(6, 2, "only-device", "Office PC", -0.01, false)
+				choice := f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-wrong-scope", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("wrong-scope", savedProgramToolName, `{"command":"flight_log","device":"Office PC","inputs":{}}`))
+				readBack("still-needs-the-command", readBackText)
+				executor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, executor, "heartbeat", "")
+				answer(8, 3, "scope-command", "the command flight log", -0.01, false)
+				choice = f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-command-scope", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("command-scope", savedProgramToolName, `{"command":"the_command_flight_log","inputs":{}}`))
+				proposedCommand = "the_command_flight_log"
+				if trial == "clarify_prefix_with_unresolved_value" {
+					readBackText = "What value should I use for title?"
+					readBack("prefix-value-question", readBackText)
+					executor.send(object{"type": "heartbeat"})
+					expectSavedProgramFrame(t, executor, "heartbeat", "")
+					answer(10, 4, "prefix-title-answer", "Training", -0.01, false)
+					choice = f.wsCommand("response.create")["response"].(object)
+					f.provider(responseCreated("first-prefix-title", choice["metadata"].(object)["turn"].(string)))
+					f.provider(dcsToolTerminal("prefix-title", savedProgramToolName, `{"command":"the_command_flight_log","inputs":{"title":"Training"}}`))
+					proposedInputs["title"] = "Training"
+				}
+			case "clarify_device_with_unresolved_value", "clarify_device_mixed_types":
+				readBackText = "Which device should run flight log? You can spell the part of the name that differs."
+				readBack("unresolved-device", readBackText)
+				executor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, executor, "heartbeat", "")
+				answer(6, 2, "device-letter-answer", "spelled K N I G H T", -0.01, false)
+				choice := f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-target-with-field", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("target-with-field", savedProgramToolName, `{"command":"flight_log","device":"Knight","inputs":{}}`))
+				if trial == "clarify_device_mixed_types" {
+					break
+				}
+				readBackText = "What value should I use for title?"
+				readBack("unresolved-title", readBackText)
+				executor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, executor, "heartbeat", "")
+				answer(8, 3, "target-title-answer", "Training", -0.01, false)
+				choice = f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-typed-value-for-target", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("typed-value-for-target", savedProgramToolName, `{"command":"flight_log","inputs":{"title":"Training"}}`))
+				proposedInputs["title"] = "Training"
+			case "unrelated_registration_readback":
+				readBackText = "Command: " + spokenProgramName(proposedCommand) + ". Device: Office PC. No inputs. Should I run it? Say confirm command or cancel command."
+				readBack("long-command-unchanged", readBackText)
+				answer(6, 2, "long-command-confirm", "Confirm command", -0.01, false)
+			case "cross_provider_homophones_readback":
+				readBackText = strings.Replace(readBackText, "Command: flight log.", "Command: "+spelledSavedProgramLabel("write_log")+".", 1)
+				readBackText = strings.Replace(readBackText, "Device: Office PC.", "Device: "+spelledSavedProgramLabel("Knight")+".", 1)
+				readBack("distinct-cross-provider-identity", readBackText)
+				answer(6, 2, "cross-provider-confirm", "Confirm command", -0.01, false)
+			case "clarify_input_cancellation", "clarify_input_abort":
+				readBackText = "What value should I use for title?"
+				readBack("missing-title-before-cancellation", readBackText)
+				control := "Cancel"
+				if trial == "clarify_input_abort" {
+					control = "Abort"
+				}
+				answer(6, 2, "cancel-clarification", control, -0.01, false)
+				feedback := f.wsCommand("response.create")["response"].(object)
+				if feedback["tool_choice"] == "auto" && trial == "clarify_input_abort" {
+					f.provider(responseCreated("first-abort-as-value", feedback["metadata"].(object)["turn"].(string)))
+					f.provider(dcsToolTerminal("abort-as-value", savedProgramToolName, `{"command":"flight_log","inputs":{"title":"Abort"}}`))
+				}
+				expectRejection("cancelled_by_pilot")
+				if feedback["tool_choice"] != "none" || !strings.Contains(feedback["instructions"].(string), "was cancelled") {
+					t.Fatal(feedback)
+				}
+				return
+			case "clarify_device_competitor_withdrawn":
+				expectRejection("definition_changed")
+				return
+			case "clarify_device":
+				readBackText = "Which device should run flight log?"
+				readBack("missing-device-question", readBackText)
+				answer(6, 2, "name-only", "Office PC", -0.01, true)
+				choice := f.wsCommand("response.create")["response"].(object)
+				if choice["conversation"] != "none" || !strings.Contains(choice["instructions"].(string), "Office PC") {
+					t.Fatal(choice)
+				}
+				f.provider(responseCreated("first-device-name", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("device-name", savedProgramToolName, `{"command":"flight_log","device":"Office PC","inputs":{}}`))
+				competitor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, *competitor, "heartbeat", "")
+			case "clarify_command_homophone":
+				readBackText = "Which saved command should I run? You can spell the part of the name that differs."
+				readBack("which-command-question", readBackText)
+				for i, phrase := range []string{"flight log", "spelled L O G"} {
+					id := []string{"still-homophonic", "spelled-answer"}[i]
+					answer(6+2*i, 2+i, id, phrase, -0.01, false)
+					choice := f.wsCommand("response.create")["response"].(object)
+					if choice["conversation"] != "none" || !strings.Contains(choice["instructions"].(string), phrase) {
+						t.Fatal(choice)
+					}
+					f.provider(responseCreated("first-"+id, choice["metadata"].(object)["turn"].(string)))
+					f.provider(dcsToolTerminal(id, savedProgramToolName, `{"command":"flight_log","inputs":{}}`))
+					if i == 0 {
+						readBack("repeat-which-command", readBackText)
+						executor.send(object{"type": "heartbeat"})
+						expectSavedProgramFrame(t, executor, "heartbeat", "")
+					}
+				}
+			case "clarify_input", "clarify_input_extra", "clarify_input_republished", "clarify_input_unrelated", "clarify_input_wrong_item", "clarify_input_multiple", "clarify_input_ungrounded", "clarify_input_numeric", "clarify_input_decimal":
+				readBackText = "What value should I use for title?"
+				readBack("missing-title-question", readBackText)
+				executor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, executor, "heartbeat", "")
+				phrase := "Training"
+				if trial == "clarify_input_unrelated" {
+					phrase = "What time is it?"
+				}
+				if trial == "clarify_input_numeric" {
+					phrase = "one thousand"
+				}
+				if trial == "clarify_input_decimal" {
+					phrase = "one point five"
+				}
+				if trial == "clarify_input_wrong_item" {
+					sendTurn(requester, op, 6, 2, pcm)
+					f.commit(pcm)
+					f.provider(savedProgramFinal("different-item", "Unrelated", -0.01))
+					f.provider(f.committed("title-answer"))
+					requester.reply(7)
+					f.provider(savedProgramFinal("title-answer", phrase, -0.01))
+				} else if trial == "clarify_input_decimal" {
+					answer(6, 2, "split-decimal", "one. Point five.", -0.01, false)
+					choice := f.wsCommand("response.create")["response"].(object)
+					f.provider(responseCreated("first-split-number", choice["metadata"].(object)["turn"].(string)))
+					f.provider(dcsToolTerminal("split-number", savedProgramToolName, `{"command":"flight_log","inputs":{"title":1.5}}`))
+					readBack("decimal-boundary-reask", readBackText)
+					executor.send(object{"type": "heartbeat"})
+					expectSavedProgramFrame(t, executor, "heartbeat", "")
+					answer(8, 3, "title-answer", phrase, -0.01, false)
+				} else {
+					answer(6, 2, "title-answer", phrase, -0.01, false)
+				}
+				choice := f.wsCommand("response.create")["response"].(object)
+				if choice["conversation"] != "none" || !strings.Contains(choice["instructions"].(string), `input "title"`) ||
+					!strings.Contains(choice["instructions"].(string), phrase) {
+					t.Fatal(choice)
+				}
+				if trial == "clarify_input_republished" {
+					republish(false)
+				}
+				f.provider(responseCreated("first-structured-title", choice["metadata"].(object)["turn"].(string)))
+				structured := `{"command":"flight_log","inputs":{"title":"Training"}}`
+				if trial == "clarify_input_extra" {
+					structured = `{"command":"flight_log","inputs":{"title":"Training","category":"Other"}}`
+				}
+				if trial == "clarify_input_numeric" {
+					structured = `{"command":"flight_log","inputs":{"title":1000}}`
+				}
+				if trial == "clarify_input_decimal" {
+					structured = `{"command":"flight_log","inputs":{"title":1.5}}`
+				}
+				f.provider(dcsToolTerminal("structured-title", savedProgramToolName, structured))
+				if trial == "clarify_input_republished" {
+					expectRejection("definition_changed")
+					return
+				}
+				if trial == "clarify_input_extra" || trial == "clarify_input_unrelated" {
+					readBack("ask-for-title-again", readBackText)
+					executor.send(object{"type": "heartbeat"})
+					expectSavedProgramFrame(t, executor, "heartbeat", "")
+					return
+				}
+				if trial != "clarify_input_numeric" && trial != "clarify_input_decimal" {
+					proposedInputs["title"] = "Training"
+				}
+				if trial == "clarify_input_multiple" {
+					readBackText = "What value should I use for callsign?"
+					readBack("missing-callsign-question", readBackText)
+					executor.send(object{"type": "heartbeat"})
+					expectSavedProgramFrame(t, executor, "heartbeat", "")
+					answer(8, 3, "callsign-answer", "Jester", -0.01, true)
+					choice := f.wsCommand("response.create")["response"].(object)
+					if !strings.Contains(choice["instructions"].(string), `input "callsign"`) {
+						t.Fatal(choice)
+					}
+					f.provider(responseCreated("first-structured-callsign", choice["metadata"].(object)["turn"].(string)))
+					f.provider(dcsToolTerminal("structured-callsign", savedProgramToolName, `{"command":"flight_log","inputs":{"callsign":"Jester"}}`))
+					proposedInputs["callsign"] = "Jester"
+				}
+			case "approve_after_unclear":
+				readBack("initial-readback", readBackText)
+				answer(6, 2, "weak-reply", "Confirm command", -1, true)
+				readBack("weak-readback", readBackText)
+				answer(8, 3, "question-reply", "Confirm command?", -0.01, false)
+				readBack("question-readback", readBackText)
+				answer(10, 4, "strong-reply", "Confirm command", -0.01, false)
+			case "lost_result":
+				readBack("initial-readback", readBackText)
+				answer(6, 2, "strong-reply", "Confirm command", -0.01, true)
+			case "deny":
+				readBack("initial-readback", readBackText)
+				answer(6, 2, "negative-reply", "Cancel command", -0.01, false)
+				record := expectSavedProgramFrame(t, executor, "conversation_event", "outcome")["event"].(object)["record"].(object)
+				if record["result"] != "rejected" || record["reason"] != "saved_program_cancelled_by_pilot" {
+					t.Fatal(record)
+				}
+				return
+			case "registration_changed", "registration_rejects_inputs", "registration_adds_competitor":
+				readBack("initial-readback", readBackText)
+				sendTurn(requester, op, 6, 2, pcm)
+				f.commit(pcm)
+				f.provider(f.committed("stale-reply"))
+				requester.reply(7)
+				next := republish(trial == "registration_rejects_inputs")
+				f.provider(savedProgramFinal("stale-reply", "Confirm command", -0.01))
+				if trial == "registration_changed" {
+					registered = next
+					readBack("new-registration-readback", readBackText)
+					executor.send(object{"type": "heartbeat"})
+					expectSavedProgramFrame(t, executor, "heartbeat", "")
+					answer(8, 3, "new-registration-reply", "Confirm command", -0.01, false)
+					break
+				}
+				if trial == "registration_adds_competitor" {
+					expectRejection("request_not_explicit")
+				} else {
+					expectRejection("invalid_inputs")
+				}
+				return
+			case "registration_during_nomination":
+				readBack("replacement-nomination-readback", readBackText)
+				executor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, executor, "heartbeat", "")
+				answer(6, 2, "replacement-nomination-approval", "Confirm command", -0.01, false)
+			case "readback_homophone":
+				readBack("spelled-command-readback", readBackText)
+				answer(6, 2, "natural-approval", "Yes, go ahead", -0.01, false)
+			case "invalid_registration_during_nomination":
+				expectRejection("invalid_inputs")
+				return
+			case "direct_input_mismatch", "direct_weak_asr", "direct_missing_asr", "direct_command_prefix",
+				"direct_competing_command_period", "direct_unquoted_condition", "optional_prefix_conflict", "competitor_withdrawn_during_nomination",
+				"readback_command_collision", "readback_input_collision", "readback_target_collision":
+				expectRejection("request_not_explicit")
+				return
+			case "readback_case_changed", "readback_spaces_changed":
+				altered := strings.Replace(readBackText, "Test Flight", "test Flight", 1)
+				if trial == "readback_spaces_changed" {
+					altered = strings.Replace(readBackText, "Test Flight", "Test  Flight", 1)
+				}
+				readBack("altered-readback", altered)
+				answer(6, 2, "unarmed-reply", "Confirm command", -0.01, false)
+				if next := f.wsCommand("response.create")["response"].(object); next["conversation"] == "none" {
+					t.Fatal("the altered read-back was armed")
+				}
+				executor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, executor, "heartbeat", "")
+				return
+			}
+			invoke := expectSavedProgramFrame(t, executor, "capability_invoke", "")
+			sentInputs := invoke["arguments"].(object)
+			if invoke["publication_id"] != registered["publication_id"] || invoke["read_only"] != false || invoke["capability_id"] != proposedCommand ||
+				!maps.Equal(sentInputs, proposedInputs) {
+				t.Fatal(invoke)
+			}
+			if trial == "lost_result" {
+				executor.c.Close()
+				record := expectSavedProgramFrame(t, legacy, "conversation_event", "outcome")["event"].(object)["record"].(object)
+				if record["result"] != "unknown" {
+					t.Fatal(record)
+				}
+				rejoined, replay := savedProgramPeer(t, f.ln, true)
+				if replay["seq"] != "3" {
+					t.Fatalf("unexpected settlement history: %v", replay)
+				}
+				rejoined.send(publication)
+				if fresh := rejoined.read("capability_publish_reply"); fresh["result"] != "ok" ||
+					fresh["publication_id"] == invoke["publication_id"] {
+					t.Fatal(fresh)
+				}
+				rejoined.read("capability_availability")
+				rejoined.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, rejoined, "heartbeat", "")
+				return
+			}
+			result := object{
+				"type": capabilityResult, "conversation_id": invoke["conversation_id"], "call_id": invoke["call_id"],
+				"provider_id": invoke["provider_id"], "publication_id": invoke["publication_id"],
+				"result": "executed", "output": object{"status": "completed"},
+			}
+			executor.send(result)
+			executor.send(result)
+			record := expectSavedProgramFrame(t, legacy, "conversation_event", "outcome")["event"].(object)["record"].(object)
+			if record["result"] != "executed" || record["reason"] != "saved_program_completed" {
+				t.Fatal(record)
+			}
+			seq := "3"
+			if trial == "clarify_replacement_forced_approval" {
+				seq = "4"
+			}
+			expectSharedEvent(requester, "conversation_event", initial, seq, "outcome")
+			requester.status(op, false, false)
+		})
+	}
+}
+
+func TestSavedProgramLegacyHandoffWithholdsToolWithoutASR(t *testing.T) {
+	f := newRealtimeFixture(t, func(ln net.Listener) net.Listener {
+		return savedProgramSettingsListener{&capabilityFixtureListener{Listener: ln}, true}
+	})
+	origin, _ := savedProgramPeer(t, f.ln, false, voiceHandoffFeature)
+	origin.read(voiceStateType)
+	successor, initial := savedProgramPeer(t, f.ln, true, voiceHandoffFeature)
+	state := successor.read(voiceStateType)
+	successor.send(object{"type": capabilityPublish, "request_id": 2, "capabilities": []object{
+		{"id": deviceClockCapability, "readOnly": true, "tool": deviceClockTool},
+		{"id": "flight_log", "readOnly": false,
+			"saved_program": object{"device": "Office PC", "confirmation": "always", "success": "completed", "feedback": "quiet"},
+			"tool":          dcsTool("flight_log", "Write a flight label.", object{})},
+	}})
+	if got := successor.read("capability_publish_reply"); got["result"] != "ok" {
+		t.Fatal(got)
+	}
+	origin.read("capability_availability")
+	successor.read("capability_availability")
+	origin.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	origin.reply(2)
+	origin.status(nil, false, false)
+	origin.send(object{"type": "start", "request_id": 3})
+	op := origin.reply(3)["operation_id"]
+	origin.status(op, false, false)
+	expectSharedEvent(origin, "conversation_event", initial, "1", "state")
+	expectSharedEvent(successor, "conversation_event", initial, "1", "state")
+	f.watch(f.peers)
+	successor.send(selectVoiceRequest(state, 3))
+	if selected := successor.read(voiceStateType); selected["role"] != "owner" {
+		t.Fatal(selected)
+	}
+	if got := successor.read(voiceSelectReply); got["result"] != "ok" {
+		t.Fatal(got)
+	}
+	successor.send(object{"type": "media_ready", "request_id": 4, "ready": true})
+	successor.reply(4)
+	successor.status(op, false, false)
+	pcm := testPCM(12, 9)
+	sendTurn(successor, op, 5, 1, pcm)
+	f.commit(pcm)
+	f.provider(f.committed("after-legacy-handoff"))
+	response := f.wsCommand("response.create")["response"].(object)
+	tools, ok := response["tools"].([]any)
+	if !ok || len(tools) != 1 || tools[0].(object)["name"] != deviceClockCapability {
+		t.Fatalf("handoff must keep the clock and withhold saved programs without ASR setup: %v", response)
+	}
+	successor.reply(6)
+}
+
+type savedProgramSettingsListener struct {
+	net.Listener
+	defaultConfirmation bool
+}
+
+type savedProgramSettingsConn struct {
+	capabilityFixtureConn
+	defaultConfirmation bool
+}
+
+func (l savedProgramSettingsListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return savedProgramSettingsConn{conn.(capabilityFixtureConn), l.defaultConfirmation}, nil
+}
+
+func (c savedProgramSettingsConn) CommandConfirmationDefault(*bool) (bool, error) {
+	return c.defaultConfirmation, nil
+}
+
+func (c savedProgramSettingsConn) ClaimCommandConfirmationDefault(expected bool, claim func() bool) bool {
+	return c.defaultConfirmation == expected && claim()
+}
+
+func savedProgramPeer(t *testing.T, ln net.Listener, offersPrograms bool, features ...string) (peer, object) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	offer := append([]string{capabilityFeature}, features...)
+	if offersPrograms {
+		offer = append(offer, savedProgramsFeature)
+	}
+	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": offer})
+	h := p.read("hello_reply")
+	if features, ok := h["optional_features"].([]any); !ok || !slices.Contains(features, any(capabilityFeature)) ||
+		slices.Contains(features, any(savedProgramsFeature)) != offersPrograms {
+		t.Fatalf("unexpected saved program negotiation: %v", h)
+	}
+	p.read("status")
+	snapshot := p.read("conversation_snapshot")
+	ready := expectSavedProgramFrame(t, p, "conversation_ready", "")
+	if ready["conversation_id"] != snapshot["conversation_id"] || ready["seq"] != snapshot["seq"] {
+		t.Fatal(ready)
+	}
+	p.read("capability_availability")
+	return p, snapshot
+}
+
+func savedProgramFinal(item, phrase string, score float64) object {
+	bytes := make([]int, len(phrase))
+	for i := range bytes {
+		bytes[i] = int(phrase[i])
+	}
+	return object{"type": "conversation.item.input_audio_transcription.completed", "item_id": item, "content_index": 0,
+		"transcript": phrase, "logprobs": []object{{"bytes": bytes, "logprob": score}}}
+}
+
+func expectSavedProgramFrame(t *testing.T, p peer, kind, eventKind string) object {
+	t.Helper()
+	for {
+		wire, err := readLine(p.r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var frame object
+		if err := json.Unmarshal(wire, &frame); err != nil {
+			t.Fatal(err)
+		}
+		if frame["type"] == kind && (eventKind == "" || frame["event"].(object)["type"] == eventKind) {
+			return frame
+		}
+		if frame["type"] == "capability_invoke" {
+			t.Fatalf("unexpected execution: %s", wire)
+		}
+	}
+}

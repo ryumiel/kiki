@@ -229,7 +229,7 @@ view would exceed the existing NDJSON frame limit are rejected atomically.
 Rio sends `capability_invoke` only to the selected provider's original
 attachment. The frame carries the conversation ID, a nonzero decimal call ID
 of up to 19 digits, provider and publication IDs, capability ID, named arguments,
-and `read_only: true`.
+and `read_only: true` for the base feature.
 The provider checks its current publication, real definition, arguments, and
 local permissions before acting. It accepts each call ID at most once on an
 attachment. Return `capability_result` with the same conversation, call,
@@ -256,6 +256,79 @@ result deadline expires after such a write, the outcome is finally
 conversation outcome record carries settlement metadata. Snapshot, history,
 and reconnect never invoke a provider or play earlier audio. Conversation
 restart retires old calls and prevents their results from entering new history.
+
+### Saved programs
+
+Protected General peers may also negotiate `saved-programs/1` with
+`device-capabilities/1`. A provider publishes a saved program using the
+existing descriptor and a `saved_program` policy. The policy supplies the
+local device's spoken label, confirmation preference, success criterion and
+feedback mode. A saved program is writable and Rio sends its invocation
+with `read_only: false` only to a provider with the negotiated feature.
+The device label helps select among authenticated registrations. Rio filters
+saved descriptors out of the projection sent to peers with the base feature
+alone. Optional messages retain the existing recovery order and use no
+shared sequence number.
+
+The Windows Desktop provider reads the current account's
+`%LOCALAPPDATA%\Kiki\SavedPrograms\commands.json` when its protected
+attachment recovers. Save the file locally, then reconnect the provider to
+publish it. Each enabled record selects a local executable and binds named
+inputs to separate argument slots. For example:
+
+```json
+{
+  "device": "Office PC",
+  "feedback": "spoken",
+  "programs": [{
+    "id": "flight_log",
+    "description": "Save a flight label",
+    "executable": "C:\\FlightLog\\flight-log.exe",
+    "allow_paired_invocation": true,
+    "confirmation": "inherit",
+    "success": "completed",
+    "arguments": [
+      { "type": "fixed", "value": "--" },
+      { "type": "named", "name": "title", "value_type": "string", "required": true }
+    ]
+  }]
+}
+```
+
+The example assumes the chosen program supports `--` as an option terminator.
+The provider validates the configuration, selected file identity and input
+values before process creation. It runs the local executable under its current
+Windows user, passing the arguments separately. A changed local file or saved
+definition makes the published invocation unavailable until the provider
+reloads it. Individual commands opt in explicitly. Named types are `string`,
+`boolean`, `number` and `integer`. The per-command `feedback` can replace
+the file's default with `spoken`, a preset `sound` or `quiet`.
+
+In OpenAI-backed General, ask Rio to run or execute the spoken command name.
+Name the device directly after the command when choosing a specific provider.
+The model can nominate a command and arguments. Rio checks the nomination
+against the matched pilot turn and the authenticated registration. The
+confirmation policy is `always`, `never` or `inherit` from the current
+Rio default. With confirmation required, the requesting Integration or
+Desktop receives an audible read-back of the command, inputs and target.
+After that playback completes, the same voice attachment can respond
+“confirm command” or “cancel command.” Rio checks the committed input item,
+current operation, delivery epoch, voice revision, registration, arguments
+and policy. It requires confidence evidence covering the exact final ASR
+transcript. An unclear response prompts another read-back while the request
+is current. Handoff, reconnection, retirement and restart fence old approval.
+
+For saved programs, an executed result has a single `output.status` of
+`started` or `completed`, matching the configured criterion. The former
+confirms process creation. The latter requires exit code zero observed before
+the provider's deadline. Known refusal or failure returns `rejected` with
+a bounded reason. When the provider cannot confirm the configured criterion,
+it returns `unknown` with `start_unconfirmed` or
+`completion_unconfirmed`. If an invocation may have reached the provider
+and its result is lost, Rio reports an unknown outcome and settles it once.
+Neither timeout nor recovery invokes the saved program again. Confirmed
+success uses the chosen feedback, while refusal, failure and unknown outcomes
+remain visible in the shared conversation.
 
 ## Voice stream
 

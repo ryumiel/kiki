@@ -702,7 +702,11 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
             .collect();
         assert_eq!(
             sent[0]["optional_features"],
-            json!([device_capabilities::FEATURE, voice_handoff::FEATURE])
+            json!([
+                device_capabilities::FEATURE,
+                voice_handoff::FEATURE,
+                device_capabilities::SAVED_PROGRAMS
+            ])
         );
         if accepted {
             assert_eq!(sent[1]["type"], "media_ready");

@@ -3,11 +3,13 @@
 use serde_json::{json, Value};
 
 pub const FEATURE: &str = "device-capabilities/1";
+pub const SAVED_PROGRAMS: &str = "saved-programs/1";
 const CLOCK: &str = "read_device_clock";
 
 #[derive(Default)]
 pub struct DeviceCapabilities {
     negotiated: bool,
+    programs: bool,
     pending: Option<u32>,
     publication: Option<Publication>,
     last_call: u64,
@@ -17,6 +19,14 @@ struct Publication {
     provider: String,
     revision: String,
     visible_in: Option<String>,
+    clock: bool,
+    programs: Vec<String>,
+}
+
+pub struct SavedProgramCall {
+    pub id: String,
+    pub arguments: serde_json::Map<String, Value>,
+    pub reply: Value,
 }
 
 pub fn clock_publication() -> Value {
@@ -44,6 +54,18 @@ impl DeviceCapabilities {
 
     pub fn negotiated(&self) -> bool {
         self.negotiated
+    }
+
+    pub fn negotiate_saved_programs(&mut self, offered: bool, hello_reply: &Value) {
+        self.programs = self.negotiated
+            && offered
+            && hello_reply["optional_features"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|feature| feature == SAVED_PROGRAMS));
+    }
+
+    pub fn saved_programs(&self) -> bool {
+        self.programs
     }
 
     pub fn expect_publication(&mut self, request: u32) {
@@ -85,6 +107,8 @@ impl DeviceCapabilities {
                             provider: provider.to_owned(),
                             revision: revision.to_owned(),
                             visible_in: None,
+                            clock: false,
+                            programs: Vec::new(),
                         });
                     }
                 }
@@ -94,17 +118,32 @@ impl DeviceCapabilities {
                 if conversation.is_some() && frame["conversation_id"].as_str() == conversation =>
             {
                 if let Some(publication) = &mut self.publication {
-                    let visible = frame["providers"].as_array().is_some_and(|providers| {
-                        providers.iter().any(|provider| {
-                            provider["provider_id"] == publication.provider
-                                && provider["capabilities"].as_array().is_some_and(|items| {
-                                    items
-                                        .iter()
-                                        .any(|item| item["id"] == CLOCK && item["readOnly"] == true)
-                                })
+                    let capabilities = frame["providers"]
+                        .as_array()
+                        .and_then(|providers| {
+                            providers
+                                .iter()
+                                .find(|provider| provider["provider_id"] == publication.provider)
                         })
+                        .and_then(|provider| provider["capabilities"].as_array());
+                    publication.clock = capabilities.is_some_and(|items| {
+                        items
+                            .iter()
+                            .any(|item| item["id"] == CLOCK && item["readOnly"] == true)
                     });
-                    publication.visible_in = conversation.filter(|_| visible).map(str::to_owned);
+                    publication.visible_in = conversation
+                        .filter(|_| capabilities.is_some())
+                        .map(str::to_owned);
+                    publication.programs.clear();
+                    if self.programs {
+                        publication
+                            .programs
+                            .extend(capabilities.into_iter().flatten().filter_map(|item| {
+                                (item["readOnly"] == false && item["saved_program"].is_object())
+                                    .then(|| item["id"].as_str().map(str::to_owned))
+                                    .flatten()
+                            }));
+                    }
                 }
                 None
             }
@@ -119,25 +158,7 @@ impl DeviceCapabilities {
         conversation: &str,
         read_clock: impl FnOnce() -> String,
     ) -> Option<Value> {
-        let publication = self.publication.as_ref()?;
-        let call = frame["call_id"].as_str()?.parse::<u64>().ok()?;
-        if publication.visible_in.as_deref() != Some(conversation)
-            || frame["conversation_id"] != conversation
-            || frame["provider_id"] != publication.provider
-            || frame["publication_id"] != publication.revision
-            || call <= self.last_call
-        {
-            return None;
-        }
-        self.last_call = call;
-        let mut result = json!({
-            "type": "capability_result",
-            "conversation_id": conversation,
-            "call_id": frame["call_id"],
-            "provider_id": publication.provider,
-            "publication_id": publication.revision,
-            "result": "rejected"
-        });
+        let mut result = self.claim(frame, conversation, false)?;
         if frame["capability_id"] == CLOCK
             && frame["read_only"] == true
             && frame["arguments"]
@@ -149,11 +170,98 @@ impl DeviceCapabilities {
         }
         Some(result)
     }
+
+    pub fn claim_saved_program(
+        &mut self,
+        frame: &Value,
+        conversation: &str,
+    ) -> Option<SavedProgramCall> {
+        if !self.programs || frame["type"] != "capability_invoke" || frame["read_only"] != false {
+            return None;
+        }
+        let id = frame["capability_id"].as_str()?.to_owned();
+        let arguments = frame["arguments"].as_object()?.clone();
+        let reply = self.claim(frame, conversation, true)?;
+        Some(SavedProgramCall {
+            id,
+            arguments,
+            reply,
+        })
+    }
+
+    fn claim(&mut self, frame: &Value, conversation: &str, saved: bool) -> Option<Value> {
+        let publication = self.publication.as_ref()?;
+        let call = frame["call_id"].as_str()?.parse::<u64>().ok()?;
+        let visible = publication.visible_in.as_deref() == Some(conversation);
+        if !visible
+            || frame["conversation_id"] != conversation
+            || frame["provider_id"] != publication.provider
+            || frame["publication_id"] != publication.revision
+            || call <= self.last_call
+            || !saved && !publication.clock
+            || saved
+                && !publication
+                    .programs
+                    .iter()
+                    .any(|id| frame["capability_id"] == id.as_str())
+        {
+            return None;
+        }
+        self.last_call = call;
+        Some(json!({
+            "type": "capability_result", "conversation_id": conversation, "call_id": frame["call_id"],
+            "provider_id": publication.provider, "publication_id": publication.revision, "result": "rejected"
+        }))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_programs_require_negotiation_visible_registration_and_fresh_call() {
+        let hello = json!({"optional_features": [FEATURE, SAVED_PROGRAMS]});
+        let mut peer = DeviceCapabilities::default();
+        peer.negotiate(true, &hello);
+        peer.negotiate_saved_programs(false, &hello);
+        peer.expect_publication(3);
+        let reply = json!({
+            "type": "capability_publish_reply", "request_id": 3, "result": "ok",
+            "provider_id": "a", "publication_id": "p"
+        });
+        let availability = json!({
+            "type": "capability_availability", "conversation_id": "c",
+            "providers": [{"provider_id": "a", "capabilities": [
+                {"id": "flight_log", "readOnly": false, "saved_program": {}}
+            ]}]
+        });
+        let never = || panic!("program invoked the clock");
+        peer.receive(&reply, Some("c"), never);
+        peer.receive(&availability, Some("c"), never);
+        let mut call = json!({
+            "type": "capability_invoke", "conversation_id": "c", "provider_id": "a",
+            "publication_id": "p", "call_id": "1", "capability_id": "flight_log",
+            "arguments": {"title": "Test Flight"}, "read_only": false
+        });
+        assert!(peer.claim_saved_program(&call, "c").is_none());
+        peer.negotiate_saved_programs(true, &hello);
+        peer.receive(&availability, Some("c"), never);
+        assert!(peer.claim_saved_program(&call, "other").is_none());
+        call["publication_id"] = json!("retired");
+        assert!(peer.claim_saved_program(&call, "c").is_none());
+        call["publication_id"] = json!("p");
+        let accepted = peer.claim_saved_program(&call, "c").unwrap();
+        assert_eq!(accepted.id, "flight_log");
+        assert_eq!(accepted.arguments["title"], "Test Flight");
+        assert_eq!(accepted.reply["call_id"], "1");
+        assert!(peer.claim_saved_program(&call, "c").is_none());
+        let mut withdrawn = availability;
+        withdrawn["providers"] = json!([]);
+        peer.receive(&withdrawn, Some("c"), never);
+        call["call_id"] = json!("2");
+        assert!(peer.claim_saved_program(&call, "c").is_none());
+    }
 
     #[test]
     fn clock_requires_current_attachment_publication_and_consumes_each_call_once() {

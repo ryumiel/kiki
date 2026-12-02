@@ -214,6 +214,7 @@ type personalSessionConfig struct {
 	Model        string            `json:"model"`
 	Instructions string            `json:"instructions"`
 	Tools        []json.RawMessage `json:"tools"`
+	Include      []string          `json:"include,omitempty"`
 	Audio        struct {
 		Input  personalInputConfig  `json:"input"`
 		Output personalOutputConfig `json:"output"`
@@ -253,6 +254,9 @@ func (expected personalSessionConfig) matches(raw []byte) bool {
 	if err != nil || json.Unmarshal(data, &want) != nil || json.Unmarshal(raw, &actual) != nil {
 		return false
 	}
+	// Some session acknowledgements omit optional returned event fields.
+	// A reply can only approve a program if its ASR evidence actually arrives.
+	delete(want, "include")
 	return matchesSessionFields(actual, want)
 }
 
@@ -320,6 +324,8 @@ func configurePersonalSession(ctx context.Context, conn *websocket.Conn, expecte
 	return errPersonalSetup
 }
 
+type savedProgramASRContextKey struct{}
+
 func (s personalSetup) connect(ctx context.Context, prompts object) (*websocket.Conn, error) {
 	access, err := s.source.load(ctx, s.authPath)
 	if err != nil {
@@ -340,8 +346,12 @@ func (s personalSetup) connect(ctx context.Context, prompts object) (*websocket.
 		return nil, errPersonalSetup
 	}
 	selected := resp.Header.Values("Sec-WebSocket-Protocol")
+	expected := expectedPersonalSession(prompts)
+	if ctx.Value(savedProgramASRContextKey{}) == true {
+		expected.Include = []string{"item.input_audio_transcription.logprobs"}
+	}
 	if len(selected) != 1 || (selected[0] != protocols[0] && selected[0] != protocols[1]) ||
-		configurePersonalSession(ctx, conn, expectedPersonalSession(prompts)) != nil {
+		configurePersonalSession(ctx, conn, expected) != nil {
 		conn.CloseNow()
 		return nil, errPersonalSetup
 	}

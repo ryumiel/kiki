@@ -1708,8 +1708,11 @@ impl Peer {
         let shared = socket.protected().is_some_and(|socket| socket.shared());
         let mut hello = json!({"type":"hello","request_id":1,"version":3});
         if shared {
-            hello["optional_features"] =
-                json!([device_capabilities::FEATURE, voice_handoff::FEATURE]);
+            hello["optional_features"] = json!([
+                device_capabilities::FEATURE,
+                voice_handoff::FEATURE,
+                device_capabilities::SAVED_PROGRAMS
+            ]);
         }
         socket.send_handshake(&hello, admission.as_deref()).await?;
         #[cfg(test)]
