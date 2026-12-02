@@ -9,12 +9,14 @@ exposure without hiding unrelated lockfile drift.
 
 ## 1) Scope
 
-Kiki has four dependency surfaces that must be reviewed independently:
+Kiki has five dependency surfaces that must be reviewed independently:
 
 - **Rust workspace:** `Cargo.toml`, crate manifests, `Cargo.lock`, and
   `cargo audit` findings.
 - **Root Node tooling:** root `package.json`, `package-lock.json`, and root
   `npm audit` findings.
+- **TypeScript Rio compatibility host:** `rio/package.json`, `rio/package-lock.json`,
+  and the separate Rio npm audit report for the retained operating package.
 - **Go Rio service:** `kiki-rio/go.mod`, `kiki-rio/go.sum`, and the Go module graph.
 - **Desktop/Tauri package:** `desktop/package.json`,
   `desktop/package-lock.json`, desktop frontend code, and Tauri integration.
@@ -52,6 +54,8 @@ work being proposed.
   remediation, or a clearly named Rust lockfile refresh.
 - Root `package-lock.json` changes must correspond to root npm tooling changes
   or root npm-audit remediation.
+- `rio/package-lock.json` changes must correspond to the TypeScript compatibility
+  host manifest, its npm audit remediation, or an explicitly scoped lockfile refresh.
 - Changes to `kiki-rio/go.sum` must correspond to Go dependency work.
 - `desktop/package-lock.json` changes must correspond to desktop or Tauri
   package work.
