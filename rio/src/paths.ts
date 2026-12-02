@@ -176,6 +176,14 @@ function fromRoot(
 }
 
 function findRepoRoot(startDir: string): string | null {
+  // Keep existing checkouts on the same fingerprint when both markers are present.
+  return (
+    findMarkedRoot(startDir, "rio/package.json") ??
+    findMarkedRoot(startDir, "kiki-rio/go.mod")
+  );
+}
+
+function findMarkedRoot(startDir: string, marker: string): string | null {
   let current = startDir;
 
   while (true) {
@@ -184,7 +192,7 @@ function findRepoRoot(startDir: string): string | null {
         .statSync(path.join(current, "Cargo.toml"), { throwIfNoEntry: false })
         ?.isFile() &&
       fs
-        .statSync(path.join(current, "rio", "package.json"), {
+        .statSync(path.join(current, marker), {
           throwIfNoEntry: false,
         })
         ?.isFile()

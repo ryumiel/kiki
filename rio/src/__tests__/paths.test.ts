@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -43,6 +44,77 @@ describe("AppPaths resolution", () => {
     } else {
       expect(path.basename(path.dirname(paths.root))).toBe("kiki-dev");
       expect(path.basename(paths.root)).toMatch(/^[0-9a-f]{16}$/);
+    }
+  });
+
+  it("derives the development profile and backups from a Go-only checkout", () => {
+    const checkout = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), "kiki-go-checkout-")),
+    );
+    try {
+      const member = path.join(checkout, "member");
+      fs.mkdirSync(member);
+      fs.mkdirSync(path.join(checkout, "kiki-rio"));
+      fs.writeFileSync(path.join(checkout, "Cargo.toml"), "[workspace]\n");
+      fs.writeFileSync(
+        path.join(checkout, "kiki-rio/go.mod"),
+        "module example.test/rio\n",
+      );
+      fs.writeFileSync(path.join(member, "Cargo.toml"), "[package]\n");
+      // resolveAppPaths starts its search at the module's directory.
+      for (const file of ["paths.ts", "logging.ts", "managed-output.ts"]) {
+        fs.copyFileSync(
+          path.resolve(__dirname, "..", file),
+          path.join(member, file),
+        );
+      }
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        KIKI_DEV: "1",
+        APPDATA: checkout,
+        XDG_DATA_HOME: checkout,
+        NODE_PATH: path.resolve(__dirname, "../../node_modules"),
+        TS_NODE_PROJECT: path.resolve(__dirname, "../../tsconfig.json"),
+      };
+      delete env.KIKI_DATA_DIR;
+      const paths: AppPaths = JSON.parse(
+        execFileSync(
+          process.execPath,
+          [
+            "-r",
+            require.resolve("ts-node/register/transpile-only"),
+            "-e",
+            "process.stdout.write(JSON.stringify(require('./paths.ts').resolveAppPaths()))",
+          ],
+          {
+            cwd: member,
+            env,
+            encoding: "utf8",
+            timeout: 4000,
+            killSignal: "SIGKILL",
+          },
+        ),
+      );
+      const name =
+        process.platform === "win32"
+          ? checkout.replaceAll("\\", "/").toLowerCase()
+          : checkout;
+      let hash = 0xcbf29ce484222325n;
+      for (const byte of Buffer.from(name)) {
+        hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+      }
+      const fingerprint = hash.toString(16).padStart(16, "0");
+      expect(paths.mode).toBe("dev");
+      expect(paths.root).toBe(
+        process.platform === "darwin"
+          ? path.join(checkout, `.kd-${fingerprint}`)
+          : path.join(checkout, "kiki-dev", fingerprint),
+      );
+      expect(paths.dcsBackups).toBe(
+        path.join(checkout, ".kiki-dev", "dcs-backups"),
+      );
+    } finally {
+      fs.rmSync(checkout, { recursive: true, force: true });
     }
   });
 

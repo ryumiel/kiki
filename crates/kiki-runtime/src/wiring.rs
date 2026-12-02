@@ -1379,22 +1379,13 @@ impl RuntimeWiring {
                     std::path::PathBuf::from(".")
                 }
             };
-            let mut candidate = cwd.as_path();
-            loop {
-                if candidate.join("rio").is_dir() {
-                    break candidate.to_path_buf();
-                }
-                match candidate.parent() {
-                    Some(parent) => candidate = parent,
-                    None => {
-                        log::warn!(
-                            "Could not find workspace root (no rio/ dir). Falling back to {:?}",
-                            cwd.parent().unwrap_or(&cwd)
-                        );
-                        break cwd.parent().unwrap_or(&cwd).to_path_buf();
-                    }
-                }
-            }
+            find_workspace_root(&cwd)
+                .unwrap_or_else(|| {
+                    let fallback = cwd.parent().unwrap_or(&cwd);
+                    log::warn!("Could not find workspace root. Falling back to {fallback:?}");
+                    fallback
+                })
+                .to_path_buf()
         };
 
         let (active_tx_tx, active_tx_rx) = watch::channel(ActiveTx::None);
@@ -2666,6 +2657,18 @@ fn spawn_service(
 #[cfg(all(test, windows))]
 pub(crate) use tests::{event_bus_test_wiring, wired_vr_retirement_fixture};
 
+fn find_workspace_root(start: &Path) -> Option<&Path> {
+    // Preserve the checkout selected by existing profiles before trying the Go marker.
+    start
+        .ancestors()
+        .find(|dir| dir.join("rio").is_dir())
+        .or_else(|| {
+            start.ancestors().find(|dir| {
+                dir.join("Cargo.toml").is_file() && dir.join("kiki-rio/go.mod").is_file()
+            })
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::test_stage_metadata::{
@@ -3677,16 +3680,28 @@ mod tests {
 
     fn test_workspace_path() -> PathBuf {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let mut candidate = cwd.as_path();
-        loop {
-            if candidate.join("rio").is_dir() {
-                return candidate.to_path_buf();
-            }
-            match candidate.parent() {
-                Some(parent) => candidate = parent,
-                None => return cwd,
-            }
-        }
+        find_workspace_root(&cwd).unwrap_or(&cwd).to_path_buf()
+    }
+
+    #[test]
+    fn workspace_root_preserves_legacy_selection_and_recognizes_go_checkouts() {
+        let fixture = tempfile::tempdir().unwrap();
+        let outer = fixture.path();
+        let checkout = outer.join("checkout");
+        let member = checkout.join("crates/runtime");
+        std::fs::create_dir_all(&member).unwrap();
+        std::fs::write(member.join("Cargo.toml"), "").unwrap();
+        std::fs::create_dir(checkout.join("kiki-rio")).unwrap();
+        std::fs::write(checkout.join("kiki-rio/go.mod"), "").unwrap();
+        assert_eq!(find_workspace_root(&member), None);
+
+        std::fs::write(checkout.join("Cargo.toml"), "").unwrap();
+        assert_eq!(find_workspace_root(&member), Some(checkout.as_path()));
+
+        std::fs::create_dir(outer.join("rio")).unwrap();
+        assert_eq!(find_workspace_root(&member), Some(outer));
+        std::fs::create_dir(checkout.join("rio")).unwrap();
+        assert_eq!(find_workspace_root(&member), Some(checkout.as_path()));
     }
 
     fn fallback_fixture(session_id: &str) -> FallbackRequest {
@@ -4929,17 +4944,7 @@ mod tests {
 
     #[tokio::test]
     async fn watch_process_status_emits_initial_state() {
-        let workspace = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-        let mut candidate = workspace.as_path();
-        let workspace_path = loop {
-            if candidate.join("rio").is_dir() {
-                break candidate.to_path_buf();
-            }
-            match candidate.parent() {
-                Some(p) => candidate = p,
-                None => break workspace.clone(),
-            }
-        };
+        let workspace_path = test_workspace_path();
 
         let process_manager = Arc::new(
             ProcessManager::new(workspace_path, NetworkConfig::default())
