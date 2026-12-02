@@ -60,6 +60,12 @@ struct Source {
 }
 
 impl Source {
+    fn authorized_epoch_matches(&self, epoch: &str) -> bool {
+        self.selected.is_some()
+            && self.snapshot.authorized
+            && self.identity.attachment_epoch == epoch
+    }
+
     fn projection(&self) -> Arc<Projection> {
         Arc::new(Projection {
             source: self.identity.clone(),
@@ -119,17 +125,26 @@ impl SnapshotSource {
         }
     }
 
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", all(test, target_os = "macos")))]
     pub(crate) fn owns_attachment(&self, id: &str) -> bool {
-        self.0.lock().identity.attachment.as_deref() == Some(id)
+        let source = self.0.lock();
+        source.selected.is_some()
+            && source.snapshot.authorized
+            && source.identity.attachment.as_deref() == Some(id)
+    }
+
+    pub(crate) fn authorized_attachment_id(&self, epoch: &str) -> Option<String> {
+        let source = self.0.lock();
+        if source.authorized_epoch_matches(epoch) {
+            source.identity.attachment.clone()
+        } else {
+            None
+        }
     }
 
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub(crate) fn owns_authorized_attachment(&self, epoch: &str) -> bool {
-        let source = self.0.lock();
-        source.selected.is_some()
-            && source.snapshot.authorized
-            && source.identity.attachment_epoch == epoch
+        self.0.lock().authorized_epoch_matches(epoch)
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -1061,6 +1076,7 @@ mod tests {
         let snapshot = ClientState::unavailable("A".into()).snapshot();
         let old = SnapshotSource::new(snapshot.clone());
         let successor = SnapshotSource::new(snapshot);
+        let _observation = Observation::new(&old);
         old.lock().authorized = true;
         let old_attachment = old.0.lock().identity.attachment.clone().unwrap();
         assert!(old.owns_attachment(&old_attachment));
