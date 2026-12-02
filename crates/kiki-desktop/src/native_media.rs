@@ -27,6 +27,9 @@ use std::thread::{self, JoinHandle};
 #[cfg(windows)]
 use std::time::{Duration, Instant};
 
+#[cfg(all(test, windows))]
+pub(crate) mod file_audio;
+
 // Held by test bodies until their media owners and callback workers are dropped.
 #[cfg(test)]
 pub(crate) static TEST_MEDIA_LOCK: Mutex<()> = Mutex::new(());
@@ -1989,6 +1992,10 @@ pub(crate) struct DeviceMedia {
 impl DeviceMedia {
     #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn ready(input_id: &str, output_id: &str) -> Result<Self, MediaError> {
+        #[cfg(all(test, windows))]
+        if let Some(device) = file_audio::device() {
+            return device.prepare(input_id, output_id);
+        }
         if !available_devices(true).iter().any(|id| id == input_id)
             || !available_devices(false).iter().any(|id| id == output_id)
         {
@@ -2071,6 +2078,12 @@ impl DeviceMedia {
         self.input.is_some()
     }
     pub(crate) fn is_ready(&self) -> bool {
+        #[cfg(all(test, windows))]
+        if self.input_id == file_audio::INPUT
+            && file_audio::device().is_some_and(|device| !device.input_available())
+        {
+            return false;
+        }
         self.policy.ready
             && !self.physical_cleanup_failed
             && self.input.as_ref().is_none_or(|capture| {
@@ -2103,6 +2116,19 @@ impl DeviceMedia {
         }
         self.policy
             .admit_capture(operation, utterance, self.input.is_some())?;
+        #[cfg(all(test, windows))]
+        if let Some(device) = file_audio::device() {
+            match device.capture(operation, utterance, defer_samples, launch_active.clone()) {
+                Ok(capture) => {
+                    self.input = Some(capture);
+                    return Ok(());
+                }
+                Err(error) => {
+                    self.policy.ready = false;
+                    return Err(error);
+                }
+            }
+        }
         match CaptureSession::start(
             operation,
             utterance,
@@ -2209,6 +2235,11 @@ impl DeviceMedia {
         retirement: Option<&kiki_runtime::supervisor::process::RioLaunchRetirement>,
     ) -> Result<(), MediaError> {
         self.validate_new_output(operation, output)?;
+        #[cfg(all(test, windows))]
+        if file_audio::device().is_some() {
+            self.output = Some(PlaybackSession::test_started(operation, output, WIRE_RATE as u32)?);
+            return Ok(());
+        }
         match PlaybackSession::start(
             operation,
             output,
@@ -2350,7 +2381,13 @@ impl DeviceMedia {
         result
     }
     pub(crate) fn progress(&mut self) -> Result<Progress, MediaError> {
-        let result = self.output.as_mut().ok_or(MediaError::Identity)?.poll();
+        let output = self.output.as_mut().ok_or(MediaError::Identity)?;
+        let result = output.poll();
+        #[cfg(all(test, windows))]
+        let result = match file_audio::device() {
+            Some(device) => result.and_then(|_| device.drain(output)),
+            None => result,
+        };
         if result.is_err() {
             self.policy.ready = false;
             self.retire_faulted_output();

@@ -7,7 +7,22 @@ use std::{
 };
 
 pub(super) fn load_or_create() -> Result<[u8; 16], PairingError> {
+    #[cfg(all(test, windows))]
+    if let Some(directory) = FILE_AUDIO_DIRECTORY.get() {
+        return load_or_create_in(directory);
+    }
     load_or_create_in(&platform::device_directory()?)
+}
+
+#[cfg(all(test, windows))]
+static FILE_AUDIO_DIRECTORY: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(all(test, windows))]
+pub(super) fn isolate_file_audio_identity(directory: std::path::PathBuf) -> Result<(), PairingError> {
+    platform::create_private_device_directory(&directory)?;
+    FILE_AUDIO_DIRECTORY
+        .set(directory)
+        .map_err(|_| PairingError::Storage)
 }
 
 fn load_or_create_in(directory: &Path) -> Result<[u8; 16], PairingError> {
