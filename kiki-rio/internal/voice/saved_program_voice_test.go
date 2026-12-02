@@ -278,6 +278,9 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 		"clarify_input_same_provider_homophones", "clarify_replacement_forced_approval",
 		"clarify_named_device_competing_command", "clarify_device_with_unresolved_value", "clarify_input_decimal",
 		"clarify_device_mixed_types", "clarify_prefix_with_unresolved_value",
+		"clarify_input_slot", "cross_provider_distinct_devices", "clarify_input_then_republish", "clarify_input_then_republish_invalid",
+		"deny_abort", "deny_cancel", "deny_stop",
+		"cross_provider_same_device", "cross_provider_same_device_after_command", "clarify_input_slot_required", "clarify_input_slot_then_missing",
 	} {
 		t.Run(trial, func(t *testing.T) {
 			f := newRealtimeFixture(t, func(ln net.Listener) net.Listener {
@@ -295,7 +298,8 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				"clarify_named_device_competing_command", "clarify_device_with_unresolved_value", "clarify_input_decimal",
 				"clarify_device_mixed_types", "clarify_prefix_with_unresolved_value",
 				"direct_command_prefix", "direct_competing_command_period", "direct_unquoted_condition", "direct_single_word", "direct_no_inputs",
-				"optional_prefix_conflict", "competitor_withdrawn_during_nomination":
+				"optional_prefix_conflict", "competitor_withdrawn_during_nomination", "clarify_input_slot", "cross_provider_distinct_devices",
+				"cross_provider_same_device", "cross_provider_same_device_after_command", "clarify_input_slot_required", "clarify_input_slot_then_missing":
 				policy = "never"
 			case "approve_after_unclear", "inherited_off":
 				policy = "inherit"
@@ -307,7 +311,9 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			}}}
 			descriptor := publication["capabilities"].([]object)[0]
 			proposedCommand := "flight_log"
-			var competitor *peer
+			var competitor, sameNameProvider *peer
+			var competingRegistration, sameNameRegistration object
+			publisher := executor
 			if strings.HasPrefix(trial, "clarify_input") {
 				properties := object{
 					"title": object{"type": "string"}, "category": object{"type": "string"},
@@ -326,6 +332,14 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				descriptor["tool"] = dcsTool("flight_log", "Write a flight label.", properties, required...)
 			}
 			switch trial {
+			case "clarify_input_slot", "clarify_input_slot_required", "clarify_input_slot_then_missing":
+				required := []string{"category"}
+				if trial != "clarify_input_slot" {
+					required = append(required, "won")
+				}
+				descriptor["tool"] = dcsTool("flight_log", "Save a number.", object{
+					"category": object{"type": "string"}, "one": object{"type": "integer"}, "won": object{"type": "integer"},
+				}, required...)
 			case "clarify_input_same_provider_homophones":
 				publication["capabilities"] = append(publication["capabilities"].([]object), object{
 					"id": "flite_log", "readOnly": false, "saved_program": descriptor["saved_program"],
@@ -360,7 +374,8 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 					"tool":          dcsTool(competingID, "Alternate flight label.", inputs),
 				})
 			case "competitor_withdrawn_during_nomination", "clarify_device", "clarify_device_competitor_withdrawn", "clarify_device_competing_command",
-				"cross_provider_homophones_direct", "cross_provider_homophones_readback", "cross_provider_one_won", "unrelated_registration_readback", "clarify_device_with_unresolved_value", "clarify_device_mixed_types":
+				"cross_provider_homophones_direct", "cross_provider_homophones_readback", "cross_provider_one_won", "cross_provider_distinct_devices",
+				"cross_provider_same_device", "cross_provider_same_device_after_command", "unrelated_registration_readback", "clarify_device_with_unresolved_value", "clarify_device_mixed_types":
 				id, device := "the_command_flight_log", "Office PC"
 				switch trial {
 				case "clarify_device":
@@ -374,11 +389,27 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 						"id": prefix, "readOnly": false, "saved_program": descriptor["saved_program"],
 						"tool": dcsTool(prefix, "Run a different command.", object{"title": object{"type": "string"}}),
 					})
-				case "cross_provider_homophones_direct", "cross_provider_homophones_readback":
+				case "cross_provider_homophones_direct", "cross_provider_homophones_readback", "cross_provider_distinct_devices", "cross_provider_same_device", "cross_provider_same_device_after_command":
 					id, device = "right_log", "Night"
 					proposedCommand = "write_log"
 					descriptor["id"] = proposedCommand
 					descriptor["saved_program"].(object)["device"] = "Knight"
+					if trial == "cross_provider_distinct_devices" {
+						device = "Hangar PC"
+						descriptor["saved_program"].(object)["device"] = "Office PC"
+					} else if trial == "cross_provider_same_device" {
+						device = "Garage PC"
+						descriptor["saved_program"].(object)["device"] = "Office PC"
+						publisher = requester
+					} else if trial == "cross_provider_same_device_after_command" {
+						device = "Garage PC"
+						descriptor["saved_program"].(object)["device"] = device
+						prefix := "the_command_write_log"
+						publication["capabilities"] = append(publication["capabilities"].([]object), object{
+							"id": prefix, "readOnly": false, "saved_program": descriptor["saved_program"],
+							"tool": dcsTool(prefix, "Write a different flight label.", object{"title": object{"type": "string"}}),
+						})
+					}
 					descriptor["tool"] = dcsTool(proposedCommand, "Write a flight label.", object{"title": object{"type": "string"}})
 				case "cross_provider_one_won":
 					id, device, proposedCommand = "won_log", "Night", "one_log"
@@ -405,21 +436,38 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				executor2, _ := savedProgramPeer(t, f.ln, true)
 				t.Cleanup(func() { executor2.c.Close() })
 				executor2.send(object{"type": capabilityPublish, "request_id": 2, "capabilities": []object{alternative}})
-				if executor2.read("capability_publish_reply")["result"] != "ok" {
+				competingRegistration = executor2.read("capability_publish_reply")
+				if competingRegistration["result"] != "ok" {
 					t.Fatal("failed to publish competing command")
 				}
 				requester.read("capability_availability")
 				executor.read("capability_availability")
 				legacy.read("capability_availability")
 				competitor = &executor2
+				if trial == "cross_provider_same_device" {
+					duplicate, _ := savedProgramPeer(t, f.ln, true)
+					duplicate.send(object{"type": capabilityPublish, "request_id": 2, "capabilities": []object{{
+						"id": proposedCommand, "readOnly": false, "tool": descriptor["tool"], "saved_program": alternative["saved_program"],
+					}}})
+					sameNameRegistration = duplicate.read("capability_publish_reply")
+					if sameNameRegistration["result"] != "ok" {
+						t.Fatal(sameNameRegistration)
+					}
+					for _, target := range []peer{requester, executor, legacy, duplicate} {
+						target.read("capability_availability")
+					}
+					competitor.read("capability_availability")
+					competitor.read("capability_availability")
+					sameNameProvider = &duplicate
+				}
 			case "readback_input_collision":
 				descriptor["tool"] = dcsTool("flight_log", "Write a flight label.", object{
 					"flight_title": object{"type": "string"},
 					"flight-title": object{"type": "string"},
 				})
 			}
-			executor.send(publication)
-			registered := executor.read("capability_publish_reply")
+			publisher.send(publication)
+			registered := publisher.read("capability_publish_reply")
 			if registered["result"] != "ok" {
 				t.Fatal(registered)
 			}
@@ -428,7 +476,10 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			}
 			requester.read("capability_availability")
 			executor.read("capability_availability")
-			if competitor != nil {
+			if sameNameProvider != nil {
+				competitor.read("capability_availability")
+				sameNameProvider.read("capability_availability")
+			} else if competitor != nil {
 				competitor.read("capability_availability")
 				competitor.read("capability_availability")
 			}
@@ -447,6 +498,10 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				descriptor["saved_program"].(object)["confirmation"] = "never"
 				if numericTitle {
 					descriptor["tool"] = dcsTool("flight_log", "Write a numeric flight label.", object{"title": object{"type": "integer"}})
+				}
+				if trial == "clarify_input_then_republish" {
+					params := descriptor["tool"].(object)["parameters"].(object)
+					params["required"] = []any{"category", "title"}
 				}
 				if trial == "registration_adds_competitor" {
 					id := "the_command_flight_log"
@@ -469,6 +524,12 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			speech := `Run flight log on Office PC with title "Test Flight"`
 			score := -0.02
 			switch trial {
+			case "cross_provider_distinct_devices", "cross_provider_same_device":
+				proposedDevice = ""
+				speech = `Run write log with title "Test Flight"`
+			case "cross_provider_same_device_after_command":
+				proposedDevice = "Garage PC"
+				speech = `Run the command write log on Garage PC with title "Test Flight"`
 			case "direct_input_mismatch":
 				proposedInputs["title"] = "Other Flight"
 			case "direct_weak_asr":
@@ -525,6 +586,10 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			if strings.HasPrefix(trial, "clarify_input") {
 				proposedInputs = object{"category": "Practice"}
 				speech = `Run flight log on Office PC with category Practice`
+			}
+			if strings.HasPrefix(trial, "clarify_input_slot") {
+				proposedInputs = object{"category": "Practice", "one": float64(7)}
+				speech = `Run flight log on Office PC with category "Practice", one 7`
 			}
 			if trial == "clarify_input_ungrounded" || trial == "clarify_input_same_provider_homophones" {
 				proposedInputs["title"] = "Officer Briefing"
@@ -610,6 +675,9 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				f.provider(terminal)
 				requester.read("output_done")
 				requester.send(object{"type": "playback", "operation_id": op, "output_id": audio["output_id"], "played_samples": len(pcm) / 2, "state": "complete"})
+				if responseID == "cancelled-feedback" {
+					expectSharedEvent(requester, "conversation_event", initial, "4", "transcript")
+				}
 				requester.status(op, false, false)
 			}
 			answer := func(request, utterance int, item, phrase string, score float64, early bool) {
@@ -635,6 +703,120 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				expectSavedProgramFrame(t, executor, "heartbeat", "")
 			}
 			switch trial {
+			case "clarify_input_slot", "clarify_input_slot_required", "clarify_input_slot_then_missing":
+				readBackText = "Which input did you mean by one? You can spell the part of the name that differs."
+				readBack("which-input", readBackText)
+				executor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, executor, "heartbeat", "")
+				answer(6, 2, "ambiguous-slot", "one", -0.01, false)
+				choice := f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-ambiguous-slot", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("ambiguous-slot", savedProgramToolName, `{"command":"flight_log","inputs":{"one":7}}`))
+				readBack("still-ambiguous-slot", readBackText)
+				slot, spelling := "won", "W O N"
+				if trial == "clarify_input_slot_then_missing" {
+					slot, spelling = "one", "O N E"
+				}
+				answer(8, 3, "distinguished-slot", spelling, -0.01, false)
+				choice = f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-distinguished-slot", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("distinguished-slot", savedProgramToolName, `{"command":"flight_log","inputs":{"`+slot+`":7}}`))
+				proposedInputs = object{"category": "Practice", slot: float64(7)}
+				if trial == "clarify_input_slot_then_missing" {
+					readBackText = "What value should I use for " + spelledSavedProgramLabel("won") + "?"
+					readBack("remaining-required-input", readBackText)
+					executor.send(object{"type": "heartbeat"})
+					expectSavedProgramFrame(t, executor, "heartbeat", "")
+					answer(10, 4, "required-value", "nine", -0.01, false)
+					choice = f.wsCommand("response.create")["response"].(object)
+					f.provider(responseCreated("first-required-value", choice["metadata"].(object)["turn"].(string)))
+					f.provider(dcsToolTerminal("required-value", savedProgramToolName, `{"command":"flight_log","inputs":{"won":9}}`))
+					proposedInputs["won"] = float64(9)
+				}
+			case "cross_provider_same_device":
+				readBackText = "Which device should run the saved command? You can spell the part of the name that differs."
+				readBack("which-provider", readBackText)
+				answer(6, 2, "shared-garage-label", "Garage PC", -0.01, false)
+				choice := f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-shared-garage-label", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("shared-garage-label", savedProgramToolName, `{"command":"right_log","device":"Garage PC","inputs":{}}`))
+				readBackText = "Which saved command should I run? You can spell the part of the name that differs."
+				readBack("which-command-at-garage", readBackText)
+				for _, target := range []peer{requester, *competitor, *sameNameProvider} {
+					target.send(object{"type": "heartbeat"})
+					expectSavedProgramFrame(t, target, "heartbeat", "")
+				}
+				answer(8, 3, "homophonic-garage-command", "right log", -0.01, false)
+				choice = f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-homophonic-garage-command", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("homophonic-garage-command", savedProgramToolName, `{"command":"right_log","inputs":{}}`))
+				readBack("which-command-at-garage-again", readBackText)
+				for _, target := range []peer{requester, *competitor, *sameNameProvider} {
+					target.send(object{"type": "heartbeat"})
+					expectSavedProgramFrame(t, target, "heartbeat", "")
+				}
+				answer(10, 4, "distinguished-garage-command", "W R I T E", -0.01, false)
+				choice = f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-distinguished-garage-command", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("distinguished-garage-command", savedProgramToolName, `{"command":"write_log","inputs":{}}`))
+				executor, registered = *sameNameProvider, sameNameRegistration
+			case "cross_provider_same_device_after_command":
+				readBackText = "Which saved command should I run? You can spell the part of the name that differs."
+				readBack("which-prefix-command", readBackText)
+				answer(6, 2, "bare-prefix-answer", "write log", -0.01, false)
+				choice := f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-bare-prefix-answer", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("bare-prefix-answer", savedProgramToolName, `{"command":"write_log","inputs":{}}`))
+				readBack("which-garage-command-after-prefix", readBackText)
+				for _, target := range []peer{executor, *competitor} {
+					target.send(object{"type": "heartbeat"})
+					expectSavedProgramFrame(t, target, "heartbeat", "")
+				}
+				answer(8, 3, "spelled-prefix-answer", "W R I T E", -0.01, false)
+				choice = f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-spelled-prefix-answer", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("spelled-prefix-answer", savedProgramToolName, `{"command":"write_log","inputs":{}}`))
+			case "cross_provider_distinct_devices":
+				readBackText = "Which device should run the saved command? You can spell the part of the name that differs."
+				readBack("which-provider", readBackText)
+				for _, target := range []peer{executor, *competitor} {
+					target.send(object{"type": "heartbeat"})
+					expectSavedProgramFrame(t, target, "heartbeat", "")
+				}
+				answer(6, 2, "hangar-answer", "Hangar PC", -0.01, false)
+				choice := f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-hangar-answer", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("hangar-answer", savedProgramToolName, `{"command":"right_log","device":"Hangar PC","inputs":{}}`))
+				executor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, executor, "heartbeat", "")
+				executor, registered, proposedCommand = *competitor, competingRegistration, "right_log"
+			case "clarify_input_then_republish", "clarify_input_then_republish_invalid":
+				readBackText = "What value should I use for title?"
+				readBack("which-title", readBackText)
+				answer(6, 2, "title-answer", "Training", -0.01, false)
+				choice := f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-title-answer", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("title-answer", savedProgramToolName, `{"command":"flight_log","inputs":{"title":"Training"}}`))
+				proposedInputs["title"] = "Training"
+				readBackText = `Command: flight log. Device: Office PC. Input name: category, spelled ` + spellSavedProgramString("category") +
+					`. Value: "Practice", exact spelling: ` + spellSavedProgramString("Practice") + `, end spelling. Input name: title, spelled ` +
+					spellSavedProgramString("title") + `. Value: "Training", exact spelling: ` + spellSavedProgramString("Training") +
+					", end spelling. Should I run it? Say confirm command or cancel command."
+				readBack("first-clarified-confirmation", readBackText)
+				sendTurn(requester, op, 8, 3, pcm)
+				f.commit(pcm)
+				f.provider(f.committed("stale-clarified-approval"))
+				requester.reply(9)
+				registered = republish(trial == "clarify_input_then_republish_invalid")
+				f.provider(savedProgramFinal("stale-clarified-approval", "Confirm command", -0.01))
+				if trial == "clarify_input_then_republish_invalid" {
+					expectRejection("invalid_inputs")
+					return
+				}
+				readBack("replacement-clarified-confirmation", readBackText)
+				executor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, executor, "heartbeat", "")
+				answer(10, 4, "fresh-clarified-approval", "Confirm command", -0.01, false)
 			case "clarify_input_same_provider_homophones":
 				readBackText = "Which saved command should I run? You can spell the part of the name that differs."
 				readBack("same-provider-conflict", readBackText)
@@ -667,7 +849,12 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				answer(10, 4, "replacement-approval", "Confirm command", -0.01, false)
 				proposedCommand, proposedInputs = "archive_flight", object{"title": "Training"}
 			case "cross_provider_homophones_direct", "cross_provider_one_won":
-				expectRejection("ambiguous_command")
+				readBackText = "Which device should run the saved command? You can spell the part of the name that differs."
+				readBack("which-provider-with-overlap", readBackText)
+				for _, target := range []peer{executor, *competitor} {
+					target.send(object{"type": "heartbeat"})
+					expectSavedProgramFrame(t, target, "heartbeat", "")
+				}
 				return
 			case "clarify_device_competing_command", "clarify_named_device_competing_command", "clarify_prefix_with_unresolved_value":
 				readBackText = "Which saved command should I run? You can spell the part of the name that differs."
@@ -867,12 +1054,27 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			case "lost_result":
 				readBack("initial-readback", readBackText)
 				answer(6, 2, "strong-reply", "Confirm command", -0.01, true)
-			case "deny":
+			case "deny", "deny_abort", "deny_cancel", "deny_stop":
 				readBack("initial-readback", readBackText)
-				answer(6, 2, "negative-reply", "Cancel command", -0.01, false)
+				denial := "Cancel command"
+				if trial != "deny" {
+					denial = strings.TrimPrefix(trial, "deny_")
+				}
+				answer(6, 2, "negative-reply", denial, -0.01, false)
 				record := expectSavedProgramFrame(t, executor, "conversation_event", "outcome")["event"].(object)["record"].(object)
 				if record["result"] != "rejected" || record["reason"] != "saved_program_cancelled_by_pilot" {
 					t.Fatal(record)
+				}
+				if trial != "deny" {
+					expectSharedEvent(requester, "conversation_event", initial, "3", "outcome")
+					readBackText = "The saved command was cancelled."
+					readBack("cancelled-feedback", readBackText)
+					answer(8, 3, "yes-after-denial", "Yes", -0.01, false)
+					if next := f.wsCommand("response.create")["response"].(object); next["conversation"] == "none" {
+						t.Fatal("a new yes still matched the canceled request", next)
+					}
+					executor.send(object{"type": "heartbeat"})
+					expectSavedProgramFrame(t, executor, "heartbeat", "")
 				}
 				return
 			case "registration_changed", "registration_rejects_inputs", "registration_adds_competitor":
@@ -970,6 +1172,8 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			}
 			expectSharedEvent(requester, "conversation_event", initial, seq, "outcome")
 			requester.status(op, false, false)
+			executor.send(object{"type": "heartbeat"})
+			expectSavedProgramFrame(t, executor, "heartbeat", "")
 		})
 	}
 }
@@ -1048,6 +1252,10 @@ func (c savedProgramSettingsConn) CommandConfirmationDefault(*bool) (bool, error
 
 func (c savedProgramSettingsConn) ClaimCommandConfirmationDefault(expected bool, claim func() bool) bool {
 	return c.defaultConfirmation == expected && claim()
+}
+
+func (c savedProgramSettingsConn) ClaimSavedProgramAttachment(claim func() bool) bool {
+	return claim()
 }
 
 func savedProgramPeer(t *testing.T, ln net.Listener, offersPrograms bool, features ...string) (peer, object) {

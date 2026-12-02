@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 const savedProgramsFeature = "saved-programs/1"
 const savedProgramToolName = "run_saved_program"
+const savedProgramCommandQuestion = "Which saved command should I run? You can spell the part of the name that differs."
 
 func (p *voiceAttachment) programAccess() bool {
 	return p.capabilityAccess() && p.programAuthority.Load()
@@ -99,12 +101,15 @@ func classifySavedProgramReply(text string, reliable bool) savedProgramDecision 
 	if !reliable {
 		return savedProgramUnclear
 	}
+	if savedProgramCancellation(text) {
+		return savedProgramDeny
+	}
 	phrase := strings.Join(strings.Fields(text), " ")
 	phrase = strings.TrimRight(phrase, ".!")
 	switch strings.ToLower(phrase) {
 	case "confirm command", "yes", "yes, go ahead", "yes go ahead":
 		return savedProgramApprove
-	case "cancel command", "no", "no, cancel it", "no cancel it":
+	case "no", "no, cancel it", "no cancel it":
 		return savedProgramDeny
 	default:
 		return savedProgramUnclear
@@ -428,6 +433,8 @@ type savedProgramRequest struct {
 	commandAnswer   string
 	deviceAnswered  bool
 	unresolvedInput string
+	resolvedSlots   map[string]bool
+	groundedCatalog []capabilitySelection
 	catalog         []capabilitySelection
 	expires         time.Time
 	readBack        string
@@ -440,6 +447,8 @@ type savedProgramClarification struct {
 	catalog  []capabilitySelection
 	devices  []capabilitySelection
 	commands []capabilitySelection
+	slot     string
+	slots    []string
 }
 
 func (r *savedProgramRequest) originCurrent(s *voiceService) bool {
@@ -602,7 +611,7 @@ func (s *voiceService) clarifySavedProgramOperand(r *savedProgramRequest, curren
 		r.unresolvedInput = unresolved
 	}
 	r.clarification = &savedProgramClarification{catalog: current, commands: candidates}
-	s.promptSavedProgramClarification(r, "Which saved command should I run? You can spell the part of the name that differs.")
+	s.promptSavedProgramClarification(r, savedProgramCommandQuestion)
 	return true
 }
 
@@ -635,21 +644,21 @@ func (s *voiceService) clarifySavedProgramCommand(r *savedProgramRequest, before
 		return false
 	}
 	r.clarification = &savedProgramClarification{catalog: current, commands: candidates}
-	s.promptSavedProgramClarification(r, "Which saved command should I run? You can spell the part of the name that differs.")
+	s.promptSavedProgramClarification(r, savedProgramCommandQuestion)
 	return true
 }
 
-func competingSavedProgramProvider(r *savedProgramRequest, choices []capabilitySelection) bool {
-	selectedDevice := r.selection.definition["saved_program"].(object)["device"].(string)
-	return slices.ContainsFunc(choices, func(choice capabilitySelection) bool {
-		id := choice.definition["id"].(string)
-		device := choice.definition["saved_program"].(object)["device"].(string)
-		if choice.publication.peer == r.selection.publication.peer || id == r.proposal.command || !spokenLabelsMayOverlap(id, r.proposal.command) ||
-			r.proposal.device != "" && !spokenLabelsMayOverlap(device, selectedDevice) {
-			return false
-		}
-		return couldShareSavedProgramInputs(choice.definition, r.inputs)
-	})
+func crossProviderSavedProgramChoices(r *savedProgramRequest, choices []capabilitySelection) []capabilitySelection {
+	devices := r.savedProgramDeviceCandidates(choices)
+	if slices.ContainsFunc(devices, func(choice capabilitySelection) bool {
+		return choice.publication.peer != r.selection.publication.peer && choice.definition["id"] != r.proposal.command
+	}) {
+		// Once cross-provider command ambiguity requires a device answer,
+		// the answer must distinguish all applicable devices, including those
+		// that publish the originally nominated command ID.
+		return devices
+	}
+	return nil
 }
 
 func (s *voiceService) clarifySavedProgramDevice(r *savedProgramRequest, current []capabilitySelection) bool {
@@ -670,9 +679,23 @@ func (s *voiceService) clarifySavedProgramDevice(r *savedProgramRequest, current
 }
 
 func (s *voiceService) promptSavedProgramDevice(r *savedProgramRequest, current, devices []capabilitySelection) {
+	differentCommand := slices.ContainsFunc(devices, func(choice capabilitySelection) bool {
+		return choice.definition["id"] != r.proposal.command
+	})
+	if differentCommand && r.proposal.device != "" && !slices.ContainsFunc(devices, func(choice capabilitySelection) bool {
+		return !strings.EqualFold(r.proposal.device, choice.definition["saved_program"].(object)["device"].(string))
+	}) {
+		// The grounded device label cannot distinguish these providers.
+		// Ask only for the command, with the whole competing set in view.
+		r.clarification = &savedProgramClarification{catalog: current, commands: devices}
+		s.promptSavedProgramClarification(r, savedProgramCommandQuestion)
+		return
+	}
 	r.clarification = &savedProgramClarification{catalog: current, devices: devices}
 	question := "Which device should run " + spokenProgramName(r.proposal.command) + "?"
-	if r.proposal.device != "" {
+	if differentCommand {
+		question = "Which device should run the saved command? You can spell the part of the name that differs."
+	} else if r.proposal.device != "" {
 		question += " You can spell the part of the name that differs."
 	}
 	s.promptSavedProgramClarification(r, question)
@@ -682,19 +705,37 @@ func savedProgramDeviceChoices(text string, proposal *savedProgramProposal, curr
 	if competingSavedProgramOperand(text, proposal.command, current) {
 		return nil
 	}
-	devices := applicableSavedProgramDevices(proposal, current)
+	devices := applicableSavedProgramDevices(proposal, current, false)
 	if slices.ContainsFunc(devices, func(choice capabilitySelection) bool {
 		return exactSpokenProgram(text, *proposal, nil, choice)
 	}) {
+		if len(devices) > 1 {
+			return applicableSavedProgramDevices(proposal, current, true)
+		}
 		return devices
 	}
 	return nil
 }
 
-func applicableSavedProgramDevices(proposal *savedProgramProposal, choices []capabilitySelection) []capabilitySelection {
+func (r *savedProgramRequest) savedProgramDeviceCandidates(choices []capabilitySelection) []capabilitySelection {
+	devices := applicableSavedProgramDevices(&r.proposal, choices, true)
+	if r.commandAnswer == "" {
+		return devices
+	}
+	spelled := savedProgramSpelledAnswer(r.commandAnswer)
+	// A prior question may have covered only a subset of these candidates.
+	// Only exclude registrations that the actual answer distinguishes.
+	return slices.DeleteFunc(devices, func(candidate capabilitySelection) bool {
+		id := candidate.definition["id"].(string)
+		return !clarifiedProgramNameMatches(r.commandAnswer, spelled, id)
+	})
+}
+
+func applicableSavedProgramDevices(proposal *savedProgramProposal, choices []capabilitySelection, includeHomophones bool) []capabilitySelection {
 	var devices []capabilitySelection
 	for _, choice := range choices {
-		if choice.definition["id"] != proposal.command {
+		id := choice.definition["id"].(string)
+		if id != proposal.command && (!includeHomophones || !spokenLabelsMayOverlap(id, proposal.command)) {
 			continue
 		}
 		label := choice.definition["saved_program"].(object)["device"].(string)
@@ -785,7 +826,46 @@ func nextSavedProgramInput(definition, known object) (string, bool) {
 
 func (s *voiceService) promptSavedProgramInput(r *savedProgramRequest, field string, catalog []capabilitySelection) {
 	r.clarification = &savedProgramClarification{field: field, catalog: catalog}
-	s.promptSavedProgramClarification(r, "What value should I use for "+spokenProgramName(field)+"?")
+	label := spokenProgramName(field)
+	properties := r.selection.definition["tool"].(object)["parameters"].(object)["properties"].(object)
+	for other := range properties {
+		if other != field && spokenLabelsMayOverlap(other, field) {
+			label = spelledSavedProgramLabel(field)
+			break
+		}
+	}
+	s.promptSavedProgramClarification(r, "What value should I use for "+label+"?")
+}
+
+func (s *voiceService) clarifySavedProgramSlot(r *savedProgramRequest, catalog []capabilitySelection) bool {
+	properties := r.selection.definition["tool"].(object)["parameters"].(object)["properties"].(object)
+	for _, field := range slices.Sorted(maps.Keys(r.inputs)) {
+		if r.resolvedSlots[field] {
+			continue
+		}
+		args := maps.Clone(r.inputs)
+		delete(args, field)
+		slots := []string{field}
+		for _, alternative := range slices.Sorted(maps.Keys(properties)) {
+			if alternative == field || !spokenLabelsMayOverlap(alternative, field) {
+				continue
+			}
+			// Check the competing binding without assigning it to the request.
+			// A slot already named in the utterance still competes.
+			possible := maps.Clone(args)
+			possible[alternative] = r.inputs[field]
+			if couldShareSavedProgramInputs(r.selection.definition, possible) {
+				slots = append(slots, alternative)
+			}
+		}
+		if len(slots) > 1 {
+			r.clarification = &savedProgramClarification{catalog: catalog, slot: field, slots: slots}
+			question := "Which input did you mean by " + spokenProgramName(field) + "? You can spell the part of the name that differs."
+			s.promptSavedProgramClarification(r, question)
+			return true
+		}
+	}
+	return false
 }
 
 func (s *voiceService) promptSavedProgramClarification(r *savedProgramRequest, question string) {
@@ -826,9 +906,11 @@ func (s *voiceService) interpretSavedProgramClarification(g *generation, pilot *
 		}
 		slices.Sort(ids)
 		instructions += fmt.Sprintf(" If clear, choose one of %q, return an empty inputs map, and omit device.", ids)
+	} else if c := r.clarification; c.slot != "" {
+		value, _ := json.Marshal(r.inputs[c.slot])
+		instructions += fmt.Sprintf(" Use command ID %q and omit device. If the pilot identifies one of the input names %q, return only that input with its already established value %s.", r.proposal.command, c.slots, value)
 	} else if r.clarification.field == "" {
-		instructions += fmt.Sprintf(" Use command ID %q.", r.proposal.command)
-		instructions += " If clear, set device and return an empty inputs map."
+		instructions += " If clear, set device and return an empty inputs map. Keep the original command ID, or use the corresponding candidate command ID when the selected device supplies a different one."
 	} else {
 		instructions += fmt.Sprintf(" Use command ID %q.", r.proposal.command)
 		instructions += fmt.Sprintf(" If clear, return only input %q and omit device.", r.clarification.field)
@@ -870,8 +952,13 @@ func (s *voiceService) resolveSavedProgramClarification(g *generation, pilot *pi
 		s.promptSavedProgramClarification(r, r.readBack)
 		return
 	}
+	r.groundedCatalog = r.clarification.catalog
 	if r.selection.publication == nil {
-		s.promptSavedProgramClarification(r, "Which device should run "+spokenProgramName(r.proposal.command)+"?")
+		if len(r.clarification.commands) != 0 {
+			s.promptSavedProgramClarification(r, savedProgramCommandQuestion)
+		} else {
+			s.promptSavedProgramClarification(r, "Which device should run "+spokenProgramName(r.proposal.command)+"?")
+		}
 		return
 	}
 	s.advanceSavedProgram(r, s.savedProgramChoices(), false)
@@ -903,23 +990,34 @@ func (s *voiceService) advanceSavedProgram(r *savedProgramRequest, current []cap
 	}
 	if !approved && !confirmation && !r.requireApproval {
 		if !r.deviceAnswered && r.proposal.device != "" {
-			devices := applicableSavedProgramDevices(&r.proposal, current)
-			if !sameSavedProgramCatalog(r.catalog, current) && (len(devices) > 1 || len(applicableSavedProgramDevices(&r.proposal, r.catalog)) > 1) {
+			devices := applicableSavedProgramDevices(&r.proposal, current, false)
+			if !sameSavedProgramCatalog(r.catalog, current) && (len(devices) > 1 || len(applicableSavedProgramDevices(&r.proposal, r.catalog, false)) > 1) {
 				reject("definition_changed")
 				return
 			}
 			if len(devices) > 1 {
+				s.promptSavedProgramDevice(r, current, r.savedProgramDeviceCandidates(current))
+				return
+			}
+		}
+		if !r.deviceAnswered {
+			devices := crossProviderSavedProgramChoices(r, current)
+			if !sameSavedProgramCatalog(r.catalog, current) &&
+				(len(devices) != 0 || len(crossProviderSavedProgramChoices(r, r.catalog)) != 0) {
+				reject("definition_changed")
+				return
+			}
+			if len(devices) != 0 {
 				s.promptSavedProgramDevice(r, current, devices)
 				return
 			}
 		}
-		if competingSavedProgramProvider(r, r.catalog) || competingSavedProgramProvider(r, current) {
-			reject("ambiguous_command")
-			return
-		}
 		if s.clarifySavedProgramCommand(r, r.catalog, current) {
 			return
 		}
+	}
+	if !approved && s.clarifySavedProgramSlot(r, current) {
+		return
 	}
 	if r.unresolvedInput != "" {
 		if _, supplied := r.inputs[r.unresolvedInput]; !supplied {
@@ -931,10 +1029,6 @@ func (s *voiceService) advanceSavedProgram(r *savedProgramRequest, current []cap
 		return
 	}
 	s.programRequest = nil
-	if r.clarification != nil {
-		// The original utterance alone cannot re-ground the clarified request.
-		r.requestText = ""
-	}
 	r.clarification = nil
 	r.confirmation = confirmation
 	if !approved && (r.confirmation || r.requireApproval) {
@@ -947,16 +1041,19 @@ func (s *voiceService) advanceSavedProgram(r *savedProgramRequest, current []cap
 func (r *savedProgramRequest) applySavedProgramClarification(text string, proposal *savedProgramProposal) bool {
 	c := r.clarification
 	if len(c.commands) != 0 {
-		return proposal.device == "" && len(proposal.inputs) == 0 && r.resolveClarifiedName(text, proposal.command, c.commands, false)
+		return proposal.device == "" && len(proposal.inputs) == 0 && r.resolveClarifiedName(text, proposal.command, c.commands, false, "")
 	}
-	if proposal.command != r.proposal.command {
+	if len(c.devices) != 0 {
+		return len(proposal.inputs) == 0 && r.resolveClarifiedName(text, proposal.device, c.devices, true, proposal.command)
+	}
+	if proposal.command != r.proposal.command || proposal.device != "" {
 		return false
 	}
-	if c.field == "" {
-		return len(proposal.inputs) == 0 && r.resolveClarifiedName(text, proposal.device, c.devices, true)
+	if c.slot != "" {
+		return r.resolveClarifiedSlot(text, proposal.inputs)
 	}
 	value, ok := proposal.inputs[c.field]
-	if proposal.device != "" || len(proposal.inputs) != 1 || !ok || !matchesClarifiedInput(text, c.field, value) {
+	if len(proposal.inputs) != 1 || !ok || !matchesClarifiedInput(text, c.field, value) {
 		return false
 	}
 	args := maps.Clone(r.inputs)
@@ -965,10 +1062,55 @@ func (r *savedProgramRequest) applySavedProgramClarification(text string, propos
 		return false
 	}
 	r.inputs, r.proposal.inputs = args, args
+	r.markSavedProgramSlotResolved(c.field)
 	return true
 }
 
-func (r *savedProgramRequest) resolveClarifiedName(text, proposed string, choices []capabilitySelection, device bool) bool {
+func (r *savedProgramRequest) markSavedProgramSlotResolved(slot string) {
+	if r.resolvedSlots == nil {
+		r.resolvedSlots = make(map[string]bool)
+	}
+	r.resolvedSlots[slot] = true
+}
+
+func (r *savedProgramRequest) resolveClarifiedSlot(text string, inputs object) bool {
+	c := r.clarification
+	answer := spokenProgramLabel(strings.TrimSuffix(text, "."))
+	spelled := savedProgramSpelledAnswer(answer)
+	var slot string
+	for _, candidate := range c.slots {
+		if !clarifiedProgramNameMatches(answer, spelled, candidate) {
+			continue
+		}
+		if slot != "" {
+			return false
+		}
+		slot = candidate
+	}
+	value := r.inputs[c.slot]
+	proposed, ok := inputs[slot]
+	if slot == "" || (spelled == "" && answer != spokenProgramLabel(slot)) ||
+		len(inputs) != 1 || !ok || proposed != value {
+		return false
+	}
+	args := maps.Clone(r.inputs)
+	delete(args, c.slot)
+	if _, assigned := args[slot]; assigned {
+		return false
+	}
+	args[slot] = value
+	if _, valid := nextSavedProgramInput(r.selection.definition, args); !valid {
+		return false
+	}
+	r.inputs, r.proposal.inputs = args, args
+	if r.unresolvedInput == c.slot {
+		r.unresolvedInput = ""
+	}
+	r.markSavedProgramSlotResolved(slot)
+	return true
+}
+
+func (r *savedProgramRequest) resolveClarifiedName(text, proposed string, choices []capabilitySelection, device bool, command string) bool {
 	answer := spokenProgramLabel(strings.TrimSuffix(text, "."))
 	spelled := savedProgramSpelledAnswer(answer)
 	bare := answer
@@ -983,7 +1125,7 @@ func (r *savedProgramRequest) resolveClarifiedName(text, proposed string, choice
 			name = candidate.definition["saved_program"].(object)["device"].(string)
 		}
 		if clarifiedProgramNameMatches(answer, spelled, name) || bare != answer && clarifiedProgramNameMatches(bare, spelled, name) {
-			if len(matches) != 0 && (device || label != name) {
+			if len(matches) != 0 && (!device && label != name || device && !strings.EqualFold(label, name)) {
 				return false
 			}
 			matches, label = append(matches, candidate), name
@@ -997,7 +1139,27 @@ func (r *savedProgramRequest) resolveClarifiedName(text, proposed string, choice
 		return false
 	}
 	if device {
+		id := matches[0].definition["id"].(string)
+		if command != r.proposal.command && !slices.ContainsFunc(matches, func(choice capabilitySelection) bool {
+			return choice.definition["id"] == command
+		}) {
+			return false
+		}
+		if len(matches) > 1 {
+			if !slices.ContainsFunc(matches, func(choice capabilitySelection) bool { return choice.definition["id"] != id }) {
+				return false
+			}
+			// The pilot identified the shared device label. Ask for the
+			// command that distinguishes its registrations before selecting.
+			r.proposal.device = label
+			r.deviceAnswered = true
+			r.selection = capabilitySelection{}
+			r.clarification.devices = nil
+			r.clarification.commands = matches
+			return true
+		}
 		r.selection = matches[0]
+		r.proposal.command = id
 		r.proposal.device = label
 		r.deviceAnswered = true
 	} else {
@@ -1378,6 +1540,47 @@ func (s *voiceService) refreshSavedProgramIfChanged() {
 	}
 }
 
+func (r *savedProgramRequest) groundingStillApplies(choices []capabilitySelection, selected capabilitySelection) bool {
+	if len(r.groundedCatalog) == 0 {
+		return exactSpokenProgram(r.requestText, r.proposal, choices, selected)
+	}
+	// Completed clarification already grounded the final identity and values
+	// in this request. That proof can survive a new publication on the same
+	// attachment if the definitions relevant to those choices still agree.
+	if !sameSavedProgramGrounding(r.selection, selected) {
+		return false
+	}
+	relevant := func(choice capabilitySelection) bool {
+		id := choice.definition["id"].(string)
+		return spokenLabelsMayOverlap(id, r.proposal.command) ||
+			competingSavedProgramOperand(r.requestText, r.proposal.command, []capabilitySelection{choice})
+	}
+	for _, catalogs := range [][2][]capabilitySelection{{r.groundedCatalog, choices}, {choices, r.groundedCatalog}} {
+		for _, candidate := range catalogs[0] {
+			if relevant(candidate) && !slices.ContainsFunc(catalogs[1], func(other capabilitySelection) bool {
+				return sameSavedProgramGrounding(candidate, other)
+			}) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func sameSavedProgramGrounding(a, b capabilitySelection) bool {
+	if a.publication.peer != b.publication.peer || a.definition["id"] != b.definition["id"] ||
+		a.definition["saved_program"].(object)["device"] != b.definition["saved_program"].(object)["device"] {
+		return false
+	}
+	before := a.definition["tool"].(object)["parameters"].(object)
+	after := b.definition["tool"].(object)["parameters"].(object)
+	beforeRequired, afterRequired := before["required"].([]any), after["required"].([]any)
+	return reflect.DeepEqual(before["properties"], after["properties"]) &&
+		len(beforeRequired) == len(afterRequired) && !slices.ContainsFunc(beforeRequired, func(field any) bool {
+		return !slices.Contains(afterRequired, field)
+	})
+}
+
 func (s *voiceService) refreshSavedProgram(r *savedProgramRequest) {
 	s.programRequest = nil
 	choices := s.savedProgramChoices()
@@ -1390,7 +1593,7 @@ func (s *voiceService) refreshSavedProgram(r *savedProgramRequest) {
 		s.programFailure(r.origin, r.proposal.command, "invalid_inputs")
 		return
 	}
-	if !exactSpokenProgram(r.requestText, r.proposal, choices, selected) {
+	if !r.groundingStillApplies(choices, selected) {
 		s.programFailure(r.origin, r.proposal.command, "request_not_explicit")
 		return
 	}

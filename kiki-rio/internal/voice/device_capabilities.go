@@ -93,6 +93,10 @@ type capabilityPairing interface {
 	PairingCapabilityEnrollment() ([16]byte, <-chan struct{})
 }
 
+type savedProgramAttachmentClaim interface {
+	ClaimSavedProgramAttachment(claim func() bool) bool
+}
+
 func (s *voiceService) negotiateCapabilities(p *voiceAttachment, c command) {
 	features, _ := c.data["optional_features"].([]any)
 	if !p.capabilityEnrollment.active() || !slices.Contains(features, any(capabilityFeature)) {
@@ -158,8 +162,8 @@ func (call *capabilityCall) claimWriting(provider *voiceAttachment) bool {
 			!origin.programAuthority.Load() || !provider.programAuthority.Load() {
 			return false
 		}
-		// Inherited policy holds Host.mu before this epoch lock. The claim
-		// only observes in-memory state and the writer does transport I/O later.
+		// Pairing holds the host and original listener locks before this epoch
+		// lock. The writer does transport I/O after all locks are released.
 		claimOrigin := func() bool {
 			revocation.claimMu.Lock()
 			defer revocation.claimMu.Unlock()
@@ -169,7 +173,8 @@ func (call *capabilityCall) claimWriting(provider *voiceAttachment) bool {
 		if authorization.claimWithPolicy != nil {
 			return authorization.claimWithPolicy(claimOrigin)
 		}
-		return claimOrigin()
+		originClaim, ok := origin.conn.(savedProgramAttachmentClaim)
+		return ok && originClaim.ClaimSavedProgramAttachment(claimOrigin)
 	}
 	return claim()
 }

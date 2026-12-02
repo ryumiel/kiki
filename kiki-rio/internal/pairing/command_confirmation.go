@@ -31,16 +31,38 @@ func (c *installationConn) confirmationSettingsAvailableLocked() bool {
 	return tracked && !c.revoked.Load() && c.shared && c.retired != nil
 }
 
-// ClaimCommandConfirmationDefault orders a short in-memory writer claim with
-// both local and paired settings updates. The callback must not perform I/O or
-// re-enter the pairing host.
+// ClaimCommandConfirmationDefault orders a saved-program write with origin
+// listener closure and both local and paired updates of the inherited default.
 func (c *installationConn) ClaimCommandConfirmationDefault(expected bool, claim func() bool) bool {
+	return c.claimSavedProgramAttachment(&expected, claim)
+}
+
+// ClaimSavedProgramAttachment orders a write with origin listener closure when
+// the program uses a fixed confirmation policy.
+func (c *installationConn) ClaimSavedProgramAttachment(claim func() bool) bool {
+	return c.claimSavedProgramAttachment(nil, claim)
+}
+
+// The callback only claims the writer in memory. It must not perform I/O or
+// re-enter the host or listener.
+func (c *installationConn) claimSavedProgramAttachment(expected *bool, claim func() bool) bool {
 	h := c.host
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return c.confirmationSettingsAvailableLocked() && h.db != nil && h.confirmationClaim.db == h.db &&
-		h.store.pending == nil && !h.lanWriteUnknown && !h.confirmationWriteUnknown &&
-		h.confirmationClaim.enabled == expected && claim()
+	if !c.confirmationSettingsAvailableLocked() || c.listener == nil {
+		return false
+	}
+	if expected != nil && (h.db == nil || h.confirmationClaim.db != h.db ||
+		h.store.pending != nil || h.lanWriteUnknown || h.confirmationWriteUnknown ||
+		h.confirmationClaim.enabled != *expected) {
+		return false
+	}
+	// Close commits l.closed before Retire takes Host.mu to revoke the
+	// individual connections, so both locks are required for the claim.
+	listener := c.listener
+	listener.mu.Lock()
+	defer listener.mu.Unlock()
+	return !listener.closed && claim()
 }
 
 func (h *Host) applyCommandConfirmationDefault(value *bool) (bool, error) {

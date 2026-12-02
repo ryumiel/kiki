@@ -59,6 +59,7 @@ func TestConfirmationWriteClaimOrdersLocalAndPairedUpdates(t *testing.T) {
 		t.Run(source, func(t *testing.T) {
 			host, credential, _ := managementFixture(t)
 			conn, _ := managementPeer(t, host)
+			conn.listener = newConversationIngress(t, host)
 			conn.shared = true
 			if host.admit(credential, conn) != "ok" || !conn.ClaimPairingAttachment() {
 				t.Fatal("unable to bind the protected fixture attachment")
