@@ -167,7 +167,7 @@ impl ConversationRestart {
                 "This Rio connection does not support voice handoff",
             ));
         }
-        let (result, completed) = tokio::sync::oneshot::channel();
+        let (result, mut completed) = tokio::sync::oneshot::channel();
         self.queue
             .try_send(RestartRequest {
                 target,
@@ -176,10 +176,19 @@ impl ConversationRestart {
             })
             .map_err(|_| io::Error::other("Rio is already handling a conversation request"))?;
         Ok(async move {
-            tokio::time::timeout(std::time::Duration::from_secs(5), completed)
-                .await
-                .ok()
-                .and_then(Result::ok)
+            let deadline = std::time::Duration::from_secs(5);
+            let response = if select_voice {
+                match tokio::time::timeout(deadline, &mut completed).await {
+                    Ok(result) => result.ok(),
+                    Err(_) => resolve_expired_voice_selection(&mut completed),
+                }
+            } else {
+                tokio::time::timeout(deadline, completed)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+            };
+            response
                 .ok_or_else(|| io::Error::other("Rio did not confirm the conversation request"))?
         })
     }
@@ -201,6 +210,16 @@ impl ConversationRestart {
     pub(crate) async fn receive(&self) -> Option<RestartRequest> {
         self.inbox.lock().await.recv().await
     }
+}
+
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+fn resolve_expired_voice_selection(
+    completed: &mut tokio::sync::oneshot::Receiver<io::Result<()>>,
+) -> Option<io::Result<()>> {
+    // The sender uses send success to decide whether it can keep voice.
+    // Closing first decides which side won without discarding a sent result.
+    completed.close();
+    completed.try_recv().ok()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -276,6 +295,46 @@ impl ProtectedRioFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    #[test]
+    fn voice_selection_expiry_keeps_only_a_result_sent_before_close() {
+        let mut context = Context::from_waker(std::task::Waker::noop());
+
+        let (result, mut completed) = tokio::sync::oneshot::channel();
+        assert!(Pin::new(&mut completed).poll(&mut context).is_pending());
+        // The send races with expiry after the timeout saw Pending.
+        result.send(Ok(())).unwrap();
+        assert!(resolve_expired_voice_selection(&mut completed)
+            .expect("send already won")
+            .is_ok());
+
+        let (result, mut completed) = tokio::sync::oneshot::channel();
+        assert!(Pin::new(&mut completed).poll(&mut context).is_pending());
+        assert!(resolve_expired_voice_selection(&mut completed).is_none());
+        assert!(result.send(Ok(())).is_err());
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    #[tokio::test(start_paused = true)]
+    async fn expired_voice_selection_closes_the_actual_request_channel() {
+        use kiki_desktop_contracts::voice_handoff::{VoiceRole, VoiceState};
+
+        let control = ConversationRestart::default();
+        control.publish(Some(ConversationRef {
+            connection: Arc::new(()),
+            id: "0123456789abcdef0123456789abcdef".into(),
+            voice: Some(VoiceState {
+                revision: 1,
+                role: VoiceRole::Observer,
+            }),
+        }));
+        let finished = control.select_voice().unwrap();
+        let request = control.receive().await.unwrap();
+        assert!(request.select_voice);
+        assert!(finished.await.is_err());
+        assert!(request.result.send(Ok(())).is_err());
+    }
 
     #[derive(Default)]
     struct Stream {
