@@ -23,6 +23,7 @@ jobs:
     outputs:
       cargo: ${{ steps.select.outputs.cargo }}
       root: ${{ steps.select.outputs.root }}
+      rio: ${{ steps.select.outputs.rio }}
       desktop: ${{ steps.select.outputs.desktop }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,45 +88,75 @@ jobs:
           fi
 
   audit-root:
-    name: Audit npm (root)
+    name: Audit npm (root and Rio)
     needs: [select]
-    if: ${{ needs.select.outputs.root == 'true' }}
+    if: ${{ needs.select.outputs.root == 'true' || needs.select.outputs.rio == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      AUDIT_ROOT: ${{ needs.select.outputs.root }}
+      AUDIT_RIO: ${{ needs.select.outputs.rio }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-node
-      - name: Audit dependencies
+      - name: Audit selected npm lockfiles
         shell: bash
-        working-directory: .
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/audit-report"
-          node --version > "$GITHUB_WORKSPACE/audit-report/versions.txt"
-          npm --version >> "$GITHUB_WORKSPACE/audit-report/versions.txt"
-          set +e
-          npm audit --package-lock-only --audit-level=moderate --json > "$GITHUB_WORKSPACE/audit-report/report.json" 2> "$GITHUB_WORKSPACE/audit-report/stderr.txt"
-          status=$?
-          echo "$status" > "$GITHUB_WORKSPACE/audit-report/exit-code.txt"
-          exit "$status"
-      - name: Publish audit summary
+          failed=0
+          for surface in root rio; do
+            if [[ "$surface" == root && "$AUDIT_ROOT" != true || "$surface" == rio && "$AUDIT_RIO" != true ]]; then continue; fi
+            dir=.
+            if [[ "$surface" == rio ]]; then dir=rio; fi
+            report="$GITHUB_WORKSPACE/audit-report/$surface"
+            mkdir -p "$report"
+            node --version > "$report/versions.txt"
+            npm --version >> "$report/versions.txt"
+            status=0
+            (cd "$dir" && npm audit --package-lock-only --audit-level=moderate --json) > "$report/report.json" 2> "$report/stderr.txt" || status=$?
+            echo "$status" > "$report/exit-code.txt"
+            if ! jq -e '.metadata.vulnerabilities and (.vulnerabilities | type == "object")' "$report/report.json" >/dev/null; then
+              echo 'Infrastructure failure: no complete npm advisory report.' > "$report/status.txt"
+              failed=1
+            else
+              jq -c '.metadata.vulnerabilities' "$report/report.json" > "$report/status.txt"
+            fi
+            if [[ "$status" != 0 ]]; then failed=1; fi
+          done
+          exit "$failed"
+      - name: Publish npm audit summaries
         if: ${{ always() }}
         shell: bash
         run: |
-          echo '### npm (root) audit' >> "$GITHUB_STEP_SUMMARY"
-          echo 'Maintainer triage: docs/guidelines/dependency-audit-guideline.md#8-independent-audit-reporting' >> "$GITHUB_STEP_SUMMARY"
-          if test -f audit-report/exit-code.txt; then
-            echo "Exit code: $(cat audit-report/exit-code.txt). Findings and tool versions are in audit-root." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo 'Audit did not complete: infrastructure/setup failure; inspect the failed step.' >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Retain audit evidence
-        if: ${{ always() }}
+          for surface in root rio; do
+            if [[ "$surface" == root && "$AUDIT_ROOT" != true || "$surface" == rio && "$AUDIT_RIO" != true ]]; then continue; fi
+            report="audit-report/$surface"
+            mkdir -p "$report"
+            if [[ ! -s "$report/status.txt" ]]; then
+              echo 'Infrastructure/setup failure: audit did not complete.' > "$report/status.txt"
+            fi
+            {
+              echo "### npm ($surface) audit"
+              cat "$report/status.txt"
+              if [[ -f "$report/exit-code.txt" ]]; then echo "Exit code: $(cat "$report/exit-code.txt")"; fi
+              echo "Evidence: audit-$surface. Maintainer triage: docs/guidelines/dependency-audit-guideline.md#8-independent-audit-reporting"
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Retain root audit evidence
+        if: ${{ always() && needs.select.outputs.root == 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: audit-root
-          path: audit-report/
+          path: audit-report/root/
+          retention-days: 14
+          if-no-files-found: error
+      - name: Retain rio audit evidence
+        if: ${{ always() && needs.select.outputs.rio == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: audit-rio
+          path: audit-report/rio/
           retention-days: 14
           if-no-files-found: error
 

@@ -164,6 +164,7 @@ test("audit surfaces select independently on relevant changes", () => {
   for (const [surface, path] of [
     ["cargo", "crates/core/Cargo.toml"],
     ["root", "package-lock.json"],
+    ["rio", "rio/package-lock.json"],
     ["desktop", "desktop/package.json"],
   ]) {
     const selection = select([path], base, head);
@@ -337,6 +338,8 @@ test("workflow wiring directly covers all obligations and isolates audits/adviso
   assert.equal((docs.match(/continue-on-error: true/g) || []).length, 2);
   for (const surface of ["cargo", "root", "desktop"])
     assert.match(audits, new RegExp(`  audit-${surface}:`));
+  assert.match(audits, /name: audit-rio\n/);
+  assert.match(audits, /rio: \$\{\{ steps.select.outputs.rio/);
   assert.doesNotMatch(audits, /continue-on-error/);
   assert.match(audits, /schedule:/);
   assert.match(audits, /workflow_dispatch:/);
@@ -750,6 +753,10 @@ test("fixture custody and peer prebuild are independent of Windows and precede c
     assert.match(consumer, /unified-state-artifact.cjs verify/);
   }
   const typescript = section("typescript-tests");
+  assert.match(
+    typescript,
+    /working-directory: rio\s+env:\s+KIKI_RIO_USE_PREBUILT_ENTRYPOINT: '1'\s+run: \|\s+npm ci\s+npm run build\s+npm exec --offline -- vitest run src\/transport\/native-source\.test\.ts/,
+  );
   assert.match(typescript, /run: npm run test:shared-fixtures\n/);
   assert.match(typescript, /KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact/);
   assert.match(typescript, /KIKI_RIO_E2E_PEER_MANIFEST:/);

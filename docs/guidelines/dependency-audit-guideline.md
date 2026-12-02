@@ -140,11 +140,11 @@ unrelated dependency PR.
 
 ## 8) Independent audit reporting
 
-The dependency-audit workflow reports Cargo, root npm, and desktop npm independently.
+The dependency-audit workflow reports Cargo, root npm, Rio npm, and desktop npm independently.
 The [platform/gate decision](../adr/ci-platform-ownership-and-merge-gates.md)
 requires separate audit results without suppressing correctness scheduling or
 failing its intended Code Gate. The independent [audit workflow](../../.github/workflows/audits.yml) implements
-these three jobs; the [CI architecture](../ci/pipeline-architecture.md#selection-stable-results-and-audits)
+these four surfaces; the [CI architecture](../ci/pipeline-architecture.md#selection-stable-results-and-audits)
 owns its triggers, report retention and selection/evaluation verification.
 Do not disguise audit findings or audit infrastructure failures as success with
 a blanket continue-on-error policy. An unavailable audit is missing evidence.

@@ -463,6 +463,15 @@ jobs:
         working-directory: .
         run: node scripts/unified-state-artifact.cjs verify
 
+      - name: Build and exercise the retained compatibility Host
+        working-directory: rio
+        env:
+          KIKI_RIO_USE_PREBUILT_ENTRYPOINT: '1'
+        run: |
+          npm ci
+          npm run build
+          npm exec --offline -- vitest run src/transport/native-source.test.ts
+
       - name: Prepare linker observation for the Rio peer
         working-directory: .
         run: node scripts/observe-linker.mjs target/ci/linker
