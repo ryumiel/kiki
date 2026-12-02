@@ -209,6 +209,12 @@ with UTC designator or numeric offset. If its clock is unavailable, Rio
 reports unavailability for that capture device. Rio never reroutes that
 request on voice handoff. Mission-time behavior belongs to the activity path.
 
+The Desktop voice client and Integration's direct voice connection publish
+their own clock after shared recovery on every negotiated attachment. Each
+reads its local wall clock when a call matches the current conversation and its
+acknowledged provider and publication. The attachment ignores duplicate or
+out-of-order call IDs and sends each result on the same protected writer.
+
 Rio withdraws queued invocations when their publication changes. If the
 original attachment is lost after a write could have reached it, or the
 result deadline expires after such a write, the outcome is finally

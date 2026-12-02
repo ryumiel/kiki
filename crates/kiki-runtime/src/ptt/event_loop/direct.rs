@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kiki_api::world_model::{ActiveTx, CommittedRadioContext, RadioAccess};
+use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -1591,7 +1592,7 @@ impl Peer {
         let shared = socket.protected().is_some_and(|socket| socket.shared());
         let mut hello = json!({"type":"hello","request_id":1,"version":3});
         if shared {
-            hello["optional_features"] = json!([]);
+            hello["optional_features"] = json!([device_capabilities::FEATURE]);
         }
         socket.send_handshake(&hello, admission.as_deref()).await?;
         #[cfg(test)]
@@ -1599,7 +1600,8 @@ impl Peer {
             *stage = HandshakeStage::HelloResponse;
         }
         let mut reply = socket.read().await?;
-        if shared {
+        if let Some(protected) = socket.protected().filter(|socket| socket.shared()) {
+            protected.negotiate_capabilities(&reply);
             strip_shared_hello_features(&mut reply)?;
         }
         validate_server(&reply).map_err(io::Error::other)?;
@@ -1662,18 +1664,35 @@ impl Peer {
                         .protected()
                         .expect("shared protected socket")
                         .observe_only();
-                    return Ok(peer);
+                    break;
                 }
-                return if message["result"] == "ok" {
-                    Ok(peer)
-                } else {
-                    Err(io::Error::other("v3 media readiness rejected"))
-                };
+                if message["result"] != "ok" {
+                    return Err(io::Error::other("v3 media readiness rejected"));
+                }
+                break;
             }
         }
+        if let Some(protected) = peer
+            .socket
+            .protected()
+            .filter(|socket| socket.has_device_capabilities())
+        {
+            let request = peer
+                .attachment
+                .reserve_capability_request()
+                .ok_or_else(|| io::Error::other("Rio request identifiers exhausted"))?;
+            let publication = protected.publish_device_clock(request);
+            peer.socket
+                .send_handshake(&publication, admission.as_deref())
+                .await?;
+        }
+        Ok(peer)
     }
 
     fn accept_handshake_status(&mut self, message: &Value) -> io::Result<()> {
+        if self.accept_device_capability(message)? {
+            return Ok(());
+        }
         if let Some(socket) = self.socket.protected() {
             if socket.accept_shared(message)? {
                 return Ok(());
@@ -1935,6 +1954,9 @@ impl Peer {
     }
 
     fn apply_message(&mut self, handler: &PttHandler, message: &Value) -> io::Result<()> {
+        if self.accept_device_capability(message)? {
+            return Ok(());
+        }
         if let Some(socket) = self.socket.protected() {
             if socket.accept_shared(message)? {
                 if message["type"] == "conversation_event"
@@ -1977,6 +1999,27 @@ impl Peer {
         }
         self.clear_settled_lease();
         Ok(())
+    }
+
+    fn accept_device_capability(&mut self, message: &Value) -> io::Result<bool> {
+        if !message["type"]
+            .as_str()
+            .is_some_and(DeviceCapabilities::is_frame)
+        {
+            return Ok(false);
+        }
+        let socket = self.socket.protected().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Rio capabilities require a protected attachment",
+            )
+        })?;
+        if let Some(result) = socket.receive_device_capability(message)? {
+            if !self.attachment.queue_capability_result(result) {
+                return Err(io::Error::other("Rio capability result queue is full"));
+            }
+        }
+        Ok(true)
     }
 
     fn write_one(&mut self, handler: &PttHandler, admission: &DesktopAdmission) -> io::Result<()> {
