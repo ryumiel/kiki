@@ -194,16 +194,17 @@ after its ordered restart event. The availability frame carries the
 view would exceed the existing NDJSON frame limit are rejected atomically.
 
 Rio sends `capability_invoke` only to the selected provider's original
-attachment. The frame carries the conversation ID, decimal call ID, provider
-and publication IDs, capability ID, named arguments, and `read_only: true`.
+attachment. The frame carries the conversation ID, a nonzero decimal call ID
+of up to 19 digits, provider and publication IDs, capability ID, named arguments,
+and `read_only: true`.
 The provider checks its current publication, real definition, arguments, and
 local permissions before acting. It accepts each call ID at most once on an
 attachment. Return `capability_result` with the same conversation, call,
 provider, and publication IDs and either `executed` with an output object or
 `rejected` without an output. Stale or duplicate results cannot settle a call.
 
-The explicit General real-world time request uses `read_device_clock` with an
-empty argument object. The capture attachment must publish this read-only
+The explicit real-world time request in OpenAI-backed General uses
+`read_device_clock` with an empty argument object. The capture attachment must publish this read-only
 function. An executed result contains only `local_time`, an RFC 3339 timestamp
 with UTC designator or numeric offset. If its clock is unavailable, Rio
 reports unavailability for that capture device. Rio never reroutes that

@@ -18,6 +18,7 @@ const (
 	capabilityResult       = "capability_result"
 	maxCapabilities        = 16
 	maxCapabilityArguments = 16
+	maxCapabilityCallID    = 9_999_999_999_999_999_999
 	capabilityTimeout      = 5 * time.Second
 )
 
@@ -66,7 +67,7 @@ func validCapabilityCallID(value any) bool {
 		return false
 	}
 	n, err := strconv.ParseUint(id, 10, 64)
-	return err == nil && n != 0 && strconv.FormatUint(n, 10) == id
+	return err == nil && n != 0 && n <= maxCapabilityCallID && strconv.FormatUint(n, 10) == id
 }
 
 // The signal is created per enrollment, shared by its attachments, and closed
@@ -360,7 +361,8 @@ func (s *voiceService) invokeCapability(selected capabilitySelection, conversati
 	publication := selected.publication
 	if publication == nil || conversation == "" || conversation != s.shared.id ||
 		!operation(operationID) || selected.definition["readOnly"] != true ||
-		len(s.capabilityCalls) >= MaxVoiceAttachments || args == nil || !validCapabilityArguments(selected.definition, args) {
+		len(s.capabilityCalls) >= MaxVoiceAttachments || s.nextCapabilityCall == maxCapabilityCallID ||
+		args == nil || !validCapabilityArguments(selected.definition, args) {
 		return false
 	}
 	p := publication.peer

@@ -330,9 +330,7 @@
     },
     "capability_identifier": {
       "type": "string",
-      "minLength": 1,
-      "maxLength": 64,
-      "format": "kiki-safe-text"
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
     },
     "capability_descriptor": {
       "type": "object",
@@ -438,7 +436,7 @@
               "$ref": "#/definitions/conversation_id"
             },
             "call_id": {
-              "$ref": "#/definitions/sequence"
+              "$ref": "#/definitions/capability_call_id"
             },
             "provider_id": {
               "$ref": "#/definitions/conversation_id"
@@ -474,7 +472,7 @@
               "$ref": "#/definitions/conversation_id"
             },
             "call_id": {
-              "$ref": "#/definitions/sequence"
+              "$ref": "#/definitions/capability_call_id"
             },
             "provider_id": {
               "$ref": "#/definitions/conversation_id"
@@ -595,7 +593,7 @@
           "$ref": "#/definitions/conversation_id"
         },
         "call_id": {
-          "$ref": "#/definitions/sequence"
+          "$ref": "#/definitions/capability_call_id"
         },
         "provider_id": {
           "$ref": "#/definitions/conversation_id"
@@ -637,6 +635,10 @@
         "read_only"
       ],
       "additionalProperties": false
+    },
+    "capability_call_id": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,18}$"
     },
     "sequence": {
       "type": "string",

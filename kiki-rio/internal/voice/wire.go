@@ -225,10 +225,15 @@ func decodeShared(line []byte, shared bool) (command, error) {
 		required = "request_id value"
 		_, valid = m["value"].(bool)
 	case capabilityPublish:
-		required = "request_id capabilities"
-		_, valid = m["capabilities"].([]any)
-		valid = valid && shared
-		c.invalidCapabilityBody = !uniqueCapabilityFields(line)
+		if !shared || !integer(m["request_id"], 1, maxID) {
+			return command{}, errWire
+		}
+		// A uniquely addressed publication can reject a malformed body
+		// without detaching its provider and losing the prior snapshot.
+		_, list := m["capabilities"].([]any)
+		c.invalidCapabilityBody = !list || !fields(m, "type request_id capabilities", "") ||
+			!uniqueCapabilityFields(line)
+		return c, nil
 	case capabilityResult:
 		required = "conversation_id call_id provider_id publication_id result"
 		if m["result"] == "executed" {

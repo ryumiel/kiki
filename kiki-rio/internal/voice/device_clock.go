@@ -81,6 +81,10 @@ func (s *voiceService) dispatchDeviceClock(g *generation, f providerFact) {
 		return
 	}
 	g.clockUsed = true
+	// This provider response is already complete. If the capture retires
+	// while waiting for its clock, the next response is still cancellable.
+	g.response = ""
+	g.createDispatch = &providerDispatch{}
 	answer := func(result string, output object) {
 		p := g.origin
 		_, attached := s.peers[p]
@@ -91,8 +95,6 @@ func (s *voiceService) dispatchDeviceClock(g *generation, f providerFact) {
 		if result == "executed" {
 			response["local_time"] = output["local_time"]
 		}
-		g.response = ""
-		g.createDispatch = &providerDispatch{}
 		s.operation.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 			dispatch:         g.createDispatch,

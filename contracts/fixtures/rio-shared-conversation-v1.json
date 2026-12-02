@@ -130,6 +130,68 @@
       }
     },
     {
+      "id": "capability_publish_reject_identifier_space",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_publish",
+        "request_id": 1,
+        "capabilities": [
+          {
+            "id": "device clock",
+            "readOnly": true,
+            "tool": {
+              "type": "function",
+              "name": "read_device_clock",
+              "description": "Read the device clock.",
+              "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "capability_publish_reject_non_array",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_publish",
+        "request_id": 1,
+        "capabilities": {}
+      }
+    },
+    {
+      "id": "capability_result_reject_zero_call",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_result",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "call_id": "0",
+        "provider_id": "33333333333333333333333333333333",
+        "publication_id": "44444444444444444444444444444444",
+        "result": "rejected"
+      }
+    },
+    {
+      "id": "capability_result_reject_20_digits",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_result",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "call_id": "10000000000000000000",
+        "provider_id": "33333333333333333333333333333333",
+        "publication_id": "44444444444444444444444444444444",
+        "result": "rejected"
+      }
+    },
+    {
       "id": "capability_publish_ack",
       "direction": "server",
       "valid": true,

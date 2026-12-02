@@ -45,12 +45,18 @@ func (s *voiceService) publishSharedRecord(payload object) {
 
 func (s *voiceService) deliverSharedEvent(event sharedEvent) {
 	message := event.wire("conversation_event")
+	var failed []*voiceAttachment
 	for peer := range s.peers {
 		if peer.shared && peer.hello {
 			if err := peer.send(message); err != nil {
-				s.detach(peer)
+				failed = append(failed, peer)
 			}
 		}
+	}
+	// Detaching a provider can publish an outcome. Deliver this sequence
+	// before any such outcome goes to the remaining attachments.
+	for _, peer := range failed {
+		s.detach(peer)
 	}
 }
 

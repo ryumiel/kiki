@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -222,8 +223,11 @@ func TestSharedConversationClientWireFixtures(t *testing.T) {
 			c, err := decodeShared(tc.Message, true)
 			valid := err == nil
 			if valid && c.kind == capabilityPublish {
-				_, valid = capabilityDescriptors(c.data["capabilities"].([]any))
-				valid = valid && !c.invalidCapabilityBody
+				if c.invalidCapabilityBody {
+					valid = false
+				} else {
+					_, valid = capabilityDescriptors(c.data["capabilities"].([]any))
+				}
 			}
 			if valid != tc.Valid {
 				t.Fatalf("decode/validation returned %t (%v), expected valid=%t", valid, err, tc.Valid)
@@ -284,6 +288,46 @@ func TestSharedRecoveryQueueCrossesRestartBeforeLateOutcomes(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSharedFanoutOffersCurrentSequenceBeforeDetachingSlowCapabilityProvider(t *testing.T) {
+	for range 16 {
+		s := &voiceService{peers: make(map[*voiceAttachment]struct{})}
+		s.shared.open()
+		server, client := net.Pipe()
+		slow := &voiceAttachment{conn: server, out: make(chan deliveryItem)}
+		slow.attachment = &attachment{hello: true, shared: true, send: func(object) error {
+			return errors.New("slow writer queue full")
+		}}
+		s.peers[slow] = struct{}{}
+		timer := time.NewTimer(time.Hour)
+		call := &capabilityCall{
+			id: "1", conversation: s.shared.id, operation: newConversationID(), timer: timer,
+			selection: capabilitySelection{
+				publication: &capabilityPublication{peer: slow},
+				definition:  object{"id": deviceClockCapability},
+			},
+		}
+		call.state.Store(capabilityWriting)
+		s.capabilityCalls = map[string]*capabilityCall{"1": call}
+		var order [8][]string
+		for i := range order {
+			p := &voiceAttachment{attachment: &attachment{hello: true, shared: true, send: func(frame object) error {
+				order[i] = append(order[i], frame["seq"].(string))
+				return nil
+			}}}
+			s.peers[p] = struct{}{}
+		}
+
+		s.publishSharedRecord(object{"type": "state", "state": s.shared.state.wire()})
+		client.Close()
+		timer.Stop()
+		for _, seq := range order {
+			if len(seq) != 2 || seq[0] != "1" || seq[1] != "2" {
+				t.Fatalf("observer received %v, want state before detach outcome", seq)
+			}
+		}
 	}
 }
 

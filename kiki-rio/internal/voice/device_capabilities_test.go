@@ -125,6 +125,10 @@ func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T)
 			if got := publishClock(capture, 3, "true"); got["result"] != "invalid" {
 				t.Fatal(got)
 			}
+			capture.send(object{"type": capabilityPublish, "request_id": 20, "capabilities": object{}})
+			if got := capture.read("capability_publish_reply"); got["result"] != "invalid" || got["request_id"] != float64(20) {
+				t.Fatal(got)
+			}
 
 			observer, view := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
 			expectSharedFrame(observer, "conversation_ready", view, "0")
@@ -175,7 +179,15 @@ func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T)
 				if providers := rejoined.read("capability_availability")["providers"].([]any); len(providers) != 0 {
 					t.Fatal(providers)
 				}
-				heartbeat(rejoined)
+				rejoined.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+				rejoined.reply(2)
+				rejoined.status(op, false, false)
+				sendTurn(rejoined, op, 3, 2, pcm)
+				f.commit(pcm)
+				f.provider(f.committed("new-pilot"))
+				token := f.responseCreate()
+				rejoined.reply(4)
+				finishEmptyResponse(f, rejoined, op, "new-response", token)
 				return
 			}
 
