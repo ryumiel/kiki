@@ -2117,6 +2117,7 @@ impl RuntimeWiring {
                                 })),
                             )?;
                             let sink = self.mixer_handle.estimated_sink();
+                            let voice_mixer = Some(self.mixer_handle.clone());
                             let mixer = self.mixer_handle.clone();
                             let qualified_drain: Option<
                                 Arc<crate::ptt::event_loop::QualifiedDrain>,
@@ -2124,14 +2125,18 @@ impl RuntimeWiring {
                                 mixer.take_estimated_completion(owner, route)
                             }));
                             #[cfg(test)]
-                            let (sink, qualified_drain) = inputs
+                            let (sink, qualified_drain, voice_mixer) = inputs
                                 .controls
                                 .as_ref()
                                 .and_then(|controls| controls.playback_sink.as_ref())
                                 .map(|playback| {
-                                    (playback.sink.clone(), playback.qualified_drain.clone())
+                                    (
+                                        playback.sink.clone(),
+                                        playback.qualified_drain.clone(),
+                                        None,
+                                    )
                                 })
-                                .unwrap_or((sink, qualified_drain));
+                                .unwrap_or((sink, qualified_drain, voice_mixer));
                             Some(crate::ptt::event_loop::DirectDesktopInput {
                                 endpoint: inputs.loopback_endpoint(),
                                 managed: inputs.managed.clone(),
@@ -2150,6 +2155,7 @@ impl RuntimeWiring {
                                 packets,
                                 edges,
                                 sink,
+                                voice_mixer,
                                 qualified_drain,
                                 admission: audio.admission(),
                                 capture: self.audio_capture.clone(),

@@ -167,6 +167,7 @@ impl IntegrationLifecycle {
                         super::integration_protected_rio::RESTART,
                         "Restart conversation",
                     )
+                    .text(super::integration_protected_rio::SELECT_VOICE, "Use voice here")
                     .build()?;
                 if let Some(menu) = app.menu() {
                     menu.append(&rio)?;
@@ -389,7 +390,7 @@ fn setup_integration_menu(app: &AppHandle) -> tauri::Result<()> {
         integration.text(
             super::integration_protected_rio::RESTART,
             "Restart conversation",
-        )
+        ).text(super::integration_protected_rio::SELECT_VOICE, "Use voice here")
     } else {
         integration
     };
@@ -429,7 +430,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         menu.text(
             super::integration_protected_rio::RESTART,
             "Restart conversation",
-        )
+        ).text(super::integration_protected_rio::SELECT_VOICE, "Use voice here")
     } else {
         menu
     }
