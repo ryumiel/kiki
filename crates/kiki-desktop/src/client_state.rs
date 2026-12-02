@@ -60,6 +60,7 @@ struct Source {
 }
 
 impl Source {
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     fn authorized_epoch_matches(&self, epoch: &str) -> bool {
         self.selected.is_some()
             && self.snapshot.authorized
@@ -133,6 +134,7 @@ impl SnapshotSource {
             && source.identity.attachment.as_deref() == Some(id)
     }
 
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub(crate) fn authorized_attachment_id(&self, epoch: &str) -> Option<String> {
         let source = self.0.lock();
         if source.authorized_epoch_matches(epoch) {
