@@ -637,11 +637,15 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
         (None, true),
         (Some(json!([])), true),
         (Some(json!(["future-feature/7"])), true),
+        (Some(json!([device_capabilities::FEATURE])), true),
         (Some(json!(["repeat", "repeat"])), false),
         (Some(json!(["WrongCase"])), false),
         (Some(Value::Null), false),
     ];
     for (offer, accepted) in cases {
+        let negotiated = offer
+            .as_ref()
+            .is_some_and(|offer| offer == &json!([device_capabilities::FEATURE]));
         let mut hello = json!({"type":"hello_reply","request_id":1,"version":3,
             "result":"ok","mode":"general","reason":"version_accepted"});
         if let Some(offer) = offer {
@@ -689,9 +693,19 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
             .filter(|line| !line.is_empty())
             .map(|line| serde_json::from_slice(line).unwrap())
             .collect();
-        assert_eq!(sent[0]["optional_features"], json!([]));
+        assert_eq!(
+            sent[0]["optional_features"],
+            json!([device_capabilities::FEATURE])
+        );
         if accepted {
             assert_eq!(sent[1]["type"], "media_ready");
+            if negotiated {
+                assert_eq!(sent[2]["type"], "capability_publish");
+                assert_eq!(sent[2]["request_id"], 3);
+                assert_eq!(sent[2]["capabilities"][0]["readOnly"], true);
+            } else {
+                assert_eq!(sent.len(), 2);
+            }
         } else {
             assert_eq!(sent.len(), 1);
         }

@@ -157,6 +157,73 @@ stored value resolves to `true`. An explicit `false` persists across Rio
 restarts. The setting is host-wide and shared with the host-local CLI. Read the
 current value after a write whose outcome could not be confirmed.
 
+### Device capabilities
+
+The optional `device-capabilities/1` feature uses the existing shared
+conversation ALPN. Rio advertises it in response to a device-aware, authenticated
+peer that offers it. A peer without the negotiated feature continues to use the
+base conversation and any independently negotiated features.
+
+After hello, an eligible installation can send `capability_publish` with a
+`request_id` and the entire `capabilities` array. Each descriptor has a
+provider-scoped stable `id`, boolean `readOnly`, and one complete Rio function
+`tool` with a name, description, and parameters. This version supports closed
+parameter objects with up to 16 named string, boolean, number, or integer
+properties. Capability IDs, tool names, and parameter names use 1–64 ASCII
+letters, digits, underscores, or hyphens. Integer values are limited
+to ±2,147,483,647. Every required property must be declared. A publication
+can contain up to 16 descriptors with distinct IDs. An empty array withdraws the installation's
+capabilities. Rio accepts the entire publication or preserves the prior set.
+The correlated `capability_publish_reply` returns `ok` with a Rio-assigned
+`provider_id` and `publication_id`, or `invalid` for a rejected publication.
+A superseded attachment gets `unavailable` if it tries to publish.
+
+The authenticated enrollment owns the provider. An independently connected
+module uses its own pairing. A device ID groups installations for routing.
+It grants no execution permissions. The provider ID identifies the current
+attachment's provider. A new negotiated attachment for that enrollment
+retires the old provider's dispatch and result authority and requires a new
+publication. Disconnect or revocation withdraws the affected registrations.
+Roles and naming claims in publications confer no Core authority.
+
+The shared writer sends `capability_availability` immediately after
+`conversation_ready`, using the same recovery cutoff. Changes send a full
+replacement view. A conversation restart sends the refreshed view immediately
+after its ordered restart event. The availability frame carries the
+`conversation_id` and consumes no base `seq`. Publications whose projected
+view would exceed the existing NDJSON frame limit are rejected atomically.
+
+Rio sends `capability_invoke` only to the selected provider's original
+attachment. The frame carries the conversation ID, a nonzero decimal call ID
+of up to 19 digits, provider and publication IDs, capability ID, named arguments,
+and `read_only: true`.
+The provider checks its current publication, real definition, arguments, and
+local permissions before acting. It accepts each call ID at most once on an
+attachment. Return `capability_result` with the same conversation, call,
+provider, and publication IDs and either `executed` with an output object or
+`rejected` without an output. Stale or duplicate results cannot settle a call.
+
+The explicit real-world time request in OpenAI-backed General uses
+`read_device_clock` with an empty argument object. The capture attachment must publish this read-only
+function. An executed result contains only `local_time`, an RFC 3339 timestamp
+with UTC designator or numeric offset. If its clock is unavailable, Rio
+reports unavailability for that capture device. Rio never reroutes that
+request on voice handoff. Mission-time behavior belongs to the activity path.
+
+The Desktop voice client and Integration's direct voice connection publish
+their own clock after shared recovery on every negotiated attachment. Each
+reads its local wall clock when a call matches the current conversation and its
+acknowledged provider and publication. The attachment ignores duplicate or
+out-of-order call IDs and sends each result on the same protected writer.
+
+Rio withdraws queued invocations when their publication changes. If the
+original attachment is lost after a write could have reached it, or the
+result deadline expires after such a write, the outcome is finally
+`unknown`. An invocation proven unsent is unavailable. The existing
+conversation outcome record carries settlement metadata. Snapshot, history,
+and reconnect never invoke a provider or play earlier audio. Conversation
+restart retires old calls and prevents their results from entering new history.
+
 ## Voice stream
 
 Validate NDJSON messages by direction. Apply the profile limits to the encoded

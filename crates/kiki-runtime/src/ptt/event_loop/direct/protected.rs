@@ -7,6 +7,8 @@ use std::{
     task::{Context, Poll},
 };
 
+use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
+use kiki_desktop_contracts::shared_conversation::{Cursor, FrameKind};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncRead, BufReader, ReadBuf};
 
@@ -17,8 +19,7 @@ use crate::protected_rio_transport::{
 };
 use crate::runtime::rio_v3_attachment::Framed;
 
-/// Shared hello permits unknown feature IDs. Integration advertises no
-/// switches, so every valid response has an empty usable intersection.
+/// Validate the feature offer before passing the remaining hello to v3.
 pub(super) fn strip_shared_hello_features(reply: &mut Value) -> io::Result<()> {
     let Some(offer) = reply
         .as_object_mut()
@@ -165,6 +166,7 @@ pub(super) struct ProtectedFramed {
     reader: BufReader<PlainReader>,
     incoming: Vec<u8>,
     shared: Option<SharedCatchup>,
+    device_capabilities: DeviceCapabilities,
     observes_only: bool,
     connection: Arc<()>,
     restart_control: Option<ConversationRestart>,
@@ -179,6 +181,7 @@ impl ProtectedFramed {
             reader: BufReader::new(PlainReader(stream)),
             incoming: Vec::new(),
             shared,
+            device_capabilities: DeviceCapabilities::default(),
             observes_only: false,
             connection: Arc::new(()),
             restart_control: None,
@@ -196,15 +199,14 @@ impl ProtectedFramed {
     }
 
     fn publish_conversation(&self) {
-        if let Some((control, id)) = self.restart_control.as_ref().zip(
+        if let Some((control, (id, _))) = self.restart_control.as_ref().zip(
             self.shared
                 .as_ref()
-                .filter(|shared| shared.ready)
-                .and_then(|shared| shared.conversation.as_ref()),
+                .and_then(|shared| shared.cursor.ready()),
         ) {
             control.publish(Some(ConversationRef {
                 connection: Arc::clone(&self.connection),
-                id: id.clone(),
+                id: id.to_owned(),
             }));
         }
     }
@@ -218,9 +220,11 @@ impl ProtectedFramed {
             return;
         }
         let owns_target = Arc::ptr_eq(&request.target.connection, &self.connection)
-            && self.shared.as_ref().is_some_and(|shared| {
-                shared.ready && shared.conversation.as_deref() == Some(&request.target.id)
-            });
+            && self
+                .shared
+                .as_ref()
+                .and_then(|shared| shared.cursor.ready())
+                .is_some_and(|(id, _)| id == request.target.id);
         if owns_target && self.pending_restart.is_none() {
             if let Some(id) = queue(&request.target.id) {
                 self.pending_restart = Some((id, request));
@@ -243,8 +247,50 @@ impl ProtectedFramed {
         self.shared.is_some()
     }
 
+    pub(super) fn negotiate_capabilities(&mut self, reply: &Value) {
+        self.device_capabilities.negotiate(self.shared(), reply);
+    }
+
+    pub(super) fn has_device_capabilities(&self) -> bool {
+        self.device_capabilities.negotiated()
+    }
+
+    pub(super) fn publish_device_clock(&mut self, request: u32) -> Value {
+        self.device_capabilities.expect_publication(request);
+        let mut message = device_capabilities::clock_publication();
+        message["type"] = serde_json::json!("capability_publish");
+        message["request_id"] = serde_json::json!(request);
+        message
+    }
+
+    pub(super) fn receive_device_capability(
+        &mut self,
+        message: &Value,
+    ) -> io::Result<Option<Value>> {
+        if !self.device_capabilities.negotiated() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unnegotiated Rio capability frame",
+            ));
+        }
+        self.reader
+            .get_ref()
+            .0
+            .validate_shared_server_frame(message)?;
+        let conversation = self
+            .shared
+            .as_ref()
+            .and_then(|shared| shared.cursor.ready())
+            .map(|(id, _)| id);
+        Ok(self.device_capabilities.receive(message, conversation, || {
+            chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        }))
+    }
+
     pub(super) fn waiting_for_catchup(&self) -> bool {
-        self.shared.as_ref().is_some_and(|shared| !shared.ready)
+        self.shared
+            .as_ref()
+            .is_some_and(|shared| shared.cursor.ready().is_none())
     }
 
     /// Handles shared envelopes before passing ordinary v3 voice frames to Attachment.
@@ -280,12 +326,11 @@ impl ProtectedFramed {
                             .as_str()
                             .and_then(|seq| seq.parse::<u64>().ok());
                         let confirmed = message["result"] == "ok"
-                            && shared.conversation.as_deref().is_some_and(|id| {
-                                id != request.target.id && message["conversation_id"] == id
-                            })
-                            && seq
-                                .zip(shared.last)
-                                .is_some_and(|(reply, last)| reply <= last);
+                            && shared.cursor.ready().is_some_and(|(id, last)| {
+                                id != request.target.id
+                                    && message["conversation_id"] == id
+                                    && seq.is_some_and(|reply| reply <= last)
+                            });
                         let _ = request.result.send(if confirmed {
                             Ok(())
                         } else {
@@ -294,13 +339,11 @@ impl ProtectedFramed {
                             ))
                         });
                     }
-                } else {
-                    shared.accept(message)?;
-                    if message["type"] == "conversation_ready"
-                        || message["event"]["type"] == "restarted"
-                    {
-                        self.publish_conversation();
-                    }
+                } else if matches!(
+                    shared.accept(message)?,
+                    FrameKind::Ready | FrameKind::Restart
+                ) {
+                    self.publish_conversation();
                 }
                 Ok(true)
             }
@@ -356,58 +399,28 @@ impl Drop for ProtectedFramed {
 #[derive(Default)]
 struct SharedCatchup {
     status_seen: bool,
-    conversation: Option<String>,
-    cutoff: u64,
-    last: Option<u64>,
-    ready: bool,
+    cursor: Cursor,
 }
 
 impl SharedCatchup {
-    fn accept(&mut self, message: &Value) -> io::Result<()> {
+    fn accept(&mut self, message: &Value) -> io::Result<FrameKind> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid shared Rio sequence");
-        let conversation = message["conversation_id"].as_str();
-        let seq = message["seq"]
-            .as_str()
-            .and_then(|seq| seq.parse::<u64>().ok());
-        let (Some(conversation), Some(seq)) = (conversation, seq) else {
-            return Err(invalid());
-        };
         if !self.status_seen {
             return Err(invalid());
         }
-        let same = self.conversation.as_deref() == Some(conversation);
-        let event = message["event"]["type"].as_str();
-        let normal_event = matches!(event, Some("state" | "transcript" | "outcome"));
-        let restart = event == Some("restarted");
-        match message["type"].as_str() {
-            Some("conversation_snapshot") if self.conversation.is_none() => {
-                self.conversation = Some(conversation.into());
-                self.cutoff = seq;
-                return Ok(());
-            }
-            Some("conversation_history")
-                if !self.ready
-                    && same
-                    && normal_event
-                    && seq <= self.cutoff
-                    && self.last.is_none_or(|last| last < seq) => {}
-            Some("conversation_ready") if !self.ready && same && seq == self.cutoff => {
-                self.ready = true;
-            }
-            Some("conversation_event")
-                if self.ready
-                    && same != restart
-                    && (normal_event || restart)
-                    && self.last.and_then(|last| last.checked_add(1)) == Some(seq) =>
-            {
-                if restart {
-                    self.conversation = Some(conversation.into());
-                }
-            }
-            _ => return Err(invalid()),
-        }
-        self.last = Some(seq);
-        Ok(())
+        let conversation = message["conversation_id"].as_str().ok_or_else(invalid)?;
+        let sequence = message["seq"]
+            .as_str()
+            .and_then(|seq| seq.parse::<u64>().ok())
+            .ok_or_else(invalid)?;
+        let kind = FrameKind::from_wire(
+            message["type"].as_str().unwrap_or_default(),
+            message["event"]["type"].as_str(),
+        )
+        .ok_or_else(invalid)?;
+        self.cursor
+            .accept(kind, conversation, sequence)
+            .map_err(|_| invalid())
     }
 }
 
@@ -445,6 +458,55 @@ mod tests {
         fn abort(&mut self) {}
     }
 
+    #[test]
+    fn shared_device_clock_keeps_capability_frames_out_of_the_conversation_cursor() {
+        const CONVERSATION: &str = "0123456789abcdef0123456789abcdef";
+        const PROVIDER: &str = "22222222222222222222222222222222";
+        const REVISION: &str = "33333333333333333333333333333333";
+        let mut peer = ProtectedFramed::new(Box::new(EnvelopeFixture));
+        peer.negotiate_capabilities(&json!({"optional_features": [device_capabilities::FEATURE]}));
+        peer.accept_shared(&json!({"type": "status"})).unwrap();
+        for kind in ["conversation_snapshot", "conversation_ready"] {
+            assert!(peer
+                .accept_shared(&json!({
+                    "type": kind, "conversation_id": CONVERSATION, "seq": "0"
+                }))
+                .unwrap());
+        }
+        let publication = peer.publish_device_clock(3);
+        peer.receive_device_capability(&json!({
+            "type": "capability_publish_reply", "request_id": 3, "result": "ok",
+            "provider_id": PROVIDER, "publication_id": REVISION
+        }))
+        .unwrap();
+        peer.receive_device_capability(&json!({
+            "type": "capability_availability", "conversation_id": CONVERSATION,
+            "providers": [{"provider_id": PROVIDER, "capabilities": publication["capabilities"]}]
+        }))
+        .unwrap();
+        let invoke = json!({
+            "type": "capability_invoke", "conversation_id": CONVERSATION,
+            "provider_id": PROVIDER, "publication_id": REVISION, "capability_id": "read_device_clock",
+            "read_only": true, "arguments": {}, "call_id": "7"
+        });
+        let lower = chrono::Utc::now().timestamp_millis();
+        let result = peer.receive_device_capability(&invoke).unwrap().unwrap();
+        let upper = chrono::Utc::now().timestamp_millis();
+        assert_eq!(result["call_id"], "7");
+        assert_eq!(result["provider_id"], PROVIDER);
+        assert!(peer.receive_device_capability(&invoke).unwrap().is_none());
+        let clock =
+            chrono::DateTime::parse_from_rfc3339(result["output"]["local_time"].as_str().unwrap())
+                .unwrap();
+        assert!((lower..=upper).contains(&clock.timestamp_millis()));
+        assert!(peer
+            .accept_shared(&json!({
+                "type": "conversation_event", "conversation_id": CONVERSATION, "seq": "1",
+                "event": {"type": "state"}
+            }))
+            .unwrap());
+    }
+
     #[tokio::test]
     async fn shared_observer_restart_requires_the_same_socket_and_ordered_result() {
         const OLD: &str = "0123456789abcdef0123456789abcdef";
@@ -460,6 +522,16 @@ mod tests {
                 "type": "conversation_snapshot", "conversation_id": OLD, "seq": "2"
             }))
             .unwrap();
+        // History is consumed here before the runtime can dispatch media or commands.
+        for (seq, event_type) in [("0", "state"), ("2", "outcome")] {
+            assert!(observer
+                .accept_shared(&json!({
+                    "type": "conversation_history", "conversation_id": OLD, "seq": seq,
+                    "event": {"type": event_type}
+                }))
+                .unwrap());
+            assert!(observer.waiting_for_catchup());
+        }
         assert!(control.restart_conversation().is_err());
         observer
             .accept_shared(&json!({

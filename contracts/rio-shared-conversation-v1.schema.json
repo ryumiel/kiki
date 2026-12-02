@@ -77,7 +77,9 @@
           },
           "required": ["type", "request_id", "value"],
           "additionalProperties": false
-        }
+        },
+        { "$ref": "#/definitions/capability_publish" },
+        { "$ref": "#/definitions/capability_result" }
       ]
     },
     "server": {
@@ -316,12 +318,327 @@
           },
           "required": ["type", "request_id", "result"],
           "additionalProperties": false
-        }
+        },
+        { "$ref": "#/definitions/capability_publish_reply" },
+        { "$ref": "#/definitions/capability_availability" },
+        { "$ref": "#/definitions/capability_invoke" }
       ]
     },
     "conversation_id": {
       "type": "string",
       "pattern": "^[0-9a-f]{32}$"
+    },
+    "capability_identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "capability_descriptor": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/capability_identifier"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "tool": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "function"
+            },
+            "name": {
+              "$ref": "#/definitions/capability_identifier"
+            },
+            "description": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "object"
+                },
+                "properties": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "enum": ["string", "boolean", "number", "integer"]
+                      }
+                    },
+                    "required": ["type"],
+                    "additionalProperties": false
+                  }
+                },
+                "required": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/capability_identifier"
+                  },
+                  "maxItems": 16,
+                  "uniqueItems": true
+                },
+                "additionalProperties": {
+                  "const": false
+                }
+              },
+              "required": [
+                "type",
+                "properties",
+                "required",
+                "additionalProperties"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": ["type", "name", "description", "parameters"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "readOnly", "tool"],
+      "additionalProperties": false
+    },
+    "capability_publish": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "capability_publish"
+        },
+        "request_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/capability_descriptor"
+          },
+          "maxItems": 16
+        }
+      },
+      "required": ["type", "request_id", "capabilities"],
+      "additionalProperties": false
+    },
+    "capability_result": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "capability_result"
+            },
+            "conversation_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "call_id": {
+              "$ref": "#/definitions/capability_call_id"
+            },
+            "provider_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "publication_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "result": {
+              "const": "executed"
+            },
+            "output": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "type",
+            "conversation_id",
+            "call_id",
+            "provider_id",
+            "publication_id",
+            "result",
+            "output"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "capability_result"
+            },
+            "conversation_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "call_id": {
+              "$ref": "#/definitions/capability_call_id"
+            },
+            "provider_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "publication_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "result": {
+              "const": "rejected"
+            }
+          },
+          "required": [
+            "type",
+            "conversation_id",
+            "call_id",
+            "provider_id",
+            "publication_id",
+            "result"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "capability_publish_reply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "capability_publish_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "const": "ok"
+            },
+            "provider_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "publication_id": {
+              "$ref": "#/definitions/conversation_id"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "result",
+            "provider_id",
+            "publication_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "capability_publish_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "enum": ["invalid", "unavailable"]
+            }
+          },
+          "required": ["type", "request_id", "result"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "capability_availability": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "capability_availability"
+        },
+        "conversation_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "provider_id": {
+                "$ref": "#/definitions/conversation_id"
+              },
+              "capabilities": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/definitions/capability_descriptor"
+                },
+                "maxItems": 16,
+                "minItems": 1
+              }
+            },
+            "required": ["provider_id", "capabilities"],
+            "additionalProperties": false
+          },
+          "maxItems": 16
+        }
+      },
+      "required": ["type", "conversation_id", "providers"],
+      "additionalProperties": false
+    },
+    "capability_invoke": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "capability_invoke"
+        },
+        "conversation_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "call_id": {
+          "$ref": "#/definitions/capability_call_id"
+        },
+        "provider_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "publication_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "capability_id": {
+          "$ref": "#/definitions/capability_identifier"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          }
+        },
+        "read_only": {
+          "const": true
+        }
+      },
+      "required": [
+        "type",
+        "conversation_id",
+        "call_id",
+        "provider_id",
+        "publication_id",
+        "capability_id",
+        "arguments",
+        "read_only"
+      ],
+      "additionalProperties": false
+    },
+    "capability_call_id": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,18}$"
     },
     "sequence": {
       "type": "string",

@@ -58,6 +58,7 @@ type sharedRecovery struct {
 	state            sharedState
 	history          []sharedEvent
 	historyTruncated bool
+	availability     object
 }
 
 func newConversationID() string {

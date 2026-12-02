@@ -529,7 +529,13 @@ fn check_schema(rule: &Value, root: &Value) -> Result<(), CodecError> {
             "pattern"
                 if !matches!(
                     value.as_str(),
-                    Some("^[0-9a-f]{32}$" | "^(0|[1-9][0-9]{0,19})$" | "^[a-z0-9][a-z0-9._/-]*$")
+                    Some(
+                        "^[0-9a-f]{32}$"
+                            | "^(0|[1-9][0-9]{0,19})$"
+                            | "^[a-z0-9][a-z0-9._/-]*$"
+                            | "^[A-Za-z0-9_-]{1,64}$"
+                            | "^[1-9][0-9]{0,18}$"
+                    )
                 ) =>
             {
                 return Err(CodecError::Contract);
@@ -611,6 +617,17 @@ fn pattern_valid(pattern: &str, text: &str) -> bool {
             let word = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
             text.bytes().next().is_some_and(word)
                 && text.bytes().all(|b| word(b) || b"._/-".contains(&b))
+        }
+        "^[A-Za-z0-9_-]{1,64}$" => {
+            (1..=64).contains(&text.len())
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        }
+        "^[1-9][0-9]{0,18}$" => {
+            (1..=19).contains(&text.len())
+                && !text.starts_with('0')
+                && text.bytes().all(|b| b.is_ascii_digit())
         }
         _ => false,
     }

@@ -4,6 +4,7 @@ pub mod audio_status;
 pub mod bootstrap;
 pub mod client;
 pub mod configuration;
+pub mod device_capabilities;
 pub mod error;
 pub mod events;
 pub mod presentation;
@@ -11,6 +12,7 @@ pub mod ptt;
 pub mod rio_voice;
 pub mod settings;
 pub mod settings_session;
+pub mod shared_conversation;
 pub mod telemetry;
 
 #[cfg(all(test, feature = "typegen"))]

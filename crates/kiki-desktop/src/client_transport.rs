@@ -8,6 +8,8 @@ use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::native_client::{self, Decoder, Direction};
 use crate::native_media::{DeviceMedia, FinalAudio};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
+use kiki_desktop_contracts::shared_conversation::{Cursor, FrameKind};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -694,14 +696,6 @@ struct V3Playback {
     final_count: Option<u64>,
 }
 
-struct SharedRecovery {
-    conversation: String,
-    cutoff: u64,
-    last: Option<u64>,
-    operation_active: bool,
-    ready: bool,
-}
-
 struct Worker {
     endpoint: Endpoint,
     snapshot: Arc<SnapshotSource>,
@@ -744,7 +738,9 @@ struct Worker {
     shared_stream: bool,
     shared_media_admitted: bool,
     confirmation_available: bool,
-    shared_recovery: Option<SharedRecovery>,
+    device_capabilities: DeviceCapabilities,
+    shared_cursor: Cursor,
+    shared_operation_active: bool,
     mode: Option<ConversationMode>,
     prompt_source: Option<PromptSource>,
     ready_sent: bool,
@@ -852,7 +848,9 @@ impl Worker {
             shared_stream: false,
             shared_media_admitted: false,
             confirmation_available: false,
-            shared_recovery: None,
+            device_capabilities: DeviceCapabilities::default(),
+            shared_cursor: Cursor::default(),
+            shared_operation_active: false,
             mode: None,
             prompt_source: None,
             ready_sent: false,
@@ -1173,7 +1171,10 @@ impl Worker {
         };
         let mut fields = json!({"version":version});
         if self.shared_stream {
-            fields["optional_features"] = json!([native_client::CONFIRMATION_FEATURE]);
+            fields["optional_features"] = json!([
+                native_client::CONFIRMATION_FEATURE,
+                device_capabilities::FEATURE
+            ]);
         }
         if self.issue("hello", fields, None).is_err() {
             self.disconnect("cannot send hello");
@@ -2073,10 +2074,7 @@ impl Worker {
         reply: OwnedReply<bool>,
     ) {
         let available = self.confirmation_available
-            && self
-                .shared_recovery
-                .as_ref()
-                .is_some_and(|recovery| recovery.ready)
+            && self.shared_cursor.ready().is_some()
             && self.snapshot.owns_authorized_attachment(epoch);
         if matches!(operation, ConfirmationOperation::Availability) {
             let _ = reply.send(Ok(available));
@@ -2139,9 +2137,9 @@ impl Worker {
 
     fn restart_conversation(&mut self, epoch: String, conversation: String, reply: Reply) {
         if !self
-            .shared_recovery
-            .as_ref()
-            .is_some_and(|state| state.ready && state.conversation == conversation)
+            .shared_cursor
+            .ready()
+            .is_some_and(|(id, _)| id == conversation)
             || !self.snapshot.owns_authorized_attachment(&epoch)
             || self
                 .pending
@@ -2189,14 +2187,14 @@ impl Worker {
         let acknowledged = value["seq"]
             .as_str()
             .and_then(|seq| seq.parse::<u64>().ok());
-        let ordered = self.shared_recovery.as_ref().is_some_and(|state| {
-            state.ready
-                && state.conversation != previous
-                && value["conversation_id"] == state.conversation
-                && acknowledged
-                    .zip(state.last)
-                    .is_some_and(|(ack, last)| ack <= last)
-        });
+        let ordered = self
+            .shared_cursor
+            .ready()
+            .is_some_and(|(conversation, last)| {
+                conversation != previous
+                    && value["conversation_id"] == conversation
+                    && acknowledged.is_some_and(|ack| ack <= last)
+            });
         let result = if value["result"] == "ok"
             && ordered
             && self.snapshot.owns_authorized_attachment(&epoch)
@@ -2223,58 +2221,34 @@ impl Worker {
         else {
             return false;
         };
-        let kind = value["type"].as_str().unwrap_or_default();
-        if kind == "conversation_snapshot" {
-            if self.shared_recovery.is_some() {
-                return false;
-            }
-            self.shared_recovery = Some(SharedRecovery {
-                conversation: conversation.into(),
-                cutoff: sequence,
-                last: None,
-                operation_active: false,
-                ready: false,
-            });
-            self.clear_shared_display(None);
-            self.project_shared_operation(&value["state"]);
-            return true;
-        }
-        let Some(recovery) = self.shared_recovery.as_mut() else {
+        let event = &value["event"];
+        let Some(kind) = FrameKind::from_wire(
+            value["type"].as_str().unwrap_or_default(),
+            event["type"].as_str(),
+        ) else {
             return false;
         };
-        let event = &value["event"];
-        let restarted = event["type"] == "restarted";
-        let same_conversation = recovery.conversation == conversation;
-        match kind {
-            "conversation_history"
-                if !recovery.ready
-                    && same_conversation
-                    && sequence <= recovery.cutoff
-                    && recovery.last.is_none_or(|last| last < sequence) => {}
-            "conversation_ready"
-                if !recovery.ready && same_conversation && sequence == recovery.cutoff =>
-            {
-                recovery.last = Some(sequence);
-                recovery.ready = true;
-                self.finish_shared_attachment();
+        let Ok(accepted) = self.shared_cursor.accept(kind, conversation, sequence) else {
+            return false;
+        };
+        match accepted {
+            FrameKind::Snapshot => {
+                self.clear_shared_display(None);
+                self.project_shared_operation(&value["state"]);
                 return true;
             }
-            "conversation_event"
-                if recovery.ready
-                    && same_conversation != restarted
-                    && recovery.last.and_then(|last| last.checked_add(1)) == Some(sequence) =>
-            {
-                if restarted {
-                    recovery.conversation = conversation.into();
-                }
+            FrameKind::Ready => {
+                self.finish_shared_attachment(conversation);
+                return true;
             }
-            _ => return false,
+            FrameKind::Restart => {
+                self.clear_shared_display(Some(conversation));
+                self.project_shared_operation(&event["state"]);
+                return true;
+            }
+            FrameKind::History | FrameKind::Live => {}
         }
-        recovery.last = Some(sequence);
-        if restarted {
-            self.clear_shared_display(Some(conversation));
-            self.project_shared_operation(&event["state"]);
-        } else if kind == "conversation_event" && event["type"] == "state" {
+        if accepted == FrameKind::Live && event["type"] == "state" {
             self.project_shared_operation(&event["state"]);
         } else if event["type"] == "transcript" {
             let role = match event["role"].as_str() {
@@ -2300,7 +2274,7 @@ impl Worker {
         true
     }
 
-    fn finish_shared_attachment(&mut self) {
+    fn finish_shared_attachment(&mut self, conversation: &str) {
         // Rio serializes retained history before later request replies.
         // Publish authority after recovery so the settings UI can query safely.
         let guidance = if self.prepare_media_on_attach {
@@ -2311,12 +2285,20 @@ impl Worker {
         update_snapshot(&self.snapshot, |snapshot| {
             snapshot.service_ready = true;
             snapshot.authorized = true;
-            snapshot.shared_conversation_id = self
-                .shared_recovery
-                .as_ref()
-                .map(|state| state.conversation.clone());
+            snapshot.shared_conversation_id = Some(conversation.to_owned());
             snapshot.recovery = guidance.into();
         });
+        if self.device_capabilities.negotiated() {
+            let Ok(id) = self.issue(
+                "capability_publish",
+                device_capabilities::clock_publication(),
+                None,
+            ) else {
+                self.disconnect("Could not publish the Rio device clock");
+                return;
+            };
+            self.device_capabilities.expect_publication(id as u32);
+        }
         if self.prepare_media_on_attach {
             self.prepare_media(
                 #[cfg(target_os = "ios")]
@@ -2325,11 +2307,35 @@ impl Worker {
         }
     }
 
+    fn receive_device_capability(&mut self, frame: &Value) {
+        if !self.device_capabilities.negotiated() {
+            self.disconnect("Rio sent an unnegotiated device capability frame");
+            return;
+        }
+        if frame["type"] == "capability_publish_reply"
+            && self.device_capabilities.expects_publication_reply(frame)
+        {
+            if let Some(id) = frame["request_id"]
+                .as_i64()
+                .and_then(|id| i32::try_from(id).ok())
+            {
+                self.pending.remove(&id);
+                self.retired_requests.remove(&id);
+            }
+        }
+        let conversation = self.shared_cursor.ready().map(|(id, _)| id);
+        if let Some(result) = self.device_capabilities.receive(frame, conversation, || {
+            chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        }) {
+            if self.queue(result, false).is_err() {
+                self.disconnect("Could not send the Rio device capability result");
+            }
+        }
+    }
+
     fn project_shared_operation(&mut self, state: &Value) {
         let operation = state["operation_id"].as_str();
-        if let Some(recovery) = self.shared_recovery.as_mut() {
-            recovery.operation_active = operation.is_some();
-        }
+        self.shared_operation_active = operation.is_some();
         if self.operation.is_some() && self.operation.as_deref() != operation {
             let available = self.local_end();
             self.retire_owned(OwnedEffectKind::Press, available);
@@ -2445,6 +2451,7 @@ impl Worker {
             }
             "heartbeat" => {}
             "command_confirmation_default_reply" => self.confirmation_reply(value),
+            kind if DeviceCapabilities::is_frame(kind) => self.receive_device_capability(&value),
             "conversation_restart_reply" => self.restart_reply(value),
             "conversation_snapshot"
             | "conversation_history"
@@ -2748,6 +2755,8 @@ impl Worker {
             }
             self.mode = mode;
             self.hello = true;
+            self.device_capabilities
+                .negotiate(self.shared_stream, &value);
             self.confirmation_available = self.shared_stream
                 && value["optional_features"]
                     .as_array()
@@ -4304,10 +4313,7 @@ impl Worker {
             }
         }
         update_snapshot(&self.snapshot, |s| {
-            s.operation_active = self
-                .shared_recovery
-                .as_ref()
-                .is_some_and(|recovery| recovery.operation_active);
+            s.operation_active = self.shared_operation_active;
             s.ptt_pressed = false;
             s.provider_ready = false;
         });
@@ -4408,7 +4414,9 @@ impl Worker {
         self.shared_stream = false;
         self.shared_media_admitted = false;
         self.confirmation_available = false;
-        self.shared_recovery = None;
+        self.device_capabilities = DeviceCapabilities::default();
+        self.shared_cursor = Cursor::default();
+        self.shared_operation_active = false;
         self.mode = None;
         let cleanup_confirmed = self.local_end_inner();
         // A new General attachment constructs a fresh media owner. The old
@@ -4768,6 +4776,73 @@ mod managed_windows_tests {
     }
 
     #[test]
+    fn shared_device_clock_publishes_after_ready_and_reads_local_clock_once() {
+        const PROVIDER: &str = "22222222222222222222222222222222";
+        const REVISION: &str = "33333333333333333333333333333333";
+        let mut worker = shared_settings_fixture(None);
+        worker.device_capabilities.negotiate(
+            true,
+            &json!({
+                "optional_features": [device_capabilities::FEATURE]
+            }),
+        );
+        let frames = |worker: &Worker, kind: &str| -> Vec<Value> {
+            worker
+                .writer
+                .iter()
+                .filter_map(|line| {
+                    serde_json::from_slice::<Value>(&line.bytes)
+                        .ok()
+                        .filter(|frame| frame["type"] == kind)
+                })
+                .collect()
+        };
+        worker.receive(json!({
+            "type": "conversation_snapshot", "conversation_id": SHARED_CONVERSATION, "seq": "0",
+            "state": {"operation_id": null, "activity": null}, "history_truncated": false
+        }));
+        assert!(frames(&worker, "capability_publish").is_empty());
+        worker.receive(json!({
+            "type": "conversation_ready", "conversation_id": SHARED_CONVERSATION, "seq": "0"
+        }));
+        let publication = frames(&worker, "capability_publish");
+        assert_eq!(publication.len(), 1);
+        assert_eq!(publication[0]["capabilities"][0]["id"], "read_device_clock");
+        worker.receive(json!({
+            "type": "capability_publish_reply", "request_id": publication[0]["request_id"],
+            "result": "ok", "provider_id": PROVIDER, "publication_id": REVISION
+        }));
+        worker.receive(json!({
+            "type": "capability_availability", "conversation_id": SHARED_CONVERSATION,
+            "providers": [{"provider_id": PROVIDER, "capabilities": publication[0]["capabilities"]}]
+        }));
+        let invoke = json!({
+            "type": "capability_invoke", "conversation_id": SHARED_CONVERSATION,
+            "provider_id": PROVIDER, "publication_id": REVISION, "capability_id": "read_device_clock",
+            "read_only": true, "arguments": {}, "call_id": "3"
+        });
+        let lower = chrono::Utc::now().timestamp_millis();
+        worker.receive(invoke.clone());
+        worker.receive(invoke);
+        let upper = chrono::Utc::now().timestamp_millis();
+        let results = frames(&worker, "capability_result");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0]["call_id"], "3");
+        assert_eq!(results[0]["provider_id"], PROVIDER);
+        assert_eq!(results[0]["publication_id"], REVISION);
+        let clock = chrono::DateTime::parse_from_rfc3339(
+            results[0]["output"]["local_time"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert!((lower..=upper).contains(&clock.timestamp_millis()));
+        worker.receive(json!({
+            "type": "conversation_event", "conversation_id": SHARED_CONVERSATION, "seq": "1",
+            "event": {"type": "state", "state": {"operation_id": null, "activity": null}}
+        }));
+        assert_eq!(worker.shared_cursor.ready(), Some((SHARED_CONVERSATION, 1)));
+    }
+
+    #[test]
     fn shared_settings_wait_for_recovery_after_reconnect() {
         let history_end = 1800;
         let text = "x".repeat(4096);
@@ -4799,7 +4874,8 @@ mod managed_windows_tests {
             );
             if interrupted {
                 worker.disconnect("fixture connection ended during recovery");
-                assert!(worker.shared_recovery.is_none());
+                assert!(!worker.shared_operation_active);
+                assert!(worker.shared_cursor.ready().is_none());
             } else {
                 worker.receive(json!({
                     "type": "conversation_ready", "conversation_id": SHARED_CONVERSATION,

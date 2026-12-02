@@ -207,6 +207,14 @@ func (c *installationConn) SharedConversation() bool { return c.shared }
 
 func (c *installationConn) PairingEnrollment() EnrollmentIdentity { return c.identity }
 
+// PairingCapabilityEnrollment exposes only device-aware enrollments to voice.
+func (c *installationConn) PairingCapabilityEnrollment() ([16]byte, <-chan struct{}) {
+	if !c.identity.HasDeviceID {
+		return [16]byte{}, nil
+	}
+	return c.identity.DeviceID, c.identity.Revoked
+}
+
 func (c *installationConn) PairingRosterNames() (app, device string) {
 	return c.appName, c.deviceName
 }
