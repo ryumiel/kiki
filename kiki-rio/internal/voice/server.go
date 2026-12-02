@@ -611,6 +611,7 @@ func (s *voiceService) retireTrainingDraft(op *voiceOperation) bool {
 type generation struct {
 	clock            capabilitySelection
 	clockUsed        bool
+	clockPendingCall string
 	dcs              *dcsTurn
 	dcsToolUsed      bool
 	dcsToolCount     uint8
@@ -669,6 +670,10 @@ type voiceService struct {
 	// Only actual writer completion removes a retired peer or epoch.
 	retiring map[*voiceAttachment]struct{}
 	fences   map[*deliveryEpoch]*voiceAttachment
+}
+
+func (g *generation) hasPendingTool() bool {
+	return g.dcsPendingCall != nil || g.clockPendingCall != ""
 }
 
 func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result error) {
@@ -1104,11 +1109,11 @@ func (s *voiceService) attach(conn net.Conn) {
 		busy:               s.admissionBlocked,
 		completing: func() bool {
 			g := s.generation
-			return g != nil && (g.dcsPendingCall == nil || !g.terminal || g.donePart != g.terminalPart)
+			return g != nil && (!g.hasPendingTool() || !g.terminal || g.donePart != g.terminalPart)
 		},
 		onDrain: func() {
 			s.positiveDrain(p)
-			s.resumeDCSAfterAudio(p)
+			s.resumeToolAfterAudio(p)
 		},
 		validateDrain: func(n int) bool {
 			d := p.delivery
@@ -2873,9 +2878,6 @@ func (s *voiceService) onProvider(f providerFact) {
 		return
 	}
 	switch f.kind {
-	case factDeviceClock:
-		s.dispatchDeviceClock(g, f)
-		return
 	case factEndConversation:
 		if g.terminal {
 			return
@@ -2918,23 +2920,30 @@ func (s *voiceService) onProvider(f providerFact) {
 			return
 		}
 		g.donePart = f.part
-	case factDCSTool:
-		if g.dcs == nil || f.tool == nil || (g.dcsToolUsed &&
-			(g.dcs.attachment == nil || !f.tool.readOnly() || g.dcsActionItem != "" || g.dcsToolCount >= maxOwnedReadProposals)) ||
-			(f.part.item != "" && !f.tool.readOnly()) ||
-			(g.part.item != "" && g.part != f.part) {
-			s.lose()
-			return
-		}
-		g.dcsToolUsed = true
-		g.dcsToolCount++
-		if g.part.item != "" {
-			g.dcsPendingCall = f.tool
+	case factDeviceClock, factDCSTool:
+		if f.kind == factDeviceClock {
+			if g.part.item == "" {
+				s.dispatchDeviceClock(g, f.clockCall)
+				return
+			}
+			g.clockPendingCall = f.clockCall
 		} else {
-			// The terminal identifies the item but supplies no PCM.
-			s.rememberRetiredDCSItem(f.part.item)
-			s.dispatchDCSTool(g, f.tool)
-			return
+			if g.dcs == nil || f.tool == nil || (g.dcsToolUsed &&
+				(g.dcs.attachment == nil || !f.tool.readOnly() || g.dcsActionItem != "" || g.dcsToolCount >= maxOwnedReadProposals)) ||
+				(f.part.item != "" && !f.tool.readOnly()) ||
+				(g.part.item != "" && g.part != f.part) {
+				s.lose()
+				return
+			}
+			g.dcsToolUsed = true
+			g.dcsToolCount++
+			if g.part.item == "" {
+				// The terminal identifies the item but supplies no PCM.
+				s.rememberRetiredDCSItem(f.part.item)
+				s.dispatchDCSTool(g, f.tool)
+				return
+			}
+			g.dcsPendingCall = f.tool
 		}
 		fallthrough
 	case factTerminal:
@@ -3002,7 +3011,7 @@ func (s *voiceService) onProvider(f providerFact) {
 		if transcript != nil {
 			s.publishSharedRecord(transcript)
 		}
-		if g.dcsPendingCall == nil {
+		if !g.hasPendingTool() {
 			s.finishGeneration()
 		}
 	}
@@ -3033,21 +3042,27 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
 	})
 }
 
-func (s *voiceService) resumeDCSAfterAudio(p *voiceAttachment) {
+func (s *voiceService) resumeToolAfterAudio(p *voiceAttachment) {
 	g := s.generation
-	if g == nil || g.origin != p || g.epoch != p.epoch || g.dcsPendingCall == nil {
+	if g == nil || g.origin != p || g.epoch != p.epoch || !g.hasPendingTool() {
 		return
 	}
 	// The continuation owns a new output. Wait for the previous output to drain
 	// so its response and part remain available for interruption and retirement.
 	call := g.dcsPendingCall
+	clockCall := g.clockPendingCall
 	g.dcsPendingCall = nil
+	g.clockPendingCall = ""
 	// The pilot item belongs to the discussion already heard in the first output.
 	g.dcsInputItem = ""
 	g.part, g.donePart, g.terminalPart = assistantPart{}, assistantPart{}, assistantPart{}
 	g.terminal, g.dcsTerminalItems, g.finalTranscript = false, nil, ""
 	p.delivery = nil
-	s.dispatchDCSTool(g, call)
+	if call != nil {
+		s.dispatchDCSTool(g, call)
+	} else {
+		s.dispatchDeviceClock(g, clockCall)
+	}
 }
 
 func (s *voiceService) prepareDCSOutputRetirement(p *voiceAttachment) {

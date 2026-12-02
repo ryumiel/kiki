@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/coder/websocket"
@@ -51,11 +52,29 @@ func decodeDeviceClockTerminal(raw []byte, f *providerFact) bool {
 			} `json:"output"`
 		} `json:"response"`
 	}
-	if json.Unmarshal(raw, &event) != nil || event.Response.Status != "completed" || len(event.Response.Output) != 1 {
+	if json.Unmarshal(raw, &event) != nil || event.Response.Status != "completed" {
 		return false
 	}
-	item := event.Response.Output[0]
-	if item.Type != "function_call" || item.Status != "completed" || item.Name != deviceClockCapability ||
+	callIndex := -1
+	seen := make(map[string]struct{}, len(event.Response.Output))
+	for i, output := range event.Response.Output {
+		if _, duplicate := seen[output.ID]; duplicate {
+			return false
+		}
+		seen[output.ID] = struct{}{}
+		if output.Type != "function_call" {
+			continue
+		}
+		if callIndex >= 0 || output.Name != deviceClockCapability {
+			return false
+		}
+		callIndex = i
+	}
+	if callIndex < 0 {
+		return false
+	}
+	item := event.Response.Output[callIndex]
+	if item.Status != "completed" ||
 		!validRealtimeID(item.ID) || !validRealtimeID(item.CallID) {
 		return false
 	}
@@ -63,7 +82,17 @@ func decodeDeviceClockTerminal(raw []byte, f *providerFact) bool {
 	if json.Unmarshal([]byte(item.Arguments), &args) != nil || args == nil || len(args) != 0 {
 		return false
 	}
+	var media realtimeEnvelope
+	if json.Unmarshal(raw, &media) != nil {
+		return false
+	}
+	media.Response.Output = slices.Delete(media.Response.Output, callIndex, callIndex+1)
+	part, text, err := media.terminalAudio()
+	if err != nil {
+		return false
+	}
 	f.kind, f.item, f.clockCall = factDeviceClock, item.ID, item.CallID
+	f.part, f.text = part, text
 	return true
 }
 
@@ -72,12 +101,8 @@ type deviceClockReply struct {
 	output object
 }
 
-func (s *voiceService) dispatchDeviceClock(g *generation, f providerFact) {
+func (s *voiceService) dispatchDeviceClock(g *generation, callID string) {
 	if g.clock.publication == nil || g.clockUsed || g.terminal {
-		return
-	}
-	if g.part.item != "" {
-		s.lose()
 		return
 	}
 	g.clockUsed = true
@@ -98,7 +123,7 @@ func (s *voiceService) dispatchDeviceClock(g *generation, f providerFact) {
 		s.operation.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 			dispatch:         g.createDispatch,
-			clockResult:      &deviceClockReply{f.clockCall, response},
+			clockResult:      &deviceClockReply{callID, response},
 		}
 	}
 	if !s.invokeCapability(g.clock, s.shared.id, s.state.id, object{}, answer) {

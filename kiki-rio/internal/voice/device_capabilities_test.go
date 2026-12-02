@@ -133,12 +133,16 @@ func TestDeviceCapabilityRoutingUsesPairedDevicesAndReadOnlyDefinitions(t *testi
 }
 
 func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T) {
-	for _, lost := range []bool{false, true} {
-		name := "confirmed"
-		if lost {
-			name = "lost_after_write"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, trial := range []struct {
+		name     string
+		lost     bool
+		preamble bool
+	}{
+		{name: "confirmed"},
+		{name: "lost_after_write", lost: true},
+		{name: "confirmed_after_audio_preamble", preamble: true},
+	} {
+		t.Run(trial.name, func(t *testing.T) {
 			f := newRealtimeFixture(t, func(ln net.Listener) net.Listener {
 				return &capabilityFixtureListener{Listener: ln}
 			})
@@ -197,14 +201,32 @@ func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T)
 			}
 			f.provider(responseCreated("clock-first", response["metadata"].(object)["turn"].(string)))
 			capture.reply(7)
-			f.provider(clockTerminal("clock-first"))
+			terminal := clockTerminal("clock-first")
+			if trial.preamble {
+				f.provider(responsePCM("clock-first", pcm))
+				capture.status(op, false, true)
+				audio := capture.read("output_audio")
+				f.provider(responsePartDone("clock-first"))
+				parts := terminal["response"].(object)
+				preamble := responseTerminal("clock-first")["response"].(object)["output"].([]object)
+				parts["output"] = append(preamble, parts["output"].([]object)...)
+				f.provider(terminal)
+				capture.read("output_done")
+				capture.send(object{"type": "playback", "operation_id": op, "output_id": audio["output_id"],
+					"played_samples": len(pcm) / 2, "state": "complete"})
+			} else {
+				f.provider(terminal)
+			}
 			invoke := capture.read("capability_invoke")
+			if trial.preamble {
+				capture.status(op, false, false)
+			}
 			if invoke["provider_id"] != registration["provider_id"] || invoke["publication_id"] != registration["publication_id"] ||
 				invoke["conversation_id"] != initial["conversation_id"] || invoke["capability_id"] != deviceClockCapability ||
 				invoke["read_only"] != true {
 				t.Fatal(invoke)
 			}
-			if lost {
+			if trial.lost {
 				if err := capture.c.Close(); err != nil {
 					t.Fatal(err)
 				}
