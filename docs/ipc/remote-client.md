@@ -634,3 +634,82 @@ provider, without speech recognition. Voice Processing was enabled on both route
 AGC was observed off on Bluetooth HFP and on for the built-in route. This establishes
 route-loss retirement and explicit recovery, not headset acoustic quality or
 broader device coverage. Keep wider qualification separate from this baseline.
+
+### Physical iPhone and Windows voice handoff (protected v3)
+
+Use this procedure to qualify one shared General conversation on an iPhone
+Frontend and Windows Integration. The [v3 handoff protocol](rio-voice-v3.md#voice-handoff)
+defines the roles, revisions and selection replies used below.
+
+1. **Reserve the equipment and identify both builds.** Agree on a joint window
+   (allow 35 minutes), check for overlapping phone or account use, and identify
+   who can hear the physical output. Record the exact commit and tree, signed
+   IPA digest, Windows Integration and Rio artifact identities, device model,
+   OS, bundle ID, provisioning and selected audio routes. Check the phone's
+   existing installations, microphone and Local Network access, and reachability
+   of the test endpoint on the trusted LAN. Version and build numbers alone do
+   not establish source identity.
+
+2. **Match the PTT runner to the installed app.** The repository's
+   [iPhone UI tests](../../crates/kiki-desktop/ios/UITests/ClientIdleUITests.swift)
+   target `com.kiki.desktop`. A candidate signed for that ID can use the default
+   target on a device where installing it is authorized and will not replace an
+   operational app. For the signed #827 copy (`com.kiki.desktop.phase1825`),
+   bind every app lookup in the test runner to that ID and verify the resolved
+   target before launch. Record the runner build separately. Reuse the physical
+   long-press gesture. The single-turn test ends its session, so use a handoff
+   sequence that keeps the conversation open across the checks below.
+
+3. **Pair two independent installations.** Start the test-owned
+   [protected deterministic Rio](../../kiki-rio/README.md#protected-deterministic-rio)
+   and enable its test LAN endpoint. Verify the instance and endpoint from both
+   sides. Issue one invitation at a time, submit it in the intended client's
+   secure pairing field, then verify enrollment before issuing the next one.
+   For automated input, use an authorized encrypted transfer bound to this
+   instance and recipient, with decryption at the input step. Otherwise an
+   operator enters the displayed code directly. Keep plaintext codes out of
+   chat, screenshots, console output and test attachments. Check the fixture's
+   enrollment list and confirm **both clients are connected** to the same General
+   conversation. Record the conversation ID and a visible history marker.
+
+4. **Establish an idle baseline and transfer in both directions.** Record each
+   client's role and the current voice revision. With one owner and one observer,
+   open the observer's conversation and check that opening it leaves ownership
+   intact. Select **Use voice here** on the observer. Check the selection reply,
+   the new owner's media readiness, and the former owner's observer state.
+   Confirm that only the new owner can use voice input and receive reply audio.
+   Repeat in the reverse direction while idle. After each transfer verify the
+   same conversation ID and ordered history on both clients.
+
+5. **Exercise a physical turn and challenge ownership while busy.** Turn off
+   Xcode Device Hub screen interaction before physical capture and leave it off
+   through playback. With the iPhone as owner, use XCUITest to hold PTT on the
+   phone. Wait for this turn's native `capture_started` before playing a known
+   phrase on the Mac speaker into the iPhone microphone. During capture, select
+   **Use voice here** on Windows and record the correlated busy reply. Silence
+   the stimulus speaker after the phrase, release PTT, and check the transcript,
+   reply, received PCM and native playback start. Make a second selection
+   during observed playback and record its busy reply. If the playback interval
+   is missed, repeat with a longer deterministic reply. Verify uninterrupted
+   ownership and playback completion, then check that neither request takes
+   effect on return to idle. Make a **fresh** idle selection on Windows and
+   verify acceptance and a Windows-owned turn in the same conversation. Record
+   Dev TX4 with SAPI and a virtual cable as synthetic input when used. Record
+   physical audibility only when an operator actually hears the identified output.
+
+6. **Disconnect the owner.** Disconnect only the current voice owner and keep
+   Rio and the observer running. Verify the shared voice slot becomes paused,
+   with no automatic promotion or replay. Reconnect the departed client and
+   check that connectivity and local audio readiness alone leave voice paused.
+   Select **Use voice here** on the intended device, verify the new owner and
+   observer roles, then confirm a fresh turn in the original conversation.
+
+7. **Record results and release the slot.** For each case retain timestamps,
+   conversation ID, roles, voice revision, selection request/reply and available
+   native media events. Distinguish playback telemetry from an operator's
+   listening result. If the second client never attaches, mark two-client
+   handoff untested. If native capture fails before the busy interval, record
+   the native error and mark capture-time rejection untested. Stop the test
+   clients, runner and collectors, disable the fixture LAN listener, revoke
+   its test enrollments and stop the fixture and test UI processes. Confirm
+   test ports and processes are released and return the device/account window.
