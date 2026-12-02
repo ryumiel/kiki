@@ -1,0 +1,216 @@
+package voice
+
+import (
+	"bufio"
+	"encoding/json"
+	"net"
+	"testing"
+	"time"
+)
+
+type capabilityFixtureListener struct {
+	net.Listener
+	next byte
+}
+
+type capabilityFixtureConn struct {
+	sharedFixtureConn
+	device  [16]byte
+	revoked <-chan struct{}
+}
+
+func (p capabilityFixtureConn) PairingCapabilityEnrollment() ([16]byte, <-chan struct{}) {
+	return p.device, p.revoked
+}
+
+func (l *capabilityFixtureListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.next++
+	return capabilityFixtureConn{sharedFixtureConn{Conn: conn}, [16]byte{l.next}, make(chan struct{})}, nil
+}
+
+func capabilityPeer(t *testing.T, ln net.Listener) (peer, object) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{capabilityFeature}})
+	if features, ok := p.read("hello_reply")["optional_features"].([]any); !ok || len(features) != 1 || features[0] != capabilityFeature {
+		t.Fatalf("missing device capability negotiation: %v", features)
+	}
+	p.read("status")
+	snapshot := p.read("conversation_snapshot")
+	return p, snapshot
+}
+
+func clockTerminal(responseID string) object {
+	return object{"type": "response.done", "response": object{
+		"id": responseID, "status": "completed", "output": []object{
+			{"type": "function_call", "status": "completed", "id": "clock-item", "call_id": "clock-call",
+				"name": deviceClockCapability, "arguments": "{}"},
+		},
+	}}
+}
+
+func publishClock(p peer, request int, readOnly any) object {
+	p.send(object{"type": capabilityPublish, "request_id": request, "capabilities": []object{
+		{"id": deviceClockCapability, "readOnly": readOnly, "tool": deviceClockTool},
+	}})
+	return p.read("capability_publish_reply")
+}
+
+func TestDeviceCapabilityRoutingUsesPairedDevicesAndReadOnlyDefinitions(t *testing.T) {
+	state := voiceService{peers: make(map[*voiceAttachment]struct{})}
+	provider := func(device byte, readOnly bool) (*voiceAttachment, chan struct{}) {
+		ended := make(chan struct{})
+		p := &voiceAttachment{
+			attachment: &attachment{hello: true}, capabilityNegotiated: true,
+			capabilityEnrollment: capabilityEnrollment{[16]byte{device}, ended},
+		}
+		p.publication = &capabilityPublication{peer: p, descriptors: []object{
+			{"id": "device_command", "readOnly": readOnly},
+		}}
+		state.peers[p] = struct{}{}
+		return p, ended
+	}
+	local, localRevoked := provider(1, true)
+	remote, _ := provider(2, true)
+	provider(1, false)
+	device := [16]byte{1}
+	unavailable := [16]byte{3}
+	check := func(target *[16]byte, localOnly bool, want *voiceAttachment, reason string) {
+		t.Helper()
+		got, why := state.selectCapability("device_command", &device, target, localOnly)
+		if why != reason || (got.publication != nil) != (want != nil) || want != nil && got.publication.peer != want {
+			t.Fatalf("selection %v, %q; want peer %p, %q", got, why, want, reason)
+		}
+	}
+	check(nil, false, local, "")
+	check(&remote.capabilityEnrollment.device, false, remote, "")
+	check(&unavailable, false, nil, "capability_unavailable")
+	close(localRevoked)
+	check(nil, true, nil, "capability_unavailable")
+	check(nil, false, remote, "")
+	provider(4, true)
+	check(nil, false, nil, "capability_ambiguous")
+}
+
+func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		name := "confirmed"
+		if lost {
+			name = "lost_after_write"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newRealtimeFixture(t, func(ln net.Listener) net.Listener {
+				return &capabilityFixtureListener{Listener: ln}
+			})
+			capture, initial := capabilityPeer(t, f.ln)
+			expectSharedFrame(capture, "conversation_ready", initial, "0")
+			capture.read("capability_availability")
+			registration := publishClock(capture, 2, true)
+			if registration["result"] != "ok" {
+				t.Fatal(registration)
+			}
+			capture.read("capability_availability")
+			if got := publishClock(capture, 3, "true"); got["result"] != "invalid" {
+				t.Fatal(got)
+			}
+
+			observer, view := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+			expectSharedFrame(observer, "conversation_ready", view, "0")
+			other, otherView := capabilityPeer(t, f.ln)
+			expectSharedFrame(other, "conversation_ready", otherView, "0")
+			other.read("capability_availability")
+			capture.send(object{"type": "media_ready", "request_id": 4, "ready": true})
+			capture.reply(4)
+			capture.status(nil, false, false)
+			capture.send(object{"type": "start", "request_id": 5})
+			op := capture.reply(5)["operation_id"]
+			capture.status(op, false, false)
+			expectSharedEvent(capture, "conversation_event", initial, "1", "state")
+			expectSharedEvent(observer, "conversation_event", initial, "1", "state")
+			expectSharedEvent(other, "conversation_event", initial, "1", "state")
+			f.watch(f.peers)
+
+			pcm := testPCM(12, 9)
+			sendTurn(capture, op, 6, 1, pcm)
+			f.commit(pcm)
+			f.provider(f.committed("clock-pilot"))
+			response := f.wsCommand("response.create")["response"].(object)
+			tools, ok := response["tools"].([]any)
+			if !ok || len(tools) != 1 || tools[0].(object)["name"] != deviceClockCapability {
+				t.Fatalf("missing capture clock function: %v", response)
+			}
+			f.provider(responseCreated("clock-first", response["metadata"].(object)["turn"].(string)))
+			capture.reply(7)
+			f.provider(clockTerminal("clock-first"))
+			invoke := capture.read("capability_invoke")
+			if invoke["provider_id"] != registration["provider_id"] || invoke["publication_id"] != registration["publication_id"] ||
+				invoke["conversation_id"] != initial["conversation_id"] || invoke["capability_id"] != deviceClockCapability ||
+				invoke["read_only"] != true {
+				t.Fatal(invoke)
+			}
+			if lost {
+				if err := capture.c.Close(); err != nil {
+					t.Fatal(err)
+				}
+				record := expectSharedEvent(observer, "conversation_event", initial, "2", "outcome")["record"].(object)
+				if record["result"] != "unknown" {
+					t.Fatal(record)
+				}
+				rejoined, snapshot := capabilityPeer(t, f.ln)
+				expectSharedEvent(rejoined, "conversation_history", snapshot, "1", "state")
+				expectSharedEvent(rejoined, "conversation_history", snapshot, "2", "outcome")
+				expectSharedFrame(rejoined, "conversation_ready", snapshot, "2")
+				if providers := rejoined.read("capability_availability")["providers"].([]any); len(providers) != 0 {
+					t.Fatal(providers)
+				}
+				heartbeat(rejoined)
+				return
+			}
+
+			localTime := time.Now().In(time.FixedZone("capture", 9*60*60)).Format(time.RFC3339)
+			result := object{
+				"type": capabilityResult, "conversation_id": invoke["conversation_id"], "call_id": invoke["call_id"],
+				"provider_id": invoke["provider_id"], "publication_id": invoke["publication_id"],
+				"result": "executed", "output": object{"local_time": localTime},
+			}
+			other.send(result)
+			heartbeat(other)
+			capture.send(result)
+			capture.send(result)
+			outcome := expectSharedEvent(observer, "conversation_event", initial, "2", "outcome")["record"].(object)
+			if outcome["result"] != "executed" {
+				t.Fatal(outcome)
+			}
+			expectSharedEvent(capture, "conversation_event", initial, "2", "outcome")
+			item := f.wsCommand("conversation.item.create")["item"].(object)
+			var value object
+			if err := json.Unmarshal([]byte(item["output"].(string)), &value); err != nil ||
+				item["call_id"] != "clock-call" || value["local_time"] != localTime {
+				t.Fatal(item)
+			}
+			followup := f.wsCommand("response.create")["response"].(object)
+			meta := followup["metadata"].(object)
+			if followup["tool_choice"] != "none" || meta["device_clock_result"] != "true" {
+				t.Fatal(followup)
+			}
+			f.provider(object{"type": "response.created", "response": object{"id": "clock-second", "metadata": meta}})
+			f.provider(object{"type": "response.done", "response": object{
+				"id": "clock-second", "status": "completed", "output": []object{},
+			}})
+			capture.status(op, false, false)
+			heartbeat(observer)
+		})
+	}
+}

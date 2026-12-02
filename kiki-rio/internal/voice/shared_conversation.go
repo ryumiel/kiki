@@ -18,13 +18,23 @@ func (r *sharedRecovery) write(conn net.Conn) error {
 			return err
 		}
 	}
-	return writeMessage(conn, object{
+	if err := writeMessage(conn, object{
 		"type": "conversation_ready", "conversation_id": r.id, "seq": seq,
-	}, voiceWriteTimeout)
+	}, voiceWriteTimeout); err != nil {
+		return err
+	}
+	if r.availability != nil {
+		return writeMessage(conn, r.availability, voiceWriteTimeout)
+	}
+	return nil
 }
 
 func (s *voiceService) subscribeShared(peer *voiceAttachment) error {
-	return peer.enqueue(deliveryItem{recovery: s.shared.snapshot()})
+	recovery := s.shared.snapshot()
+	if peer.capabilityAccess() {
+		recovery.availability = s.capabilityAvailability(nil, nil)
+	}
+	return peer.enqueue(deliveryItem{recovery: recovery})
 }
 
 func (s *voiceService) publishSharedRecord(payload object) {
@@ -89,6 +99,9 @@ func (s *voiceService) restartShared(requester *voiceAttachment, c command) erro
 	shared := &s.shared
 	result := "stale"
 	if c.data["conversation_id"] == shared.id {
+		for _, call := range s.capabilityCalls {
+			s.retireCapability(call, false)
+		}
 		// Fence the old operation before publishing the new identity. Media
 		// readiness and the selected attachment belong to the connection.
 		op := s.operation
@@ -111,6 +124,7 @@ func (s *voiceService) restartShared(requester *voiceAttachment, c command) erro
 			}
 		}
 		s.deliverSharedEvent(shared.restart())
+		s.broadcastCapabilities()
 		result = "ok"
 	}
 	if _, attached := s.peers[requester]; !attached {

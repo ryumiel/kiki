@@ -106,6 +106,7 @@ type trainingEpochFence struct {
 type deliveryItem struct {
 	message         object
 	recovery        *sharedRecovery
+	capability      *capabilityCall
 	transcript      object
 	epoch           *deliveryEpoch
 	turn            *deliveryEpoch
@@ -201,6 +202,10 @@ type voiceAttachment struct {
 	managedHello             chan struct{}
 	commandConfirmation      confirmationSettings
 	confirmationNegotiated   bool
+	capabilityEnrollment     capabilityEnrollment
+	capabilityNegotiated     bool
+	capabilityProvider       string
+	publication              *capabilityPublication
 	timedOutInstructor       *playbackReceipt
 	endedPlayback            *playbackReceipt
 }
@@ -604,6 +609,8 @@ func (s *voiceService) retireTrainingDraft(op *voiceOperation) bool {
 }
 
 type generation struct {
+	clock            capabilitySelection
+	clockUsed        bool
 	dcs              *dcsTurn
 	dcsToolUsed      bool
 	dcsToolCount     uint8
@@ -648,6 +655,8 @@ type voiceService struct {
 	current            *voiceAttachment
 	peers              map[*voiceAttachment]struct{}
 	shared             sharedConversation
+	capabilityCalls    map[string]*capabilityCall
+	nextCapabilityCall uint64
 	operation          *voiceOperation
 	generation         *generation
 	input              *inputLease
@@ -797,6 +806,10 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				return e.error
 			case readCommand:
 				s.handleReadCommand(e)
+			case capabilityExpired:
+				if call := s.capabilityCalls[e.id]; call != nil {
+					s.retireCapability(call, true)
+				}
 			case readEnd:
 				if _, attached := s.peers[e.peer]; attached {
 					s.detach(e.peer)
@@ -932,6 +945,19 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 	}
 	if p.shared && cmd.kind == "hello" && !p.hello {
 		s.admitSharedHello(p)
+		if cmd.data["version"] == float64(wireVersion) {
+			s.negotiateCapabilities(p, cmd)
+		}
+	}
+	if cmd.kind == capabilityPublish || cmd.kind == capabilityResult {
+		if !p.capabilityAccess() {
+			s.detach(p)
+		} else if cmd.kind == capabilityResult {
+			s.receiveCapabilityResult(p, cmd)
+		} else if s.publishCapabilities(p, cmd) != nil {
+			s.detach(p)
+		}
+		return
 	}
 	if cmd.kind == confirmationGet || cmd.kind == confirmationSet {
 		if err := p.handleConfirmationDefault(cmd); err != nil {
@@ -1058,6 +1084,9 @@ func (s *voiceService) attach(conn net.Conn) {
 	}
 	if shared {
 		p.commandConfirmation, _ = conn.(confirmationSettings)
+		if paired, ok := conn.(capabilityPairing); ok {
+			p.capabilityEnrollment.device, p.capabilityEnrollment.revoked = paired.PairingCapabilityEnrollment()
+		}
 	}
 	p.attachment = &attachment{
 		settingsAdvertised: p.commandConfirmation != nil,
@@ -1202,6 +1231,15 @@ func readVoiceCommands(conn net.Conn, shared bool, forward func(command) bool) e
 
 func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 	for item := range p.out {
+		if call := item.capability; call != nil {
+			if p.capabilityEnrollment.active() && !pairingRevoked(p.conn) &&
+				call.state.CompareAndSwap(capabilityQueued, capabilityWriting) {
+				if err := s.writeDeliveryMessage(p, call.frame); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		if item.recovery != nil {
 			if err := item.recovery.write(p.conn); err != nil {
 				return err
@@ -1317,6 +1355,7 @@ func (s *voiceService) detach(p *voiceAttachment) {
 		return
 	}
 	delete(s.peers, p)
+	s.detachCapabilities(p)
 	if s.current == p {
 		s.detachMedia(p)
 	}
@@ -2242,7 +2281,16 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		return
 	}
 	if _, training := op.provider.(trainingFinalReceiver); !training {
-		op.writes <- providerAction{providerActionID: providerActionID{kind: providerCreate, turn: in.token}, dispatch: g.createDispatch, dcs: g.dcs}
+		action := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: in.token}, dispatch: g.createDispatch, dcs: g.dcs}
+		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && s.config.mode == "general" && p.capabilityAccess() {
+			g.clock = p.deviceClock()
+			if g.clock.publication != nil {
+				action.clockTool = deviceClockTool
+			} else {
+				action.instructions = "For an explicit request for real-world time, say the capturing device's clock is unavailable. Do not substitute another clock."
+			}
+		}
+		op.writes <- action
 	}
 }
 
@@ -2812,7 +2860,7 @@ func (s *voiceService) onProvider(f providerFact) {
 			s.finishGeneration()
 			return
 		}
-		if f.kind == factTerminal || f.kind == factDCSTool {
+		if f.kind == factTerminal || f.kind == factDCSTool || f.kind == factDeviceClock {
 			if g.part.item != "" && g.part != f.part && (!f.cancelled || f.part.item != "") {
 				s.lose()
 			} else {
@@ -2827,6 +2875,9 @@ func (s *voiceService) onProvider(f providerFact) {
 		return
 	}
 	switch f.kind {
+	case factDeviceClock:
+		s.dispatchDeviceClock(g, f)
+		return
 	case factEndConversation:
 		if g.terminal {
 			return

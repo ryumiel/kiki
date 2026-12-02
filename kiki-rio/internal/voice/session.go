@@ -54,6 +54,7 @@ type attachment struct {
 	send                          func(object) error
 	hello, ready, shared          bool
 	settingsAdvertised            bool
+	capabilitiesAdvertised        bool
 	input                         int
 	samples                       []byte
 	output, outputSamples, played int
@@ -129,8 +130,15 @@ func (a *attachment) handle(c command) error {
 			mode = "general"
 		}
 		reply := object{"type": "hello_reply", "request_id": m["request_id"], "version": wireVersion, "result": "ok", "mode": mode, "reason": "version_accepted"}
+		var supported []string
 		if features, _ := m["optional_features"].([]any); a.settingsAdvertised && len(features) != 0 {
-			reply["optional_features"] = []string{confirmationFeature}
+			supported = append(supported, confirmationFeature)
+		}
+		if a.capabilitiesAdvertised {
+			supported = append(supported, capabilityFeature)
+		}
+		if len(supported) != 0 {
+			reply["optional_features"] = supported
 		}
 		if err := a.send(reply); err != nil {
 			return err

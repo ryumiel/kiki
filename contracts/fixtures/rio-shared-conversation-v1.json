@@ -2,6 +2,228 @@
   "alpn": "kiki-rio-pair/1+conversation/1",
   "wire_cases": [
     {
+      "id": "capability_publish",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "capability_publish",
+        "request_id": 1,
+        "capabilities": [
+          {
+            "id": "read_device_clock",
+            "readOnly": true,
+            "tool": {
+              "type": "function",
+              "name": "read_device_clock",
+              "description": "Read the device clock.",
+              "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "capability_publish_reject_non_boolean",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_publish",
+        "request_id": 1,
+        "capabilities": [
+          {
+            "id": "read_device_clock",
+            "readOnly": 1,
+            "tool": {
+              "type": "function",
+              "name": "read_device_clock",
+              "description": "Read the device clock.",
+              "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "capability_withdraw",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "capability_publish",
+        "request_id": 2,
+        "capabilities": []
+      }
+    },
+    {
+      "id": "capability_result_success",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "capability_result",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "call_id": "7",
+        "provider_id": "33333333333333333333333333333333",
+        "publication_id": "44444444444444444444444444444444",
+        "result": "executed",
+        "output": {
+          "local_time": "2026-12-02T10:23:45+09:00"
+        }
+      }
+    },
+    {
+      "id": "capability_result_rejected",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "capability_result",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "call_id": "7",
+        "provider_id": "33333333333333333333333333333333",
+        "publication_id": "44444444444444444444444444444444",
+        "result": "rejected"
+      }
+    },
+    {
+      "id": "capability_result_missing_output",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_result",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "call_id": "7",
+        "provider_id": "33333333333333333333333333333333",
+        "publication_id": "44444444444444444444444444444444",
+        "result": "executed"
+      }
+    },
+    {
+      "id": "capability_result_bad_call_id",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_result",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "call_id": "07",
+        "provider_id": "33333333333333333333333333333333",
+        "publication_id": "44444444444444444444444444444444",
+        "result": "rejected"
+      }
+    },
+    {
+      "id": "capability_publication_claims_device",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_publish",
+        "request_id": 2,
+        "capabilities": [],
+        "device_id": "33333333333333333333333333333333"
+      }
+    },
+    {
+      "id": "capability_publish_ack",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "capability_publish_reply",
+        "request_id": 1,
+        "result": "ok",
+        "provider_id": "33333333333333333333333333333333",
+        "publication_id": "44444444444444444444444444444444"
+      }
+    },
+    {
+      "id": "capability_publish_invalid",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "capability_publish_reply",
+        "request_id": 1,
+        "result": "invalid"
+      }
+    },
+    {
+      "id": "capability_availability",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "capability_availability",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "providers": [
+          {
+            "provider_id": "33333333333333333333333333333333",
+            "capabilities": [
+              {
+                "id": "read_device_clock",
+                "readOnly": true,
+                "tool": {
+                  "type": "function",
+                  "name": "read_device_clock",
+                  "description": "Read the device clock.",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": [],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "capability_invoke",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "capability_invoke",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "call_id": "7",
+        "provider_id": "33333333333333333333333333333333",
+        "publication_id": "44444444444444444444444444444444",
+        "capability_id": "read_device_clock",
+        "arguments": {},
+        "read_only": true
+      }
+    },
+    {
+      "id": "capability_invoke_wrong_direction",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_invoke",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "call_id": "7",
+        "provider_id": "33333333333333333333333333333333",
+        "publication_id": "44444444444444444444444444444444",
+        "capability_id": "read_device_clock",
+        "arguments": {},
+        "read_only": true
+      }
+    },
+    {
+      "id": "capability_projection_cannot_use_shared_sequence",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "capability_availability",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "providers": [],
+        "seq": "5"
+      }
+    },
+    {
       "id": "confirmation_get",
       "direction": "client",
       "valid": true,

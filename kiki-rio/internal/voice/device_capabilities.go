@@ -1,0 +1,445 @@
+package voice
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"regexp"
+	"slices"
+	"strconv"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	capabilityFeature      = "device-capabilities/1"
+	capabilityPublish      = "capability_publish"
+	capabilityResult       = "capability_result"
+	maxCapabilities        = 16
+	maxCapabilityArguments = 16
+	capabilityTimeout      = 5 * time.Second
+)
+
+var capabilityID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+func uniqueCapabilityFields(line []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	var visit func() bool
+	visit = func() bool {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		switch token {
+		case json.Delim('{'):
+			seen := make(map[string]struct{})
+			for decoder.More() {
+				key, err := decoder.Token()
+				name, ok := key.(string)
+				if err != nil || !ok {
+					return false
+				}
+				if _, duplicate := seen[name]; duplicate || !visit() {
+					return false
+				}
+				seen[name] = struct{}{}
+			}
+		case json.Delim('['):
+			for decoder.More() {
+				if !visit() {
+					return false
+				}
+			}
+		default:
+			return true
+		}
+		_, err = decoder.Token()
+		return err == nil
+	}
+	return visit()
+}
+
+func validCapabilityCallID(value any) bool {
+	id, ok := value.(string)
+	if !ok {
+		return false
+	}
+	n, err := strconv.ParseUint(id, 10, 64)
+	return err == nil && n != 0 && strconv.FormatUint(n, 10) == id
+}
+
+// The signal is created per enrollment, shared by its attachments, and closed
+// on confirmed revocation. The device identity is used only for routing.
+type capabilityEnrollment struct {
+	device  [16]byte
+	revoked <-chan struct{}
+}
+
+func (e capabilityEnrollment) active() bool {
+	if e.revoked == nil {
+		return false
+	}
+	select {
+	case <-e.revoked:
+		return false
+	default:
+		return true
+	}
+}
+
+type capabilityPairing interface {
+	PairingCapabilityEnrollment() ([16]byte, <-chan struct{})
+}
+
+func (s *voiceService) negotiateCapabilities(p *voiceAttachment, c command) {
+	features, _ := c.data["optional_features"].([]any)
+	if !p.capabilityEnrollment.active() || !slices.Contains(features, any(capabilityFeature)) {
+		return
+	}
+	p.capabilityNegotiated = true
+	p.capabilitiesAdvertised = true
+	p.capabilityProvider = newConversationID()
+	for prior := range s.peers {
+		if prior != p && prior.capabilityEnrollment.revoked == p.capabilityEnrollment.revoked {
+			prior.capabilityProvider = ""
+			s.detachCapabilities(prior)
+		}
+	}
+}
+
+type capabilityPublication struct {
+	peer        *voiceAttachment
+	revision    string
+	descriptors []object
+}
+
+type capabilitySelection struct {
+	publication *capabilityPublication
+	definition  object
+}
+
+type capabilityCall struct {
+	selection    capabilitySelection
+	conversation string
+	operation    string
+	id           string
+	frame        object
+	state        atomic.Uint32
+	timer        *time.Timer
+	settle       func(string, object)
+}
+
+const (
+	capabilityQueued uint32 = iota
+	capabilityWriting
+	capabilityRetired
+)
+
+func capabilityDescriptor(value any) (object, bool) {
+	descriptor, ok := value.(object)
+	if !ok || !fields(descriptor, "id readOnly tool", "") || !isCapabilityID(descriptor["id"]) {
+		return nil, false
+	}
+	if _, ok := descriptor["readOnly"].(bool); !ok {
+		return nil, false
+	}
+	tool, ok := descriptor["tool"].(object)
+	if !ok || !fields(tool, "type name description parameters", "") ||
+		tool["type"] != "function" || !isCapabilityID(tool["name"]) {
+		return nil, false
+	}
+	description, ok := tool["description"].(string)
+	if !ok || description == "" || utf8.RuneCountInString(description) > 512 {
+		return nil, false
+	}
+	params, ok := tool["parameters"].(object)
+	if !ok || !fields(params, "type properties required additionalProperties", "") ||
+		params["type"] != "object" || params["additionalProperties"] != false {
+		return nil, false
+	}
+	properties, ok := params["properties"].(object)
+	if !ok || len(properties) > maxCapabilityArguments {
+		return nil, false
+	}
+	for name, value := range properties {
+		schema, ok := value.(object)
+		if !ok || !isCapabilityID(name) || !fields(schema, "type", "") {
+			return nil, false
+		}
+		switch schema["type"] {
+		case "string", "boolean", "number", "integer":
+		default:
+			return nil, false
+		}
+	}
+	required, ok := params["required"].([]any)
+	if !ok || len(required) > len(properties) {
+		return nil, false
+	}
+	seen := make(map[string]bool, len(required))
+	for _, key := range required {
+		name, ok := key.(string)
+		if !ok || properties[name] == nil || seen[name] {
+			return nil, false
+		}
+		seen[name] = true
+	}
+	return descriptor, true
+}
+
+func isCapabilityID(value any) bool {
+	id, ok := value.(string)
+	return ok && capabilityID.MatchString(id)
+}
+
+func validCapabilityArguments(definition, args object) bool {
+	params := definition["tool"].(object)["parameters"].(object)
+	properties := params["properties"].(object)
+	for _, required := range params["required"].([]any) {
+		if _, exists := args[required.(string)]; !exists {
+			return false
+		}
+	}
+	for name, value := range args {
+		property, ok := properties[name].(object)
+		if !ok {
+			return false
+		}
+		switch property["type"] {
+		case "string":
+			_, ok = value.(string)
+		case "boolean":
+			_, ok = value.(bool)
+		case "number":
+			_, ok = value.(float64)
+		case "integer":
+			ok = integer(value, -maxID, maxID)
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func capabilityDescriptors(raw []any) ([]object, bool) {
+	if len(raw) > maxCapabilities {
+		return nil, false
+	}
+	items := make([]object, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, value := range raw {
+		descriptor, ok := capabilityDescriptor(value)
+		if !ok {
+			return nil, false
+		}
+		id := descriptor["id"].(string)
+		if seen[id] {
+			return nil, false
+		}
+		seen[id] = true
+		items = append(items, descriptor)
+	}
+	return items, true
+}
+
+func (s *voiceService) publishCapabilities(p *voiceAttachment, cmd command) error {
+	reply := object{"type": "capability_publish_reply", "request_id": cmd.data["request_id"], "result": "invalid"}
+	if p.capabilityProvider == "" {
+		reply["result"] = "unavailable"
+		return p.send(reply)
+	}
+	if cmd.invalidCapabilityBody {
+		return p.send(reply)
+	}
+	items, ok := capabilityDescriptors(cmd.data["capabilities"].([]any))
+	if !ok {
+		return p.send(reply)
+	}
+	next := &capabilityPublication{p, newConversationID(), items}
+	encoded, err := json.Marshal(s.capabilityAvailability(p, next))
+	if err != nil || len(encoded)+1 > maxLine {
+		return p.send(reply)
+	}
+	var unsent []*capabilityCall
+	for _, call := range s.capabilityCalls {
+		if call.selection.publication.peer == p && call.state.CompareAndSwap(capabilityQueued, capabilityRetired) {
+			unsent = append(unsent, call)
+		}
+	}
+	p.publication = next
+	reply["result"], reply["provider_id"], reply["publication_id"] = "ok", p.capabilityProvider, next.revision
+	if err := p.send(reply); err != nil {
+		return err
+	}
+	for _, call := range unsent {
+		if s.capabilityCalls[call.id] == call {
+			s.finishCapability(call, "rejected", "capability_unavailable", nil, true)
+		}
+	}
+	s.broadcastCapabilities()
+	return nil
+}
+
+// One bounded snapshot goes on the attachment's existing writer, without a
+// shared sequence number. Unnegotiated peers continue to see contiguous events.
+func (s *voiceService) capabilityAvailability(replace *voiceAttachment, next *capabilityPublication) object {
+	providers := make([]object, 0)
+	for p := range s.peers {
+		publication := p.publication
+		if p == replace {
+			publication = next
+		}
+		if !p.capabilityAccess() || publication == nil || len(publication.descriptors) == 0 {
+			continue
+		}
+		providers = append(providers, object{"provider_id": p.capabilityProvider, "capabilities": publication.descriptors})
+	}
+	slices.SortFunc(providers, func(a, b object) int {
+		return cmp.Compare(a["provider_id"].(string), b["provider_id"].(string))
+	})
+	return object{"type": "capability_availability", "conversation_id": s.shared.id, "providers": providers}
+}
+
+func (s *voiceService) broadcastCapabilities() {
+	frame := s.capabilityAvailability(nil, nil)
+	var failed []*voiceAttachment
+	for p := range s.peers {
+		if p.capabilityAccess() && p.send(frame) != nil {
+			failed = append(failed, p)
+		}
+	}
+	for _, p := range failed {
+		s.detach(p)
+	}
+}
+
+func (p *voiceAttachment) capabilityAccess() bool {
+	return p.capabilityNegotiated && p.hello && p.capabilityEnrollment.active() && !pairingRevoked(p.conn)
+}
+
+// Resolver identity comes from captured input and authenticated enrollment,
+// never from an advertised tool name or a claimed device in a publication.
+func (s *voiceService) selectCapability(id string, input, target *[16]byte, localOnly bool) (capabilitySelection, string) {
+	var local, remote []capabilitySelection
+	for p := range s.peers {
+		if !p.capabilityAccess() || p.publication == nil {
+			continue
+		}
+		device := p.capabilityEnrollment.device
+		if target != nil && device != *target {
+			continue
+		}
+		for _, definition := range p.publication.descriptors {
+			if definition["id"] != id || definition["readOnly"] != true {
+				continue
+			}
+			selected := capabilitySelection{p.publication, definition}
+			if target != nil || input != nil && device == *input {
+				local = append(local, selected)
+			} else if !localOnly {
+				remote = append(remote, selected)
+			}
+		}
+	}
+	if len(local) == 0 {
+		local = remote
+	}
+	switch len(local) {
+	case 0:
+		return capabilitySelection{}, "capability_unavailable"
+	case 1:
+		return local[0], ""
+	default:
+		return capabilitySelection{}, "capability_ambiguous"
+	}
+}
+
+func (s *voiceService) invokeCapability(selected capabilitySelection, conversation, operationID string, args object, settle func(string, object)) bool {
+	publication := selected.publication
+	if publication == nil || conversation == "" || conversation != s.shared.id ||
+		!operation(operationID) || selected.definition["readOnly"] != true ||
+		len(s.capabilityCalls) >= MaxVoiceAttachments || args == nil || !validCapabilityArguments(selected.definition, args) {
+		return false
+	}
+	p := publication.peer
+	if _, attached := s.peers[p]; !attached || !p.capabilityAccess() || p.publication != publication {
+		return false
+	}
+	s.nextCapabilityCall++
+	id := strconv.FormatUint(s.nextCapabilityCall, 10)
+	call := &capabilityCall{selection: selected, conversation: conversation, operation: operationID, id: id, settle: settle}
+	call.frame = object{
+		"type": "capability_invoke", "conversation_id": conversation, "call_id": id, "provider_id": p.capabilityProvider,
+		"publication_id": publication.revision, "capability_id": selected.definition["id"], "arguments": args, "read_only": true,
+	}
+	encoded, err := json.Marshal(call.frame)
+	if err != nil || len(encoded)+1 > maxLine || p.enqueue(deliveryItem{capability: call}) != nil {
+		return false
+	}
+	if s.capabilityCalls == nil {
+		s.capabilityCalls = make(map[string]*capabilityCall)
+	}
+	s.capabilityCalls[id] = call
+	call.timer = time.AfterFunc(capabilityTimeout, func() { s.post(s.ctx, capabilityExpired{id}) })
+	return true
+}
+
+type capabilityExpired struct{ id string }
+
+func (s *voiceService) receiveCapabilityResult(p *voiceAttachment, cmd command) {
+	m := cmd.data
+	call := s.capabilityCalls[m["call_id"].(string)]
+	if call == nil || call.selection.publication.peer != p || call.state.Load() != capabilityWriting ||
+		call.conversation != s.shared.id || m["conversation_id"] != call.conversation ||
+		m["provider_id"] != p.capabilityProvider || m["publication_id"] != call.selection.publication.revision {
+		return
+	}
+	if m["result"] == "rejected" {
+		s.finishCapability(call, "rejected", "capability_rejected", nil, true)
+		return
+	}
+	output := m["output"].(object)
+	if call.selection.definition["id"] == deviceClockCapability && !validDeviceClockResult(output) {
+		s.finishCapability(call, "rejected", "capability_invalid_result", nil, true)
+		return
+	}
+	s.finishCapability(call, "executed", "capability_executed", output, true)
+}
+
+func (s *voiceService) retireCapability(call *capabilityCall, publish bool) {
+	result, reason := "rejected", "capability_unavailable"
+	if call.state.Swap(capabilityRetired) == capabilityWriting {
+		result, reason = "unknown", "capability_result_unknown"
+	}
+	s.finishCapability(call, result, reason, nil, publish)
+}
+
+func (s *voiceService) finishCapability(call *capabilityCall, result, reason string, output object, publish bool) {
+	call.state.Store(capabilityRetired)
+	call.timer.Stop()
+	delete(s.capabilityCalls, call.id)
+	if publish && call.conversation == s.shared.id {
+		s.publishSharedRecord(object{"type": "outcome", "record": object{
+			"operation_id": call.operation, "trace_id": "capability-" + call.id, "intent_id": call.selection.definition["id"],
+			"result": result, "reason": reason,
+		}})
+	}
+	if publish && call.settle != nil {
+		call.settle(result, output)
+	}
+}
+
+func (s *voiceService) detachCapabilities(p *voiceAttachment) {
+	wasPublished := p.publication != nil && len(p.publication.descriptors) != 0
+	p.publication = nil
+	for _, call := range s.capabilityCalls {
+		if call.selection.publication.peer == p {
+			s.retireCapability(call, true)
+		}
+	}
+	if wasPublished {
+		s.broadcastCapabilities()
+	}
+}

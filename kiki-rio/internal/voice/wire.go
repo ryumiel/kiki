@@ -158,9 +158,10 @@ func route(v any) bool {
 }
 
 type command struct {
-	kind string
-	data object
-	pcm  []byte
+	kind                  string
+	data                  object
+	pcm                   []byte
+	invalidCapabilityBody bool
 }
 
 func uniqueVoiceFields(line []byte) bool {
@@ -198,7 +199,11 @@ func decodeShared(line []byte, shared bool) (command, error) {
 		return command{}, errWire
 	}
 	kind, _ := m["type"].(string)
-	if ((shared && kind == "hello") || kind == confirmationGet || kind == confirmationSet) && !uniqueVoiceFields(line) {
+	if ((shared && kind == "hello") || kind == confirmationGet || kind == confirmationSet ||
+		kind == capabilityPublish) && !uniqueVoiceFields(line) {
+		return command{}, errWire
+	}
+	if kind == capabilityResult && !uniqueCapabilityFields(line) {
 		return command{}, errWire
 	}
 	c := command{kind: kind, data: m}
@@ -219,6 +224,22 @@ func decodeShared(line []byte, shared bool) (command, error) {
 	case confirmationSet:
 		required = "request_id value"
 		_, valid = m["value"].(bool)
+	case capabilityPublish:
+		required = "request_id capabilities"
+		_, valid = m["capabilities"].([]any)
+		valid = valid && shared
+		c.invalidCapabilityBody = !uniqueCapabilityFields(line)
+	case capabilityResult:
+		required = "conversation_id call_id provider_id publication_id result"
+		if m["result"] == "executed" {
+			required += " output"
+			output, ok := m["output"].(object)
+			valid = ok && output != nil
+		} else {
+			valid = m["result"] == "rejected"
+		}
+		valid = valid && shared && operation(m["conversation_id"]) && operation(m["provider_id"]) &&
+			operation(m["publication_id"]) && validCapabilityCallID(m["call_id"])
 	case "conversation_restart":
 		required = "request_id conversation_id"
 		valid = operation(m["conversation_id"])

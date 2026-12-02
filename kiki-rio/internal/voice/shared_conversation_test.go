@@ -219,8 +219,14 @@ func TestSharedConversationClientWireFixtures(t *testing.T) {
 			continue
 		}
 		t.Run(tc.ID, func(t *testing.T) {
-			if _, err := decode(tc.Message); (err == nil) != tc.Valid {
-				t.Fatalf("decode returned %v, expected valid=%t", err, tc.Valid)
+			c, err := decodeShared(tc.Message, true)
+			valid := err == nil
+			if valid && c.kind == capabilityPublish {
+				_, valid = capabilityDescriptors(c.data["capabilities"].([]any))
+				valid = valid && !c.invalidCapabilityBody
+			}
+			if valid != tc.Valid {
+				t.Fatalf("decode/validation returned %t (%v), expected valid=%t", valid, err, tc.Valid)
 			}
 		})
 	}
