@@ -639,7 +639,10 @@ broader device coverage. Keep wider qualification separate from this baseline.
 
 Use this procedure to qualify one shared General conversation on an iPhone
 Frontend and Windows Integration. The [v3 handoff protocol](rio-voice-v3.md#voice-handoff)
-defines the roles, revisions and selection replies used below.
+defines the roles, revisions and selection replies used below. Record the
+procedure commit separately from the commits used to build the products.
+
+#### Before the joint window
 
 1. **Reserve the equipment and identify both builds.** Agree on a joint window
    (allow 35 minutes), check for overlapping phone or account use, and identify
@@ -660,56 +663,78 @@ defines the roles, revisions and selection replies used below.
    long-press gesture. The single-turn test ends its session, so use a handoff
    sequence that keeps the conversation open across the checks below.
 
-3. **Pair two independent installations.** Start the test-owned
+3. **Qualify each installation separately.** Start the test-owned
    [protected deterministic Rio](../../kiki-rio/README.md#protected-deterministic-rio)
-   and enable its test LAN endpoint. Verify the instance and endpoint from both
-   sides. Issue one invitation at a time, submit it in the intended client's
-   secure pairing field, then verify enrollment before issuing the next one.
-   For automated input, use an authorized encrypted transfer bound to this
-   instance and recipient, with decryption at the input step. Otherwise an
-   operator enters the displayed code directly. Keep plaintext codes out of
-   chat, screenshots, console output and test attachments. Check the fixture's
-   enrollment list and confirm **both clients are connected** to the same General
-   conversation. Record the conversation ID and a visible history marker.
+   and enable its test LAN endpoint. Verify the instance and endpoint. Issue one
+   invitation at a time, submit it in the intended client's secure pairing field
+   and verify enrollment. Use an authorized encrypted transfer bound to the
+   instance and recipient, with decryption at input, or enter the displayed
+   code directly. Keep plaintext codes out of chat, logs and screenshots.
+   Restart each product normally and reconnect with its stored credential.
+   Check General Ready in the protected session. On Windows, record lifecycle
+   runtime readiness separately from the authenticated session's Ready state.
 
-4. **Establish an idle baseline and transfer in both directions.** Record each
-   client's role and the current voice revision. With one owner and one observer,
-   open the observer's conversation and check that opening it leaves ownership
-   intact. Select **Use voice here** on the observer. Check the selection reply,
-   the new owner's media readiness, and the former owner's observer state.
-   Confirm that only the new owner can use voice input and receive reply audio.
-   Repeat in the reverse direction while idle. After each transfer verify the
-   same conversation ID and ordered history on both clients.
+4. **Complete one local physical turn per device.** In a separate preparation
+   conversation, use the device's actual PTT, microphone and output with remote
+   screen interaction off. On iPhone, hold PTT physically or with the bound
+   XCUITest runner. After this turn's native `capture_started`, speak or play a
+   known phrase into the microphone. Silence the stimulus speaker, release PTT
+   and listen for the fixture reply. On Windows, verify physical TX4, the
+   selected microphone and headset output. Dev TX4, SAPI and virtual PCM
+   provide supplementary evidence. Record the route, capture, playback and
+   listening result separately. The deterministic reply uses short, fixed PCM
+   and supplies no acoustic transcription evidence.
 
-5. **Exercise a physical turn and challenge ownership while busy.** Turn off
-   Xcode Device Hub screen interaction before physical capture and leave it off
-   through playback. With the iPhone as owner, use XCUITest to hold PTT on the
-   phone. Wait for this turn's native `capture_started` before playing a known
-   phrase on the Mac speaker into the iPhone microphone. During capture, select
-   **Use voice here** on Windows and record the correlated busy reply. Silence
-   the stimulus speaker after the phrase, release PTT, and check the transcript,
-   reply, received PCM and native playback start. Make a second selection
-   during observed playback and record its busy reply. If the playback interval
-   is missed, repeat with a longer deterministic reply. Verify uninterrupted
-   ownership and playback completion, then check that neither request takes
-   effect on return to idle. Make a **fresh** idle selection on Windows and
-   verify acceptance and a Windows-owned turn in the same conversation. Record
-   Dev TX4 with SAPI and a virtual cable as synthetic input when used. Record
-   physical audibility only when an operator actually hears the identified output.
+5. **Close the preparation conversation.** Between runs, close test clients and
+   collectors, disable the test LAN listener and stop test processes. Preserve
+   the approved instance/profile and its stored enrollments for the next run.
+   If the instance or route changes, repeat the affected pairing, readiness or
+   local audio checks. On cancellation or final completion, revoke all test
+   enrollments before stopping the fixture and releasing the equipment.
 
-6. **Disconnect the owner.** Disconnect only the current voice owner and keep
-   Rio and the observer running. Verify the shared voice slot becomes paused,
-   with no automatic promotion or replay. Reconnect the departed client and
-   check that connectivity and local audio readiness alone leave voice paused.
-   Select **Use voice here** on the intended device, verify the new owner and
-   observer roles, then confirm a fresh turn in the original conversation.
+#### During the joint window
 
-7. **Record results and release the slot.** For each case retain timestamps,
-   conversation ID, roles, voice revision, selection request/reply and available
-   native media events. Distinguish playback telemetry from an operator's
-   listening result. If the second client never attaches, mark two-client
-   handoff untested. If native capture fails before the busy interval, record
-   the native error and mark capture-time rejection untested. Stop the test
-   clients, runner and collectors, disable the fixture LAN listener, revoke
-   its test enrollments and stop the fixture and test UI processes. Confirm
-   test ports and processes are released and return the device/account window.
+Reconnect both prepared installations to the same protected Rio and open a
+fresh General conversation. Record its ID and each client's initial role and
+voice revision. Keep remote screen interaction off during physical voice turns.
+
+| Turn | Action | Expected result |
+| --- | --- | --- |
+| A (iPhone) | Establish iPhone ownership and media readiness. Open the conversation on Windows, then use iPhone PTT. | Opening the observer leaves ownership intact. The reply plays on iPhone and Windows stays silent. |
+| B (Windows) | While idle, select **Use voice here** on Windows. Check the correlated reply, both roles and Windows media readiness, then use Windows PTT. | Windows owns the sole voice path. The reply plays on Windows and iPhone stays silent. |
+| A (iPhone) | While idle, explicitly select iPhone again. Check the reply, roles and iPhone media readiness, then use iPhone PTT. | The reply plays on iPhone and Windows stays silent. Both clients retain the same conversation ID and ordered history across all three turns. |
+
+For each turn observe both physical outputs **during the same reply interval**.
+Record what was heard at each device, native media telemetry and any synthetic
+input separately. Mark a route unobserved if nobody listened to it. Record
+timestamps and a visible history marker on both clients across each transfer.
+At completion or cancellation, perform the cleanup above and confirm test
+ports and processes are released before returning the device/account window.
+
+#### Evidence and failure diagnosis
+
+For each [shared conversation qualification criterion](../specs/shared-rio-conversation.md),
+record the build SHA, exact automated case or physical observation, and result.
+Map the following checks independently of the three physical turns:
+
+- During active capture and during an active reply, check each busy selection
+  reply and unchanged owner. After idle, verify no queued transfer and acceptance
+  of a fresh explicit selection. If a physical playback challenge needs a longer
+  reply and no suitable fixture is available, record that case as unexecuted.
+- Disconnect the owner with the observer attached. Verify paused voice through
+  reconnect, then explicit selection and a fresh turn in the same history.
+  Verify separately that an explicit **conversation restart** gives fresh
+  history while preserving voice selection.
+- Cite the [Go Rio handoff tests](../../kiki-rio/internal/voice/voice_handoff_test.go)
+  for server transfer/pause, busy rejection without queuing and late-final
+  history handling. Cite the
+  [Rust direct transport fixture tests](../../crates/kiki-runtime/src/ptt/event_loop/direct/writer_tests.rs)
+  for the client behavior each case exercises. An automated run combining the
+  two actual product transports has yet to be verified. Keep outstanding
+  physical criteria open until observed on the candidate.
+
+Diagnose the first missing or failed event in order: fixture identity and
+enrollment, active attachment and conversation ID, role/revision and selection
+reply, local media readiness and capture, Rio turn and reply PCM, playback
+route and listening. Record the native error when available and mark dependent
+checks unobserved. A failed capture cannot establish capture-time rejection.
