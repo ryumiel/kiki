@@ -1209,6 +1209,7 @@ async fn owned_tx4_capture_fences_retirement_during_native_build() {
     let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
     let input = DirectDesktopInput {
         protected: None,
+        shared_restart: None,
         endpoint: None,
         managed: None,
         owned_foreground: None,

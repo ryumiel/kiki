@@ -5,7 +5,13 @@ const pairing = require("../../contracts/rio-protected-pairing.schema.json");
 function validateRioLocalLifecycleContract(ajv) {
   ajv.addSchema(schema);
   const client = ajv.getSchema(`${schema.$id}#/$defs/client-to-rio`);
-  const service = ajv.getSchema(`${schema.$id}#/$defs/rio-to-client`);
+  const serviceSchema = ajv.getSchema(`${schema.$id}#/$defs/rio-to-client`);
+  const service = (message) =>
+    serviceSchema(message) &&
+    (message.type !== "status" ||
+      message.state !== "ready" ||
+      new Set(message.clients.map(({ id }) => id)).size ===
+        message.clients.length);
   const instance = "123456789abcdeffedcba98765432100";
   const query = { type: "status", version: 1 };
   const preview = {
@@ -40,6 +46,31 @@ function validateRioLocalLifecycleContract(ajv) {
   assert.ok(service({ ...preview, provider: "openai" }));
   assert.ok(!service({ ...preview, provider: "grok" }));
   assert.ok(!service({ ...preview, provider: "unknown", profile: "fixture" }));
+  const roster = Array.from({ length: 16 }, (_, index) => ({
+    id: String(index + 1),
+    label: index === 0 ? "Integration · Flight PC" : "Frontend · iPhone",
+  }));
+  const protectedRoster = { ...preview, profile: "fixture", revision: "16" };
+  assert.ok(service({ ...protectedRoster, clients: roster }));
+  assert.ok(!service({ ...protectedRoster, clients: [roster[0], roster[0]] }));
+  assert.ok(
+    !service({
+      ...protectedRoster,
+      clients: [roster[0], { ...roster[1], id: roster[0].id }],
+    }),
+  );
+  assert.ok(
+    !service({
+      ...protectedRoster,
+      clients: [{ id: "1", label: "Two\nlines" }],
+    }),
+  );
+  assert.ok(
+    !service({
+      ...protectedRoster,
+      clients: [...roster, { id: "17", label: "Additional observer" }],
+    }),
+  );
   for (const revision of ["0", "18446744073709551615"]) {
     assert.ok(
       client({ ...confirm, revision }) && service({ ...preview, revision }),

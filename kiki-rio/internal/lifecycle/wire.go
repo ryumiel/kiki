@@ -10,9 +10,11 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/pairing"
+	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
 const wireVersion = 1
@@ -176,20 +178,24 @@ func readStatus(r *bufio.Reader) (Status, error) {
 func validateRoster(s Status, raw json.RawMessage) error {
 	revision, err := strconv.ParseUint(s.Revision, 10, 64)
 	if err != nil || strconv.FormatUint(revision, 10) != s.Revision ||
-		s.Roster != "standalone" || s.Clients == nil || len(*s.Clients) > 1 {
+		s.Roster != "standalone" || s.Clients == nil || len(*s.Clients) > voice.MaxVoiceAttachments {
 		return errors.New("invalid standalone roster")
 	}
 	var clients []json.RawMessage
 	if err := json.Unmarshal(raw, &clients); err != nil {
 		return err
 	}
+	seen := make(map[string]bool, len(clients))
 	for _, raw := range clients {
 		var client Client
 		fields, err := decodeFields(raw, &client)
 		if err != nil || len(fields) != 2 || !validTextLength(client.ID, 20) ||
-			!validTextLength(client.Label, 128) {
+			!validTextLength(client.Label, 128) || strings.ContainsFunc(client.Label, func(r rune) bool {
+			return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+		}) || seen[client.ID] {
 			return errors.New("invalid standalone client")
 		}
+		seen[client.ID] = true
 	}
 	return nil
 }

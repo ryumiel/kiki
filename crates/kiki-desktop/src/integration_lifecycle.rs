@@ -86,7 +86,9 @@ impl IntegrationLifecycle {
         &self,
         app: &tauri::App,
         show: &watch::Sender<Option<AppHandle>>,
-        #[cfg(any(windows, target_os = "macos"))] protected_rio: Option<std::net::SocketAddr>,
+        #[cfg(any(windows, target_os = "macos"))] protected_rio: Option<
+            &crate::integration_protected_rio::LaunchTarget,
+        >,
         #[cfg(windows)] setup_stage: &mut &'static str,
         #[cfg(all(test, windows))] paths: &AppPaths,
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -95,9 +97,10 @@ impl IntegrationLifecycle {
             *setup_stage = "Runtime";
         }
         let application = wiring::start_application(
-            app.handle(), &self.host,
+            app.handle(),
+            &self.host,
             #[cfg(any(windows, target_os = "macos"))]
-            protected_rio,
+            protected_rio.map(|target| target.address),
         )?;
         app.manage(self.host.clone());
         show.send_replace(Some(app.handle().clone()));
@@ -107,7 +110,7 @@ impl IntegrationLifecycle {
         });
         app.manage(PreviewProcess(Mutex::new(None)));
         #[cfg(windows)]
-        app.manage(integration_rio::MenuControl::default());
+        app.manage(integration_rio::MenuControl::new(protected_rio));
         #[cfg(all(test, windows))]
         if std::env::var_os("KIKI_TEST_READY_FAILURE").as_deref()
             == Some(std::ffi::OsStr::new("integration"))
@@ -157,7 +160,22 @@ impl IntegrationLifecycle {
             }
         }
         #[cfg(target_os = "macos")]
-        commands::process::show_main_window(app.handle());
+        {
+            if protected_rio.is_some() {
+                let rio = tauri::menu::SubmenuBuilder::new(app, "Rio")
+                    .text(
+                        super::integration_protected_rio::RESTART,
+                        "Restart conversation",
+                    )
+                    .build()?;
+                if let Some(menu) = app.menu() {
+                    menu.append(&rio)?;
+                } else {
+                    app.set_menu(MenuBuilder::new(app).item(&rio).build()?)?;
+                }
+            }
+            commands::process::show_main_window(app.handle());
+        }
         #[cfg(all(test, windows))]
         app_tests::start_lifecycle_driver(
             app.handle().clone(),
@@ -277,18 +295,14 @@ impl IntegrationLifecycle {
                 tokio::join!(quit.wait(), bounded_administration);
             #[cfg(windows)]
             if startup_failed {
-                if runtime != HeadlessRetirement::Complete
-                    || bounded_administration != Some(true)
-                {
+                if runtime != HeadlessRetirement::Complete || bounded_administration != Some(true) {
                     std::mem::forget(integration.clone());
                 }
                 exit_ready.store(true, Ordering::Release);
                 app.exit(1);
                 return;
             }
-            if runtime != HeadlessRetirement::Complete
-                || bounded_administration != Some(true)
-            {
+            if runtime != HeadlessRetirement::Complete || bounded_administration != Some(true) {
                 log::warn!("[shutdown] Desktop retirement unconfirmed");
                 #[cfg(windows)]
                 observation.phase(2);
@@ -367,10 +381,19 @@ fn setup_integration_menu(app: &AppHandle) -> tauri::Result<()> {
         .text("hide", hide)
         .separator()
         .text(integration_rio::START, "Start or reuse local Rio")
-        .text(integration_rio::STOP, "Stop local Rio…")
-        .separator()
-        .text("quit", quit)
-        .build()?;
+        .text(integration_rio::STOP, "Stop local Rio…");
+    let integration = if app
+        .try_state::<kiki_runtime::protected_rio_transport::ConversationRestart>()
+        .is_some()
+    {
+        integration.text(
+            super::integration_protected_rio::RESTART,
+            "Restart conversation",
+        )
+    } else {
+        integration
+    };
+    let integration = integration.separator().text("quit", quit).build()?;
     let menu = MenuBuilder::new(app).item(&integration).build()?;
     app.set_menu(menu)?;
     Ok(())
@@ -397,8 +420,20 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let menu = menu
         .separator()
         .text(integration_rio::START, "Start or reuse local Rio")
-        .text(integration_rio::STOP, "Stop local Rio…")
-        .separator();
+        .text(integration_rio::STOP, "Stop local Rio…");
+    #[cfg(windows)]
+    let menu = if app
+        .try_state::<kiki_runtime::protected_rio_transport::ConversationRestart>()
+        .is_some()
+    {
+        menu.text(
+            super::integration_protected_rio::RESTART,
+            "Restart conversation",
+        )
+    } else {
+        menu
+    }
+    .separator();
     let menu = menu.item(&quit_i).build()?;
 
     let _ = TrayIconBuilder::with_id("tray")

@@ -79,11 +79,11 @@ func TestIncompatibleSharedHelloRepliesBeforeJoin(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	admissions := make(chan struct{}, 1)
-	admit := func(write func() error) error {
+	admit := func(_ net.Conn, write func() error) (func(), error) {
 		admissions <- struct{}{}
-		return write()
+		return nil, write()
 	}
-	service, _ := serveConversationFixture(t, ctx, host, voice.Lifecycle{Admit: admit, Observe: admit})
+	service, _ := serveConversationFixture(t, ctx, host, voice.Lifecycle{Admit: admit})
 	for _, version := range []int{2, 4} {
 		p, _, err := connectConversationFixture(t, ctx, service.local, pin, credential, deviceConversationProtocol)
 		if err != nil {

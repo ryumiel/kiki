@@ -268,6 +268,7 @@ func (h *Host) admit(req request, conn *installationConn) string {
 		}
 		ref := EnrollmentRef{req.ID, record.Generation}
 		conn.identity = h.enrollmentIdentity(ref, record.RoutingDevice)
+		conn.appName, conn.deviceName = record.AppName, record.DeviceName
 	default:
 		return "rejected"
 	}

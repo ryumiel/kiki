@@ -26,7 +26,7 @@ const (
 	generationTimeout     = 30 * time.Second
 	deliveryQueueSize     = 64
 	maxRetiringWriters    = 8
-	maxVoiceAttachments   = 16
+	MaxVoiceAttachments   = 16
 	maxOwnedReadProposals = 8
 	providerQueueSize     = 64
 	inputTimeout          = 10 * time.Second
@@ -73,10 +73,8 @@ type serviceConfig struct {
 
 // Lifecycle coordinates managed attachment admission with the host Stop fence.
 type Lifecycle struct {
-	Admit   func(reply func() error) error
-	Observe func(reply func() error) error
-	Detach  func()
-	Failed  func()
+	Admit  func(conn net.Conn, reply func() error) (detach func(), err error)
+	Failed func()
 }
 
 // Serve keeps the deterministic entry point and uses the same attachment and
@@ -197,8 +195,7 @@ type voiceAttachment struct {
 	retireAfterBusy          *voiceOperation
 	managedMu                sync.Mutex
 	managedClosed            bool
-	managedAdmitted          bool
-	managedAdmit             func(func() error) error
+	managedDetach            func()
 	mediaOwner               bool
 	retiredMediaAfterRestart bool
 	managedHello             chan struct{}
@@ -1043,7 +1040,7 @@ func (s *voiceService) attach(conn net.Conn) {
 	negotiated, _ := conn.(interface{ SharedConversation() bool })
 	shared := paired && negotiated != nil && negotiated.SharedConversation()
 	mediaOwner := !shared && s.current == nil && len(s.retiring) < maxRetiringWriters
-	if (!mediaOwner && !shared) || len(s.peers) >= maxVoiceAttachments {
+	if (!mediaOwner && !shared) || len(s.peers) >= MaxVoiceAttachments {
 		s.closeConnection(conn)
 		return
 	}
@@ -1056,13 +1053,8 @@ func (s *voiceService) attach(conn net.Conn) {
 	}
 	p := &voiceAttachment{conn: conn, out: make(chan deliveryItem, deliveryQueueSize), epoch: &deliveryEpoch{}}
 	ownedDCS, _ := conn.(*integrationDCSConn)
-	if lifecycle := s.config.lifecycle; lifecycle != nil {
-		if !shared {
-			p.managedAdmit = lifecycle.Admit
-		}
-		if p.managedAdmit != nil || (shared && (lifecycle.Admit != nil || lifecycle.Observe != nil)) {
-			p.managedHello = make(chan struct{}, 1)
-		}
+	if lifecycle := s.config.lifecycle; lifecycle != nil && lifecycle.Admit != nil {
+		p.managedHello = make(chan struct{}, 1)
 	}
 	if shared {
 		p.commandConfirmation, _ = conn.(confirmationSettings)
@@ -1159,12 +1151,6 @@ func (s *voiceService) admitSharedHello(p *voiceAttachment) {
 	s.shared.open()
 	if s.current == nil && len(s.retiring) < maxRetiringWriters {
 		s.claimMediaOwner(p)
-	}
-	if lifecycle := s.config.lifecycle; lifecycle != nil {
-		p.managedAdmit = lifecycle.Observe
-		if p.mediaOwner {
-			p.managedAdmit = lifecycle.Admit
-		}
 	}
 }
 
@@ -1292,11 +1278,12 @@ func (s *voiceService) writeDeliveryMessage(p *voiceAttachment, message object) 
 	write := func() error {
 		return writeMessage(p.conn, message, voiceWriteTimeout)
 	}
-	if p.managedAdmit != nil {
-		if err := p.managedAdmit(write); err != nil {
+	if message["result"] == "ok" {
+		detach, err := s.config.lifecycle.Admit(p.conn, write)
+		if err != nil {
 			return err
 		}
-		p.managedAdmitted = true
+		p.managedDetach = detach
 	} else if err := write(); err != nil {
 		return err
 	}
@@ -1342,8 +1329,8 @@ func (s *voiceService) detach(p *voiceAttachment) {
 		if p.managedHello != nil {
 			close(p.managedHello)
 		}
-		if p.mediaOwner && p.managedAdmitted && lifecycle.Detach != nil {
-			lifecycle.Detach()
+		if p.managedDetach != nil {
+			p.managedDetach()
 		}
 		p.managedMu.Unlock()
 	}

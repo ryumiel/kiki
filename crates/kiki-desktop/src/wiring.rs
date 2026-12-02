@@ -116,7 +116,9 @@ pub(crate) fn start_application(
     #[cfg(any(windows, target_os = "macos"))]
     if let Some(address) = protected_rio {
         let connector = crate::integration_protected_rio::connector(app, address);
-        return host.start_with_protected_rio(sink, bus, connector);
+        let restart = kiki_runtime::protected_rio_transport::ConversationRestart::default();
+        app.manage(restart.clone());
+        return host.start_with_protected_rio(sink, bus, connector, restart);
     }
     #[cfg(windows)]
     return host.start_with_managed_rio(sink, bus, super::integration_rio::connect_voice);

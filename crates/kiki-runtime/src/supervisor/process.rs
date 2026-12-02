@@ -73,7 +73,7 @@ mod windows_output;
 #[path = "process/windows_rio_peer.rs"]
 mod windows_rio_peer;
 #[cfg(windows)]
-pub use windows_rio_peer::verify_windows_rio_stream;
+pub use windows_rio_peer::{verify_windows_rio_stream, LocalRioPortConflict};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum ProcessState {
@@ -191,6 +191,18 @@ unsafe impl Send for ProcessManager {}
 unsafe impl Sync for ProcessManager {}
 
 impl ProcessManager {
+    /// Diagnose a confirmed listener after a protected local Rio Start fails.
+    /// The current generation's Core settings let the caller identify its audio listener.
+    #[cfg(windows)]
+    pub fn local_rio_port_conflict(
+        current: Option<&Self>,
+        address: std::net::SocketAddr,
+    ) -> Option<LocalRioPortConflict> {
+        windows_rio_peer::local_rio_port_conflict(address, current.map(|manager| &manager.network))
+            .ok()
+            .flatten()
+    }
+
     fn recover_cleanup_lock<'a, T>(
         mutex: &'a Mutex<T>,
         name: &'static str,

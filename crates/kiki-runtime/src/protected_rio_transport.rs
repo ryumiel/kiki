@@ -110,6 +110,80 @@ pub type ProtectedRioConnector = Arc<
         + Sync,
 >;
 
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+#[derive(Clone)]
+pub struct ConversationRestart {
+    current: Arc<parking_lot::Mutex<Option<ConversationRef>>>,
+    queue: tokio::sync::mpsc::Sender<RestartRequest>,
+    inbox: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<RestartRequest>>>,
+}
+
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+#[derive(Clone)]
+pub(crate) struct ConversationRef {
+    pub(crate) connection: Arc<()>,
+    pub(crate) id: String,
+}
+
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+pub(crate) struct RestartRequest {
+    pub(crate) target: ConversationRef,
+    pub(crate) result: tokio::sync::oneshot::Sender<io::Result<()>>,
+}
+
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+impl Default for ConversationRestart {
+    fn default() -> Self {
+        let (queue, inbox) = tokio::sync::mpsc::channel(1);
+        Self {
+            current: Arc::default(),
+            queue,
+            inbox: Arc::new(tokio::sync::Mutex::new(inbox)),
+        }
+    }
+}
+
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+impl ConversationRestart {
+    /// Capture the displayed conversation and socket at the user's menu action.
+    pub fn restart_conversation(&self) -> io::Result<impl Future<Output = io::Result<()>>> {
+        let target = self
+            .current
+            .lock()
+            .clone()
+            .ok_or_else(|| io::Error::other("Connect to a shared Rio conversation"))?;
+        let (result, completed) = tokio::sync::oneshot::channel();
+        self.queue
+            .try_send(RestartRequest { target, result })
+            .map_err(|_| io::Error::other("Rio is already handling a restart request"))?;
+        Ok(async move {
+            tokio::time::timeout(std::time::Duration::from_secs(5), completed)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .ok_or_else(|| io::Error::other("Rio did not confirm the restart"))?
+        })
+    }
+
+    pub(crate) fn publish(&self, current: Option<ConversationRef>) {
+        *self.current.lock() = current;
+    }
+
+    pub(crate) fn withdraw(&self, connection: &Arc<()>) {
+        let mut current = self.current.lock();
+        if current
+            .as_ref()
+            .is_some_and(|target| Arc::ptr_eq(&target.connection, connection))
+        {
+            *current = None;
+        }
+    }
+
+    pub(crate) async fn receive(&self) -> Option<RestartRequest> {
+        self.inbox.lock().await.recv().await
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum FrameStep {
     Progress,
