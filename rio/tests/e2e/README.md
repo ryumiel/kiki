@@ -43,15 +43,16 @@ CoreRuntime with synthetic empty world state; a valid blocked response is still 
 The [runtime command bench](../../../crates/kiki-runtime/tests/README.md#parked-f-14b-taxi-command-bench)
 separately proves the queue, executor and serialized UDP command path.
 
-**Targeted invocation**:
+**Targeted invocation from the repository root**
+
 ```bash
-npm test -- ipc-chain.test.ts
+npm run test:shared-fixtures -- rio/tests/e2e/ipc-chain.test.ts
 ```
 
 Cargo and the Rust workspace prerequisites are required. Vitest session setup
 prebuilds the private runtime test executable once, before selected E2E suites
 start their test timeouts. Focused unit suites require no peer build. CI can run
-`node rio/scripts/prepare-core-peer.cjs` from the repository root first and set
+`node scripts/prepare-core-peer.cjs` from the repository root first and set
 `KIKI_RIO_E2E_PEER_MANIFEST` to the resulting `target/ci/rio-peer.json`; an explicit
 manifest is verified without regeneration. The per-test helper verifies the
 checkout, host/toolchain, target directory, features and executable digest, then
@@ -97,7 +98,8 @@ is not evidence that the implemented Kiki conversation path works.
 - **Jester coverage**: Neither this experiment nor the production conversation catalog
   advertises Jester tools. IPC-only tests exercise a separate Core surface.
 
-**Run individually**:
+**Historical v2 package invocation**
+
 ```bash
 npm test -- xai-intent.test.ts
 ```
@@ -130,7 +132,8 @@ Cases use `input_text` and `expected_args`. The harness selects cases containing
 See [adding regression scenarios](#for-mode-3-regression) for the complete format
 and loading example.
 
-**Run individually**:
+**Historical v2 package invocation**
+
 ```bash
 npm test -- regression.test.ts
 ```
@@ -161,7 +164,7 @@ local listener executes its named body, while missing-key and unreachable-listen
 as skipped. This is transport-readiness coverage, not provider authentication or live-service
 qualification.
 
-**Prerequisites and invocation**:
+**Historical v2 package invocation**
 
 ```bash
 npm test -- audio-pipeline.test.ts audio-preflight.test.ts
@@ -174,7 +177,9 @@ suite is a failure, not a coverage skip. Live xAI and device qualification remai
 
 ---
 
-## Running All Tests
+## Historical Rio package commands
+
+These commands describe the retired v2 package. Use the root shared-fixture command above for the current IPC chain.
 
 ```bash
 # Discover all suites

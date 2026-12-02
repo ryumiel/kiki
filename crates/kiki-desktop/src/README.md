@@ -160,7 +160,7 @@ owns build/install/run and recorded qualification. Focused tests, from repo root
 ```bash
 # Same production codec/worker on macOS; fixtures replace device/provider stimuli.
 cargo test -p kiki-desktop --bin kiki-desktop --no-default-features
-npm --prefix rio run test:offline-remote
+npm run test:legacy-offline-remote
 # iOS library tests (build, then run the emitted executable on a booted simulator).
 cargo test -p kiki-desktop --lib --target aarch64-apple-ios-sim --no-default-features --no-run
 ```

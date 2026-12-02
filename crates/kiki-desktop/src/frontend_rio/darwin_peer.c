@@ -82,14 +82,6 @@ static int verify_path(struct sockaddr_un *address, struct stat *socket_info) {
     return safe_acl(path);
 }
 
-/* Absence permits the separately configured legacy Unix route. Any other
- * discovery outcome stays on the managed path and must pass verification. */
-int kiki_rio_control_absent(void) {
-    struct sockaddr_un address = {0};
-    struct stat info;
-    return !control_address(&address) && verify_path(&address, &info) == ENOENT;
-}
-
 static int connect_control(int fd, const struct sockaddr_un *address) {
     if (!connect(fd, (const struct sockaddr *)address, address->sun_len)) return 0;
     if (errno != EINPROGRESS) return errno;

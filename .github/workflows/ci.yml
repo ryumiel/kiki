@@ -217,9 +217,7 @@ jobs:
       - uses: ./.github/actions/setup-node
         with:
           persistent-npm-cache: ${{ runner.environment == 'self-hosted' }}
-          cache-dependency-path: |
-            package-lock.json
-            rio/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Preserve data and allocate private Rust data
         id: native-data
@@ -304,14 +302,6 @@ jobs:
           cargo build --timings -p kiki-headless --bin kiki-headless --no-default-features --locked --verbose
           if ($LASTEXITCODE -ne 0) { throw "IPC fixture build failed (exit $LASTEXITCODE)" }
 
-      - name: Install Rio dependencies
-        run: npm ci
-        working-directory: rio
-
-      - name: Build Rio
-        run: npm run build
-        working-directory: rio
-
       - name: Isolated IPC smoke
         id: smoke
         shell: pwsh
@@ -381,9 +371,9 @@ jobs:
       - uses: ./.github/actions/setup-rust-cache
       - uses: ./.github/actions/setup-node
         with:
-          cache-dependency-path: rio/package-lock.json
+          cache-dependency-path: package-lock.json
       - name: Install serialization consumer dependencies
-        run: npm ci --prefix rio
+        run: npm ci
       - name: Test canonical binary fixture hydration
         run: node --test scripts/unified-state-fixture-workflow.test.mjs scripts/prepare-lfs-assets.test.mjs scripts/ci-lfs-preparation.test.mjs
       - name: Prepare linker observation for fixture generation
@@ -391,11 +381,11 @@ jobs:
       - name: Produce current-run fixture and provenance
         env:
           KIKI_CARGO_TIMINGS: '1'
-        run: node rio/scripts/unified-state-artifact.cjs produce
+        run: node scripts/unified-state-artifact.cjs produce
       - name: Verify custody and schema semantics before publication
         run: |
-          node rio/scripts/unified-state-artifact.cjs verify
-          npm --prefix rio run validate:contracts
+          node scripts/unified-state-artifact.cjs verify
+          npm run validate:contracts
       - name: Upload exact current-run fixture
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -425,16 +415,13 @@ jobs:
 
   typescript-tests:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['typescript-tests'].selected }}
-    name: Shared Rio Checks
+    name: Shared Fixture Checks
     needs: [select, hydrate-lfs, unified-state-fixture]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       KIKI_FIXTURE_EXPECTED_CHECKOUT: ${{ needs.select.outputs.checkout_sha }}
       KIKI_RIO_E2E_PEER_MANIFEST: ${{ github.workspace }}/target/ci/rio-peer.json
-    defaults:
-      run:
-        working-directory: rio
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -467,14 +454,23 @@ jobs:
 
       - uses: ./.github/actions/setup-node
         with:
-          cache-dependency-path: rio/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies
         run: npm ci
 
       - name: Verify downloaded fixture provenance
         working-directory: .
-        run: node rio/scripts/unified-state-artifact.cjs verify
+        run: node scripts/unified-state-artifact.cjs verify
+
+      - name: Build and exercise the retained compatibility Host
+        working-directory: rio
+        env:
+          KIKI_RIO_USE_PREBUILT_ENTRYPOINT: '1'
+        run: |
+          npm ci
+          npm run build
+          npm exec --offline -- vitest run src/transport/native-source.test.ts src/transport/remote-endpoint.test.ts src/conversation/role-voice.test.ts src/transport/native-gateway.test.ts
 
       - name: Prepare linker observation for the Rio peer
         working-directory: .
@@ -484,12 +480,12 @@ jobs:
         working-directory: .
         env:
           KIKI_CARGO_TIMINGS: '1'
-        run: node rio/scripts/prepare-core-peer.cjs
+        run: node scripts/prepare-core-peer.cjs
 
-      - name: Build and test Rio
+      - name: Exercise shared fixtures and IPC peers
         env:
           KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact
-        run: npm run validate
+        run: npm run test:shared-fixtures
 
       - name: Retain peer compiler diagnostics
         if: always()
@@ -548,9 +544,6 @@ jobs:
     timeout-minutes: 15
     env:
       KIKI_FIXTURE_EXPECTED_CHECKOUT: ${{ needs.select.outputs.checkout_sha }}
-    defaults:
-      run:
-        working-directory: rio
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -584,9 +577,7 @@ jobs:
 
       - uses: ./.github/actions/setup-node
         with:
-          cache-dependency-path: |
-            package-lock.json
-            rio/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Install root dependencies
         run: npm ci
@@ -606,12 +597,9 @@ jobs:
         run: npm run test:codegen
         working-directory: .
 
-      - name: Install dependencies
-        run: npm ci
-
       - name: Verify downloaded fixture provenance
         working-directory: .
-        run: node rio/scripts/unified-state-artifact.cjs verify
+        run: node scripts/unified-state-artifact.cjs verify
 
       - name: Check codegen drift
         run: npm run generate:contracts -- --check
@@ -624,13 +612,13 @@ jobs:
       - name: Run cross-language integration tests
         env:
           KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact
-        run: npx --no-install vitest run src/core/state-client.integration.test.ts
+        run: npx --no-install vitest run rio/src/core/state-client.integration.test.ts
 
       - name: Validate intent contract drift
-        run: node ../scripts/validate-intent-contracts.mjs
+        run: node scripts/validate-intent-contracts.mjs
 
       - name: Simulate transcripts
-        run: npm run simulate:transcripts
+        run: npm run test:transcript-fixture
 
   desktop-ipc-boundary:
     needs: [select]

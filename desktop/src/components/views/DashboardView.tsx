@@ -70,6 +70,7 @@ export const DashboardView: React.FC = () => {
   const controller = useRioController();
   const rioProcess = useStore(controller, (s) => s.displayed);
   const rioServiceState = rioProcess?.state ?? "Unknown";
+  const linuxDashboard = /^Linux/i.test(navigator.platform);
   const rioRequestPending = rioRequest?.status === "pending";
 
   const dcsConnected = connectivity?.dcs_bios?.connected ?? false;
@@ -263,7 +264,7 @@ export const DashboardView: React.FC = () => {
                 <button
                   type="button"
                   className="control-btn start"
-                  disabled={rioRequestPending}
+                  disabled={linuxDashboard || rioRequestPending}
                   onClick={() => void requestRio("start", controller)}
                 >
                   Start
@@ -276,12 +277,14 @@ export const DashboardView: React.FC = () => {
                 >
                   Stop
                 </button>
-                {navigation?.ProviderControls && (
+                {(linuxDashboard || navigation?.ProviderControls) && (
                   <button
                     type="button"
                     className="control-btn"
                     disabled={
-                      rioRequestPending || rioServiceState !== "Running"
+                      linuxDashboard ||
+                      rioRequestPending ||
+                      rioServiceState !== "Running"
                     }
                     onClick={() => void requestRio("restart", controller)}
                   >
@@ -289,6 +292,12 @@ export const DashboardView: React.FC = () => {
                   </button>
                 )}
               </div>
+              {linuxDashboard && (
+                <p>
+                  Starting or restarting Rio from Dashboard is unsupported on
+                  Linux.
+                </p>
+              )}
               <div role="status">
                 {rioRequest?.status === "pending" &&
                   `Rio ${rioRequest.operation} request pending…`}

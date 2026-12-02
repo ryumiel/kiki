@@ -556,7 +556,7 @@ example is an alternative flow, not another command in the earlier request seque
 
 ## Verification
 
-`npm --prefix rio run validate:contracts` compiles the directional schema with its
+`npm run validate:contracts` compiles the directional schema with its
 required formats, checks positive/negative fixtures and basic wire-profile
 consistency. The line cap must be a positive safe integer, and each positive
 fixture serialized as compact UTF-8 JSON plus LF must fit it. Maximum-payload and
@@ -573,7 +573,7 @@ complete bounded LF-terminated line or an error from serialization. They load
 the committed schema and profile and check required formats; neither codec
 opens a connection or maintains session state.
 
-Run `npm --prefix rio test -- src/transport/native-client.test.ts` and
+Run `npm run test:shared-fixtures -- rio/src/transport/native-client.test.ts` and
 `cargo test -p kiki-desktop native_client::tests` for actual codec fixture,
 framing and serialization checks. These tests qualify wire behavior only;
 admission, provider and device behavior belongs to the runtime consumers.
@@ -611,7 +611,7 @@ qualification exercises those consumers together; it must not substitute a
 second implementation of their state machine. Runtime-dependent wire changes
 must update this guide, schema and affected consumers together.
 
-Run `npm --prefix rio run test:offline-native` on Apple Silicon macOS for the
+Run `npm run test:legacy-offline-native` on Apple Silicon macOS for the
 actual Rust worker, Rio gateway/session and authenticated simulated Core path.
 The [Rio runbook](../../rio/README.md#offline-native-client-qualification)
 maps its combined evidence separately from the owner tests above.

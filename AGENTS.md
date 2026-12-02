@@ -1,7 +1,7 @@
 # AGENTS
 
 ## What this repo is
-Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The workspace combines a Rust core/runtime, a Tauri desktop app, a headless runtime, a Node/TypeScript Rio service, and VR overlay components. Root docs stay navigational, with two exceptions that own their subject: `CONTRIBUTING.md` owns repository rules and declarations, and `WORKFLOW.md` owns the contribution flow. Other durable truth lives in `contracts/` and the canonical buckets under `docs/`.
+Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The workspace combines a Rust core/runtime, a Tauri desktop app, a headless runtime, a Go Rio service, and VR overlay components. Root docs stay navigational, with two exceptions that own their subject: `CONTRIBUTING.md` owns repository rules and declarations, and `WORKFLOW.md` owns the contribution flow. Other durable truth lives in `contracts/` and the canonical buckets under `docs/`.
 
 ## Read for your task
 Load the guidance relevant to the work you are doing; these links are not a mandatory reading sequence.
@@ -21,7 +21,7 @@ Load the guidance relevant to the work you are doing; these links are not a mand
 5. **Pilot feedback**: desktop UI and Windows VR overlay consumers render results and health feedback. See [docs/ipc/vr-overlay-shmem.md](docs/ipc/vr-overlay-shmem.md) and [desktop/README.md](desktop/README.md).
 
 ## How to run
-- GUI: `npm exec --prefix desktop -- tauri dev`; Core CLI: `cargo run --bin kiki-cli`; headless runtime: `cargo run --bin kiki-headless`; start Rio separately with `cd rio && npm run dev`. See [getting started](docs/getting-started.md#running-the-system).
+- GUI: `npm exec --prefix desktop -- tauri dev`; Core CLI: `cargo run --bin kiki-cli`; headless runtime: `cargo run --bin kiki-headless`; start Rio separately with `cd kiki-rio && go run ./cmd/kiki-rio -provider deterministic`. See [getting started](docs/getting-started.md#running-the-system).
 
 ## How to test
 

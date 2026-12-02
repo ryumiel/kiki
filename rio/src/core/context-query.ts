@@ -12,7 +12,7 @@ import type {
 import { reloadIpcToken } from "../transport/token";
 import { missionMatches, playerMatches } from "./context";
 
-const { loadSchema } = require("../../scripts/load-schema");
+const { loadSchema } = require("../../../scripts/contracts/load-schema.js");
 const schema = loadSchema("context.schema.json");
 const ajv = new Ajv2020({ allErrors: true });
 ajv.addFormat(

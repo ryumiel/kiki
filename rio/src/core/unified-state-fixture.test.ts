@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 const {
   prepareUnifiedStateFixture,
   unifiedStateFixturePath,
-} = require("../../scripts/prepare-unified-state-fixture.cjs");
+} = require("../../../scripts/prepare-unified-state-fixture.cjs");
 const repositoryRoot = path.dirname(
   path.dirname(path.dirname(unifiedStateFixturePath)),
 );

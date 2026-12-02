@@ -295,6 +295,13 @@ mod tests {
                 local_profile: None
             }),
         );
+        assert_eq!(
+            launch_target(&["--protected-rio".into(), "tls+v3://192.0.2.1:7202".into()]).unwrap(),
+            Some(LaunchTarget {
+                address: "192.0.2.1:7202".parse().unwrap(),
+                local_profile: None
+            }),
+        );
     }
 
     #[test]

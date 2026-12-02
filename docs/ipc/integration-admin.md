@@ -503,7 +503,7 @@ govern partial startup and shutdown errors. Transport loss never implies Quit.
 ## Verification and implementation boundary
 
 The schema/profile tests in
-[validate-integration-admin-contract.cjs](../../rio/scripts/validate-integration-admin-contract.cjs)
+[validate-integration-admin-contract.cjs](../../scripts/contracts/validate-integration-admin-contract.cjs)
 run through Rio's existing contract validator. Native type exports use the
 existing ts-rs pipeline; generated bindings are definitions, not emitted events.
 These checks establish envelope structure and bounds, not runtime admission.

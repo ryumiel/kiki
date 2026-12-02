@@ -1,4 +1,6 @@
-# Rio
+# Rio v2 compatibility reference
+
+Go v3 is the default service. Existing iPhone DCS and Fallon Training hosts retain the TypeScript package's `dev`, `dev:pretty`, `build` and `start` commands during migration. Follow the [iPhone host restart instructions](../docs/ipc/remote-client.md#legacy-iphone-tcp-compatibility) for those deployments. Other v2 package recipes below are historical. The root `test:legacy-*` commands run compatibility fixtures. See the [Go service guide](../kiki-rio/README.md) for new installations.
 
 Rio owns Kiki conversation policy and maps provider tool proposals to Core-owned execution.
 See [architecture.md](architecture.md) for lifecycle ownership and the provider boundary.
@@ -35,6 +37,14 @@ Set `xai.reasoning-effort` to `high` or `none` through Kiki settings. The persis
 JSON field is `xai.reasoning_effort`; old files default to `high`. Restart Rio to
 apply model, voice or reasoning changes. `none` disables provider reasoning but
 does not guarantee uninterrupted audio delivery.
+
+When manually restarting Rio for a running Integration instance, export
+`KIKI_DATA_DIR` in the launch shell with the absolute path to the private data
+directory used by that user's Core. This lets Rio find the instance's existing
+[Core IPC credentials](../docs/ipc/core-rio.md#token-distribution). If the
+connection address or either port differs from the defaults, set `CORE_WS_URL`
+to the running Core's command WebSocket URL and `CORE_HTTP_URL` to its state
+HTTP URL in the same shell.
 
 ```bash
 cd rio
@@ -415,7 +425,7 @@ From the repository root, build with existing dependencies and no native audio/g
 features:
 
 ```bash
-npm --prefix rio ci
+npm ci
 cargo build -p kiki-headless --no-default-features
 ```
 
@@ -430,7 +440,7 @@ Terminal 2, from the repository root:
 
 ```bash
 KIKI_IPC_TOKEN=kiki-local-simulation-test-token \
-  npm --prefix rio run simulation
+  node scripts/ipc-smoke-peer.cjs
 ```
 
 The token above is a public fixture for local testing, not a deployment secret. Both endpoints
@@ -470,9 +480,9 @@ one dispatch and no replay on reconnect.
 Run the suite from the repository root:
 
 ```bash
-node rio/scripts/prepare-portable-products.cjs
-npm --prefix rio run test:simulation
-npm --prefix rio test
+node scripts/prepare-portable-products.cjs
+npm run test:legacy-simulation
+npm run test:shared-fixtures
 cargo test -p kiki-runtime --no-default-features simulation
 ```
 
@@ -485,14 +495,14 @@ the ordinary simulation requires the development profile and supplies no release
 qualification. `KIKI_PORTABLE_PRODUCTS_MANIFEST` selects an explicit manifest
 path when separate invocations need separate profiles.
 
-Rio Vitest session setup prepares the runtime library test executable before
+Root shared-fixture Vitest session setup prepares the runtime library test executable before
 selected `tests/e2e/` suites begin. Focused unit suites perform no peer build.
 Each Core fixture verifies the job-local `target/ci/rio-peer.json` checkout,
 Rust host/toolchain, no-default feature selection and executable hash before
 launching that exact executable; the per-test hook does not invoke Cargo.
 An explicit `KIKI_RIO_E2E_PEER_MANIFEST` is verified without regeneration.
 `KIKI_E2E_LIVE_CORE=1` with `CORE_WS_URL` and `KIKI_IPC_TOKEN` retains the
-explicitly supplied live-peer path. CI can prebuild once with `node rio/scripts/prepare-core-peer.cjs` and
+explicitly supplied live-peer path. CI can prebuild once with `node scripts/prepare-core-peer.cjs` and
 pass the resulting manifest to Vitest; the JSON serialization fixture cannot
 replace this executable peer.
 
@@ -515,10 +525,10 @@ On Apple Silicon macOS, from the repository root:
 
 ```bash
 git lfs pull
-npm --prefix rio ci
-npm --prefix rio run test:offline-native
+npm ci
+npm run test:legacy-offline-native
 # Same production peers over TCP loopback (runner adds --tcp)
-npm --prefix rio run test:offline-remote
+npm run test:legacy-offline-remote
 ```
 
 The [runner](tests/sim/native-client.ts) first builds the existing Rust client
@@ -555,10 +565,10 @@ owns the distinct real microphone/playback requirement.
 
 | Evidence command | Boundary checked |
 | --- | --- |
-| `npm --prefix rio run test:offline-native -- --general-only` | Production Rust/Rio General and Training without Core: startup with zero Core connection attempts, authoritative mode and readiness, PTT, measured fixture output/interruption, End/fresh Start, stale fencing, tool rejection, provider/media/Rio failure and explicit recovery without input replay. Training adds a fixture brief/call/correction/retry/review and fresh drill journey. No microphone or speaker is activated. |
-| `npm --prefix rio run test:offline-native` | Actual Rust/Rio/Core attach, Ready, Start, contiguous 967-sample PTT, recorded Core action, separate Rio/Core rejection, observed outcome, media-pressure End, fresh Start, pending-Start cancellation and 10-second setup timeout; production Rio on the Frontend voice route admits the Rust client with no Integration PCM listener or Core audio connection despite inherited audio settings, and external Rio/Core survive client quit. |
-| `npm --prefix rio test -- src/transport/native-client.test.ts src/transport/native-gateway.test.ts src/conversation/native-session.test.ts src/transport/native-writer.test.ts src/transport/native-endpoint.test.ts src/transport/native-source.test.ts src/transport/audio-ws.test.ts` | Owner cases for partial/oversize frames, noncontiguous input, silent peers, bounded queues, output bursts, unseen-output interruption, closure before/after dispatch, correlation loss, retention/expiry, restart loss and stale callbacks. Production startup rejects unsupported selector pairs before allocation; coordinator tests verify retained audio and control-only sockets. |
-| `npm --prefix rio run test:simulation` | Separate Rio/Core process faults, authenticated simulation and no replay. |
+| `npm run test:legacy-offline-native -- --general-only` | Production Rust/Rio General and Training without Core: startup with zero Core connection attempts, authoritative mode and readiness, PTT, measured fixture output/interruption, End/fresh Start, stale fencing, tool rejection, provider/media/Rio failure and explicit recovery without input replay. Training adds a fixture brief/call/correction/retry/review and fresh drill journey. No microphone or speaker is activated. |
+| `npm run test:legacy-offline-native` | Actual Rust/Rio/Core attach, Ready, Start, contiguous 967-sample PTT, recorded Core action, separate Rio/Core rejection, observed outcome, media-pressure End, fresh Start, pending-Start cancellation and 10-second setup timeout; production Rio on the Frontend voice route admits the Rust client with no Integration PCM listener or Core audio connection despite inherited audio settings, and external Rio/Core survive client quit. |
+| Historical v2 package suites for transport, session and audio | Owner cases for partial/oversize frames, noncontiguous input, silent peers, bounded queues, output bursts, unseen-output interruption, closure before/after dispatch, correlation loss, retention/expiry, restart loss and stale callbacks. Production startup rejects unsupported selector pairs before allocation; coordinator tests verify retained audio and control-only sockets. |
+| `npm run test:legacy-simulation` | Separate Rio/Core process faults, authenticated simulation and no replay. |
 | `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 cargo test -p kiki-speech --no-default-features ptt_dispatcher::tests::e2e_dispatched_simple_produces_correct_tool_request -- --exact` | Independent Rust local speech/PTT recognition-to-tool path. |
 
 These are software-boundary checks. The [spec qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05)

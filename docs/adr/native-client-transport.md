@@ -9,13 +9,23 @@ without coupling desktop devices to a provider transport.
 
 ## Decision
 
-Use one private Unix-domain stream carrying NDJSON control and base64 PCM for the
-first same-Mac client. The [native-client contract](../ipc/native-client.md) owns
+The first same-Mac client and its TypeScript v2 gateway use one private
+Unix-domain stream carrying NDJSON control and base64 PCM. This decision
+owns that peer contract. The [native-client contract](../ipc/native-client.md) owns
 framing, local access requirements, wire limits and shared lifecycle semantics.
 The gateway and Rust client implementations own queue budgets, scheduling and
 backpressure, with tests at those production boundaries. They document shared
 semantics in the IPC owner when implementation establishes them.
 Client transport can change independently of Rio's provider connection.
+
+On macOS, **Connect / Recover** for the default local target and for a
+previously saved local target attaches to the verified voice endpoint of a
+same-account managed Rio. The Unix management socket identifies the service
+and its voice endpoint. When no managed service is listening, the client
+offers **Run General Rio** or connection to a configured Rio Host. Starting
+an app-owned service requires the explicit launch action. See the
+[local lifecycle contract](../ipc/rio-local-lifecycle.md) and
+[v3 voice contract](../ipc/rio-voice-v3.md).
 
 The General contract update supports one native protocol version shared by Rio
 and the client. Update both peers together; reject mismatches before operation
@@ -49,25 +59,31 @@ The [native-client schema](../../contracts/native-client.schema.json) and
 single-version admission. The [IPC owner](../ipc/native-client.md#conversation-mode-reporting)
 defines attachment mode custody and loss behavior.
 [Rio composition](../../rio/architecture.md#minimal-native-composition) owns
-startup selection and provider integration; production defaults to DCS and
+v2 startup selection and provider integration. That service defaults to DCS and
 supports explicitly selected native General startup. The
 [desktop client](../../desktop/README.md#rio-client-mode) presents Rio's
 authoritative mode, applicable Core-action readiness and explicit recovery.
 Desktop protocol peer fixtures provide consumer software evidence; joined
 General integration and physical qualification remain separate.
 
-Both consumers must enforce the same contract, including macOS socket path
-limits. Both must bound buffering and keep End responsive. The Rio gateway now
-owns a private exclusive socket and bounded FIFO writer; its queue sizes and
-timeouts are recorded in the [IPC owner](../ipc/native-client.md). The Rust
-desktop client now implements the private stream, bounded writer and deadlines,
-and prompt local End revocation. Contract fixtures, Rio gateway tests and Rust
-worker socket tests provide software evidence. The
+The v2 compatibility fixtures retain the private Unix voice stream and its
+socket-path limits. The macOS managed client keeps Unix for management and
+does not fall back to the fixture voice socket or to unverified TCP. An
+independently running Rio survives client exit. The app manages the lifetime
+of a child it starts through **Run General Rio**.
+
+Existing iPhone DCS and Fallon Training hosts retain their TypeScript gateway
+and explicit numeric TCP connection until each mode moves to protected v3.
+The [remote-client guide](../ipc/remote-client.md#legacy-iphone-tcp-compatibility)
+owns host restart, client attachment and Start for these deployments.
+
+The v2 gateway and Rust peer bound buffering and keep End responsive. The
+[IPC owner](../ipc/native-client.md) records queue limits and timeouts.
+Contract fixtures, Rio gateway tests and Rust worker socket tests provide
+software evidence. The
 [native-client qualification record](../specs/native-client-voice-session.md#qualification-record-2026-10-05)
 records offline actual-peer integration and a passed scoped same-Mac journey
-using built-in devices and simulated Core. Broader physical qualification,
-Windows/DCS and network operation, headset/echo handling and acoustic timing
-remain unqualified. Windows or remote clients require explicit transport decisions before the
-affected implementation. The [remote deployment decision](remote-client-deployment.md)
-reuses the v2 application protocol with a network adapter and explicit access
-rules; it does not carry Unix-socket filesystem trust onto the network.
+using built-in devices and simulated Core. Its evidence covers that setup.
+Windows/DCS, network operation, headsets, echo handling and acoustic timing
+require their own qualification. The [remote deployment decision](remote-client-deployment.md)
+defines the network adapter and its access rules for v2 TCP clients.

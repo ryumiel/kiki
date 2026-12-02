@@ -260,9 +260,8 @@ export async function startIOSHost(
   };
 }
 
-if (require.main === module) {
+export function runIOSHostCLI(flags: string[]) {
   void (async () => {
-    const flags = process.argv.slice(2);
     if (
       new Set(flags).size !== flags.length ||
       flags.some(
@@ -313,3 +312,5 @@ if (require.main === module) {
     process.exitCode = 1;
   });
 }
+
+if (require.main === module) runIOSHostCLI(process.argv.slice(2));

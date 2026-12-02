@@ -16,7 +16,7 @@ import {
   type ToolResponse,
 } from "../../../src/contracts/index";
 
-const { loadSchema } = require("../../../scripts/load-schema");
+const { loadSchema } = require("../../../../scripts/contracts/load-schema.js");
 
 const DEFAULT_CORE_URL = process.env.CORE_WS_URL ?? "ws://127.0.0.1:7200";
 const DEFAULT_TOOL_TIMEOUT_MS = 10_000;

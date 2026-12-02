@@ -14,7 +14,7 @@ const [binary, rioScript, logDirectory, seconds = "30", fault = "none"] =
   process.argv.slice(2);
 assert(
   binary && rioScript && logDirectory,
-  "binary, compiled Rio and logs required",
+  "binary, IPC smoke peer and logs required",
 );
 assert(Number(seconds) > 0 && Number(seconds) <= 300, "invalid timeout");
 const deadline = Date.now() + Number(seconds) * 1000;

@@ -1,7 +1,7 @@
-const fs = require("node:fs");
-const path = require("node:path");
+import fs from "node:fs";
+import path from "node:path";
 
-const rootDir = path.resolve(__dirname, "../..");
+const rootDir = path.resolve(import.meta.dirname, "../..");
 const contractsDir = path.join(rootDir, "contracts");
 
 const loadSchema = (file) => {
@@ -9,4 +9,4 @@ const loadSchema = (file) => {
   return JSON.parse(fs.readFileSync(schemaPath, "utf8"));
 };
 
-module.exports = { loadSchema };
+export { loadSchema };

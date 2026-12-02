@@ -8,7 +8,7 @@ import type { QueryTransport } from "../core/context-query";
 import { MISSION_QUERY_TOOL, parseMissionQuery } from "./mission-query";
 import type { ProviderSessionConfig, ProviderToolProposal } from "./provider";
 
-const { loadSchema } = require("../../scripts/load-schema");
+const { loadSchema } = require("../../../scripts/contracts/load-schema.js");
 const cockpit = loadSchema("context.schema.json").$defs.cockpitQuery;
 const navigation = loadSchema("context.schema.json").$defs.navigationQuery;
 const radio = loadSchema("context.schema.json").$defs.radioQuery;

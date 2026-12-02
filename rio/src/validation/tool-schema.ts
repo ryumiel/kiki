@@ -2,7 +2,7 @@ import type { ErrorObject } from "ajv";
 import Ajv2020 from "ajv/dist/2020";
 import addFormats from "ajv-formats";
 
-const { loadSchema } = require("../../scripts/load-schema");
+const { loadSchema } = require("../../../scripts/contracts/load-schema.js");
 
 export type ToolSchemaValidator = {
   validateRequest: (payload: unknown) => boolean;

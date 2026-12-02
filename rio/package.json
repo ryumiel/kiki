@@ -7,19 +7,7 @@
     "dev": "node -r ts-node/register src/index.ts",
     "dev:pretty": "node -r ts-node/register src/index.ts 2>&1 | npx pino-pretty",
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/index.js",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "validate": "npm run build && node scripts/test-built.cjs",
-    "generate:contracts": "node ../scripts/codegen/index.js",
-    "validate:contracts": "node scripts/validate-contracts.js",
-    "simulate:transcripts": "node -r ts-node/register tests/sim/transcript.ts",
-    "text-test": "npx tsx src/cli-text.ts",
-    "simulation": "node -r ts-node/register src/cli-simulation.ts",
-    "test:simulation": "node -r ts-node/register tests/sim/control-loop.ts",
-    "test:ios-host": "node -r ts-node/register tests/sim/ios-host.ts",
-    "test:offline-remote": "node -r ts-node/register tests/sim/native-client.ts --tcp",
-    "test:offline-native": "node -r ts-node/register tests/sim/native-client.ts"
+    "start": "node dist/index.js"
   },
   "dependencies": {
     "dotenv": "^16.4.0",

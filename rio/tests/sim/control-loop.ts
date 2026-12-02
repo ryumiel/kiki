@@ -11,7 +11,7 @@ import { CONTRACT_VERSION } from "../../src/contracts/index";
 const root = path.resolve(__dirname, "../../..");
 const {
   verifyPortableProducts,
-} = require("../../scripts/prepare-portable-products.cjs");
+} = require("../../../scripts/prepare-portable-products.cjs");
 const headless = verifyPortableProducts({ root }).find(
   (product: { name: string }) => product.name === "kiki-headless",
 ).executable;
@@ -356,7 +356,7 @@ async function scenario(name: string, expected?: string) {
     const proxyPort = (proxy.address() as net.AddressInfo).port;
     rio = new ProcessPeer(
       process.execPath,
-      ["-r", "ts-node/register", "src/cli-simulation.ts"],
+      ["--require", "tsx/cjs", "-e", "require('./src/cli-simulation.ts')"],
       {
         KIKI_IPC_TOKEN: token,
         CORE_WS_URL: `ws://127.0.0.1:${proxyPort}`,

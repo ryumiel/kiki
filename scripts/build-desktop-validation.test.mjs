@@ -37,7 +37,7 @@ test("Desktop bundle publication preserves identical files, recovers after proce
     `
 const fs = require("node:fs");
 const path = require("node:path");
-if (process.argv.includes("rio") && process.argv.some(arg => ["validate", "validate:contracts"].includes(arg))) {
+if (process.argv.includes("validate:contracts") || process.argv.includes("test:shared-fixtures")) {
   const fixture = process.env.KIKI_LOCAL_UNIFIED_STATE_FIXTURE;
   const digest = process.env.KIKI_LOCAL_UNIFIED_STATE_FIXTURE_SHA256;
   if (process.env.KIKI_UNIFIED_STATE_FIXTURE_MODE !== "local-validation" ||

@@ -116,7 +116,7 @@ own complete assertions and file lists.
 | Controller responsibility | Reason retained | Invocation owner |
 | --- | --- | --- |
 | [Gate and selection policy](../../scripts/ci-policy.mjs), [native workspace](../../scripts/ci-native-workspace.mjs), [platform authorization](../../scripts/platform-qualification.mjs), [release evaluation](../../scripts/release-qualification.mjs) and [Windows setup/controls](../../scripts/windows-native-setup.mjs) | Reject unsafe omission, missing/failed results, wrong caller/candidate, reused data and invalid release proof | Both local aggregates and the ordinary workflow selector's explicit regression invocation |
-| [LFS preparation](../../.github/actions/restore-lfs-cache/action.yml) and [fixture production/custody](../../rio/scripts/unified-state-artifact.cjs) | Reject missing assets, LFS credential use outside the repository, and pointer-only or mismatched fixtures | Both local aggregates and the ordinary fixture producer's explicit regression invocation |
+| [LFS preparation](../../.github/actions/restore-lfs-cache/action.yml) and [fixture production/custody](../../scripts/unified-state-artifact.cjs) | Reject missing assets, LFS credential use outside the repository, and pointer-only or mismatched fixtures | Both local aggregates and the ordinary fixture producer's explicit regression invocation |
 | [Current coverage validation](../../scripts/ci-coverage.mjs) | Reject incomplete target/feature/output evidence without historical membership pins | Both local aggregates, ordinary contract validation and the Apple harness |
 | [Apple workload controller](../../scripts/apple-qualification.mjs) | Reject inconsistent toolchain/resource inputs, timeouts and lifecycle/cleanup failures | Both local aggregates and the Apple harness |
 | [Shared libtest parsing](../../scripts/libtest-results.mjs), [Linux collector](../../scripts/collect-linux-portable.mjs), [collection authorization](../../.github/workflows/linux-portable-collection.yml) and [Windows comparison](../../scripts/windows-native-comparison.mjs) | Reject formatter incompatibility, incomplete compiler streams, changed current source/executable bytes and false collection completion | Both local aggregates; actual collection retains its explicit manual entrypoint |
@@ -495,7 +495,7 @@ helper; full BootstrapState tests remain desktop-owned. The carrier has no
 ordinary Code Gate role or RC receipt. Collection does not establish native/RC qualification or unverified exact
 captured compatibility.
 
-`node rio/scripts/unified-state-artifact.cjs produce` is the independent Linux
+`node scripts/unified-state-artifact.cjs produce` is the independent Linux
 serialization producer helper. It requires repository/run/attempt context plus
 `KIKI_FIXTURE_EXPECTED_CHECKOUT` from the independently selected checkout and
 runs the exact API fixture test with no default features. The helper checks its
@@ -774,8 +774,9 @@ producer provenance validation is the separate #385 obligation. Advisory E2E
 is excluded from this aggregate. Both CI and docs workflows have no path filter.
 
 [`audits.yml`](../../.github/workflows/audits.yml) is independent of correctness:
-Cargo, root npm, Rio npm and desktop npm are four separate failing jobs with no
-correctness dependencies. The [audit selector](../../scripts/ci-policy.mjs)
+Cargo, root npm, Rio npm and desktop npm have independent results. The root
+and Rio audits share a job and retain separate reports for each selected lockfile.
+The [audit selector](../../scripts/ci-policy.mjs)
 owns change-based selection. Monday 04:17 UTC schedules
 and manual dispatch run all four. Each audit retains JSON findings, stderr,
 exit code and tool versions for 14 days and links maintainer triage in its run
@@ -1042,7 +1043,7 @@ observe timing/cache behavior as subsequent normal runs become available.
 Local Windows timing does not predict hosted or Linux benefit.
 
 Routine Linux `linux-rust` (Linux Rust Checks), `unified-state-fixture` (Linux Fixture)
-and `typescript-tests` (Shared Rio Checks), plus independent `audit-cargo` (Audit Cargo),
+and `typescript-tests` (Shared Fixture Checks), plus independent `audit-cargo` (Audit Cargo),
 use the [routine cache action](../../.github/actions/setup-rust-cache/action.yml)
 before the portable tests, fixture-generator, runtime-peer and pinned cargo-audit
 installation commands. Compiler subprocesses inherit `RUSTC_WRAPPER=sccache`, `SCCACHE_GHA_ENABLED=true` and
@@ -1285,7 +1286,8 @@ The end of `rust` builds `kiki-headless` and runs the ordinary
 [`scripts/run-ipc-smoke.ps1`](../../scripts/run-ipc-smoke.ps1) smoke on Windows.
 It selects dynamic loopback ports without reserving default ports, allowing
 Kiki and DCS to remain running on the shared machine. It exercises the existing
-`kiki-headless --simulate ready` and compiled Rio simulation CLI: production
+`kiki-headless --simulate ready` and the TypeScript simulation peer loaded by
+`scripts/ipc-smoke-peer.cjs`. It checks production
 control/state servers, authenticated health/state access, handshake, state
 synchronization, and a correlated successful tool result using simulated
 execution. This does not qualify normal CLI/app bootstrap, Core audio, DCS,

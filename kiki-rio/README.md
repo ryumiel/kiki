@@ -7,9 +7,7 @@ can add an explicit LAN listener and admit
 verification provider. It needs no credentials and returns fixed PCM for each
 completed General Conversation input. Select a live provider explicitly.
 Use the configured DCS route for Core flight observations and actions.
-TypeScript v2 in `../rio/` remains the default
-product service. See the [TypeScript provider setup](../rio/README.md) for its
-defaults.
+Desktop builds bundle this Go service. The root fixture suite retains TypeScript compatibility peers for offline verification.
 
 ## Build and run
 

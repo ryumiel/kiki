@@ -87,9 +87,8 @@ impl ClientState {
         prompt_source: crate::client_transport::PromptSource,
     ) -> Self {
         let configured = std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT");
-        let local = Endpoint::local(endpoint.clone());
-        let managed =
-            (configured.is_none() && matches!(local, Endpoint::Managed(_))).then(|| local.clone());
+        let local = Endpoint::local(endpoint);
+        let managed = configured.is_none().then(|| local.clone());
         let mut state = Self::attach_with_devices(local, configured.as_deref(), Some(preferences));
         state.prompt_source = Some(prompt_source);
         if let Some(endpoint) = managed {
@@ -306,7 +305,7 @@ impl ClientState {
         #[cfg(any(windows, target_os = "macos"))]
         let local = frontend
             .as_ref()
-            .and_then(|(path, _)| Endpoint::select_frontend_local(path, endpoint, Endpoint::local))
+            .and_then(|(path, _)| Endpoint::select_frontend_local(path, endpoint))
             .or_else(|| {
                 endpoint
                     .strip_prefix("tls+v3://")
@@ -1449,6 +1448,68 @@ mod tests {
             .unwrap(),
             serde_json::json!({"token":"native-1"})
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires an idle account without a managed Rio"]
+    fn local_connect_and_recover_leave_the_former_voice_socket_idle() {
+        use crate::client_transport::MANAGED_LABEL;
+        use std::os::unix::net::UnixListener;
+
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("control.sock");
+        let listener = UnixListener::bind(&legacy).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint_file = root.path().join("rio-endpoint.txt");
+        for saved in [false, true] {
+            let target = if saved {
+                std::fs::write(&endpoint_file, legacy.to_str().unwrap()).unwrap();
+                std::fs::read_to_string(&endpoint_file).unwrap()
+            } else {
+                Endpoint::local(legacy.clone()).label()
+            };
+            let state = ClientState::transport_fixture(target.clone());
+            state
+                .connect(
+                    &target,
+                    &endpoint_file,
+                    Some((
+                        legacy.clone(),
+                        crate::frontend_preferences::InitialPreferences {
+                            loaded: false,
+                            input: None,
+                            output: None,
+                        },
+                    )),
+                )
+                .unwrap();
+            let worker = state.transport.lock().clone().unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let snapshot = worker.snapshot();
+                if snapshot.recovery.contains("Run General Rio") {
+                    assert_eq!(snapshot.endpoint, MANAGED_LABEL);
+                    assert!(!snapshot.service_ready && !snapshot.authorized);
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{}",
+                    snapshot.recovery
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            worker.stop();
+            assert_eq!(
+                std::fs::read_to_string(&endpoint_file).unwrap(),
+                MANAGED_LABEL
+            );
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
     }
 
     #[cfg(target_os = "macos")]

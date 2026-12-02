@@ -177,6 +177,34 @@ describe("DashboardView Rio service requests", () => {
     vi.clearAllMocks();
   });
 
+  it("disables only Rio Start and Restart on Linux even with a running service", () => {
+    const platform = vi
+      .spyOn(navigator, "platform", "get")
+      .mockReturnValue("Linux x86_64");
+    try {
+      renderDashboard({
+        processStatus: [
+          { name: "Rio", state: "Running", pid: 42, uptime_seconds: null },
+        ],
+      });
+      expect(
+        screen.getByText(
+          "Starting or restarting Rio from Dashboard is unsupported on Linux.",
+        ),
+      ).toBeVisible();
+      for (const name of ["Start", "Restart Rio"]) {
+        const button = screen.getByRole("button", { name });
+        expect(button).toBeDisabled();
+        fireEvent.click(button);
+      }
+      expect(processApi.startRio).not.toHaveBeenCalled();
+      expect(processApi.restartRio).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
   it.each([
     { operation: "start", button: "Start", other: "Stop", connected: false },
     { operation: "stop", button: "Stop", other: "Start", connected: true },

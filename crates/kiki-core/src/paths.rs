@@ -202,7 +202,7 @@ fn development_checkout(exe_path: &Path) -> io::Result<Option<PathBuf>> {
 fn find_development_checkout(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
-        .find(|dir| dir.join("Cargo.toml").is_file() && dir.join("rio/package.json").is_file())
+        .find(|dir| dir.join("Cargo.toml").is_file() && dir.join("kiki-rio/go.mod").is_file())
         .map(Path::to_path_buf)
 }
 
@@ -387,9 +387,9 @@ mod tests {
     }
 
     fn mark_development_checkout(root: &std::path::Path) {
-        std::fs::create_dir_all(root.join("rio")).unwrap();
+        std::fs::create_dir_all(root.join("kiki-rio")).unwrap();
         std::fs::write(root.join("Cargo.toml"), "[workspace]").unwrap();
-        std::fs::write(root.join("rio/package.json"), "{}").unwrap();
+        std::fs::write(root.join("kiki-rio/go.mod"), "module example.test/kiki-rio").unwrap();
     }
 
     #[test]

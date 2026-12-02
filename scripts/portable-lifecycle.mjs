@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import peer from "../rio/scripts/prepare-core-peer.cjs";
-import products from "../rio/scripts/prepare-portable-products.cjs";
 import { nativeSmoke } from "./apple-native-smoke.mjs";
+import peer from "./prepare-core-peer.cjs";
+import products from "./prepare-portable-products.cjs";
 
 // Reuse the existing POSIX lifecycle assertions; no second process manager.
 // Callers choose dev or release explicitly and must provide matching receipts.

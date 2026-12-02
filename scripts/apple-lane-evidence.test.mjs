@@ -326,10 +326,10 @@ function inputs() {
     sim.capture.selectedExecutable = `/synthetic/${transport}/simulation/kiki-headless`;
     const command = [
       "npm",
-      "--prefix",
-      "rio",
       "run",
-      transport === "unix" ? "test:offline-native" : "test:offline-remote",
+      transport === "unix"
+        ? "test:legacy-offline-native"
+        : "test:legacy-offline-remote",
     ];
     report.steps.push({
       name: transport,

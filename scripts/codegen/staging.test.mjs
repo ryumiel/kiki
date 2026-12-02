@@ -90,7 +90,7 @@ function options(repository, overrides = {}) {
     check: true,
     generate: (staging) => write(staging, sample),
     normalizeOutputs: () => {},
-    regenerateCommand: "npm --prefix rio run generate:contracts",
+    regenerateCommand: "npm run generate:contracts",
     ...overrides,
   };
 }

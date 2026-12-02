@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import products from "../rio/scripts/prepare-portable-products.cjs";
 import { portableLifecycles } from "./portable-lifecycle.mjs";
+import products from "./prepare-portable-products.cjs";
 
 // Run inside the Release controller's owned command. The shared producer owns
 // Cargo selection and receipts; the shared lifecycle owns native assertions.

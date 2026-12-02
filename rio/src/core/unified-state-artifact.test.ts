@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-const artifact = require("../../scripts/unified-state-artifact.cjs");
+const artifact = require("../../../scripts/unified-state-artifact.cjs");
 const expected = {
   repository: "ryumiel/kiki",
   runId: "123",

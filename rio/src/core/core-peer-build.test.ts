@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-const peer = require("../../scripts/prepare-core-peer.cjs");
+const peer = require("../../../scripts/prepare-core-peer.cjs");
 const packageId = "path+file:///fixture/crates/kiki-runtime#0.1.0";
 function compiler() {
   const features: string[] = [];

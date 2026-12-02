@@ -124,7 +124,7 @@
 
 ## Codegen
 
-- Where is the contract codegen orchestrator? → [scripts/codegen/index.js](scripts/codegen/index.js) (run via `npm run generate:contracts` from `rio/`; requires root `npm ci` first for `json-schema-to-typescript`; supports `--check` for CI drift detection)
+- Where is the contract codegen orchestrator? → [scripts/codegen/index.js](scripts/codegen/index.js) (run via `npm run generate:contracts` from the repository root; requires root `npm ci` first for `json-schema-to-typescript`; supports `--check` for CI drift detection)
 - Where is fresh Rust binding validation and generation? → [scripts/codegen/tsrs.js](scripts/codegen/tsrs.js) (`npm run validate:tsrs` checks; `npm run generate:tsrs` publishes). [Desktop contract types](crates/kiki-desktop-contracts/src/lib.rs) and [export roots](crates/kiki-desktop-contracts/src/contract_exports.rs) live in `kiki-desktop-contracts`.
 - Where is private staging, output discovery and publication shared? → [scripts/codegen/staging.js](scripts/codegen/staging.js), with [regression tests](scripts/codegen/staging.test.mjs).
 - Where is the enum/const/Rust codegen module? → [scripts/codegen/generate-enums.js](scripts/codegen/generate-enums.js)

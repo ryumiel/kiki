@@ -5,7 +5,7 @@ const { pathToFileURL } = require("node:url");
 const { createHash } = require("node:crypto");
 const { execFileSync, spawnSync } = require("node:child_process");
 const { facts } = require("./prepare-core-peer.cjs");
-const repositoryRoot = path.resolve(__dirname, "../..");
+const repositoryRoot = path.resolve(__dirname, "..");
 const products = [
   ["kiki-cli", "kiki-cli"],
   ["kiki-headless", "kiki-headless"],
@@ -202,7 +202,7 @@ function verifyPortableProducts({
   const file = manifestFile(root, env);
   assert(
     fs.existsSync(file),
-    `Build CLI/headless before simulation: node rio/scripts/prepare-portable-products.cjs (missing ${file})`,
+    `Build CLI/headless before simulation: node scripts/prepare-portable-products.cjs (missing ${file})`,
   );
   assert(fs.lstatSync(file).isFile());
   const record = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -316,7 +316,7 @@ if (require.main === module) {
   assert(
     process.argv.length === 2 ||
       (process.argv.length === 3 && process.argv[2] === "--release"),
-    "Usage: node rio/scripts/prepare-portable-products.cjs [--release]",
+    "Usage: node scripts/prepare-portable-products.cjs [--release]",
   );
   console.log(
     JSON.stringify(

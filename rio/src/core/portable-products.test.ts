@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-const products = require("../../scripts/prepare-portable-products.cjs");
+const products = require("../../../scripts/prepare-portable-products.cjs");
 const ids = [
   "path+file:///fixture/crates/kiki-tools#0.1.0",
   "path+file:///fixture/crates/kiki-headless#0.1.0",

@@ -13,19 +13,23 @@ use tokio::{
 
 #[link(name = "kiki_darwin_peer", kind = "static")]
 unsafe extern "C" {
-    fn kiki_rio_control_absent() -> i32;
     fn kiki_rio_open_control(peer: *mut i32) -> i32;
     fn kiki_rio_verify_tcp_peer(tcp: i32, peer: i32) -> i32;
 }
 
-pub(crate) fn control_absent() -> bool {
-    // SAFETY: the native helper queries the effective account without caller pointers.
-    unsafe { kiki_rio_control_absent() != 0 }
+pub(crate) async fn connect_voice() -> io::Result<(TcpStream, String)> {
+    let (mut control, pid) = open_control().map_err(voice_control_open_error)?;
+    connect_observed(&mut control, pid).await
 }
 
-pub(crate) async fn connect_voice() -> io::Result<(TcpStream, String)> {
-    let (mut control, pid) = open_control()?;
-    connect_observed(&mut control, pid).await
+fn voice_control_open_error(error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => io::Error::new(
+            error.kind(),
+            "No managed Rio is listening. Choose Run General Rio or connect to a configured Rio Host.",
+        ),
+        _ => error,
+    }
 }
 
 pub(crate) fn open_control() -> io::Result<(BufReader<UnixStream>, i32)> {
@@ -91,6 +95,42 @@ mod tests {
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+
+    #[tokio::test]
+    async fn stale_control_socket_guides_both_local_targets() {
+        use crate::client_transport::{Endpoint, MANAGED_LABEL};
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let path = root.path().join("control.sock");
+        let legacy = root.path().join("voice.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        drop(listener);
+        for requested in [MANAGED_LABEL, legacy.to_str().unwrap()] {
+            let target = Endpoint::select_frontend_local(&legacy, requested).unwrap();
+            assert_eq!(target.label(), MANAGED_LABEL);
+            let error = UnixStream::connect(&path).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+            assert!(voice_control_open_error(error).to_string().contains("Run General Rio"));
+        }
+        assert!(path.exists());
+    }
+
+    #[tokio::test]
+    async fn live_control_errors_remain_distinct_from_an_absent_listener() {
+        let status = json!({"type":"status","version":1,"state":"stopping",
+            "instance":"109dba87d71be98cba841038ea4c3108","roster":"unavailable",
+            "impact":"Stopping Rio ends the conversation for everyone."});
+        for (reply, kind) in [(status.to_string(), io::ErrorKind::Other),
+                              ("{}".into(), io::ErrorKind::InvalidData)] {
+            let (client, mut server) = UnixStream::pair().unwrap();
+            server.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+            let error = connect_observed(&mut BufReader::new(client), 0).await.unwrap_err();
+            assert_eq!(error.kind(), kind);
+            assert!(!error.to_string().contains("Run General Rio"));
+        }
+        let (client, _silent_server) = UnixStream::pair().unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(100),
+            connect_observed(&mut BufReader::new(client), 0)).await.is_err());
+    }
 
     #[tokio::test]
     async fn macos_managed_voice_rechecks_the_original_control_instance() {

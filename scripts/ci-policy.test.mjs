@@ -63,7 +63,6 @@ test("docs-only explicit skips succeed; mixed, unknown and shared inputs select 
     embeddedEvidence,
     "unknown-input",
     "Cargo.lock",
-    "rio/package-lock.json",
     "contracts/a.json",
     ".github/workflows/docs.yml",
     "scripts/ci-policy.mjs",
@@ -141,7 +140,7 @@ test("selector failures, stale revision, empty and malformed output cannot autho
 
 test("audit and documentation-advisory failures remain independent of correctness", () => {
   const needs = needsFor(["Cargo.lock"]);
-  for (const surface of ["cargo", "root", "rio", "desktop"])
+  for (const surface of ["cargo", "root", "desktop"])
     needs[`audit-${surface}`] = { result: "failure" };
   assert.equal(codeGate(needs, head), true);
   const docs = Object.fromEntries(
@@ -337,8 +336,10 @@ test("workflow wiring directly covers all obligations and isolates audits/adviso
     ?.split(/\n {2}[A-Za-z_][A-Za-z0-9_-]*:/)[0];
   assert.match(documentationGateJob ?? "", /^ {4}name: Documentation Gate$/m);
   assert.equal((docs.match(/continue-on-error: true/g) || []).length, 2);
-  for (const surface of ["cargo", "root", "rio", "desktop"])
+  for (const surface of ["cargo", "root", "desktop"])
     assert.match(audits, new RegExp(`  audit-${surface}:`));
+  assert.match(audits, /name: audit-rio\n/);
+  assert.match(audits, /rio: \$\{\{ steps.select.outputs.rio/);
   assert.doesNotMatch(audits, /continue-on-error/);
   assert.match(audits, /schedule:/);
   assert.match(audits, /workflow_dispatch:/);
@@ -363,7 +364,6 @@ test("ordinary native coverage stays required while heavy qualification is separ
     "Cargo.lock",
     "package-lock.json",
     "desktop/package-lock.json",
-    "rio/package-lock.json",
     "rust-toolchain.toml",
     "crates/kiki-desktop/build.rs",
     "contracts/unified-state.schema.json",
@@ -753,18 +753,22 @@ test("fixture custody and peer prebuild are independent of Windows and precede c
     assert.match(consumer, /unified-state-artifact.cjs verify/);
   }
   const typescript = section("typescript-tests");
-  assert.match(typescript, /run: npm run validate\n/);
+  assert.match(
+    typescript,
+    /working-directory: rio\s+env:\s+KIKI_RIO_USE_PREBUILT_ENTRYPOINT: '1'\s+run: \|\s+npm ci\s+npm run build\s+npm exec --offline -- vitest run src\/transport\/native-source\.test\.ts/,
+  );
+  assert.match(typescript, /run: npm run test:shared-fixtures\n/);
   assert.match(typescript, /KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact/);
   assert.match(typescript, /KIKI_RIO_E2E_PEER_MANIFEST:/);
   assert(
     typescript.indexOf("prepare-core-peer.cjs") <
-      typescript.indexOf("run: npm run validate"),
+      typescript.indexOf("run: npm run test:shared-fixtures"),
   );
   const local = readFileSync(
     new URL("./validate-local.mjs", import.meta.url),
     "utf8",
   );
-  assert.match(local, /npm\("--prefix", "rio", "run", "validate"\)/);
+  assert.match(local, /npm\("run", "test:shared-fixtures"\)/);
   assert.match(section("code-gate"), /needs: \[[^\]]*unified-state-fixture/);
   assert.doesNotMatch(
     ci,

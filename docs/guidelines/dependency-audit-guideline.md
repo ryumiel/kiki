@@ -9,14 +9,15 @@ exposure without hiding unrelated lockfile drift.
 
 ## 1) Scope
 
-Kiki has four dependency surfaces that must be reviewed independently:
+Kiki has five dependency surfaces that must be reviewed independently:
 
 - **Rust workspace:** `Cargo.toml`, crate manifests, `Cargo.lock`, and
   `cargo audit` findings.
 - **Root Node tooling:** root `package.json`, `package-lock.json`, and root
   `npm audit` findings.
-- **Rio service:** `rio/package.json`, `rio/package-lock.json`, Rio tests,
-  WebSocket handling, and IPC-facing TypeScript.
+- **TypeScript Rio compatibility host:** `rio/package.json`, `rio/package-lock.json`,
+  and the separate Rio npm audit report for the retained operating package.
+- **Go Rio service:** `kiki-rio/go.mod`, `kiki-rio/go.sum`, and the Go module graph.
 - **Desktop/Tauri package:** `desktop/package.json`,
   `desktop/package-lock.json`, desktop frontend code, and Tauri integration.
 
@@ -53,7 +54,9 @@ work being proposed.
   remediation, or a clearly named Rust lockfile refresh.
 - Root `package-lock.json` changes must correspond to root npm tooling changes
   or root npm-audit remediation.
-- `rio/package-lock.json` changes must correspond to Rio dependency work.
+- `rio/package-lock.json` changes must correspond to the TypeScript compatibility
+  host manifest, its npm audit remediation, or an explicitly scoped lockfile refresh.
+- Changes to `kiki-rio/go.sum` must correspond to Go dependency work.
 - `desktop/package-lock.json` changes must correspond to desktop or Tauri
   package work.
 - Do not mix unrelated lockfile refreshes across Cargo, root npm, Rio, and
@@ -141,11 +144,11 @@ unrelated dependency PR.
 
 ## 8) Independent audit reporting
 
-Dependency audits are independent evidence for Cargo, root npm, Rio and desktop.
+The dependency-audit workflow reports Cargo, root npm, Rio npm, and desktop npm independently.
 The [platform/gate decision](../adr/ci-platform-ownership-and-merge-gates.md)
 requires separate audit results without suppressing correctness scheduling or
 failing its intended Code Gate. The independent [audit workflow](../../.github/workflows/audits.yml) implements
-these four failing jobs; the [CI architecture](../ci/pipeline-architecture.md#selection-stable-results-and-audits)
+these four surfaces; the [CI architecture](../ci/pipeline-architecture.md#selection-stable-results-and-audits)
 owns its triggers, report retention and selection/evaluation verification.
 Do not disguise audit findings or audit infrastructure failures as success with
 a blanket continue-on-error policy. An unavailable audit is missing evidence.

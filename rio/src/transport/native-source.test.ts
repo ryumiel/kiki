@@ -426,7 +426,8 @@ if (process.platform === "win32") {
       cleanup.push(async () => {
         if (child.exitCode === null && child.signalCode === null) {
           const exit = once(child, "exit");
-          child.kill("SIGTERM");
+          // The success path below checks graceful shutdown. Reap a stuck Host on failure.
+          child.kill("SIGKILL");
           await exit;
         }
       });

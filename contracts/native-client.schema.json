@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://kiki.local/contracts/native-client.schema.json",
   "title": "Kiki local native client v2",
-  "description": "Validate direction using definitions/client or definitions/server. Semantic transitions and framing are owned by docs/ipc/native-client.md. The kiki-* formats are required assertions, defined in docs/ipc/native-client.md and checked by rio/scripts/native-client-formats.cjs; validators must register them and reject unknown formats.",
+  "description": "Validate direction using definitions/client or definitions/server. Semantic transitions and framing are owned by docs/ipc/native-client.md. The kiki-* formats are required assertions, defined in docs/ipc/native-client.md and checked by scripts/contracts/native-client-formats.cjs; validators must register them and reject unknown formats.",
   "definitions": {
     "client": {
       "oneOf": [

@@ -519,7 +519,7 @@ export async function productionSourceRace(
     : {};
   const rio = new Peer(
     process.execPath,
-    ["-r", "ts-node/register", "src/index.ts"],
+    ["--require", "tsx/cjs", "-e", "require('./src/index.ts')"],
     {
       ...rioEndpointEnv,
       KIKI_DATA_DIR: sourceRoot,
@@ -666,7 +666,7 @@ async function generalProductionStartup(
     : {};
   const rio = new Peer(
     process.execPath,
-    ["-r", "ts-node/register", "src/index.ts"],
+    ["--require", "tsx/cjs", "-e", "require('./src/index.ts')"],
     {
       ...rioEndpointEnv,
       KIKI_DATA_DIR: sourceRoot,

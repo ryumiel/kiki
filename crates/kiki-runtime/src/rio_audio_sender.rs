@@ -425,7 +425,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires Node and npm ci --prefix rio; run explicitly with --ignored"]
+    #[ignore = "requires Node and root npm ci; run explicitly with --ignored"]
     async fn fallback_authenticated_sender_reaches_real_rio_transport() {
         use std::process::Stdio;
         use tokio::io::{AsyncBufReadExt, BufReader};
@@ -436,8 +436,9 @@ mod tests {
         let mut child = tokio::process::Command::new("node")
             .args([
                 "-r",
-                "ts-node/register",
-                "tests/fixtures/fallback-audio-server.ts",
+                "tsx/cjs",
+                "-e",
+                "require('./tests/fixtures/fallback-audio-server.ts')",
             ])
             .current_dir(rio)
             .env("CORE_BIND_ADDR", "127.0.0.1")
@@ -446,7 +447,7 @@ mod tests {
             .stderr(Stdio::inherit())
             .kill_on_drop(true)
             .spawn()
-            .expect("Rio regression requires node and npm ci --prefix rio");
+            .expect("Rio regression requires node and root npm ci");
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         let ready = tokio::time::timeout(std::time::Duration::from_secs(15), async {
             while let Some(line) = lines.next_line().await.unwrap() {

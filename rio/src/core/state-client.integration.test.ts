@@ -20,7 +20,7 @@ import {
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const {
   prepareUnifiedStateFixture,
-} = require("../../scripts/prepare-unified-state-fixture.cjs");
+} = require("../../../scripts/prepare-unified-state-fixture.cjs");
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
