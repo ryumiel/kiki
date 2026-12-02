@@ -11,6 +11,7 @@ pub mod ptt;
 pub mod rio_voice;
 pub mod settings;
 pub mod settings_session;
+pub mod shared_conversation;
 pub mod telemetry;
 
 #[cfg(all(test, feature = "typegen"))]

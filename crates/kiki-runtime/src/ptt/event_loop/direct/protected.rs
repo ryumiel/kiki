@@ -7,6 +7,7 @@ use std::{
     task::{Context, Poll},
 };
 
+use kiki_desktop_contracts::shared_conversation::{Cursor, FrameKind};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncRead, BufReader, ReadBuf};
 
@@ -196,15 +197,14 @@ impl ProtectedFramed {
     }
 
     fn publish_conversation(&self) {
-        if let Some((control, id)) = self.restart_control.as_ref().zip(
+        if let Some((control, (id, _))) = self.restart_control.as_ref().zip(
             self.shared
                 .as_ref()
-                .filter(|shared| shared.ready)
-                .and_then(|shared| shared.conversation.as_ref()),
+                .and_then(|shared| shared.cursor.ready()),
         ) {
             control.publish(Some(ConversationRef {
                 connection: Arc::clone(&self.connection),
-                id: id.clone(),
+                id: id.to_owned(),
             }));
         }
     }
@@ -218,9 +218,11 @@ impl ProtectedFramed {
             return;
         }
         let owns_target = Arc::ptr_eq(&request.target.connection, &self.connection)
-            && self.shared.as_ref().is_some_and(|shared| {
-                shared.ready && shared.conversation.as_deref() == Some(&request.target.id)
-            });
+            && self
+                .shared
+                .as_ref()
+                .and_then(|shared| shared.cursor.ready())
+                .is_some_and(|(id, _)| id == request.target.id);
         if owns_target && self.pending_restart.is_none() {
             if let Some(id) = queue(&request.target.id) {
                 self.pending_restart = Some((id, request));
@@ -244,7 +246,9 @@ impl ProtectedFramed {
     }
 
     pub(super) fn waiting_for_catchup(&self) -> bool {
-        self.shared.as_ref().is_some_and(|shared| !shared.ready)
+        self.shared
+            .as_ref()
+            .is_some_and(|shared| shared.cursor.ready().is_none())
     }
 
     /// Handles shared envelopes before passing ordinary v3 voice frames to Attachment.
@@ -280,12 +284,11 @@ impl ProtectedFramed {
                             .as_str()
                             .and_then(|seq| seq.parse::<u64>().ok());
                         let confirmed = message["result"] == "ok"
-                            && shared.conversation.as_deref().is_some_and(|id| {
-                                id != request.target.id && message["conversation_id"] == id
-                            })
-                            && seq
-                                .zip(shared.last)
-                                .is_some_and(|(reply, last)| reply <= last);
+                            && shared.cursor.ready().is_some_and(|(id, last)| {
+                                id != request.target.id
+                                    && message["conversation_id"] == id
+                                    && seq.is_some_and(|reply| reply <= last)
+                            });
                         let _ = request.result.send(if confirmed {
                             Ok(())
                         } else {
@@ -294,13 +297,11 @@ impl ProtectedFramed {
                             ))
                         });
                     }
-                } else {
-                    shared.accept(message)?;
-                    if message["type"] == "conversation_ready"
-                        || message["event"]["type"] == "restarted"
-                    {
-                        self.publish_conversation();
-                    }
+                } else if matches!(
+                    shared.accept(message)?,
+                    FrameKind::Ready | FrameKind::Restart
+                ) {
+                    self.publish_conversation();
                 }
                 Ok(true)
             }
@@ -356,58 +357,28 @@ impl Drop for ProtectedFramed {
 #[derive(Default)]
 struct SharedCatchup {
     status_seen: bool,
-    conversation: Option<String>,
-    cutoff: u64,
-    last: Option<u64>,
-    ready: bool,
+    cursor: Cursor,
 }
 
 impl SharedCatchup {
-    fn accept(&mut self, message: &Value) -> io::Result<()> {
+    fn accept(&mut self, message: &Value) -> io::Result<FrameKind> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid shared Rio sequence");
-        let conversation = message["conversation_id"].as_str();
-        let seq = message["seq"]
-            .as_str()
-            .and_then(|seq| seq.parse::<u64>().ok());
-        let (Some(conversation), Some(seq)) = (conversation, seq) else {
-            return Err(invalid());
-        };
         if !self.status_seen {
             return Err(invalid());
         }
-        let same = self.conversation.as_deref() == Some(conversation);
-        let event = message["event"]["type"].as_str();
-        let normal_event = matches!(event, Some("state" | "transcript" | "outcome"));
-        let restart = event == Some("restarted");
-        match message["type"].as_str() {
-            Some("conversation_snapshot") if self.conversation.is_none() => {
-                self.conversation = Some(conversation.into());
-                self.cutoff = seq;
-                return Ok(());
-            }
-            Some("conversation_history")
-                if !self.ready
-                    && same
-                    && normal_event
-                    && seq <= self.cutoff
-                    && self.last.is_none_or(|last| last < seq) => {}
-            Some("conversation_ready") if !self.ready && same && seq == self.cutoff => {
-                self.ready = true;
-            }
-            Some("conversation_event")
-                if self.ready
-                    && same != restart
-                    && (normal_event || restart)
-                    && self.last.and_then(|last| last.checked_add(1)) == Some(seq) =>
-            {
-                if restart {
-                    self.conversation = Some(conversation.into());
-                }
-            }
-            _ => return Err(invalid()),
-        }
-        self.last = Some(seq);
-        Ok(())
+        let conversation = message["conversation_id"].as_str().ok_or_else(invalid)?;
+        let sequence = message["seq"]
+            .as_str()
+            .and_then(|seq| seq.parse::<u64>().ok())
+            .ok_or_else(invalid)?;
+        let kind = FrameKind::from_wire(
+            message["type"].as_str().unwrap_or_default(),
+            message["event"]["type"].as_str(),
+        )
+        .ok_or_else(invalid)?;
+        self.cursor
+            .accept(kind, conversation, sequence)
+            .map_err(|_| invalid())
     }
 }
 
@@ -460,6 +431,16 @@ mod tests {
                 "type": "conversation_snapshot", "conversation_id": OLD, "seq": "2"
             }))
             .unwrap();
+        // History is consumed here before the runtime can dispatch media or commands.
+        for (seq, event_type) in [("0", "state"), ("2", "outcome")] {
+            assert!(observer
+                .accept_shared(&json!({
+                    "type": "conversation_history", "conversation_id": OLD, "seq": seq,
+                    "event": {"type": event_type}
+                }))
+                .unwrap());
+            assert!(observer.waiting_for_catchup());
+        }
         assert!(control.restart_conversation().is_err());
         observer
             .accept_shared(&json!({
