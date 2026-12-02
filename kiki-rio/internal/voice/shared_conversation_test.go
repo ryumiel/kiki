@@ -535,28 +535,30 @@ func TestSharedHistoryEncodedByteBoundary(t *testing.T) {
 	})
 
 	t.Run("encoded frames", func(t *testing.T) {
-		s := &voiceService{}
-		s.shared.open()
+		var history sharedConversation
+		history.open()
 		payload := object{"type": "transcript", "operation_id": newConversationID(), "speaker": "pilot",
 			"text": strings.Repeat("\u0001", maxTranscriptRunes), "final": true}
 		var originalSizes []int
 		var originalBytes int
 		for originalBytes <= maxSharedHistoryWireBytes {
-			frame := sharedEvent{id: s.shared.id, seq: s.shared.seq + 1, payload: payload}
+			frame := sharedEvent{id: history.id, seq: history.seq + 1, payload: payload}
 			var wire bytes.Buffer
 			if err := encode(&wire, frame.wire("conversation_history")); err != nil {
 				t.Fatal(err)
 			}
 			originalSizes = append(originalSizes, wire.Len())
 			originalBytes += wire.Len()
-			s.publishSharedRecord(payload)
-			if originalBytes <= maxSharedHistoryWireBytes && (s.shared.historyTruncated || s.shared.historyWireBytes != originalBytes) {
+			if _, ok := history.append(payload); !ok {
+				t.Fatal("valid history frame was rejected")
+			}
+			if originalBytes <= maxSharedHistoryWireBytes && (history.historyTruncated || history.historyWireBytes != originalBytes) {
 				t.Fatal("retention did not account for the exact encoded frame size")
 			}
 		}
-		if !s.shared.historyTruncated || len(originalSizes) >= maxSharedHistoryRecords ||
-			len(s.shared.history) != len(originalSizes)-1 || s.shared.history[0].seq != 2 ||
-			s.shared.historyWireBytes != originalBytes-originalSizes[0] {
+		if !history.historyTruncated || len(originalSizes) >= maxSharedHistoryRecords ||
+			len(history.history) != len(originalSizes)-1 || history.history[0].seq != 2 ||
+			history.historyWireBytes != originalBytes-originalSizes[0] {
 			t.Fatal("encoded history did not evict the oldest record at the byte boundary")
 		}
 	})
