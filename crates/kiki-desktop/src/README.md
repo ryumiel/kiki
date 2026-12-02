@@ -336,6 +336,13 @@ window with its independent menu. Secure duplicate launch restores that window
 when hidden; it does not allocate another runtime. Incomplete or failed shutdown
 also reveals the existing window while the lifecycle owner retains cleanup.
 
+The [Windows Integration menu](integration_rio.rs) owns pending actions,
+closing state, and confirmation dialogs. It delegates Start and roster-bound
+Stop to the [host-local Rio service module](local_rio_service/mod.rs), which
+checks the closing state while creating the launcher process. Protected
+[attach and reconnect](integration_protected_rio.rs) use the authenticated
+transport directly.
+
 The [lifecycle CLI](../../../docs/tools/integration-lifecycle-cli.md) delivers
 explicit commands over authenticated local administration. Its command-only
 attachment creates no settings subscription. Waiting retains the verified pipe

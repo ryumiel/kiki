@@ -8,9 +8,9 @@ const IMPACT: &str = "Stopping Rio ends the conversation for everyone.";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Client {
-    pub(super) id: String,
-    pub(super) label: String,
+pub(crate) struct Client {
+    pub(crate) id: String,
+    pub(crate) label: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -22,14 +22,14 @@ pub(crate) struct Ready {
     pub(crate) instance: String,
     state: String,
     pub(crate) address: String,
-    pub(super) listen: String,
+    pub(crate) listen: String,
     provider: String,
     #[serde(default, deserialize_with = "present_profile")]
     profile: Option<String>,
     roster: String,
     revision: String,
-    pub(super) clients: Vec<Client>,
-    pub(super) impact: String,
+    pub(crate) clients: Vec<Client>,
+    pub(crate) impact: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -78,7 +78,7 @@ pub(super) async fn inspect<S: AsyncRead + AsyncWrite + Unpin>(
     inspect_managed(stream, false).await
 }
 
-pub(super) async fn inspect_managed<S: AsyncRead + AsyncWrite + Unpin>(
+pub(crate) async fn inspect_managed<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut BufReader<S>,
     allow_protected: bool,
 ) -> io::Result<(Option<Ready>, Instant)> {
@@ -115,7 +115,7 @@ pub(super) async fn inspect_managed<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 #[cfg(windows)]
-pub(super) async fn retire<S: AsyncRead + AsyncWrite + Unpin>(
+pub(crate) async fn retire<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut BufReader<S>,
     preview: &Ready,
 ) -> io::Result<()> {
@@ -163,7 +163,7 @@ impl Ready {
     }
 
     #[cfg(windows)]
-    pub(super) fn matches_protected_target(
+    pub(crate) fn matches_protected_target(
         &self,
         address: SocketAddr,
         profile: Option<&str>,

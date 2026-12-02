@@ -27,6 +27,8 @@ mod integration_lifecycle;
 mod integration_protected_rio;
 #[cfg(windows)]
 mod integration_rio;
+#[cfg(windows)]
+mod local_rio_service;
 #[cfg(target_os = "macos")]
 mod macos_quit;
 #[cfg(target_os = "macos")]
