@@ -2189,25 +2189,62 @@ impl Worker {
     }
 
     fn select_voice(&mut self, epoch: String, conversation: String, reply: Reply) {
+        self.select_voice_with_prepare(epoch, conversation, reply, |worker, _attachment_id| {
+            worker.prepare_media(
+                #[cfg(target_os = "ios")]
+                Some(_attachment_id),
+            );
+        });
+    }
+
+    fn select_voice_with_prepare(
+        &mut self,
+        epoch: String,
+        conversation: String,
+        reply: Reply,
+        prepare: impl FnOnce(&mut Self, String),
+    ) {
         let target = self
             .shared_cursor
             .ready()
-            .is_some_and(|(id, _)| id == conversation)
-            && self.snapshot.owns_authorized_attachment(&epoch);
+            .is_some_and(|(id, _)| id == conversation);
         let available = self
             .voice_state
             .filter(|state| state.role != VoiceRole::Owner);
-        if !target || available.is_none() || self.voice_selection.is_some() || reply.is_closed() {
+        let attachment = self.snapshot.authorized_attachment_id(&epoch);
+        if !target
+            || available.is_none()
+            || attachment.is_none()
+            || self.voice_selection.is_some()
+            || reply.is_closed()
+        {
             let _ = reply.send(Err(unavailable(
                 "Voice cannot be selected for this connection",
             )));
             return;
         }
         if self.media.as_ref().is_none_or(|media| !media.is_ready()) {
-            self.prepare_media(
-                #[cfg(target_os = "ios")]
-                Some(epoch),
-            );
+            prepare(self, attachment.expect("authorized attachment"));
+        }
+        if self.stopped.load(Ordering::Acquire) || !self.snapshot.owns_authorized_attachment(&epoch)
+        {
+            // Desktop disconnect must confirm physical cleanup on the retained owner.
+            #[cfg(target_os = "ios")]
+            {
+                self.media = None;
+            }
+            let _ = reply.send(Err(unavailable(
+                "Voice cannot be selected for this connection",
+            )));
+            return;
+        }
+        #[cfg(target_os = "ios")]
+        if self.foreground_retired() {
+            self.media = None;
+            let _ = reply.send(Err(unavailable(
+                "Voice cannot be selected for this connection",
+            )));
+            return;
         }
         if self.media.as_ref().is_none_or(|media| !media.is_ready()) {
             let _ = reply.send(Err(unavailable(
@@ -3191,7 +3228,7 @@ impl Worker {
     fn prepare_media(&mut self, #[cfg(target_os = "ios")] attachment: Option<String>) {
         #[cfg(target_os = "ios")]
         let authority: Option<crate::native_media::PreparationAuthority> =
-            match (self.endpoint.is_v3(), self.foreground, attachment) {
+            match (self.endpoint.is_v3(), self.foreground, attachment.clone()) {
                 (true, Some(foreground), Some(attachment)) => {
                     let stopped = Arc::clone(&self.stopped);
                     let snapshot = Arc::clone(&self.snapshot);
@@ -3273,7 +3310,12 @@ impl Worker {
                     authority,
                 );
                 #[cfg(target_os = "ios")]
-                if self.stopped.load(Ordering::Acquire) || self.foreground_retired() {
+                if self.stopped.load(Ordering::Acquire)
+                    || self.foreground_retired()
+                    || attachment
+                        .as_deref()
+                        .is_some_and(|id| !self.snapshot.owns_attachment(id))
+                {
                     return;
                 }
                 match prepared.and_then(|mut media| {
@@ -6570,6 +6612,100 @@ mod tests {
         worker.media = Some(DeviceMedia::test_idle());
         worker.receive(v3_status("general", Some(1)));
         worker
+    }
+
+    fn observer_voice_worker() -> Worker {
+        let mut worker = v3_test_worker();
+        worker.prepare_media_on_attach = false;
+        worker.shared_stream = true;
+        worker.media = None;
+        worker.snapshot.lock().authorized = true;
+        worker.receive(json!({"type":"conversation_snapshot","conversation_id":OP,"seq":"1","state":{"operation_id":OP,"activity":null},"history_truncated":false}));
+        worker.receive(json!({"type":"conversation_ready","conversation_id":OP,"seq":"1"}));
+        worker.voice_handoff_negotiated = true;
+        worker.receive(json!({"type":voice_handoff::STATE, "conversation_id":OP,
+                                  "voice_revision":"1", "role":"observer"}));
+        worker
+    }
+
+    #[test]
+    fn observer_preparation_selects_only_the_original_authorized_attachment() {
+        for retire in [None, Some(false), Some(true)] {
+            let mut worker = observer_voice_worker();
+            let _observation = crate::client_state::Observation::new(&worker.snapshot);
+            assert!(worker.media.is_none());
+            let epoch = worker.snapshot.attachment_epoch();
+            let (reply, result) = oneshot::channel();
+            let before = worker.writer.len();
+            worker.select_voice_with_prepare(epoch.clone(), OP.into(), reply, |worker, id| {
+                assert_ne!(id, epoch);
+                assert!(worker.snapshot.owns_attachment(&id));
+                assert!(!worker.snapshot.owns_attachment(&epoch));
+                if let Some(replace) = retire {
+                    worker.snapshot.lock().revoke_attachment();
+                    if replace {
+                        worker.snapshot.lock().authorized = true;
+                    }
+                }
+                assert_eq!(worker.snapshot.owns_attachment(&id), retire.is_none());
+                worker.prepare_media();
+            });
+            if retire.is_some() {
+                assert!(result.blocking_recv().unwrap().is_err());
+                assert!(worker.voice_selection.is_none());
+                assert_eq!(worker.writer.len(), before);
+            } else {
+                assert!(worker.voice_selection.is_some());
+                assert_eq!(worker.writer.len(), before + 1);
+                let select: Value =
+                    serde_json::from_slice(&worker.writer.back().unwrap().bytes).unwrap();
+                assert_eq!(select["type"], voice_handoff::SELECT);
+                assert_eq!(select["conversation_id"], OP);
+                assert_eq!(select["voice_revision"], "1");
+            }
+        }
+    }
+
+    #[test]
+    fn stale_voice_selection_preserves_desktop_cleanup_failure() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for stop in [true, false] {
+            let mut worker = observer_voice_worker();
+            let _observation = crate::client_state::Observation::new(&worker.snapshot);
+            worker.endpoint = Endpoint::OwnedGeneral;
+            let mut media = DeviceMedia::test_ready();
+            media.begin_output_test(OP, "1", 48_000).unwrap();
+            media.test_fail_output_cleanup();
+            media.end();
+            assert!(!media.cleanup_confirmed());
+            assert!(!media.is_ready());
+            worker.media = Some(media);
+            let (reply, result) = oneshot::channel();
+            let before = worker.writer.len();
+            worker.select_voice_with_prepare(
+                worker.snapshot.attachment_epoch(),
+                OP.into(),
+                reply,
+                |worker, id| {
+                    assert!(worker.snapshot.owns_attachment(&id));
+                    if stop {
+                        worker.stopped.store(true, Ordering::Release);
+                    } else {
+                        worker.snapshot.lock().revoke_attachment();
+                    }
+                    // A failed preparation leaves the previous media owner in place.
+                },
+            );
+            assert!(result.blocking_recv().unwrap().is_err());
+            assert!(worker.voice_selection.is_none());
+            assert_eq!(worker.writer.len(), before);
+            worker.disconnect("selection retired during preparation");
+            assert!(!worker
+                .media
+                .as_ref()
+                .expect("unconfirmed cleanup owner")
+                .cleanup_confirmed());
+        }
     }
 
     fn take_v3_wire(worker: &mut Worker) -> Vec<Value> {
