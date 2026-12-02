@@ -109,19 +109,22 @@ pub async fn start_test_recognition(
             "Recognition test ended while capture was starting",
         ));
     };
-    if start.is_err() || !capture.allows_capture() {
-        let _ = state.speech_handle.stop_test().await;
-        *state.session_owner.lock() = SessionOwner::Idle;
-        let message = start.err().map_or_else(
-            || "Capture admission closed".to_string(),
-            |error| format!("Failed to start audio capture: {error}"),
-        );
-        return Err(DesktopCommandError::runtime(
-            DesktopErrorCode::StartAudioCapture,
-            message,
-        ));
-    }
-    let preroll_samples = capture.on_ptt_press();
+    let preroll_samples = match start
+        .map_err(|error| {
+            DesktopCommandError::runtime(
+                DesktopErrorCode::StartAudioCapture,
+                format!("Failed to start audio capture: {error}"),
+            )
+        })
+        .and_then(|()| claim_test_capture(capture.as_ref()))
+    {
+        Ok(samples) => samples,
+        Err(error) => {
+            let _ = state.speech_handle.stop_test().await;
+            *state.session_owner.lock() = SessionOwner::Idle;
+            return Err(error);
+        }
+    };
     if !preroll_samples.is_empty() {
         let _ = state.speech_handle.push_audio_chunk_24k(&preroll_samples);
     }
@@ -196,6 +199,22 @@ pub async fn start_test_recognition(
     });
 
     Ok(())
+}
+
+fn claim_test_capture(capture: &impl AudioSource) -> Result<Vec<i16>, DesktopCommandError> {
+    let preroll = capture.on_ptt_press();
+    let failure = if !capture.allows_capture() {
+        "Capture admission closed"
+    } else if !capture.is_running() || !capture.is_active() {
+        "Capture did not remain active after starting"
+    } else {
+        return Ok(preroll);
+    };
+    let _ = capture.on_ptt_release();
+    Err(DesktopCommandError::runtime(
+        DesktopErrorCode::StartAudioCapture,
+        failure.to_owned(),
+    ))
 }
 
 async fn await_current_capture<'a, T>(
@@ -468,6 +487,14 @@ pub async fn test_recognition_with_wav(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognition_releases_press_if_native_capture_is_missing() {
+        let capture = kiki_runtime::audio::AudioCapture::new();
+        assert!(claim_test_capture(&capture).is_err());
+        assert!(!capture.is_active());
+        assert!(!capture.is_running());
+    }
 
     #[tokio::test]
     async fn canceled_recognition_cannot_commit_delayed_capture() {

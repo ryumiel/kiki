@@ -181,6 +181,7 @@ impl SnapshotGuard<'_> {
         self.transcript.clear();
         self.observed_actions.clear();
         self.shared_conversation_id = None;
+        self.shared_voice_role = None;
     }
 }
 

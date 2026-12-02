@@ -55,6 +55,7 @@ type attachment struct {
 	hello, ready, shared          bool
 	settingsAdvertised            bool
 	capabilitiesAdvertised        bool
+	voiceHandoff                  bool
 	input                         int
 	samples                       []byte
 	output, outputSamples, played int
@@ -136,6 +137,9 @@ func (a *attachment) handle(c command) error {
 		}
 		if a.capabilitiesAdvertised {
 			supported = append(supported, capabilityFeature)
+		}
+		if a.voiceHandoff {
+			supported = append(supported, voiceHandoffFeature)
 		}
 		if len(supported) != 0 {
 			reply["optional_features"] = supported

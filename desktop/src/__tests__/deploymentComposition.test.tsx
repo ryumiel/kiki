@@ -1705,6 +1705,49 @@ describe("deployment composition", () => {
     ).toHaveLength(1);
   });
 
+  it("selects voice explicitly and displays Rio's busy reason", async () => {
+    const conversationId = "0123456789abcdef0123456789abcdef";
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+      if (command === "read_native_state") {
+        return Promise.resolve({
+          ...client,
+          endpoint: "tls+v3://127.0.0.1:7202",
+          service_ready: true,
+          authorized: true,
+          input_ready: false,
+          output_ready: false,
+          shared_conversation_id: conversationId,
+          shared_voice_role: "observer",
+        });
+      }
+      if (command === "client_select_voice")
+        return Promise.reject(
+          new Error("Wait for Rio's reply to finish before moving voice"),
+        );
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    const select = await screen.findByRole("button", {
+      name: "Use voice here",
+    });
+    expect(invoke).not.toHaveBeenCalledWith(
+      "client_select_voice",
+      expect.anything(),
+    );
+    fireEvent.click(select);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_select_voice", {
+        epoch: identity?.connection_id.split(":")[1],
+        conversationId,
+      }),
+    );
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "Wait for Rio's reply to finish before moving voice",
+    );
+  });
+
   it("allows another Start when the admitted operation retires before its post-acknowledgement read", async () => {
     let generation = 0;
     invoke.mockImplementation(

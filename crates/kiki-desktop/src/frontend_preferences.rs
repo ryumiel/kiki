@@ -240,12 +240,12 @@ impl FrontendPreferences {
 
         let paths = self.paths.clone();
         Arc::new(move |mode| {
-            let mode = match mode {
-                ConversationMode::General => "general",
-                ConversationMode::Dcs => "dcs",
-                ConversationMode::Training => return Ok(None),
-            };
-            Self::read_conversation_prompts(&paths).map(|prompts| prompts.snapshot(mode))
+            Self::read_conversation_prompts(&paths).map(|prompts| match mode {
+                Some(ConversationMode::General) => prompts.snapshot("general"),
+                Some(ConversationMode::Dcs) => prompts.snapshot("dcs"),
+                Some(ConversationMode::Training) => None,
+                None => Some(serde_json::json!(prompts)),
+            })
         })
     }
 

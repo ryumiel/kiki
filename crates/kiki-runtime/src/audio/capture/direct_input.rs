@@ -191,6 +191,18 @@ impl Epochs {
         self.write_gate.lock().active_producer
     }
 
+    /// Order a single nonblocking write against replacement or retirement of
+    /// this exact input producer.
+    #[cfg(any(windows, target_os = "macos", test))]
+    pub(crate) fn with_producer_permit<T>(
+        &self,
+        producer: u64,
+        write: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let gate = self.write_gate.lock();
+        (gate.active_producer == Some(producer)).then(write)
+    }
+
     /// Serialize a synchronous publication with physical retirement. The
     /// closure must not wait for asynchronous work; socket callers perform at
     /// most one nonblocking write.
@@ -275,6 +287,37 @@ impl Packetizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voice_producer_permit_orders_replacement_across_one_step() {
+        use std::sync::Barrier;
+
+        let epochs = Arc::new(Epochs::default());
+        let initial = epochs.open_producer();
+        let entry = Barrier::new(2);
+        let attempted = Barrier::new(2);
+        let replacement = std::thread::scope(|scope| {
+            let replace = scope.spawn(|| {
+                entry.wait();
+                let guarded = epochs.write_gate.try_lock().is_none();
+                attempted.wait();
+                (guarded, epochs.open_producer())
+            });
+            let step = epochs.with_producer_permit(initial.id, || {
+                entry.wait();
+                attempted.wait();
+                1
+            });
+            assert_eq!(step, Some(1));
+            let (guarded, replacement) = replace.join().unwrap();
+            assert!(guarded);
+            replacement
+        });
+        assert_eq!(epochs.with_producer_permit(initial.id, || 2), None);
+        assert_eq!(epochs.with_producer_permit(replacement.id, || 3), Some(3));
+        drop(replacement);
+        assert_eq!(epochs.with_producer_permit(initial.id, || 4), None);
+    }
 
     #[test]
     fn callback_discontinuity_blocks_write_before_drain_publication() {

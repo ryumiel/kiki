@@ -44,6 +44,7 @@ export type ConversationViewProps = ConversationDisplay & {
   onStart: () => void;
   onEnd: () => void;
   onRestartConversation?: () => void;
+  onSelectVoice?: () => void;
   onPress: (gesture: string) => void;
   onRelease: (gesture?: string) => void;
   onOpenSettings: () => void;
@@ -75,6 +76,7 @@ export function ConversationView({
   onStart,
   onEnd,
   onRestartConversation,
+  onSelectVoice,
   onPress,
   onRelease,
   onOpenSettings,
@@ -187,6 +189,11 @@ export function ConversationView({
               {onRestartConversation && (
                 <IonButton fill="outline" onClick={onRestartConversation}>
                   Restart conversation
+                </IonButton>
+              )}
+              {onSelectVoice && (
+                <IonButton fill="outline" onClick={onSelectVoice}>
+                  Use voice here
                 </IonButton>
               )}
               <IonButton

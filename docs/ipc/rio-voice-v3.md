@@ -140,6 +140,39 @@ connection. See the [shared Rio spec](../specs/shared-rio-conversation.md) for
 the product acceptance and the [local lifecycle guide](rio-local-lifecycle.md)
 for host management.
 
+### Voice handoff
+
+Shared peers negotiate `voice-handoff/1` in the existing hello exchange.
+The destination sends `conversation_voice_select` when the user selects
+**Use voice here**. It sends a connection-local request ID, the displayed
+conversation ID and the latest voice revision. Its authenticated attachment
+identifies the destination. Both the current owner and the destination must
+support the feature for a transfer. A paused slot has no source participant.
+
+Rio sends each participating attachment its role in `conversation_voice_state`
+after recovery, after conversation restart and when ownership changes. The role
+is `owner`, `observer` or `paused`. The process-local voice revision changes on
+ownership changes. Role and selection reply frames use the attachment writer
+and consume no shared event sequence numbers. Check both the current
+conversation and voice revision before acting on a selection reply.
+
+Rio makes the decision in its voice owner loop. `conversation_voice_select_reply`
+correlates the request with the current conversation and revision. An active
+utterance, reply or media transition yields a busy reason. Rio never queues a
+selection for later. An idle successful transfer fences the old attachment,
+updates the role and acknowledges the destination before accepting new media.
+The destination must confirm its local media with the existing `media_ready`
+exchange. An owner disconnect pauses shared voice until another explicit
+selection. Shared history, provider permissions and already-bound calls keep
+their existing owners.
+
+The first accepted shared voice Start can send both prompt pairs in
+`prompt_sets.general` and `prompt_sets.dcs`. Rio keeps the pair snapshot for
+the conversation. Rejoining, editing local prompts or selecting a different
+voice device leaves the snapshot intact. Restarting the conversation clears
+the snapshot while preserving voice selection. Peers without handoff support
+continue to use the existing Start prompt field.
+
 ### Command confirmation default
 
 The optional identifier `command-confirmation-default/1` allows a paired app

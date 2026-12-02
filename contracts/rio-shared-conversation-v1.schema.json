@@ -6,6 +6,8 @@
   "definitions": {
     "client": {
       "oneOf": [
+        { "$ref": "#/definitions/voice_select" },
+        { "$ref": "#/definitions/shared_prompt_start" },
         {
           "type": "object",
           "properties": {
@@ -84,6 +86,8 @@
     },
     "server": {
       "oneOf": [
+        { "$ref": "#/definitions/voice_select_reply" },
+        { "$ref": "#/definitions/voice_state" },
         {
           "type": "object",
           "properties": {
@@ -323,6 +327,99 @@
         { "$ref": "#/definitions/capability_availability" },
         { "$ref": "#/definitions/capability_invoke" }
       ]
+    },
+    "shared_prompt_start": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "start" },
+        "request_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "prompt_sets": {
+          "type": "object",
+          "properties": {
+            "general": { "$ref": "#/definitions/shared_prompt_pair" },
+            "dcs": { "$ref": "#/definitions/shared_prompt_pair" }
+          },
+          "required": ["general", "dcs"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["type", "request_id", "prompt_sets"],
+      "additionalProperties": false
+    },
+    "shared_prompt_pair": {
+      "type": "object",
+      "properties": {
+        "user_profile": { "type": "string", "format": "kiki-prompt-utf8" },
+        "ai_persona": { "type": "string", "format": "kiki-prompt-utf8" }
+      },
+      "additionalProperties": false
+    },
+    "voice_revision": {
+      "type": "string",
+      "maxLength": 19,
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "voice_select": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "conversation_voice_select" },
+        "request_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "conversation_id": { "$ref": "#/definitions/conversation_id" },
+        "voice_revision": { "$ref": "#/definitions/voice_revision" }
+      },
+      "required": ["type", "request_id", "conversation_id", "voice_revision"],
+      "additionalProperties": false
+    },
+    "voice_select_reply": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "conversation_voice_select_reply" },
+        "request_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "conversation_id": { "$ref": "#/definitions/conversation_id" },
+        "voice_revision": { "$ref": "#/definitions/voice_revision" },
+        "result": {
+          "enum": [
+            "ok",
+            "busy_input",
+            "busy_reply",
+            "busy_transition",
+            "incompatible",
+            "unavailable",
+            "stale"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "conversation_id",
+        "voice_revision",
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    "voice_state": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "conversation_voice_state" },
+        "conversation_id": { "$ref": "#/definitions/conversation_id" },
+        "voice_revision": { "$ref": "#/definitions/voice_revision" },
+        "role": { "enum": ["owner", "observer", "paused"] }
+      },
+      "required": ["type", "conversation_id", "voice_revision", "role"],
+      "additionalProperties": false
     },
     "conversation_id": {
       "type": "string",
