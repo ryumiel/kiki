@@ -148,11 +148,17 @@ struct ChoiceDevice {
 fn configured_or_default<T>(
     selection: Option<&AudioDeviceSelection>,
     configured: impl FnOnce(&AudioDeviceSelection) -> Result<Option<T>, RuntimeError>,
-    system_default: impl FnOnce() -> Option<T>,
+    system_default: impl FnOnce() -> Result<Option<T>, RuntimeError>,
 ) -> Result<Option<T>, RuntimeError> {
     match selection {
-        Some(selection) => configured(selection),
-        None => Ok(system_default()),
+        // WASAPI's CPAL iterator can panic after enumeration has begun if
+        // Windows invalidates an endpoint. Only guard the native lookup.
+        Some(selection) => {
+            catch_unwind(AssertUnwindSafe(|| configured(selection))).unwrap_or_else(|_| {
+                Err(AudioError::Hardware("audio endpoint enumeration failed".into()).into())
+            })
+        }
+        None => system_default(),
     }
 }
 
@@ -285,11 +291,17 @@ pub(super) enum SampleOutput {
     Native(Device),
 }
 
+#[cfg(test)]
+type FlightLookupProbe =
+    dyn Fn(AudioDirection, Option<&AudioDeviceSelection>) -> Result<(), RuntimeError> + Send + Sync;
+
 /// One Integration audio authority, shared by settings and flight generations.
 pub struct IntegrationAudio {
     input: Mutex<Snapshot>,
     output: Mutex<Snapshot>,
     claims: Arc<AudioClaims>,
+    #[cfg(test)]
+    flight_lookup_probe: Option<Box<FlightLookupProbe>>,
 }
 
 impl IntegrationAudio {
@@ -298,8 +310,24 @@ impl IntegrationAudio {
             input: Mutex::default(),
             output: Mutex::default(),
             claims: Arc::default(),
+            #[cfg(test)]
+            flight_lookup_probe: None,
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_flight_lookup_probe(
+        probe: impl Fn(AudioDirection, Option<&AudioDeviceSelection>) -> Result<(), RuntimeError>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Self {
+        Self {
+            flight_lookup_probe: Some(Box::new(probe)),
+            ..Self::new()
+        }
+    }
+
     pub(crate) fn register(
         self: &Arc<Self>,
         adapters: &mut SettingsAdapters,
@@ -488,10 +516,15 @@ impl IntegrationAudio {
         selection: Option<&AudioDeviceSelection>,
         incumbent: Option<Uuid>,
     ) -> Result<ClaimedAudioDevice, RuntimeError> {
-        let host = WasapiHost::new().map_err(|error| AudioError::Hardware(error.to_string()))?;
+        let host = || WasapiHost::new().map_err(|error| AudioError::Hardware(error.to_string()));
         let device = configured_or_default(
             selection,
             |selection| {
+                #[cfg(test)]
+                if let Some(probe) = &self.flight_lookup_probe {
+                    return probe(direction, Some(selection)).map(|()| None);
+                }
+                let host = host()?;
                 let devices = direction.devices(&host).map_err(|_| {
                     AudioError::Hardware("audio endpoint enumeration failed".into())
                 })?;
@@ -510,7 +543,13 @@ impl IntegrationAudio {
                     }
                 })
             },
-            || direction.default(&host),
+            || {
+                #[cfg(test)]
+                if let Some(probe) = &self.flight_lookup_probe {
+                    return probe(direction, None).map(|()| None);
+                }
+                Ok(direction.default(&host()?))
+            },
         )?
         .ok_or_else(|| {
             direction.configured_error(selection.map(AudioDeviceSelection::configured_value))
@@ -617,34 +656,6 @@ mod tests {
         assert_eq!(
             exactly_one(endpoints, |(_, name)| Ok(*name == "Other")).unwrap(),
             Some(endpoints[2])
-        );
-    }
-
-    #[test]
-    fn an_explicit_missing_endpoint_never_consults_the_system_default() {
-        let chosen = AudioDeviceSelection::WindowsEndpoint {
-            wasapi_endpoint_id: "saved-endpoint".into(),
-        };
-        assert_eq!(
-            configured_or_default(
-                Some(&chosen),
-                |request| {
-                    assert_eq!(request, &chosen);
-                    Ok(None::<&str>)
-                },
-                || panic!("explicit configuration must never open the default device"),
-            )
-            .unwrap(),
-            None
-        );
-        assert_eq!(
-            configured_or_default(
-                None,
-                |_| panic!("System default must not resolve a named endpoint"),
-                || Some("default"),
-            )
-            .unwrap(),
-            Some("default")
         );
     }
 

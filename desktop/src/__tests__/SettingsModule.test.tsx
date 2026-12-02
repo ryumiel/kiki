@@ -67,20 +67,25 @@ it("saves an exact Windows endpoint across same-name selections and reload", asy
   const f = fixture();
   const a = "{0.0.1.00000000}.{first-endpoint}";
   const b = "{0.0.1.00000000}.{second-endpoint}";
+  f.current().audio.input_device = { wasapi_endpoint_id: a };
+  f.current().audio.output_device = { wasapi_endpoint_id: "output-a" };
   f.adapter.audioChoices = async (category) => ({
     category,
     generation: "current",
     supported_kinds: [],
     admission_health: "available",
-    entries: [a, b].map((endpoint_id, index) => ({
-      id: `input-${index}`,
-      label: "Microphone",
+    entries: (category === "audio_input"
+      ? [a, b]
+      : ["output-a", "output-b"]
+    ).map((endpoint_id, index) => ({
+      id: `${category}-${index}`,
+      label: category === "audio_input" ? "Microphone" : "Headset",
       is_default: false,
       availability: "available",
       saved_selection: { status: "windows_endpoint", endpoint_id },
     })),
   });
-  const view = render(<FrontendSettingsHost adapter={f.adapter} />);
+  const view = render(settingsSection("Audio & speech", f.adapter));
   const input = await screen.findByLabelText("Integration input device");
   const first = await within(input).findByRole("option", {
     name: /Microphone.*1 of 2/,
@@ -89,16 +94,26 @@ it("saves an exact Windows endpoint across same-name selections and reload", asy
   expect(
     within(input).getByRole("option", { name: /Microphone.*2 of 2/ }),
   ).not.toBeDisabled();
-  fireEvent.change(input, { target: { value: "choice:input-1" } });
-  fireEvent.click(screen.getByText("Save Runtime settings"));
+  const output = screen.getByLabelText("Integration output device");
+  await within(output).findByRole("option", { name: /Headset.*2 of 2/ });
+  fireEvent.change(input, { target: { value: "choice:audio_input-1" } });
+  fireEvent.change(output, { target: { value: "choice:audio_output-1" } });
+  expect(
+    screen.getByText(/Save will commit: .*Input device.*Output device/),
+  ).toBeVisible();
+  expect(screen.queryByText(/wasapi_endpoint_id/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Save shared settings" }));
   await waitFor(() =>
     expect(f.current().audio.input_device).toEqual({ wasapi_endpoint_id: b }),
   );
+  expect(f.current().audio.output_device).toEqual({
+    wasapi_endpoint_id: "output-b",
+  });
   view.unmount();
-  render(<FrontendSettingsHost adapter={f.adapter} />);
+  render(settingsSection("Audio & speech", f.adapter));
   await waitFor(() =>
     expect(screen.getByLabelText("Integration input device")).toHaveValue(
-      "choice:input-1",
+      "choice:audio_input-1",
     ),
   );
 });

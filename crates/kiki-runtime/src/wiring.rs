@@ -1129,24 +1129,9 @@ impl RuntimeWiring {
             &rt,
             resources,
             #[cfg(all(windows, feature = "audio-hardware"))]
-            settings
-                .as_ref()
-                .and_then(|settings| settings.audio.input_device.clone()),
+            settings.as_ref().map(|settings| &settings.audio),
             #[cfg(feature = "audio-hardware")]
-            |admission, cleanup_failed| {
-                #[cfg(windows)]
-                if let Some(selection) = settings
-                    .as_ref()
-                    .and_then(|settings| settings.audio.output_device.as_ref())
-                {
-                    return AudioMixer::new_with_configured_output(
-                        Some(selection),
-                        admission,
-                        cleanup_failed,
-                    );
-                }
-                AudioMixer::new_with_admission(None, admission, cleanup_failed)
-            },
+            Self::acquire_startup_mixer,
         )?;
         if let Some(token) = bootstrap.ipc_token.clone() {
             services.process_manager.set_core_ipc_token(token);
@@ -1426,15 +1411,35 @@ impl RuntimeWiring {
         }
     }
 
+    #[cfg(feature = "audio-hardware")]
+    fn acquire_startup_mixer(
+        selection: Option<&kiki_desktop_contracts::settings::AudioDeviceSelection>,
+        admission: Option<&AudioAdmission>,
+        cleanup_failed: &mut bool,
+    ) -> Result<(AudioMixer, RioWriteState), crate::RuntimeError> {
+        #[cfg(windows)]
+        if let Some(selection) = selection {
+            return AudioMixer::new_with_configured_output(
+                Some(selection),
+                admission,
+                cleanup_failed,
+            );
+        }
+        #[cfg(not(windows))]
+        let _ = selection;
+        AudioMixer::new_with_admission(None, admission, cleanup_failed)
+    }
+
     fn build_stage_services(
         workspace_path: &Path,
         network: NetworkConfig,
         #[cfg(feature = "audio-hardware")] rt: &tokio::runtime::Handle,
         resources: &mut HeadlessResources,
-        #[cfg(all(windows, feature = "audio-hardware"))] configured_input: Option<
-            kiki_desktop_contracts::settings::AudioDeviceSelection,
+        #[cfg(all(windows, feature = "audio-hardware"))] audio_settings: Option<
+            &kiki_desktop_contracts::settings::AudioSettings,
         >,
         #[cfg(feature = "audio-hardware")] acquire_mixer: impl FnOnce(
+            Option<&kiki_desktop_contracts::settings::AudioDeviceSelection>,
             Option<&AudioAdmission>,
             &mut bool,
         ) -> Result<
@@ -1466,14 +1471,22 @@ impl RuntimeWiring {
                 .clone()
                 .map_or_else(AudioCapture::new, AudioCapture::with_admission);
             #[cfg(windows)]
-            let capture = capture.with_configured_input(configured_input);
+            let capture = capture.with_configured_input(
+                audio_settings.and_then(|settings| settings.input_device.clone()),
+            );
             Arc::new(capture)
         };
         #[cfg(not(feature = "audio-hardware"))]
         let audio_capture = Arc::new(AudioCapture::new());
         #[cfg(feature = "audio-hardware")]
-        let (initial_mixer, rio_write_state) =
-            acquire_mixer(admission.as_ref(), &mut resources.audio_cleanup_failed)?;
+        let (initial_mixer, rio_write_state) = acquire_mixer(
+            #[cfg(windows)]
+            audio_settings.and_then(|settings| settings.output_device.as_ref()),
+            #[cfg(not(windows))]
+            None,
+            admission.as_ref(),
+            &mut resources.audio_cleanup_failed,
+        )?;
         #[cfg(not(feature = "audio-hardware"))]
         let initial_mixer = AudioMixer::new(None)?;
         #[cfg(feature = "audio-hardware")]
@@ -4207,7 +4220,7 @@ mod tests {
                 &mut HeadlessResources::default(),
                 #[cfg(windows)]
                 None,
-                |admission, _| {
+                |_, admission, _| {
                     AudioMixer::new_with_test_stream(admission, || Stream {
                         stopped: initial_stopped.clone(),
                         succeed: replace || succeed,
@@ -4233,6 +4246,159 @@ mod tests {
             assert_eq!(lifecycle.wait_for_retirement().await, succeed);
             assert!(initial_stopped.load(Ordering::Acquire));
             assert_eq!(replacement_stopped.load(Ordering::Acquire), replace);
+        }
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[tokio::test]
+    async fn windows_startup_mixer_resolves_only_the_effective_output() {
+        use crate::audio::{AudioDirection, IntegrationAudio};
+        use kiki_desktop_contracts::settings::{AudioDeviceSelection, AudioSettings};
+
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let lookups = requested.clone();
+        let owner = Arc::new(IntegrationAudio::with_flight_lookup_probe(
+            move |direction, selection| {
+                lookups.lock().push((direction, selection.cloned()));
+                match selection {
+                    Some(selection) if selection.configured_value() == "lost-output" => {
+                        panic!("simulated WASAPI iterator invalidation")
+                    }
+                    _ => Ok(()), // No device returned; no native stream can open.
+                }
+            },
+        ));
+        for output_device in [
+            Some(AudioDeviceSelection::WindowsEndpoint {
+                wasapi_endpoint_id: "missing-output".into(),
+            }),
+            Some(AudioDeviceSelection::WindowsEndpoint {
+                wasapi_endpoint_id: "lost-output".into(),
+            }),
+            None,
+        ] {
+            let settings = AudioSettings {
+                input_device: Some(AudioDeviceSelection::WindowsEndpoint {
+                    wasapi_endpoint_id: "unrelated-input".into(),
+                }),
+                output_device: output_device.clone(),
+                ..AudioSettings::default()
+            };
+            let mut resources = HeadlessResources {
+                audio: Some(owner.clone()),
+                ..HeadlessResources::default()
+            };
+            let result = RuntimeWiring::build_stage_services(
+                &test_workspace_path(),
+                NetworkConfig::default(),
+                &tokio::runtime::Handle::current(),
+                &mut resources,
+                Some(&settings),
+                RuntimeWiring::acquire_startup_mixer,
+            );
+            assert!(result.is_err());
+            assert_eq!(
+                std::mem::take(&mut *requested.lock()),
+                [(AudioDirection::Output, output_device)],
+            );
+        }
+    }
+
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    #[tokio::test]
+    async fn windows_protected_capture_retries_the_saved_input_without_default_fallback() {
+        use crate::{
+            audio::{AudioDirection, IntegrationAudio},
+            AudioError, RuntimeError,
+        };
+        use kiki_desktop_contracts::settings::{AudioDeviceSelection, AudioSettings};
+
+        struct Stream;
+        impl crate::audio::NativeStream for Stream {
+            fn stop_confirmed(&self) -> bool {
+                true
+            }
+        }
+
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let lookups = requested.clone();
+        let owner = Arc::new(IntegrationAudio::with_flight_lookup_probe(
+            move |direction, selection| {
+                let mut requested = lookups.lock();
+                requested.push((direction, selection.cloned()));
+                let lose_endpoint = selection.is_some() && requested.len() == 1;
+                drop(requested);
+                if lose_endpoint {
+                    panic!("simulated WASAPI iterator invalidation");
+                }
+                Ok(()) // A subsequent missing device remains a controlled failure.
+            },
+        ));
+        for input_device in [
+            Some(AudioDeviceSelection::WindowsEndpoint {
+                wasapi_endpoint_id: "saved-input".into(),
+            }),
+            None,
+        ] {
+            let settings = AudioSettings {
+                input_device: input_device.clone(),
+                output_device: Some(AudioDeviceSelection::WindowsEndpoint {
+                    wasapi_endpoint_id: "unrelated-output".into(),
+                }),
+                ..AudioSettings::default()
+            };
+            let mut resources = HeadlessResources {
+                audio: Some(owner.clone()),
+                ..HeadlessResources::default()
+            };
+            let services = RuntimeWiring::build_stage_services(
+                &test_workspace_path(),
+                NetworkConfig::default(),
+                &tokio::runtime::Handle::current(),
+                &mut resources,
+                Some(&settings),
+                |_, _, _| Ok(AudioMixer::new_test(48_000)),
+            )
+            .unwrap();
+            let capture = services.audio_capture;
+            let (_epochs, _packets) = capture.install_direct_input().unwrap();
+            // A current producer is reused. After it stops, protected preparation
+            // must reacquire through the same saved selector, including after failure.
+            capture.start_with_test_stream(|| Stream).unwrap();
+            let (_, preparation) = capture.prepare_voice_capture().unwrap();
+            assert!(preparation.is_none());
+            assert!(requested.lock().is_empty());
+            capture.stop();
+            let first = capture.prepare_voice_capture();
+            let retry = capture.prepare_voice_capture();
+            if input_device.is_some() {
+                assert!(matches!(
+                    first,
+                    Err(RuntimeError::Audio(AudioError::Hardware(ref error)))
+                        if error == "audio endpoint enumeration failed"
+                ));
+                assert!(matches!(
+                    retry,
+                    Err(RuntimeError::Audio(AudioError::InputDeviceNotFound(ref id)))
+                        if id == "saved-input"
+                ));
+            } else {
+                for result in [first, retry] {
+                    assert!(matches!(
+                        result,
+                        Err(RuntimeError::Audio(AudioError::NoDefaultInputDevice))
+                    ));
+                }
+            }
+            assert!(!capture.is_running());
+            assert_eq!(
+                std::mem::take(&mut *requested.lock()),
+                [
+                    (AudioDirection::Input, input_device.clone()),
+                    (AudioDirection::Input, input_device),
+                ],
+            );
+            services.desktop_audio_lifecycle.unwrap().begin_retirement();
         }
     }
 
@@ -4310,7 +4476,7 @@ mod tests {
             &mut resources,
             #[cfg(windows)]
             None,
-            |_, _| Ok(AudioMixer::new_test(48_000)),
+            |_, _, _| Ok(AudioMixer::new_test(48_000)),
         )
         .unwrap();
         let lifecycle = services.desktop_audio_lifecycle.unwrap();
@@ -4351,7 +4517,7 @@ mod tests {
             &mut HeadlessResources::default(),
             #[cfg(windows)]
             None,
-            |_, _| Ok(AudioMixer::new_test(48_000)),
+            |_, _, _| Ok(AudioMixer::new_test(48_000)),
         )
         .unwrap();
         struct NormalStream;
@@ -4468,7 +4634,7 @@ mod tests {
             &mut resources,
             #[cfg(windows)]
             None,
-            |admission, _| {
+            |_, admission, _| {
                 assert!(admission.unwrap().allows_startup_acquisition());
                 let (mut mixer, writer) = AudioMixer::new_test(48_000);
                 let drain = std::thread::spawn(move || {

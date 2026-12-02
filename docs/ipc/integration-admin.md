@@ -75,8 +75,9 @@ The matched administration protocol is v5; update and restart Integration and
 Frontend together. Windows audio choices carry the native WASAPI endpoint ID in
 `saved_selection`. The choice ID and its generation scope UI interactions. Labels are
 for display and can be shared by distinct endpoints. A saved Windows selection
-puts the native ID in the runtime settings audio field. The runtime opens this
-exact endpoint in the selected direction on startup and when it acquires audio.
+puts the native ID in the runtime settings audio field. Changes to these fields
+take effect after Integration restarts. Integration opens the saved output at
+startup and the saved input on demand when it acquires microphone capture.
 An unavailable endpoint leaves the selection in place. If the selected output
 prevents startup, reconnect it or restore a known-good settings backup with
 Integration stopped. You can also repair this setting offline. Stop all writers

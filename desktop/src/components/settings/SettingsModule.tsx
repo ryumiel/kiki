@@ -151,6 +151,8 @@ function changedLabels(
   const pending = shared
     ? `${destination[group] ?? "Audio & speech"} — ${label}`
     : label;
+  if (path === "audio.input_device" || path === "audio.output_device")
+    return [pending];
   if (Array.isArray(before) || Array.isArray(after)) return [pending];
   if (/^(ptt\.bindings|bindings)\.TX[1-4]$/.test(path)) return [pending];
   if (
