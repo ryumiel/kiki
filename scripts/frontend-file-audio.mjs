@@ -136,9 +136,9 @@ function launch(executable, args, env, name, trace) {
 }
 
 function request(child, command, event = command) {
-  const pending = child.next((message) => message.event === event);
+  const from = child.events.length;
   child.send(command);
-  return pending;
+  return child.next((message) => message.event === event, from);
 }
 
 async function state(child, predicate) {
