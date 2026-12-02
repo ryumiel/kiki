@@ -282,12 +282,13 @@ impl IntegrationHost {
         sink: Arc<dyn UxEventSink>,
         bus: Arc<dyn RuntimeEventBus>,
         connect: crate::protected_rio_transport::ProtectedRioConnector,
+        restart: crate::protected_rio_transport::ConversationRestart,
     ) -> Result<Arc<DesktopApplication>, kiki_api::integration_admin::AdminError> {
         self.start_inner(
             sink,
             bus,
             Some(super::DirectInputs {
-                protected: Some(connect),
+                protected: Some((connect, restart)),
                 foreground: super::ForegroundSelection::OnManagedAbsence,
                 endpoint: None,
                 managed: None,

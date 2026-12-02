@@ -15,6 +15,14 @@ export const saveMode = (mode: DeploymentMode) =>
   invokeCommand<BootstrapSnapshot>("save_deployment_mode", { mode });
 export const startClient = () => invokeCommand<ClientSnapshot>("client_start");
 export const endClient = () => invokeCommand<ClientSnapshot>("client_end");
+export const restartClientConversation = (
+  epoch: string,
+  conversationId: string,
+) =>
+  invokeCommand<ClientSnapshot>("client_restart_conversation", {
+    epoch,
+    conversationId,
+  });
 export const clientPtt = (pressed: boolean) =>
   invokeCommand<ClientSnapshot>("client_ptt", { pressed });
 const ownedEffect = <T>(request: NativeOwnedEffectRequest) =>

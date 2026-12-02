@@ -175,16 +175,12 @@ func TestProtectedSharedConversationIngressAndRevocation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 
-	primaryAdmissions := make(chan struct{}, 2)
-	observerAdmissions := make(chan struct{}, 2)
-	admit := func(entered chan<- struct{}) func(func() error) error {
-		return func(reply func() error) error {
-			entered <- struct{}{}
-			return reply()
-		}
-	}
+	admissions := make(chan struct{}, 2)
 	listeners, stop := serveConversationFixture(t, ctx, host, voice.Lifecycle{
-		Admit: admit(primaryAdmissions), Observe: admit(observerAdmissions),
+		Admit: func(_ net.Conn, reply func() error) (func(), error) {
+			admissions <- struct{}{}
+			return nil, reply()
+		},
 	})
 	connect := func(ingress *protectedListener, credential request) protectedConversationPeer {
 		t.Helper()
@@ -198,7 +194,7 @@ func TestProtectedSharedConversationIngressAndRevocation(t *testing.T) {
 	local := connect(listeners.local, localCredential)
 	initial := local.read("conversation_snapshot")
 	local.read("conversation_ready")
-	<-primaryAdmissions
+	<-admissions
 
 	lan := newConversationIngress(t, host)
 	go listeners.watch(lan)
@@ -207,7 +203,7 @@ func TestProtectedSharedConversationIngressAndRevocation(t *testing.T) {
 		t.Fatal(m)
 	}
 	remote.read("conversation_ready")
-	<-observerAdmissions
+	<-admissions
 
 	expectRetiredConversationPeer(t, remote, lan.Retire())
 	local.heartbeat()
@@ -218,7 +214,7 @@ func TestProtectedSharedConversationIngressAndRevocation(t *testing.T) {
 		t.Fatal(m)
 	}
 	rejoined.read("conversation_ready")
-	<-observerAdmissions
+	<-admissions
 
 	retired, err := host.Revoke(host.revocationHandle(localCredential.ID, host.store.state.Installations[localCredential.ID].Generation))
 	if err != nil {

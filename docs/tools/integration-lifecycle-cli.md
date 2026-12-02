@@ -39,6 +39,9 @@ and pinned host identity, then uses that TLS connection for voice. A rejected
 credential or changed pin stops automatic connection attempts. Use a fresh
 pairing when the host has revoked this installation.
 
+On Windows, see [protected local Rio controls](../ipc/rio-local-lifecycle.md#current-application-scope)
+for the optional `--local-rio-profile` flag and the Start and Stop menu actions.
+
 ## Command output
 
 The release executable retains its Windows GUI subsystem and allocates no console.

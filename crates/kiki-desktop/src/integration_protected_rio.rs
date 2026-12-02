@@ -22,23 +22,82 @@ use crate::{
     protected_rio::{AuthenticatedStream, PairingError},
 };
 
-pub(super) fn launch_target(args: &[OsString]) -> io::Result<Option<SocketAddr>> {
+pub(super) const RESTART: &str = "integration-restart-rio-conversation";
+
+pub(super) fn restart_from_menu(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let Some(control) =
+        app.try_state::<kiki_runtime::protected_rio_transport::ConversationRestart>()
+    else {
+        return;
+    };
+    let requested = control.restart_conversation();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let outcome = match requested {
+            Ok(reply) => reply.await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = outcome {
+            #[cfg(windows)]
+            super::integration_rio::restart_notice(&app, error.to_string()).await;
+            #[cfg(target_os = "macos")]
+            super::frontend_rio::restart_notice(&app, error.to_string()).await;
+        }
+    });
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LaunchTarget {
+    pub(super) address: SocketAddr,
+    pub(super) local_profile: Option<String>,
+}
+
+pub(super) fn launch_target(args: &[OsString]) -> io::Result<Option<LaunchTarget>> {
     if !args.first().is_some_and(|arg| arg == "--protected-rio") {
+        if args.iter().any(|arg| arg == "--local-rio-profile") {
+            return Err(invalid_launch_target());
+        }
         return Ok(None);
     }
-    if let [_, endpoint] = args {
-        if let Some(address) = endpoint
-            .to_str()
-            .filter(|endpoint| endpoint.starts_with("tls+v3://"))
-            .and_then(Endpoint::protected_address)
-        {
-            return Ok(Some(address));
-        }
-    }
-    Err(io::Error::new(
+    let Some(address) = args
+        .get(1)
+        .and_then(|endpoint| endpoint.to_str())
+        .filter(|endpoint| endpoint.starts_with("tls+v3://"))
+        .and_then(Endpoint::protected_address)
+    else {
+        return Err(invalid_launch_target());
+    };
+    let local_profile = match &args[2..] {
+        [] => None,
+        [flag, profile] if flag == "--local-rio-profile" && address.ip().is_loopback() => Some(
+            profile
+                .to_str()
+                .filter(|name| valid_local_profile(name))
+                .ok_or_else(invalid_launch_target)?
+                .to_owned(),
+        ),
+        _ => return Err(invalid_launch_target()),
+    };
+    Ok(Some(LaunchTarget {
+        address,
+        local_profile,
+    }))
+}
+
+pub(super) fn valid_local_profile(name: &str) -> bool {
+    (1..=48).contains(&name.len())
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn invalid_launch_target() -> io::Error {
+    io::Error::new(
         io::ErrorKind::InvalidInput,
-        "--protected-rio requires a tls+v3:// address with a numeric host and nonzero port",
-    ))
+        "--protected-rio requires a numeric tls+v3:// address and nonzero port. --local-rio-profile requires a loopback address and valid host profile name.",
+    )
 }
 
 pub(super) fn connector(app: &tauri::AppHandle, address: SocketAddr) -> ProtectedRioConnector {
@@ -47,10 +106,11 @@ pub(super) fn connector(app: &tauri::AppHandle, address: SocketAddr) -> Protecte
         let folder = folder.clone();
         Box::pin(async move {
             let folder = folder.ok_or(ProtectedRioConnectError::ProfileUnavailable)?;
-            let authenticated = desktop_rio_profile::connect_integration(folder, address, admission)
-            .await
-            .map_err(|error| ProtectedRioConnectError::Transport(io::Error::other(error)))?
-            .map_err(connect_error)?;
+            let authenticated =
+                desktop_rio_profile::connect_integration(folder, address, admission)
+                    .await
+                    .map_err(|error| ProtectedRioConnectError::Transport(io::Error::other(error)))?
+                    .map_err(connect_error)?;
             IntegrationRioTls::from_authenticated(authenticated)
                 .map(|stream| Box::new(stream) as ProtectedRioStream)
                 .map_err(ProtectedRioConnectError::Transport)
@@ -77,9 +137,7 @@ pub(super) struct IntegrationRioTls {
 }
 
 impl IntegrationRioTls {
-    pub(super) fn from_authenticated(
-        authenticated: AuthenticatedStream,
-    ) -> io::Result<Self> {
+    pub(super) fn from_authenticated(authenticated: AuthenticatedStream) -> io::Result<Self> {
         let shared = authenticated.shared_conversation();
         let shared_contract = shared
             .then(SharedServerContract::load)
@@ -110,7 +168,9 @@ impl ProtectedRioIo for IntegrationRioTls {
     fn validate_shared_server_frame(&self, frame: &serde_json::Value) -> io::Result<()> {
         self.shared_contract
             .as_ref()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Shared Rio was not negotiated"))?
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "Shared Rio was not negotiated")
+            })?
             .validate(frame)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }
@@ -230,11 +290,40 @@ mod tests {
         assert!(launch_target(&["--protected-rio".into(), "tls+v3://127.0.0.1:0".into()]).is_err());
         assert_eq!(
             launch_target(&["--protected-rio".into(), "tls+v3://127.0.0.1:7202".into()]).unwrap(),
-            Some("127.0.0.1:7202".parse().unwrap()),
+            Some(LaunchTarget {
+                address: "127.0.0.1:7202".parse().unwrap(),
+                local_profile: None
+            }),
         );
         assert_eq!(
             launch_target(&["--protected-rio".into(), "tls+v3://192.0.2.1:7202".into()]).unwrap(),
-            Some("192.0.2.1:7202".parse().unwrap()),
+            Some(LaunchTarget {
+                address: "192.0.2.1:7202".parse().unwrap(),
+                local_profile: None
+            }),
         );
+    }
+
+    #[test]
+    fn local_profile_requires_an_explicit_protected_loopback() {
+        let args = |address: &str, name: &str| {
+            [
+                "--protected-rio".into(),
+                address.into(),
+                "--local-rio-profile".into(),
+                name.into(),
+            ]
+        };
+        assert_eq!(
+            launch_target(&args("tls+v3://[::1]:7202", "home-rio")).unwrap(),
+            Some(LaunchTarget {
+                address: "[::1]:7202".parse().unwrap(),
+                local_profile: Some("home-rio".into())
+            })
+        );
+        assert!(launch_target(&args("tls+v3://192.168.1.10:7202", "home-rio")).is_err());
+        assert!(launch_target(&args("tls+v3://127.0.0.1:0", "home-rio")).is_err());
+        assert!(launch_target(&args("tls+v3://127.0.0.1:7202", "-bad")).is_err());
+        assert!(launch_target(&["--local-rio-profile".into(), "home-rio".into()]).is_err());
     }
 }

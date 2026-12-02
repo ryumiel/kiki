@@ -43,6 +43,7 @@ export type ConversationViewProps = ConversationDisplay & {
   onConnect: () => void;
   onStart: () => void;
   onEnd: () => void;
+  onRestartConversation?: () => void;
   onPress: (gesture: string) => void;
   onRelease: (gesture?: string) => void;
   onOpenSettings: () => void;
@@ -73,6 +74,7 @@ export function ConversationView({
   onConnect,
   onStart,
   onEnd,
+  onRestartConversation,
   onPress,
   onRelease,
   onOpenSettings,
@@ -182,6 +184,11 @@ export function ConversationView({
               <IonButton fill="outline" disabled={connecting} onClick={onEnd}>
                 End
               </IonButton>
+              {onRestartConversation && (
+                <IonButton fill="outline" onClick={onRestartConversation}>
+                  Restart conversation
+                </IonButton>
+              )}
               <IonButton
                 className={`client-ptt ${transmitting ? "client-transmitting" : ""}`}
                 aria-label="PTT"

@@ -13,8 +13,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use self::protected::{strip_shared_hello_features, PeerSocket, ProtectedFramed};
 use crate::application::ManagedRioConnector;
 use crate::protected_rio_transport::{
-    FrameStep, ProtectedRioConnectAdmission, ProtectedRioConnectError, ProtectedRioConnector,
-    ProtectedRioFrame,
+    ConversationRestart, FrameStep, ProtectedRioConnectAdmission, ProtectedRioConnectError,
+    ProtectedRioConnector, ProtectedRioFrame,
 };
 
 mod protected;
@@ -43,6 +43,7 @@ pub(crate) struct DirectDesktopInput {
     pub(crate) endpoint: Option<SocketAddr>,
     pub(crate) managed: Option<ManagedRioConnector>,
     pub(crate) protected: Option<ProtectedRioConnector>,
+    pub(crate) shared_restart: Option<ConversationRestart>,
     pub(crate) owned_foreground: Option<Arc<crate::supervisor::ProcessManager>>,
     pub(crate) epochs: Arc<Epochs>,
     pub(crate) packets: mpsc::Receiver<Packet>,
@@ -484,6 +485,22 @@ async fn run_selected(
         let edges_ready = edges_ready && edge_barrier.is_none();
         tokio::select! {
             biased;
+            restart = async {
+                match &input.shared_restart {
+                    Some(control) => control.receive().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(request) = restart {
+                    if let Some(peer) = peer.as_mut().filter(|peer| !peer.closed) {
+                        if let Some(socket) = peer.socket.protected() {
+                            socket.restart(request, |conversation| peer.attachment.queue_conversation_restart(conversation));
+                            continue;
+                        }
+                    }
+                    let _ = request.result.send(Err(io::Error::other("Rio connection changed before the restart")));
+                }
+            }
             command = async {
                 match &input.lifecycle {
                     Some(inbox) => inbox.lock().await.recv().await,
@@ -547,6 +564,9 @@ async fn run_selected(
                 retry_at = tokio::time::Instant::now() + Duration::from_secs(1);
                 peer = ready.peer.and_then(|mut connection| {
                     connection.operation_floor = ctx.ptt_handler.latest_direct_epoch();
+                    if let (Some(socket), Some(control)) = (connection.socket.protected(), &input.shared_restart) {
+                        socket.enable_restart(control.clone());
+                    }
                     match connection.socket.retirement() {
                         Some(launch) => launch.while_active(|| Ok(connection)).ok(),
                         None => Some(connection),
@@ -1398,11 +1418,15 @@ impl Peer {
     }
 
     fn accepts_idle_epoch(&self, epoch: u64) -> bool {
-        !self.closed && self.attachment.accepts_start() && epoch > self.operation_floor
+        !self.closed
+            && !self.socket.observes_only()
+            && self.attachment.accepts_start()
+            && epoch > self.operation_floor
     }
 
     fn can_offer_fallback(&self) -> bool {
         !self.closed
+            && !self.socket.observes_only()
             && self.lease.is_none()
             && self.capture.is_none()
             && !self.attachment.has_output()
@@ -1630,6 +1654,16 @@ impl Peer {
             let message = peer.socket.read().await?;
             peer.accept_handshake_status(&message)?;
             if message["type"] == "reply" && message["request_id"] == 2 {
+                if shared
+                    && message["result"] == "not_ready"
+                    && message["reason"] == "media_not_ready"
+                {
+                    peer.socket
+                        .protected()
+                        .expect("shared protected socket")
+                        .observe_only();
+                    return Ok(peer);
+                }
                 return if message["result"] == "ok" {
                     Ok(peer)
                 } else {
@@ -1796,6 +1830,13 @@ impl Peer {
     }
 
     fn reap(&mut self, epochs: &Epochs) -> io::Result<()> {
+        if let Some(id) = self
+            .socket
+            .protected()
+            .and_then(ProtectedFramed::take_cancelled_restart)
+        {
+            self.attachment.cancel_queued_restart(id);
+        }
         self.retire_replaced_protected_write()?;
         if let Some(capture) = &self.capture {
             if capture.tagged.timed_out() {
@@ -1896,8 +1937,21 @@ impl Peer {
     fn apply_message(&mut self, handler: &PttHandler, message: &Value) -> io::Result<()> {
         if let Some(socket) = self.socket.protected() {
             if socket.accept_shared(message)? {
+                if message["type"] == "conversation_event"
+                    && message["event"]["type"] == "restarted"
+                {
+                    self.attachment
+                        .shared_conversation_restarted(self.sink.as_ref());
+                    self.operation_floor = handler.latest_direct_epoch();
+                    self.capture = None;
+                    self.lease = None;
+                    self.held_grant = None;
+                }
                 return Ok(());
             }
+        }
+        if self.socket.observes_only() {
+            return validate_server(message).map_err(io::Error::other);
         }
         let previous = self.attachment.operation().map(str::to_owned);
         let pending_at_output_abort =
@@ -2182,6 +2236,7 @@ async fn retired_owned_tx4_discards_preroll_and_releases_rejected_capture() {
     let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
     let input = DirectDesktopInput {
         protected: None,
+        shared_restart: None,
         endpoint: None,
         managed: None,
         owned_foreground: None,

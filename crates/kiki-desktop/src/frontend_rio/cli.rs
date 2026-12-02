@@ -17,7 +17,7 @@ use tokio::{
 const WAIT: Duration = Duration::from_secs(15);
 const IMPACT: &str = "Stopping Rio ends the conversation for everyone.";
 const PROMPT: &str = "Stop this Rio instance? [y/N] ";
-const PREVIEW_LIMIT: u64 = 512;
+const PREVIEW_LIMIT: u64 = 16 * 1024;
 
 #[derive(Deserialize)]
 pub(super) struct Ready {
@@ -241,15 +241,18 @@ fn changed_instance() -> io::Error {
 }
 
 async fn read_preview(output: &mut (impl AsyncBufReadExt + Unpin)) -> io::Result<String> {
-    let mut bytes = Vec::new();
+    let mut summary = String::new();
     let mut limit = output.take(PREVIEW_LIMIT);
-    limit.read_until(b']', &mut bytes).await?;
-    if limit.read_u8().await? != b' ' {
+    limit.read_line(&mut summary).await?;
+    limit.read_line(&mut summary).await?;
+    while limit.fill_buf().await?.first() == Some(&b' ') {
+        limit.read_line(&mut summary).await?;
+    }
+    let mut prompt = [0; PROMPT.len()];
+    limit.read_exact(&mut prompt).await?;
+    if prompt != PROMPT.as_bytes() {
         return Err(invalid_preview());
     }
-    bytes.push(b' ');
-    let preview = std::str::from_utf8(&bytes).map_err(|_| invalid_preview())?;
-    let summary = preview.strip_suffix(PROMPT).ok_or_else(invalid_preview)?;
     let (impact, roster) = summary.split_once('\n').ok_or_else(invalid_preview)?;
     if impact != IMPACT || !valid_roster(roster) {
         return Err(invalid_preview());
@@ -272,16 +275,35 @@ async fn ensure_waiting(output: &mut (impl AsyncBufReadExt + Unpin)) -> io::Resu
 }
 
 fn valid_roster(roster: &str) -> bool {
-    // The current standalone service emits either no client or exactly one
-    // server-generated unpaired label and decimal revision ID. Fail closed
-    // if CLI UI output changes, including when a paired roster is introduced.
     if roster == "Connected clients: none\n" {
         return true;
     }
-    roster
-        .strip_prefix("Connected clients:\n  Unpaired voice attachment (")
-        .and_then(|id| id.strip_suffix(")\n"))
-        .is_some_and(|id| id.parse::<u64>().is_ok_and(|n| n.to_string() == id))
+    let Some(rows) = roster.strip_prefix("Connected clients:\n") else {
+        return false;
+    };
+    let mut ids = std::collections::HashSet::new();
+    for row in rows.split_terminator('\n') {
+        let Some((label, id)) = row
+            .strip_prefix("  ")
+            .and_then(|row| row.strip_suffix(')'))
+            .and_then(|row| row.rsplit_once(" ("))
+        else {
+            return false;
+        };
+        if !(1..=128).contains(&label.chars().count())
+            || label
+                .chars()
+                .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+            || !id
+                .parse::<u64>()
+                .is_ok_and(|number| number.to_string() == id)
+            || !ids.insert(id)
+            || ids.len() > 16
+        {
+            return false;
+        }
+    }
+    !ids.is_empty()
 }
 
 fn invalid_preview() -> io::Error {

@@ -269,7 +269,10 @@ impl ForegroundSelection {
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 #[derive(Clone)]
 pub(crate) struct DirectInputs {
-    pub(crate) protected: Option<crate::protected_rio_transport::ProtectedRioConnector>,
+    pub(crate) protected: Option<(
+        crate::protected_rio_transport::ProtectedRioConnector,
+        crate::protected_rio_transport::ConversationRestart,
+    )>,
     pub(crate) foreground: ForegroundSelection,
     pub endpoint: Option<std::net::SocketAddr>,
     pub(crate) managed: Option<ManagedRioConnector>,
@@ -1078,9 +1081,10 @@ mod tests {
         use crate::{ProcessError, RuntimeError};
 
         let inputs = DirectInputs {
-            protected: Some(Arc::new(|_| {
-                panic!("process commands cannot dial protected Rio")
-            })),
+            protected: Some((
+                Arc::new(|_| panic!("process commands cannot dial protected Rio")),
+                crate::protected_rio_transport::ConversationRestart::default(),
+            )),
             foreground: ForegroundSelection::OnManagedAbsence,
             managed: None,
             endpoint: None,

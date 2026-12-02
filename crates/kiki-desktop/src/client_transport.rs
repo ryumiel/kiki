@@ -159,6 +159,7 @@ pub(crate) enum Command {
     ScopedRelease(Reply),
     Select(String, String, Reply),
     ConfirmationSetting(String, ConfirmationOperation, OwnedReply<bool>),
+    RestartConversation(String, String, Reply),
     #[cfg(target_os = "ios")]
     EnableAudio(String, Reply),
     #[cfg(all(test, target_os = "macos"))]
@@ -641,11 +642,18 @@ struct Pending {
     deadline: Instant,
     reply: Option<Reply>,
     confirmation_reply: Option<(OwnedReply<bool>, Option<bool>)>,
+    restart: Option<(String, String)>,
     requested_ready: Option<bool>,
     empty_release: bool,
     sent: bool,
     operation_id: Option<String>,
     utterance_id: Option<i32>,
+}
+
+impl Pending {
+    fn survives_operation_end(&self) -> bool {
+        self.restart.is_some() || confirmation_request(self.kind)
+    }
 }
 
 struct RetiredRequest {
@@ -1235,6 +1243,9 @@ impl Worker {
             }
             Command::ConfirmationSetting(epoch, operation, reply) => {
                 self.command_confirmation(&epoch, operation, reply)
+            }
+            Command::RestartConversation(epoch, conversation, reply) => {
+                self.restart_conversation(epoch, conversation, reply);
             }
             #[cfg(any(windows, target_os = "macos"))]
             Command::DetachSelected {
@@ -1882,6 +1893,7 @@ impl Worker {
                 deadline,
                 reply,
                 confirmation_reply: None,
+                restart: None,
                 requested_ready,
                 empty_release,
                 sent: false,
@@ -1949,6 +1961,17 @@ impl Worker {
                 break;
             }
             self.process_owned_cleanup();
+            if self
+                .writer
+                .front()
+                .and_then(|line| line.request_id)
+                .and_then(|id| self.pending.get(&id))
+                .and_then(|pending| pending.restart.as_ref())
+                .is_some_and(|(epoch, _)| !self.snapshot.owns_authorized_attachment(epoch))
+            {
+                self.disconnect("Rio connection changed before the restart was sent");
+                break;
+            }
             let (Some(socket), Some(line)) = (self.socket.as_mut(), self.writer.front_mut()) else {
                 break;
             };
@@ -2054,7 +2077,7 @@ impl Worker {
                 .shared_recovery
                 .as_ref()
                 .is_some_and(|recovery| recovery.ready)
-            && self.snapshot.owns_confirmation_attachment(epoch);
+            && self.snapshot.owns_authorized_attachment(epoch);
         if matches!(operation, ConfirmationOperation::Availability) {
             let _ = reply.send(Ok(available));
             return;
@@ -2114,6 +2137,79 @@ impl Worker {
         let _ = reply.send(result);
     }
 
+    fn restart_conversation(&mut self, epoch: String, conversation: String, reply: Reply) {
+        if !self
+            .shared_recovery
+            .as_ref()
+            .is_some_and(|state| state.ready && state.conversation == conversation)
+            || !self.snapshot.owns_authorized_attachment(&epoch)
+            || self
+                .pending
+                .values()
+                .any(|pending| pending.restart.is_some())
+            || reply.is_closed()
+        {
+            let _ = reply.send(Err(unavailable(
+                "The displayed Rio conversation cannot be restarted",
+            )));
+            return;
+        }
+        if let Ok(id) = self.issue(
+            "conversation_restart",
+            json!({"conversation_id": conversation}),
+            Some(reply),
+        ) {
+            self.pending.get_mut(&id).expect("issued request").restart =
+                Some((epoch, conversation));
+        }
+    }
+
+    fn restart_reply(&mut self, value: Value) {
+        let Some(id) = value["request_id"]
+            .as_i64()
+            .and_then(|id| i32::try_from(id).ok())
+        else {
+            return;
+        };
+        if !self
+            .pending
+            .get(&id)
+            .is_some_and(|pending| pending.restart.is_some())
+        {
+            return;
+        }
+        let Some(Pending {
+            reply: Some(reply),
+            restart: Some((epoch, previous)),
+            ..
+        }) = self.pending.remove(&id)
+        else {
+            return;
+        };
+        let acknowledged = value["seq"]
+            .as_str()
+            .and_then(|seq| seq.parse::<u64>().ok());
+        let ordered = self.shared_recovery.as_ref().is_some_and(|state| {
+            state.ready
+                && state.conversation != previous
+                && value["conversation_id"] == state.conversation
+                && acknowledged
+                    .zip(state.last)
+                    .is_some_and(|(ack, last)| ack <= last)
+        });
+        let result = if value["result"] == "ok"
+            && ordered
+            && self.snapshot.owns_authorized_attachment(&epoch)
+        {
+            Ok(self.snapshot.lock().clone())
+        } else {
+            Err(unavailable(
+                "Rio did not confirm the restart of the displayed conversation",
+            ))
+        };
+        let _ = reply.send(result);
+    }
+
     fn receive_shared(&mut self, value: &Value) -> bool {
         if !self.shared_stream || !self.v3.status_seen {
             return false;
@@ -2139,7 +2235,7 @@ impl Worker {
                 operation_active: false,
                 ready: false,
             });
-            self.clear_shared_display();
+            self.clear_shared_display(None);
             self.project_shared_operation(&value["state"]);
             return true;
         }
@@ -2176,7 +2272,7 @@ impl Worker {
         }
         recovery.last = Some(sequence);
         if restarted {
-            self.clear_shared_display();
+            self.clear_shared_display(Some(conversation));
             self.project_shared_operation(&event["state"]);
         } else if kind == "conversation_event" && event["type"] == "state" {
             self.project_shared_operation(&event["state"]);
@@ -2215,6 +2311,10 @@ impl Worker {
         update_snapshot(&self.snapshot, |snapshot| {
             snapshot.service_ready = true;
             snapshot.authorized = true;
+            snapshot.shared_conversation_id = self
+                .shared_recovery
+                .as_ref()
+                .map(|state| state.conversation.clone());
             snapshot.recovery = guidance.into();
         });
         if self.prepare_media_on_attach {
@@ -2245,10 +2345,11 @@ impl Worker {
         });
     }
 
-    fn clear_shared_display(&self) {
+    fn clear_shared_display(&self, conversation: Option<&str>) {
         update_snapshot(&self.snapshot, |snapshot| {
             snapshot.transcript.clear();
             snapshot.observed_actions.clear();
+            snapshot.shared_conversation_id = conversation.map(str::to_owned);
         });
     }
 
@@ -2344,6 +2445,7 @@ impl Worker {
             }
             "heartbeat" => {}
             "command_confirmation_default_reply" => self.confirmation_reply(value),
+            "conversation_restart_reply" => self.restart_reply(value),
             "conversation_snapshot"
             | "conversation_history"
             | "conversation_ready"
@@ -4167,7 +4269,7 @@ impl Worker {
                 || line
                     .request_id
                     .and_then(|id| self.pending.get(&id))
-                    .is_some_and(|pending| confirmation_request(pending.kind))
+                    .is_some_and(Pending::survives_operation_end)
         });
         self.media_bytes = self
             .writer
@@ -4182,7 +4284,7 @@ impl Worker {
             .map(|l| l.bytes.len() - l.sent)
             .sum();
         for (id, pending) in self.pending.drain().collect::<Vec<_>>() {
-            if pending.kind == "end" || confirmation_request(pending.kind) {
+            if pending.kind == "end" || pending.survives_operation_end() {
                 self.pending.insert(id, pending);
                 continue;
             }
@@ -4707,6 +4809,204 @@ mod managed_windows_tests {
                 assert_eq!(worker.snapshot.lock().transcript.len(), 128);
             }
         }
+    }
+
+    #[test]
+    fn shared_display_catchup_and_restart_do_not_replay_outcomes() {
+        const NEXT: &str = "123456789abcdef0123456789abcdef0";
+        let idle = json!({"operation_id": null, "activity": null});
+        let transcript = json!({
+            "type": "transcript", "operation_id": SHARED_OPERATION,
+            "speaker": "rio", "text": "Recovered reply", "final": true
+        });
+        let outcome = json!({
+            "type": "outcome", "record": {
+                "operation_id": SHARED_OPERATION, "trace_id": "trace", "intent_id": "intent",
+                "result": "unknown", "reason": "unknown"
+            }
+        });
+        let history = [
+            json!({"type": "conversation_history", "conversation_id": SHARED_CONVERSATION,
+                "seq": "1", "event": transcript}),
+            json!({"type": "conversation_history", "conversation_id": SHARED_CONVERSATION,
+                "seq": "2", "event": outcome}),
+        ];
+        let snapshot = json!({"type": "conversation_snapshot", "conversation_id": SHARED_CONVERSATION,
+            "seq": "2", "state": idle, "history_truncated": false});
+        let ready = json!({"type": "conversation_ready", "conversation_id": SHARED_CONVERSATION, "seq": "2"});
+        let mut worker = shared_settings_fixture(None);
+        assert!(worker.receive_shared(&snapshot));
+        assert!(worker.receive_shared(&history[0]));
+        worker.disconnect("fixture disconnected during catch-up");
+        shared_hello(&mut worker, None);
+        let writes = worker.writer.len();
+        assert!(worker.receive_shared(&snapshot));
+        for event in &history {
+            assert!(worker.receive_shared(event));
+            assert!(!worker.receive_shared(event));
+        }
+        assert!(worker.receive_shared(&ready));
+        {
+            let displayed = worker.snapshot.lock();
+            assert!(displayed.authorized);
+            assert_eq!(displayed.transcript.len(), 1);
+            assert_eq!(displayed.transcript[0].text, "Recovered reply");
+            assert_eq!(
+                displayed.observed_actions,
+                ["trace unknown intent: unknown"]
+            );
+        }
+        let restarted = json!({"type": "conversation_event", "conversation_id": NEXT,
+            "seq": "3", "event": {"type": "restarted", "state": idle}});
+        assert!(worker.receive_shared(&restarted));
+        assert!(!worker.receive_shared(&restarted));
+        assert!(!worker.receive_shared(&history[1]));
+        assert!(worker.snapshot.lock().transcript.is_empty());
+        assert!(worker.snapshot.lock().observed_actions.is_empty());
+        assert!(worker.snapshot.lock().authorized);
+        assert_eq!(worker.writer.len(), writes);
+        assert!(worker.pending.is_empty());
+        assert!(worker.media.is_none());
+    }
+
+    #[test]
+    fn shared_restart_is_bound_to_the_displayed_attachment_and_waits_for_the_ordered_event() {
+        const NEXT: &str = "123456789abcdef0123456789abcdef0";
+        let mut worker = shared_settings_fixture(None);
+        let _observation = crate::client_state::Observation::new(&worker.snapshot);
+        finish_active_shared_recovery(&mut worker);
+        assert!(worker.media.is_none());
+        let epoch = worker.snapshot.attachment_epoch();
+        let issue = |worker: &mut Worker, epoch: String, conversation: &str| {
+            let (reply, result) = oneshot::channel();
+            worker.command(Command::RestartConversation(
+                epoch,
+                conversation.into(),
+                reply,
+            ));
+            result
+        };
+        let writes = worker.writer.len();
+        assert!(
+            issue(&mut worker, "retired-epoch".into(), SHARED_CONVERSATION)
+                .blocking_recv()
+                .unwrap()
+                .is_err()
+        );
+        assert!(issue(&mut worker, epoch.clone(), NEXT)
+            .blocking_recv()
+            .unwrap()
+            .is_err());
+        assert_eq!(worker.writer.len(), writes);
+        let mut call = issue(&mut worker, epoch.clone(), SHARED_CONVERSATION);
+        let (&request_id, _) = worker
+            .pending
+            .iter()
+            .find(|(_, request)| request.restart.is_some())
+            .unwrap();
+        let queued: Value = serde_json::from_slice(&worker.writer.back().unwrap().bytes).unwrap();
+        assert_eq!(
+            queued,
+            json!({"type":"conversation_restart","request_id":request_id,
+            "conversation_id":SHARED_CONVERSATION})
+        );
+        assert!(issue(&mut worker, epoch.clone(), SHARED_CONVERSATION)
+            .blocking_recv()
+            .unwrap()
+            .is_err());
+        assert_eq!(worker.writer.len(), writes + 1);
+        assert!(matches!(
+            call.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        worker.receive(
+            json!({"type":"conversation_event","conversation_id":NEXT,"seq":"2",
+            "event":{"type":"restarted","state":{"operation_id":null,"activity":null}}}),
+        );
+        worker.receive(
+            json!({"type":"conversation_restart_reply","request_id":request_id,
+            "result":"ok","conversation_id":NEXT,"seq":"2"}),
+        );
+        assert_eq!(
+            call.blocking_recv()
+                .unwrap()
+                .unwrap()
+                .shared_conversation_id
+                .as_deref(),
+            Some(NEXT)
+        );
+        assert!(issue(&mut worker, epoch.clone(), SHARED_CONVERSATION)
+            .blocking_recv()
+            .unwrap()
+            .is_err());
+        let stale = issue(&mut worker, epoch, NEXT);
+        let (&request_id, _) = worker
+            .pending
+            .iter()
+            .find(|(_, request)| request.restart.is_some())
+            .unwrap();
+        worker.receive(
+            json!({"type":"conversation_restart_reply","request_id":request_id,
+            "result":"stale","conversation_id":NEXT,"seq":"2"}),
+        );
+        assert!(stale.blocking_recv().unwrap().is_err());
+        assert_eq!(worker.writer.len(), writes + 2);
+    }
+
+    #[test]
+    fn shared_active_restart_survives_the_server_voice_end_before_acknowledgement() {
+        const NEXT: &str = "123456789abcdef0123456789abcdef0";
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+        let _observation = crate::client_state::Observation::new(&worker.snapshot);
+        finish_active_shared_recovery(&mut worker);
+        let media_ready = issue_shared_readiness(&mut worker);
+        accept_shared_readiness(&mut worker, media_ready);
+        worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
+        assert_eq!(worker.operation.as_deref(), Some(SHARED_OPERATION));
+
+        let epoch = worker.snapshot.attachment_epoch();
+        let (reply, result) = oneshot::channel();
+        worker.command(Command::RestartConversation(
+            epoch.clone(),
+            SHARED_CONVERSATION.into(),
+            reply,
+        ));
+        let sent = worker.writer.pop_back().unwrap();
+        let request_id = sent.request_id.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&sent.bytes).unwrap()["type"],
+            "conversation_restart"
+        );
+        worker.pending.get_mut(&request_id).unwrap().sent = true;
+
+        worker.receive(shared_status(None, "operation_ended"));
+        assert!(worker.operation.is_none());
+        worker.receive(
+            json!({"type": "conversation_event", "conversation_id": NEXT, "seq": "2",
+            "event": {"type": "restarted", "state": {"operation_id": null, "activity": null}}}),
+        );
+        worker.receive(
+            json!({"type": "conversation_restart_reply", "conversation_id": NEXT,
+            "seq": "2", "request_id": request_id, "result": "ok"}),
+        );
+        assert_eq!(
+            result
+                .blocking_recv()
+                .unwrap()
+                .unwrap()
+                .shared_conversation_id
+                .as_deref(),
+            Some(NEXT)
+        );
+        assert!(worker.pending.is_empty());
+        assert!(worker.retired_requests.is_empty());
+        assert!(worker.snapshot.lock().authorized);
+        assert_eq!(worker.snapshot.attachment_epoch(), epoch);
+        assert!(!worker
+            .writer
+            .iter()
+            .any(|line| line.request_id == Some(request_id)));
     }
 
     #[test]
@@ -5369,6 +5669,7 @@ mod tests {
             device_names: Default::default(),
             transcript: vec![],
             observed_actions: vec![],
+            shared_conversation_id: None,
             recovery: String::new(),
             restart_required: false,
         }))
@@ -9367,6 +9668,7 @@ mod tests {
                     deadline: Instant::now() + Duration::from_secs(2),
                     reply: None,
                     confirmation_reply: None,
+                    restart: None,
                     requested_ready: None,
                     empty_release,
                     sent: false,
@@ -10407,6 +10709,7 @@ mod tests {
                 deadline: Instant::now() - TICK,
                 reply: Some(reply),
                 confirmation_reply: None,
+                restart: None,
                 requested_ready: None,
                 empty_release: false,
                 sent: false,

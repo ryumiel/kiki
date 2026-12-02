@@ -50,7 +50,7 @@ func TestMalformedStatusCannotAuthorizeReuseOrStop(t *testing.T) {
 		{`"ready"`, `"stopping"`},
 		{`"id":"1"`, `"ID":"1"`},
 		{`"id":"1"`, `"id":"1","id":"2"`},
-		{`"label":"Unpaired"}`, `"label":"Unpaired"},{"id":"2","label":"Second"}`},
+		{`"label":"Unpaired"}`, `"label":"Unpaired"},{"id":"1","label":"Second"}`},
 	} {
 		input := strings.Replace(valid, change[0], change[1], 1)
 		if _, err := readStatus(bufio.NewReaderSize(strings.NewReader(input), maxFrame)); err == nil {
@@ -144,7 +144,7 @@ func TestShutdownFenceStopsNewHello(t *testing.T) {
 	if !s.acceptStop(nil, preview, time.Now().Add(time.Second), req) || ctx.Err() == nil {
 		t.Fatal("valid preview did not fence service shutdown")
 	}
-	if err := s.join(func() error { t.Error("sent hello after Stop"); return nil }); !errors.Is(err, errNotReady) {
+	if _, err := s.join(nil, func() error { t.Error("sent hello after Stop"); return nil }); !errors.Is(err, errNotReady) {
 		t.Fatalf("unexpected hello result after Stop: %v", err)
 	}
 	if got := s.snapshot(); got.State != "stopping" || got.Address != "" || got.Clients != nil {
