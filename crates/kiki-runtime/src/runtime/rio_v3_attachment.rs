@@ -639,6 +639,26 @@ impl Attachment {
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn reserve_capability_request(&mut self) -> Option<u32> {
+        (self.next_request <= i32::MAX as u32).then(|| self.request())
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn queue_capability_result(&mut self, result: Value) -> bool {
+        if self
+            .outgoing
+            .iter()
+            .filter(|message| message["type"] == "capability_result")
+            .count()
+            >= 16
+        {
+            return false;
+        }
+        self.outgoing.push(result);
+        true
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn cancel_queued_restart(&mut self, id: u32) {
         self.outgoing.retain(|message| {
             message["type"] != "conversation_restart" || message["request_id"] != id

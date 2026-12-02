@@ -1,0 +1,217 @@
+//! Installation-owned clock publication on one protected Rio attachment.
+
+use serde_json::{json, Value};
+
+pub const FEATURE: &str = "device-capabilities/1";
+const CLOCK: &str = "read_device_clock";
+
+#[derive(Default)]
+pub struct DeviceCapabilities {
+    negotiated: bool,
+    pending: Option<u32>,
+    publication: Option<Publication>,
+    last_call: u64,
+}
+
+struct Publication {
+    provider: String,
+    revision: String,
+    visible_in: Option<String>,
+}
+
+pub fn clock_publication() -> Value {
+    json!({"capabilities": [{
+        "id": CLOCK,
+        "readOnly": true,
+        "tool": {
+            "type": "function",
+            "name": CLOCK,
+            "description": "Read this installation's local wall clock.",
+            "parameters": {
+                "type": "object", "properties": {}, "required": [], "additionalProperties": false
+            }
+        }
+    }]})
+}
+
+impl DeviceCapabilities {
+    pub fn negotiate(&mut self, offered: bool, hello_reply: &Value) {
+        self.negotiated = offered
+            && hello_reply["optional_features"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|feature| feature == FEATURE));
+    }
+
+    pub fn negotiated(&self) -> bool {
+        self.negotiated
+    }
+
+    pub fn expect_publication(&mut self, request: u32) {
+        self.pending = Some(request);
+    }
+
+    pub fn expects_publication_reply(&self, frame: &Value) -> bool {
+        self.pending.is_some_and(|id| frame["request_id"] == id)
+    }
+
+    pub fn is_frame(kind: &str) -> bool {
+        matches!(
+            kind,
+            "capability_publish_reply" | "capability_availability" | "capability_invoke"
+        )
+    }
+
+    /// Consumes a schema-validated frame from this attachment only.
+    /// `conversation` comes from the existing ordered shared cursor.
+    pub fn receive(
+        &mut self,
+        frame: &Value,
+        conversation: Option<&str>,
+        read_clock: impl FnOnce() -> String,
+    ) -> Option<Value> {
+        if !self.negotiated {
+            return None;
+        }
+        match frame["type"].as_str() {
+            Some("capability_publish_reply") if self.expects_publication_reply(frame) => {
+                self.pending = None;
+                self.publication = None;
+                if frame["result"] == "ok" {
+                    if let Some((provider, revision)) = frame["provider_id"]
+                        .as_str()
+                        .zip(frame["publication_id"].as_str())
+                    {
+                        self.publication = Some(Publication {
+                            provider: provider.to_owned(),
+                            revision: revision.to_owned(),
+                            visible_in: None,
+                        });
+                    }
+                }
+                None
+            }
+            Some("capability_availability")
+                if conversation.is_some() && frame["conversation_id"].as_str() == conversation =>
+            {
+                if let Some(publication) = &mut self.publication {
+                    let visible = frame["providers"].as_array().is_some_and(|providers| {
+                        providers.iter().any(|provider| {
+                            provider["provider_id"] == publication.provider
+                                && provider["capabilities"].as_array().is_some_and(|items| {
+                                    items
+                                        .iter()
+                                        .any(|item| item["id"] == CLOCK && item["readOnly"] == true)
+                                })
+                        })
+                    });
+                    publication.visible_in = conversation.filter(|_| visible).map(str::to_owned);
+                }
+                None
+            }
+            Some("capability_invoke") => self.execute(frame, conversation?, read_clock),
+            _ => None,
+        }
+    }
+
+    fn execute(
+        &mut self,
+        frame: &Value,
+        conversation: &str,
+        read_clock: impl FnOnce() -> String,
+    ) -> Option<Value> {
+        let publication = self.publication.as_ref()?;
+        let call = frame["call_id"].as_str()?.parse::<u64>().ok()?;
+        if publication.visible_in.as_deref() != Some(conversation)
+            || frame["conversation_id"] != conversation
+            || frame["provider_id"] != publication.provider
+            || frame["publication_id"] != publication.revision
+            || call <= self.last_call
+        {
+            return None;
+        }
+        self.last_call = call;
+        let mut result = json!({
+            "type": "capability_result",
+            "conversation_id": conversation,
+            "call_id": frame["call_id"],
+            "provider_id": publication.provider,
+            "publication_id": publication.revision,
+            "result": "rejected"
+        });
+        if frame["capability_id"] == CLOCK
+            && frame["read_only"] == true
+            && frame["arguments"]
+                .as_object()
+                .is_some_and(|args| args.is_empty())
+        {
+            result["result"] = json!("executed");
+            result["output"] = json!({"local_time": read_clock()});
+        }
+        Some(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clock_requires_current_attachment_publication_and_consumes_each_call_once() {
+        let hello = json!({"optional_features": [FEATURE]});
+        let mut peer = DeviceCapabilities::default();
+        peer.negotiate(false, &hello);
+        assert!(!peer.negotiated());
+        peer.negotiate(true, &hello);
+        peer.expect_publication(3);
+        let mut reply = json!({
+            "type": "capability_publish_reply", "request_id": 2, "result": "ok",
+            "provider_id": "a", "publication_id": "p"
+        });
+        let never = || panic!("invalid call sampled the clock");
+        peer.receive(&reply, Some("c"), never);
+        assert!(!peer.expects_publication_reply(&reply));
+        reply["request_id"] = json!(3);
+        peer.receive(&reply, Some("c"), never);
+        let mut call = json!({
+            "type": "capability_invoke", "conversation_id": "c", "provider_id": "a",
+            "publication_id": "p", "call_id": "1", "capability_id": CLOCK,
+            "arguments": {}, "read_only": true
+        });
+        assert!(peer.receive(&call, Some("c"), never).is_none());
+        let availability = json!({
+            "type": "capability_availability", "conversation_id": "c",
+            "providers": [{"provider_id": "a", "capabilities": [{"id": CLOCK, "readOnly": true}]}]
+        });
+        peer.receive(&availability, None, never);
+        assert!(peer.receive(&call, Some("c"), never).is_none());
+        peer.receive(&availability, Some("c"), never);
+        call["publication_id"] = json!("old");
+        assert!(peer.receive(&call, Some("c"), never).is_none());
+        call["publication_id"] = json!("p");
+        assert!(peer.receive(&call, Some("other"), never).is_none());
+        let result = peer
+            .receive(&call, Some("c"), || "2026-12-02T14:12:08+09:00".into())
+            .unwrap();
+        assert_eq!(result["call_id"], "1");
+        assert_eq!(result["publication_id"], "p");
+        assert_eq!(result["output"]["local_time"], "2026-12-02T14:12:08+09:00");
+        assert!(peer.receive(&call, Some("c"), never).is_none());
+        call["call_id"] = json!("2");
+        call["read_only"] = json!(false);
+        assert_eq!(
+            peer.receive(&call, Some("c"), never).unwrap()["result"],
+            "rejected"
+        );
+        call["call_id"] = json!("3");
+        call["conversation_id"] = json!("new");
+        assert!(peer.receive(&call, Some("new"), never).is_none());
+        let mut empty = availability;
+        empty["providers"] = json!([]);
+        peer.receive(&empty, Some("c"), never);
+        call["conversation_id"] = json!("c");
+        assert!(peer.receive(&call, Some("c"), never).is_none());
+        let mut successor = DeviceCapabilities::default();
+        successor.negotiate(true, &hello);
+        assert!(successor.receive(&call, Some("c"), never).is_none());
+    }
+}

@@ -96,6 +96,8 @@ type realtimeCreate struct {
 	readFollowup bool
 	sequence     uint8
 	endTool      bool
+	clockTool    bool
+	clockResult  bool
 }
 
 func (c realtimeCreate) eventID() string {
@@ -164,6 +166,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	}
 	m := object{"event_id": inputEventID(a.providerActionID)}
 	create := realtimeCreate{dcs: a.dcs, token: a.turn, dcsFirst: a.dcs != nil && a.tool == nil, followup: a.tool != nil}
+	if a.clockResult != nil {
+		create.clockResult = true
+		create.sequence = 2
+	}
 	ownedReadResult := create.followup && a.dcs != nil && a.dcs.attachment != nil && a.tool.readOnly()
 	if ownedReadResult {
 		create.sequence = a.dcsResultSequence
@@ -188,10 +194,23 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		id := strconv.FormatUint(a.turn, 10)
 		metadata := object{"turn": id}
 		response := object{"metadata": metadata}
-		if p.generalEndTool && a.dcs == nil {
-			create.endTool = true
-			response["tools"] = []object{endConversationTool}
-			response["tool_choice"] = "auto"
+		if a.dcs == nil && a.clockResult == nil {
+			var tools []object
+			if p.generalEndTool {
+				create.endTool = true
+				tools = append(tools, endConversationTool)
+			}
+			if a.clockTool != nil {
+				create.clockTool = true
+				tools = append(tools, a.clockTool)
+			}
+			if len(tools) != 0 {
+				response["tools"], response["tool_choice"] = tools, "auto"
+			}
+		}
+		if create.clockResult {
+			metadata["device_clock_result"] = "true"
+			response["tool_choice"] = "none"
 		}
 		if a.instructions != "" {
 			response["instructions"] = a.instructions
@@ -315,6 +334,11 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	}
 	if started, err := a.dispatch.claimBefore(a.cutoff); !started {
 		return err
+	}
+	if a.clockResult != nil {
+		if err := p.writeDeviceClockReply(ctx, a.clockResult); err != nil {
+			return err
+		}
 	}
 	switch a.kind {
 	case providerCreate:
@@ -821,6 +845,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	var isFollowup bool
 	var activeSequence uint8
 	var endAssistantItems map[string]struct{}
+	var clockTerminalAccepted bool
 	var settlement realtimeDCSSettlement
 	seenCalls := make(map[string]struct{})
 	seenResponses := make(map[string]struct{})
@@ -942,13 +967,15 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					settlement.response = id
 				}
 			} else {
-				wantsFollowup := create.followup
+				wantsFollowup := create.followup || create.clockResult
 				if dcs && settlement.terminal || expected < token || (expected == token && (!wantsFollowup || isFollowup && create.sequence <= activeSequence)) {
 					continue
 				}
 				var metadata map[string]string
 				if json.Unmarshal(h.Response.Metadata, &metadata) != nil || metadata["turn"] != strconv.FormatUint(expected, 10) ||
-					(metadata["dcs_tool_result"] == "true") != wantsFollowup || !create.matchesReadSequence(metadata) {
+					(metadata["dcs_tool_result"] == "true") != create.followup ||
+					(metadata["device_clock_result"] == "true") != create.clockResult ||
+					(!create.clockResult && !create.matchesReadSequence(metadata)) {
 					continue
 				}
 				_, reused := seenResponses[id]
@@ -963,7 +990,8 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				}
 			}
 			token, response = expected, id
-			if create.endTool {
+			clockTerminalAccepted = false
+			if create.endTool || create.clockTool {
 				endAssistantItems = make(map[string]struct{})
 			}
 			fact = providerFact{kind: factCreated, token: token, response: response}
@@ -1060,12 +1088,18 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				}
 				break
 			}
-			if create.endTool && h.Type == "response.done" && decodeEndConversationTerminal(raw, &fact) {
+			if h.Type == "response.done" && clockTerminalAccepted {
+				continue
+			}
+			if h.Type == "response.done" &&
+				((create.endTool && decodeEndConversationTerminal(raw, &fact)) ||
+					(create.clockTool && decodeDeviceClockTerminal(raw, &fact))) {
 				// A function cannot reclaim an ID already observed as assistant media.
 				if _, reused := endAssistantItems[fact.item]; reused ||
 					(fact.item != "" && len(endAssistantItems) == maxRealtimeResponses) {
 					continue
 				}
+				clockTerminalAccepted = fact.kind == factDeviceClock
 				break
 			}
 			lateAudio := dcs && settlement.terminal
@@ -1162,7 +1196,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 		default:
 			continue
 		}
-		if create.endTool && len(endAssistantItems) < maxRealtimeResponses {
+		if (create.endTool || create.clockTool) && len(endAssistantItems) < maxRealtimeResponses {
 			switch fact.kind {
 			case factAssistantItem:
 				endAssistantItems[fact.item] = struct{}{}

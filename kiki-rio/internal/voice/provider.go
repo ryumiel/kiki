@@ -32,6 +32,7 @@ type providerFact struct {
 	edit       historyEdit
 	afterWrite bool
 	tool       *dcsToolCall
+	clockCall  string
 
 	terminalIDs []string
 }
@@ -61,6 +62,7 @@ const (
 	factDCSObservationWithdrawn
 	factScopedMediaInvalid
 	factEndConversation
+	factDeviceClock
 )
 
 type voiceProvider interface {
@@ -101,6 +103,8 @@ type providerAction struct {
 	tool              *dcsToolCall
 	toolResult        object
 	dcsResultSequence uint8
+	clockTool         object
+	clockResult       *deviceClockReply
 }
 
 type historyEdit struct {

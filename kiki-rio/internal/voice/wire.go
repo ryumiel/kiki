@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -158,12 +159,13 @@ func route(v any) bool {
 }
 
 type command struct {
-	kind string
-	data object
-	pcm  []byte
+	kind                  string
+	data                  object
+	pcm                   []byte
+	invalidCapabilityBody bool
 }
 
-func uniqueVoiceFields(line []byte) bool {
+func uniqueVoiceFields(line []byte, only ...string) bool {
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
 		return false
@@ -175,10 +177,12 @@ func uniqueVoiceFields(line []byte) bool {
 		if err != nil || !ok {
 			return false
 		}
-		if _, duplicate := seen[key]; duplicate {
-			return false
+		if len(only) == 0 || slices.Contains(only, key) {
+			if _, duplicate := seen[key]; duplicate {
+				return false
+			}
+			seen[key] = struct{}{}
 		}
-		seen[key] = struct{}{}
 		var value json.RawMessage
 		if decoder.Decode(&value) != nil {
 			return false
@@ -194,11 +198,17 @@ func decode(line []byte) (command, error) {
 
 func decodeShared(line []byte, shared bool) (command, error) {
 	var m object
-	if !utf8.Valid(line) || json.Unmarshal(line, &m) != nil {
+	if !utf8.Valid(line) {
 		return command{}, errWire
+	}
+	if json.Unmarshal(line, &m) != nil {
+		return decodeCapabilityPublication(line, shared)
 	}
 	kind, _ := m["type"].(string)
 	if ((shared && kind == "hello") || kind == confirmationGet || kind == confirmationSet) && !uniqueVoiceFields(line) {
+		return command{}, errWire
+	}
+	if kind == capabilityResult && !uniqueCapabilityFields(line) {
 		return command{}, errWire
 	}
 	c := command{kind: kind, data: m}
@@ -219,6 +229,19 @@ func decodeShared(line []byte, shared bool) (command, error) {
 	case confirmationSet:
 		required = "request_id value"
 		_, valid = m["value"].(bool)
+	case capabilityPublish:
+		return decodeCapabilityPublication(line, shared)
+	case capabilityResult:
+		required = "conversation_id call_id provider_id publication_id result"
+		if m["result"] == "executed" {
+			required += " output"
+			output, ok := m["output"].(object)
+			valid = ok && output != nil
+		} else {
+			valid = m["result"] == "rejected"
+		}
+		valid = valid && shared && operation(m["conversation_id"]) && operation(m["provider_id"]) &&
+			operation(m["publication_id"]) && validCapabilityCallID(m["call_id"])
 	case "conversation_restart":
 		required = "request_id conversation_id"
 		valid = operation(m["conversation_id"])
@@ -278,6 +301,57 @@ func decodeShared(line []byte, shared bool) (command, error) {
 		return command{}, errWire
 	}
 	return c, nil
+}
+
+// A uniquely addressed publication can reject an invalid body without
+// detaching its provider. Validate the address before converting the body.
+func decodeCapabilityPublication(line []byte, shared bool) (command, error) {
+	var envelope map[string]json.RawMessage
+	var kind string
+	if !shared || json.Unmarshal(line, &envelope) != nil ||
+		json.Unmarshal(envelope["type"], &kind) != nil || kind != capabilityPublish ||
+		!uniqueVoiceFields(line, "type", "request_id") {
+		return command{}, errWire
+	}
+	requestID, ok := publicationRequestID(envelope["request_id"])
+	if !ok {
+		return command{}, errWire
+	}
+	c := command{kind: kind, data: object{"request_id": requestID}}
+	var items []any
+	c.invalidCapabilityBody = len(envelope) != 3 || !uniqueCapabilityFields(line) ||
+		json.Unmarshal(envelope["capabilities"], &items) != nil || items == nil
+	if !c.invalidCapabilityBody {
+		c.data["capabilities"] = items
+	}
+	return c, nil
+}
+
+// Normalize an already syntax-checked JSON number without rounding a
+// fractional request ID to a neighboring integer.
+func publicationRequestID(raw json.RawMessage) (uint64, bool) {
+	number := string(raw)
+	if number == "" || number[0] < '0' || number[0] > '9' {
+		return 0, false
+	}
+	var exponent int64
+	if index := strings.IndexAny(number, "eE"); index >= 0 {
+		var err error
+		exponent, err = strconv.ParseInt(number[index+1:], 10, 32)
+		if err != nil {
+			return 0, false
+		}
+		number = number[:index]
+	}
+	whole, fraction, _ := strings.Cut(number, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	significant := strings.TrimRight(digits, "0")
+	scale := exponent - int64(len(fraction)) + int64(len(digits)-len(significant))
+	if significant == "" || scale < 0 || int64(len(significant))+scale > 10 {
+		return 0, false
+	}
+	id, err := strconv.ParseUint(significant+strings.Repeat("0", int(scale)), 10, 31)
+	return id, err == nil && id != 0
 }
 
 func encode(w io.Writer, m object) error {

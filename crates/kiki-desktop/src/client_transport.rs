@@ -8,6 +8,7 @@ use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::native_client::{self, Decoder, Direction};
 use crate::native_media::{DeviceMedia, FinalAudio};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
 use kiki_desktop_contracts::shared_conversation::{Cursor, FrameKind};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -737,6 +738,7 @@ struct Worker {
     shared_stream: bool,
     shared_media_admitted: bool,
     confirmation_available: bool,
+    device_capabilities: DeviceCapabilities,
     shared_cursor: Cursor,
     shared_operation_active: bool,
     mode: Option<ConversationMode>,
@@ -846,6 +848,7 @@ impl Worker {
             shared_stream: false,
             shared_media_admitted: false,
             confirmation_available: false,
+            device_capabilities: DeviceCapabilities::default(),
             shared_cursor: Cursor::default(),
             shared_operation_active: false,
             mode: None,
@@ -1168,7 +1171,10 @@ impl Worker {
         };
         let mut fields = json!({"version":version});
         if self.shared_stream {
-            fields["optional_features"] = json!([native_client::CONFIRMATION_FEATURE]);
+            fields["optional_features"] = json!([
+                native_client::CONFIRMATION_FEATURE,
+                device_capabilities::FEATURE
+            ]);
         }
         if self.issue("hello", fields, None).is_err() {
             self.disconnect("cannot send hello");
@@ -2282,11 +2288,48 @@ impl Worker {
             snapshot.shared_conversation_id = Some(conversation.to_owned());
             snapshot.recovery = guidance.into();
         });
+        if self.device_capabilities.negotiated() {
+            let Ok(id) = self.issue(
+                "capability_publish",
+                device_capabilities::clock_publication(),
+                None,
+            ) else {
+                self.disconnect("Could not publish the Rio device clock");
+                return;
+            };
+            self.device_capabilities.expect_publication(id as u32);
+        }
         if self.prepare_media_on_attach {
             self.prepare_media(
                 #[cfg(target_os = "ios")]
                 None,
             );
+        }
+    }
+
+    fn receive_device_capability(&mut self, frame: &Value) {
+        if !self.device_capabilities.negotiated() {
+            self.disconnect("Rio sent an unnegotiated device capability frame");
+            return;
+        }
+        if frame["type"] == "capability_publish_reply"
+            && self.device_capabilities.expects_publication_reply(frame)
+        {
+            if let Some(id) = frame["request_id"]
+                .as_i64()
+                .and_then(|id| i32::try_from(id).ok())
+            {
+                self.pending.remove(&id);
+                self.retired_requests.remove(&id);
+            }
+        }
+        let conversation = self.shared_cursor.ready().map(|(id, _)| id);
+        if let Some(result) = self.device_capabilities.receive(frame, conversation, || {
+            chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        }) {
+            if self.queue(result, false).is_err() {
+                self.disconnect("Could not send the Rio device capability result");
+            }
         }
     }
 
@@ -2408,6 +2451,7 @@ impl Worker {
             }
             "heartbeat" => {}
             "command_confirmation_default_reply" => self.confirmation_reply(value),
+            kind if DeviceCapabilities::is_frame(kind) => self.receive_device_capability(&value),
             "conversation_restart_reply" => self.restart_reply(value),
             "conversation_snapshot"
             | "conversation_history"
@@ -2711,6 +2755,8 @@ impl Worker {
             }
             self.mode = mode;
             self.hello = true;
+            self.device_capabilities
+                .negotiate(self.shared_stream, &value);
             self.confirmation_available = self.shared_stream
                 && value["optional_features"]
                     .as_array()
@@ -4368,6 +4414,7 @@ impl Worker {
         self.shared_stream = false;
         self.shared_media_admitted = false;
         self.confirmation_available = false;
+        self.device_capabilities = DeviceCapabilities::default();
         self.shared_cursor = Cursor::default();
         self.shared_operation_active = false;
         self.mode = None;
@@ -4726,6 +4773,73 @@ mod managed_windows_tests {
             status["next_utterance_id"] = json!(7);
         }
         status
+    }
+
+    #[test]
+    fn shared_device_clock_publishes_after_ready_and_reads_local_clock_once() {
+        const PROVIDER: &str = "22222222222222222222222222222222";
+        const REVISION: &str = "33333333333333333333333333333333";
+        let mut worker = shared_settings_fixture(None);
+        worker.device_capabilities.negotiate(
+            true,
+            &json!({
+                "optional_features": [device_capabilities::FEATURE]
+            }),
+        );
+        let frames = |worker: &Worker, kind: &str| -> Vec<Value> {
+            worker
+                .writer
+                .iter()
+                .filter_map(|line| {
+                    serde_json::from_slice::<Value>(&line.bytes)
+                        .ok()
+                        .filter(|frame| frame["type"] == kind)
+                })
+                .collect()
+        };
+        worker.receive(json!({
+            "type": "conversation_snapshot", "conversation_id": SHARED_CONVERSATION, "seq": "0",
+            "state": {"operation_id": null, "activity": null}, "history_truncated": false
+        }));
+        assert!(frames(&worker, "capability_publish").is_empty());
+        worker.receive(json!({
+            "type": "conversation_ready", "conversation_id": SHARED_CONVERSATION, "seq": "0"
+        }));
+        let publication = frames(&worker, "capability_publish");
+        assert_eq!(publication.len(), 1);
+        assert_eq!(publication[0]["capabilities"][0]["id"], "read_device_clock");
+        worker.receive(json!({
+            "type": "capability_publish_reply", "request_id": publication[0]["request_id"],
+            "result": "ok", "provider_id": PROVIDER, "publication_id": REVISION
+        }));
+        worker.receive(json!({
+            "type": "capability_availability", "conversation_id": SHARED_CONVERSATION,
+            "providers": [{"provider_id": PROVIDER, "capabilities": publication[0]["capabilities"]}]
+        }));
+        let invoke = json!({
+            "type": "capability_invoke", "conversation_id": SHARED_CONVERSATION,
+            "provider_id": PROVIDER, "publication_id": REVISION, "capability_id": "read_device_clock",
+            "read_only": true, "arguments": {}, "call_id": "3"
+        });
+        let lower = chrono::Utc::now().timestamp_millis();
+        worker.receive(invoke.clone());
+        worker.receive(invoke);
+        let upper = chrono::Utc::now().timestamp_millis();
+        let results = frames(&worker, "capability_result");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0]["call_id"], "3");
+        assert_eq!(results[0]["provider_id"], PROVIDER);
+        assert_eq!(results[0]["publication_id"], REVISION);
+        let clock = chrono::DateTime::parse_from_rfc3339(
+            results[0]["output"]["local_time"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert!((lower..=upper).contains(&clock.timestamp_millis()));
+        worker.receive(json!({
+            "type": "conversation_event", "conversation_id": SHARED_CONVERSATION, "seq": "1",
+            "event": {"type": "state", "state": {"operation_id": null, "activity": null}}
+        }));
+        assert_eq!(worker.shared_cursor.ready(), Some((SHARED_CONVERSATION, 1)));
     }
 
     #[test]

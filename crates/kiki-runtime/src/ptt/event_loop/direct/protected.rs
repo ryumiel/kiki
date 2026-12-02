@@ -7,6 +7,7 @@ use std::{
     task::{Context, Poll},
 };
 
+use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
 use kiki_desktop_contracts::shared_conversation::{Cursor, FrameKind};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncRead, BufReader, ReadBuf};
@@ -18,8 +19,7 @@ use crate::protected_rio_transport::{
 };
 use crate::runtime::rio_v3_attachment::Framed;
 
-/// Shared hello permits unknown feature IDs. Integration advertises no
-/// switches, so every valid response has an empty usable intersection.
+/// Validate the feature offer before passing the remaining hello to v3.
 pub(super) fn strip_shared_hello_features(reply: &mut Value) -> io::Result<()> {
     let Some(offer) = reply
         .as_object_mut()
@@ -166,6 +166,7 @@ pub(super) struct ProtectedFramed {
     reader: BufReader<PlainReader>,
     incoming: Vec<u8>,
     shared: Option<SharedCatchup>,
+    device_capabilities: DeviceCapabilities,
     observes_only: bool,
     connection: Arc<()>,
     restart_control: Option<ConversationRestart>,
@@ -180,6 +181,7 @@ impl ProtectedFramed {
             reader: BufReader::new(PlainReader(stream)),
             incoming: Vec::new(),
             shared,
+            device_capabilities: DeviceCapabilities::default(),
             observes_only: false,
             connection: Arc::new(()),
             restart_control: None,
@@ -243,6 +245,46 @@ impl ProtectedFramed {
 
     pub(super) fn shared(&self) -> bool {
         self.shared.is_some()
+    }
+
+    pub(super) fn negotiate_capabilities(&mut self, reply: &Value) {
+        self.device_capabilities.negotiate(self.shared(), reply);
+    }
+
+    pub(super) fn has_device_capabilities(&self) -> bool {
+        self.device_capabilities.negotiated()
+    }
+
+    pub(super) fn publish_device_clock(&mut self, request: u32) -> Value {
+        self.device_capabilities.expect_publication(request);
+        let mut message = device_capabilities::clock_publication();
+        message["type"] = serde_json::json!("capability_publish");
+        message["request_id"] = serde_json::json!(request);
+        message
+    }
+
+    pub(super) fn receive_device_capability(
+        &mut self,
+        message: &Value,
+    ) -> io::Result<Option<Value>> {
+        if !self.device_capabilities.negotiated() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unnegotiated Rio capability frame",
+            ));
+        }
+        self.reader
+            .get_ref()
+            .0
+            .validate_shared_server_frame(message)?;
+        let conversation = self
+            .shared
+            .as_ref()
+            .and_then(|shared| shared.cursor.ready())
+            .map(|(id, _)| id);
+        Ok(self.device_capabilities.receive(message, conversation, || {
+            chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        }))
     }
 
     pub(super) fn waiting_for_catchup(&self) -> bool {
@@ -414,6 +456,55 @@ mod tests {
             unreachable!("test applies direct writer admission")
         }
         fn abort(&mut self) {}
+    }
+
+    #[test]
+    fn shared_device_clock_keeps_capability_frames_out_of_the_conversation_cursor() {
+        const CONVERSATION: &str = "0123456789abcdef0123456789abcdef";
+        const PROVIDER: &str = "22222222222222222222222222222222";
+        const REVISION: &str = "33333333333333333333333333333333";
+        let mut peer = ProtectedFramed::new(Box::new(EnvelopeFixture));
+        peer.negotiate_capabilities(&json!({"optional_features": [device_capabilities::FEATURE]}));
+        peer.accept_shared(&json!({"type": "status"})).unwrap();
+        for kind in ["conversation_snapshot", "conversation_ready"] {
+            assert!(peer
+                .accept_shared(&json!({
+                    "type": kind, "conversation_id": CONVERSATION, "seq": "0"
+                }))
+                .unwrap());
+        }
+        let publication = peer.publish_device_clock(3);
+        peer.receive_device_capability(&json!({
+            "type": "capability_publish_reply", "request_id": 3, "result": "ok",
+            "provider_id": PROVIDER, "publication_id": REVISION
+        }))
+        .unwrap();
+        peer.receive_device_capability(&json!({
+            "type": "capability_availability", "conversation_id": CONVERSATION,
+            "providers": [{"provider_id": PROVIDER, "capabilities": publication["capabilities"]}]
+        }))
+        .unwrap();
+        let invoke = json!({
+            "type": "capability_invoke", "conversation_id": CONVERSATION,
+            "provider_id": PROVIDER, "publication_id": REVISION, "capability_id": "read_device_clock",
+            "read_only": true, "arguments": {}, "call_id": "7"
+        });
+        let lower = chrono::Utc::now().timestamp_millis();
+        let result = peer.receive_device_capability(&invoke).unwrap().unwrap();
+        let upper = chrono::Utc::now().timestamp_millis();
+        assert_eq!(result["call_id"], "7");
+        assert_eq!(result["provider_id"], PROVIDER);
+        assert!(peer.receive_device_capability(&invoke).unwrap().is_none());
+        let clock =
+            chrono::DateTime::parse_from_rfc3339(result["output"]["local_time"].as_str().unwrap())
+                .unwrap();
+        assert!((lower..=upper).contains(&clock.timestamp_millis()));
+        assert!(peer
+            .accept_shared(&json!({
+                "type": "conversation_event", "conversation_id": CONVERSATION, "seq": "1",
+                "event": {"type": "state"}
+            }))
+            .unwrap());
     }
 
     #[tokio::test]

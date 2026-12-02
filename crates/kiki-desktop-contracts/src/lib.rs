@@ -4,6 +4,7 @@ pub mod audio_status;
 pub mod bootstrap;
 pub mod client;
 pub mod configuration;
+pub mod device_capabilities;
 pub mod error;
 pub mod events;
 pub mod presentation;
