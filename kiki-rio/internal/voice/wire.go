@@ -197,8 +197,11 @@ func decode(line []byte) (command, error) {
 
 func decodeShared(line []byte, shared bool) (command, error) {
 	var m object
-	if !utf8.Valid(line) || json.Unmarshal(line, &m) != nil {
+	if !utf8.Valid(line) {
 		return command{}, errWire
+	}
+	if json.Unmarshal(line, &m) != nil {
+		return rejectMalformedPublication(line, shared)
 	}
 	kind, _ := m["type"].(string)
 	if ((shared && kind == "hello") || kind == confirmationGet || kind == confirmationSet) && !uniqueVoiceFields(line) {
@@ -305,6 +308,21 @@ func decodeShared(line []byte, shared bool) (command, error) {
 		return command{}, errWire
 	}
 	return c, nil
+}
+
+// A syntactically valid body can fail conversion to object (for example,
+// a number outside float64). Validate the routing fields independently.
+func rejectMalformedPublication(line []byte, shared bool) (command, error) {
+	var envelope map[string]json.RawMessage
+	var kind string
+	var requestID float64
+	if !shared || json.Unmarshal(line, &envelope) != nil ||
+		json.Unmarshal(envelope["type"], &kind) != nil || kind != capabilityPublish ||
+		json.Unmarshal(envelope["request_id"], &requestID) != nil || !integer(requestID, 1, maxID) ||
+		!uniqueVoiceFields(line, "type", "request_id") {
+		return command{}, errWire
+	}
+	return command{kind: kind, data: object{"request_id": requestID}, invalidCapabilityBody: true}, nil
 }
 
 func encode(w io.Writer, m object) error {

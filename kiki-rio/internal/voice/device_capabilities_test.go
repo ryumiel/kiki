@@ -136,6 +136,12 @@ func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T)
 			if got := capture.read("capability_publish_reply"); got["result"] != "invalid" || got["request_id"] != float64(21) {
 				t.Fatal(got)
 			}
+			if _, err := io.WriteString(capture.c, "{\"type\":\"capability_publish\",\"request_id\":22,\"capabilities\":[1e999]}\n"); err != nil {
+				t.Fatal(err)
+			}
+			if got := capture.read("capability_publish_reply"); got["result"] != "invalid" || got["request_id"] != float64(22) {
+				t.Fatal(got)
+			}
 
 			observer, view := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
 			expectSharedFrame(observer, "conversation_ready", view, "0")
