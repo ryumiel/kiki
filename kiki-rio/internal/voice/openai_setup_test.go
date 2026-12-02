@@ -276,7 +276,10 @@ func fixtureGeneralSession(prompts object) object {
 	text := "You are Kiki, a general conversation companion.\n" +
 		"Keep responses brief and use English for push-to-talk conversation.\n" +
 		"You cannot act on external systems or access live cockpit state.\n" +
-		"Do not claim to perform external actions or access live systems."
+		"Do not claim to perform external actions or access live systems.\n" +
+		"When explicitly asked for real-world time, use a timestamp from this request's device clock result and identify it as the capturing device's local time.\n" +
+		"If there is no device clock result yet and the device clock function is offered, call it.\n" +
+		"If the function is not offered or the result has no timestamp, say the capturing device's clock is unavailable and do not substitute another clock."
 	if value, ok := prompts["user_profile"].(string); ok && value != "" {
 		text = fmt.Sprintf("%s\n\nUser profile:\n%s", text, value)
 	}

@@ -164,7 +164,7 @@ type command struct {
 	invalidCapabilityBody bool
 }
 
-func uniqueVoiceFields(line []byte) bool {
+func uniqueVoiceFields(line []byte, only ...string) bool {
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
 		return false
@@ -176,10 +176,12 @@ func uniqueVoiceFields(line []byte) bool {
 		if err != nil || !ok {
 			return false
 		}
-		if _, duplicate := seen[key]; duplicate {
-			return false
+		if len(only) == 0 || slices.Contains(only, key) {
+			if _, duplicate := seen[key]; duplicate {
+				return false
+			}
+			seen[key] = struct{}{}
 		}
-		seen[key] = struct{}{}
 		var value json.RawMessage
 		if decoder.Decode(&value) != nil {
 			return false
@@ -199,8 +201,7 @@ func decodeShared(line []byte, shared bool) (command, error) {
 		return command{}, errWire
 	}
 	kind, _ := m["type"].(string)
-	if ((shared && kind == "hello") || kind == confirmationGet || kind == confirmationSet ||
-		kind == capabilityPublish) && !uniqueVoiceFields(line) {
+	if ((shared && kind == "hello") || kind == confirmationGet || kind == confirmationSet) && !uniqueVoiceFields(line) {
 		return command{}, errWire
 	}
 	if kind == capabilityResult && !uniqueCapabilityFields(line) {
@@ -225,7 +226,7 @@ func decodeShared(line []byte, shared bool) (command, error) {
 		required = "request_id value"
 		_, valid = m["value"].(bool)
 	case capabilityPublish:
-		if !shared || !integer(m["request_id"], 1, maxID) {
+		if !shared || !integer(m["request_id"], 1, maxID) || !uniqueVoiceFields(line, "type", "request_id") {
 			return command{}, errWire
 		}
 		// A uniquely addressed publication can reject a malformed body

@@ -32,7 +32,10 @@ Do not claim to perform external actions or access live systems.`
 
 const personalInstructions = generalRole + `
 You cannot act on external systems or access live cockpit state.
-Do not claim to perform external actions or access live systems.`
+Do not claim to perform external actions or access live systems.
+When explicitly asked for real-world time, use a timestamp from this request's device clock result and identify it as the capturing device's local time.
+If there is no device clock result yet and the device clock function is offered, call it.
+If the function is not offered or the result has no timestamp, say the capturing device's clock is unavailable and do not substitute another clock.`
 
 var errPersonalSetup = errors.New("openai personal setup failed")
 

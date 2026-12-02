@@ -2286,8 +2286,6 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 			g.clock = p.deviceClock()
 			if g.clock.publication != nil {
 				action.clockTool = deviceClockTool
-			} else {
-				action.instructions = "For an explicit request for real-world time, say the capturing device's clock is unavailable. Do not substitute another clock."
 			}
 		}
 		op.writes <- action

@@ -211,7 +211,6 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		if create.clockResult {
 			metadata["device_clock_result"] = "true"
 			response["tool_choice"] = "none"
-			response["instructions"] = "Answer the user's real-world time question from the function output. Identify it as the capturing device's local time. If unavailable, say so without using another clock."
 		}
 		if a.instructions != "" {
 			response["instructions"] = a.instructions

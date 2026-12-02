@@ -3,6 +3,7 @@ package voice
 import (
 	"bufio"
 	"encoding/json"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -129,6 +130,12 @@ func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T)
 			if got := capture.read("capability_publish_reply"); got["result"] != "invalid" || got["request_id"] != float64(20) {
 				t.Fatal(got)
 			}
+			if _, err := io.WriteString(capture.c, "{\"type\":\"capability_publish\",\"request_id\":21,\"capabilities\":[],\"capabilities\":[]}\n"); err != nil {
+				t.Fatal(err)
+			}
+			if got := capture.read("capability_publish_reply"); got["result"] != "invalid" || got["request_id"] != float64(21) {
+				t.Fatal(got)
+			}
 
 			observer, view := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
 			expectSharedFrame(observer, "conversation_ready", view, "0")
@@ -185,7 +192,11 @@ func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T)
 				sendTurn(rejoined, op, 3, 2, pcm)
 				f.commit(pcm)
 				f.provider(f.committed("new-pilot"))
-				token := f.responseCreate()
+				response := f.wsCommand("response.create")["response"].(object)
+				if response["tools"] != nil || response["instructions"] != nil {
+					t.Fatalf("unpublished clock changed tools or session instructions: %v", response)
+				}
+				token := response["metadata"].(object)["turn"].(string)
 				rejoined.reply(4)
 				finishEmptyResponse(f, rejoined, op, "new-response", token)
 				return
@@ -214,7 +225,7 @@ func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T)
 			}
 			followup := f.wsCommand("response.create")["response"].(object)
 			meta := followup["metadata"].(object)
-			if followup["tool_choice"] != "none" || meta["device_clock_result"] != "true" {
+			if followup["tool_choice"] != "none" || meta["device_clock_result"] != "true" || followup["instructions"] != nil {
 				t.Fatal(followup)
 			}
 			f.provider(object{"type": "response.created", "response": object{"id": "clock-second", "metadata": meta}})
