@@ -20,6 +20,8 @@ use crate::protected_rio_transport::{
 };
 
 mod protected;
+#[cfg(windows)]
+mod voice_trace;
 use crate::audio::capture::direct_input::{Epochs, Packet};
 use crate::audio::capture::{TaggedAudioResampler, VoiceCapturePreparation};
 use crate::audio::{AudioCapture, AudioSource, DesktopAdmission, MixerHandle};
@@ -34,7 +36,7 @@ use kiki_speech::{FallbackRequest, RecipientClass, RecognitionResult};
 
 use super::super::handler::{DirectEdge, PttHandler};
 use super::feedback::emit_press_error_feedback;
-use super::local_start::LocalStartRecognizer;
+use super::local_start::{LocalStartRecognizer, StartAssessment};
 use super::release::emit_session_end;
 use super::session::{abort_all_session_tasks, mark_released, try_mark_timeout};
 use super::{
@@ -336,15 +338,23 @@ async fn run_selected(
                     .is_some_and(|peer| peer.accepts_idle_epoch(epoch))
                 || epoch != ctx.ptt_handler.latest_direct_epoch()
             {
+                #[cfg(windows)]
+                if let Some(trace) = peer.as_mut().and_then(Peer::voice_trace) {
+                    trace.idle_capture("retired", capture.trace_frames.unwrap_or(0), &capture.pcm);
+                }
                 idle_capture = None;
             } else if capture.tagged.ready() && start_recognition.is_none() {
                 let capture = idle_capture.take().expect("ready local start capture");
+                #[cfg(windows)]
+                if let Some(trace) = peer.as_mut().and_then(Peer::voice_trace) {
+                    trace.idle_capture("drained", capture.trace_frames.unwrap_or(0), &capture.pcm);
+                }
                 if let (Some(recognizer), Some(peer)) = (&input.local_start, &peer) {
                     let recognizer = recognizer.clone();
                     let generation = peer.attachment.generation();
                     start_recognition = Some(Box::pin(async move {
-                        let matched = recognizer.matches(epoch, &capture.pcm).await;
-                        (epoch, generation, matched)
+                        let assessment = recognizer.assess(epoch, &capture.pcm).await;
+                        (epoch, generation, assessment)
                     }));
                 }
             }
@@ -639,6 +649,10 @@ async fn run_selected(
                 } else if edge.release || edge.forced {
                     if let Some(capture) = idle_capture.as_mut().filter(|capture| capture.tagged.epoch == edge.id) {
                         capture.tagged.released = Some(tokio::time::Instant::now());
+                        #[cfg(windows)]
+                        if let Some(trace) = peer.as_mut().and_then(Peer::voice_trace) {
+                            trace.idle_capture("release", capture.trace_frames.unwrap_or(0), &capture.pcm);
+                        }
                     }
                     if let Some(peer) = &mut peer {
                         peer.edge(&edge);
@@ -673,10 +687,14 @@ async fn run_selected(
                         && ctx.audio_capture.allows_capture()
                         && matches!(*ctx.session_owner.lock(), SessionOwner::Idle)
                     {
+                        #[cfg(windows)]
+                        let trace_frames = peer.as_mut().and_then(Peer::voice_trace).map(|_| 0);
                         let mut publish = |producer| {
                             idle_capture = Some(LocalCapture {
                                 tagged: TaggedCapture::new(edge.id, producer),
                                 pcm: Vec::new(),
+                                #[cfg(windows)]
+                                trace_frames,
                             });
                             true
                         };
@@ -691,6 +709,16 @@ async fn run_selected(
                             if let Some(producer) = input.epochs.current_producer() {
                                 publish(producer);
                             }
+                        }
+                        #[cfg(windows)]
+                        if let Some(trace) = peer.as_mut().and_then(Peer::voice_trace) {
+                            let started = idle_capture.as_ref().is_some_and(|capture| capture.tagged.epoch == edge.id);
+                            trace.idle_capture(if started { "began" } else { "capture_unavailable" }, 0, &[]);
+                        }
+                    } else {
+                        #[cfg(windows)]
+                        if let Some(trace) = peer.as_mut().and_then(Peer::voice_trace) {
+                            trace.idle_capture("admission_blocked", 0, &[]);
                         }
                     }
                 } else if local_capture_allowed && !input.epochs.faulted(edge.id) {
@@ -828,11 +856,14 @@ async fn run_selected(
                 state.tagged_release = Some(result);
                 dispatch_event(ctx, dispatcher, PttEvent::Released(released.slot), state, None).await;
             }
-            (epoch, generation, matched) = async {
+            (epoch, generation, assessment) = async {
                 start_recognition.as_mut().expect("pending local recognition").await
             }, if start_recognition.is_some() => {
                 start_recognition = None;
                 let discarded = std::mem::take(&mut discard_start_result);
+                let matched = assessment.accepted();
+                #[cfg(windows)]
+                let mut decision = if discarded { "discarded" } else if !matched { "recognition_rejected" } else { "stale_attachment_or_epoch" };
                 if matched && !discarded {
                     if let Some(peer) = peer.as_mut().filter(|peer| {
                         peer.attachment.generation() == generation && peer.accepts_idle_epoch(epoch)
@@ -849,16 +880,21 @@ async fn run_selected(
                             Ok(None)
                         };
                         let mut prompt_load_failed = false;
+                        #[cfg(windows)]
+                        { decision = "stale_or_retired_epoch"; }
                         ctx.ptt_handler.publish_local_start(epoch, || {
-                            match prompts {
-                                Ok(Some(sets)) if prompt_sets => {
-                                    peer.attachment.start_with_prompt_sets(sets);
+                            let queued = match prompts {
+                                Ok(Some(sets)) if prompt_sets => peer.attachment.start_with_prompt_sets(sets),
+                                Ok(prompts) => peer.attachment.start_with_prompts(prompts),
+                                Err(_) => {
+                                    prompt_load_failed = true;
+                                    false
                                 }
-                                Ok(prompts) => {
-                                    peer.attachment.start_with_prompts(prompts);
-                                }
-                                Err(_) => prompt_load_failed = true,
-                            }
+                            };
+                            #[cfg(windows)]
+                            { decision = if prompt_load_failed { "settings_unavailable" } else if queued { "queued" } else { "attachment_rejected" }; }
+                            #[cfg(not(windows))]
+                            let _ = queued;
                         });
                         if prompt_load_failed {
                             emit_press_error_feedback(
@@ -869,6 +905,10 @@ async fn run_selected(
                             );
                         }
                     }
+                }
+                #[cfg(windows)]
+                if let Some(trace) = peer.as_mut().and_then(Peer::voice_trace) {
+                    trace.local_start(assessment.has_result, assessment.exact, assessment.score_passed, decision);
                 }
                 #[cfg(test)]
                 if let Some(controls) = &input.controls {
@@ -1112,18 +1152,31 @@ impl TaggedCapture {
 struct LocalCapture {
     tagged: TaggedCapture,
     pcm: Vec<i16>,
+    #[cfg(windows)]
+    trace_frames: Option<usize>,
 }
 
 impl LocalCapture {
     fn consume(&mut self, packet: Packet, format: Option<(u64, u32, u16)>) -> bool {
         let pcm = &mut self.pcm;
-        self.tagged.consume(packet, format, |samples| {
+        #[cfg(windows)]
+        let count_frame = self.trace_frames.is_some() && matches!(&packet, Packet::Samples { .. });
+        let accepted = self.tagged.consume(packet, format, |samples| {
             if pcm.len().saturating_add(samples.len()) > MAX_UTTERANCE_SAMPLES {
                 return false;
             }
             pcm.extend_from_slice(samples);
             true
-        })
+        });
+        #[cfg(windows)]
+        if let Some(frames) = self
+            .trace_frames
+            .as_mut()
+            .filter(|_| accepted && count_frame)
+        {
+            *frames += 1;
+        }
+        accepted
     }
 }
 
@@ -1229,6 +1282,8 @@ async fn begin_tagged_radio(
         capture: LocalCapture {
             tagged: TaggedCapture::new(edge.id, producer),
             pcm: Vec::new(),
+            #[cfg(windows)]
+            trace_frames: None,
         },
         resampler_16k: ResamplerState::new(),
         recognition_offset_24k: 0,
@@ -1263,7 +1318,7 @@ fn associate_fallback(
     }
 }
 
-type PendingStartRecognition = Pin<Box<dyn Future<Output = (u64, u64, bool)> + Send>>;
+type PendingStartRecognition = Pin<Box<dyn Future<Output = (u64, u64, StartAssessment)> + Send>>;
 type PendingRadioRelease = Pin<Box<dyn Future<Output = RecognitionResult> + Send>>;
 struct Pcm {
     sequence: u64,
@@ -1732,6 +1787,10 @@ impl Peer {
         {
             return Err(io::Error::other("v3 handshake rejected"));
         }
+        #[cfg(windows)]
+        if let Some(trace) = socket.protected().and_then(ProtectedFramed::voice_trace) {
+            trace.hello(reply["mode"] == "general", shared);
+        }
         let mut peer = Self {
             socket,
             instance,
@@ -1778,6 +1837,14 @@ impl Peer {
                 let message = peer.socket.read().await?;
                 peer.accept_handshake_status(&message)?;
                 if message["type"] == "reply" && message["request_id"] == 2 {
+                    #[cfg(windows)]
+                    if let Some(trace) = peer
+                        .socket
+                        .protected()
+                        .and_then(ProtectedFramed::voice_trace)
+                    {
+                        trace.media_ack(&message, message["result"] == "ok");
+                    }
                     if shared
                         && message["result"] == "not_ready"
                         && message["reason"] == "media_not_ready"
@@ -1832,8 +1899,29 @@ impl Peer {
                 .receive(peer.sink.as_ref(), peer.attachment.generation(), message)
                 .map_err(io::Error::other)?;
             peer.remember_first_status(message);
+            #[cfg(windows)]
+            peer.trace_received(message);
             Ok(())
         })
+    }
+
+    #[cfg(windows)]
+    fn voice_trace(&mut self) -> Option<&mut voice_trace::VoiceTrace> {
+        self.socket
+            .protected()
+            .and_then(ProtectedFramed::voice_trace)
+    }
+
+    #[cfg(windows)]
+    fn trace_received(&mut self, message: &Value) {
+        let operation = self.attachment.operation();
+        if let Some(trace) = self
+            .socket
+            .protected()
+            .and_then(ProtectedFramed::voice_trace)
+        {
+            trace.received(message, operation);
+        }
     }
 
     fn receive_verified(
@@ -2206,6 +2294,8 @@ impl Peer {
             .receive(self.sink.as_ref(), self.attachment.generation(), message)
             .map_err(io::Error::other)?;
         self.remember_first_status(message);
+        #[cfg(windows)]
+        self.trace_received(message);
         if previous.as_deref() != self.attachment.operation() {
             // Presses already accepted by the physical handler remain
             // attached to the previous gate, even if still queued.
@@ -2366,6 +2456,10 @@ impl Peer {
         }
         match step {
             Some(Ok(FrameStep::Submitted)) => {
+                #[cfg(windows)]
+                if let Some(trace) = socket.voice_trace() {
+                    trace.submitted(frame);
+                }
                 self.protected_write = None;
                 self.attachment.acknowledge_write();
                 self.clear_settled_lease();
@@ -2415,8 +2509,19 @@ impl Peer {
             return;
         };
         if let Some(drained) = qualified_drain(fact.owner, route_id) {
-            self.attachment
+            let completed = self
+                .attachment
                 .complete_drain(self.sink.as_ref(), &fact, drained);
+            #[cfg(windows)]
+            if let Some(trace) = self
+                .socket
+                .protected()
+                .and_then(ProtectedFramed::voice_trace)
+            {
+                trace.drained(&fact.operation, fact.output_id, drained, completed);
+            }
+            #[cfg(not(windows))]
+            let _ = completed;
         }
     }
 
