@@ -1,4 +1,4 @@
-//go:build windows || (darwin && cgo)
+//go:build windows || (darwin && cgo && !rio_pairing_verification)
 
 package main
 

@@ -66,6 +66,14 @@ static bool safe_metadata(const char *path, uid_t uid, bool leaf) {
     return safe;
 }
 
+// The verification harness requires an existing owner-only directory.
+bool kiki_desktop_pairing_fixture_directory(const char *path) {
+    struct stat info;
+    uid_t uid = geteuid();
+    return safe_metadata(path, uid, false) && lstat(path, &info) == 0
+        && info.st_uid == uid && (info.st_mode & 0777) == 0700;
+}
+
 static bool safe_device_parents(char *path, uid_t uid) {
     for (char *part = path + 1, *slash = strchr(part, '/'); slash; slash = strchr(part, '/')) {
         size_t count = (size_t)(slash - part);

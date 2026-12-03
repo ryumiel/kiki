@@ -17,12 +17,22 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
+func recoveryProfile(t *testing.T, name string) Profile {
+	t.Helper()
+	// MkdirTemp creates an owner-only leaf for the macOS file backend.
+	directory, err := os.MkdirTemp(t.TempDir(), "client-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Profile{directory: directory, name: name}
+}
+
 func TestRejectedPendingReconnectReleasesProfile(t *testing.T) {
 	var nonce [8]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		t.Fatal("fixture profile entropy unavailable")
 	}
-	profile := Profile{directory: t.TempDir(), name: "fixture-recovery-" + hex.EncodeToString(nonce[:])}
+	profile := recoveryProfile(t, "fixture-recovery-"+hex.EncodeToString(nonce[:]))
 	t.Cleanup(func() {
 		for _, slot := range []string{clientSlot, deviceSlot} {
 			if err := profile.remove(slot); err != nil && !errors.Is(err, errSecretAbsent) && !errors.Is(err, os.ErrNotExist) {
@@ -122,7 +132,7 @@ func TestDeviceAwareReplacementRecoversWithoutRedeemingAnotherCode(t *testing.T)
 	if _, err := rand.Read(nonce[:]); err != nil {
 		t.Fatal(err)
 	}
-	profile := Profile{directory: t.TempDir(), name: "fixture-migration-" + hex.EncodeToString(nonce[:])}
+	profile := recoveryProfile(t, "fixture-migration-"+hex.EncodeToString(nonce[:]))
 	t.Cleanup(func() {
 		for _, slot := range []string{clientSlot, replacementSlot, deviceSlot} {
 			if err := profile.remove(slot); err != nil && !errors.Is(err, errSecretAbsent) && !errors.Is(err, os.ErrNotExist) {
