@@ -596,6 +596,7 @@ fn run_product_with_runtime(
                 client::client_end,
                 client::client_restart_conversation,
                 client::client_select_voice,
+                client::client_activity,
                 client::client_ptt,
                 client::client_select_device,
                 frontend_preferences::get_frontend_selection,
@@ -737,6 +738,7 @@ fn run_product_with_runtime(
                         | "client_end"
                         | "client_restart_conversation"
                         | "client_select_voice"
+                        | "client_activity"
                         | "client_ptt"
                         | "client_select_device"
                         | "get_frontend_selection"

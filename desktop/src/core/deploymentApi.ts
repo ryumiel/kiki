@@ -30,6 +30,23 @@ export const selectClientVoice = (epoch: string, conversationId: string) =>
     epoch,
     conversationId,
   });
+export type ActivityOperation =
+  | { op: "list" }
+  | {
+      op: "start" | "end";
+      activity: "dcs" | "flight_training";
+      activity_revision: string;
+      target?: { core_ref: string };
+    };
+export const changeClientActivity = (
+  epoch: string,
+  conversationId: string,
+  operation: ActivityOperation,
+) =>
+  invokeCommand<NonNullable<ClientSnapshot["shared_activity"]>>(
+    "client_activity",
+    { epoch, conversationId, operation },
+  );
 const ownedEffect = <T>(request: NativeOwnedEffectRequest) =>
   invokeCommand<T>("client_owned_effect", { request });
 export const reserveOwnedEffect = (effect: NativeOwnedEffectKind) =>

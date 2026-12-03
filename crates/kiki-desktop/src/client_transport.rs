@@ -8,6 +8,7 @@ use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::native_client::{self, Decoder, Direction};
 use crate::native_media::{DeviceMedia, FinalAudio};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use kiki_desktop_contracts::activity::{self, ActivityClient, SnapshotEffect};
 use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
 #[cfg(windows)]
 #[path = "../../kiki-desktop-app/src/saved_program_catalog.rs"]
@@ -174,6 +175,12 @@ pub(crate) enum Command {
     ConfirmationSetting(String, ConfirmationOperation, OwnedReply<bool>),
     RestartConversation(String, String, Reply),
     SelectVoice(String, String, Reply),
+    Activity(
+        String,
+        String,
+        activity::Operation,
+        OwnedReply<activity::Snapshot>,
+    ),
     #[cfg(target_os = "ios")]
     EnableAudio(String, Reply),
     #[cfg(all(test, target_os = "macos"))]
@@ -669,6 +676,7 @@ impl Pending {
     fn survives_operation_end(&self) -> bool {
         self.restart.is_some()
             || self.kind == voice_handoff::SELECT
+            || self.kind == "activity_request"
             || confirmation_request(self.kind)
     }
 }
@@ -678,6 +686,14 @@ struct RetiredRequest {
     kind: &'static str,
     deadline: Instant,
     operation_id: Option<String>,
+}
+
+struct ActivityExchange {
+    id: i32,
+    list: bool,
+    expected: Option<(u64, u64)>,
+    epoch: String,
+    reply: Option<OwnedReply<activity::Snapshot>>,
 }
 
 struct Output {
@@ -757,6 +773,8 @@ struct Worker {
     voice_selection: Option<(i32, String, u64)>,
     confirmation_available: bool,
     device_capabilities: DeviceCapabilities,
+    activities: ActivityClient,
+    activity_exchange: Option<ActivityExchange>,
     #[cfg(windows)]
     saved_catalog: Option<saved_program_catalog::ProgramCatalog>,
     #[cfg(windows)]
@@ -874,6 +892,8 @@ impl Worker {
             voice_selection: None,
             confirmation_available: false,
             device_capabilities: DeviceCapabilities::default(),
+            activities: ActivityClient::default(),
+            activity_exchange: None,
             #[cfg(windows)]
             saved_catalog: None,
             #[cfg(windows)]
@@ -1206,6 +1226,7 @@ impl Worker {
                 native_client::CONFIRMATION_FEATURE,
                 device_capabilities::FEATURE,
                 voice_handoff::FEATURE,
+                activity::FEATURE,
                 device_capabilities::SAVED_PROGRAMS
             ]);
         }
@@ -1283,6 +1304,21 @@ impl Worker {
             }
             Command::SelectVoice(epoch, conversation, reply) => {
                 self.select_voice(epoch, conversation, reply);
+            }
+            Command::Activity(epoch, conversation, operation, reply) => {
+                if reply.is_closed() {
+                    return;
+                }
+                if !self.snapshot.owns_authorized_attachment(&epoch)
+                    || !self
+                        .shared_cursor
+                        .ready()
+                        .is_some_and(|(id, _)| id == conversation)
+                {
+                    let _ = reply.send(Err(unavailable("The displayed Rio conversation changed")));
+                    return;
+                }
+                self.issue_activity(operation, Some(reply));
             }
             #[cfg(any(windows, target_os = "macos"))]
             Command::DetachSelected {
@@ -2005,6 +2041,15 @@ impl Worker {
                 break;
             }
             self.process_owned_cleanup();
+            if self.activity_exchange.as_ref().is_some_and(|exchange| {
+                self.writer
+                    .front()
+                    .is_some_and(|line| line.request_id == Some(exchange.id))
+                    && !self.snapshot.owns_authorized_attachment(&exchange.epoch)
+            }) {
+                self.disconnect("Rio connection changed before the activity request was sent");
+                break;
+            }
             if self
                 .writer
                 .front()
@@ -2212,6 +2257,165 @@ impl Worker {
                 Some(_attachment_id),
             );
         });
+    }
+
+    fn issue_activity(
+        &mut self,
+        operation: activity::Operation,
+        reply: Option<OwnedReply<activity::Snapshot>>,
+    ) {
+        let id = self
+            .next_request
+            .checked_add(1)
+            .and_then(|id| u32::try_from(id).ok());
+        let list = matches!(operation, activity::Operation::List);
+        let request = if self.activity_exchange.is_none() {
+            id.and_then(|id| match operation {
+                activity::Operation::List => self.activities.list(id),
+                activity::Operation::Start {
+                    activity,
+                    activity_revision,
+                    target,
+                } if self.activities.owns_revision(&activity_revision) => self.activities.start(
+                    id,
+                    activity,
+                    target.as_ref().map(activity::OwnedTarget::borrowed),
+                ),
+                activity::Operation::End {
+                    activity,
+                    activity_revision,
+                } if self.activities.owns_revision(&activity_revision) => {
+                    self.activities.end(id, activity)
+                }
+                _ => None,
+            })
+        } else {
+            None
+        };
+        let Some(request) = request else {
+            if let Some(reply) = reply {
+                let _ = reply.send(Err(unavailable(
+                    "Rio activity state is unavailable or still being confirmed",
+                )));
+            }
+            return;
+        };
+        match self.issue("activity_request", request, None) {
+            Ok(id) => {
+                self.activity_exchange = Some(ActivityExchange {
+                    id,
+                    list,
+                    expected: None,
+                    epoch: self.snapshot.attachment_epoch(),
+                    reply,
+                })
+            }
+            Err(()) => {
+                if let Some(reply) = reply {
+                    let _ =
+                        reply.send(Err(unavailable("Could not queue the Rio activity request")));
+                }
+            }
+        }
+    }
+
+    fn take_activity(&mut self) -> Option<OwnedReply<activity::Snapshot>> {
+        let exchange = self.activity_exchange.take()?;
+        self.pending.remove(&exchange.id);
+        exchange.reply
+    }
+
+    fn finish_activity(&mut self, result: Result<activity::Snapshot, DesktopCommandError>) {
+        if let Some(reply) = self.take_activity() {
+            let _ = reply.send(result);
+        }
+    }
+
+    fn recover_activity(&mut self) {
+        self.activities.require_list();
+        update_snapshot(&self.snapshot, |snapshot| snapshot.shared_activity = None);
+        if self.activity_exchange.is_none() {
+            self.issue_activity(activity::Operation::List, None);
+        }
+    }
+
+    fn receive_activity(&mut self, value: &Value) {
+        if !self.activities.enabled() {
+            self.disconnect("Rio sent an unnegotiated activity frame");
+            return;
+        }
+        if !self
+            .shared_cursor
+            .ready()
+            .is_some_and(|(id, _)| value["conversation_id"] == id)
+        {
+            return;
+        }
+        if value["type"] == "activity_state" {
+            match self.activities.receive_state(value) {
+                SnapshotEffect::ListRequired => {
+                    self.recover_activity();
+                    return;
+                }
+                SnapshotEffect::Applied => {
+                    let activity = self.activities.snapshot().cloned();
+                    update_snapshot(&self.snapshot, |snapshot| {
+                        snapshot.shared_activity = activity
+                    });
+                }
+                SnapshotEffect::Ignored => {}
+            }
+        } else {
+            let Some(exchange) = &mut self.activity_exchange else {
+                return;
+            };
+            if value["request_id"] != exchange.id
+                || !self.snapshot.owns_authorized_attachment(&exchange.epoch)
+            {
+                return;
+            }
+            if value["result"] != "ok" {
+                let result = value["result"].as_str().unwrap_or("invalid");
+                self.finish_activity(Err(unavailable(format!(
+                    "Rio activity request returned {result}"
+                ))));
+                if result == "stale" {
+                    self.recover_activity();
+                }
+                return;
+            }
+            exchange.expected = value["activity_revision"]
+                .as_str()
+                .and_then(|id| id.parse().ok())
+                .zip(
+                    value["state_revision"]
+                        .as_str()
+                        .and_then(|id| id.parse().ok()),
+                );
+            if exchange.list {
+                self.activities.receive_list_reply(value);
+                return;
+            }
+        }
+        let Some(exchange) = &self.activity_exchange else {
+            return;
+        };
+        if exchange.list && self.activities.awaiting_list() {
+            return;
+        }
+        let Some((activity_revision, state_revision)) = exchange.expected else {
+            return;
+        };
+        if let Some(snapshot) = self.activities.snapshot().filter(|snapshot| {
+            snapshot.activity_revision >= activity_revision
+                && snapshot.state_revision >= state_revision
+        }) {
+            self.finish_activity(Ok(snapshot.clone()));
+        } else if !exchange.list && value["type"] == "activity_reply" {
+            let reply = self.take_activity();
+            self.activities.require_list();
+            self.issue_activity(activity::Operation::List, reply);
+        }
     }
 
     fn select_voice_with_prepare(
@@ -2453,6 +2657,7 @@ impl Worker {
         let Ok(accepted) = self.shared_cursor.accept(kind, conversation, sequence) else {
             return false;
         };
+        self.activities.sync_conversation(&self.shared_cursor);
         match accepted {
             FrameKind::Snapshot => {
                 self.clear_shared_display(None);
@@ -2464,6 +2669,7 @@ impl Worker {
                 return true;
             }
             FrameKind::Restart => {
+                self.finish_activity(Err(unavailable("The Rio conversation restarted")));
                 self.clear_shared_display(Some(conversation));
                 self.project_shared_operation(&event["state"]);
                 return true;
@@ -2662,6 +2868,7 @@ impl Worker {
             snapshot.transcript.clear();
             snapshot.observed_actions.clear();
             snapshot.shared_conversation_id = conversation.map(str::to_owned);
+            snapshot.shared_activity = None;
         });
     }
 
@@ -2758,6 +2965,7 @@ impl Worker {
             "heartbeat" => {}
             "command_confirmation_default_reply" => self.confirmation_reply(value),
             kind if DeviceCapabilities::is_frame(kind) => self.receive_device_capability(&value),
+            "activity_state" | "activity_reply" => self.receive_activity(&value),
             voice_handoff::STATE if self.voice_handoff_negotiated => {
                 if !self.receive_voice_state(&value) {
                     self.disconnect("Rio sent an invalid voice role");
@@ -3077,6 +3285,7 @@ impl Worker {
             self.device_capabilities
                 .negotiate_saved_programs(self.shared_stream, &value);
             self.voice_handoff_negotiated = voice_handoff::negotiated(self.shared_stream, &value);
+            self.activities = ActivityClient::from_hello(self.shared_stream, &value);
             self.confirmation_available = self.shared_stream
                 && value["optional_features"]
                     .as_array()
@@ -4718,6 +4927,16 @@ impl Worker {
             self.disconnect_after_deadline("End could not clear the socket writer promptly");
             return;
         }
+        if self.activity_exchange.as_ref().is_some_and(|exchange| {
+            !exchange.list
+                && self
+                    .pending
+                    .get(&exchange.id)
+                    .is_some_and(|pending| pending.sent && pending.deadline <= Instant::now())
+        }) {
+            self.finish_activity(Err(unavailable("Rio did not confirm the activity request")));
+            self.recover_activity();
+        }
         if let Some(kind) = self
             .pending
             .values()
@@ -4764,6 +4983,8 @@ impl Worker {
         self.voice_selection = None;
         self.confirmation_available = false;
         self.device_capabilities = DeviceCapabilities::default();
+        self.activities = ActivityClient::default();
+        self.finish_activity(Err(unavailable(reason)));
         #[cfg(windows)]
         {
             self.saved_catalog = None;
@@ -5129,6 +5350,112 @@ mod managed_windows_tests {
         status
     }
 
+    fn frames(worker: &Worker, kind: &str) -> Vec<Value> {
+        worker
+            .writer
+            .iter()
+            .filter_map(|line| {
+                serde_json::from_slice::<Value>(&line.bytes)
+                    .ok()
+                    .filter(|frame| frame["type"] == kind)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn shared_activity_recovers_missing_state_without_replaying_start() {
+        let mut worker = shared_settings_fixture(None);
+        let _observation = crate::client_state::Observation::new(&worker.snapshot);
+        worker.activities =
+            ActivityClient::from_hello(true, &json!({"optional_features":[activity::FEATURE]}));
+        worker.receive(
+            json!({"type":"conversation_snapshot","conversation_id":SHARED_CONVERSATION,"seq":"0",
+            "state": {"operation_id":null,"activity":null},"history_truncated":false}),
+        );
+        worker.receive(
+            json!({"type":"conversation_ready","conversation_id":SHARED_CONVERSATION,"seq":"0"}),
+        );
+        worker.receive(json!({"type":"activity_state","conversation_id":SHARED_CONVERSATION,"activity_revision":"0",
+            "state_revision":"0","selection":null,"cores":[]}));
+        let (reply, mut response) = oneshot::channel();
+        worker.command(Command::Activity(
+            worker.snapshot.attachment_epoch(),
+            SHARED_CONVERSATION.into(),
+            activity::Operation::Start {
+                activity: activity::Activity::FlightTraining,
+                activity_revision: "0".into(),
+                target: None,
+            },
+            reply,
+        ));
+        let start = frames(&worker, "activity_request")
+            .pop()
+            .expect("activity start frame");
+        assert_eq!(start["op"], "start");
+        assert_eq!(start["activity_revision"], "0");
+        worker.receive(json!({"type":"activity_reply","conversation_id":SHARED_CONVERSATION,"request_id":start["request_id"],
+            "activity_revision":"1","state_revision":"1","result":"ok"}));
+        let exchanges = frames(&worker, "activity_request");
+        assert_eq!(exchanges.len(), 2);
+        assert_eq!(exchanges[1]["op"], "list");
+        assert!(response.try_recv().is_err());
+        worker.receive(json!({"type":"activity_reply","conversation_id":SHARED_CONVERSATION,"request_id":exchanges[1]["request_id"],
+            "activity_revision":"1","state_revision":"1","result":"ok"}));
+        worker.receive(json!({"type":"activity_state","conversation_id":SHARED_CONVERSATION,"activity_revision":"1",
+            "state_revision":"1","selection":{"activity":"flight_training"},"cores":[]}));
+        assert_eq!(
+            response.try_recv().unwrap().unwrap().selection,
+            Some(activity::Selection::FlightTraining)
+        );
+        assert!(worker.activity_exchange.is_none());
+        assert_eq!(worker.shared_cursor.ready(), Some((SHARED_CONVERSATION, 0)));
+        let (reply, mut stale) = oneshot::channel();
+        worker.command(Command::Activity(
+            worker.snapshot.attachment_epoch(),
+            SHARED_CONVERSATION.into(),
+            activity::Operation::End {
+                activity: activity::Activity::FlightTraining,
+                activity_revision: "0".into(),
+            },
+            reply,
+        ));
+        assert!(stale.try_recv().unwrap().is_err());
+        assert_eq!(frames(&worker, "activity_request").len(), 2);
+
+        let (reply, mut lost) = oneshot::channel();
+        worker.command(Command::Activity(
+            worker.snapshot.attachment_epoch(),
+            SHARED_CONVERSATION.into(),
+            activity::Operation::End {
+                activity: activity::Activity::FlightTraining,
+                activity_revision: "1".into(),
+            },
+            reply,
+        ));
+        let cleared = json!({"type":"activity_state","conversation_id":SHARED_CONVERSATION,"activity_revision":"2",
+            "state_revision":"2","selection":null,"cores":[]});
+        worker.receive(cleared.clone());
+        worker.finish_activity(Err(unavailable("Activity reply timed out")));
+        worker.recover_activity();
+        assert!(lost.try_recv().unwrap().is_err());
+        assert!(worker.snapshot.lock().shared_activity.is_none());
+        let list = frames(&worker, "activity_request").pop().unwrap();
+        assert_eq!(list["op"], "list");
+        worker.receive(json!({"type":"activity_reply","conversation_id":SHARED_CONVERSATION,"request_id":list["request_id"],
+            "activity_revision":"2","state_revision":"2","result":"ok"}));
+        worker.receive(cleared);
+        assert_eq!(
+            worker
+                .snapshot
+                .lock()
+                .shared_activity
+                .as_ref()
+                .unwrap()
+                .activity_revision,
+            2
+        );
+    }
+
     #[test]
     fn shared_device_clock_publishes_after_ready_and_reads_local_clock_once() {
         const PROVIDER: &str = "22222222222222222222222222222222";
@@ -5140,17 +5467,6 @@ mod managed_windows_tests {
                 "optional_features": [device_capabilities::FEATURE]
             }),
         );
-        let frames = |worker: &Worker, kind: &str| -> Vec<Value> {
-            worker
-                .writer
-                .iter()
-                .filter_map(|line| {
-                    serde_json::from_slice::<Value>(&line.bytes)
-                        .ok()
-                        .filter(|frame| frame["type"] == kind)
-                })
-                .collect()
-        };
         worker.receive(json!({
             "type": "conversation_snapshot", "conversation_id": SHARED_CONVERSATION, "seq": "0",
             "state": {"operation_id": null, "activity": null}, "history_truncated": false
@@ -6253,6 +6569,7 @@ mod tests {
             observed_actions: vec![],
             shared_conversation_id: None,
             shared_voice_role: None,
+            shared_activity: None,
             recovery: String::new(),
             restart_required: false,
         }))

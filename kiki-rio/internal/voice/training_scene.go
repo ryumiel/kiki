@@ -113,15 +113,12 @@ func (s *trainingScene) context() trainingSceneContext {
 
 // begin fences prior turns; attempts are recorded only for actual graded transmissions.
 func (s *trainingScene) begin(id trainingTurnID, words string, attempt bool) error {
-	if !id.valid() || strings.TrimSpace(words) == "" || id.Turn <= s.lastTurn || (s.owner.valid() && (id.Operation != s.owner.Operation || id.Peer != s.owner.Peer || id.Epoch != s.owner.Epoch)) {
+	if strings.TrimSpace(words) == "" {
 		return errors.New("invalid training turn")
 	}
-	if !s.owner.valid() {
-		s.owner = id
+	if err := s.beginTurn(id); err != nil {
+		return err
 	}
-	s.lastTurn = id.Turn
-	s.current = id
-	s.reservation = nil
 	if attempt && s.pending == "" && s.stage != trainingComplete {
 		s.attempt = &trainingAttempt{ID: id, Stage: s.stage, Transcript: words, State: trainingPending}
 		if len([]rune(words)) > 1600 {
@@ -130,6 +127,17 @@ func (s *trainingScene) begin(id trainingTurnID, words string, attempt bool) err
 			s.attempt.State = trainingUnavailable
 		}
 	}
+	return nil
+}
+
+func (s *trainingScene) beginTurn(id trainingTurnID) error {
+	if !id.valid() || id.Turn <= s.lastTurn || (s.owner.valid() && (id.Operation != s.owner.Operation || id.Peer != s.owner.Peer || id.Epoch != s.owner.Epoch)) {
+		return errors.New("invalid training turn")
+	}
+	if !s.owner.valid() {
+		s.owner = id
+	}
+	s.lastTurn, s.current, s.reservation = id.Turn, id, nil
 	return nil
 }
 func boundedTraining(s string, n int) string {

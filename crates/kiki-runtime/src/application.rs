@@ -269,6 +269,7 @@ impl ForegroundSelection {
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 #[derive(Clone)]
 pub(crate) struct DirectInputs {
+    pub(crate) attachment_owner: Option<Arc<crate::ptt::event_loop::ProtectedAttachmentOwner>>,
     pub(crate) protected: Option<(
         crate::protected_rio_transport::ProtectedRioConnector,
         crate::protected_rio_transport::ConversationRestart,
@@ -412,6 +413,17 @@ impl Application {
         desktop: Option<DesktopAdapters>,
     ) -> Self {
         let executor = tokio::runtime::Handle::current();
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+        let desktop = desktop.map(|mut desktop| {
+            if let Some(inputs) = desktop
+                .direct_inputs
+                .as_mut()
+                .filter(|inputs| inputs.protected.is_some())
+            {
+                inputs.attachment_owner = Some(Arc::default());
+            }
+            desktop
+        });
         let rio_custody = Arc::new(OnceLock::new());
         let current = Self::launch(&executor, &configuration, &startup, &desktop, &rio_custody);
         Self {
@@ -526,9 +538,23 @@ impl Application {
 
     fn quit(&self) -> QuitObservation {
         let current = self.current.lock();
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+        if let Some(owner) = self.protected_attachment() {
+            owner.close();
+        }
         let quit = request_quit(&current, QUIT_WAIT);
         self.generation.send_replace(true);
         quit
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    fn protected_attachment(&self) -> Option<&crate::ptt::event_loop::ProtectedAttachmentOwner> {
+        self.desktop
+            .as_ref()?
+            .direct_inputs
+            .as_ref()?
+            .attachment_owner
+            .as_deref()
     }
 }
 
@@ -681,6 +707,10 @@ impl DesktopApplication {
             if *self.0.generation.borrow() {
                 return Err(RuntimeRestartError::Quitting);
             }
+            #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+            if let Some(owner) = self.0.protected_attachment() {
+                owner.prepare_restart();
+            }
             Ok((current.clone(), request_quit(&current, QUIT_WAIT)))
         })?;
         if retirement.wait().await != HeadlessRetirement::Complete {
@@ -692,7 +722,14 @@ impl DesktopApplication {
     /// Close admission for the current runtime and begin its retirement.
     /// The application can restart after that retirement is confirmed.
     pub fn stop_runtime(&self) {
-        self.retire_runtime(|| request_quit(&self.0.current.lock(), QUIT_WAIT));
+        self.retire_runtime(|| {
+            let current = self.0.current.lock();
+            #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+            if let Some(owner) = self.0.protected_attachment() {
+                owner.cancel_restart();
+            }
+            request_quit(&current, QUIT_WAIT)
+        });
     }
 
     fn retire_runtime<R>(&self, retire: impl FnOnce() -> R) -> R {
@@ -1064,6 +1101,7 @@ mod tests {
             ("0.0.0.0:1234", false),
         ] {
             let inputs = DirectInputs {
+                attachment_owner: None,
                 protected: None,
                 foreground: ForegroundSelection::Existing,
                 managed: None,
@@ -1081,6 +1119,7 @@ mod tests {
         use crate::{ProcessError, RuntimeError};
 
         let inputs = DirectInputs {
+            attachment_owner: None,
             protected: Some((
                 Arc::new(|_| panic!("process commands cannot dial protected Rio")),
                 crate::protected_rio_transport::ConversationRestart::default(),
@@ -1121,6 +1160,7 @@ mod tests {
     #[tokio::test]
     async fn foreground_selection_never_probes_the_external_managed_instance() {
         let inputs = DirectInputs {
+            attachment_owner: None,
             protected: None,
             foreground: ForegroundSelection::Owned,
             endpoint: None,
@@ -1155,6 +1195,7 @@ mod tests {
             io::ErrorKind::TimedOut,
         ] {
             let inputs = DirectInputs {
+                attachment_owner: None,
                 protected: None,
                 foreground: preference,
                 endpoint: None,
@@ -1207,6 +1248,7 @@ mod tests {
         ] {
             let first = AtomicBool::new(true);
             let inputs = DirectInputs {
+                attachment_owner: None,
                 protected: None,
                 foreground: ForegroundSelection::Existing,
                 endpoint: None,
@@ -1242,6 +1284,7 @@ mod tests {
         let dials = Arc::new(AtomicUsize::new(0));
         let attempts = dials.clone();
         let inputs = DirectInputs {
+            attachment_owner: None,
             protected: None,
             foreground: ForegroundSelection::OnManagedAbsence,
             endpoint: None,

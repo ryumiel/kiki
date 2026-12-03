@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -95,6 +96,11 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
 	defer cancel()
 	command := func(mode string, args ...string) *exec.Cmd {
+		if product := os.Getenv("KIKI_TEST_RIO_PRODUCT"); mode == "rio" && product != "" {
+			cmd := exec.CommandContext(ctx, product, args...)
+			cmd.Stderr = io.Discard
+			return cmd
+		}
 		cmd := exec.CommandContext(ctx, executable, append([]string{"-test.run=^TestPairingSubprocess$", "--"}, args...)...)
 		cmd.Env = append(os.Environ(), testPairingRole+"="+mode)
 		cmd.Stderr = io.Discard
@@ -208,6 +214,52 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 			t.Fatal("same-user pair-revoke did not confirm the selected installation")
 		}
 	}
+	coreGrant := func(commandName, id, want string) {
+		t.Helper()
+		raw, err := command("rio", commandName, id).Output()
+		var reply lifecycle.PairingRevocation
+		if err != nil || json.Unmarshal(raw, &reply) != nil || reply.Result != want || reply.ID != id {
+			t.Fatalf("%s did not confirm %s: %v", commandName, want, err)
+		}
+	}
+	connectCore := func(profile pairing.Profile) (net.Conn, *json.Encoder, *json.Decoder) {
+		t.Helper()
+		conn, err := profile.ConnectSharedConversation(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		return conn, json.NewEncoder(conn), json.NewDecoder(conn)
+	}
+	send := func(w *json.Encoder, frame map[string]any) {
+		t.Helper()
+		if err := w.Encode(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readFrame := func(r *json.Decoder, kind string) map[string]any {
+		t.Helper()
+		for {
+			var result map[string]any
+			if err := r.Decode(&result); err != nil {
+				t.Fatalf("did not receive %s: %v", kind, err)
+			}
+			if result["type"] == kind {
+				return result
+			}
+		}
+	}
+	negotiateCore := func(w *json.Encoder, r *json.Decoder, want bool) {
+		t.Helper()
+		send(w, map[string]any{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{"activity-selection/1", "dcs-core-relay/1"}})
+		features, _ := readFrame(r, "hello_reply")["optional_features"].([]any)
+		if !slices.Contains(features, "activity-selection/1") || slices.Contains(features, "dcs-core-relay/1") != want {
+			t.Fatalf("unexpected Core feature negotiation: %v", features)
+		}
+	}
 
 	checkConfirmation := func(want bool, setting ...string) {
 		t.Helper()
@@ -239,6 +291,43 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	beforeGrant, beforeWrite, beforeRead := connectCore(appProfile)
+	coreGrant("pair-core-grant", firstID, "granted")
+	negotiateCore(beforeWrite, beforeRead, false)
+	_ = beforeGrant.Close()
+	granted, grantWrite, grantRead := connectCore(appProfile)
+	negotiateCore(grantWrite, grantRead, true)
+	publish := map[string]any{"type": "core_relay_publish", "request_id": 2, "core_instance_id": "isolated-core",
+		"capabilities": []any{}, "mission_state": map[string]any{"status": "current", "binding": map[string]any{
+			"core_instance_id": "isolated-core", "mission_id": "fixture-mission", "generation": 1, "player_revision": 1,
+		}}}
+	send(grantWrite, publish)
+	if reply := readFrame(grantRead, "core_relay_publish_reply"); reply["result"] != "ok" {
+		t.Fatal(reply)
+	}
+	coreGrant("pair-core-revoke", firstID, "revoked")
+	publish["request_id"] = 3
+	send(grantWrite, publish)
+	if reply := readFrame(grantRead, "core_relay_publish_reply"); reply["result"] != "unavailable" {
+		t.Fatal(reply)
+	}
+	send(grantWrite, map[string]any{"type": "heartbeat"})
+	readFrame(grantRead, "heartbeat")
+	send(grantWrite, map[string]any{"type": "media_ready", "request_id": 4, "ready": true})
+	if reply := readFrame(grantRead, "reply"); reply["request_id"] != float64(4) || reply["result"] != "ok" {
+		t.Fatal("revoking the Core grant interrupted media readiness", reply)
+	}
+	send(grantWrite, map[string]any{"type": "start", "request_id": 5})
+	started := readFrame(grantRead, "reply")
+	if started["request_id"] != float64(5) || started["result"] != "ok" || started["operation_id"] == nil {
+		t.Fatal("revoking the Core grant interrupted voice start", started)
+	}
+	send(grantWrite, map[string]any{"type": "end", "request_id": 6, "operation_id": started["operation_id"]})
+	if reply := readFrame(grantRead, "reply"); reply["request_id"] != float64(6) || reply["result"] != "ok" {
+		t.Fatal("revoking the Core grant interrupted voice end", reply)
+	}
+	_ = granted.Close()
+	coreGrant("pair-core-grant", firstID, "granted")
 	appConn, err := appProfile.ConnectSharedConversation(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -307,6 +396,9 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	}
 	checkClient("connect", clientA, nil, 0)
 	checkConfirmation(false)
+	persisted, persistedWrite, persistedRead := connectCore(appProfile)
+	negotiateCore(persistedWrite, persistedRead, true)
+	_ = persisted.Close()
 	stop(restarted)
 
 	replacement := start(hostB, original.Address)
@@ -332,6 +424,13 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	if secondID == "" {
 		t.Fatal("pair-list did not distinguish identically labeled installations")
 	}
+	otherProfile, err := pairing.OpenProfile(clientB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, otherWrite, otherRead := connectCore(otherProfile)
+	negotiateCore(otherWrite, otherRead, false)
+	_ = other.Close()
 	enrollFresh(clientC)
 	var thirdID string
 	for _, installation := range list(3) {
@@ -407,6 +506,13 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 		t.Fatal("revoked credential was not rejected after restart")
 	}
 	checkClient("connect", clientC, nil, 0)
+	enrollFresh(clientA)
+	if output, err := command("rio", "pair-core-grant", firstID).Output(); err == nil || len(output) != 0 {
+		t.Fatal("stale enrollment handle granted Core access")
+	}
+	reenrolled, newWrite, newRead := connectCore(profile)
+	negotiateCore(newWrite, newRead, false)
+	_ = reenrolled.Close()
 	stop(afterRevoke)
 }
 

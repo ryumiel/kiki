@@ -142,6 +142,40 @@
         "result": { "enum": ["revoked", "not-found", "unavailable"] }
       }
     },
+    "core-grant-request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "instance", "id"],
+      "properties": {
+        "type": { "enum": ["coregrant", "corerevoke"] },
+        "version": { "const": 1 },
+        "instance": { "$ref": "#/$defs/instance" },
+        "id": { "$ref": "#/$defs/enrollment-handle" }
+      }
+    },
+    "core-grant-reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "instance", "id", "result"],
+      "properties": {
+        "type": { "enum": ["coregrant", "corerevoke"] },
+        "version": { "const": 1 },
+        "instance": { "$ref": "#/$defs/instance" },
+        "id": { "$ref": "#/$defs/enrollment-handle" },
+        "result": { "enum": ["granted", "revoked", "not-found", "unavailable"] }
+      },
+      "if": { "properties": { "type": { "const": "coregrant" } } },
+      "then": {
+        "properties": {
+          "result": { "enum": ["granted", "not-found", "unavailable"] }
+        }
+      },
+      "else": {
+        "properties": {
+          "result": { "enum": ["revoked", "not-found", "unavailable"] }
+        }
+      }
+    },
     "lan-address": {
       "type": "string",
       "minLength": 3,
@@ -403,6 +437,7 @@
         { "$ref": "#/$defs/command-confirmation-set" },
         { "$ref": "#/$defs/pair-list-request" },
         { "$ref": "#/$defs/pair-revoke-request" },
+        { "$ref": "#/$defs/core-grant-request" },
         { "$ref": "#/$defs/lan-control-request" }
       ]
     },
@@ -424,6 +459,7 @@
         { "$ref": "#/$defs/command-confirmation-unavailable" },
         { "$ref": "#/$defs/pair-list-reply" },
         { "$ref": "#/$defs/pair-revoke-reply" },
+        { "$ref": "#/$defs/core-grant-reply" },
         { "$ref": "#/$defs/lan-control-reply" }
       ]
     }

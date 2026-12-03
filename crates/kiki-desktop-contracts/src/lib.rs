@@ -1,5 +1,6 @@
 //! Shared Rust declarations for the native Desktop and TypeScript boundary.
 
+pub mod activity;
 pub mod audio_status;
 pub mod bootstrap;
 pub mod client;

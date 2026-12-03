@@ -36,6 +36,7 @@ type installation struct {
 	// Older snapshots decode with generation zero.
 	Generation    uint64
 	RoutingDevice routingDeviceID
+	CoreRelay     bool
 }
 
 // A missing value never establishes that two installations are local.
@@ -76,6 +77,7 @@ func (s snapshot) valid() bool {
 
 func validInstallation(id string, record installation) bool {
 	return id != "" && record.DeviceName != "" && record.AppName != "" && record.Verifier != (verifier{}) &&
+		(!record.CoreRelay || record.RoutingDevice.Present) &&
 		(record.RoutingDevice.Present || record.RoutingDevice.Value == [16]byte{})
 }
 
@@ -155,6 +157,7 @@ func (s *store) redeem(sequence uint64, proof verifier, id string, record instal
 	next := s.state
 	next.Installations = maps.Clone(s.state.Installations)
 	record.Generation = sequence
+	record.CoreRelay = false
 	next.Installations[id] = record
 	next.Active = nil
 	return s.commit(next, func() error {
@@ -177,6 +180,29 @@ func (s *store) revoke(id string, generation uint64) error {
 	next := s.state
 	next.Installations = maps.Clone(s.state.Installations)
 	delete(next.Installations, id)
+	return s.commit(next, nil)
+}
+
+func (s *store) setCoreRelay(ref EnrollmentRef, enabled bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pending != nil {
+		return errCommitUnknown
+	}
+	record, exists := s.state.Installations[ref.installation]
+	if !exists || record.Generation != ref.generation {
+		return errRejected
+	}
+	if enabled && !record.RoutingDevice.Present {
+		return errCommitNotApplied
+	}
+	if record.CoreRelay == enabled {
+		return nil
+	}
+	next := s.state
+	next.Installations = maps.Clone(s.state.Installations)
+	record.CoreRelay = enabled
+	next.Installations[ref.installation] = record
 	return s.commit(next, nil)
 }
 

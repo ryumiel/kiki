@@ -176,8 +176,15 @@ pub(crate) struct Attachment {
 }
 
 fn keep_during_operation_reset(message: &Value) -> bool {
-    message["type"] == "conversation_restart"
-        || (message["type"] == "media_ready" && message["ready"] == false)
+    matches!(
+        message["type"].as_str(),
+        Some(
+            "conversation_restart"
+                | "core_relay_publish"
+                | "core_relay_withdraw"
+                | "core_relay_result"
+        )
+    ) || (message["type"] == "media_ready" && message["ready"] == false)
 }
 
 impl Attachment {
@@ -623,6 +630,26 @@ impl Attachment {
         self.generation += 1;
         self.starting = false;
     }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn retire_runtime_media(&mut self, sink: &dyn super::AudioPlaybackSink) {
+        let mut pending = std::mem::take(&mut self.outgoing);
+        pending.retain(|message| {
+            matches!(
+                message["type"].as_str(),
+                Some(
+                    "core_relay_publish"
+                        | "core_relay_result"
+                        | "core_relay_withdraw"
+                        | "capability_publish"
+                        | "capability_result"
+                )
+            )
+        });
+        self.detach(sink);
+        self.status(None, None);
+        self.outgoing = pending;
+    }
     #[cfg(test)]
     pub(super) fn recover(&mut self, operation: Option<String>, cursor: Option<u32>) {
         self.pending = None;
@@ -699,7 +726,14 @@ impl Attachment {
         self.outgoing.retain(|message| {
             matches!(
                 message["type"].as_str(),
-                Some("conversation_restart" | "conversation_voice_select" | "capability_result")
+                Some(
+                    "conversation_restart"
+                        | "conversation_voice_select"
+                        | "capability_result"
+                        | "core_relay_publish"
+                        | "core_relay_withdraw"
+                        | "core_relay_result"
+                )
             )
         });
         self.status(None, None);
@@ -723,6 +757,26 @@ impl Attachment {
             return false;
         }
         self.outgoing.push(result);
+        true
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn queue_core_relay(&mut self, frame: Value) -> bool {
+        if self
+            .outgoing
+            .iter()
+            .filter(|message| {
+                matches!(
+                    message["type"].as_str(),
+                    Some("core_relay_publish" | "core_relay_withdraw" | "core_relay_result")
+                )
+            })
+            .count()
+            >= 16
+        {
+            return false;
+        }
+        self.outgoing.push(frame);
         true
     }
 

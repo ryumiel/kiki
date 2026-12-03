@@ -69,6 +69,9 @@ pub struct ClientSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional, inline))]
     pub shared_voice_role: Option<crate::voice_handoff::VoiceRole>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub shared_activity: Option<crate::activity::Snapshot>,
     pub recovery: String,
     pub restart_required: bool,
 }

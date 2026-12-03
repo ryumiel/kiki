@@ -91,7 +91,7 @@ func (s *service) managePairings(c stream, req request, fieldCount int) {
 			reply.Result, reply.Installations = "unavailable", nil
 			_ = writeFrame(c, reply)
 		}
-	case "pairrevoke":
+	case "pairrevoke", "coregrant", "corerevoke":
 		if fieldCount != 4 || !pairing.ValidInstallationID(req.ID) {
 			return
 		}
@@ -101,10 +101,19 @@ func (s *service) managePairings(c stream, req request, fieldCount int) {
 				return "unavailable"
 			}
 			var err error
-			retirements, err = s.host.Revoke(req.ID)
+			success := "revoked"
+			if req.Type == "pairrevoke" {
+				retirements, err = s.host.Revoke(req.ID)
+			} else {
+				enabled := req.Type == "coregrant"
+				retirements, err = s.host.SetCoreRelay(req.ID, enabled)
+				if enabled {
+					success = "granted"
+				}
+			}
 			switch {
 			case err == nil:
-				return "revoked"
+				return success
 			case errors.Is(err, pairing.ErrInstallationNotFound):
 				return "not-found"
 			default:
@@ -155,20 +164,31 @@ func PairList(ctx context.Context) (PairingList, error) {
 }
 
 func PairRevoke(ctx context.Context, id string) (PairingRevocation, error) {
+	return changePairing(ctx, "pairrevoke", id, "revoked")
+}
+
+func PairCoreRelay(ctx context.Context, id string, enabled bool) (PairingRevocation, error) {
+	if enabled {
+		return changePairing(ctx, "coregrant", id, "granted")
+	}
+	return changePairing(ctx, "corerevoke", id, "revoked")
+}
+
+func changePairing(ctx context.Context, operation, id, success string) (PairingRevocation, error) {
 	if !pairing.ValidInstallationID(id) {
 		return PairingRevocation{}, errors.New("invalid pairing installation ID")
 	}
 	var reply PairingRevocation
-	status, fields, err := pairingRequest(ctx, "pairrevoke", id, &reply)
+	status, fields, err := pairingRequest(ctx, operation, id, &reply)
 	if err != nil {
 		return PairingRevocation{}, err
 	}
-	if len(fields) != 5 || reply.Type != "pairrevoke" || reply.Version != wireVersion ||
+	if len(fields) != 5 || reply.Type != operation || reply.Version != wireVersion ||
 		reply.Instance != status.Instance || reply.ID != id {
 		return PairingRevocation{}, pairing.ErrUnavailable
 	}
 	switch reply.Result {
-	case "revoked":
+	case success:
 		return reply, nil
 	case "not-found":
 		return PairingRevocation{}, pairing.ErrInstallationNotFound

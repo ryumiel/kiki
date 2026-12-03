@@ -236,7 +236,7 @@ attachment. Return `capability_result` with the same conversation, call,
 provider, and publication IDs and either `executed` with an output object or
 `rejected` without an output. Stale or duplicate results cannot settle a call.
 
-The explicit real-world time request in OpenAI-backed General uses
+An explicit real-world time request in OpenAI-backed General or DCS uses
 `read_device_clock` with an empty argument object. The capture attachment must publish this read-only
 function. An executed result contains only `local_time`, an RFC 3339 timestamp
 with UTC designator or numeric offset. If its clock is unavailable, Rio
@@ -256,6 +256,96 @@ result deadline expires after such a write, the outcome is finally
 conversation outcome record carries settlement metadata. Snapshot, history,
 and reconnect never invoke a provider or play earlier audio. Conversation
 restart retires old calls and prevents their results from entering new history.
+
+### Shared activity selection
+
+Paired shared peers can negotiate `activity-selection/1` in hello. Both a
+media owner and an observer can send `activity_request` to list, start, or
+end an activity. General conversation remains available. DCS and Flight
+Training share one optional selection. The activity decision uses the
+requesting installation's registered device for local preference. Voice
+handoff keeps the selection, and conversation restart clears it.
+
+Rio replies with `activity_reply`. A successful list sends a full
+`activity_state` next on that attachment. Rio also sends the full state after
+shared recovery and on changes. Mutations compare the current conversation ID
+and selection revision. Only selection changes advance `activity_revision`.
+Availability changes advance `state_revision`, so an offline Core does not
+prevent End with the current selection revision. The receiving app applies
+state only for its current conversation, discards older revisions, and
+applies an identical repeated revision once. On lost state or a lost reply,
+read the current snapshot with list. Do not replay activity mutations.
+
+In the paired Frontend Conversation view, both the media owner and an
+observer can select an activity or choose **DCS 활동 종료** for the active DCS
+selection. This ends Rio's DCS tools and continues the shared conversation in
+General. It leaves the simulator, mission, Core, Integration, local PTT, and
+shortcuts running. OpenAI-backed cockpit voice on a negotiated attachment uses
+the same Rio selection and keeps the voice owner when DCS ends.
+
+The extension uses the shared writer and consumes no base event sequence
+numbers. Connections that did not negotiate it keep their existing frames.
+See the [shared conversation schema](../../contracts/rio-shared-conversation-v1.schema.json)
+for the frame shapes and the [product spec](../specs/shared-rio-conversation.md)
+for selection and simulator readiness rules.
+
+### DCS Core relay
+
+`dcs-core-relay/1` is negotiated independently of activity selection. Rio
+requires a trusted grant bound to the active Integration enrollment before
+advertising it. Ordinary pairing and general device capability publication
+do not grant Core authority. Builds without a configured grant source do not
+negotiate this option. A grant scopes one logical Core and the currently
+authenticated Integration attachment owns its independent provider.
+
+Integration verifies the local Core it runs and publishes its complete
+capability set and current mission binding, or an explicit no-mission state,
+with `core_relay_publish`. A rejected body with a valid request address returns
+`invalid` and preserves the last accepted publication. An invocation uses the publication and the same
+attachment. Integration checks the original runtime and mission binding at
+the actual local write. Core remains responsible for executing and validating
+its requests. Rio holds no alternate Core route or credential on behalf of
+this registration. Result acceptance matches the conversation, provider,
+publication and call, and applies only to its pending invocation.
+
+When the verified local Core is still running and DCS observation becomes
+unavailable, Integration publishes `mission_state: {"status":"unavailable"}`
+with the same instance and its current `previous_publication_id`. Integration
+sends no capabilities in this update. Rio keeps the authenticated attachment
+and the DCS selection reference and revision, marks the selected Core's
+availability `offline`, and blocks new mission-dependent calls. A confirmed
+mission absence uses `no_mission` and remains `ready_no_mission`. When qualified
+observation returns, a fresh full publication for the same instance restores
+its current capabilities. Calls remain tied to their original publications
+and are never replayed.
+
+On Core loss, Integration closes local dispatch before sending withdrawal.
+On the same attachment it sends `core_relay_withdraw` with the current
+publication ID. Rio disables that Core and settles all pending calls for its
+retiring instance on the attachment, including earlier publication revisions.
+It preserves confirmed results, rejects proven-unsent calls, and records
+possible writes with missing outcomes as unknown once. Rio sends the
+correlated `settled` receipt after these outcomes are recorded. Integration
+can publish a freshly verified replacement only after that receipt. Losing
+the attachment retires its dispatch and result authority before any new
+attachment publishes. Reconnect and recovery never replay invocations.
+
+During a local Core restart in the same Integration process, Integration keeps
+the negotiated attachment after retiring that runtime's Core and media. It
+withdraws media readiness and submits any known Core results before withdrawing
+the Core. A replacement runtime uses fresh local audio admission. Integration
+closes the attachment if a partial frame makes retirement unsafe or Rio's
+settlement receipt fails to arrive. Recovery then authenticates and negotiates
+on a new connection.
+
+An explicit spoken Fallon Start selects the activity if needed and retires
+the current provider operation. Rio keeps the protected attachment,
+conversation, and voice owner. Once the hosted provider is ready, Rio starts
+one instructor briefing bound to that owner's voice revision. Rio uses the
+existing qualified playback boundary to advance the lesson. Setup and
+playback failures leave the briefing unfinished. A spoken End inside hosted
+Flight Training clears its selection and returns the same voice owner to
+General use.
 
 ### Saved programs
 

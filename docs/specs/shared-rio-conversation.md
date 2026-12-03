@@ -133,7 +133,7 @@ request an activity. Rio resolves concurrent requests to one selection and repor
 to all clients. To move between activities, the user must end the current one and make
 a separate request to start the next.
 
-- **DCS.** “End DCS” withdraws Rio’s DCS tools and mission context. The simulator, cockpit voice, channel-specific PTT routing, and local shortcuts continue. Preserve the configured fallback to Rio after local recognition fails and the system-agent channel’s direct route to Rio. The pilot can continue General Conversation or start Flight Training on the same headset.
+- **DCS.** **DCS 활동 종료** ends the selected Rio activity and withdraws its DCS lookups and commands. The shared conversation continues in General. DCS World, the current mission, Core, Integration, local PTT, and shortcuts continue. Preserve the configured fallback to Rio after local recognition fails and the system-agent channel’s direct route to Rio. A paired Frontend observer can end the activity from Conversation while another client keeps voice.
 - **Flight Training.** Rio hosts the existing Fallon departure drill. “Enable Flight Training” selects the activity and waits. With DCS inactive, “Start Flight Training” or “Start the Fallon drill” begins the briefing. The pilot makes the departure call, hears the clearance, reads it back, and can retry. After completing the drill, Flight Training stays selected so the pilot can ask for a review of the latest attempt. “End Flight Training” ends the activity. [Fallon lesson card](../specs/radio-training-fallon-departure.md) · [Radio Training qualification](../specs/radio-training.md)
 
 ### Choosing the DCS simulator
@@ -158,6 +158,17 @@ using voice, and running a simulator can each happen on a different device.
 
 ### DCS availability and recovery
 
+A **local Core runtime restart** (로컬 Core 런타임 재시작) starts a new
+runtime instance on the same simulator PC while Integration stays open.
+Integration keeps its healthy, authenticated Rio connection. The pilot's DCS
+selection stays in place while Integration verifies the new local instance.
+
+If DCS observation is lost while the local Core is still running, Conversation
+shows that the Core status is unavailable. The protected attachment and DCS
+selection stay in place. Mission-dependent requests become available after
+Integration verifies and publishes fresh observation on the same attachment.
+A confirmed mission end still shows a ready Core without a current mission.
+
 When the selected Core is lost, Integration immediately stops dispatching to it.
 Rio withdraws the affected capabilities as soon as it observes the loss, marks
 the prior simulator state stale, and retains the DCS selection. The same logical Core can
@@ -167,7 +178,7 @@ selected and waits for mission-dependent capabilities to become ready.
 Calls awaiting dispatch to a retired Core expire. A late result can only
 settle its original pending invocation and has no effect on a newer selection.
 
-End DCS works while the Core is offline. A later refresh makes the provider
+**DCS 활동 종료** works while the Core is offline. A later refresh makes the provider
 eligible for a future Start. Revoking the enrollment clears the selection.
 A fresh enrollment, including after reinstalling Integration on the same device
 with the same name, cannot inherit it.
@@ -181,7 +192,8 @@ direct telemetry connection to Integration.
 
 | Pilot asks | Rio uses |
 |---|---|
-| “What time is it?” | Mission time when the selected Core supplies current mission context. If there is no current mission context, use the local clock of the device that captured the question. |
+| “What time is it?” | Mission time when the selected Core has a current mission. If the mission clock is unavailable, report that state. Without a current mission, use the local clock of the device that captured the question. |
+| “What time is it in the mission?” | The mission clock. Report unavailability when Rio has no current mission-time value. |
 | “What time is it in the real world?” | The capturing device’s local clock. If a requested clock is unavailable, explain why and identify the source of any alternative. |
 | “Report status.” | Flight status, such as altitude, airspeed, and fuel, when the DCS activity and mission are active. Otherwise, Kiki’s connection, voice, and module status. |
 | “Report Kiki status” or “Report flight status.” | The explicitly requested subject. Identify missing activity or mission context and unavailable or stale readings. |
@@ -251,6 +263,7 @@ exercise routing independently of the local saved-command executor.
 5. **Activity selection before first PTT.** Give Mac Frontend and cockpit Integration distinguishable DCS profiles and personas. In a fresh conversation, enable DCS from the Mac. Select cockpit voice and use cockpit PTT for the first request addressed to Rio. Verify that DCS is active and Rio uses Integration’s DCS profile and persona. Hand voice to the Mac and verify that the same prompts still apply. Edit the Mac’s General Conversation prompts and restart the conversation from Integration. Verify that history is fresh, neither activity is selected, and the Mac still carries voice. Address Rio from the Mac and check that the reply uses the edited General Conversation prompts.
 6. **Simulator and device routing.** With two eligible Windows Cores, start DCS from Frontend on the same device as one of them and verify that Rio selects that Core. Transfer voice to an iPhone. Check that an altitude query uses the selected simulator, “Where am I?” uses the iPhone, and a saved shortcut runs on its registering app. If both PCs register the same shortcut and the iPhone has no match, verify that Rio asks for a destination even with confirmation off. Deny iPhone location permission and verify that its location becomes unavailable. From the iPhone in General Conversation, check automatic selection with one remote Core, a choice with two, and no selection when an explicitly named Core is unavailable.
 7. **Mission and activity transitions.** Start DCS with an eligible Core reporting no mission. Verify Rio reports DCS selected and mission-dependent operations unavailable. Enter a mission and check that those operations become available without another Start. Compare implicit and explicit time and status questions in and out of a live mission. Try to start Flight Training while DCS is selected, then end DCS and start the Fallon drill. Check that Flight Training stays selected for review after completion.
-8. **Core replacement and lost outcome.** Replace the selected Core under the same paired Integration. Delay the fresh publication and verify that DCS remains selected with its Core capabilities unavailable. Verify recovery once current mission state and capabilities arrive. Repeat with End DCS during the outage and with a fresh Integration enrollment. In both cases, verify that the old selection stays cleared. Lose the original connection after a command may have executed and before the result arrives. Verify that the final unknown appears once in shared history, with no replay or completion on reconnect.
+8. **Local Core runtime restart and lost outcome.** Restart the selected local Core runtime while the same Integration stays connected to Rio. Delay the fresh publication and verify that DCS remains selected with its Core capabilities unavailable. Verify recovery once current mission state and capabilities arrive. Repeat with **DCS 활동 종료** during the outage and with a fresh Integration enrollment. In both cases, verify that the old selection stays cleared. Lose the original connection after a command may have executed and before the result arrives. Verify that the final unknown appears once in shared history, with no replay or completion on reconnect.
 9. **Publication and execution authority.** Register Integration's verified local Core using the existing pairing. Submit an invalid replacement publication and verify that the provider's previous capabilities remain available. Have an ordinary paired client claim the Core's name and capability identities and verify that it acquires no Core authority. On a read-only route, verify that Rio exposes only read-only tools and that the executor rejects a disallowed operation even if advertised as read-only. On an authorized route, change the simulator binding before execution and verify that Core rejects the stale call without acting.
 10. **Replacement on an open connection.** Keep Integration connected and delay an invocation for the original Core across its replacement. Verify that the delayed invocation never reaches the replacement and that an old publication cannot withdraw or overwrite the replacement's capabilities. Verify that a fresh invocation can execute after recovery and that a late result can settle only its original pending invocation.
+11. **Observation outage on an open connection.** Interrupt and restore DCS observation while the same local Core is running. Verify that the protected attachment, selected Core reference, and selection revision stay the same. Verify that mission-dependent calls are unavailable during the outage and that fresh calls work after a full publication. Delayed calls from the prior publication cannot execute again.

@@ -303,6 +303,7 @@ const KEYWORDS: &[&str] = &[
     "oneOf",
     "anyOf",
     "allOf",
+    "not",
     "if",
     "then",
     "else",
@@ -535,6 +536,8 @@ fn check_schema(rule: &Value, root: &Value) -> Result<(), CodecError> {
                             | "^[a-z0-9][a-z0-9._/-]*$"
                             | "^[A-Za-z0-9_-]{1,64}$"
                             | "^[1-9][0-9]{0,18}$"
+                            | "^[^\\u0000]+$"
+                            | "^0{16}(?!0{16}$)[0-9a-f]{16}$"
                     )
                 ) =>
             {
@@ -569,7 +572,7 @@ fn check_schema(rule: &Value, root: &Value) -> Result<(), CodecError> {
                     check_schema(child, root)?;
                 }
             }
-            "if" | "then" | "else" | "items" => check_schema(value, root)?,
+            "if" | "then" | "else" | "items" | "not" => check_schema(value, root)?,
             _ => {}
         }
     }
@@ -629,6 +632,12 @@ fn pattern_valid(pattern: &str, text: &str) -> bool {
                 && !text.starts_with('0')
                 && text.bytes().all(|b| b.is_ascii_digit())
         }
+        "^[^\\u0000]+$" => !text.is_empty() && !text.contains('\0'),
+        "^0{16}(?!0{16}$)[0-9a-f]{16}$" => {
+            format_valid("kiki-hex-id", text, 0)
+                && text.starts_with("0000000000000000")
+                && text.bytes().any(|byte| byte != b'0')
+        }
         _ => false,
     }
 }
@@ -662,6 +671,12 @@ fn valid(rule: &Value, value: &Value, contract: &Contract) -> bool {
         if !choices.iter().all(|r| valid(r, value, contract)) {
             return false;
         }
+    }
+    if rule
+        .get("not")
+        .is_some_and(|negated| valid(negated, value, contract))
+    {
+        return false;
     }
     if !rule["if"].is_null() {
         let branch = if valid(&rule["if"], value, contract) {

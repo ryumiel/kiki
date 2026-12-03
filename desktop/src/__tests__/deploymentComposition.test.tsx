@@ -1748,6 +1748,97 @@ describe("deployment composition", () => {
     );
   });
 
+  it("lets a paired observer select and end the DCS activity without taking voice", async () => {
+    const conversationId = "0123456789abcdef0123456789abcdef";
+    const core = {
+      core_ref: "22222222222222222222222222222222",
+      name: "Flight PC",
+      availability: "ready_with_mission",
+    } as const;
+    let activity: NonNullable<ClientSnapshot["shared_activity"]> = {
+      activity_revision: "7",
+      state_revision: "9",
+      selection: null,
+      cores: [core],
+    };
+    invoke.mockImplementation(async (command: string, args) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state")
+        return {
+          ...client,
+          endpoint: "tls+v3://127.0.0.1:7202",
+          service_ready: true,
+          authorized: true,
+          shared_conversation_id: conversationId,
+          shared_voice_role: "observer",
+          shared_activity: activity,
+        };
+      if (command === "client_activity") {
+        const start = args.operation.op === "start";
+        activity = {
+          ...activity,
+          activity_revision: start ? "8" : "9",
+          state_revision: start ? "10" : "11",
+          selection: start
+            ? {
+                activity: "dcs",
+                core_ref: core.core_ref,
+                availability: core.availability,
+              }
+            : null,
+        };
+        return activity;
+      }
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    fireEvent.change(await screen.findByLabelText("DCS Core"), {
+      target: { value: core.core_ref },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Select DCS activity" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "DCS 활동 종료" }),
+    );
+    await screen.findByRole("button", { name: "Select DCS activity" });
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "client_activity"),
+    ).toEqual([
+      [
+        "client_activity",
+        {
+          epoch: "1",
+          conversationId,
+          operation: {
+            op: "start",
+            activity: "dcs",
+            activity_revision: "7",
+            target: { core_ref: core.core_ref },
+          },
+        },
+      ],
+      [
+        "client_activity",
+        {
+          epoch: "1",
+          conversationId,
+          operation: {
+            op: "end",
+            activity: "dcs",
+            activity_revision: "8",
+          },
+        },
+      ],
+    ]);
+    expect(
+      screen.getByRole("button", { name: "Use voice here" }),
+    ).toBeVisible();
+    expect(
+      invoke.mock.calls.some(([name]) => name === "client_select_voice"),
+    ).toBe(false);
+  });
+
   it("allows another Start when the admitted operation retires before its post-acknowledgement read", async () => {
     let generation = 0;
     invoke.mockImplementation(

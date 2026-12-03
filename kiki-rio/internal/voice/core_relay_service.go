@@ -1,0 +1,410 @@
+package voice
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"strconv"
+	"sync/atomic"
+	"time"
+)
+
+type coreRelayGrant struct{ coreRef, name, host string }
+
+type coreRelayReadSpeech struct {
+	relay       *attachedCoreRelay
+	publication uint64
+}
+
+type attachedCoreRelay struct {
+	grant              coreRelayGrant
+	binding            activityCoreBinding
+	state              *coreRelayState
+	mission            object
+	missionUnavailable bool
+	capabilities       []object
+	calls              map[coreRelayCallRef]relayCompletion
+	receipt            *coreRelayReceipt
+	revoked            <-chan struct{}
+	admit              func(func() bool) bool
+	stopWatching       chan struct{}
+	retired            func()
+}
+
+type relayCompletion struct {
+	timer  *time.Timer
+	finish func(string, object)
+}
+
+type coreRelayDelivery struct {
+	call  *coreRelayCall
+	frame object
+	admit func(func() bool) bool
+}
+
+func (d *coreRelayDelivery) beginWrite() bool {
+	if d.admit != nil {
+		return d.admit(d.call.beginWrite)
+	}
+	return d.call.beginWrite()
+}
+
+type coreRelayReceipt struct {
+	frame    object
+	delivery atomic.Uint32
+	waiting  *command // owned by the voice loop
+}
+
+const (
+	coreReceiptQueued uint32 = iota
+	coreReceiptWriting
+	coreReceiptWritten
+)
+
+type coreRelayReceiptWritten struct {
+	peer    *voiceAttachment
+	receipt *coreRelayReceipt
+}
+type coreRelayExpired struct {
+	relay *attachedCoreRelay
+	call  coreRelayCallRef
+}
+
+type coreRelayRevoked struct {
+	peer  *voiceAttachment
+	relay *attachedCoreRelay
+}
+
+func relayRevoked(signal <-chan struct{}) bool {
+	select {
+	case <-signal:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *voiceAttachment) relayAccess() bool {
+	return p.attachment != nil && p.hello && p.coreRelay != nil && !relayRevoked(p.coreRelay.revoked) && p.capabilityEnrollment.active() && !pairingRevoked(p.conn)
+}
+
+func (s *voiceService) admitCoreRelay(p *voiceAttachment) {
+	if !p.capabilityEnrollment.active() {
+		return
+	}
+	var grant coreRelayGrant
+	var revoked <-chan struct{}
+	var admit func(func() bool) bool
+	var retired func()
+	if lookup := s.config.coreRelayGrant; lookup != nil {
+		var ok bool
+		if grant, ok = lookup(p.capabilityEnrollment); !ok {
+			return
+		}
+	} else if source, ok := p.conn.(interface {
+		ClaimCoreRelay() (string, string, <-chan struct{}, func(func() bool) bool, func())
+	}); ok {
+		grant.coreRef, grant.name, revoked, admit, retired = source.ClaimCoreRelay()
+	}
+	attached := false
+	defer func() {
+		if !attached && retired != nil {
+			retired()
+		}
+	}()
+	if !operation(grant.coreRef) || !activityText(grant.name) || grant.host != "" && !activityText(grant.host) || relayRevoked(revoked) {
+		return
+	}
+	binding := activityCoreBinding{logicalID: grant.coreRef, enrollment: p.capabilityEnrollment.revoked}
+	for other := range s.peers {
+		if relay := other.coreRelay; relay != nil && relay.binding.logicalID == grant.coreRef {
+			if relay.binding != binding {
+				return
+			}
+			s.detachCoreRelay(other)
+		}
+	}
+	relay := &attachedCoreRelay{grant: grant, binding: binding, calls: make(map[coreRelayCallRef]relayCompletion), revoked: revoked, admit: admit, retired: retired}
+	relay.state = newCoreRelayState(newConversationID(), func(settlement coreRelaySettlement) {
+		result := "rejected"
+		if settlement.unknown {
+			result = "unknown"
+		}
+		relay.finish(settlement.ref, result, nil)
+	})
+	p.coreRelay = relay
+	p.activityFeatures = append(p.activityFeatures, coreRelayFeature)
+	attached = true
+	if revoked != nil {
+		relay.stopWatching = make(chan struct{})
+		go func() {
+			select {
+			case <-revoked:
+				s.post(s.ctx, coreRelayRevoked{p, relay})
+			case <-relay.stopWatching:
+			case <-s.ctx.Done():
+			}
+		}()
+	}
+}
+
+func (s *voiceService) detachCoreRelay(p *voiceAttachment) {
+	if relay := p.coreRelay; relay != nil {
+		p.coreRelay = nil
+		s.retireCoreRelayReadSpeech(relay, relay.state.current.id)
+		if receipt := relay.receipt; receipt != nil && receipt.waiting != nil {
+			_ = p.replyCoreRelayUnavailable(*receipt.waiting)
+			receipt.waiting = nil
+		}
+		if relay.stopWatching != nil {
+			close(relay.stopWatching)
+		}
+		relay.state.close()
+		if !p.capabilityEnrollment.active() {
+			s.revokeActivityEnrollment(relay.binding.enrollment)
+		}
+		s.broadcastActivity()
+		if relay.retired != nil {
+			relay.retired()
+		}
+	}
+}
+
+func (p *voiceAttachment) replyCoreRelayUnavailable(c command) error {
+	switch c.kind {
+	case coreRelayPublish:
+		return p.send(object{"type": "core_relay_publish_reply", "request_id": c.data["request_id"], "result": "unavailable"})
+	case coreRelayWithdraw:
+		return p.send(object{"type": "core_relay_withdraw_reply", "request_id": c.data["request_id"], "result": "unavailable",
+			"provider_id": c.data["provider_id"], "publication_id": c.data["publication_id"]})
+	default:
+		return nil
+	}
+}
+
+func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
+	relay, m := p.coreRelay, c.data
+	switch c.kind {
+	case coreRelayPublish:
+		if c.invalidCapabilityBody {
+			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
+		}
+		previous := relayPublicationID(m["previous_publication_id"])
+		missionState, _ := m["mission_state"].(object)
+		missionUnavailable := missionState["status"] == "unavailable"
+		if missionUnavailable && relay.state.current.id == 0 {
+			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "stale"})
+		}
+		if previous != 0 && previous == relay.state.retired.id {
+			receipt := relay.receipt
+			if receipt != nil && receipt.waiting == nil && receipt.delivery.Load() == coreReceiptWriting {
+				// The peer can see the complete receipt before Conn.Write returns.
+				receipt.waiting = &c
+				return nil
+			}
+			if receipt == nil || receipt.waiting != nil || receipt.delivery.Load() != coreReceiptWritten {
+				return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "withdraw_required"})
+			}
+		}
+		id, status := relay.state.publish(m["core_instance_id"].(string), previous)
+		reply := object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": relayChangeStatus(status)}
+		if status == coreRelayAccepted {
+			relay.receipt = nil
+			relay.capabilities, _ = capabilityDescriptors(m["capabilities"].([]any))
+			relay.mission, _ = missionState["binding"].(object)
+			relay.missionUnavailable = missionUnavailable
+			s.retireCoreRelayReadSpeech(relay, previous)
+			reply["core_ref"], reply["provider_id"], reply["publication_id"] = relay.binding.logicalID, relay.state.provider, fmt.Sprintf("%032x", id)
+		}
+		if _, attached := s.peers[p]; !attached {
+			return net.ErrClosed
+		}
+		if !p.relayAccess() {
+			return p.replyCoreRelayUnavailable(c)
+		}
+		err := p.send(reply)
+		if status == coreRelayAccepted {
+			s.broadcastActivity()
+		}
+		return err
+	case coreRelayWithdraw:
+		publication := relayPublicationID(m["publication_id"])
+		status := relay.state.withdraw(m["provider_id"].(string), publication)
+		result := relayChangeStatus(status)
+		if status == coreRelayAccepted {
+			result = "settled"
+			relay.mission, relay.capabilities = nil, nil
+			s.retireCoreRelayReadSpeech(relay, publication)
+			s.broadcastActivity()
+		}
+		if _, attached := s.peers[p]; !attached {
+			return net.ErrClosed
+		}
+		if !p.relayAccess() {
+			return p.replyCoreRelayUnavailable(c)
+		}
+		frame := object{"type": "core_relay_withdraw_reply", "request_id": m["request_id"],
+			"provider_id": m["provider_id"], "publication_id": m["publication_id"], "result": result}
+		if status != coreRelayAccepted {
+			return p.send(frame)
+		}
+		relay.receipt = &coreRelayReceipt{frame: frame}
+		return p.enqueue(deliveryItem{coreReceipt: relay.receipt})
+	case coreRelayResult:
+		ref := coreRelayCallRef{provider: m["provider_id"].(string), conversation: m["conversation_id"].(string),
+			publication: relayPublicationID(m["publication_id"]), call: relayWireID(m["call_id"])}
+		if ref.conversation == s.shared.id && relay.state.acceptResult(ref) {
+			output, _ := m["output"].(object)
+			relay.finish(ref, m["result"].(string), output)
+		}
+	}
+	return nil
+}
+
+func (s *voiceService) retireCoreRelayReadSpeech(relay *attachedCoreRelay, publication uint64) {
+	p := s.current
+	if _, attached := s.peers[p]; !attached || s.operation == nil || publication == 0 {
+		return
+	}
+	key := coreRelayReadSpeech{relay: relay, publication: publication}
+	g, d := s.generation, p.delivery
+	generating := g != nil && !g.retired && g.origin == p && g.epoch == p.epoch && g.coreRelaySpeech == key
+	// The provider can finish the generation before client playback drains.
+	playing := p.output != 0 && d != nil && d.roleEpoch == p.epoch && d.coreRelaySpeech == key
+	if generating || playing {
+		s.withdrawDCSOutput(p)
+	}
+}
+
+func (s *voiceService) finishCoreRelayReceipt(e coreRelayReceiptWritten) {
+	p, receipt := e.peer, e.receipt
+	if p.coreRelay == nil || p.coreRelay.receipt != receipt || receipt.waiting == nil {
+		return
+	}
+	publish := *receipt.waiting
+	receipt.waiting = nil
+	if err := s.handleActivityCommand(p, publish); err != nil {
+		s.detach(p)
+	}
+}
+
+func relayChangeStatus(status coreRelayChange) string {
+	switch status {
+	case coreRelayAccepted:
+		return "ok"
+	case coreRelayInvalid:
+		return "invalid"
+	case coreRelayStale:
+		return "stale"
+	case coreRelayWithdrawRequired:
+		return "withdraw_required"
+	default:
+		return "unavailable"
+	}
+}
+
+func (relay *attachedCoreRelay) finish(ref coreRelayCallRef, result string, output object) {
+	if call, ok := relay.calls[ref]; ok {
+		delete(relay.calls, ref)
+		call.timer.Stop()
+		call.finish(result, output)
+	}
+}
+
+func (relay *attachedCoreRelay) expire(ref coreRelayCallRef) {
+	if call := relay.state.pending[ref.call]; call != nil && call.ref == ref {
+		relay.state.retire(call)
+	}
+}
+
+func (relay *attachedCoreRelay) retireConversation(id string) {
+	for _, call := range relay.state.pending {
+		if call.ref.conversation == id {
+			relay.state.retire(call)
+		}
+	}
+}
+
+// Calls originate at Rio's selected DCS route. No peer can request that Rio
+// forward a call, and selecting a Core never exposes a separate Rio credential.
+func (s *voiceService) invokeSelectedCore(bound *attachedCoreRelay, publication uint64, name string, args object, readOnly bool, finish func(string, object)) bool {
+	selection := s.activities.selection
+	if selection.kind != activityDCS || args == nil {
+		return false
+	}
+	for p := range s.peers {
+		if relay := p.coreRelay; p.relayAccess() && relay == bound && relay.state.current.id == publication && relay.binding == selection.core && relay.mission != nil {
+			for _, descriptor := range relay.capabilities {
+				tool := descriptor["tool"].(object)
+				if tool["name"] == name && (!readOnly || descriptor["readOnly"] == true) && validCapabilityArguments(descriptor, args) {
+					return s.queueCoreRelay(p, relay, descriptor["id"].(string), args, readOnly, finish)
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (s *voiceService) bindActivityGeneration(g *generation, p *voiceAttachment) {
+	if !p.shared || !(p.activityAccess() || p.capabilityEnrollment.active() || s.activities.selectionRevision != 0) {
+		return
+	}
+	g.activityBound = true
+	g.activityRevision = s.activities.selectionRevision
+	if s.activities.selection.kind != activityDCS {
+		return
+	}
+	for peer := range s.peers {
+		if relay := peer.coreRelay; peer.relayAccess() && relay.binding == s.activities.selection.core {
+			g.activityCore, g.activityPublication = relay, relay.state.current.id
+			return
+		}
+	}
+}
+
+func (s *voiceService) dispatchActivityCoreTool(g *generation, op *voiceOperation, call *dcsToolCall, reserved bool) {
+	trace := newConversationID()
+	finish := func(result string, output object) {
+		wire := dcsOutcome(result, "core_relay_"+result)
+		wire["trace_id"], wire["intent"] = trace, call.Name
+		if output != nil {
+			wire["data"] = output
+		}
+		event := dcsToolResult{operation: op, generation: g, call: call, result: wire, reserved: reserved}
+		_, originAttached := s.peers[g.origin]
+		publicationRetired := g.activityCore != nil && g.activityCore.state.current.id != g.activityPublication
+		if !originAttached || publicationRetired || g.activityRevision != s.activities.selectionRevision {
+			s.settleDCSOutcome(event)
+			if s.operation == op && s.generation == g {
+				s.finishGeneration()
+			}
+			return
+		}
+		s.onDCSToolResult(event)
+	}
+	var args object
+	if g.activityRevision != s.activities.selectionRevision || json.Unmarshal([]byte(call.Arguments), &args) != nil ||
+		!s.invokeSelectedCore(g.activityCore, g.activityPublication, call.Name, args, call.readOnly(), finish) {
+		finish("rejected", nil)
+	}
+}
+
+func (s *voiceService) queueCoreRelay(p *voiceAttachment, relay *attachedCoreRelay, capabilityID string, args object, readOnly bool, finish func(string, object)) bool {
+	call := relay.state.queue(s.shared.id, relay.state.current.id)
+	if call == nil {
+		return false
+	}
+	ref := call.ref
+	frame := object{"type": "core_relay_invoke", "conversation_id": ref.conversation, "provider_id": ref.provider,
+		"publication_id": fmt.Sprintf("%032x", ref.publication), "call_id": strconv.FormatUint(ref.call, 10),
+		"capability_id": capabilityID, "arguments": args, "read_only": readOnly}
+	encoded, err := json.Marshal(frame)
+	if err != nil || len(encoded)+1 > maxLine || p.enqueue(deliveryItem{coreRelay: &coreRelayDelivery{call: call, frame: frame, admit: relay.admit}}) != nil {
+		relay.state.retire(call)
+		return false
+	}
+	relay.calls[ref] = relayCompletion{finish: finish, timer: time.AfterFunc(capabilityTimeout, func() {
+		s.post(s.ctx, coreRelayExpired{relay, ref})
+	})}
+	return true
+}

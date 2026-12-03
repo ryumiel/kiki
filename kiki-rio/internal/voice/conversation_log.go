@@ -61,6 +61,7 @@ type sharedRecovery struct {
 	historyTruncated bool
 	availability     object
 	voiceState       object
+	activityState    object
 }
 
 func newConversationID() string {

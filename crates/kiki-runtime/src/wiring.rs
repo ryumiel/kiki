@@ -2164,11 +2164,23 @@ impl RuntimeWiring {
                                 .unwrap_or((sink, qualified_drain, voice_mixer));
                             Some(crate::ptt::event_loop::DirectDesktopInput {
                                 endpoint: inputs.loopback_endpoint(),
+                                attachment_owner: inputs.attachment_owner.clone(),
                                 managed: inputs.managed.clone(),
                                 protected: inputs
                                     .protected
                                     .as_ref()
                                     .map(|(connector, _)| connector.clone()),
+                                core_relay: inputs.protected.as_ref().map(|_| {
+                                    let instance = self.runtime_instance_id.clone();
+                                    let runtime = self.core_runtime.clone();
+                                    let world = self.world_model.clone();
+                                    let source: crate::ptt::event_loop::CoreRelaySource = Arc::new(move || {
+                                        crate::protected_rio_transport::VerifiedCoreRelay::from_local_runtime(
+                                            instance.clone(), &world, &runtime,
+                                        )
+                                    });
+                                    source
+                                }),
                                 shared_restart: inputs
                                     .protected
                                     .as_ref()
@@ -4426,6 +4438,7 @@ mod tests {
 
         let managed: ManagedRioConnector = Arc::new(|| panic!("the fixture must not dial Rio"));
         let owned_v3 = DirectInputs {
+            attachment_owner: None,
             protected: None,
             foreground: ForegroundSelection::Owned,
             endpoint: None,
@@ -4433,6 +4446,7 @@ mod tests {
             controls: None,
         };
         let managed_v3 = DirectInputs {
+            attachment_owner: None,
             protected: None,
             foreground: ForegroundSelection::OnManagedAbsence,
             managed: Some(managed),

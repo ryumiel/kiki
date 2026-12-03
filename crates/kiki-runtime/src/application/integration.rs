@@ -18,6 +18,8 @@ use uuid::Uuid;
 
 #[cfg(any(target_os = "macos", windows))]
 mod administration;
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+pub(crate) mod core_relay_write;
 #[cfg(any(target_os = "macos", windows))]
 mod frontend_observation;
 #[cfg(any(target_os = "macos", windows))]
@@ -233,6 +235,7 @@ impl IntegrationHost {
             None,
             #[cfg(all(target_os = "macos", feature = "audio-hardware"))]
             Some(super::DirectInputs {
+                attachment_owner: None,
                 protected: None,
                 foreground: super::ForegroundSelection::Owned,
                 endpoint: None,
@@ -265,6 +268,7 @@ impl IntegrationHost {
             sink,
             bus,
             Some(super::DirectInputs {
+                attachment_owner: None,
                 protected: None,
                 foreground: super::ForegroundSelection::for_integration(preference.as_deref()),
                 endpoint: None,
@@ -288,6 +292,7 @@ impl IntegrationHost {
             sink,
             bus,
             Some(super::DirectInputs {
+                attachment_owner: None,
                 protected: Some((connect, restart)),
                 foreground: super::ForegroundSelection::OnManagedAbsence,
                 endpoint: None,
@@ -624,6 +629,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    attachment_owner: None,
                     protected: None,
                     foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
@@ -746,6 +752,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    attachment_owner: None,
                     protected: None,
                     foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
@@ -915,6 +922,7 @@ pub(crate) mod windows_tests {
                 sink.clone(),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    attachment_owner: None,
                     protected: None,
                     foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
@@ -1293,6 +1301,7 @@ pub(crate) mod windows_tests {
                 sink.clone(),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    attachment_owner: None,
                     protected: None,
                     foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,
@@ -1976,6 +1985,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    attachment_owner: None,
                     protected: None,
                     foreground: crate::application::ForegroundSelection::Existing,
                     endpoint: None,
@@ -2074,6 +2084,7 @@ pub(crate) mod windows_tests {
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
                 Some(DirectInputs {
+                    attachment_owner: None,
                     protected: None,
                     foreground: crate::application::ForegroundSelection::Existing,
                     managed: None,

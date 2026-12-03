@@ -36,6 +36,13 @@ pub enum ProtectedRioConnectError {
 pub trait ProtectedRioIo: Send {
     fn alpn(&self) -> ProtectedRioAlpn;
 
+    /// Supply a relay only when the protected connection has an explicit
+    /// grant and the local Integration owner vouches for the runtime source.
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    fn take_verified_core_relay(&mut self) -> Option<VerifiedCoreRelay> {
+        None
+    }
+
     /// Validates a parsed Shared conversation envelope without I/O or mutation.
     fn validate_shared_server_frame(&self, frame: &serde_json::Value) -> io::Result<()>;
 
@@ -58,6 +65,13 @@ pub trait ProtectedRioIo: Send {
     /// Discards TLS output and closes the owned socket without flushing.
     fn abort(&mut self);
 }
+
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+pub use verified_core_relay::VerifiedCoreRelay;
+
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+#[path = "application/integration/verified_core_relay.rs"]
+pub(crate) mod verified_core_relay;
 
 pub type ProtectedRioStream = Box<dyn ProtectedRioIo>;
 

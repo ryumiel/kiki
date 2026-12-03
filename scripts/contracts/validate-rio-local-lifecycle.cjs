@@ -143,6 +143,20 @@ function validateRioLocalLifecycleContract(ajv) {
     assert.ok(!client({ ...revoke, [key]: "unexpected" }));
   }
 
+  for (const [type, success, otherSuccess] of [
+    ["coregrant", "granted", "revoked"],
+    ["corerevoke", "revoked", "granted"],
+  ]) {
+    const frame = { ...revoke, type };
+    assert.ok(client(frame) && !service(frame));
+    assert.ok(!client({ ...frame, id: "device-name" }));
+    for (const result of [success, "not-found", "unavailable"]) {
+      const reply = { ...frame, result };
+      assert.ok(service(reply) && !client(reply));
+    }
+    assert.ok(!service({ ...frame, result: otherSuccess }));
+  }
+
   const lanStatus = { type: "lanstatus", version: 1, instance };
   const lanDisable = { ...lanStatus, type: "landisable" };
   const address = "192.168.77.2:17323";

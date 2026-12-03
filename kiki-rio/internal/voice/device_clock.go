@@ -15,6 +15,9 @@ const deviceClockCapability = "read_device_clock"
 var deviceClockTool = dcsTool(deviceClockCapability,
 	"Read the capturing device's clock when the user explicitly asks for real-world time. Do not call for mission time or for hypothetical requests.", object{})
 
+var deviceClockFallbackTool = dcsTool(deviceClockCapability,
+	"Read the capturing device's real-world clock for a time question when there is no current mission. Identify the clock source. Do not substitute it for explicitly requested mission time.", object{})
+
 var deviceClockTimestamp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`)
 
 func (p *voiceAttachment) deviceClock() capabilitySelection {
@@ -103,7 +106,7 @@ func decodeDeviceClockTerminal(raw []byte, f *providerFact) bool {
 	return true
 }
 
-type deviceClockReply struct {
+type realtimeToolReply struct {
 	callID string
 	output object
 }
@@ -130,7 +133,8 @@ func (s *voiceService) dispatchDeviceClock(g *generation, callID string) {
 		s.operation.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 			dispatch:         g.createDispatch,
-			clockResult:      &deviceClockReply{callID, response},
+			clockResult:      &realtimeToolReply{callID, response},
+			dcs:              g.dcs,
 		}
 	}
 	if !s.invokeCapability(g.clock, s.shared.id, s.state.id, object{}, answer) {
@@ -147,7 +151,7 @@ func validDeviceClockResult(output object) bool {
 	return err == nil
 }
 
-func (p *realtimeProvider) writeDeviceClockReply(ctx context.Context, reply *deviceClockReply) error {
+func (p *realtimeProvider) writeToolReply(ctx context.Context, reply *realtimeToolReply) error {
 	output, err := json.Marshal(reply.output)
 	if err != nil {
 		return err

@@ -28,6 +28,12 @@ func checkRealtimeDCSObservation(create realtimeCreate, fact providerFact, emit 
 }
 
 func (t *dcsTurn) availableTools(followup, readFollowup bool) []object {
+	if t.relayTools != nil {
+		if followup {
+			return []object{}
+		}
+		return t.relayTools
+	}
 	if t.baseline.Load() == nil {
 		return []object{}
 	}

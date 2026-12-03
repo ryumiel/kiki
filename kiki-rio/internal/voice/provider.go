@@ -65,6 +65,7 @@ const (
 	factScopedMediaInvalid
 	factEndConversation
 	factDeviceClock
+	factRioConversationTool
 	factSavedProgram
 )
 
@@ -108,7 +109,9 @@ type providerAction struct {
 	toolResult        object
 	dcsResultSequence uint8
 	clockTool         object
-	clockResult       *deviceClockReply
+	clockResult       *realtimeToolReply
+	rioTools          bool
+	rioResult         *realtimeToolReply
 	programTool       object
 	programClarify    bool
 	programSpeech     string

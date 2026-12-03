@@ -50,7 +50,7 @@ async fn protected_auth_result_survives_the_v3_handshake_deadline() {
     let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
     let sink = Arc::new(crate::audio::MixerHandle::new(writer));
     let dial = dial_peer(
-        DialTarget::Protected(connect, Arc::new(DesktopAdmission::default())),
+        DialTarget::Protected(connect, Arc::new(DesktopAdmission::default()), None),
         sink,
         1,
     )
@@ -87,7 +87,7 @@ async fn protected_reenrollment_stops_retry_but_tls_permission_denied_does_not()
         let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
         let sink = Arc::new(crate::audio::MixerHandle::new(writer));
         let dial = dial_peer(
-            DialTarget::Protected(connect, Arc::new(DesktopAdmission::default())),
+            DialTarget::Protected(connect, Arc::new(DesktopAdmission::default()), None),
             sink,
             1,
         )
@@ -116,7 +116,7 @@ async fn protected_hello_tls_permission_denied_is_retryable_after_authentication
     let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
     let sink = Arc::new(crate::audio::MixerHandle::new(writer));
     let dial = dial_peer(
-        DialTarget::Protected(connect, Arc::new(DesktopAdmission::default())),
+        DialTarget::Protected(connect, Arc::new(DesktopAdmission::default()), None),
         sink,
         1,
     )
@@ -167,7 +167,11 @@ async fn protected_dial_discards_authentication_result_after_generation_close() 
         let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
         let sink = Arc::new(crate::audio::MixerHandle::new(writer));
         let (result, ()) = tokio::join!(
-            dial_peer(DialTarget::Protected(connect, admission.clone()), sink, 1),
+            dial_peer(
+                DialTarget::Protected(connect, admission.clone(), None),
+                sink,
+                1
+            ),
             async {
                 waiting.await.unwrap();
                 assert!(admission.close());
@@ -238,6 +242,7 @@ impl WriterFixture {
                 sink: Arc::new(crate::audio::MixerHandle::new(writer)).estimated_sink(),
                 operation_floor: 0,
                 held_grant: None,
+                pending_media_withdrawal: None,
                 first_status_operation: Some(Some(OPERATION.into())),
                 unsettled_end: None,
             },
@@ -687,7 +692,7 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
         let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
         let sink = Arc::new(crate::audio::MixerHandle::new(writer));
         let dial = dial_peer(
-            DialTarget::Protected(connect, Arc::new(DesktopAdmission::default())),
+            DialTarget::Protected(connect, Arc::new(DesktopAdmission::default()), None),
             sink,
             1,
         )
@@ -705,6 +710,7 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
             json!([
                 device_capabilities::FEATURE,
                 voice_handoff::FEATURE,
+                kiki_desktop_contracts::activity::FEATURE,
                 device_capabilities::SAVED_PROGRAMS
             ])
         );
@@ -720,6 +726,190 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
         } else {
             assert_eq!(sent.len(), 1);
         }
+    }
+}
+
+#[tokio::test]
+async fn application_reuses_only_the_attachment_with_a_settled_core() {
+    use crate::protected_rio_transport::verified_core_relay::{relay_fixture, FEATURE};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for fault in [
+        None,
+        Some("pending_media_withdrawal"),
+        Some("lost_receipt"),
+        Some("partial_frame"),
+    ] {
+        let fixture = WriterFixture::connect().await;
+        let mut peer = fixture.peer;
+        let io = Arc::new(parking_lot::Mutex::new(IoState::default()));
+        peer.socket = PeerSocket::new_protected(Box::new(TlsFixture {
+            state: io.clone(),
+            max_queue: usize::MAX,
+            alpn: ProtectedRioAlpn::SharedConversation,
+        }));
+        let original = Arc::new(AtomicUsize::new(0));
+        let replacement = Arc::new(AtomicUsize::new(0));
+        let source: CoreRelaySource = Arc::new({
+            let writes = original.clone();
+            move || relay_fixture("original", writes.clone())
+        });
+        let socket = peer.socket.protected().unwrap();
+        socket.bind_local_core(source);
+        let hello = json!({"optional_features":[FEATURE,voice_handoff::FEATURE]});
+        socket.negotiate_capabilities(&hello);
+        socket.confirm_core_relay(&hello).unwrap();
+        socket.accept_shared(&json!({"type":"status"})).unwrap();
+        for kind in ["conversation_snapshot", "conversation_ready"] {
+            socket
+                .accept_shared(&json!({"type":kind,"conversation_id":OPERATION,"seq":"0"}))
+                .unwrap();
+        }
+        let original_request = peer.attachment.reserve_capability_request().unwrap();
+        socket
+            .refresh_core_relay(|| Some(original_request))
+            .unwrap()
+            .unwrap();
+        let publish_receipt = json!({"type":"core_relay_publish_reply","request_id":original_request,
+            "result":"ok","provider_id":"provider","publication_id":"p1"});
+        let closed_admission = DesktopAdmission::default();
+        closed_admission.close();
+        peer.accept_core_relay(&closed_admission, &publish_receipt)
+            .unwrap();
+
+        let invoke = |publication, call_id| {
+            json!({"type":"core_relay_invoke","conversation_id":OPERATION,
+            "provider_id":"provider","publication_id":publication,"call_id":call_id,"capability_id":"flight_state",
+            "read_only":true,"arguments":{}})
+        };
+        let retired_invoke = peer.accept_core_relay(&closed_admission, &invoke("p1", "1"));
+        assert_eq!(
+            retired_invoke.unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(original.load(Ordering::SeqCst), 0);
+        let completed = peer
+            .socket
+            .protected()
+            .unwrap()
+            .receive_core_relay(&invoke("p1", "1"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(completed["result"], "executed");
+        peer.queue_core_relay(Some(completed)).unwrap();
+        let delayed = invoke("p1", "2");
+        let mut next_request = original_request + 1;
+        if fault == Some("pending_media_withdrawal") {
+            peer.socket.protected().unwrap().observe_only();
+            peer.withdraw_voice_readiness().unwrap();
+            next_request += 1;
+        }
+        let media = json!({"type":"reply","request_id":next_request,"result":"ok",
+            "operation_id":null,"reason":"media_updated"});
+        let receipt = json!({"type":"core_relay_withdraw_reply","request_id":next_request+1,
+            "result":"settled","provider_id":"provider","publication_id":"p1"});
+        match fault {
+            Some("partial_frame") => {
+                io.lock().next_queue_limit = Some(7);
+                let mut frame =
+                    ProtectedRioFrame::new(Framed::encode_line(&invoke("p1", "3")).unwrap());
+                peer.socket
+                    .protected()
+                    .unwrap()
+                    .try_step(&mut frame)
+                    .unwrap();
+                assert!(frame.started());
+                peer.protected_write = Some((invoke("p1", "3"), frame));
+            }
+            Some("lost_receipt") => {
+                io.lock().received = io::Cursor::new(
+                    [&media, &delayed]
+                        .iter()
+                        .flat_map(|frame| Framed::encode_line(frame).unwrap())
+                        .collect(),
+                );
+            }
+            _ => {
+                io.lock().received = io::Cursor::new(
+                    [&media, &delayed, &receipt]
+                        .iter()
+                        .flat_map(|frame| Framed::encode_line(frame).unwrap())
+                        .collect(),
+                );
+            }
+        }
+        let owner = ProtectedAttachmentOwner::default();
+        owner.prepare_restart();
+        owner.return_attachment(peer).await;
+        let attached = owner.take().await;
+        if matches!(fault, Some("lost_receipt" | "partial_frame")) {
+            assert!(attached.is_none());
+            assert!(io.lock().closed);
+            assert_eq!(original.load(Ordering::SeqCst), 1);
+            continue;
+        }
+        let mut peer = attached.unwrap();
+        let submitted: Vec<Value> = io
+            .lock()
+            .submitted
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect();
+        assert_eq!(submitted[0]["result"], "executed");
+        assert_eq!(submitted[1]["type"], "media_ready");
+        assert_eq!(submitted[1]["ready"], false);
+        assert_eq!(submitted[2]["type"], "core_relay_withdraw");
+        assert_eq!(submitted[3]["result"], "rejected");
+        assert!(peer.socket.observes_only());
+        let socket = peer.socket.protected().unwrap();
+        let source: CoreRelaySource = Arc::new({
+            let writes = replacement.clone();
+            move || relay_fixture("replacement", writes.clone())
+        });
+        socket.resume_runtime(Some(&source)).unwrap();
+        let request = peer.attachment.reserve_capability_request().unwrap();
+        let publish = socket
+            .refresh_core_relay(|| Some(request))
+            .unwrap()
+            .unwrap();
+        assert_eq!(publish["previous_publication_id"], "p1");
+        assert_eq!(publish["core_instance_id"], "replacement");
+        socket
+            .receive_core_relay(
+                &json!({"type":"core_relay_publish_reply","request_id":request,
+            "result":"ok","provider_id":"provider","publication_id":"p2"}),
+            )
+            .unwrap();
+        assert_eq!(
+            socket.receive_core_relay(&delayed).unwrap().unwrap()["result"],
+            "rejected"
+        );
+        assert_eq!(
+            socket
+                .receive_core_relay(&invoke("p2", "3"))
+                .unwrap()
+                .unwrap()["result"],
+            "executed"
+        );
+        assert_eq!(original.load(Ordering::SeqCst), 1);
+        assert_eq!(replacement.load(Ordering::SeqCst), 1);
+
+        let request = peer.attachment.reserve_capability_request().unwrap();
+        io.lock().received = io::Cursor::new(Framed::encode_line(&json!({"type":"core_relay_withdraw_reply",
+            "request_id":request+1,"result":"settled","provider_id":"provider","publication_id":"p2"})).unwrap());
+        owner.prepare_restart();
+        owner.return_attachment(peer).await;
+        assert!(!io.lock().closed);
+        owner.close();
+        timeout(WAIT, async {
+            while !io.lock().closed {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(owner.take().await.is_none());
     }
 }
 
@@ -775,7 +965,7 @@ async fn protected_shared_playback_requires_status_after_media_admission() {
         });
         let fixture = WriterFixture::connect().await;
         let mut peer = dial_peer(
-            DialTarget::Protected(connect, Arc::new(DesktopAdmission::default())),
+            DialTarget::Protected(connect, Arc::new(DesktopAdmission::default()), None),
             fixture.peer.sink.clone(),
             1,
         )
@@ -1600,6 +1790,8 @@ async fn owned_tx4_capture_fences_retirement_during_native_build() {
 
     let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
     let input = DirectDesktopInput {
+        attachment_owner: None,
+        core_relay: None,
         protected: None,
         shared_restart: None,
         endpoint: None,
