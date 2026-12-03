@@ -85,6 +85,14 @@ export const APPLE_NATIVE_FAMILIES = [
   "native_client::tests::",
 ];
 export const APPLE_IGNORED = {
+  "client::tests::local_connect_and_recover_leave_the_former_voice_socket_idle":
+    "Manual macOS lifecycle coverage requiring an idle account without a managed Rio",
+  "client_transport::owned_general_discards_capture_when_launch_retires_during_begin":
+    "Frontend sidecar integration coverage requiring a staged Frontend test executable and matching Go sidecar",
+  "frontend_rio::cli::tests::cli_preview_cancel_confirm_and_replacement":
+    "Managed CLI integration coverage requiring a built deterministic CLI and an unused same-user endpoint",
+  "frontend_rio::foreground::tests::general_recovery_reuses_the_child_after_device_selection_and_disconnect":
+    "Frontend sidecar integration coverage requiring a staged Frontend test executable and matching Go sidecar",
   "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver":
     "Executed as an owned child by both full offline journeys",
   "client_transport::client_transport_live_training_driver::live_desktop_training_driver":

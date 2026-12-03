@@ -414,6 +414,27 @@ test("inventory and execution proof reject silently absent or ignored native tes
   assert.deepEqual(parseTests("one: test\n1 test, 0 benchmarks"), ["one"]);
 });
 
+test("native inventory admits ignored integration tests with external fixture requirements", () => {
+  const passed = NATIVE_FAMILIES.map((family) => `${family}actual_case`);
+  const ignored = [
+    "client::tests::local_connect_and_recover_leave_the_former_voice_socket_idle",
+    "client_transport::owned_general_discards_capture_when_launch_retires_during_begin",
+    "frontend_rio::cli::tests::cli_preview_cancel_confirm_and_replacement",
+    "frontend_rio::foreground::tests::general_recovery_reuses_the_child_after_device_selection_and_disconnect",
+  ];
+  const output = [
+    ...passed.map((name) => `test ${name} ... ok`),
+    ...ignored.map((name) => `test ${name} ... ignored, external fixture`),
+    `test result: ok. ${passed.length} passed; 0 failed; ${ignored.length} ignored; 0 measured; 0 filtered out;`,
+  ].join("\n");
+  const outcomes = validateNativeResults(
+    [...passed, ...ignored],
+    ignored,
+    output,
+  );
+  for (const name of ignored) assert.equal(outcomes[name], "ignored");
+});
+
 test("Cargo discovery requires the executable binary test target", () => {
   const artifact = {
     reason: "compiler-artifact",

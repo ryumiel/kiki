@@ -70,7 +70,11 @@ const splitDiagnostic =
   '{"reason":"compiler-message","package_id":"syn@2.0.114","message":{"spans":[{"text":[{"text":"    \\"-=\\"        \n  pub struct MinusEq/2"}]}]}}';
 const arm64MacDestination =
   "{ platform:macOS, arch:arm64, variant:Designed for [iPad,iPhone], id:00008132-000919910EC1801C, name:My Mac }";
+// Field order and UDID shape from Xcode's connected iPhone destination.
+const physicalIosDestination =
+  "{ platform:iOS, arch:arm64, id:00000000-0123456789ABCDEF, name:Operator’s iPhone Mini }";
 const destinations = [
+  physicalIosDestination,
   "{ platform:iOS Simulator, arch:arm64, id:001889B9-3951-4933-87D0-B89FF8D561D9, OS:26.1, name:iPhone 17 Pro Max }",
   "{ platform:iOS Simulator, id:dvtdevice-DVTiOSDeviceSimulatorPlaceholder-iphonesimulator:placeholder, name:Any iOS Simulator Device }",
   "{ platform:iOS, id:dvtdevice-DVTiPhonePlaceholder-iphoneos:placeholder, name:Any iOS Device }",
@@ -158,6 +162,14 @@ for (const [name, row] of [
   [
     "unknown Mac destination field",
     arm64MacDestination.replace("name:My Mac", "name:My Mac, extra:unexpected"),
+  ],
+  [
+    "invalid physical iOS destination ID",
+    physicalIosDestination.replace("0123456789ABCDEF", "0123456789ABCDE"),
+  ],
+  [
+    "unknown physical iOS destination field",
+    physicalIosDestination.replace("Mini", "Mini, extra:unexpected"),
   ],
   ["truncated artifact", message.slice(0, -1)],
   ["split artifact", message.replace('"features":', '"features":\n')],

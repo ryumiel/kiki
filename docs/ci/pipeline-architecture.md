@@ -209,6 +209,12 @@ OpenXR's fetched SDK source SHA is recorded; its main branch is not called
 pinned. iOS release evidence is unsigned app/library-test compile/link only.
 Release reports cannot reuse dev E2E or earlier debug receipts.
 
+Both macOS qualification builds use `npm run --prefix desktop bundle:macos`.
+Each checks the executable `Contents/MacOS/kiki-rio` in its own built
+`Kiki.app`, verifies the qualifying architecture, and starts the packaged
+binary in deterministic isolated mode on an ephemeral loopback port. The
+workload requires readiness and a clean shutdown and retains the smoke output.
+
 The workflow selects an installed Xcode 26 toolchain and provisions the declared
 Rust targets and existing native build tools. On the ephemeral hosted runner it
 also switches the system developer directory to that Xcode, retaining the
