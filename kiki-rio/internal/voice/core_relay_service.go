@@ -267,10 +267,14 @@ func (s *voiceService) retireCoreRelayReadSpeech(relay *attachedCoreRelay, publi
 		return
 	}
 	key := coreRelayReadSpeech{relay: relay, publication: publication}
-	if g := s.generation; g != nil && !g.retired && g.origin == p && g.epoch == p.epoch && g.coreRelaySpeech == key {
-		s.withdrawDCSOutput(p)
-	} else if d := p.delivery; p.output != 0 && d != nil && d.roleEpoch == p.epoch && d.coreRelaySpeech == key {
-		// The provider can finish the generation before client playback drains.
+	g, d := s.generation, p.delivery
+	generating := g != nil && !g.retired && g.origin == p && g.epoch == p.epoch && g.coreRelaySpeech == key
+	// The provider can finish the generation before client playback drains.
+	playing := p.output != 0 && d != nil && d.roleEpoch == p.epoch && d.coreRelaySpeech == key
+	if generating || playing {
+		if provider, ok := s.operation.provider.(*realtimeProvider); ok {
+			provider.retiredRelayRead.Store(true)
+		}
 		s.withdrawDCSOutput(p)
 	}
 }
