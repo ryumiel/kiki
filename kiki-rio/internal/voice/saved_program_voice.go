@@ -312,26 +312,21 @@ func savedProgramSemanticDevice(text, device string, choices []capabilitySelecti
 				label = strings.TrimPrefix(label, prefix)
 			}
 			label = strings.TrimSuffix(strings.TrimSuffix(label, " please"), " now")
-			known := slices.ContainsFunc(choices, func(choice capabilitySelection) bool {
-				return label != "" && label == savedProgramWords(choice.definition["saved_program"].(object)["device"].(string))
-			})
-			if (known || slices.ContainsFunc(target, func(term string) bool {
-				return slices.Contains([]string{"pc", "laptop", "desktop", "computer", "workstation", "tablet", "device"}, term)
-			})) && label != selected {
-				return false
-			}
-		}
-	}
-	for _, choice := range choices {
-		label := savedProgramWords(choice.definition["saved_program"].(object)["device"].(string))
-		if label == "" || label == selected {
-			continue
-		}
-		for _, operator := range []string{"on", "from", "using"} {
-			for _, determiner := range []string{"", "the ", "my ", "our "} {
-				if strings.Contains(words, " "+operator+" "+determiner+label+" ") {
-					return false
+			var known string
+			for _, choice := range choices {
+				name := savedProgramWords(choice.definition["saved_program"].(object)["device"].(string))
+				if len(name) > len(known) && (name == label || strings.HasPrefix(label, name+" ")) {
+					known = name
 				}
+			}
+			deviceNoun := slices.ContainsFunc(target, func(term string) bool {
+				return slices.Contains([]string{"pc", "laptop", "desktop", "computer", "workstation", "tablet", "device"}, term)
+			})
+			if known != "" && (i == 0 || known == label || !deviceNoun) {
+				label = known
+			}
+			if (known != "" || deviceNoun) && label != selected {
+				return false
 			}
 		}
 	}
@@ -516,6 +511,20 @@ func semanticSavedProgramInputEvidence(text string, proposal savedProgramProposa
 			value, ok := proposal.inputs[named].(string)
 			return answer, valid && ok && value == explicit
 		}
+	}
+	words := " " + savedProgramWords(unquoted) + " "
+	for key, property := range properties {
+		if property.(object)["type"] != "string" {
+			continue
+		}
+		_, value, named := strings.Cut(words, " "+savedProgramWords(key)+" ")
+		if !named || !savedProgramValueHasChoices(value) {
+			continue
+		}
+		if answer.field != "" && answer.field != key {
+			return answer, false
+		}
+		answer = savedProgramUnresolvedInput{field: key, condition: true}
 	}
 	return answer, true
 }
@@ -969,13 +978,6 @@ func (s *voiceService) proposeSavedProgram(g *generation, proposal *savedProgram
 		}
 		r.catalog = choices
 	}
-	if r.semantic {
-		for _, alternative := range savedProgramDisjunctions(pilot.text, proposal.command, g.programChoices) {
-			if !slices.Contains(r.proposal.otherCommands, alternative) {
-				r.proposal.otherCommands = append(slices.Clone(r.proposal.otherCommands), alternative)
-			}
-		}
-	}
 	if !r.semantic && (reason == "" || reason == "ambiguous_device") && s.clarifySavedProgramOperand(r, choices) {
 		return
 	}
@@ -997,6 +999,14 @@ func (s *voiceService) proposeSavedProgram(g *generation, proposal *savedProgram
 		return
 	}
 	r.selection = selection
+	if r.semantic {
+		for _, alternative := range savedProgramDisjunctions(pilot.text, selection, choices) {
+			id := alternative.definition["id"].(string)
+			if id != r.proposal.command && !slices.Contains(r.proposal.otherCommands, id) {
+				r.proposal.otherCommands = append(slices.Clone(r.proposal.otherCommands), id)
+			}
+		}
+	}
 	replaced := captured.publication != selection.publication
 	r.requireApproval = r.requireApproval || replaced
 	if proposal.device != "" && s.clarifySavedProgramDevice(r, choices) {
@@ -1129,8 +1139,14 @@ func (s *voiceService) clarifySavedProgramCommand(r *savedProgramRequest, before
 		return false
 	}
 	candidates := []capabilitySelection{r.selection}
+	var explicit []capabilitySelection
+	if r.semantic {
+		explicit = savedProgramDisjunctions(r.requestText, r.selection, current)
+	}
 	for _, choice := range current {
-		if competes(choice) {
+		if competes(choice) || slices.ContainsFunc(explicit, func(other capabilitySelection) bool {
+			return sameSavedProgramGrounding(other, choice)
+		}) {
 			candidates = append(candidates, choice)
 		}
 	}
@@ -1710,10 +1726,25 @@ func (r *savedProgramRequest) applySavedProgramClarification(answer savedProgram
 	}
 	if len(c.commands) != 0 {
 		semantic := savedProgramSemanticSource(answer.raw, proposal.request)
-		if semantic && !savedProgramReplyDistinguishes(answer.raw, proposal.command, c.commands) {
+		choices := slices.DeleteFunc(slices.Clone(c.commands), func(choice capabilitySelection) bool {
+			return choice.definition["id"] != proposal.command ||
+				proposal.provider != "" && choice.publication.peer.capabilityProvider != proposal.provider
+		})
+		if len(choices) == 0 || slices.ContainsFunc(choices, func(choice capabilitySelection) bool {
+			return !sameSavedProgramAction(choices[0], choice)
+		}) {
+			return false
+		}
+		selected := choices[0]
+		if semantic && !savedProgramReplyDistinguishes(answer.raw, r.requestText, selected, c.commands) {
 			return false
 		}
 		if !semantic && c.modelCompetition && savedProgramSpelledAnswer(spokenProgramLabel(answer.raw)) == "" {
+			return false
+		}
+		if !semantic && slices.ContainsFunc(c.commands, func(choice capabilitySelection) bool {
+			return choice.definition["id"] == proposal.command && !sameSavedProgramAction(selected, choice)
+		}) {
 			return false
 		}
 		return proposal.device == "" && len(proposal.inputs) == 0 && r.resolveClarifiedName(answer.raw, proposal.command, c.commands, false, "", proposal.provider, semantic)
@@ -1746,27 +1777,27 @@ func (r *savedProgramRequest) applySavedProgramClarification(answer savedProgram
 
 // When more than one meaning is already pending, a repeated generic label
 // cannot resolve the request merely because the model now proposes one ID.
-func savedProgramReplyDistinguishes(answer, command string, choices []capabilitySelection) bool {
+func savedProgramReplyDistinguishes(answer, request string, selection capabilitySelection, choices []capabilitySelection) bool {
 	if len(choices) < 2 {
 		return true
 	}
-	if len(savedProgramDisjunctions(answer, command, choices)) != 0 {
+	if len(savedProgramDisjunctions(answer, selection, choices)) != 0 {
 		return false
 	}
 	vocabularies := make([][]string, 0, len(choices))
-	var selected []string
+	selected := savedProgramToolTerms(selection)
 	for _, choice := range choices {
-		terms := savedProgramToolTerms(choice)
-		if choice.definition["id"] == command {
-			selected = append(selected, terms...)
-		}
-		if choice.definition["id"] != command {
-			vocabularies = append(vocabularies, terms)
+		if !sameSavedProgramAction(selection, choice) {
+			vocabularies = append(vocabularies, savedProgramToolTerms(choice))
 		}
 	}
 	words := savedProgramAffirmativeWords(answer)
+	affirmed := strings.Fields(words)
+	if len(affirmed) == 0 || slices.Contains([]string{"either", "whichever", "whatever", "any"}, affirmed[0]) {
+		return false
+	}
 	var affirmative []string
-	for _, term := range strings.Fields(words) {
+	for _, term := range affirmed {
 		if savedProgramDescriptiveTerm(term) && slices.Contains(selected, term) {
 			affirmative = append(affirmative, term)
 		}
@@ -1784,26 +1815,22 @@ func savedProgramReplyDistinguishes(answer, command string, choices []capability
 	if covered {
 		return true
 	}
-	// A natural contrast can supply new meaning without repeating the
-	// advertised words. Do not let it override an affirmative description
-	// that instead points to a known competing action.
-	if len(affirmative) != 0 || !savedProgramHasContrast(answer, words) {
+	// A fresh paraphrase can carry meaning without repeating tool metadata.
+	// Reject a generic label or positive evidence for a known other action.
+	if len(affirmative) != 0 {
 		return false
 	}
-	return !slices.ContainsFunc(vocabularies, func(alternative []string) bool {
-		return slices.ContainsFunc(strings.Fields(words), func(term string) bool {
+	if slices.ContainsFunc(vocabularies, func(alternative []string) bool {
+		return slices.ContainsFunc(affirmed, func(term string) bool {
 			return savedProgramDescriptiveTerm(term) && slices.Contains(alternative, term) && !slices.Contains(selected, term)
 		})
-	})
-}
-
-func savedProgramHasContrast(answer, affirmative string) bool {
-	unquoted, ok := savedProgramUnquotedText(answer)
-	if !ok {
+	}) {
 		return false
 	}
-	words := " " + savedProgramWords(unquoted) + " "
-	return words != affirmative && slices.ContainsFunc(strings.Fields(affirmative), savedProgramDescriptiveTerm)
+	prior := strings.Fields(savedProgramAffirmativeWords(request))
+	return slices.ContainsFunc(affirmed, func(term string) bool {
+		return savedProgramDescriptiveTerm(term) && !slices.Contains(prior, term)
+	})
 }
 
 func savedProgramExcludedWords(answer string) []string {
@@ -1840,7 +1867,7 @@ func savedProgramAffirmativeWords(text string) string {
 
 func savedProgramDescriptiveTerm(term string) bool {
 	switch term {
-	case "a", "an", "and", "either", "for", "i", "it", "me", "of", "on", "one", "or", "please", "that", "the", "this", "to", "with", "saved", "command", "program", "run", "execute":
+	case "a", "an", "and", "either", "for", "i", "it", "me", "of", "on", "one", "or", "please", "thank", "thanks", "you", "that", "the", "this", "to", "with", "saved", "command", "program", "run", "execute":
 		return false
 	default:
 		return true
@@ -1854,21 +1881,16 @@ func savedProgramToolTerms(choice capabilitySelection) []string {
 
 // An explicit disjunction naming two meanings remains unresolved even if
 // the model provides only one otherwise valid nomination.
-func savedProgramDisjunctions(text, command string, choices []capabilitySelection) []string {
+func savedProgramDisjunctions(text string, selection capabilitySelection, choices []capabilitySelection) []capabilitySelection {
 	groups := strings.Split(savedProgramAffirmativeWords(text), " or ")
 	if len(groups) < 2 {
 		return nil
 	}
-	var selected []string
+	selected := savedProgramToolTerms(selection)
+	var others []capabilitySelection
+candidate:
 	for _, choice := range choices {
-		if choice.definition["id"] == command {
-			selected = append(selected, savedProgramToolTerms(choice)...)
-		}
-	}
-	var others []string
-	for _, choice := range choices {
-		id := choice.definition["id"].(string)
-		if id == command || slices.Contains(others, id) {
+		if sameSavedProgramAction(selection, choice) {
 			continue
 		}
 		other := savedProgramToolTerms(choice)
@@ -1883,12 +1905,9 @@ func savedProgramDisjunctions(text, command string, choices []capabilitySelectio
 			}
 			for b, alternative := range groups {
 				if a != b && mentions(alternative, other, selected) {
-					others = append(others, id)
-					break
+					others = append(others, choice)
+					continue candidate
 				}
-			}
-			if slices.Contains(others, id) {
-				break
 			}
 		}
 	}
