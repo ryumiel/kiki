@@ -11,6 +11,7 @@ function isXcodeDestination(line) {
     `platform:iOS Simulator, arch:arm64, id:${uuid}, OS:${version}, name:[^{}\\"\\r\\n,:]+`,
     "platform:iOS Simulator, id:dvtdevice-DVTiOSDeviceSimulatorPlaceholder-iphonesimulator:placeholder, name:Any iOS Simulator Device",
     "platform:iOS, id:dvtdevice-DVTiPhonePlaceholder-iphoneos:placeholder, name:Any iOS Device",
+    'platform:iOS, arch:arm64, id:[A-F0-9]{8}-[A-F0-9]{16}, name:[^{}"\\r\\n,:]+',
     `platform:visionOS Simulator, arch:arm64, variant:Designed for \\[iPad,iPhone\\], id:${uuid}, OS:${version}, name:Apple Vision Pro`,
     "platform:macOS, arch:arm64, variant:Designed for \\[iPad,iPhone\\], id:[A-F0-9]{8}-[A-F0-9]{16}, name:My Mac",
     `platform:macOS, arch:undefined_arch, variant:Designed for \\[iPad,iPhone\\], id:[a-f0-9]{40}, name:My Mac, error:[^{}\\"\\r\\n,:]+`,

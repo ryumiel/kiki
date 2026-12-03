@@ -295,11 +295,18 @@ export async function qualifyRelease(platform, output, operations = {}) {
         "desktop-app",
         "npm",
         [
-          ...tauri,
-          "build",
           ...(platform === "apple"
-            ? ["--bundles", "app", "--no-sign"]
-            : ["--no-bundle"]),
+            ? [
+                "run",
+                "--prefix",
+                "desktop",
+                "bundle:macos",
+                "--",
+                "--bundles",
+                "app",
+                "--no-sign",
+              ]
+            : [...tauri, "build", "--no-bundle"]),
           "--",
           "--locked",
           "--message-format=json",
@@ -308,6 +315,10 @@ export async function qualifyRelease(platform, output, operations = {}) {
       );
       if (platform === "apple") {
         const app = join(target, "release/bundle/macos/Kiki.app");
+        await run("release-macos-rio-sidecar", process.execPath, [
+          join(root, "scripts/macos-rio-sidecar-smoke.mjs"),
+          app,
+        ]);
         if (!operations.run) {
           assert(statSync(app).isDirectory(), "Packaged release app missing");
           cpSync(app, join(output, "products/Kiki.app"), {

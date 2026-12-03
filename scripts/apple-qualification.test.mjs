@@ -414,6 +414,27 @@ test("inventory and execution proof reject silently absent or ignored native tes
   assert.deepEqual(parseTests("one: test\n1 test, 0 benchmarks"), ["one"]);
 });
 
+test("native inventory admits ignored integration tests with external fixture requirements", () => {
+  const passed = NATIVE_FAMILIES.map((family) => `${family}actual_case`);
+  const ignored = [
+    "client::tests::local_connect_and_recover_leave_the_former_voice_socket_idle",
+    "client_transport::owned_general_discards_capture_when_launch_retires_during_begin",
+    "frontend_rio::cli::tests::cli_preview_cancel_confirm_and_replacement",
+    "frontend_rio::foreground::tests::general_recovery_reuses_the_child_after_device_selection_and_disconnect",
+  ];
+  const output = [
+    ...passed.map((name) => `test ${name} ... ok`),
+    ...ignored.map((name) => `test ${name} ... ignored, external fixture`),
+    `test result: ok. ${passed.length} passed; 0 failed; ${ignored.length} ignored; 0 measured; 0 filtered out;`,
+  ].join("\n");
+  const outcomes = validateNativeResults(
+    [...passed, ...ignored],
+    ignored,
+    output,
+  );
+  for (const name of ignored) assert.equal(outcomes[name], "ignored");
+});
+
 test("Cargo discovery requires the executable binary test target", () => {
   const artifact = {
     reason: "compiler-artifact",
@@ -1367,4 +1388,30 @@ test("private harness fixture path rejects missing, relative, file and symlink i
   }
   assert.deepEqual(fs.readdirSync(directory).sort(), ["file", "link"]);
   assert.equal(readFileSync(file, "utf8"), "preserve");
+});
+
+test("macOS sidecar smoke rejects incomplete app bundles", (t) => {
+  const allocation = mkdtempSync(join(tmpdir(), "kiki-rio-sidecar-"));
+  t.after(() => rmSync(allocation, { recursive: true, force: true }));
+  const app = join(allocation, "Kiki.app");
+  const sidecar = join(app, "Contents/MacOS/kiki-rio");
+  mkdirSync(dirname(sidecar), { recursive: true });
+  const script = fileURLToPath(
+    new URL("./macos-rio-sidecar-smoke.mjs", import.meta.url),
+  );
+  function failsWith(error) {
+    const result = childProcess.spawnSync(process.execPath, [script, app], {
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, error);
+  }
+  failsWith(/ENOENT/);
+  mkdirSync(sidecar);
+  failsWith(/Expected a regular Rio sidecar/);
+  rmSync(sidecar, { recursive: true });
+  if (process.platform !== "win32") {
+    writeFileSync(sidecar, "unexecutable fixture", { mode: 0o644 });
+    failsWith(/EACCES/);
+  }
 });

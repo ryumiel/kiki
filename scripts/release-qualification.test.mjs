@@ -143,6 +143,7 @@ for (const fault of [
   "none",
   "failed-build",
   "missing-artifact",
+  "failed-sidecar",
   "failed-smoke",
   "incomplete-smoke",
 ]) {
@@ -155,6 +156,13 @@ for (const fault of [
       calls.push(name);
       assert.equal(env.CARGO_TARGET_DIR, join(output, "target"));
       if (name === "checkout") return "a".repeat(40);
+      if (name === "release-macos-rio-sidecar") {
+        assert.equal(
+          args[1],
+          join(env.CARGO_TARGET_DIR, "release/bundle/macos/Kiki.app"),
+        );
+        if (fault === "failed-sidecar") throw new Error("sidecar check failed");
+      }
       if (name === "release-native-lifecycle") {
         if (fault === "failed-smoke") throw new Error("injected smoke failure");
         return JSON.stringify(
@@ -171,6 +179,21 @@ for (const fault of [
         if (fault === "failed-build")
           throw new Error("injected compiler failure");
         assert(!args.includes("--debug"));
+        if (name === "desktop-app") {
+          assert.deepEqual(args, [
+            "run",
+            "--prefix",
+            "desktop",
+            "bundle:macos",
+            "--",
+            "--bundles",
+            "app",
+            "--no-sign",
+            "--",
+            "--locked",
+            "--message-format=json",
+          ]);
+        }
         if (name === "ios-app") assert(args.includes("--archive-only"));
         const names =
           name === "cli-headless"
@@ -214,7 +237,12 @@ for (const fault of [
       assert.equal(report.completed, true);
       assert.equal(report.artifacts.length, 5);
       assert(
-        calls.includes("ios-app") && calls.includes("release-native-lifecycle"),
+        calls.includes("ios-app") &&
+          calls.includes("release-native-lifecycle") &&
+          calls.indexOf("release-macos-rio-sidecar") >
+            calls.indexOf("desktop-app") &&
+          calls.indexOf("release-macos-rio-sidecar") <
+            calls.indexOf("release-native-lifecycle"),
       );
       await assert.rejects(qualifyRelease("apple", output, { run }), /EEXIST/);
     } else await assert.rejects(result);
