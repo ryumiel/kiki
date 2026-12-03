@@ -689,12 +689,11 @@ async function main() {
       "macos-app-build",
       "npm",
       [
-        "exec",
+        "run",
         "--prefix",
         "desktop",
+        "bundle:macos",
         "--",
-        "tauri",
-        "build",
         "--debug",
         "--bundles",
         "app",
@@ -709,6 +708,10 @@ async function main() {
       process.env.CARGO_TARGET_DIR ?? join(root, "target"),
       "debug",
     );
+    await run("macos-rio-sidecar", process.execPath, [
+      join(root, "scripts/macos-rio-sidecar-smoke.mjs"),
+      join(target, "bundle/macos/Kiki.app"),
+    ]);
     await run("app-termination-driver", "xcrun", [
       "swiftc",
       join(root, "scripts/apple-app-terminate.swift"),
