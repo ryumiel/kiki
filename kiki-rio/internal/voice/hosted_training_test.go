@@ -110,7 +110,8 @@ func TestActivityHostedTrainingKeepsSelectionUntilEnd(t *testing.T) {
 
 func TestHostedFallonSpokenTransition(t *testing.T) {
 	for _, scenario := range []string{"qualified playback", "observer enable and end during playback", "observer end during capture",
-		"device playback failure", "observer end during setup", "restart during setup", "detach during setup", "setup failure", "playback failure"} {
+		"device playback failure", "standalone playback abort", "observer end during setup", "restart during setup",
+		"detach during setup", "setup failure", "provider loss during playback"} {
 		t.Run(scenario, func(t *testing.T) { testHostedFallonTransition(t, scenario) })
 	}
 }
@@ -313,9 +314,22 @@ func testHostedFallonTransition(t *testing.T, scenario string) {
 		strings.Contains(instructions, "general-pilot") {
 		t.Fatal(instructions)
 	}
-	if scenario == "playback failure" {
+	token := brief["metadata"].(object)["turn"].(string)
+	for _, event := range []object{responseCreated("fallon-brief", token),
+		{"type": "response.output_item.added", "response_id": "fallon-brief", "item": object{"id": "assistant-fallon-brief", "type": "message", "role": "assistant"}},
+		responsePCM("fallon-brief", []byte{1, 2})} {
+		if err := writeJSONMessage(f.ctx, instructor, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if scenario == "provider loss during playback" {
+		audio := hostedRead(owner, "output_audio", nil)
 		instructor.CloseNow()
 		hostedRead(owner, "status", func(m object) bool { return m["operation_id"] == nil && m["reason"] == "provider_lost" })
+		owner.send(object{"type": "playback", "operation_id": hosted, "output_id": audio["output_id"], "played_samples": 1, "state": "playing"})
+		if reply := checkOwner(true); reply["operation_id"] != nil {
+			t.Fatal(reply)
+		}
 		select {
 		case <-drained:
 			t.Fatal("provider failure completed a briefing")
@@ -323,20 +337,24 @@ func testHostedFallonTransition(t *testing.T, scenario string) {
 		}
 		return
 	}
-	token := brief["metadata"].(object)["turn"].(string)
-	for _, event := range []object{responseCreated("fallon-brief", token),
-		{"type": "response.output_item.added", "response_id": "fallon-brief", "item": object{"id": "assistant-fallon-brief", "type": "message", "role": "assistant"}},
-		responsePCM("fallon-brief", []byte{1, 2}), responsePartDone("fallon-brief"), assistantTerminalText("fallon-brief", "Fallon briefing.")} {
+	for _, event := range []object{responsePartDone("fallon-brief"), assistantTerminalText("fallon-brief", "Fallon briefing.")} {
 		if err := writeJSONMessage(f.ctx, instructor, event); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if observerEnable || scenario == "device playback failure" {
+	if observerEnable || scenario == "device playback failure" || scenario == "standalone playback abort" {
 		output := hostedReadPlayback(owner, hosted)
-		if observerEnable {
+		switch scenario {
+		case "standalone playback abort":
+			owner.send(object{"type": "playback", "operation_id": hosted, "state": "aborted",
+				"interruption": object{"kind": "position_unavailable", "output_id": output}})
+			hostedRead(owner, "status", func(m object) bool { return m["operation_id"] == nil && m["reason"] == "operation_ended" })
+		case "observer enable and end during playback":
 			endActivity()
-		} else if reply := checkOwner(false); reply["operation_id"] != nil {
-			t.Fatal(reply)
+		case "device playback failure":
+			if reply := checkOwner(false); reply["operation_id"] != nil {
+				t.Fatal(reply)
+			}
 		}
 		hostedCompletePlayback(owner, hosted, output)
 		if reply := checkOwner(true); reply["operation_id"] != nil {

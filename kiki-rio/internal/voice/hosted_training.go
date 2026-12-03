@@ -30,6 +30,24 @@ func (p *voiceAttachment) matchesRetiredHostedInput(c command) bool {
 	return r != nil && c.kind == "input_audio" && c.data["operation_id"] == r.operation && c.num("utterance_id") == r.utterance
 }
 
+func (p *voiceAttachment) abortsHostedBriefing(c command) bool {
+	if c.kind != "playback" || c.data["state"] != "aborted" || p.output == 0 || p.delivery == nil {
+		return false
+	}
+	report := c.data["interruption"].(object)
+	if int(report["output_id"].(float64)) != p.output {
+		return false
+	}
+	if report["kind"] == "position_unavailable" {
+		return true
+	}
+	played := int(report["played_samples"].(float64))
+	d := p.delivery
+	d.frames.Lock()
+	defer d.frames.Unlock()
+	return played >= p.played && played <= max(d.sent, d.inFlightEnd)
+}
+
 func (b *hostedBriefingStart) current(s *voiceService) bool {
 	_, attached := s.peers[b.peer]
 	return attached && s.current == b.peer && b.peer.ready && b.peer.activityAccess() &&

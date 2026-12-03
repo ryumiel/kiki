@@ -1049,8 +1049,7 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 	}
 	if op := s.operation; op != nil && op.briefing != nil && cmd.data["operation_id"] == op.state.id {
 		switch {
-		case cmd.kind == "playback" && cmd.data["state"] == "aborted" && p.output != 0 &&
-			cmd.num("output_id") == p.output && cmd.num("played_samples") <= p.outputSamples:
+		case p.abortsHostedBriefing(cmd):
 			s.retireHostedVoice()
 			return
 		case cmd.kind == "utterance_start":
@@ -2919,6 +2918,7 @@ func (s *voiceService) loseReason(reason string) {
 		s.setupStatus(op, p, "not_ready", reason)
 		return
 	}
+	initialBriefing := s.operation != nil && s.operation.briefing != nil
 	if op := s.operation; op != nil {
 		op.discardTrainingDraft()
 	}
@@ -2940,6 +2940,9 @@ func (s *voiceService) loseReason(reason string) {
 		}
 	}
 	if p != nil && p.output != 0 && p.delivery != nil {
+		if initialBriefing {
+			p.rememberEndedPlayback()
+		}
 		abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": reason}
 		if p.enqueue(deliveryItem{message: abort, abort: p.delivery}) != nil {
 			s.detach(p)
