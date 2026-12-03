@@ -91,10 +91,25 @@ func ServeManaged(ctx context.Context, ln net.Listener, respond Responder, lifec
 }
 
 type deliveryEpoch struct {
-	revoked         atomic.Bool
+	revoked         epochRevocation
 	retiredPlayback *pendingPlaybackPublication // service owner only
 	dcsRetirement   *dcsOutputRetirement        // service owner only
 	trainingFence   *trainingEpochFence
+}
+
+// A saved-program writer claims its call under the same lock that retires
+// its origin epoch. Media readers still check the flag without locking.
+type epochRevocation struct {
+	claimMu sync.Mutex
+	value   atomic.Bool
+}
+
+func (r *epochRevocation) Load() bool { return r.value.Load() }
+
+func (r *epochRevocation) Store(value bool) {
+	r.claimMu.Lock()
+	r.value.Store(value)
+	r.claimMu.Unlock()
 }
 
 type trainingEpochFence struct {
@@ -131,6 +146,7 @@ type roleResult struct {
 }
 
 type deliveryState struct {
+	programReadBack     *savedProgramRequest
 	instructor          bool
 	trainingScene       *trainingScene
 	trainingReservation *trainingReservation
@@ -204,6 +220,7 @@ type voiceAttachment struct {
 	confirmationNegotiated   bool
 	capabilityEnrollment     capabilityEnrollment
 	capabilityNegotiated     bool
+	programAuthority         atomic.Bool
 	lastVoiceSelection       int
 	demotedVoice             bool
 	capabilityProvider       string
@@ -298,6 +315,8 @@ type inputLease struct {
 	deadline           <-chan time.Time
 	stop               func()
 	provisional        map[string]string
+	provisionalASR     map[string]bool
+	programReply       *savedProgramRequest
 	reportInactive     bool
 	routing            object
 	dcs                *dcsTurn
@@ -305,15 +324,19 @@ type inputLease struct {
 }
 
 type pilotTurn struct {
-	origin    *voiceAttachment
-	epoch     *deliveryEpoch
-	delivery  *deliveryEpoch
-	item      string
-	published bool
+	origin      *voiceAttachment
+	epoch       *deliveryEpoch
+	delivery    *deliveryEpoch
+	item        string
+	text        string
+	published   bool
+	reliableASR bool
 }
 
 type voiceOperation struct {
 	sharedID               string
+	programASR             bool // The provider session was set up to request ASR evidence.
+	programRetired         atomic.Bool
 	handoffPilotFinals     map[string]bool // false until the final is recorded for display
 	dcsLast, dcsCurrent    *coreContext
 	dcsFenced              *coreBinding
@@ -612,6 +635,12 @@ func (s *voiceService) retireTrainingDraft(op *voiceOperation) bool {
 }
 
 type generation struct {
+	programChoices   []capabilitySelection
+	programReadBack  *savedProgramRequest
+	programReply     *savedProgramRequest
+	programAnswer    *pilotTurn
+	programProposal  *savedProgramProposal
+	programReplaced  bool
 	clock            capabilitySelection
 	clockUsed        bool
 	clockPendingCall string
@@ -668,6 +697,7 @@ type voiceService struct {
 	generation         *generation
 	input              *inputLease
 	pilot              *pilotTurn
+	programRequest     *savedProgramRequest
 	nextToken          uint64
 	outcomes           []dcsOutcomeRecord
 	pendingOutcomes    int
@@ -793,7 +823,16 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				s.setupFailed(s.operation, nil)
 			}
 		case <-expired:
-			if s.generation != nil && s.generation.role {
+			if g := s.generation; g != nil && g.programReply != nil && !g.retired {
+				if g.programReply.clarification != nil {
+					s.retrySavedProgramClarification(g)
+				} else {
+					s.answerSavedProgram(g, savedProgramUnclear)
+				}
+			} else if g != nil && g.programProposal != nil && !g.retired {
+				s.finishGeneration()
+				s.programFailure(g.origin, g.programProposal.command, "request_not_explicit")
+			} else if s.generation != nil && s.generation.role {
 				s.loseReason("training_voice_unavailable")
 			} else {
 				s.lose()
@@ -866,7 +905,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 					break
 				}
 				if p := s.current; p == e.peer && p.delivery == e.state && p.output != 0 && e.state.drainPending {
-					if e.state.role || e.state.instructor {
+					if e.state.role || e.state.instructor || e.state.programReadBack != nil {
 						e.state.frames.Lock()
 						sent := e.state.sent
 						e.state.frames.Unlock()
@@ -1141,11 +1180,13 @@ func (s *voiceService) attach(conn net.Conn) {
 		},
 		onDrain: func() {
 			s.positiveDrain(p)
+			s.programReadBackDrained(p)
 			s.resumeToolAfterAudio(p)
 		},
+		afterDrain: s.refreshSavedProgramIfChanged,
 		validateDrain: func(n int) bool {
 			d := p.delivery
-			if d == nil || (!d.role && !d.instructor) {
+			if d == nil || (!d.role && !d.instructor && d.programReadBack == nil) {
 				return true
 			}
 			d.frames.Lock()
@@ -1267,11 +1308,12 @@ func readVoiceCommands(conn net.Conn, shared bool, forward func(command) bool) e
 func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 	for item := range p.out {
 		if call := item.capability; call != nil {
-			if p.capabilityEnrollment.active() && !pairingRevoked(p.conn) &&
-				call.state.CompareAndSwap(capabilityQueued, capabilityWriting) {
+			if call.claimWriting(p) {
 				if err := s.writeDeliveryMessage(p, call.frame); err != nil {
 					return err
 				}
+			} else if call.authorization != nil && call.state.Load() == capabilityQueued {
+				s.post(s.ctx, capabilityExpired{call.id})
 			}
 			continue
 		}
@@ -1389,6 +1431,7 @@ func (s *voiceService) detach(p *voiceAttachment) {
 	if _, attached := s.peers[p]; !attached {
 		return
 	}
+	p.withdrawProgramAuthority()
 	delete(s.peers, p)
 	s.detachCapabilities(p)
 	if s.current == p {
@@ -1523,6 +1566,9 @@ func (s *voiceService) revoke(p *voiceAttachment, ending bool) error {
 
 func (s *voiceService) revokeDelivery(p *voiceAttachment) error {
 	old := p.epoch
+	if r := s.programRequest; r != nil && r.origin == p {
+		s.programRequest = nil
+	}
 	if op := s.operation; op != nil && op.assessmentEpochCancel != nil {
 		op.assessmentEpochCancel()
 		op.assessmentEpochCancel, op.assessmentEpochCtx = nil, nil
@@ -1678,6 +1724,10 @@ func (s *voiceService) roleAcquired(e roleAcquired) {
 }
 func (s *voiceService) startProviderSetup(op *voiceOperation) {
 	setupCtx := op.setupCtx
+	op.programASR = s.config.mode == "general" && op.origin.savedPrograms
+	if op.programASR {
+		setupCtx = context.WithValue(setupCtx, savedProgramASRContextKey{}, true)
+	}
 	attachment, _ := op.origin.conn.(*integrationDCSConn)
 	prompts := op.state.prompts
 	if s.config.mode == "training" {
@@ -1873,6 +1923,18 @@ func (s *voiceService) forwarder(op *voiceOperation) func(providerFact) bool {
 }
 
 func (s *voiceService) end() {
+	op := s.operation
+	if op != nil {
+		if p := s.current; p != nil && p.epoch != nil {
+			// Other attachments and earlier epochs have already been retired.
+			p.epoch.revoked.claimMu.Lock()
+			op.programRetired.Store(true)
+			p.epoch.revoked.claimMu.Unlock()
+		} else {
+			op.programRetired.Store(true)
+		}
+	}
+	s.programRequest = nil
 	s.finishGeneration()
 	s.finishInput()
 	s.retirePilot()
@@ -1881,7 +1943,6 @@ func (s *voiceService) end() {
 		p.retireAfterBusy = nil
 		p.delivery = nil
 	}
-	op := s.operation
 	s.operation = nil
 	s.state = conversation{}
 	if op == nil {
@@ -1962,6 +2023,13 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) {
 	s.nextToken++
 	routing, _ := c.data["context"].(map[string]any)
 	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch, routing: routing}
+	if r := s.programRequest; r != nil && r.armed && p == r.origin && p.epoch == r.epoch {
+		if r.clarification != nil && !s.savedProgramClarificationCurrent(r) {
+			s.programRequest = nil
+			return
+		}
+		s.input.programReply = r
+	}
 }
 
 func (s *voiceService) stageInput(pcm []byte) {
@@ -2191,6 +2259,9 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 	if action.isInterruption() {
 		return s.beginInterruptionWrite(action)
 	}
+	if id.kind == providerProgramReceipt {
+		return validRealtimeID(action.programReceipt)
+	}
 	if id.kind == providerCreate {
 		g := s.generation
 		if g == nil || g.token != id.turn {
@@ -2321,6 +2392,11 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		g = s.reserveGeneration(in.token, p)
 	}
 	g.dcs = dcs
+	g.programReply = in.programReply
+	if g.programReply != nil {
+		g.stop()
+		g.deadline, g.stop = s.deadline(5 * time.Second)
+	}
 	if dcs != nil {
 		g.dcsInputItem = f.item
 	}
@@ -2328,7 +2404,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	pilot := &pilotTurn{origin: p, epoch: in.epoch, delivery: &deliveryEpoch{}, item: f.item}
 	s.pilot = pilot
 	if text, ok := in.provisional[f.item]; ok {
-		s.receivePilotFinal(providerFact{item: f.item, text: text})
+		s.receivePilotFinal(providerFact{item: f.item, text: text, reliableASR: in.provisionalASR[f.item]})
 	}
 	// A queued final can detach the peer and end its Training operation.
 	if op == nil || s.operation != op || s.current != p || p.epoch != in.epoch ||
@@ -2336,11 +2412,17 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		return
 	}
 	if _, training := op.provider.(trainingFinalReceiver); !training {
+		if in.programReply != nil {
+			return // Confirmation turns never request a model response.
+		}
 		action := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: in.token}, dispatch: g.createDispatch, dcs: g.dcs}
 		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && s.config.mode == "general" && p.capabilityAccess() {
 			g.clock = p.deviceClock()
 			if g.clock.publication != nil {
 				action.clockTool = deviceClockTool
+			}
+			if p.programAccess() {
+				action.programTool, g.programChoices = s.programTool()
 			}
 		}
 		op.writes <- action
@@ -2500,6 +2582,12 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 			}
 			if _, exists := in.provisional[f.item]; !exists && len(in.provisional) < maxProvisionalItems {
 				in.provisional[f.item] = f.text
+				if f.reliableASR {
+					if in.provisionalASR == nil {
+						in.provisionalASR = make(map[string]bool)
+					}
+					in.provisionalASR[f.item] = true
+				}
 			}
 		}
 		return
@@ -2509,7 +2597,40 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 		return
 	}
 	pilot.published = true
+	pilot.text = f.text
+	pilot.reliableASR = f.reliableASR
 	m := object{"type": "transcript", "operation_id": pilot.origin.id(), "speaker": "pilot", "text": f.text, "final": true}
+	if g := s.generation; g != nil && g.origin == pilot.origin && g.epoch == pilot.epoch && g.programReply != nil {
+		reply := g.programReply
+		clarifying := reply.clarification != nil
+		if clarifying || !f.reliableASR || !startsSpokenProgram(f.text) {
+			s.publishSharedRecord(m)
+			// Delivering the transcript can detach the origin. Shared history
+			// is for display; only the still-current reply can authorize work.
+			if s.current != pilot.origin || pilot.origin.epoch != pilot.epoch || s.pilot != pilot ||
+				s.generation != g || g.retired || g.programReply != reply {
+				return
+			}
+			if clarifying {
+				s.interpretSavedProgramClarification(g, pilot)
+			} else {
+				command, _ := reply.selection.definition["id"].(string)
+				s.answerSavedProgram(g, classifySavedProgramReply(f.text, f.reliableASR, command))
+			}
+			return
+		}
+		// A new explicit request replaces rather than approves the read-back.
+		s.programRequest, g.programReply = nil, nil
+		g.programReplaced = true
+		g.stop()
+		g.deadline, g.stop = s.deadline(generationTimeout)
+		tool, choices := s.programTool()
+		g.programChoices = choices
+		s.operation.writes <- providerAction{
+			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
+			dispatch:         g.createDispatch, programTool: tool,
+		}
+	}
 	if !pilot.origin.shared {
 		if err := pilot.origin.enqueue(deliveryItem{message: m, epoch: pilot.epoch, turn: pilot.delivery}); err != nil {
 			s.detach(pilot.origin)
@@ -2517,6 +2638,10 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	}
 	s.publishSharedRecord(m)
 	if s.current != pilot.origin {
+		return
+	}
+	if g := s.generation; g != nil && g.programProposal != nil {
+		s.proposeSavedProgram(g, g.programProposal)
 		return
 	}
 	if receiver, ok := s.operation.provider.(trainingFinalReceiver); ok {
@@ -2929,7 +3054,11 @@ func (s *voiceService) onProvider(f providerFact) {
 		return
 	}
 	if f.kind == factInvalid {
-		s.lose()
+		if !g.retired && g.programReply != nil && g.programReply.clarification != nil {
+			s.retrySavedProgramClarification(g)
+		} else {
+			s.lose()
+		}
 		return
 	}
 	if f.kind == factScopedMediaInvalid {
@@ -2955,7 +3084,7 @@ func (s *voiceService) onProvider(f providerFact) {
 			s.finishGeneration()
 			return
 		}
-		if f.kind == factTerminal || f.kind == factDCSTool || f.kind == factDeviceClock {
+		if f.kind == factTerminal || f.kind == factDCSTool || f.kind == factDeviceClock || f.kind == factSavedProgram {
 			if g.part.item != "" && g.part != f.part && (!f.cancelled || f.part.item != "") {
 				s.lose()
 			} else {
@@ -2969,7 +3098,25 @@ func (s *voiceService) onProvider(f providerFact) {
 		}
 		return
 	}
+	if r := g.programReply; r != nil && r.clarification != nil && f.kind != factSavedProgram {
+		if f.kind == factTerminal {
+			s.retrySavedProgramClarification(g)
+		}
+		return
+	}
 	switch f.kind {
+	case factSavedProgram:
+		if !g.terminal && g.part.item == "" && f.part.item == "" && f.program != nil && len(g.programChoices) != 0 {
+			if s.pilot != nil && s.pilot.published {
+				s.proposeSavedProgram(g, f.program)
+			} else {
+				g.programProposal = f.program
+				g.terminal = true
+			}
+		} else if !g.terminal {
+			s.lose()
+		}
+		return
 	case factEndConversation:
 		if g.terminal {
 			return
@@ -3054,6 +3201,9 @@ func (s *voiceService) onProvider(f providerFact) {
 			return
 		}
 		if f.part.item == "" {
+			if g.programReadBack == s.programRequest {
+				s.programRequest = nil
+			}
 			s.finishGeneration()
 			if p.status("response_completed") != nil {
 				s.detach(p)
@@ -3062,6 +3212,13 @@ func (s *voiceService) onProvider(f providerFact) {
 		}
 		if p.delivery != nil {
 			p.delivery.itemVerified = true
+			if g.programReadBack != nil && g.programReadBack == s.programRequest {
+				if f.text == g.programReadBack.readBack {
+					p.delivery.programReadBack = g.programReadBack
+				} else {
+					s.programRequest = nil
+				}
+			}
 			if g.instructor {
 				p.delivery.trainingText = f.text
 			}
@@ -3083,7 +3240,7 @@ func (s *voiceService) onProvider(f providerFact) {
 			epoch: g.epoch, completed: p.delivery,
 			message: object{"type": "output_done", "operation_id": p.id(), "output_id": p.output, "final_samples": p.outputSamples},
 		}
-		if d := p.delivery; g.finalTranscript != "" && p.ready && p.output != 0 &&
+		if d := p.delivery; g.programReadBack == nil && g.finalTranscript != "" && p.ready && p.output != 0 &&
 			d != nil && d.token == g.token && d.response == g.response && d.part == g.terminalPart {
 			completion.transcript = object{"type": "transcript", "operation_id": p.id(),
 				"speaker": "rio", "text": g.finalTranscript, "final": true}

@@ -93,6 +93,10 @@ type capabilityPairing interface {
 	PairingCapabilityEnrollment() ([16]byte, <-chan struct{})
 }
 
+type savedProgramAttachmentClaim interface {
+	ClaimSavedProgramAttachment(claim func() bool) bool
+}
+
 func (s *voiceService) negotiateCapabilities(p *voiceAttachment, c command) {
 	features, _ := c.data["optional_features"].([]any)
 	if !p.capabilityEnrollment.active() || !slices.Contains(features, any(capabilityFeature)) {
@@ -100,9 +104,12 @@ func (s *voiceService) negotiateCapabilities(p *voiceAttachment, c command) {
 	}
 	p.capabilityNegotiated = true
 	p.capabilitiesAdvertised = true
+	p.savedPrograms = s.config.mode == "general" && slices.Contains(features, any(savedProgramsFeature))
+	p.programAuthority.Store(p.savedPrograms)
 	p.capabilityProvider = newConversationID()
 	for prior := range s.peers {
 		if prior != p && prior.capabilityEnrollment.revoked == p.capabilityEnrollment.revoked {
+			prior.withdrawProgramAuthority()
 			prior.capabilityProvider = ""
 			s.detachCapabilities(prior)
 		}
@@ -121,14 +128,66 @@ type capabilitySelection struct {
 }
 
 type capabilityCall struct {
-	selection    capabilitySelection
-	conversation string
-	operation    string
-	id           string
-	frame        object
-	state        atomic.Uint32
-	timer        *time.Timer
-	settle       func(string, object)
+	selection     capabilitySelection
+	conversation  string
+	operation     string
+	id            string
+	frame         object
+	state         atomic.Uint32
+	timer         *time.Timer
+	settle        func(string, string, object)
+	authorization *capabilityAuthorization
+}
+
+type capabilityAuthorization struct {
+	origin          *voiceAttachment
+	operation       *voiceOperation
+	epoch           *deliveryEpoch
+	expires         time.Time
+	claimWithPolicy func(func() bool) bool
+}
+
+func (call *capabilityCall) claimWriting(provider *voiceAttachment) bool {
+	claim := func() bool {
+		return provider.capabilityEnrollment.active() && !pairingRevoked(provider.conn) &&
+			call.state.CompareAndSwap(capabilityQueued, capabilityWriting)
+	}
+	if authorization := call.authorization; authorization != nil {
+		origin := authorization.origin
+		if authorization.operation == nil || authorization.epoch == nil {
+			return false
+		}
+		revocation := &authorization.epoch.revoked
+		if call.state.Load() != capabilityQueued || revocation.Load() || authorization.operation.programRetired.Load() ||
+			!origin.programAuthority.Load() || !provider.programAuthority.Load() {
+			return false
+		}
+		// Pairing holds the host and original listener locks before this epoch
+		// lock. The writer does transport I/O after all locks are released.
+		claimOrigin := func() bool {
+			revocation.claimMu.Lock()
+			defer revocation.claimMu.Unlock()
+			return !revocation.Load() && !authorization.operation.programRetired.Load() && origin.programAuthority.Load() && origin.capabilityEnrollment.active() &&
+				provider.programAuthority.Load() && time.Now().Before(authorization.expires) && claim()
+		}
+		if authorization.claimWithPolicy != nil {
+			return authorization.claimWithPolicy(claimOrigin)
+		}
+		originClaim, ok := origin.conn.(savedProgramAttachmentClaim)
+		return ok && originClaim.ClaimSavedProgramAttachment(claimOrigin)
+	}
+	return claim()
+}
+
+func (p *voiceAttachment) withdrawProgramAuthority() {
+	if p.epoch == nil {
+		p.programAuthority.Store(false)
+		return
+	}
+	revocation := &p.epoch.revoked
+	revocation.claimMu.Lock()
+	p.programAuthority.Store(false)
+	revocation.claimMu.Unlock()
 }
 
 const (
@@ -139,11 +198,16 @@ const (
 
 func capabilityDescriptor(value any) (object, bool) {
 	descriptor, ok := value.(object)
-	if !ok || !fields(descriptor, "id readOnly tool", "") || !isCapabilityID(descriptor["id"]) {
+	if !ok || !fields(descriptor, "id readOnly tool", "saved_program") || !isCapabilityID(descriptor["id"]) {
 		return nil, false
 	}
 	if _, ok := descriptor["readOnly"].(bool); !ok {
 		return nil, false
+	}
+	if value, exists := descriptor["saved_program"]; exists {
+		if descriptor["readOnly"] != false || descriptor["id"] == deviceClockCapability || !validSavedProgramPolicy(value) {
+			return nil, false
+		}
 	}
 	tool, ok := descriptor["tool"].(object)
 	if !ok || !fields(tool, "type name description parameters", "") ||
@@ -255,11 +319,11 @@ func (s *voiceService) publishCapabilities(p *voiceAttachment, cmd command) erro
 		return p.send(reply)
 	}
 	items, ok := capabilityDescriptors(cmd.data["capabilities"].([]any))
-	if !ok {
+	if !ok || !p.savedPrograms && slices.ContainsFunc(items, func(d object) bool { return d["saved_program"] != nil }) {
 		return p.send(reply)
 	}
 	next := &capabilityPublication{p, newConversationID(), items}
-	encoded, err := json.Marshal(s.capabilityAvailability(p, next))
+	encoded, err := json.Marshal(s.capabilityAvailability(p, next, true))
 	if err != nil || len(encoded)+1 > maxLine {
 		return p.send(reply)
 	}
@@ -280,12 +344,13 @@ func (s *voiceService) publishCapabilities(p *voiceAttachment, cmd command) erro
 		}
 	}
 	s.broadcastCapabilities()
+	s.refreshSavedProgramIfChanged()
 	return nil
 }
 
 // One bounded snapshot goes on the attachment's existing writer, without a
 // shared sequence number. Unnegotiated peers continue to see contiguous events.
-func (s *voiceService) capabilityAvailability(replace *voiceAttachment, next *capabilityPublication) object {
+func (s *voiceService) capabilityAvailability(replace *voiceAttachment, next *capabilityPublication, includePrograms bool) object {
 	providers := make([]object, 0)
 	for p := range s.peers {
 		publication := p.publication
@@ -295,7 +360,13 @@ func (s *voiceService) capabilityAvailability(replace *voiceAttachment, next *ca
 		if !p.capabilityAccess() || publication == nil || len(publication.descriptors) == 0 {
 			continue
 		}
-		providers = append(providers, object{"provider_id": p.capabilityProvider, "capabilities": publication.descriptors})
+		items := publication.descriptors
+		if !includePrograms {
+			items = slices.DeleteFunc(slices.Clone(items), func(d object) bool { return d["saved_program"] != nil })
+		}
+		if len(items) != 0 {
+			providers = append(providers, object{"provider_id": p.capabilityProvider, "capabilities": items})
+		}
 	}
 	slices.SortFunc(providers, func(a, b object) int {
 		return cmp.Compare(a["provider_id"].(string), b["provider_id"].(string))
@@ -304,9 +375,14 @@ func (s *voiceService) capabilityAvailability(replace *voiceAttachment, next *ca
 }
 
 func (s *voiceService) broadcastCapabilities() {
-	frame := s.capabilityAvailability(nil, nil)
+	base := s.capabilityAvailability(nil, nil, false)
+	programs := s.capabilityAvailability(nil, nil, true)
 	var failed []*voiceAttachment
 	for p := range s.peers {
+		frame := base
+		if p.savedPrograms {
+			frame = programs
+		}
 		if p.capabilityAccess() && p.send(frame) != nil {
 			failed = append(failed, p)
 		}
@@ -358,9 +434,18 @@ func (s *voiceService) selectCapability(id string, input, target *[16]byte, loca
 }
 
 func (s *voiceService) invokeCapability(selected capabilitySelection, conversation, operationID string, args object, settle func(string, object)) bool {
+	return s.invokeDeviceCapability(selected, conversation, operationID, args, func(result, _ string, output object) {
+		if settle != nil {
+			settle(result, output)
+		}
+	}, nil)
+}
+
+func (s *voiceService) invokeDeviceCapability(selected capabilitySelection, conversation, operationID string, args object, settle func(string, string, object), authorization *capabilityAuthorization) bool {
 	publication := selected.publication
+	readOnly := selected.definition["readOnly"] == true
 	if publication == nil || conversation == "" || conversation != s.shared.id ||
-		!operation(operationID) || selected.definition["readOnly"] != true ||
+		!operation(operationID) || (!readOnly && (authorization == nil || selected.definition["saved_program"] == nil)) ||
 		len(s.capabilityCalls) >= MaxVoiceAttachments || s.nextCapabilityCall == maxCapabilityCallID ||
 		args == nil || !validCapabilityArguments(selected.definition, args) {
 		return false
@@ -371,10 +456,10 @@ func (s *voiceService) invokeCapability(selected capabilitySelection, conversati
 	}
 	s.nextCapabilityCall++
 	id := strconv.FormatUint(s.nextCapabilityCall, 10)
-	call := &capabilityCall{selection: selected, conversation: conversation, operation: operationID, id: id, settle: settle}
+	call := &capabilityCall{selection: selected, conversation: conversation, operation: operationID, id: id, settle: settle, authorization: authorization}
 	call.frame = object{
 		"type": "capability_invoke", "conversation_id": conversation, "call_id": id, "provider_id": p.capabilityProvider,
-		"publication_id": publication.revision, "capability_id": selected.definition["id"], "arguments": args, "read_only": true,
+		"publication_id": publication.revision, "capability_id": selected.definition["id"], "arguments": args, "read_only": readOnly,
 	}
 	encoded, err := json.Marshal(call.frame)
 	if err != nil || len(encoded)+1 > maxLine || p.enqueue(deliveryItem{capability: call}) != nil {
@@ -396,6 +481,13 @@ func (s *voiceService) receiveCapabilityResult(p *voiceAttachment, cmd command) 
 	if call == nil || call.selection.publication.peer != p || call.state.Load() != capabilityWriting ||
 		call.conversation != s.shared.id || m["conversation_id"] != call.conversation ||
 		m["provider_id"] != p.capabilityProvider || m["publication_id"] != call.selection.publication.revision {
+		return
+	}
+	if policy, ok := call.selection.definition["saved_program"].(object); ok {
+		s.settleSavedProgramCapability(call, policy, m)
+		return
+	}
+	if m["result"] == "unknown" || m["reason"] != nil {
 		return
 	}
 	if m["result"] == "rejected" {
@@ -429,7 +521,7 @@ func (s *voiceService) finishCapability(call *capabilityCall, result, reason str
 		}})
 	}
 	if publish && call.settle != nil {
-		call.settle(result, output)
+		call.settle(result, reason, output)
 	}
 }
 
@@ -443,5 +535,6 @@ func (s *voiceService) detachCapabilities(p *voiceAttachment) {
 	}
 	if wasPublished {
 		s.broadcastCapabilities()
+		s.refreshSavedProgramIfChanged()
 	}
 }

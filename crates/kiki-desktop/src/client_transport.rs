@@ -9,6 +9,12 @@ use crate::native_client::{self, Decoder, Direction};
 use crate::native_media::{DeviceMedia, FinalAudio};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
+#[cfg(windows)]
+#[path = "../../kiki-desktop-app/src/saved_program_catalog.rs"]
+mod saved_program_catalog;
+#[cfg(windows)]
+#[path = "../../kiki-desktop-app/src/saved_programs.rs"]
+mod saved_programs;
 use kiki_desktop_contracts::shared_conversation::{Cursor, FrameKind};
 use kiki_desktop_contracts::voice_handoff::{self, VoiceRole};
 use parking_lot::Mutex;
@@ -751,6 +757,10 @@ struct Worker {
     voice_selection: Option<(i32, String, u64)>,
     confirmation_available: bool,
     device_capabilities: DeviceCapabilities,
+    #[cfg(windows)]
+    saved_catalog: Option<saved_program_catalog::ProgramCatalog>,
+    #[cfg(windows)]
+    saved_outcome: Option<mpsc::Receiver<Value>>,
     shared_cursor: Cursor,
     shared_operation_active: bool,
     mode: Option<ConversationMode>,
@@ -864,6 +874,10 @@ impl Worker {
             voice_selection: None,
             confirmation_available: false,
             device_capabilities: DeviceCapabilities::default(),
+            #[cfg(windows)]
+            saved_catalog: None,
+            #[cfg(windows)]
+            saved_outcome: None,
             shared_cursor: Cursor::default(),
             shared_operation_active: false,
             mode: None,
@@ -916,6 +930,8 @@ impl Worker {
             self.check_deadlines();
             self.process_owned_cleanup();
             self.poll_media();
+            #[cfg(windows)]
+            self.poll_saved_program();
             if self.endpoint.is_v3() {
                 self.pump_v3_playback();
             }
@@ -1189,7 +1205,8 @@ impl Worker {
             fields["optional_features"] = json!([
                 native_client::CONFIRMATION_FEATURE,
                 device_capabilities::FEATURE,
-                voice_handoff::FEATURE
+                voice_handoff::FEATURE,
+                device_capabilities::SAVED_PROGRAMS
             ]);
         }
         if self.issue("hello", fields, None).is_err() {
@@ -2494,12 +2511,23 @@ impl Worker {
             snapshot.recovery = guidance.into();
         });
         if self.device_capabilities.negotiated() {
-            let Ok(id) = self.issue(
-                "capability_publish",
-                device_capabilities::clock_publication(),
-                None,
-            ) else {
-                self.disconnect("Could not publish the Rio device clock");
+            let publication = device_capabilities::clock_publication();
+            #[cfg(windows)]
+            let publication = {
+                let mut publication = publication;
+                if self.device_capabilities.saved_programs() {
+                    self.saved_catalog = saved_program_catalog::ProgramCatalog::load();
+                }
+                if let (Some(items), Some(catalog)) = (
+                    publication["capabilities"].as_array_mut(),
+                    self.saved_catalog.as_ref(),
+                ) {
+                    items.extend_from_slice(catalog.descriptions());
+                }
+                publication
+            };
+            let Ok(id) = self.issue("capability_publish", publication, None) else {
+                self.disconnect("Could not publish the Rio device capabilities");
                 return;
             };
             self.device_capabilities.expect_publication(id as u32);
@@ -2529,11 +2557,84 @@ impl Worker {
             }
         }
         let conversation = self.shared_cursor.ready().map(|(id, _)| id);
+        #[cfg(windows)]
+        if let Some(call) =
+            conversation.and_then(|id| self.device_capabilities.claim_saved_program(frame, id))
+        {
+            self.run_saved_program(call);
+            return;
+        }
         if let Some(result) = self.device_capabilities.receive(frame, conversation, || {
             chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
         }) {
             if self.queue(result, false).is_err() {
                 self.disconnect("Could not send the Rio device capability result");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn run_saved_program(&mut self, call: device_capabilities::SavedProgramCall) {
+        use saved_programs::ProgramError;
+        let invocation = if self.saved_outcome.is_some() {
+            Err(ProgramError::Unavailable)
+        } else {
+            self.saved_catalog
+                .as_ref()
+                .ok_or(ProgramError::Unavailable)
+                .and_then(|catalog| {
+                    catalog.launch(
+                        &call.id,
+                        &call.arguments,
+                        Instant::now() + Duration::from_secs(4),
+                    )
+                })
+        };
+        match invocation {
+            Ok(invocation) => {
+                let (send, outcome) = mpsc::sync_channel(1);
+                if thread::Builder::new()
+                    .name("kiki-saved-program".into())
+                    .spawn(move || {
+                        let _ = send.send(saved_program_catalog::settle(
+                            call.reply,
+                            Ok(invocation.observe()),
+                        ));
+                    })
+                    .is_ok()
+                {
+                    self.saved_outcome = Some(outcome);
+                }
+            }
+            Err(error) => {
+                if self
+                    .queue(saved_program_catalog::settle(call.reply, Err(error)), false)
+                    .is_err()
+                {
+                    self.disconnect("Could not send the saved program result");
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn poll_saved_program(&mut self) {
+        let Some(receiver) = &self.saved_outcome else {
+            return;
+        };
+        let outcome = receiver.try_recv();
+        if matches!(outcome, Err(mpsc::TryRecvError::Empty)) {
+            return;
+        }
+        self.saved_outcome = None;
+        if let Ok(reply) = outcome {
+            if self
+                .shared_cursor
+                .ready()
+                .is_some_and(|(id, _)| reply["conversation_id"] == id)
+                && self.queue(reply, false).is_err()
+            {
+                self.disconnect("Could not send the saved program result");
             }
         }
     }
@@ -2973,6 +3074,8 @@ impl Worker {
             self.hello = true;
             self.device_capabilities
                 .negotiate(self.shared_stream, &value);
+            self.device_capabilities
+                .negotiate_saved_programs(self.shared_stream, &value);
             self.voice_handoff_negotiated = voice_handoff::negotiated(self.shared_stream, &value);
             self.confirmation_available = self.shared_stream
                 && value["optional_features"]
@@ -4661,6 +4764,11 @@ impl Worker {
         self.voice_selection = None;
         self.confirmation_available = false;
         self.device_capabilities = DeviceCapabilities::default();
+        #[cfg(windows)]
+        {
+            self.saved_catalog = None;
+            self.saved_outcome = None;
+        }
         self.shared_cursor = Cursor::default();
         self.shared_operation_active = false;
         self.mode = None;
