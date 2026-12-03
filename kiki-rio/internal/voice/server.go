@@ -2605,7 +2605,8 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 			return
 		}
 		if !f.reliableASR || !startsSpokenProgram(f.text) {
-			s.answerSavedProgram(g, classifySavedProgramReply(f.text, f.reliableASR))
+			command, _ := g.programReply.selection.definition["id"].(string)
+			s.answerSavedProgram(g, classifySavedProgramReply(f.text, f.reliableASR, command))
 			return
 		}
 		// A new explicit request replaces rather than approves the read-back.

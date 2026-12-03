@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -195,7 +196,7 @@ func TestSavedProgramVoiceDecision(t *testing.T) {
 			if err := json.Unmarshal([]byte(tc.wire), &tokens); err != nil {
 				t.Fatal(err)
 			}
-			if got := classifySavedProgramReply(tc.text, reliableSavedProgramTranscript(tc.text, tokens)); got != tc.want {
+			if got := classifySavedProgramReply(tc.text, reliableSavedProgramTranscript(tc.text, tokens), "flight_log"); got != tc.want {
 				t.Fatalf("decision = %v, want %v", got, tc.want)
 			}
 		})
@@ -227,16 +228,27 @@ func TestSavedProgramASROnlyUsesCompleteCoverageForItsItem(t *testing.T) {
 
 func TestSavedProgramClarificationDoesNotTreatApprovalAsAStringValue(t *testing.T) {
 	matchesClarifiedInput := func(text, field string, value any) bool {
-		return assessSavedProgramAnswer(text, true, field).matchesValue(value)
+		return assessSavedProgramAnswer(text, true, field, "flight_log").matchesValue(value)
 	}
 	for _, text := range []string{"Cancel, please?", "\"Cancel the command\"", "No, cancel it?"} {
-		if savedProgramCancellation(text) {
+		if savedProgramCancellation(text, "flight_log") == savedAnswerCancel {
 			t.Fatalf("unexpected cancellation: %q", text)
 		}
 	}
-	for _, text := range []string{"No, cancel the saved program.", "Please don't execute the saved program"} {
-		if assessSavedProgramAnswer(text, true, "title").kind != savedAnswerCancel || classifySavedProgramReply(text, true) != savedProgramDeny {
+	for _, text := range []string{"No, cancel the saved program.", "Please don't execute the saved program", "Cancel Flight Log", "Please abort the flight-log"} {
+		if assessSavedProgramAnswer(text, true, "title", "flight_log").kind != savedAnswerCancel || classifySavedProgramReply(text, true, "flight_log") != savedProgramDeny {
 			t.Fatalf("pending clarification and confirmation disagreed on cancellation: %q", text)
+		}
+	}
+	for _, text := range []string{"Cancel?", "Cancel Flight Log?", "Cancel Flight Log if needed", "Cancel Mission Log"} {
+		if assessSavedProgramAnswer(text, true, "title", "flight_log").kind != savedAnswerUnclearCancellation ||
+			classifySavedProgramReply(text, true, "flight_log") != savedProgramUnclear || matchesClarifiedInput(text, "title", text) {
+			t.Fatalf("ambiguous cancellation did not remain unresolved: %q", text)
+		}
+	}
+	for _, command := range []string{"my_flight_log", "flight_log_now"} {
+		if classifySavedProgramReply("Cancel "+spokenProgramName(command), true, command) != savedProgramDeny {
+			t.Fatalf("failed to match the exact registration %q", command)
 		}
 	}
 	if matchesClarifiedInput("Yes", "title", "Yes") || matchesClarifiedInput("Yes?", "enabled", true) {
@@ -250,7 +262,8 @@ func TestSavedProgramClarificationDoesNotTreatApprovalAsAStringValue(t *testing.
 			t.Fatalf("accepted cancellation as a field value: %q", control)
 		}
 	}
-	if !matchesClarifiedInput("Title is Cancel", "title", "Cancel") || !matchesClarifiedInput("Title is Abort", "title", "Abort") {
+	if !matchesClarifiedInput("Title is Cancel", "title", "Cancel") || !matchesClarifiedInput("Title is Abort", "title", "Abort") ||
+		!matchesClarifiedInput("Title is Cancel Flight Log", "title", "Cancel Flight Log") {
 		t.Fatal("rejected an explicitly named cancellation word used as a field value")
 	}
 	if !matchesClarifiedInput("No", "enabled", false) ||
@@ -260,6 +273,30 @@ func TestSavedProgramClarificationDoesNotTreatApprovalAsAStringValue(t *testing.
 	}
 	if matchesClarifiedInput("Test Flight so long as clearance holds", "title", "Test Flight so long as clearance holds") {
 		t.Fatal("accepted a conditional reply as an unquoted field value")
+	}
+	for _, phrase := range []string{"Search and Rescue", "Before Sunrise", "Flight  Briefing", "Members Only"} {
+		if !matchesClarifiedInput(phrase, "title", phrase) || !exactSpokenProgramValue(phrase, phrase, true) {
+			t.Errorf("rejected the clear multiword literal %q", phrase)
+		}
+	}
+	for _, phrase := range []string{"Test Flight once clearance arrives", "Test Flight and then run it", `"Test Flight" once cleared`, "Training only with clearance"} {
+		if matchesClarifiedInput(phrase, "title", phrase) || exactSpokenProgramValue(phrase, phrase, true) {
+			t.Errorf("treated the possible condition %q as a value", phrase)
+		}
+	}
+	if !matchesClarifiedInput("one hundred and one", "count", float64(101)) {
+		t.Error("rejected a complete spoken number")
+	}
+}
+
+func TestSavedProgramKnownHomophonesWithDifferentInitials(t *testing.T) {
+	for _, pair := range [][2]string{{"export_eight", "export_ate"}, {"export_ate", "export_eight"}} {
+		if !knownSavedProgramHomophones(pair[0], pair[1]) || !spokenLabelsMayOverlap(pair[0], pair[1]) {
+			t.Errorf("discarded the competing spoken registration %q for %q", pair[1], pair[0])
+		}
+	}
+	if spokenLabelsMayOverlap("export_eight", "import_eight") {
+		t.Fatal("asked about a distinct registered command")
 	}
 }
 
@@ -338,6 +375,10 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 		"clarify_input_slot", "cross_provider_distinct_devices", "clarify_input_then_republish", "clarify_input_then_republish_invalid",
 		"deny_abort", "deny_cancel", "deny_stop",
 		"deny_saved_program", "clarify_input_cancel_saved_program", "exact_homophone_fields_never", "exact_homophone_fields_always",
+		"deny_named_program", "clarify_input_cancel_named_program", "clarify_input_cancel_named_literal",
+		"ate_homophone_never", "eight_homophone_always", "model_homophone_always", "model_uncertain_title",
+		"clear_multiword_never", "clear_multiword_always", "clarify_input_spoken_hundred",
+		"clarify_device_cancel_named", "direct_only_with_condition",
 		"cross_provider_same_device", "cross_provider_same_device_after_command", "clarify_input_slot_required", "clarify_input_slot_then_missing",
 		"exact_homophone_never", "exact_homophone_always", "exact_homophone_after_republish", "clarify_input_compound_cancel", "clarify_input_cancel_command", "clarify_input_cancel_please", "clarify_input_cancel_punctuation", "clarify_input_multiword", "clarify_input_named_multiword", "clarify_input_large_catalog",
 	} {
@@ -363,6 +404,8 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				policy = "never"
 			case "approve_after_unclear", "inherited_off":
 				policy = "inherit"
+			case "clarify_input_cancel_named_program", "clarify_input_cancel_named_literal", "ate_homophone_never", "clear_multiword_never", "model_uncertain_title", "clarify_input_spoken_hundred", "clarify_device_cancel_named", "direct_only_with_condition":
+				policy = "never"
 			}
 			publication := object{"type": capabilityPublish, "request_id": 2, "capabilities": []object{{
 				"id": "flight_log", "readOnly": false,
@@ -371,6 +414,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			}}}
 			descriptor := publication["capabilities"].([]object)[0]
 			proposedCommand := "flight_log"
+			var nominatedAlternative, distinguishingSpelling string
 			var competitor, sameNameProvider *peer
 			var competingRegistration, sameNameRegistration object
 			publisher := executor
@@ -383,7 +427,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 					properties["callsign"] = object{"type": "string"}
 					required = append(required, "callsign")
 				}
-				if trial == "clarify_input_numeric" {
+				if trial == "clarify_input_numeric" || trial == "clarify_input_spoken_hundred" {
 					properties["title"] = object{"type": "integer"}
 				}
 				if trial == "clarify_input_decimal" {
@@ -392,6 +436,19 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				descriptor["tool"] = dcsTool("flight_log", "Write a flight label.", properties, required...)
 			}
 			switch trial {
+			case "ate_homophone_never", "eight_homophone_always", "model_homophone_always":
+				proposedCommand, nominatedAlternative, distinguishingSpelling = "export_ate", "export_eight", "E I G H T"
+				if trial == "eight_homophone_always" {
+					proposedCommand, nominatedAlternative, distinguishingSpelling = "export_eight", "export_ate", "A T E"
+				}
+				if trial == "model_homophone_always" {
+					proposedCommand, nominatedAlternative, distinguishingSpelling = "export_exes", "export_xs", "X S"
+				}
+				descriptor["id"], descriptor["tool"] = proposedCommand, dcsTool(proposedCommand, "Export a harmless fixture.", object{})
+				publication["capabilities"] = append(publication["capabilities"].([]object), object{
+					"id": nominatedAlternative, "readOnly": false, "saved_program": descriptor["saved_program"],
+					"tool": dcsTool(nominatedAlternative, "Export a different harmless fixture.", object{}),
+				})
 			case "clarify_input_large_catalog":
 				second, _ := savedProgramPeer(t, f.ln, true)
 				other := make([]object, 0, 15)
@@ -461,12 +518,12 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 					"saved_program": object{"device": competingDevice, "confirmation": policy, "success": "completed", "feedback": "quiet"},
 					"tool":          dcsTool(competingID, "Alternate flight label.", inputs),
 				})
-			case "competitor_withdrawn_during_nomination", "clarify_device", "clarify_device_competitor_withdrawn", "clarify_device_competing_command",
+			case "competitor_withdrawn_during_nomination", "clarify_device", "clarify_device_cancel_named", "clarify_device_competitor_withdrawn", "clarify_device_competing_command",
 				"cross_provider_homophones_direct", "cross_provider_homophones_readback", "cross_provider_one_won", "cross_provider_distinct_devices",
 				"cross_provider_same_device", "cross_provider_same_device_after_command", "unrelated_registration_readback", "clarify_device_with_unresolved_value", "clarify_device_mixed_types":
 				id, device := "the_command_flight_log", "Office PC"
 				switch trial {
-				case "clarify_device":
+				case "clarify_device", "clarify_device_cancel_named":
 					id, device = "flight_log", "Hangar PC"
 				case "clarify_device_competitor_withdrawn":
 					id, device = "flight_log", "Office-PC"
@@ -618,6 +675,14 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			speech := `Run flight log on Office PC with title "Test Flight"`
 			score := -0.02
 			switch trial {
+			case "ate_homophone_never", "eight_homophone_always", "model_homophone_always":
+				proposedDevice, speech, proposedInputs = "", "Run "+spokenProgramName(proposedCommand), object{}
+			case "clear_multiword_never", "clear_multiword_always":
+				proposedInputs["title"] = "Search  and Rescue"
+				speech = "Run flight log on Office PC with title Search  and Rescue"
+			case "model_uncertain_title":
+				proposedInputs = object{}
+				speech = "Run flight log on Office PC with title Flight Due for Release"
 			case "exact_homophone_never", "exact_homophone_always", "exact_homophone_after_republish":
 				proposedDevice, speech, proposedInputs = "", "Run queue", object{}
 			case "exact_homophone_fields_never", "exact_homophone_fields_always":
@@ -640,7 +705,10 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				proposedInputs = object{}
 			case "direct_unquoted_condition":
 				proposedInputs["title"] = "Test Flight if I say go"
-				speech = "Run flight log on Office PC with title Test Flight if I say go"
+				speech = "Run flight log on Office PC with title Test Flight once clearance arrives"
+			case "direct_only_with_condition":
+				proposedInputs["title"] = "Training only with clearance"
+				speech = "Run flight log on Office PC with title Training only with clearance"
 			case "direct_single_word":
 				proposedInputs["title"] = "Training"
 				speech = "Run flight log on Office PC with title Training"
@@ -655,7 +723,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			case "registration_during_nomination":
 				proposedInputs["title"] = "Test, Flight"
 				speech = `Run flight log on Office PC with title "Test, Flight"`
-			case "clarify_device":
+			case "clarify_device", "clarify_device_cancel_named":
 				proposedDevice = ""
 				speech = `Run flight log with title "Test Flight"`
 			case "clarify_device_competing_command":
@@ -670,13 +738,13 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			case "clarify_device_with_unresolved_value":
 				proposedInputs["title"] = "Officer Briefing"
 				proposedDevice = "Knight"
-				speech = "Run flight log on Knight with title Officer Briefing"
+				speech = "Run flight log on Knight with title Officer Briefing."
 			case "clarify_device_mixed_types":
 				proposedInputs["title"], proposedDevice = "123", "Knight"
 				speech = "Run flight log on Knight with title 123"
 			case "clarify_prefix_with_unresolved_value":
 				proposedInputs["title"] = "Officer Briefing"
-				speech = "Run the command flight log on Office PC with title Officer Briefing"
+				speech = "Run the command flight log on Office PC with title Officer Briefing."
 			case "unrelated_registration_readback":
 				proposedInputs = object{}
 				speech = "Run " + spokenProgramName(proposedCommand) + " on Office PC"
@@ -685,17 +753,13 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				proposedInputs = object{"category": "Practice"}
 				speech = `Run flight log on Office PC with category Practice`
 			}
-			if trial == "clarify_input_multiword" || trial == "clarify_input_named_multiword" {
-				proposedInputs["title"] = "Test  Flight"
-				speech = `Run flight log on Office PC with category "Practice", title Test  Flight`
-			}
 			if strings.HasPrefix(trial, "clarify_input_slot") {
 				proposedInputs = object{"category": "Practice", "one": float64(7)}
 				speech = `Run flight log on Office PC with category "Practice", one 7`
 			}
 			if trial == "clarify_input_ungrounded" || trial == "clarify_input_same_provider_homophones" {
 				proposedInputs["title"] = "Officer Briefing"
-				speech = `Run flight log on Office PC with category "Practice", title Officer Briefing`
+				speech = `Run flight log on Office PC with category "Practice", title Officer Briefing.`
 			}
 			if trial == "clarify_input_numeric" {
 				proposedInputs["title"] = float64(1000)
@@ -705,7 +769,14 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				proposedInputs["title"] = float64(1.5)
 				speech = `Run flight log on Office PC with category "Practice", title one point five`
 			}
-			arguments, err := json.Marshal(object{"command": proposedCommand, "device": proposedDevice, "inputs": proposedInputs})
+			nomination := object{"command": proposedCommand, "device": proposedDevice, "inputs": proposedInputs}
+			if trial == "model_homophone_always" {
+				nomination["other_commands"] = []string{nominatedAlternative}
+			}
+			if trial == "model_uncertain_title" {
+				nomination["uncertain_input"] = "title"
+			}
+			arguments, err := json.Marshal(nomination)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -815,6 +886,61 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				expectSavedProgramFrame(t, executor, "heartbeat", "")
 			}
 			switch trial {
+			case "ate_homophone_never", "eight_homophone_always", "model_homophone_always":
+				readBackText = savedProgramCommandQuestion
+				readBack("which-export", readBackText)
+				executor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, executor, "heartbeat", "")
+				nominate := func(item, id string) {
+					t.Helper()
+					choice := f.wsCommand("response.create")["response"].(object)
+					f.provider(responseCreated("first-"+item, choice["metadata"].(object)["turn"].(string)))
+					f.provider(dcsToolTerminal(item, savedProgramToolName, fmt.Sprintf(`{"command":%q,"inputs":{}}`, id)))
+				}
+				answer(6, 2, "export-without-spelling", spokenProgramName(proposedCommand), -0.01, false)
+				nominate("bare-export", proposedCommand)
+				readBack("which-export-again", readBackText)
+				executor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, executor, "heartbeat", "")
+				answer(8, 3, "export-actually-spelled", distinguishingSpelling, -0.01, false)
+				nominate("chosen-export", nominatedAlternative)
+				proposedCommand = nominatedAlternative
+				if policy == "always" {
+					readBackText = "Command: " + spelledSavedProgramLabel(proposedCommand) + ". Device: Office PC. No inputs. Should I run it? Say confirm command or cancel command."
+					readBack("spelled-export-confirmation", readBackText)
+					executor.send(object{"type": "heartbeat"})
+					expectSavedProgramFrame(t, executor, "heartbeat", "")
+					answer(10, 4, "approve-spelled-export", "Confirm command", -0.01, false)
+				}
+			case "clear_multiword_always":
+				title := proposedInputs["title"].(string)
+				readBackText = "Command: flight log. Device: Office PC. Input name: title. Value: " + strconv.Quote(title) +
+					", exact spelling: " + spellSavedProgramString(title) + ", end spelling. Should I run it? Say confirm command or cancel command."
+				readBack("clear-literal-confirmation", readBackText)
+				executor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, executor, "heartbeat", "")
+				answer(6, 2, "approve-clear-title", "Yes", -0.01, false)
+			case "direct_unquoted_condition", "direct_only_with_condition", "model_uncertain_title":
+				readBackText = "What value should I use for title? Give the value if the command can run now."
+				readBack("condition-or-title", readBackText)
+				executor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, executor, "heartbeat", "")
+				request, utterance := 6, 2
+				if trial == "model_uncertain_title" {
+					answer(request, utterance, "still-uncertain-title", "Flight Due for Release", -0.01, false)
+					choice := f.wsCommand("response.create")["response"].(object)
+					f.provider(responseCreated("first-still-uncertain-title", choice["metadata"].(object)["turn"].(string)))
+					f.provider(dcsToolTerminal("still-uncertain-title", savedProgramToolName, `{"command":"flight_log","inputs":{"title":"Flight Due for Release"},"uncertain_input":"title"}`))
+					readBack("condition-or-title-again", readBackText)
+					executor.send(object{"type": "heartbeat"})
+					expectSavedProgramFrame(t, executor, "heartbeat", "")
+					request, utterance = request+2, utterance+1
+				}
+				answer(request, utterance, "clear-title-after-condition", "Search and Rescue", -0.01, false)
+				choice := f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-clear-title-after-condition", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("clear-title-after-condition", savedProgramToolName, `{"command":"flight_log","inputs":{"title":"Search and Rescue"}}`))
+				proposedInputs["title"] = "Search and Rescue"
 			case "exact_homophone_never", "exact_homophone_always", "exact_homophone_fields_never", "exact_homophone_fields_always":
 				readBackText = "Which saved command should I run? You can spell the part of the name that differs."
 				readBack("which-real-homophone", readBackText)
@@ -870,18 +996,25 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				executor.send(object{"type": "heartbeat"})
 				expectSavedProgramFrame(t, executor, "heartbeat", "")
 				answer(12, 5, "new-spelled-approval", "Confirm command", -0.01, false)
-			case "clarify_input_compound_cancel", "clarify_input_cancel_command", "clarify_input_cancel_please", "clarify_input_cancel_punctuation", "clarify_input_cancel_saved_program":
+			case "clarify_input_compound_cancel", "clarify_input_cancel_command", "clarify_input_cancel_please", "clarify_input_cancel_punctuation", "clarify_input_cancel_saved_program", "clarify_input_cancel_named_program":
 				readBackText = "What value should I use for title?"
 				readBack("question-before-compound-cancel", readBackText)
 				request, utterance := 6, 2
 				var retiredTurn string
-				if trial == "clarify_input_cancel_saved_program" {
+				if trial == "clarify_input_cancel_saved_program" || trial == "clarify_input_cancel_named_program" {
 					answer(request, utterance, "field-before-denial", "Training?", -0.01, false)
 					choice := f.wsCommand("response.create")["response"].(object)
 					retiredTurn = choice["metadata"].(object)["turn"].(string)
 					f.provider(responseCreated("first-retired-clarification", retiredTurn))
 					f.provider(dcsToolTerminal("retired-clarification", savedProgramToolName, `{"command":"flight_log","inputs":{"title":"Training"}}`))
 					readBack("question-before-final-denial", readBackText)
+					request, utterance = request+2, utterance+1
+				}
+				if trial == "clarify_input_cancel_named_program" {
+					answer(request, utterance, "ambiguous-named-cancel", "Cancel Flight Log?", -0.01, false)
+					readBack("question-after-ambiguous-cancel", readBackText)
+					executor.send(object{"type": "heartbeat"})
+					expectSavedProgramFrame(t, executor, "heartbeat", "")
 					request, utterance = request+2, utterance+1
 				}
 				reply := "No, cancel it"
@@ -894,6 +1027,8 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 					reply = "Cancel the command, please."
 				case "clarify_input_cancel_saved_program":
 					reply = "No, cancel the saved program"
+				case "clarify_input_cancel_named_program":
+					reply = "Cancel Flight Log"
 				}
 				answer(request, utterance, "compound-cancel", reply, -0.01, false)
 				expectRejection("cancelled_by_pilot")
@@ -911,25 +1046,27 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				executor.send(object{"type": "heartbeat"})
 				expectSavedProgramFrame(t, executor, "heartbeat", "")
 				return
+			case "clarify_input_cancel_named_literal":
+				readBackText = "What value should I use for title?"
+				readBack("question-before-cancel-literal", readBackText)
+				answer(6, 2, "cancel-literal", `Title is "Cancel Flight Log"`, -0.01, false)
+				choice := f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-cancel-literal", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("cancel-literal", savedProgramToolName, `{"command":"flight_log","inputs":{"title":"Cancel Flight Log"}}`))
+				proposedInputs["title"] = "Cancel Flight Log"
 			case "clarify_input_multiword", "clarify_input_named_multiword":
 				readBackText = "What value should I use for title?"
 				readBack("question-before-multiword", readBackText)
 				unclear := []string{
 					"Test  Flight if ready", "Test Flight provided the runway is clear", "Test Flight please stop",
 					"Test Flight cancel it", "Test Flight contingent upon clearance", "Test Flight cancel the command",
-					"Test Flight so long as clearance holds",
+					"Test Flight so long as clearance holds", "Test Flight once clearance arrives", "Training only with clearance",
 					"Test Flight abort", "Test Flight cancel", "Test Flight stop",
 				}
 				for i, reply := range unclear {
 					id := fmt.Sprintf("conditional-title-answer-%d", i)
 					answer(6+2*i, 2+i, id, reply, -0.01, false)
-					choice := f.wsCommand("response.create")["response"].(object)
-					f.provider(responseCreated("first-"+id, choice["metadata"].(object)["turn"].(string)))
-					args, err := json.Marshal(object{"command": "flight_log", "inputs": object{"title": reply}})
-					if err != nil {
-						t.Fatal(err)
-					}
-					f.provider(dcsToolTerminal(id, savedProgramToolName, string(args)))
+					readBackText = "What value should I use for title? Give the value if the command can run now."
 					readBack("title-after-"+id, readBackText)
 					executor.send(object{"type": "heartbeat"})
 					expectSavedProgramFrame(t, executor, "heartbeat", "")
@@ -943,6 +1080,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				choice := f.wsCommand("response.create")["response"].(object)
 				f.provider(responseCreated("first-multiword-title-answer", choice["metadata"].(object)["turn"].(string)))
 				f.provider(dcsToolTerminal("multiword-title-answer", savedProgramToolName, `{"command":"flight_log","inputs":{"title":"Test  Flight"}}`))
+				proposedInputs["title"] = "Test  Flight"
 				if trial == "clarify_input_named_multiword" {
 					readBackText = "Command: flight log. Device: Office PC. Input name: " + spelledSavedProgramLabel("category") +
 						`. Value: "Practice", exact spelling: ` + spellSavedProgramString("Practice") +
@@ -1081,7 +1219,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				return
 			case "clarify_replacement_forced_approval":
 				readBack("original-confirmation", readBackText)
-				answer(6, 2, "replacement-request", "Run archive flight on Office PC with title Officer Briefing", -0.01, false)
+				answer(6, 2, "replacement-request", "Run archive flight on Office PC with title Officer Briefing.", -0.01, false)
 				choice := f.wsCommand("response.create")["response"].(object)
 				f.provider(responseCreated("first-replacement-nomination", choice["metadata"].(object)["turn"].(string)))
 				f.provider(dcsToolTerminal("replacement-nomination", savedProgramToolName, `{"command":"archive_flight","device":"Office PC","inputs":{"title":"Officer Briefing"}}`))
@@ -1184,9 +1322,23 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			case "clarify_device_competitor_withdrawn":
 				expectRejection("definition_changed")
 				return
-			case "clarify_device":
+			case "clarify_device", "clarify_device_cancel_named":
 				readBackText = "Which device should run flight log?"
 				readBack("missing-device-question", readBackText)
+				if trial == "clarify_device_cancel_named" {
+					answer(6, 2, "cancel-before-device", "Cancel Flight Log", -0.01, false)
+					expectRejection("cancelled_by_pilot")
+					expectSharedEvent(requester, "conversation_event", initial, "3", "outcome")
+					readBackText = "The saved command was cancelled."
+					readBack("cancelled-feedback", readBackText)
+					answer(8, 3, "name-after-cancelled-device", "Office PC", -0.01, false)
+					if next := f.wsCommand("response.create")["response"].(object); next["conversation"] == "none" {
+						t.Fatal("the late device answer still matched the cancelled request", next)
+					}
+					executor.send(object{"type": "heartbeat"})
+					expectSavedProgramFrame(t, executor, "heartbeat", "")
+					return
+				}
 				answer(6, 2, "name-only", "Office PC", -0.01, true)
 				choice := f.wsCommand("response.create")["response"].(object)
 				if choice["conversation"] != "none" || !strings.Contains(choice["instructions"].(string), "Office PC") {
@@ -1214,7 +1366,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 						expectSavedProgramFrame(t, executor, "heartbeat", "")
 					}
 				}
-			case "clarify_input", "clarify_input_extra", "clarify_input_republished", "clarify_input_unrelated", "clarify_input_wrong_item", "clarify_input_multiple", "clarify_input_ungrounded", "clarify_input_numeric", "clarify_input_decimal", "clarify_input_large_catalog":
+			case "clarify_input", "clarify_input_extra", "clarify_input_republished", "clarify_input_unrelated", "clarify_input_wrong_item", "clarify_input_multiple", "clarify_input_ungrounded", "clarify_input_numeric", "clarify_input_decimal", "clarify_input_spoken_hundred", "clarify_input_large_catalog":
 				readBackText = "What value should I use for title?"
 				readBack("missing-title-question", readBackText)
 				executor.send(object{"type": "heartbeat"})
@@ -1228,6 +1380,9 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				}
 				if trial == "clarify_input_decimal" {
 					phrase = "one point five"
+				}
+				if trial == "clarify_input_spoken_hundred" {
+					phrase = "one hundred and one"
 				}
 				if trial == "clarify_input_wrong_item" {
 					sendTurn(requester, op, 6, 2, pcm)
@@ -1267,6 +1422,10 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				if trial == "clarify_input_decimal" {
 					structured = `{"command":"flight_log","inputs":{"title":1.5}}`
 				}
+				if trial == "clarify_input_spoken_hundred" {
+					structured = `{"command":"flight_log","inputs":{"title":101}}`
+					proposedInputs["title"] = float64(101)
+				}
 				f.provider(dcsToolTerminal("structured-title", savedProgramToolName, structured))
 				if trial == "clarify_input_republished" {
 					expectRejection("definition_changed")
@@ -1278,7 +1437,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 					expectSavedProgramFrame(t, executor, "heartbeat", "")
 					return
 				}
-				if trial != "clarify_input_numeric" && trial != "clarify_input_decimal" {
+				if trial != "clarify_input_numeric" && trial != "clarify_input_decimal" && trial != "clarify_input_spoken_hundred" {
 					proposedInputs["title"] = "Training"
 				}
 				if trial == "clarify_input_multiple" {
@@ -1305,7 +1464,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			case "lost_result":
 				readBack("initial-readback", readBackText)
 				answer(6, 2, "strong-reply", "Confirm command", -0.01, true)
-			case "deny", "deny_abort", "deny_cancel", "deny_stop", "deny_saved_program":
+			case "deny", "deny_abort", "deny_cancel", "deny_stop", "deny_saved_program", "deny_named_program":
 				readBack("initial-readback", readBackText)
 				denial := "Cancel command"
 				if trial != "deny" {
@@ -1313,6 +1472,9 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				}
 				if trial == "deny_saved_program" {
 					denial = "No, cancel the saved program"
+				}
+				if trial == "deny_named_program" {
+					denial = "Cancel Flight Log"
 				}
 				answer(6, 2, "negative-reply", denial, -0.01, false)
 				record := expectSavedProgramFrame(t, executor, "conversation_event", "outcome")["event"].(object)["record"].(object)
@@ -1365,7 +1527,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				expectRejection("invalid_inputs")
 				return
 			case "direct_input_mismatch", "direct_weak_asr", "direct_missing_asr", "direct_command_prefix",
-				"direct_competing_command_period", "direct_unquoted_condition", "optional_prefix_conflict", "competitor_withdrawn_during_nomination",
+				"direct_competing_command_period", "optional_prefix_conflict", "competitor_withdrawn_during_nomination",
 				"readback_command_collision", "readback_input_collision", "readback_target_collision":
 				expectRejection("request_not_explicit")
 				return
