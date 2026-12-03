@@ -392,8 +392,9 @@ The [shared fixtures](../../contracts/fixtures/native-client.json) and codecs
 validate these message families. The Rust TCP worker test
 `tcp_worker_orders_hello_start_capture_release_playback_and_end` in
 [client_transport.rs](../../crates/kiki-desktop/src/client_transport.rs) exercises
-the ordered positive family; the [actual-peer runner](../../rio/tests/sim/native-client.ts)
-exercises production Rust/Rio General, Training and DCS over TCP with fixture media.
+the ordered positive family for the historical wire protocol. The current
+[Go qualification runbook](../../rio/README.md#offline-native-client-qualification)
+describes local and protected Frontend attachment and digital media verification.
 
 Each rejected family below changes one named dimension of an otherwise valid
 configuration or exchange. State-dependent failures use the shared lifecycle;
@@ -494,11 +495,9 @@ changes qualify affected routes on their own candidate builds.
 ### iOS software verification
 
 The [backend test procedure](../../crates/kiki-desktop/src/README.md#ios-client-and-native-media)
-owns native build/run commands. The
-[Rio package scripts](../../package.json) and
-[actual-peer runner](../../rio/tests/sim/native-client.ts) define the automated
-TCP/Unix checks. Consult those tests for the current cases and assertions rather
-than treating a recorded test count as coverage.
+owns native build/run commands. The [offline qualification runner](../../scripts/qualify-rio-v3.cjs)
+exercises the macOS Rust worker on local and protected Go connections. The iOS
+harness checks the platform-specific media and lifecycle behavior.
 
 Keep evidence types separate:
 

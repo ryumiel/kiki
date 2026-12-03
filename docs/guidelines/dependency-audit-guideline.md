@@ -9,7 +9,7 @@ exposure without hiding unrelated lockfile drift.
 
 ## 1) Scope
 
-Kiki has five dependency surfaces that must be reviewed independently:
+Kiki has four dependency surfaces that must be reviewed independently:
 
 - **Rust workspace:** `Cargo.toml`, crate manifests, `Cargo.lock`, and
   `cargo audit` findings.

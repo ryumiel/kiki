@@ -37,6 +37,7 @@ func TestAppleFrontendVoiceJourney(t *testing.T) {
 	}
 	defer ln.Close()
 	var invite string
+	var host *Host
 	switch route {
 	case "local":
 	case "protected":
@@ -52,6 +53,7 @@ func TestAppleFrontendVoiceJourney(t *testing.T) {
 			t.Fatal(err)
 		}
 		h := &Host{store: openFixtureStore(t, boltBackend{db.db}, time.Now), db: db.db, path: db.path, pin: pin, tls: hostTLSConfig(cert)}
+		host = h
 		defer h.Close()
 		invite, err = h.IssueCode()
 		if err != nil {
@@ -247,6 +249,38 @@ func TestAppleFrontendVoiceJourney(t *testing.T) {
 	endAndObserveIdle(next)
 	request("quit", nil)
 	waitWorker()
+	// The first Frontend has exited. Require another independent attachment
+	// to become Ready on the same still-serving listener before cleanup.
+	probeCtx, stopProbe := context.WithTimeout(ctx, 8*time.Second)
+	defer stopProbe()
+	probe := exec.CommandContext(probeCtx, worker, cmd.Args[1:]...)
+	probe.Dir, probe.Env = t.TempDir(), cmd.Env
+	var input bytes.Buffer
+	if host != nil {
+		code, err := host.IssueCode()
+		if err != nil {
+			t.Fatal("post-Quit fixture invitation failed")
+		}
+		fmt.Fprintln(&input, code)
+	}
+	fmt.Fprintln(&input, `{"op":"quit"}`)
+	probe.Stdin = &input
+	output, err := probe.Output()
+	if err != nil {
+		t.Fatalf("post-Quit Frontend: %v", err)
+	}
+	ready := false
+	for _, line := range bytes.Split(output, []byte{'\n'}) {
+		var r reply
+		if json.Unmarshal(line, &r) == nil && r.Event == "ready" &&
+			r.Snapshot.Authorized && !r.Snapshot.Active &&
+			(host == nil || r.Snapshot.Conversation != "") {
+			ready = true
+		}
+	}
+	if !ready {
+		t.Fatal("independent Rio failed fresh Ready after Frontend quit")
+	}
 	select {
 	case <-stopped:
 		t.Fatalf("independent Rio exited with Frontend: %v", serverErr)

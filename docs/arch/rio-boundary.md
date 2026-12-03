@@ -10,8 +10,7 @@ fixed PCM for development and verification. The standalone service supports
 two live General Conversation routes. Setup and verification are documented
 for [Grok Realtime Voice](../../kiki-rio/README.md#grok-realtime-voice) and the
 [OpenAI personal route](../../kiki-rio/README.md#openai-personal-route).
-The TypeScript service still provides the supported
-product routes and uses Grok as its default live provider.
+The Go service also hosts [DCS and Fallon on a paired Rio host](../ipc/remote-client.md#dcs-and-fallon-on-a-paired-rio-host). The client selects the activity on the protected connection.
 
 The deterministic standalone route owns its lifetime independently of its
 voice attachments. Its [local lifecycle channel](../ipc/rio-local-lifecycle.md)
