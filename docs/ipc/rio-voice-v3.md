@@ -416,8 +416,9 @@ this record sends Ctrl+F8 to an existing window of the selected program:
 Omit `target_executable` to send to the current foreground window. An absolute
 executable path selects a unique eligible window of that application. Windows
 posts key messages to that window without activating it. A missing or ambiguous
-window and permission denial fail the command. Targeted delivery depends on the
-app accepting window keyboard messages. Apps that require hardware input or
+window fails the command. Windows controls access on both paths. Foreground
+input checks the destination's integrity before dispatch. Targeted delivery
+depends on the app accepting window keyboard messages. Apps that require hardware input or
 system modifier state may disregard those messages. Rio never receives the
 registered keys or executable path, and the shortcut takes no invocation inputs.
 

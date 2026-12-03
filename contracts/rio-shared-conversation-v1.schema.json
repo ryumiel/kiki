@@ -1148,7 +1148,11 @@
                 "parameters": {
                   "type": "object",
                   "properties": {
-                    "properties": { "type": "object", "maxProperties": 0 },
+                    "properties": {
+                      "type": "object",
+                      "properties": {},
+                      "additionalProperties": false
+                    },
                     "required": { "type": "array", "maxItems": 0 }
                   }
                 }

@@ -10,9 +10,14 @@ use windows::{
     core::PWSTR,
     Win32::{
         Foundation::{BOOL, E_ACCESSDENIED, HANDLE, HWND, LPARAM, WAIT_TIMEOUT, WPARAM},
+        Security::{
+            GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid,
+            TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+        },
         System::Threading::{
-            OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_NAME_WIN32,
-            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+            WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SYNCHRONIZE,
         },
         UI::{
             Input::KeyboardAndMouse::{
@@ -112,8 +117,11 @@ fn key_events(keys: &[VIRTUAL_KEY], thread: u32) -> Result<Vec<KeyEvent>, Dispat
 
 fn send_to_foreground(keys: &[VIRTUAL_KEY], deadline: Instant) -> Result<(), DispatchError> {
     let foreground = current_foreground()?;
-    let thread = WindowIdentity::read(foreground)?.thread;
-    let inputs: Vec<_> = key_events(keys, thread)?
+    let identity = WindowIdentity::read(foreground)?;
+    // Verify the integrity boundary before injecting. SendInput reports
+    // input-stream acceptance.
+    check_foreground_integrity(&identity)?;
+    let inputs: Vec<_> = key_events(keys, identity.thread)?
         .iter()
         .map(|event| {
             let mut flags = KEYBD_EVENT_FLAGS(0);
@@ -145,13 +153,62 @@ fn send_to_foreground(keys: &[VIRTUAL_KEY], deadline: Instant) -> Result<(), Dis
     {
         return Err(DispatchError::Busy);
     }
-    if current_foreground()? != foreground {
+    if current_foreground()? != foreground || WindowIdentity::read(foreground)? != identity {
         return Err(DispatchError::Unavailable);
     }
     check_deadline(deadline)?;
     // SAFETY: The input array contains initialized keyboard events and the ABI size is correct.
     let accepted = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) } as usize;
     input_outcome(accepted, inputs.len())
+}
+
+fn check_foreground_integrity(identity: &WindowIdentity) -> Result<(), DispatchError> {
+    // SAFETY: This opens a query-only handle for the foreground owner PID.
+    let target = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, identity.process) }
+        .map_err(|_| DispatchError::Denied)?;
+    // SAFETY: OpenProcess returned a new owned handle. GetCurrentProcess returns
+    // a borrowed pseudohandle for the current process.
+    let (target, own) = unsafe { (OwnedHandle::from_raw_handle(target.0), GetCurrentProcess()) };
+    let target_level = integrity_level(HANDLE(target.as_raw_handle()))?;
+    if target_level > integrity_level(own)? {
+        return Err(DispatchError::Denied);
+    }
+    Ok(())
+}
+
+fn integrity_level(process: HANDLE) -> Result<u32, DispatchError> {
+    let mut token = HANDLE::default();
+    // SAFETY: The process handle is live and the token output is writable.
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }
+        .map_err(|_| DispatchError::Denied)?;
+    // SAFETY: OpenProcessToken returned a new owned handle.
+    let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
+    // Aligned storage for one mandatory label and its SID (at most 68 bytes).
+    let mut storage = [0usize; 32];
+    let mut returned = 0;
+    // SAFETY: The live token is query-only. Storage is aligned and has the
+    // specified capacity. Use the label and SID only after the call succeeds.
+    unsafe {
+        GetTokenInformation(
+            HANDLE(token.as_raw_handle()),
+            TokenIntegrityLevel,
+            Some(storage.as_mut_ptr().cast()),
+            std::mem::size_of_val(&storage) as u32,
+            &mut returned,
+        )
+        .map_err(|_| DispatchError::Denied)?;
+        if (returned as usize) < size_of::<TOKEN_MANDATORY_LABEL>() {
+            return Err(DispatchError::Denied);
+        }
+        let label = &*storage.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        let sid = label.Label.Sid;
+        if !IsValidSid(sid).as_bool() {
+            return Err(DispatchError::Denied);
+        }
+        let count = *GetSidSubAuthorityCount(sid);
+        let last = count.checked_sub(1).ok_or(DispatchError::Denied)?;
+        Ok(*GetSidSubAuthority(sid, last.into()))
+    }
 }
 
 fn input_outcome(accepted: usize, count: usize) -> Result<(), DispatchError> {
