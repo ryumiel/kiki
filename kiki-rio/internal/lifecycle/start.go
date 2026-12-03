@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"runtime"
 	"time"
 
@@ -57,7 +58,28 @@ func Run(ctx context.Context, config Config, detached, child bool, executable st
 	}, onReady)
 }
 
-func run(ctx context.Context, n native, config Config, detached, child bool, spawn func(Config) (<-chan error, error), onReady func(string)) error {
+// Only Windows verification launchers retain custody until Start succeeds.
+type verificationLaunch struct {
+	process *os.Process
+	exited  <-chan struct{}
+}
+
+func (launch *verificationLaunch) abort() error {
+	if launch.process == nil {
+		return nil
+	}
+	// Kill can race a normal exit. The original child's completed Wait
+	// determines whether retirement is confirmed.
+	killErr := launch.process.Kill()
+	select {
+	case <-launch.exited:
+		return nil
+	case <-time.After(messageTimeout):
+		return errors.Join(errors.New("unconfirmed verification Rio did not exit"), killErr)
+	}
+}
+
+func run(ctx context.Context, n native, config Config, detached, child bool, spawn func(Config) (<-chan error, error), onReady func(string)) (result error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -100,6 +122,14 @@ func run(ctx context.Context, n native, config Config, detached, child bool, spa
 			reserve.Close()
 		}
 	}()
+	if launch := n.verificationLaunch; launch != nil {
+		defer func() {
+			if result != nil {
+				result = errors.Join(result, launch.abort())
+			}
+			*launch = verificationLaunch{}
+		}()
+	}
 	spawned := false
 	var done <-chan error
 	for {

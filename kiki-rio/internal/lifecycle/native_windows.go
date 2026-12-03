@@ -68,7 +68,11 @@ func newNative() (native, error) {
 	if err != nil {
 		return native{}, err
 	}
-	return native{name: "KikiRioLifecycle-" + sid + suffix, sid: sid}, nil
+	n := native{name: "KikiRioLifecycle-" + sid + suffix, sid: sid}
+	if verificationBuild {
+		n.verificationLaunch = &verificationLaunch{}
+	}
+	return n, nil
 }
 
 // The verification build has no route to the account-default namespace.
@@ -444,7 +448,15 @@ func (n native) spawn(executable string, args []string) (<-chan error, error) {
 		return nil, fmt.Errorf("cannot launch Rio independently of the client: %w", err)
 	}
 	done := make(chan error, 1)
+	var exited chan struct{}
+	if launch := n.verificationLaunch; launch != nil {
+		exited = make(chan struct{})
+		*launch = verificationLaunch{process: cmd.Process, exited: exited}
+	}
 	go func() {
+		if exited != nil {
+			defer close(exited)
+		}
 		err := cmd.Wait()
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {

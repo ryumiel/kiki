@@ -194,17 +194,13 @@ impl<'a> Fixture<'a> {
     }
 
     async fn cli(&self, namespace: Option<&str>, action: &str) -> io::Result<Output> {
-        let mut command = self.command(self.rio, namespace);
-        command.arg(action);
-        if action == "stop" {
-            // Confirm if the command incorrectly reaches a Stop preview.
-            let mut confirmation = tempfile::tempfile_in(self.data.path())?;
-            use std::io::{Seek, Write};
-            confirmation.write_all(b"y\n")?;
-            confirmation.rewind()?;
-            command.stdin(Stdio::from(confirmation));
-        }
-        timed(Duration::from_secs(25), command.output()).await
+        // Malformed Stop probes inherit closed stdin. An unexpected preview
+        // fails the output assertions without authorizing any retirement.
+        timed(
+            Duration::from_secs(25),
+            self.command(self.rio, namespace).arg(action).output(),
+        )
+        .await
     }
 
     async fn start(&mut self) -> io::Result<Identity> {

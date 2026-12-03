@@ -534,8 +534,9 @@ startup reservation, and service lease names. Standard Windows binaries use
 the account-scoped names and reject the fixture selector. The test prints both
 instances' identities, checks that B keeps its identity after malformed
 management requests and after stopping A, and attempts both private Stop
-operations during cleanup even if a check fails. Temporary directories are
-removed when the test exits.
+operations during cleanup even if a check fails. If Start fails after spawning
+a detached child, the verification launcher terminates and joins that exact
+child. Temporary directories are removed when the test exits.
 
 ## Related Documentation
 

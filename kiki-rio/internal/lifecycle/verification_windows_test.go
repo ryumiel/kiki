@@ -1,10 +1,13 @@
 package lifecycle
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"os"
 	"testing"
+	"time"
 )
 
 func TestWindowsManagementNamespace(t *testing.T) {
@@ -34,20 +37,7 @@ func TestWindowsVerificationLocksByNamespace(t *testing.T) {
 	if !verificationBuild {
 		t.Skip("requires the Windows Rio verification build")
 	}
-	fixture := func() native {
-		t.Helper()
-		var id [16]byte
-		if _, err := rand.Read(id[:]); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv(verificationNamespaceEnv, hex.EncodeToString(id[:]))
-		n, err := newNative()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	a, b := fixture(), fixture()
+	a, b := verificationNative(t), verificationNative(t)
 	for _, kind := range []string{"startup", "lease"} {
 		t.Run(kind, func(t *testing.T) {
 			first, err := a.lock(kind)
@@ -68,4 +58,65 @@ func TestWindowsVerificationLocksByNamespace(t *testing.T) {
 			defer second.Close()
 		})
 	}
+}
+
+func TestWindowsVerificationRetiresUnconfirmedChild(t *testing.T) {
+	const child = "KIKI_RIO_TEST_UNCONFIRMED_CHILD"
+	if os.Getenv(child) == "1" {
+		// Stay alive without creating a management pipe or listener.
+		time.Sleep(30 * time.Second)
+		return
+	}
+	if !verificationBuild {
+		t.Skip("requires the Windows Rio verification build")
+	}
+	n := verificationNative(t)
+	t.Setenv(child, "1")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var exited <-chan struct{}
+	err = run(ctx, n, Config{Listen: "127.0.0.1:0", Provider: "deterministic"}, true, false,
+		func(Config) (<-chan error, error) {
+			done, err := n.spawn(executable, []string{"-test.run=^TestWindowsVerificationRetiresUnconfirmedChild$"})
+			if err == nil {
+				owned := *n.verificationLaunch
+				exited = owned.exited
+				t.Cleanup(func() {
+					if err := owned.abort(); err != nil {
+						t.Error(err)
+					}
+				})
+				cancel()
+			}
+			return done, err
+		}, func(string) { t.Error("unconfirmed child reported readiness") })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled startup after spawn, got %v", err)
+	}
+	select {
+	case <-exited:
+	default:
+		t.Fatal("failed Start returned before its owned child exited")
+	}
+	if _, err := inspect(t.Context(), n); !errors.Is(err, errAbsent) {
+		t.Fatalf("unconfirmed child left a management endpoint: %v", err)
+	}
+}
+
+func verificationNative(t *testing.T) native {
+	t.Helper()
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(verificationNamespaceEnv, hex.EncodeToString(id[:]))
+	n, err := newNative()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
