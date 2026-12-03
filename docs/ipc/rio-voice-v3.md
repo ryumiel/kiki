@@ -396,20 +396,24 @@ reloads it. Individual commands opt in explicitly. Named types are `string`,
 `boolean`, `number` and `integer`. The per-command `feedback` can replace
 the file's default with `spoken`, a preset `sound` or `quiet`.
 
-To register shortcuts, add a top-level `shortcuts` array alongside `programs`.
-Each record uses the same ID, description, opt-in, confirmation and feedback
-fields. The record supplies one to eight distinct Windows virtual-key codes in
-press order. The provider releases the keys in reverse order. For example,
-this record sends Ctrl+F8 to an existing window of the selected program:
+Register shortcuts in `%LOCALAPPDATA%\Kiki\SavedPrograms\shortcuts.json`.
+Use the same device label as `commands.json` when both files are present.
+Each shortcut uses the same ID, description, opt-in, confirmation and feedback
+fields as a program. The record supplies one to eight distinct Windows
+virtual-key codes in press order. The provider releases the keys in reverse order.
+This file registers Ctrl+F8 for the flight recorder:
 
 ```json
 {
-  "id": "toggle_recording",
-  "description": "Toggle recording in the flight recorder",
-  "allow_paired_invocation": true,
-  "confirmation": "always",
-  "keys": [17, 119],
-  "target_executable": "C:\\FlightRecorder\\recorder.exe"
+  "device": "Office PC",
+  "shortcuts": [{
+    "id": "toggle_recording",
+    "description": "Toggle recording in the flight recorder",
+    "allow_paired_invocation": true,
+    "confirmation": "always",
+    "keys": [17, 119],
+    "target_executable": "C:\\FlightRecorder\\recorder.exe"
+  }]
 }
 ```
 
@@ -418,9 +422,12 @@ executable path selects a unique eligible window of that application. Windows
 posts key messages to that window without activating it. A missing or ambiguous
 window fails the command. Windows controls access on both paths. Foreground
 input checks the destination's integrity before dispatch. Targeted delivery
-depends on the app accepting window keyboard messages. Apps that require hardware input or
-system modifier state may disregard those messages. Rio never receives the
-registered keys or executable path, and the shortcut takes no invocation inputs.
+depends on the app accepting window keyboard messages. Apps that require
+hardware input or system modifier state may disregard those messages. Rio never
+receives the registered keys or executable path, and the shortcut takes no
+invocation inputs.
+Reconnect to publish the shortcut again if its configured path resolves to a
+different executable.
 
 In OpenAI-backed General, describe the action in your own words and name a
 device if you want a specific provider. Rio follows the
@@ -454,7 +461,8 @@ A shortcut descriptor and its successful result use `dispatched`. Success
 confirms Windows accepted all key events for delivery. A partially submitted
 shortcut returns `unknown` with `dispatch_unconfirmed`. Rio keeps the existing
 shared outcome envelope and treats a lost shortcut result as a final unknown
-outcome.
+outcome. A partial foreground dispatch can release keys from that dispatch
+while keeping the outcome unknown.
 
 ## Voice stream
 

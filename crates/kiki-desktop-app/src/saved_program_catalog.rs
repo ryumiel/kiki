@@ -1,15 +1,13 @@
 //! Local Windows registration for the Desktop provider.
 
 use super::saved_programs::{
-    valid_identifier, ArgumentSlot, InputType, LocalProgram, ProgramError, ProgramInvocation,
-    ProgramOutcome, SavedPrograms, SuccessProof,
+    ArgumentSlot, InputType, LocalProgram, ProgramError, ProgramInvocation, ProgramOutcome,
+    SavedPrograms, SuccessProof,
 };
-use super::saved_shortcuts::{self, DispatchError};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
     fs::{File, OpenOptions},
     io::{self, Read},
     os::windows::fs::{MetadataExt, OpenOptionsExt},
@@ -19,7 +17,6 @@ use std::{
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 
 const MAX_CATALOG_BYTES: u64 = 64 * 1024;
 
@@ -29,10 +26,7 @@ struct Document {
     device: String,
     #[serde(default)]
     feedback: Feedback,
-    #[serde(default)]
     programs: Vec<Definition>,
-    #[serde(default)]
-    shortcuts: Vec<ShortcutDefinition>,
 }
 
 #[derive(Deserialize)]
@@ -51,46 +45,42 @@ struct Definition {
     arguments: Vec<Slot>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ShortcutDefinition {
-    id: String,
-    description: String,
-    keys: Vec<u16>,
-    target_executable: Option<PathBuf>,
-    #[serde(default)]
-    allow_paired_invocation: bool,
-    #[serde(default)]
-    confirmation: Confirmation,
-    feedback: Option<Feedback>,
-}
-
-struct LocalShortcut {
-    keys: Vec<VIRTUAL_KEY>,
-    target_executable: Option<PathBuf>,
-}
-
-pub(super) enum CommandInvocation {
-    Program(ProgramInvocation),
-    Shortcut(Result<(), DispatchError>),
-}
-
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Feedback {
+pub(super) enum Feedback {
     #[default]
     Spoken,
     Sound,
     Quiet,
 }
 
+impl Feedback {
+    pub(super) fn wire_name(self) -> &'static str {
+        match self {
+            Self::Spoken => "spoken",
+            Self::Sound => "sound",
+            Self::Quiet => "quiet",
+        }
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Confirmation {
+pub(super) enum Confirmation {
     #[default]
     Inherit,
     Always,
     Never,
+}
+
+impl Confirmation {
+    pub(super) fn wire_name(self) -> &'static str {
+        match self {
+            Self::Inherit => "inherit",
+            Self::Always => "always",
+            Self::Never => "never",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -126,14 +116,13 @@ enum Scalar {
 
 pub(super) struct ProgramCatalog {
     programs: SavedPrograms,
-    shortcuts: HashMap<String, LocalShortcut>,
     descriptions: Vec<Value>,
     source: PathBuf,
     digest: [u8; 32],
 }
 
 impl ProgramCatalog {
-    pub(super) fn load(shortcut_support: bool) -> Option<Self> {
+    pub(super) fn load() -> Option<Self> {
         let source = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
             .join("Kiki")
             .join("SavedPrograms")
@@ -141,10 +130,10 @@ impl ProgramCatalog {
         if !source.is_absolute() {
             return None;
         }
-        Self::load_file(source, shortcut_support)
+        Self::load_file(source)
     }
 
-    pub(super) fn load_file(source: PathBuf, shortcut_support: bool) -> Option<Self> {
+    pub(super) fn load_file(source: PathBuf) -> Option<Self> {
         let (_, bytes) = read_catalog(&source).ok()?;
         let document: Document = serde_json::from_slice(&bytes).ok()?;
         let device = document.device;
@@ -157,7 +146,6 @@ impl ProgramCatalog {
         }
         let mut catalog = Self {
             programs: SavedPrograms::default(),
-            shortcuts: HashMap::new(),
             descriptions: Vec::new(),
             source,
             digest: Sha256::digest(bytes).into(),
@@ -167,73 +155,20 @@ impl ProgramCatalog {
             .into_iter()
             .filter(|entry| entry.allow_paired_invocation)
         {
-            catalog
-                .validate_registration(&entry.id, &entry.description)
-                .ok()?;
+            if catalog.descriptions.len() >= 15
+                || entry.id == "read_device_clock"
+                || catalog
+                    .descriptions
+                    .iter()
+                    .any(|desc| desc["id"] == entry.id)
+                || entry.description.trim().is_empty()
+                || entry.description.chars().count() > 512
+            {
+                return None;
+            }
             catalog.register(&device, entry, document.feedback).ok()?;
         }
-        if shortcut_support {
-            for entry in document
-                .shortcuts
-                .into_iter()
-                .filter(|entry| entry.allow_paired_invocation)
-            {
-                catalog
-                    .validate_registration(&entry.id, &entry.description)
-                    .ok()?;
-                catalog
-                    .register_shortcut(&device, entry, document.feedback)
-                    .ok()?;
-            }
-        }
         Some(catalog)
-    }
-
-    fn validate_registration(&self, id: &str, description: &str) -> Result<(), ProgramError> {
-        if self.descriptions.len() >= 15
-            || id == "read_device_clock"
-            || !valid_identifier(id)
-            || self.descriptions.iter().any(|desc| desc["id"] == id)
-            || description.trim().is_empty()
-            || description.chars().count() > 512
-        {
-            return Err(ProgramError::InvalidDefinition);
-        }
-        Ok(())
-    }
-
-    fn register_shortcut(
-        &mut self,
-        device: &str,
-        entry: ShortcutDefinition,
-        feedback: Feedback,
-    ) -> Result<(), ProgramError> {
-        let keys: Vec<_> = entry.keys.into_iter().map(VIRTUAL_KEY).collect();
-        if !saved_shortcuts::valid_keys(&keys)
-            || entry
-                .target_executable
-                .as_ref()
-                .is_some_and(|target| !target.is_absolute())
-        {
-            return Err(ProgramError::InvalidDefinition);
-        }
-        self.descriptions.push(descriptor(
-            device,
-            &entry.id,
-            &entry.description,
-            entry.confirmation,
-            "dispatched",
-            entry.feedback.unwrap_or(feedback),
-            json!({ "type": "object", "properties": {}, "required": [], "additionalProperties": false }),
-        ));
-        self.shortcuts.insert(
-            entry.id,
-            LocalShortcut {
-                keys,
-                target_executable: entry.target_executable,
-            },
-        );
-        Ok(())
     }
 
     fn register(
@@ -273,10 +208,12 @@ impl ProgramCatalog {
                 }
             });
         }
+        let confirmation = entry.confirmation.wire_name();
         let (success, proof) = match entry.success {
             Proof::Started => ("started", SuccessProof::Started),
             Proof::Completed => ("completed", SuccessProof::Completed),
         };
+        let feedback = entry.feedback.unwrap_or(feedback).wire_name();
         self.programs.save(
             entry.id.clone(),
             LocalProgram {
@@ -286,15 +223,12 @@ impl ProgramCatalog {
                 success: proof,
             },
         )?;
-        self.descriptions.push(descriptor(
-            device,
-            &entry.id,
-            &entry.description,
-            entry.confirmation,
-            success,
-            entry.feedback.unwrap_or(feedback),
-            json!({ "type": "object", "properties": properties, "required": required_inputs, "additionalProperties": false }),
-        ));
+        self.descriptions.push(json!({
+            "id": entry.id, "readOnly": false,
+            "saved_program": {"device": device, "confirmation": confirmation, "success": success, "feedback": feedback},
+            "tool": {"type": "function", "name": entry.id, "description": entry.description,
+                "parameters": {"type": "object", "properties": properties, "required": required_inputs, "additionalProperties": false}}
+        }));
         Ok(())
     }
 
@@ -307,79 +241,19 @@ impl ProgramCatalog {
         id: &str,
         arguments: &Map<String, Value>,
         deadline: Instant,
-    ) -> Result<CommandInvocation, ProgramError> {
+    ) -> Result<ProgramInvocation, ProgramError> {
         let (_source, bytes) =
             read_catalog(&self.source).map_err(|_| ProgramError::DefinitionChanged)?;
         if self.digest != <[u8; 32]>::from(Sha256::digest(bytes)) {
             return Err(ProgramError::DefinitionChanged);
         }
-        // The original local configuration stays pinned through dispatch or process creation.
-        if let Some(shortcut) = self.shortcuts.get(id) {
-            if !arguments.is_empty() {
-                return Err(ProgramError::InvalidInputs);
-            }
-            return Ok(CommandInvocation::Shortcut(saved_shortcuts::dispatch(
-                &shortcut.keys,
-                shortcut.target_executable.as_deref(),
-                deadline,
-            )));
-        }
+        // Keep the original local configuration pinned through the spawn call.
         self.programs
             .launch(self.programs.prepare(id, arguments)?, deadline)
-            .map(CommandInvocation::Program)
     }
 }
 
-fn descriptor(
-    device: &str,
-    id: &str,
-    description: &str,
-    confirmation: Confirmation,
-    success: &str,
-    feedback: Feedback,
-    parameters: Value,
-) -> Value {
-    let confirmation = match confirmation {
-        Confirmation::Inherit => "inherit",
-        Confirmation::Always => "always",
-        Confirmation::Never => "never",
-    };
-    let feedback = match feedback {
-        Feedback::Spoken => "spoken",
-        Feedback::Sound => "sound",
-        Feedback::Quiet => "quiet",
-    };
-    json!({
-        "id": id, "readOnly": false,
-        "saved_program": {"device": device, "confirmation": confirmation, "success": success, "feedback": feedback},
-        "tool": {"type": "function", "name": id, "description": description, "parameters": parameters}
-    })
-}
-
-pub(super) fn settle_shortcut(mut reply: Value, result: Result<(), DispatchError>) -> Value {
-    match result {
-        Ok(()) => {
-            reply["result"] = json!("executed");
-            reply["output"] = json!({ "status": "dispatched" });
-        }
-        Err(DispatchError::Partial) => {
-            reply["result"] = json!("unknown");
-            reply["reason"] = json!("dispatch_unconfirmed");
-        }
-        Err(error) => {
-            let reason = match error {
-                DispatchError::DeadlineElapsed => "deadline_elapsed",
-                DispatchError::InvalidShortcut => "invalid_inputs",
-                _ => "unavailable",
-            };
-            reply["result"] = json!("rejected");
-            reply["reason"] = json!(reason);
-        }
-    }
-    reply
-}
-
-fn read_catalog(path: &std::path::Path) -> io::Result<(File, Vec<u8>)> {
+pub(super) fn read_catalog(path: &std::path::Path) -> io::Result<(File, Vec<u8>)> {
     let mut file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ.0)

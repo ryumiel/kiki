@@ -5,6 +5,9 @@
 mod saved_program_catalog;
 #[path = "../src/saved_programs.rs"]
 mod saved_programs;
+#[path = "../src/saved_shortcut_catalog.rs"]
+#[allow(dead_code)]
+mod saved_shortcut_catalog;
 #[path = "../../kiki-desktop/src/saved_shortcuts.rs"]
 mod saved_shortcuts;
 
@@ -233,7 +236,7 @@ fn provider_manifest_publishes_only_opted_in_commands_and_fences_edits() {
         ]
     });
     fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
-    let catalog = saved_program_catalog::ProgramCatalog::load_file(path.clone(), false).unwrap();
+    let catalog = saved_program_catalog::ProgramCatalog::load_file(path.clone()).unwrap();
     let [description] = catalog.descriptions() else {
         panic!("expected one opted-in command")
     };
@@ -242,11 +245,7 @@ fn provider_manifest_publishes_only_opted_in_commands_and_fences_edits() {
     assert_eq!(description["saved_program"]["feedback"], "quiet");
     assert!(!description.to_string().contains("local probe.exe"));
     let args = inputs(json!({"label":"two words"}));
-    let saved_program_catalog::CommandInvocation::Program(invocation) =
-        catalog.launch("probe", &args, deadline()).unwrap()
-    else {
-        panic!("expected a program invocation");
-    };
+    let invocation = catalog.launch("probe", &args, deadline()).unwrap();
     let result =
         saved_program_catalog::settle(json!({"result":"rejected"}), Ok(invocation.observe()));
     assert_eq!(
@@ -264,10 +263,23 @@ fn provider_manifest_publishes_only_opted_in_commands_and_fences_edits() {
 }
 
 #[test]
-fn shortcuts_are_local_only_until_negotiated_and_accept_no_call_arguments() {
+fn shortcuts_keep_the_program_manifest_readable_and_accept_no_call_arguments() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("commands.json");
+    let program_path = fixture.root.join("commands.json");
+    let path = fixture.root.join("shortcuts.json");
     let target = fixture.root.join("local-target.exe");
+    fs::write(
+        &program_path,
+        serde_json::to_vec(&json!({
+            "device": "Office PC",
+            "programs": [{
+                "id": "log", "description": "Write a log", "executable": fixture.executable,
+                "allow_paired_invocation": true, "success": "started"
+            }],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let document = json!({
         "device": "Office PC", "feedback": "sound",
         "shortcuts": [{
@@ -279,14 +291,17 @@ fn shortcuts_are_local_only_until_negotiated_and_accept_no_call_arguments() {
         }]
     });
     fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
-    let legacy = saved_program_catalog::ProgramCatalog::load_file(path.clone(), false).unwrap();
-    assert!(legacy.descriptions().is_empty());
+    let legacy = saved_program_catalog::ProgramCatalog::load_file(program_path).unwrap();
+    assert_eq!(legacy.descriptions().len(), 1);
+    assert_eq!(legacy.descriptions()[0]["id"], "log");
     assert_eq!(
         legacy.launch("cue", &Map::new(), deadline()).err(),
         Some(ProgramError::Unavailable),
     );
 
-    let current = saved_program_catalog::ProgramCatalog::load_file(path.clone(), true).unwrap();
+    let current =
+        saved_shortcut_catalog::ShortcutCatalog::load_file(path.clone(), legacy.descriptions())
+            .unwrap();
     let [descriptor] = current.descriptions() else {
         panic!("expected one opted-in shortcut");
     };
@@ -296,22 +311,17 @@ fn shortcuts_are_local_only_until_negotiated_and_accept_no_call_arguments() {
     assert!(!descriptor.to_string().contains("local-target.exe"));
     assert_eq!(
         current
-            .launch("cue", &inputs(json!({"keys":"12"})), deadline())
+            .prepare("cue", &inputs(json!({"keys":"12"})), deadline())
             .err(),
         Some(ProgramError::InvalidInputs),
     );
-    let saved_program_catalog::CommandInvocation::Shortcut(outcome) =
-        current.launch("cue", &Map::new(), deadline()).unwrap()
-    else {
-        panic!("expected a shortcut invocation");
-    };
     assert_eq!(
-        saved_program_catalog::settle_shortcut(json!({"result":"rejected"}), outcome),
-        json!({"result":"rejected","reason":"unavailable"}),
+        current.prepare("cue", &Map::new(), deadline()).err(),
+        Some(ProgramError::Unavailable),
     );
     fs::write(path, b"{}").unwrap();
     assert_eq!(
-        current.launch("cue", &Map::new(), deadline()).err(),
+        current.prepare("cue", &Map::new(), deadline()).err(),
         Some(ProgramError::DefinitionChanged),
     );
 }

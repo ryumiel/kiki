@@ -24,7 +24,8 @@ use windows::{
                 GetAsyncKeyState, GetKeyboardLayout, IsWindowEnabled, MapVirtualKeyExW, SendInput,
                 INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
                 KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC_EX, VIRTUAL_KEY,
-                VK_CONTROL, VK_F10, VK_LMENU, VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT,
+                VK_CONTROL, VK_F10, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
+                VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
             },
             WindowsAndMessaging::{
                 EnumWindows, GetAncestor, GetForegroundWindow, GetGUIThreadInfo,
@@ -40,6 +41,7 @@ pub(super) enum DispatchError {
     InvalidShortcut,
     Unavailable,
     AmbiguousTarget,
+    TargetChanged,
     Busy,
     DeadlineElapsed,
     Denied,
@@ -47,24 +49,88 @@ pub(super) enum DispatchError {
     Partial,
 }
 
+pub(super) struct ShortcutTarget {
+    configured: PathBuf,
+    published: Option<PathBuf>,
+}
+
+impl ShortcutTarget {
+    pub(super) fn bind(configured: PathBuf) -> Result<Self, DispatchError> {
+        if !configured.is_absolute() {
+            return Err(DispatchError::InvalidShortcut);
+        }
+        let published = configured.canonicalize().ok();
+        Ok(Self {
+            configured,
+            published,
+        })
+    }
+
+    fn resolve(&self) -> Result<&Path, DispatchError> {
+        let published = self
+            .published
+            .as_deref()
+            .ok_or(DispatchError::Unavailable)?;
+        let current = self
+            .configured
+            .canonicalize()
+            .map_err(|_| DispatchError::Unavailable)?;
+        if current != published {
+            return Err(DispatchError::TargetChanged);
+        }
+        Ok(published)
+    }
+}
+
 /// A registration supplies the keys and target. The remote request supplies neither.
 /// Success means that Windows accepted all key events for dispatch.
-pub(super) fn dispatch(
+pub(super) fn prepare(
     keys: &[VIRTUAL_KEY],
-    target: Option<&Path>,
+    target: Option<&ShortcutTarget>,
     deadline: Instant,
-) -> Result<(), DispatchError> {
+) -> Result<PreparedShortcut, DispatchError> {
     if !valid_keys(keys) {
         return Err(DispatchError::InvalidShortcut);
     }
     check_deadline(deadline)?;
-    match target {
+    let destination = match target {
         Some(executable) => {
-            let target = TargetWindow::find(executable)?;
+            let target = TargetWindow::find(executable.resolve()?)?;
             let events = key_events(keys, target.identity.thread)?;
-            send_to_window(events.len(), deadline, |index| target.post(&events[index]))
+            Destination::Window { target, events }
         }
-        None => send_to_foreground(keys, deadline),
+        None => Destination::Foreground(keys.to_vec()),
+    };
+    Ok(PreparedShortcut {
+        destination,
+        deadline,
+    })
+}
+
+pub(super) struct PreparedShortcut {
+    destination: Destination,
+    deadline: Instant,
+}
+
+enum Destination {
+    Foreground(Vec<VIRTUAL_KEY>),
+    Window {
+        target: TargetWindow,
+        events: Vec<KeyEvent>,
+    },
+}
+
+impl PreparedShortcut {
+    pub(super) fn dispatch(self) -> Result<(), DispatchError> {
+        check_deadline(self.deadline)?;
+        match self.destination {
+            Destination::Foreground(keys) => send_to_foreground(&keys, self.deadline),
+            Destination::Window { target, events } => {
+                send_to_window(events.len(), self.deadline, |index| {
+                    target.post(&events[index])
+                })
+            }
+        }
     }
 }
 
@@ -83,6 +149,29 @@ struct KeyEvent {
     release: bool,
     system: bool,
     alt_down: bool,
+}
+
+impl KeyEvent {
+    fn window_message(&self) -> (u32, WPARAM, LPARAM) {
+        let key = match self.key {
+            VK_LCONTROL | VK_RCONTROL => VK_CONTROL,
+            VK_LMENU | VK_RMENU => VK_MENU,
+            VK_LSHIFT | VK_RSHIFT => VK_SHIFT,
+            key => key,
+        };
+        let message = match (self.system, self.release) {
+            (false, false) => WM_KEYDOWN,
+            (false, true) => WM_KEYUP,
+            (true, false) => WM_SYSKEYDOWN,
+            (true, true) => WM_SYSKEYUP,
+        };
+        let data = 1
+            | (self.scan << 16)
+            | (u32::from(self.extended) << 24)
+            | (u32::from(self.alt_down) << 29)
+            | (if self.release { 3 << 30 } else { 0 });
+        (message, WPARAM(key.0.into()), LPARAM(data as i32 as isize))
+    }
 }
 
 fn key_events(keys: &[VIRTUAL_KEY], thread: u32) -> Result<Vec<KeyEvent>, DispatchError> {
@@ -157,9 +246,30 @@ fn send_to_foreground(keys: &[VIRTUAL_KEY], deadline: Instant) -> Result<(), Dis
         return Err(DispatchError::Unavailable);
     }
     check_deadline(deadline)?;
-    // SAFETY: The input array contains initialized keyboard events and the ABI size is correct.
-    let accepted = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) } as usize;
-    input_outcome(accepted, inputs.len())
+    dispatch_input_batch(&inputs, |events| {
+        // SAFETY: The slice contains initialized keyboard events and the ABI size is correct.
+        unsafe { SendInput(events, size_of::<INPUT>() as i32) as usize }
+    })
+}
+
+fn dispatch_input_batch(
+    inputs: &[INPUT],
+    mut send: impl FnMut(&[INPUT]) -> usize,
+) -> Result<(), DispatchError> {
+    let accepted = send(inputs);
+    let outcome = input_outcome(accepted, inputs.len());
+    if outcome == Err(DispatchError::Partial) {
+        // SendInput inserts events in order. Release just the outstanding keys
+        // from the accepted prefix, preserving the original partial outcome.
+        let keys = inputs.len() / 2;
+        let held = accepted
+            .min(keys)
+            .saturating_sub(accepted.saturating_sub(keys));
+        if held != 0 {
+            send(&inputs[inputs.len() - held..]);
+        }
+    }
+    outcome
 }
 
 fn check_foreground_integrity(identity: &WindowIdentity) -> Result<(), DispatchError> {
@@ -272,19 +382,15 @@ impl WindowIdentity {
 }
 
 struct TargetWindow {
-    window: HWND,
+    // An HWND is an opaque Win32 handle, valid across threads while its owner
+    // remains live. Keep the numeric value so preparation can cross threads.
+    window: isize,
     identity: WindowIdentity,
     process: OwnedHandle,
 }
 
 impl TargetWindow {
     fn find(executable: &Path) -> Result<Self, DispatchError> {
-        if !executable.is_absolute() {
-            return Err(DispatchError::InvalidShortcut);
-        }
-        let executable = executable
-            .canonicalize()
-            .map_err(|_| DispatchError::Unavailable)?;
         let mut windows = Vec::<HWND>::new();
         // SAFETY: Enumeration is synchronous. The callback exclusively borrows this vector.
         unsafe {
@@ -312,7 +418,7 @@ impl TargetWindow {
             };
             // SAFETY: OpenProcess returned a new owned handle.
             let process = unsafe { OwnedHandle::from_raw_handle(handle.0) };
-            if process_image(handle).as_ref() != Some(&executable) {
+            if process_image(handle).as_deref() != Some(executable) {
                 continue;
             }
             if found.is_some() {
@@ -323,7 +429,7 @@ impl TargetWindow {
                 return Err(DispatchError::Unavailable);
             }
             found = Some(Self {
-                window,
+                window: window.0 as isize,
                 identity,
                 process,
             });
@@ -332,33 +438,16 @@ impl TargetWindow {
     }
 
     fn post(&self, event: &KeyEvent) -> Result<(), DispatchError> {
+        let window = HWND(self.window as *mut _);
         // SAFETY: This handle is owned and the wait is nonblocking.
         if unsafe { WaitForSingleObject(HANDLE(self.process.as_raw_handle()), 0) } != WAIT_TIMEOUT
-            || WindowIdentity::read(self.window)? != self.identity
+            || WindowIdentity::read(window)? != self.identity
         {
             return Err(DispatchError::Unavailable);
         }
-        let message = match (event.system, event.release) {
-            (false, false) => WM_KEYDOWN,
-            (false, true) => WM_KEYUP,
-            (true, false) => WM_SYSKEYDOWN,
-            (true, true) => WM_SYSKEYUP,
-        };
-        let data = 1
-            | (event.scan << 16)
-            | (u32::from(event.extended) << 24)
-            | (u32::from(event.alt_down) << 29)
-            | (if event.release { 3 << 30 } else { 0 });
+        let (message, key, data) = event.window_message();
         // SAFETY: The HWND is non-null and its owner was rechecked. Key messages carry numeric values.
-        unsafe {
-            PostMessageW(
-                self.window,
-                message,
-                WPARAM(event.key.0.into()),
-                LPARAM(data as i32 as isize),
-            )
-        }
-        .map_err(|error| {
+        unsafe { PostMessageW(window, message, key, data) }.map_err(|error| {
             if error.code() == E_ACCESSDENIED {
                 DispatchError::Denied
             } else {
@@ -420,8 +509,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
     use windows::Win32::{
-        System::Threading::GetCurrentThreadId,
-        UI::Input::KeyboardAndMouse::{VK_F8, VK_RCONTROL},
+        System::Threading::GetCurrentThreadId, UI::Input::KeyboardAndMouse::VK_F8,
     };
 
     #[test]
@@ -429,17 +517,33 @@ mod tests {
         // SAFETY: This returns the current thread's ID.
         let thread = unsafe { GetCurrentThreadId() };
         let events = key_events(&[VK_RCONTROL, VK_F8], thread).unwrap();
-        let events: Vec<_> = events
+        let keys: Vec<_> = events
             .iter()
             .map(|event| (event.key, event.release, event.extended))
             .collect();
         assert_eq!(
-            events,
+            keys,
             [
                 (VK_RCONTROL, false, true),
                 (VK_F8, false, false),
                 (VK_F8, true, false),
                 (VK_RCONTROL, true, true),
+            ],
+        );
+        let posted: Vec<_> = events
+            .iter()
+            .map(|event| {
+                let (message, key, flags) = event.window_message();
+                (message, key.0, flags.0 as u32)
+            })
+            .collect();
+        assert_eq!(
+            posted,
+            [
+                (WM_KEYDOWN, VK_CONTROL.0.into(), 0x011d_0001),
+                (WM_KEYDOWN, VK_F8.0.into(), 0x0042_0001),
+                (WM_KEYUP, VK_F8.0.into(), 0xc042_0001),
+                (WM_KEYUP, VK_CONTROL.0.into(), 0xc11d_0001),
             ],
         );
     }
@@ -450,6 +554,38 @@ mod tests {
         assert_eq!(input_outcome(1, 4), Err(DispatchError::Partial));
         assert_eq!(input_outcome(3, 4), Err(DispatchError::Partial));
         assert_eq!(input_outcome(4, 4), Ok(()));
+    }
+
+    #[test]
+    fn partial_foreground_send_attempts_only_outstanding_releases() {
+        let events = [INPUT::default(); 4];
+        for (accepted, held) in [(0, 0), (1, 1), (2, 2), (3, 1), (4, 0)] {
+            let mut attempts = 0;
+            let result = dispatch_input_batch(&events, |batch| {
+                attempts += 1;
+                if attempts == 1 {
+                    assert_eq!(batch.len(), 4);
+                    accepted
+                } else {
+                    assert_eq!(batch.as_ptr(), events[events.len() - held..].as_ptr());
+                    assert_eq!(batch.len(), held);
+                    0
+                }
+            });
+            assert_eq!(result, input_outcome(accepted, events.len()));
+            assert_eq!(attempts, if held != 0 { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn target_lookup_refuses_a_different_resolved_image() {
+        let configured = std::env::current_exe().unwrap();
+        let published = configured.with_extension("other.exe");
+        let target = ShortcutTarget {
+            configured,
+            published: Some(published),
+        };
+        assert_eq!(target.resolve(), Err(DispatchError::TargetChanged));
     }
 
     #[test]
@@ -474,12 +610,17 @@ mod tests {
     fn elapsed_deadline_dispatches_nothing() {
         let past = Instant::now();
         assert_eq!(
-            dispatch(&[VK_F8], None, past),
-            Err(DispatchError::DeadlineElapsed),
+            prepare(&[VK_F8], None, past).err(),
+            Some(DispatchError::DeadlineElapsed),
         );
         assert_eq!(
             send_to_window(4, past, |_| panic!("expired dispatch must not post")),
             Err(DispatchError::DeadlineElapsed),
         );
+        let prepared = PreparedShortcut {
+            destination: Destination::Foreground(vec![VK_F8]),
+            deadline: past,
+        };
+        assert_eq!(prepared.dispatch(), Err(DispatchError::DeadlineElapsed));
     }
 }

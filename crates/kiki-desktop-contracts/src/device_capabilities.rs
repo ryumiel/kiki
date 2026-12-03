@@ -84,6 +84,22 @@ impl DeviceCapabilities {
         self.pending.is_some_and(|id| frame["request_id"] == id)
     }
 
+    pub fn publication_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn shortcut_call_current(&self, call: &SavedProgramCall, conversation: &str) -> bool {
+        self.shortcuts
+            && !self.publication_pending()
+            && self.publication.as_ref().is_some_and(|publication| {
+                publication.visible_in.as_deref() == Some(conversation)
+                    && call.reply["conversation_id"] == conversation
+                    && call.reply["provider_id"] == publication.provider
+                    && call.reply["publication_id"] == publication.revision
+                    && publication.programs.contains(&call.id)
+            })
+    }
+
     pub fn is_frame(kind: &str) -> bool {
         matches!(
             kind,
@@ -310,7 +326,13 @@ mod tests {
                 "publication_id": "p", "call_id": "1", "capability_id": "cue",
                 "arguments": {}, "read_only": false
             });
-            assert_eq!(peer.claim_saved_program(&invoke, "c").is_some(), shortcuts);
+            let claimed = peer.claim_saved_program(&invoke, "c");
+            assert_eq!(claimed.is_some(), shortcuts);
+            if let Some(claimed) = claimed {
+                assert!(peer.shortcut_call_current(&claimed, "c"));
+                assert!(!peer.shortcut_call_current(&claimed, "other"));
+                assert!(!DeviceCapabilities::default().shortcut_call_current(&claimed, "c"));
+            }
             assert!(peer.claim_saved_program(&invoke, "c").is_none());
             invoke["call_id"] = json!("2");
             invoke["capability_id"] = json!("log");

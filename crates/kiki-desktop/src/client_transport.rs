@@ -17,8 +17,20 @@ mod saved_program_catalog;
 #[path = "../../kiki-desktop-app/src/saved_programs.rs"]
 mod saved_programs;
 #[cfg(windows)]
+#[path = "../../kiki-desktop-app/src/saved_shortcut_catalog.rs"]
+mod saved_shortcut_catalog;
+#[cfg(windows)]
 #[path = "saved_shortcuts.rs"]
 mod saved_shortcuts;
+
+#[cfg(windows)]
+enum SavedCommandOutcome {
+    Complete(Value),
+    Shortcut(
+        device_capabilities::SavedProgramCall,
+        saved_shortcut_catalog::ShortcutInvocation,
+    ),
+}
 use kiki_desktop_contracts::shared_conversation::{Cursor, FrameKind};
 use kiki_desktop_contracts::voice_handoff::{self, VoiceRole};
 use parking_lot::Mutex;
@@ -781,7 +793,11 @@ struct Worker {
     #[cfg(windows)]
     saved_catalog: Option<saved_program_catalog::ProgramCatalog>,
     #[cfg(windows)]
-    saved_outcome: Option<mpsc::Receiver<Value>>,
+    shortcut_catalog: Option<Arc<saved_shortcut_catalog::ShortcutCatalog>>,
+    #[cfg(windows)]
+    shortcut_catalog_load: Option<mpsc::Receiver<Option<saved_shortcut_catalog::ShortcutCatalog>>>,
+    #[cfg(windows)]
+    saved_outcome: Option<mpsc::Receiver<SavedCommandOutcome>>,
     shared_cursor: Cursor,
     shared_operation_active: bool,
     mode: Option<ConversationMode>,
@@ -900,6 +916,10 @@ impl Worker {
             #[cfg(windows)]
             saved_catalog: None,
             #[cfg(windows)]
+            shortcut_catalog: None,
+            #[cfg(windows)]
+            shortcut_catalog_load: None,
+            #[cfg(windows)]
             saved_outcome: None,
             shared_cursor: Cursor::default(),
             shared_operation_active: false,
@@ -954,7 +974,10 @@ impl Worker {
             self.process_owned_cleanup();
             self.poll_media();
             #[cfg(windows)]
-            self.poll_saved_program();
+            {
+                self.poll_saved_program();
+                self.poll_shortcut_catalog();
+            }
             if self.endpoint.is_v3() {
                 self.pump_v3_playback();
             }
@@ -2721,34 +2744,95 @@ impl Worker {
             snapshot.recovery = guidance.into();
         });
         if self.device_capabilities.negotiated() {
-            let publication = device_capabilities::clock_publication();
             #[cfg(windows)]
-            let publication = {
-                let mut publication = publication;
+            {
+                self.shortcut_catalog = None;
+                self.shortcut_catalog_load = None;
                 if self.device_capabilities.saved_programs() {
-                    self.saved_catalog = saved_program_catalog::ProgramCatalog::load(
-                        self.device_capabilities.saved_shortcuts(),
-                    );
+                    self.saved_catalog = saved_program_catalog::ProgramCatalog::load();
                 }
-                if let (Some(items), Some(catalog)) = (
-                    publication["capabilities"].as_array_mut(),
-                    self.saved_catalog.as_ref(),
-                ) {
-                    items.extend_from_slice(catalog.descriptions());
+                if self.device_capabilities.saved_shortcuts() {
+                    self.load_shortcut_catalog();
                 }
-                publication
-            };
-            let Ok(id) = self.issue("capability_publish", publication, None) else {
-                self.disconnect("Could not publish the Rio device capabilities");
+            }
+            if !self.publish_device_capabilities() {
                 return;
-            };
-            self.device_capabilities.expect_publication(id as u32);
+            }
         }
         if self.prepare_media_on_attach {
             self.prepare_media(
                 #[cfg(target_os = "ios")]
                 None,
             );
+        }
+    }
+
+    fn publish_device_capabilities(&mut self) -> bool {
+        let publication = device_capabilities::clock_publication();
+        #[cfg(windows)]
+        let publication = {
+            let mut publication = publication;
+            if let Some(items) = publication["capabilities"].as_array_mut() {
+                if let Some(catalog) = &self.saved_catalog {
+                    items.extend_from_slice(catalog.descriptions());
+                }
+                if let Some(catalog) = &self.shortcut_catalog {
+                    items.extend_from_slice(catalog.descriptions());
+                }
+            }
+            publication
+        };
+        let Ok(id) = self.issue("capability_publish", publication, None) else {
+            self.disconnect("Could not publish the Rio device capabilities");
+            return false;
+        };
+        self.device_capabilities.expect_publication(id as u32);
+        true
+    }
+
+    #[cfg(windows)]
+    fn load_shortcut_catalog(&mut self) {
+        let programs = self
+            .saved_catalog
+            .as_ref()
+            .map(|catalog| catalog.descriptions().to_vec())
+            .unwrap_or_default();
+        let (send, receive) = mpsc::sync_channel(1);
+        if thread::Builder::new()
+            .name("kiki-shortcut-catalog".into())
+            .spawn(move || {
+                let _ = send.send(saved_shortcut_catalog::ShortcutCatalog::load(&programs));
+            })
+            .is_ok()
+        {
+            self.shortcut_catalog_load = Some(receive);
+        }
+    }
+
+    #[cfg(windows)]
+    fn poll_shortcut_catalog(&mut self) {
+        if self.saved_outcome.is_some()
+            || self.device_capabilities.publication_pending()
+            || self.shared_cursor.ready().is_none()
+        {
+            return;
+        }
+        let Some(result) = self
+            .shortcut_catalog_load
+            .as_ref()
+            .map(|load| load.try_recv())
+        else {
+            return;
+        };
+        if matches!(result, Err(mpsc::TryRecvError::Empty)) {
+            return;
+        }
+        self.shortcut_catalog_load = None;
+        if let Ok(Some(catalog)) = result {
+            if !catalog.descriptions().is_empty() {
+                self.shortcut_catalog = Some(Arc::new(catalog));
+                self.publish_device_capabilities();
+            }
         }
     }
 
@@ -2787,32 +2871,27 @@ impl Worker {
 
     #[cfg(windows)]
     fn run_saved_program(&mut self, call: device_capabilities::SavedProgramCall) {
-        use saved_program_catalog::CommandInvocation;
         use saved_programs::ProgramError;
-        let invocation = if self.saved_outcome.is_some() {
-            Err(ProgramError::Unavailable)
-        } else {
-            self.saved_catalog
+        let deadline = Instant::now() + Duration::from_secs(4);
+        if self.saved_outcome.is_none() {
+            if let Some(catalog) = self
+                .shortcut_catalog
                 .as_ref()
-                .ok_or(ProgramError::Unavailable)
-                .and_then(|catalog| {
-                    catalog.launch(
-                        &call.id,
-                        &call.arguments,
-                        Instant::now() + Duration::from_secs(4),
-                    )
-                })
-        };
-        let reply = match invocation {
-            Ok(CommandInvocation::Program(invocation)) => {
+                .filter(|catalog| catalog.contains(&call.id))
+                .cloned()
+            {
                 let (send, outcome) = mpsc::sync_channel(1);
                 if thread::Builder::new()
-                    .name("kiki-saved-program".into())
+                    .name("kiki-saved-shortcut".into())
                     .spawn(move || {
-                        let _ = send.send(saved_program_catalog::settle(
-                            call.reply,
-                            Ok(invocation.observe()),
-                        ));
+                        let prepared = catalog.prepare(&call.id, &call.arguments, deadline);
+                        let outcome = match prepared {
+                            Ok(prepared) => SavedCommandOutcome::Shortcut(call, prepared),
+                            Err(error) => SavedCommandOutcome::Complete(
+                                saved_program_catalog::settle(call.reply, Err(error)),
+                            ),
+                        };
+                        let _ = send.send(outcome);
                     })
                     .is_ok()
                 {
@@ -2820,8 +2899,30 @@ impl Worker {
                 }
                 return;
             }
-            Ok(CommandInvocation::Shortcut(result)) => {
-                saved_program_catalog::settle_shortcut(call.reply, result)
+        }
+        let invocation = if self.saved_outcome.is_some() {
+            Err(ProgramError::Unavailable)
+        } else {
+            self.saved_catalog
+                .as_ref()
+                .ok_or(ProgramError::Unavailable)
+                .and_then(|catalog| catalog.launch(&call.id, &call.arguments, deadline))
+        };
+        let reply = match invocation {
+            Ok(invocation) => {
+                let (send, outcome) = mpsc::sync_channel(1);
+                if thread::Builder::new()
+                    .name("kiki-saved-program".into())
+                    .spawn(move || {
+                        let _ = send.send(SavedCommandOutcome::Complete(
+                            saved_program_catalog::settle(call.reply, Ok(invocation.observe())),
+                        ));
+                    })
+                    .is_ok()
+                {
+                    self.saved_outcome = Some(outcome);
+                }
+                return;
             }
             Err(error) => saved_program_catalog::settle(call.reply, Err(error)),
         };
@@ -2840,15 +2941,30 @@ impl Worker {
             return;
         }
         self.saved_outcome = None;
-        if let Ok(reply) = outcome {
-            if self
-                .shared_cursor
-                .ready()
-                .is_some_and(|(id, _)| reply["conversation_id"] == id)
-                && self.queue(reply, false).is_err()
+        let Some((conversation, _)) = self.shared_cursor.ready() else {
+            return;
+        };
+        let reply = match outcome {
+            Ok(SavedCommandOutcome::Complete(reply))
+                if reply["conversation_id"] == conversation =>
             {
-                self.disconnect("Could not send the saved program result");
+                reply
             }
+            Ok(SavedCommandOutcome::Shortcut(call, prepared))
+                if self
+                    .device_capabilities
+                    .shortcut_call_current(&call, conversation)
+                    && self
+                        .shortcut_catalog
+                        .as_ref()
+                        .is_some_and(|catalog| catalog.contains(&call.id)) =>
+            {
+                saved_shortcut_catalog::settle(call.reply, prepared.dispatch())
+            }
+            _ => return,
+        };
+        if self.queue(reply, false).is_err() {
+            self.disconnect("Could not send the saved command result");
         }
     }
 
@@ -4995,6 +5111,8 @@ impl Worker {
         #[cfg(windows)]
         {
             self.saved_catalog = None;
+            self.shortcut_catalog = None;
+            self.shortcut_catalog_load = None;
             self.saved_outcome = None;
         }
         self.shared_cursor = Cursor::default();
@@ -5461,6 +5579,36 @@ mod managed_windows_tests {
                 .activity_revision,
             2
         );
+    }
+
+    #[test]
+    fn pending_shortcut_preparation_allows_progress_and_disconnect_retires_it() {
+        let mut worker = shared_settings_fixture(None);
+        worker.receive(json!({
+            "type": "conversation_snapshot", "conversation_id": SHARED_CONVERSATION, "seq": "0",
+            "state": {"operation_id": null, "activity": null}, "history_truncated": false
+        }));
+        worker.receive(json!({
+            "type": "conversation_ready", "conversation_id": SHARED_CONVERSATION, "seq": "0"
+        }));
+        let (preparation, pending) = mpsc::sync_channel(1);
+        worker.saved_outcome = Some(pending);
+
+        worker.poll_saved_program();
+        worker.receive(json!({
+            "type": "conversation_event", "conversation_id": SHARED_CONVERSATION, "seq": "1",
+            "event": {"type": "state", "state": {"operation_id": null, "activity": null}}
+        }));
+        assert_eq!(worker.shared_cursor.ready(), Some((SHARED_CONVERSATION, 1)));
+        assert!(worker.saved_outcome.is_some());
+
+        worker.disconnect("fixture attachment closed");
+        assert!(preparation
+            .send(SavedCommandOutcome::Complete(json!({
+                "conversation_id": SHARED_CONVERSATION
+            })))
+            .is_err());
+        assert!(worker.saved_outcome.is_none());
     }
 
     #[test]
