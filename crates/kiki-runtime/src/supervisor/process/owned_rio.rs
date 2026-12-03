@@ -80,6 +80,7 @@ fn provider_command(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 enum Endpoint {
     Starting,
     Listening(SocketAddr),
@@ -176,6 +177,11 @@ impl ForegroundLaunch {
 
     pub(super) fn voice(&self) -> Option<RioVoiceLaunch> {
         self.voice.clone()
+    }
+
+    #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(super) fn endpoint_observation(&self) -> String {
+        format!("{:?}", *self.endpoint.borrow())
     }
 
     pub(super) fn observe_stdout(&self, line: &str) {

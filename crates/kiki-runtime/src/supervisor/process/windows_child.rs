@@ -108,6 +108,16 @@ impl Child {
             Err(io::Error::last_os_error())
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn wait_for_fixture_exit(&self, milliseconds: u32) -> io::Result<bool> {
+        // SAFETY: the owned process handle remains live for this wait.
+        match unsafe { WaitForSingleObject(handle(&self.process), milliseconds) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
 }
 
 struct Attributes<'a> {

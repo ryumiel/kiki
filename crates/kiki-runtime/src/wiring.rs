@@ -713,6 +713,8 @@ impl HeadlessResources {
         self.admission = Some(admission.clone());
         self.integration = integration;
         let wiring = RuntimeWiring::build(rt, network, configuration, Some(listeners), self)?;
+        #[cfg(all(test, windows, feature = "audio-hardware"))]
+        admission.record_fixture_startup_stage("runtime wiring built");
         self.wiring = Some(Arc::new(wiring));
         let wiring = self.wiring.as_ref().expect("wiring just acquired");
         wiring.rt.block_on(async {
@@ -761,6 +763,8 @@ impl HeadlessResources {
         } else {
             (sink, bus)
         };
+        #[cfg(all(test, windows, feature = "audio-hardware"))]
+        admission.record_fixture_startup_stage("settings and VR initialized");
         wiring.start_services_tracked(
             sink,
             bus,
@@ -1599,7 +1603,7 @@ impl RuntimeWiring {
             Arc::new(move || admission.allows_speech_acquisition())
                 as Arc<dyn Fn() -> bool + Send + Sync>
         });
-        let backend = match &speech_admission {
+        let create_native_backend = || match &speech_admission {
             Some(allows) => kiki_speech::create_backend_for_model_with_admission(
                 model_path.to_owned(),
                 allows.clone(),
@@ -1609,10 +1613,19 @@ impl RuntimeWiring {
             )),
         };
         #[cfg(all(test, windows, feature = "audio-hardware"))]
-        let backend = cancel_fixture
+        // Select the fixture backend before spawning any Vosk worker. The
+        // constructor starts loading the model even if we immediately drop it.
+        let backend = test_controls
             .as_ref()
-            .and_then(|fixture| fixture.backend.lock().take())
-            .unwrap_or(backend);
+            .map(|_| {
+                cancel_fixture
+                    .as_ref()
+                    .and_then(|fixture| fixture.backend.lock().take())
+                    .unwrap_or_else(|| Box::new(crate::ptt::event_loop::StubRecognizerBackend))
+            })
+            .unwrap_or_else(create_native_backend);
+        #[cfg(not(all(test, windows, feature = "audio-hardware")))]
+        let backend = create_native_backend();
         #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
         let (backend, local_start) = if direct_selected {
             let (backend, start) =
@@ -2285,7 +2298,19 @@ impl RuntimeWiring {
         }
 
         // 2. Joystick listener
-        if enable_voice && std::env::var("KIKI_DISABLE_JOYSTICK_LISTENER").is_err() {
+        // Direct voice fixtures drive PTT through synthetic input. Native
+        // polling would also make their retirement depend on host gamepads.
+        #[cfg(all(test, windows, feature = "audio-hardware"))]
+        let synthetic_input = self
+            .direct_inputs
+            .as_ref()
+            .is_some_and(|inputs| inputs.controls.is_some());
+        #[cfg(not(all(test, windows, feature = "audio-hardware")))]
+        let synthetic_input = false;
+        if enable_voice
+            && !synthetic_input
+            && std::env::var("KIKI_DISABLE_JOYSTICK_LISTENER").is_err()
+        {
             let joystick_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
             #[cfg(feature = "gamepad")]
             let thread = crate::ptt::start_source_listener(
@@ -2299,7 +2324,7 @@ impl RuntimeWiring {
                 joystick_stop.clone(),
             );
             *joystick = Some((joystick_stop, thread));
-        } else if enable_voice {
+        } else if enable_voice && !synthetic_input {
             log::info!("KIKI_DISABLE_JOYSTICK_LISTENER set — joystick listener skipped");
         }
 

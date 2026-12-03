@@ -3,6 +3,9 @@ use std::net::SocketAddr;
 #[cfg(any(windows, target_os = "macos"))]
 const LISTENING_PREFIX: &str = "Kiki Rio v3 listening on ";
 
+#[cfg(windows)]
+const FIXTURE_STDERR_WRITTEN: &str = "foreground fixture completed its stderr write";
+
 /// One foreground child owns one observer for its entire lifetime. Only the
 /// child's stdout reader feeds it. Closing that stream or retiring the child
 /// prevents a late line from making the endpoint available again.
@@ -106,25 +109,53 @@ fn foreground_stdout_stays_in_the_job_and_excludes_stderr() {
             "--nocapture",
         ])
         .env("KIKI_FOREGROUND_STDOUT_FIXTURE", "1");
-    let (mut child, stdout, _lifetime) =
-        windows_child::spawn_foreground(&command, manager.job_handle).unwrap();
-    child.confirm_job(manager.job_handle).unwrap();
-    assert!(!child.has_exited().unwrap());
-    child.resume().unwrap();
-    drop(_lifetime);
-    child.wait().unwrap();
-    assert_eq!(child.exit_code().unwrap(), 0);
+    let (mut child, stdout, lifetime) =
+        windows_child::spawn_foreground(&command, manager.job_handle)
+            .expect("spawn foreground output fixture suspended");
+    let pids = format!("parent={}, child={}", std::process::id(), child.id());
+    child
+        .confirm_job(manager.job_handle)
+        .unwrap_or_else(|error| panic!("foreground fixture job check failed ({pids}): {error}"));
+    assert!(
+        !child.has_exited().unwrap(),
+        "foreground fixture exited while suspended ({pids})"
+    );
+    child
+        .resume()
+        .unwrap_or_else(|error| panic!("foreground fixture resume failed ({pids}): {error}"));
+    drop(lifetime);
+    let exited = child.wait_for_fixture_exit(5_000);
+    if !matches!(exited, Ok(true)) {
+        eprintln!(
+            "foreground fixture failed after stdin closed ({pids}): wait={exited:?}, exit={:?}",
+            child.exit_code()
+        );
+        child.kill().expect("terminate owned foreground fixture");
+        assert!(child
+            .wait_for_fixture_exit(5_000)
+            .expect("join terminated foreground fixture"));
+    }
 
     let mut output = String::new();
     stdout.take(4096).read_to_string(&mut output).unwrap();
-    assert!(!output.contains("127.0.0.1:7203"));
+    let stderr_write_completed = output.lines().any(|line| line == FIXTURE_STDERR_WRITTEN);
+    let stderr_leaked = output.contains("127.0.0.1:7203");
     let mut endpoint = ForegroundEndpoint::default();
     for line in output.lines() {
         endpoint.observe_stdout(line);
     }
+    let exit_code = child.exit_code().unwrap();
+    let observation = format!(
+        "{pids}, wait={exited:?}, exit={exit_code}, stdout={endpoint:?}, stderr write completed={stderr_write_completed}, stderr in stdout={stderr_leaked}"
+    );
+    assert!(matches!(exited, Ok(true)), "{observation}");
+    assert_eq!(exit_code, 0, "{observation}");
+    assert!(stderr_write_completed, "{observation}");
+    assert!(!stderr_leaked, "{observation}");
     assert_eq!(
         endpoint,
-        ForegroundEndpoint::Listening("127.0.0.1:7202".parse().unwrap())
+        ForegroundEndpoint::Listening("127.0.0.1:7202".parse().unwrap()),
+        "{observation}"
     );
     endpoint.revoke();
     assert_eq!(endpoint, ForegroundEndpoint::Revoked);
@@ -168,6 +199,7 @@ fn foreground_stdout_child() {
         "Kiki Rio v3 listening on 127.0.0.1:7203"
     )
     .unwrap();
+    writeln!(std::io::stdout().lock(), "{FIXTURE_STDERR_WRITTEN}").unwrap();
     writeln!(
         std::io::stdout().lock(),
         "Kiki Rio v3 listening on 127.0.0.1:7202"
