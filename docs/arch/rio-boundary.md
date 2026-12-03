@@ -10,8 +10,7 @@ fixed PCM for development and verification. The standalone service supports
 two live General Conversation routes. Setup and verification are documented
 for [Grok Realtime Voice](../../kiki-rio/README.md#grok-realtime-voice) and the
 [OpenAI personal route](../../kiki-rio/README.md#openai-personal-route).
-The TypeScript service still provides the supported
-product routes and uses Grok as its default live provider.
+The Go service also hosts [DCS and Fallon on a paired Rio host](../ipc/remote-client.md#dcs-and-fallon-on-a-paired-rio-host). The client selects the activity on the protected connection.
 
 The deterministic standalone route owns its lifetime independently of its
 voice attachments. Its [local lifecycle channel](../ipc/rio-local-lifecycle.md)
@@ -143,7 +142,8 @@ original identity and are never replayed.
 
 ### Deployment and resource matrix
 
-This matrix describes the TypeScript Rio compositions. The
+Current deployments use the [Go Rio service](../../kiki-rio/README.md). The matrix below records
+the retired TypeScript host and the semantics used by compatibility fixtures. The
 [process composition source](../../rio/src/transport/native-source.ts) owns the
 complete selector set and accepted combinations. Omitted mode preserves DCS;
 General and Training require explicit selection and Kiki Frontend voice.
@@ -164,11 +164,9 @@ With Kiki Integration voice, Integration owns microphone capture, PTT and
 physical playback on the Windows DCS PC. With OpenAI, Rio owns the provider
 session, credential and conversation history. Core retains simulation authority.
 With Kiki Frontend voice, a supported client acquires media ownership on explicit
-Start. Passive DCS observation never takes over voice devices. The [Windows Integration runbook](../../rio/README.md#windows-integration-with-openai)
-owns startup and on-device comparison.
+Start. Passive DCS observation never takes over voice devices. The [current Windows setup guide](../getting-started.md#running-the-system) covers Go Rio startup.
 Kiki Frontend voice ignores inherited `AUDIO_WS_PORT` and `CORE_AUDIO_WS_URL`, including
-handshake discovery and reconnect. Local-runtime and Windows support are retained
-compositions. These TypeScript Frontend modes use the native v2 contract.
+handshake discovery and reconnect. These historical TypeScript Frontend compositions used the native v2 contract.
 
 ```mermaid
 flowchart LR

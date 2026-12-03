@@ -72,10 +72,10 @@ does not fall back to the fixture voice socket or to unverified TCP. An
 independently running Rio survives client exit. The app manages the lifetime
 of a child it starts through **Run General Rio**.
 
-Existing iPhone DCS and Fallon Training hosts retain their TypeScript gateway
-and explicit numeric TCP connection until each mode moves to protected v3.
-The [remote-client guide](../ipc/remote-client.md#legacy-iphone-tcp-compatibility)
-owns host restart, client attachment and Start for these deployments.
+The former iPhone DCS and Fallon Training deployments used explicit numeric TCP.
+Both activities now use the shared selection and protected Go connection. The
+[remote-client guide](../ipc/remote-client.md#dcs-and-fallon-on-a-paired-rio-host)
+owns client attachment and activity startup.
 
 The v2 gateway and Rust peer bound buffering and keep End responsive. The
 [IPC owner](../ipc/native-client.md) records queue limits and timeouts.

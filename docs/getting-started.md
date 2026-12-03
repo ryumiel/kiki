@@ -445,7 +445,7 @@ management address tied to its protected root.
 | Custom | The absolute root selected by `KIKI_DATA_DIR` | A sibling with `-frontend` appended to the custom root's name |
 
 A nonblank `KIKI_DATA_DIR` selects the custom context first. Otherwise
-`KIKI_DEV=1`, `cargo run`, and Rio's `npm run dev` use the source checkout.
+`KIKI_DEV=1` and `cargo run` use the source checkout.
 Binaries under a checkout's `target/debug` or `target/release` also use the
 development context. Other launches use the installed context.
 Use the same context for Integration initialization, ordinary startup,
@@ -644,8 +644,7 @@ Retain Windows responsibilities until a specific current replacement is accepted
 ### Terminal 2: Rio
 
 To run standalone Go Rio v3 in General mode with the deterministic provider, use
-the following command. For local development with Linux Integration, follow the
-[TypeScript Rio host procedure](../rio/README.md#provider-selection).
+the following command. Linux qualification covers shared logic and fixtures.
 
 ```bash
 cd kiki-rio
@@ -892,10 +891,10 @@ powershell -ExecutionPolicy Bypass -File scripts/run-tests.ps1
 npm run test:shared-fixtures
 
 # Apple Silicon offline native-client integration (builds test peers)
-npm run test:legacy-offline-native
+npm run test:v3-offline-local
 
-# Same actual peers over TCP loopback, using fixture media
-npm run test:legacy-offline-remote
+# Protected loopback with ephemeral pairing and synthetic media
+npm run test:v3-offline-protected
 
 # Documentation checks, including Mermaid validator unit tests and rendering
 npm run validate:docs

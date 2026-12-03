@@ -147,7 +147,7 @@ The PTT press-hold-release cycle drives the xAI buffer lifecycle:
   cumulative — accumulate until `.done`.
 - xAI-native session config: `audio.input.format: {type: "audio/pcm", rate: 24000}`,
   `turn_detection: {type: null}` (disables VAD for PTT mode). Voice: `"Sal"`.
-- Code: `rio/src/realtime/xai-realtime.ts`, `rio/src/index.ts`
+- Historical TypeScript adapter: `rio/src/realtime/xai-realtime.ts`. See the [Go Rio voice protocol](../ipc/rio-voice-v3.md) for current behavior.
 
 ### 5. Writer-Actor Pattern for BridgeClient
 
@@ -237,8 +237,7 @@ writer side (before the intermediate `VecDeque` push), not inside the CPAL callb
 ## Common Pitfalls
 
 1. **`input_audio_buffer.clear` crashes xAI** — this event is not in the xAI Realtime API.
-  Sending it disconnects the WebSocket. A comment in `rio/src/index.ts` explicitly
-   documents why it must not be used.
+  Sending it disconnects the WebSocket.
 
 2. **Binary frame handler order** — `Message::Binary` must appear before `_ => {}` in the
    Rust WS match arms. The catch-all silently discards binary frames otherwise.

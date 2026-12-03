@@ -179,7 +179,7 @@ sequencing. This specification owns General behavior only.
   implement v2 authoritative mode reporting and applicable Core readiness.
   Their schema/profile and matching-peer/version-mismatch fixtures own those
   choices; this specification does not redefine wire fields or compatibility.
-- [Rio composition](../../rio/src/index.ts),
+- [Rio composition](https://github.com/ryumiel/kiki/blob/de4c4df59ae8e894c4ae7d4b8466cb3c50bc88fa/rio/src/index.ts),
   [conversation policy](../../rio/src/conversation/policy.ts), and
   [session](../../rio/src/conversation/session.ts) provide source evidence of
   Core composition and fixed DCS policy/tool configuration at baseline commit

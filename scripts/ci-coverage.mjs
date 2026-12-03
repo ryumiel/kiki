@@ -323,15 +323,19 @@ function validateApplePolicy(policy, metadata) {
   }
   unique(policy.journeys.map((j) => j.transport));
   assert.deepEqual(sorted(policy.journeys.map((j) => j.transport)), [
-    "tcp",
-    "unix",
+    "local",
+    "protected",
   ]);
   for (const j of policy.journeys) {
     keys(j, ["transport", "command"]);
     argv(j.command);
   }
   strings(policy.phases, true);
-  assert.equal(policy.phases.length, 6, "Full journey requires all six phases");
+  assert.equal(
+    policy.phases.length,
+    2,
+    "Require native playback and supplemental service outcomes",
+  );
   unique(policy.lifecycles.map((l) => l.product));
   assert.deepEqual(sorted(policy.lifecycles.map((l) => l.product)), [
     "kiki-cli",

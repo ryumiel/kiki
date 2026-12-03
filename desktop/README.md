@@ -511,9 +511,7 @@ cross-session cache, and retains session/revision fencing.
   Submitting another request replaces the local feedback. An accepted request
   is acknowledged immediately. Separate observations update service state,
   Core connection, and voice provider readiness. On Linux, Dashboard disables
-  Rio **Start** and **Restart**. For local development with Linux Integration,
-  start the [TypeScript Rio host](../rio/README.md#provider-selection) with
-  `npm ci` and `npm run dev` from the `rio` directory.
+  Rio **Start** and **Restart**. Linux qualification covers shared logic and fixtures.
   On Windows and macOS,
   Integration can supervise the bundled standalone Rio for local DCS. The
   verified attachment contributes to Launch Readiness after media readiness

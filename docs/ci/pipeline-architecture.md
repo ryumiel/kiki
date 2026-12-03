@@ -262,7 +262,7 @@ defaults still compile audio-hardware/gamepad/Vosk behavior in the qualified
 configuration. Matching compiler and feature-tree records own that distinction;
 `--no-default-features` is not a global native-feature exclusion. The existing
 offline peer driver remains ignored in ordinary harness execution and runs under
-both full Unix and TCP Rio journeys. The separate live cloud/physical CPAL driver
+the local and protected Go Rio voice journeys. The separate live cloud/physical CPAL driver
 is an explicit offline exclusion, revisited with physical qualification. This
 discovery and outcomes are checked against the independently listed current
 executable, not an archived test-name array. The adapter derives configuration
@@ -397,7 +397,7 @@ longer production expectations. Synthetic adapter inputs are test data, never
 current native execution evidence. Changes to source tests require code review;
 no archived list automatically rejects a removed test.
 
-Full Apple qualification still requires all primary builds, both complete Unix/TCP
+Full Apple qualification still requires all primary builds, both complete local and protected
 journeys with their distinct desktop-worker and headless-simulation build
 receipts, and packaged app/CLI/headless lifecycles. Partial desktop validation and
 individual build results keep `laneQualified:false`. Missing roles, failed
@@ -781,11 +781,10 @@ producer provenance validation is the separate #385 obligation. Advisory E2E
 is excluded from this aggregate. Both CI and docs workflows have no path filter.
 
 [`audits.yml`](../../.github/workflows/audits.yml) is independent of correctness:
-Cargo, root npm, Rio npm and desktop npm have independent results. The root
-and Rio audits share a job and retain separate reports for each selected lockfile.
+Cargo, root npm and desktop npm have independent results.
 The [audit selector](../../scripts/ci-policy.mjs)
 owns change-based selection. Monday 04:17 UTC schedules
-and manual dispatch run all four. Each audit retains JSON findings, stderr,
+and manual dispatch run all three. Each audit retains JSON findings, stderr,
 exit code and tool versions for 14 days and links maintainer triage in its run
 summary. Setup failure remains failing with a missing-evidence summary; findings
 are never masked with continue-on-error. See the

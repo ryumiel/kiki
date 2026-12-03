@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -38,7 +39,8 @@ func nativeDCSFixture(t *testing.T, binary, scenario string) *DCSRoute {
 	b.Close()
 
 	child := exec.Command(binary, "--simulate", scenario)
-	child.Env = append(os.Environ(), "KIKI_IPC_TOKEN="+fixtureToken, "CORE_BIND_ADDR=127.0.0.1", "CORE_WS_PORT="+wsPort, "CORE_HTTP_PORT="+httpPort)
+	root := t.TempDir()
+	child.Env = append(os.Environ(), "KIKI_DATA_DIR="+root, "KIKI_LOG_DIR="+filepath.Join(root, "logs"), "KIKI_SESSION_DIR="+filepath.Join(root, "sessions"), "KIKI_IPC_TOKEN="+fixtureToken, "CORE_BIND_ADDR=127.0.0.1", "CORE_WS_PORT="+wsPort, "CORE_HTTP_PORT="+httpPort)
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}

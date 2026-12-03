@@ -34,8 +34,8 @@
     "validate:contracts": "node scripts/contracts/validate-contracts.js",
     "test:shared-fixtures": "vitest run --config scripts/shared-fixtures.vitest.config.mjs",
     "test:transcript-fixture": "node --require tsx/cjs -e \"require('./rio/tests/sim/transcript.ts')\"",
-    "test:legacy-offline-native": "node --require tsx/cjs -e \"require('./rio/tests/sim/native-client.ts').runOfflineNative()\" --",
-    "test:legacy-offline-remote": "node --require tsx/cjs -e \"require('./rio/tests/sim/native-client.ts').runOfflineNative()\" -- --tcp",
+    "test:v3-offline-local": "node --require tsx/cjs scripts/qualify-rio-v3.cjs local",
+    "test:v3-offline-protected": "node --require tsx/cjs scripts/qualify-rio-v3.cjs protected",
     "test:legacy-simulation": "node --require tsx/cjs -e \"require('./rio/tests/sim/control-loop.ts')\"",
     "test:legacy-ios-host": "node --require tsx/cjs -e \"require('./rio/tests/sim/ios-host.ts').runIOSHostCLI(process.argv.slice(1))\" --"
   },

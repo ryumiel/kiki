@@ -150,36 +150,24 @@ built-in microphone and speaker. A saved endpoint waits for explicit connection,
 and invalid endpoints leave the current attachment untouched.
 [Protected iPhone setup](#iphone-v3-on-a-paired-rio-host)
 
-### Legacy iPhone TCP compatibility
+### DCS and Fallon on a paired Rio host
 
-An existing configured DCS or Fallon Training deployment that requires the
-TypeScript gateway can still use its numeric `tcp://` LAN endpoint on a trusted
-network. Rio selects the conversation mode. Use **Connect / Recover** to create
-a fresh idle attachment, then choose **Start**. Foreground loss retires local
-media. After returning, explicitly reconnect and start a fresh operation.
+Pair the Frontend with the [protected Go Rio host](#iphone-v3-on-a-paired-rio-host).
 
-To restart that host from its checkout, install its locked dependencies with
-`npm --prefix rio ci`. Keep the existing host's data directory and absolute
-`RIO_CODEX_AUTH_PATH`. DCS uses the configured Core endpoints and IPC token.
-Fallon Training also needs the configured [MLX role voice provider](../../rio/README.md#mlx-role-voice-setup).
-Stop the previous host before reusing its address. From the repository root,
-set `RIO_REMOTE_LISTEN` to the host's existing numeric LAN address and port,
-then run the following command with `dcs` or `training` as the mode:
+**DCS.** Pair the Integration that runs the intended Core. On the Rio host,
+grant Core relay access to that Integration's current enrollment, then
+reconnect Integration so it negotiates the grant and publishes its verified
+Core. Once the Core appears in the Frontend's shared activity controls, select
+it and choose DCS. See the [Rio host pairing and grant commands](../../kiki-rio/README.md#protected-deterministic-rio).
 
-```bash
-RIO_CLOUD_SOURCE=kiki_frontend RIO_PROVIDER=openai RIO_CONVERSATION_MODE=dcs \
-RIO_CLIENT_TRANSPORT=tcp RIO_REMOTE_ALLOW_LAN=1 RIO_REMOTE_LISTEN="${RIO_REMOTE_LISTEN:?set the existing LAN address and port}" \
-npm --prefix rio run dev
-```
-
-Hosts using formatted development logs can use `npm --prefix rio run dev:pretty`.
-For a host previously launched from compiled output, run
-`npm --prefix rio run build` and then `npm --prefix rio start` with its existing
-environment. Keep the same launch method so development and installed data
-paths retain their original meaning. On the iPhone, select the saved numeric
-`tcp://` endpoint, **Connect / Recover**, verify the mode and readiness, and choose **Start**.
-
-[Legacy TCP access and configuration](#access-and-configuration)
+**Fallon.** Configure [protected OpenAI General](../../kiki-rio/README.md#protected-openai-and-grok-general)
+and the host's role voice provider. The Go guide covers
+[Apple Silicon role voice setup](../../kiki-rio/README.md#fallon-training) and
+[Windows role voice qualification](../../kiki-rio/README.md#qualify-windows-training-synthesis).
+Keep the host in General mode for shared activity selection. Once General
+voice is ready, select Flight Training and say “Start the Fallon drill”.
+The first briefing plays on the authenticated voice connection.
+See the [shared activity behavior](../specs/shared-rio-conversation.md).
 
 ### Passive audio status
 
@@ -241,8 +229,8 @@ Select the emitted `.xctestrun` as `KIKI_UI_XCTESTRUN`. For a physical runner, u
 installation and physical execution belong to the operator; no team or device
 identifier is committed. The existing connected cases exercise the legacy v2
 route. Set `KIKI_UI_ENDPOINT` to the numeric `tcp://` address and port of the
-legacy fixture or TypeScript Host, then run one explicitly selected case.
-[Legacy iPhone TCP compatibility](#legacy-iphone-tcp-compatibility)
+legacy test fixture, then run one explicitly selected case.
+[Current protected product route](#dcs-and-fallon-on-a-paired-rio-host)
 
 ```bash
 TEST_RUNNER_KIKI_UI_ENDPOINT="$KIKI_UI_ENDPOINT" \
@@ -372,7 +360,7 @@ which modes retain their operation across detachment.
 
 ## Run on one Mac
 
-For the supported service use [Run v3 on one Mac](#run-v3-on-one-mac). The root commands `npm run test:legacy-offline-native` and `npm run test:legacy-offline-remote` still start a TypeScript v2 peer for compatibility qualification.
+For the supported service, see [Run v3 on one Mac](#run-v3-on-one-mac).
 
 ## Exchange examples and rejection evidence
 
@@ -415,8 +403,9 @@ The [shared fixtures](../../contracts/fixtures/native-client.json) and codecs
 validate these message families. The Rust TCP worker test
 `tcp_worker_orders_hello_start_capture_release_playback_and_end` in
 [client_transport.rs](../../crates/kiki-desktop/src/client_transport.rs) exercises
-the ordered positive family; the [actual-peer runner](../../rio/tests/sim/native-client.ts)
-exercises production Rust/Rio General, Training and DCS over TCP with fixture media.
+the ordered positive family for the historical wire protocol. The current
+[Go qualification runbook](../../rio/README.md#offline-native-client-qualification)
+describes local and protected Frontend attachment and digital media verification.
 
 Each rejected family below changes one named dimension of an otherwise valid
 configuration or exchange. State-dependent failures use the shared lifecycle;
@@ -445,19 +434,15 @@ budgets and cleanup semantics; TCP introduces no new media limits.
 On Apple Silicon macOS, after repository setup and Git LFS assets are available:
 
 ```bash
-npm run test:legacy-offline-remote
-npm run test:legacy-offline-native
+npm run test:v3-offline-protected
+npm run test:v3-offline-local
 npm run validate:docs
 ```
 
-The [package scripts](../../package.json) invoke the same actual-peer runner;
-`test:legacy-offline-remote` adds `--tcp`, while `test:legacy-offline-native` uses Unix.
-The [offline runbook](../../rio/README.md#offline-native-client-qualification)
-owns prerequisites, build preparation and evidence details. Deterministic fixture
-conformance is completed for TCP and retained Unix: gateway, session, worker,
-mode/readiness, Start/PTT/End, playback accounting, competition, malformed/oversized
-input, stale identities, bounded loss/pressure and fresh recovery. Fixture media
-does not establish physical audio.
+Both commands exercise the Rust Frontend with Go Rio on loopback. The protected
+journey pairs a disposable identity and reconnects with the saved pin before
+exercising the voice session. The [offline runbook](../../rio/README.md#offline-native-client-qualification)
+describes the software media and simulated Core coverage.
 
 ### Shared shell on macOS and iOS
 
@@ -521,11 +506,9 @@ changes qualify affected routes on their own candidate builds.
 ### iOS software verification
 
 The [backend test procedure](../../crates/kiki-desktop/src/README.md#ios-client-and-native-media)
-owns native build/run commands. The
-[Rio package scripts](../../package.json) and
-[actual-peer runner](../../rio/tests/sim/native-client.ts) define the automated
-TCP/Unix checks. Consult those tests for the current cases and assertions rather
-than treating a recorded test count as coverage.
+owns native build/run commands. The [offline qualification runner](../../scripts/qualify-rio-v3.cjs)
+exercises the macOS Rust worker on local and protected Go connections. The iOS
+harness checks the platform-specific media and lifecycle behavior.
 
 Keep evidence types separate:
 

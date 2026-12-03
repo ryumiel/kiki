@@ -73,8 +73,7 @@ describe("AppPaths resolution", () => {
         KIKI_DEV: "1",
         APPDATA: checkout,
         XDG_DATA_HOME: checkout,
-        NODE_PATH: path.resolve(__dirname, "../../node_modules"),
-        TS_NODE_PROJECT: path.resolve(__dirname, "../../tsconfig.json"),
+        NODE_PATH: path.resolve(__dirname, "../../../node_modules"),
       };
       delete env.KIKI_DATA_DIR;
       const paths: AppPaths = JSON.parse(
@@ -82,7 +81,7 @@ describe("AppPaths resolution", () => {
           process.execPath,
           [
             "-r",
-            require.resolve("ts-node/register/transpile-only"),
+            require.resolve("tsx/cjs"),
             "-e",
             "process.stdout.write(JSON.stringify(require('./paths.ts').resolveAppPaths()))",
           ],

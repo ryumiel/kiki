@@ -628,8 +628,8 @@ async function main() {
     ]);
     await run("tsrs-validation", "npm", ["run", "validate:tsrs"]);
     for (const [transport, script] of [
-      ["unix", "test:legacy-offline-native"],
-      ["tcp", "test:legacy-offline-remote"],
+      ["local", "test:v3-offline-local"],
+      ["protected", "test:v3-offline-protected"],
     ]) {
       const name = `offline-${transport}`;
       const captureDirectory = join(diagnostics, `${name}-builds`);
