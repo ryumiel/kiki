@@ -269,7 +269,7 @@ func TestAppleFrontendVoiceJourney(t *testing.T) {
 	fmt.Fprintln(&input, `{"op":"quit"}`)
 	probe.Stdin = &input
 	output, err := probe.Output()
-	paused, selected, ready := false, false, false
+	paused, consumed, submitted, selected, ready := false, false, false, false, false
 	for _, line := range bytes.Split(output, []byte{'\n'}) {
 		var r reply
 		if json.Unmarshal(line, &r) != nil {
@@ -282,15 +282,19 @@ func TestAppleFrontendVoiceJourney(t *testing.T) {
 		switch r.Event {
 		case "paused":
 			paused = state.Role == "paused"
+		case "select_input":
+			consumed = paused
+		case "select_submitted":
+			submitted = consumed
 		case "selected":
-			selected = paused && state.Role == "owner"
+			selected = submitted && state.Role == "owner"
 		case "ready":
 			ready = host == nil || (selected && state.Role == "owner")
 		}
 	}
 	if err != nil || !ready {
 		// Never print raw peer output, invitations or authentication diagnostics.
-		t.Fatalf("post-Quit Ready failed: process=%v paused=%t selected=%t ready=%t", err, paused, selected, ready)
+		t.Fatalf("post-Quit Ready failed: process=%v paused=%t consumed=%t submitted=%t selected=%t ready=%t", err, paused, consumed, submitted, selected, ready)
 	}
 
 	select {

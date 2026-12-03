@@ -102,6 +102,8 @@ fn offline_native_peer_driver() {
         recovery: String::new(),
         restart_required: false,
     }));
+    // SelectVoice binds to the Frontend's selected, authorized snapshot source.
+    let _observation = crate::client_state::Observation::new(&snapshot);
     let worker =
         ClientTransport::spawn_with_socket(selected, Arc::clone(&snapshot), None, None, socket)
             .expect("start qualification worker");
@@ -130,14 +132,17 @@ fn offline_native_peer_driver() {
             "select",
             "explicit voice selection required"
         );
+        report("select_input", &snapshot);
+        let epoch = snapshot.attachment_epoch();
+        assert!(
+            snapshot.authorized_attachment_id(&epoch).is_some(),
+            "no selected authorized attachment"
+        );
         let (tx, rx) = oneshot::channel();
         worker
-            .send(Command::SelectVoice(
-                snapshot.attachment_epoch(),
-                conversation,
-                tx,
-            ))
+            .send(Command::SelectVoice(epoch, conversation, tx))
             .expect("submit explicit voice selection");
+        report("select_submitted", &snapshot);
         let _ = response(rx);
         report("selected", &snapshot);
     }
