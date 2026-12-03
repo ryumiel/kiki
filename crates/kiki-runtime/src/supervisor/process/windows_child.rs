@@ -686,17 +686,44 @@ mod tests {
         diagnose_foreground_create_failure(&mut other, job, ForegroundStart::First);
         assert_eq!(other.to_string(), "resolve Rio executable");
 
-        let mut command = Command::new(directory.path().join(super::super::FOREGROUND_RIO_BINARY));
-        command
-            .arg("fixture-argument-must-not-escape")
-            .env("KIKI_TEST_RIO_DIAGNOSTIC", "fixture-value-must-not-escape");
-        let error = manager
-            .start_foreground_locked(command, None, false)
-            .unwrap_err();
-        let report = format!("{:#}", anyhow::Error::new(error));
+        let missing_executable = || {
+            let mut command =
+                Command::new(directory.path().join(super::super::FOREGROUND_RIO_BINARY));
+            command
+                .arg("fixture-argument-must-not-escape")
+                .env("KIKI_TEST_RIO_DIAGNOSTIC", "fixture-value-must-not-escape");
+            let error = manager
+                .start_foreground_locked(command, None, false)
+                .unwrap_err();
+            format!("{:#}", anyhow::Error::new(error))
+        };
+        let report = missing_executable();
         assert!(report.contains(CREATE_RIO_IN_JOB), "{report}");
         assert!(report.contains("first launch"), "{report}");
         assert!(!report.contains("must-not-escape"), "{report}");
         assert!(!report.contains("KIKI_TEST_RIO_DIAGNOSTIC"), "{report}");
+
+        let mut fixture = Command::new("cmd");
+        fixture.args(["/D", "/C", "exit", "23"]);
+        manager
+            .start_foreground_locked(fixture, None, false)
+            .unwrap();
+        assert!(manager
+            .rio_process
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .child
+            .wait_for_fixture_exit(5_000)
+            .unwrap());
+        manager.stop_rio().unwrap();
+
+        let report = missing_executable();
+        assert!(report.contains(CREATE_RIO_IN_JOB), "{report}");
+        assert!(
+            report.contains("replacement, prior child exited, exit_code=Some(23)"),
+            "{report}"
+        );
     }
 }
