@@ -68,7 +68,7 @@ func newNative() (native, error) {
 	if err != nil {
 		return native{}, err
 	}
-	n := native{name: "KikiRioLifecycle-" + sid + suffix, sid: sid}
+	n := native{name: managementNamePrefix + sid + suffix, sid: sid}
 	if verificationBuild {
 		n.verificationLaunch = &verificationLaunch{}
 	}

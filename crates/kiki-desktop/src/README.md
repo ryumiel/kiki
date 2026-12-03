@@ -523,20 +523,23 @@ if ($LASTEXITCODE -ne 0) { throw 'Bundled Rio management isolation test failed' 
 
 The test builds the installer sidecar's Go entry point with
 `CGO_ENABLED=0` and the private `kiki_windows_rio_verification` build tag. It
-places the sidecar beside a copy of the Integration test executable and starts
-two deterministic, unpaired instances with separate temporary working directories
-and OS-assigned loopback ports.
+places each fixture's sidecar beside its own copy of the Integration test
+executable in a separate temporary directory and starts two deterministic,
+unpaired instances on OS-assigned loopback ports.
 
 Each fixture passes a fresh 32-character lowercase hexadecimal
 `KIKI_RIO_TEST_MANAGEMENT_NAMESPACE` to Integration and the CLI. The Windows
-verification builds require this selector and add it to the per-SID pipe,
-startup reservation, and service lease names. Standard Windows binaries use
-the account-scoped names and reject the fixture selector. The test prints both
+verification builds require this selector and use a verification-only prefix
+for the per-SID pipe, startup reservation, and service lease names. Standard
+Windows binaries use the account-scoped names and reject the fixture selector. The test prints both
 instances' identities, checks that B keeps its identity after malformed
 management requests and after stopping A, and attempts both private Stop
 operations during cleanup even if a check fails. If Start fails after spawning
-a detached child, the verification launcher terminates and joins that exact
-child. Temporary directories are removed when the test exits.
+a detached child, the verification launcher terminates and joins that child.
+The test also holds a child before pipe publication until Integration times
+out. It then terminates any surviving process using the fixture's own staged
+executable path and waits for it to exit. Temporary directories are removed
+when the test exits.
 
 ## Related Documentation
 

@@ -98,6 +98,7 @@ tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 kiki-runtime = { path = "../kiki-runtime", features = ["desktop-lifecycle-test"] }
+windows = { version = "0.58", features = ["Win32_System_Diagnostics_ToolHelp"] }
 
 [target.'cfg(target_os = "ios")'.dev-dependencies]
 kiki-desktop-contracts = { workspace = true, features = ["typegen"] }

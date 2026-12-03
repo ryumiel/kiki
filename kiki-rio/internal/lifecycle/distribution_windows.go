@@ -2,4 +2,7 @@
 
 package lifecycle
 
-const verificationBuild = false
+const (
+	verificationBuild    = false
+	managementNamePrefix = "KikiRioLifecycle-"
+)

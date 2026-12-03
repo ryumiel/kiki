@@ -79,6 +79,16 @@ func (launch *verificationLaunch) abort() error {
 	}
 }
 
+// The Windows verification harness holds both processes past Integration's
+// launch deadline, with the service still outside the management pipe.
+func (n native) holdVerificationStart() error {
+	if n.verificationLaunch == nil || os.Getenv("KIKI_RIO_TEST_HOLD_VERIFICATION_START") != "1" {
+		return nil
+	}
+	time.Sleep(45 * time.Second)
+	return errors.New("verification Start hold elapsed")
+}
+
 func run(ctx context.Context, n native, config Config, detached, child bool, spawn func(Config) (<-chan error, error), onReady func(string)) (result error) {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -94,6 +104,9 @@ func run(ctx context.Context, n native, config Config, detached, child bool, spa
 	}
 	if child {
 		if err := requireDetached(); err != nil {
+			return err
+		}
+		if err := n.holdVerificationStart(); err != nil {
 			return err
 		}
 		return serve(ctx, n, config, onReady)
@@ -175,6 +188,9 @@ func run(ctx context.Context, n native, config Config, detached, child bool, spa
 						return err
 					}
 					spawned = true
+					if err := n.holdVerificationStart(); err != nil {
+						return err
+					}
 				}
 			}
 		default:

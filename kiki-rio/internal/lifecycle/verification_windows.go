@@ -2,4 +2,8 @@
 
 package lifecycle
 
-const verificationBuild = true
+const (
+	verificationBuild = true
+	// A verification fallback must never name the installed endpoint.
+	managementNamePrefix = "KikiRioVerificationLifecycle-"
+)

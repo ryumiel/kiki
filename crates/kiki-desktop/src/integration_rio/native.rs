@@ -55,7 +55,7 @@ impl Connection {
         );
         let suffix = management_suffix()?;
         let user = Account::read(unsafe { GetCurrentProcess() })?;
-        let name = format!(r"\\.\pipe\KikiRioLifecycle-{}{suffix}", user.text()?);
+        let name = format!(r"\\.\pipe\{MANAGEMENT_NAME_PREFIX}{}{suffix}", user.text()?);
         // Match Rio's narrow access: in particular, omit FILE_CREATE_PIPE_INSTANCE,
         // which is covered by generic write, and prohibit impersonation.
         let open = OpenOptions::new()
@@ -89,6 +89,11 @@ impl Connection {
 }
 
 pub(crate) const VERIFICATION_NAMESPACE_ENV: &str = "KIKI_RIO_TEST_MANAGEMENT_NAMESPACE";
+
+#[cfg(not(test))]
+const MANAGEMENT_NAME_PREFIX: &str = "KikiRioLifecycle-";
+#[cfg(test)]
+const MANAGEMENT_NAME_PREFIX: &str = "KikiRioVerificationLifecycle-";
 
 #[cfg(not(test))]
 fn management_suffix() -> io::Result<String> {

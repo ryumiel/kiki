@@ -1,6 +1,9 @@
 use super::*;
 use crate::integration_rio::native::VERIFICATION_NAMESPACE_ENV;
 use std::{ffi::OsStr, process::Output};
+use tokio::io::AsyncReadExt;
+
+mod reap;
 
 const ACTION: &str = "KIKI_TEST_RIO_MANAGEMENT_ACTION";
 const TEST_NAME: &str =
@@ -17,10 +20,8 @@ async fn bundled_windows_rio_management_isolation() -> io::Result<()> {
     }
 
     let bundle = tempfile::tempdir()?;
-    let integration = bundle.path().join("kiki-integration-tests.exe");
     let rio = bundle.path().join("kiki-rio.exe");
     let harness = std::env::current_exe()?;
-    std::fs::copy(&harness, &integration)?;
     let harness_dir = harness
         .parent()
         .ok_or_else(|| io::Error::other("Integration test executable has no parent directory"))?;
@@ -48,8 +49,8 @@ async fn bundled_windows_rio_management_isolation() -> io::Result<()> {
         .await?,
     )?;
 
-    let mut a = Fixture::new(&integration, &rio, &runtime_path)?;
-    let mut b = Fixture::new(&integration, &rio, &runtime_path)?;
+    let mut a = Fixture::new(&harness, &rio, &runtime_path)?;
+    let mut b = Fixture::new(&harness, &rio, &runtime_path)?;
     let result = exercise(&mut a, &mut b).await;
     // Both independent cleanup attempts run even when the exercise fails.
     let (cleanup_a, cleanup_b) = tokio::join!(a.cleanup(), b.cleanup());
@@ -113,6 +114,23 @@ async fn exercise(a: &mut Fixture<'_>, b: &mut Fixture<'_>) -> io::Result<()> {
         "Integration observes A absent after Stop",
         a.integration(Some(&a.namespace), "absent", None).await?,
     )?;
+    let stalled = a
+        .integration(Some(&a.namespace), "stalled-start", None)
+        .await;
+    let retired = reap::staged_rio(&a.rio)?;
+    let stalled = stalled?;
+    if stalled.status.success()
+        || !String::from_utf8_lossy(&stalled.stderr).contains("Local Rio did not respond in time")
+        || retired == 0
+    {
+        return Err(io::Error::other(format!(
+            "stalled launcher did not time out with an owned child to reap: {stalled:?}"
+        )));
+    }
+    checked(
+        "Integration observes no endpoint after timed-out Start",
+        a.integration(Some(&a.namespace), "absent", None).await?,
+    )?;
     sentinel.require_same(&b.ready("inspect").await?)
 }
 
@@ -134,8 +152,8 @@ impl Identity {
 }
 
 struct Fixture<'a> {
-    integration: &'a Path,
-    rio: &'a Path,
+    integration: PathBuf,
+    rio: PathBuf,
     runtime_path: &'a OsStr,
     namespace: String,
     instance: Option<String>,
@@ -143,7 +161,12 @@ struct Fixture<'a> {
 }
 
 impl<'a> Fixture<'a> {
-    fn new(integration: &'a Path, rio: &'a Path, runtime_path: &'a OsStr) -> io::Result<Self> {
+    fn new(harness: &Path, sidecar: &Path, runtime_path: &'a OsStr) -> io::Result<Self> {
+        let data = tempfile::tempdir()?;
+        let integration = data.path().join("kiki-integration-tests.exe");
+        let rio = data.path().join("kiki-rio.exe");
+        std::fs::copy(harness, &integration)?;
+        std::fs::copy(sidecar, &rio)?;
         let mut bytes = [0; 16];
         getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
         Ok(Self {
@@ -152,7 +175,7 @@ impl<'a> Fixture<'a> {
             runtime_path,
             namespace: format!("{:032x}", u128::from_be_bytes(bytes)),
             instance: None,
-            data: tempfile::tempdir()?,
+            data,
         })
     }
 
@@ -183,24 +206,25 @@ impl<'a> Fixture<'a> {
         action: &str,
         expected: Option<&str>,
     ) -> io::Result<Output> {
-        let mut command = self.command(self.integration, namespace);
+        let mut command = self.command(&self.integration, namespace);
         command
             .args(["--ignored", "--exact", TEST_NAME, "--nocapture"])
             .env(ACTION, action);
         if let Some(instance) = expected {
             command.env("KIKI_TEST_RIO_MANAGEMENT_INSTANCE", instance);
         }
-        timed(Duration::from_secs(40), command.output()).await
+        if action == "stalled-start" {
+            command.env("KIKI_RIO_TEST_HOLD_VERIFICATION_START", "1");
+        }
+        child_output(command, Duration::from_secs(40)).await
     }
 
     async fn cli(&self, namespace: Option<&str>, action: &str) -> io::Result<Output> {
         // Malformed Stop probes inherit closed stdin. An unexpected preview
         // fails the output assertions without authorizing any retirement.
-        timed(
-            Duration::from_secs(25),
-            self.command(self.rio, namespace).arg(action).output(),
-        )
-        .await
+        let mut command = self.command(&self.rio, namespace);
+        command.arg(action);
+        child_output(command, Duration::from_secs(25)).await
     }
 
     async fn start(&mut self) -> io::Result<Identity> {
@@ -235,21 +259,53 @@ impl<'a> Fixture<'a> {
     }
 
     async fn cleanup(&self) -> io::Result<()> {
-        self.stop("cleanup").await
+        let result = self.stop("cleanup").await;
+        let reaped = reap::staged_rio(&self.rio);
+        result.and(reaped.map(|_| ()))
     }
+}
+
+async fn child_output(mut command: Command, timeout: Duration) -> io::Result<Output> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdout = child.stdout.take().expect("configured stdout pipe");
+    let mut stderr = child.stderr.take().expect("configured stderr pipe");
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let result = timed(timeout, async {
+        tokio::try_join!(
+            child.wait(),
+            stdout.read_to_end(&mut out),
+            stderr.read_to_end(&mut err)
+        )
+    })
+    .await;
+    if result.is_err() {
+        // Quiesce the Integration parent before searching for any
+        // surviving process from its uniquely staged Rio executable.
+        child.kill().await?;
+    }
+    let (status, _, _) = result?;
+    Ok(Output {
+        status,
+        stdout: out,
+        stderr: err,
+    })
 }
 
 async fn integration_child(action: &str) -> io::Result<()> {
     let closing = Mutex::new(false);
     let start = || ensure_running(None, &closing, |_| None);
     match action {
-        "start" | "inspect" => {
-            let ready = if action == "start" {
+        "start" | "stalled-start" | "inspect" => {
+            let ready = if action == "inspect" {
+                inspect_ready(false).await?
+            } else {
                 start()
                     .await
                     .map_err(|error| io::Error::other(format!("{error:?}")))?
-            } else {
-                inspect_ready(false).await?
             };
             let identity = Identity {
                 instance: ready.instance,
