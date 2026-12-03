@@ -150,36 +150,13 @@ built-in microphone and speaker. A saved endpoint waits for explicit connection,
 and invalid endpoints leave the current attachment untouched.
 [Protected iPhone setup](#iphone-v3-on-a-paired-rio-host)
 
-### Legacy iPhone TCP compatibility
+### DCS and Fallon on a paired Rio host
 
-An existing configured DCS or Fallon Training deployment that requires the
-TypeScript gateway can still use its numeric `tcp://` LAN endpoint on a trusted
-network. Rio selects the conversation mode. Use **Connect / Recover** to create
-a fresh idle attachment, then choose **Start**. Foreground loss retires local
-media. After returning, explicitly reconnect and start a fresh operation.
-
-To restart that host from its checkout, install its locked dependencies with
-`npm --prefix rio ci`. Keep the existing host's data directory and absolute
-`RIO_CODEX_AUTH_PATH`. DCS uses the configured Core endpoints and IPC token.
-Fallon Training also needs the configured [MLX role voice provider](../../rio/README.md#mlx-role-voice-setup).
-Stop the previous host before reusing its address. From the repository root,
-set `RIO_REMOTE_LISTEN` to the host's existing numeric LAN address and port,
-then run the following command with `dcs` or `training` as the mode:
-
-```bash
-RIO_CLOUD_SOURCE=kiki_frontend RIO_PROVIDER=openai RIO_CONVERSATION_MODE=dcs \
-RIO_CLIENT_TRANSPORT=tcp RIO_REMOTE_ALLOW_LAN=1 RIO_REMOTE_LISTEN="${RIO_REMOTE_LISTEN:?set the existing LAN address and port}" \
-npm --prefix rio run dev
-```
-
-Hosts using formatted development logs can use `npm --prefix rio run dev:pretty`.
-For a host previously launched from compiled output, run
-`npm --prefix rio run build` and then `npm --prefix rio start` with its existing
-environment. Keep the same launch method so development and installed data
-paths retain their original meaning. On the iPhone, select the saved numeric
-`tcp://` endpoint, **Connect / Recover**, verify the mode and readiness, and choose **Start**.
-
-[Legacy TCP access and configuration](#access-and-configuration)
+Connect to the [protected Go Rio host](#iphone-v3-on-a-paired-rio-host).
+In the shared activity controls, choose the intended Core and select DCS.
+For Fallon, prepare General voice, select Flight Training and say “Start the
+Fallon drill”. The instructor gives the first briefing over the authenticated
+voice connection. See the [shared activity behavior](../specs/shared-rio-conversation.md).
 
 ### Passive audio status
 
@@ -241,8 +218,8 @@ Select the emitted `.xctestrun` as `KIKI_UI_XCTESTRUN`. For a physical runner, u
 installation and physical execution belong to the operator; no team or device
 identifier is committed. The existing connected cases exercise the legacy v2
 route. Set `KIKI_UI_ENDPOINT` to the numeric `tcp://` address and port of the
-legacy fixture or TypeScript Host, then run one explicitly selected case.
-[Legacy iPhone TCP compatibility](#legacy-iphone-tcp-compatibility)
+legacy test fixture, then run one explicitly selected case.
+[Current protected product route](#dcs-and-fallon-on-a-paired-rio-host)
 
 ```bash
 TEST_RUNNER_KIKI_UI_ENDPOINT="$KIKI_UI_ENDPOINT" \

@@ -334,7 +334,7 @@ impl ProcessManager {
 
     pub fn start_rio(&self) -> Result<(), RuntimeError> {
         let _operation = self.lock_rio_operation()?;
-        self.start_rio_locked(None)
+        Err(Self::unavailable_rio_route().into())
     }
 
     fn lock_rio_operation(&self) -> Result<std::sync::MutexGuard<'_, ()>, ProcessError> {
@@ -429,97 +429,26 @@ impl ProcessManager {
         &self,
         preferences: &RioPreferences,
     ) -> Result<(), RuntimeError> {
-        #[cfg(all(windows, feature = "audio-hardware"))]
         self.require_supervised_integration_rio()?;
         self.stop_owned_child(Instant::now() + STOP_WAIT)?;
-        self.start_integration_rio_locked(preferences)
+        self.start_configured_foreground(preferences, true)
     }
 
     fn start_integration_rio_locked(
         &self,
         preferences: &RioPreferences,
     ) -> Result<(), RuntimeError> {
-        #[cfg(target_os = "macos")]
-        {
-            self.start_configured_foreground(preferences, true)
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            #[cfg(all(windows, feature = "audio-hardware"))]
-            {
-                self.require_supervised_integration_rio()?;
-                if self.integration_rio_path.get() == Some(&IntegrationRioPath::Foreground) {
-                    return self.start_configured_foreground(preferences, true);
-                }
-            }
-            self.start_rio_locked(Some(preferences))
-        }
+        self.require_supervised_integration_rio()?;
+        self.start_configured_foreground(preferences, true)
     }
 
-    fn start_rio_locked(&self, preferences: Option<&RioPreferences>) -> Result<(), RuntimeError> {
-        self.admit_rio_start()?;
-
-        let rio_path = self.workspace_path.join("rio");
-        #[cfg(windows)]
-        let mut cmd = rio_command("node", ["src/managed-entry.cjs"]);
-        #[cfg(unix)]
-        let mut cmd = rio_command("npm", ["run", "dev"]);
-        cmd.current_dir(&rio_path);
-
-        // Determine if running in dev mode
-        let is_dev = std::env::var("KIKI_DEV").is_ok();
-        let inherit_rio_log = is_dev
-            && preferences.is_none()
-            && kiki_core::paths::AppPaths::log_directory_override().is_none();
-        #[cfg(unix)]
-        if inherit_rio_log {
-            cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
-            log::info!("[Supervisor] Rio stdio: inherited (dev mode)");
-        } else {
-            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-            log::info!("[Supervisor] Rio stdio: piped with forwarding (prod mode)");
+    fn unavailable_rio_route() -> ProcessError {
+        ProcessError::ProcessSpawn {
+            source: std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "No supervised Go Rio launch route is selected",
+            ),
         }
-
-        let app_paths = Self::profile_paths().inspect_err(|_| {
-            self.reset_starting_state();
-        })?;
-        cmd.env("KIKI_DATA_DIR", &app_paths.root);
-
-        // Inject xAI API key from the shared app-data .env (core-managed secrets)
-        if let Ok(Some(api_key)) = dotenv::get_env_value(&app_paths.env_file(), "XAI_API_KEY") {
-            if !api_key.trim().is_empty() {
-                cmd.env("XAI_API_KEY", api_key);
-            }
-        }
-
-        // Note: xai.model / xai.voice are user preferences in settings.json.
-
-        if let Ok(dev_val) = std::env::var("KIKI_DEV") {
-            cmd.env("KIKI_DEV", dev_val);
-        }
-
-        // xai.voice / xai.model are preferences in settings.json (rio reads them directly).
-
-        // Inject Core's resolved NetworkConfig snapshot so Rio dials the same
-        // host/ports Core bound to, even when the override lives only in the
-        // app-data `.env` (which the parent shell does not see). Dial-host
-        // rule: `0.0.0.0` rewrites to `127.0.0.1` (wildcard is not dialable);
-        // every other bind host (loopback or LAN) passes through so Rio
-        // connects to the interface Core is actually listening on.
-        //
-        // Handshake/env consistency: the handshake-advertised `audio_ws_port`
-        // and the injected `CORE_AUDIO_WS_URL` derive from the same snapshot
-        // value, so the *port numbers* always agree. Behaviorally they can
-        // still differ: if Core's audio listener fails to bind, the handshake
-        // omits `audio_ws_port`, but `CORE_AUDIO_WS_URL` is injected
-        // unconditionally — Rio will dial a URL whose port never bound and
-        // see a connect error. The bind failure surfaces in Core's logs;
-        // env absence is not the signal. Future edits must keep both sides
-        // reading from the same snapshot so the port values cannot drift.
-        inject_core_network_env(&mut cmd, &self.network);
-
-        let voice = preferences.map(|preferences| RioVoiceLaunch::configure(&mut cmd, preferences));
-        self.spawn_owned_child(cmd, inherit_rio_log, voice, true, None)
     }
 
     fn admit_rio_start(&self) -> Result<(), RuntimeError> {
@@ -554,8 +483,12 @@ impl ProcessManager {
         let _ = self.integration_rio_path.set(path);
     }
 
-    #[cfg(all(windows, feature = "audio-hardware"))]
     fn require_supervised_integration_rio(&self) -> Result<(), ProcessError> {
+        #[cfg(target_os = "macos")]
+        return Ok(());
+        #[cfg(not(any(target_os = "macos", all(windows, feature = "audio-hardware"))))]
+        return Err(Self::unavailable_rio_route());
+        #[cfg(all(windows, feature = "audio-hardware"))]
         match self.integration_rio_path.get() {
             Some(IntegrationRioPath::Protected) => Err(ProcessError::ProtectedRioConnectOnly),
             Some(IntegrationRioPath::Managed) => Err(ProcessError::ProcessSpawn {
@@ -564,7 +497,8 @@ impl ProcessManager {
                     "Use the managed Rio service controls for this Integration session",
                 ),
             }),
-            Some(IntegrationRioPath::Foreground) | None => Ok(()),
+            Some(IntegrationRioPath::Foreground) => Ok(()),
+            None => Err(Self::unavailable_rio_route()),
         }
     }
 
@@ -1426,9 +1360,8 @@ impl ProcessManager {
     }
 
     pub async fn restart_rio(&self) -> Result<(), RuntimeError> {
-        self.stop_rio()?;
-        sleep(Duration::from_millis(500)).await;
-        self.start_rio()
+        let _operation = self.lock_rio_operation()?;
+        Err(Self::unavailable_rio_route().into())
     }
 
     pub(crate) fn attach_managed_capture(&self, bridge: &Arc<tokio::sync::Mutex<BridgeClient>>) {
@@ -1558,6 +1491,7 @@ fn child_exec_gate(fd: std::os::fd::RawFd) -> std::io::Result<()> {
     }
 }
 
+#[cfg(test)]
 fn rio_command(
     program: impl AsRef<std::ffi::OsStr>,
     args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
@@ -2944,23 +2878,30 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_start_rio_spawn_failure_resets_state_and_status() {
-        let missing_workspace =
-            std::env::temp_dir().join(format!("kiki-runtime-missing-rio-{}", uuid::Uuid::new_v4()));
-        let manager = ProcessManager::new(missing_workspace, NetworkConfig::default()).unwrap();
-
-        let error = manager
-            .start_rio()
-            .expect_err("missing rio workspace should fail to spawn");
-        assert!(matches!(
-            error,
-            RuntimeError::Process(ProcessError::ProcessSpawn { .. })
-        ));
-
-        let status = manager.get_status();
-        assert_eq!(status[0].state, ProcessState::Stopped);
-        assert!(status[0].pid.is_none());
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn missing_launch_route_rejects_before_spawning_or_retiring_a_child() {
+        let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
+        let owner = ConfigurationOwner::fixture();
+        assert!(manager.start_rio().is_err());
+        assert!(manager.start_integration_rio(&owner).is_err());
+        assert!(manager.get_status()[0].pid.is_none());
+        start_test_child(&manager).unwrap();
+        let pid = manager.get_status()[0].pid.expect("owned fixture child");
+        assert!(manager.restart_rio().await.is_err());
+        assert!(manager.restart_integration_rio(&owner).is_err());
+        let mut preferences = manager.rio_preferences(&owner).unwrap();
+        preferences.provider = rio_voice::RioProvider::Grok;
+        assert!(manager
+            .apply_rio_preferences(&owner, preferences, true)
+            .is_err());
+        {
+            let mut owned = manager.rio_process.lock().unwrap();
+            let child = &mut owned.as_mut().expect("original child preserved").child;
+            assert_eq!(child.id(), pid);
+            assert!(!child_exited(child).unwrap());
+        }
+        manager.stop_rio().unwrap();
     }
 
     #[test]

@@ -1,7 +1,9 @@
 use std::path::PathBuf;
+#[cfg(test)]
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
+#[cfg(test)]
 use uuid::Uuid;
 
 use crate::configuration::ConfigurationOwner;
@@ -302,6 +304,7 @@ pub(super) struct RioVoiceLaunch(
 );
 
 impl RioVoiceLaunch {
+    #[cfg(test)]
     pub(super) fn configure(command: &mut Command, preferences: &RioPreferences) -> Self {
         let id = Uuid::new_v4().to_string();
         command
