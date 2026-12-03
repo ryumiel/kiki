@@ -107,7 +107,13 @@ jobs:
           set +e
           npm audit --package-lock-only --audit-level=moderate --json > "$GITHUB_WORKSPACE/audit-report/report.json" 2> "$GITHUB_WORKSPACE/audit-report/stderr.txt"
           status=$?
-          echo "$status" > "$GITHUB_WORKSPACE/audit-report/exit-code.txt"
+          report="$GITHUB_WORKSPACE/audit-report"
+          echo "$status" > "$report/exit-code.txt"
+          if ! jq -e '.metadata.vulnerabilities and (.vulnerabilities | type == "object")' "$report/report.json" >/dev/null; then
+            echo 'Infrastructure failure: no complete npm advisory report.' > "$report/status.txt"
+            exit 1
+          fi
+          jq -c '.metadata.vulnerabilities' "$report/report.json" > "$report/status.txt" || exit 1
           exit "$status"
       - name: Publish audit summary
         if: ${{ always() }}
@@ -115,8 +121,9 @@ jobs:
         run: |
           echo '### npm (root) audit' >> "$GITHUB_STEP_SUMMARY"
           echo 'Maintainer triage: docs/guidelines/dependency-audit-guideline.md#8-independent-audit-reporting' >> "$GITHUB_STEP_SUMMARY"
-          if test -f audit-report/exit-code.txt; then
-            echo "Exit code: $(cat audit-report/exit-code.txt). Findings and tool versions are in audit-root." >> "$GITHUB_STEP_SUMMARY"
+          if test -s audit-report/status.txt; then
+            cat audit-report/status.txt >> "$GITHUB_STEP_SUMMARY"
+            echo "npm exit code: $(cat audit-report/exit-code.txt). Evidence: audit-root." >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'Audit did not complete: infrastructure/setup failure; inspect the failed step.' >> "$GITHUB_STEP_SUMMARY"
           fi
