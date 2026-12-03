@@ -1368,3 +1368,29 @@ test("private harness fixture path rejects missing, relative, file and symlink i
   assert.deepEqual(fs.readdirSync(directory).sort(), ["file", "link"]);
   assert.equal(readFileSync(file, "utf8"), "preserve");
 });
+
+test("macOS sidecar smoke rejects incomplete app bundles", (t) => {
+  const allocation = mkdtempSync(join(tmpdir(), "kiki-rio-sidecar-"));
+  t.after(() => rmSync(allocation, { recursive: true, force: true }));
+  const app = join(allocation, "Kiki.app");
+  const sidecar = join(app, "Contents/MacOS/kiki-rio");
+  mkdirSync(dirname(sidecar), { recursive: true });
+  const script = fileURLToPath(
+    new URL("./macos-rio-sidecar-smoke.mjs", import.meta.url),
+  );
+  function failsWith(error) {
+    const result = childProcess.spawnSync(process.execPath, [script, app], {
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, error);
+  }
+  failsWith(/ENOENT/);
+  mkdirSync(sidecar);
+  failsWith(/Expected a regular Rio sidecar/);
+  rmSync(sidecar, { recursive: true });
+  if (process.platform !== "win32") {
+    writeFileSync(sidecar, "unexecutable fixture", { mode: 0o644 });
+    failsWith(/EACCES/);
+  }
+});

@@ -44,13 +44,16 @@ export function appleBuildReceipt(context, id, capture, result, scope = id) {
     target = targetMode === "explicit" ? valueAfter(args, "--target") : host;
     profile = command[1] === "test" ? "test" : "dev";
   } else {
+    const macosBundle =
+      command.slice(0, 6).join(" ") ===
+      "npm run --prefix desktop bundle:macos --";
     const tauri = command.indexOf("tauri");
-    assert(tauri >= 0, "Unsupported build wrapper");
-    const wrapper = command.slice(tauri + 1);
+    assert(macosBundle || tauri >= 0, "Unsupported build wrapper");
+    const wrapper = macosBundle ? command.slice(6) : command.slice(tauri + 1);
     const separator = wrapper.indexOf("--");
     args = separator < 0 ? [] : wrapper.slice(separator + 1);
-    const ios = wrapper.includes("ios");
-    assert(wrapper.includes("build"), "Expected Tauri build");
+    const ios = !macosBundle && wrapper.includes("ios");
+    assert(macosBundle || wrapper.includes("build"), "Expected Tauri build");
     targetMode = "tauri";
     if (ios) {
       assert.equal(
