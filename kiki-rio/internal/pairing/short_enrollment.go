@@ -2,6 +2,7 @@ package pairing
 
 import (
 	"bufio"
+	"crypto/ecdh"
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
@@ -204,6 +205,10 @@ func (l *protectedListener) acceptShortProof(conn *tls.Conn) (*shortInvitation, 
 	prover, ok := readShortMessage(reader, "prove", 2)
 	point, valid := decodeSized(prover.Share, spake2p.PointSize)
 	if !ok || !valid {
+		return nil, nil
+	}
+	// Reject malformed points before reserving a proof attempt.
+	if _, err := ecdh.P256().NewPublicKey(point); err != nil {
 		return nil, nil
 	}
 	binding, err := shortContext(conn.ConnectionState(), l.host.pin, invite.id)

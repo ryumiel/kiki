@@ -43,6 +43,8 @@ pub(crate) enum PairingError {
     IdentityChanged,
     #[error("Rio rejected the pairing code. Request a fresh code from Rio.")]
     CodeRejected,
+    #[error("Update the Rio host, then request a new eight-character pairing code.")]
+    RioUpdateRequired,
     #[error("Rio rejected this installation. Pair again if its pairing was revoked.")]
     CredentialRejected,
     #[error("This Rio pairing needs a fresh code. Request a code from Rio and pair this installation again.")]

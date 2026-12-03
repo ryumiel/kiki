@@ -124,6 +124,52 @@ func TestShortCodePolicyExpiryAndReplacementFenceConfirmedSession(t *testing.T) 
 	}
 }
 
+func TestShortCodeUncertainWriteRetiresInvitation(t *testing.T) {
+	for _, outcome := range []struct {
+		name    string
+		applied bool
+	}{{"rolled back", false}, {"committed", true}} {
+		t.Run(outcome.name, func(t *testing.T) {
+			host, address := shortEnrollmentFixture(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 3*handshakeTimeout)
+			defer cancel()
+			input, err := host.IssueCode()
+			requireError(t, err, nil)
+			code, err := normalizeShortCode(input)
+			requireError(t, err, nil)
+			defer clear(code)
+			conn, _, err := proveShortHost(ctx, address, code)
+			requireError(t, err, nil)
+			defer conn.Close()
+
+			host.mu.Lock()
+			host.store.mu.Lock()
+			host.store.backend = ambiguousBackend{host.store.backend, outcome.applied}
+			host.store.mu.Unlock()
+			host.mu.Unlock()
+			staged := syntheticShortRegistration(99)
+			_, err = exchange(ctx, conn, staged, ErrInvalidCode)
+			requireError(t, err, ErrUnavailable)
+
+			old, _, err := proveShortHost(ctx, address, code)
+			if old != nil {
+				_ = old.Close()
+			}
+			requireError(t, err, ErrInvalidCode)
+			reconnected, err := dialPinned(ctx, address, host.pin, devicePairProtocol)
+			requireError(t, err, nil)
+			defer reconnected.Close()
+			resume := request{Type: "reconnect", ID: staged.ID, Credential: staged.Credential, DeviceID: staged.DeviceID}
+			_, err = exchange(ctx, reconnected, resume, ErrCredentialRejected)
+			want := ErrCredentialRejected
+			if outcome.applied {
+				want = nil
+			}
+			requireError(t, err, want)
+		})
+	}
+}
+
 func serveShortEnrollmentFixture(t *testing.T, host *Host) string {
 	t.Helper()
 	ingress := newConversationIngress(t, host)

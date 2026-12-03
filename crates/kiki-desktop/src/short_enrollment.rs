@@ -19,6 +19,7 @@ pub(crate) fn normalize_code(code: &str) -> Result<Zeroizing<[u8; 8]>, PairingEr
             normalized[4..].copy_from_slice(&input[5..]);
         }
         input if input.len() == 8 => normalized.copy_from_slice(input),
+        _ if legacy_code(code) => return Err(PairingError::RioUpdateRequired),
         _ => return Err(PairingError::CodeRejected),
     }
     normalized.make_ascii_uppercase();
@@ -26,6 +27,18 @@ pub(crate) fn normalize_code(code: &str) -> Result<Zeroizing<[u8; 8]>, PairingEr
         return Err(PairingError::CodeRejected);
     }
     Ok(normalized)
+}
+
+fn legacy_code(code: &str) -> bool {
+    let Some(encoded) = code
+        .strip_prefix("kiki1.")
+        .filter(|value| value.len() == 75)
+    else {
+        return false;
+    };
+    let mut decoded = Zeroizing::new([0; 56]);
+    URL_SAFE_NO_PAD.decode_slice(encoded, decoded.as_mut()).ok() == Some(56)
+        && decoded[..8] != [0; 8]
 }
 
 #[derive(Deserialize)]
@@ -239,6 +252,21 @@ fn require_success(stream: &mut PairStream, kind: &str) -> Result<(), PairingErr
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
+
+    #[test]
+    fn legacy_invitation_reports_rio_update_required() {
+        let mut legacy = [0u8; 56];
+        legacy[7] = 1;
+        let code = format!("kiki1.{}", URL_SAFE_NO_PAD.encode(legacy));
+        assert!(matches!(
+            normalize_code(&code),
+            Err(PairingError::RioUpdateRequired)
+        ));
+        assert!(matches!(
+            normalize_code(&format!("{code}=")),
+            Err(PairingError::CodeRejected)
+        ));
+    }
 
     #[derive(Deserialize)]
     struct HostFixture {
