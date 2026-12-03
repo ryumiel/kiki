@@ -60,6 +60,39 @@ fn file_audio_frontend_driver() {
 
     for line in lines {
         let operation = line.expect("read Frontend command");
+        if let Some(payload) = operation.strip_prefix("activity ") {
+            let requested =
+                serde_json::from_str(payload).expect("valid Frontend activity operation");
+            let conversation = snapshot
+                .lock()
+                .shared_conversation_id
+                .clone()
+                .expect("shared conversation");
+            let (reply, mut receive) = oneshot::channel();
+            worker
+                .send(Command::Activity(
+                    snapshot.attachment_epoch(),
+                    conversation,
+                    requested,
+                    reply,
+                ))
+                .expect("submit Frontend activity command");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let result = loop {
+                match receive.try_recv() {
+                    Ok(result) => break result,
+                    Err(oneshot::error::TryRecvError::Closed) => {
+                        panic!("Frontend activity channel closed")
+                    }
+                    Err(oneshot::error::TryRecvError::Empty) => {
+                        assert!(Instant::now() < deadline, "Frontend activity timed out");
+                        thread::sleep(TICK);
+                    }
+                }
+            };
+            emit(json!({"event": "activity", "ok": result.is_ok(), "result": result.ok()}));
+            continue;
+        }
         let (tx, mut rx) = oneshot::channel();
         let result = match operation.as_str() {
             "snapshot" => Ok(snapshot.lock().clone()),
