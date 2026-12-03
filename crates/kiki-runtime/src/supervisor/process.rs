@@ -662,6 +662,34 @@ impl ProcessManager {
         self.start_foreground_locked(command, Some(rio_voice::RioProvider::OpenAi), false)
     }
 
+    #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn voice_test_child_observation(&self) -> String {
+        let Ok(mut process) = self.rio_process.try_lock() else {
+            return "child custody is busy".into();
+        };
+        let Some(process) = process.as_mut() else {
+            return "no child in custody".into();
+        };
+        let pid = process.child.id();
+        let endpoint = process
+            .foreground
+            .as_ref()
+            .map(|launch| launch.endpoint_observation());
+        #[cfg(windows)]
+        let exit = process
+            .child
+            .has_exited()
+            .map(|exited| exited.then(|| process.child.exit_code()));
+        #[cfg(target_os = "macos")]
+        let exit = process.child.try_wait();
+        let voice = process
+            .voice
+            .as_ref()
+            .and_then(|voice| voice.status())
+            .map(|status| status.state);
+        format!("child={pid}, exit={exit:?}, endpoint={endpoint:?}, voice={voice:?}")
+    }
+
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) async fn connect_integration_foreground_rio(
         &self,

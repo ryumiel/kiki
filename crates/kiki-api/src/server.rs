@@ -2131,7 +2131,7 @@ mod tests {
         );
         // The server future has not been polled; its endpoint is already owned.
         assert!(TcpListener::bind(addr).await.is_err());
-        let task = tokio::spawn(server);
+        let mut task = tokio::spawn(server);
         let mut client = tokio::time::timeout(std::time::Duration::from_secs(2), async {
             let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
             client
@@ -2146,29 +2146,96 @@ mod tests {
         })
         .await
         .unwrap();
+        let client_addr = client.get_ref().local_addr().unwrap();
         // Keep the streaming connection alive while the server shuts down.
         shutdown.send(()).unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(2), task)
-            .await
-            .unwrap()
-            .unwrap();
-        tokio::time::timeout(
+        if let Ok(joined) = tokio::time::timeout(std::time::Duration::from_secs(2), &mut task).await
+        {
+            joined.expect("HTTP server task panicked during shutdown");
+        } else {
+            #[cfg(windows)]
+            let sockets = tcp_handoff_snapshot(addr, client_addr).await;
+            task.abort();
+            let joined = task.await;
+            #[cfg(windows)]
+            eprintln!("TCP state before abort: {sockets}");
+            panic!("HTTP server did not join after shutdown: server={addr}, client={client_addr}, abort={joined:?}");
+        }
+        let eof = tokio::time::timeout(
             std::time::Duration::from_secs(2),
             client.read_to_end(&mut Vec::new()),
         )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(TcpListener::bind(addr)
-            .await
-            .inspect_err(|error| {
-                eprintln!(
-                    "immediate TCP rebind failed: addr={addr}, kind={:?}, raw_os_error={:?}, error={error}; shutdown sent, server task joined, client EOF read completed; client BufReader<TcpStream> remains in scope",
-                    error.kind(),
-                    error.raw_os_error(),
-                );
+        .await;
+        if !matches!(eof, Ok(Ok(_))) {
+            #[cfg(windows)]
+            eprintln!(
+                "TCP state before client cleanup: {}",
+                tcp_handoff_snapshot(addr, client_addr).await
+            );
+            panic!("HTTP stream did not reach EOF after server join: server={addr}, client={client_addr}, read={eof:?}");
+        }
+        // EOF only closes the read half. Release the client handle at the
+        // retirement boundary, before checking that the port is reusable.
+        drop(client);
+        if let Err(error) = TcpListener::bind(addr).await {
+            #[cfg(windows)]
+            eprintln!(
+                "TCP state after rebind failure: {}",
+                tcp_handoff_snapshot(addr, client_addr).await
+            );
+            panic!(
+                "TCP rebind failed: server={addr}, client={client_addr}, parent={}, raw_os_error={:?}, error={error}; shutdown sent, server joined, client EOF observed and handle dropped",
+                std::process::id(),
+                error.raw_os_error()
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    async fn tcp_handoff_snapshot(
+        server: std::net::SocketAddr,
+        client: std::net::SocketAddr,
+    ) -> String {
+        let Some(system_root) = std::env::var_os("SystemRoot") else {
+            return "SystemRoot unavailable".into();
+        };
+        let netstat = std::path::PathBuf::from(system_root).join("System32/netstat.exe");
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            tokio::process::Command::new(netstat)
+                .args(["-ano", "-p", "TCP"])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await;
+        let output = match output {
+            Ok(Ok(output)) if output.status.success() => output.stdout,
+            Ok(Ok(output)) => return format!("netstat exited with {}", output.status),
+            Ok(Err(error)) => return format!("netstat failed: {error}"),
+            Err(_) => return "netstat timed out".into(),
+        };
+        let wildcard = format!("0.0.0.0:{}", server.port());
+        let server = server.to_string();
+        let client = client.to_string();
+        let table = String::from_utf8_lossy(&output);
+        let rows: Vec<_> = table
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                if fields.next()? != "TCP" {
+                    return None;
+                }
+                let local = fields.next()?;
+                let remote = fields.next()?;
+                (local == server || local == wildcard || (local == client && remote == server))
+                    .then_some(line.trim())
             })
-            .is_ok());
+            .collect();
+        if rows.is_empty() {
+            "no matching socket or owner".into()
+        } else {
+            rows.join(" | ")
+        }
     }
 
     /// Build a minimal router that mirrors the auth split in run_http_server:

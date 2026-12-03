@@ -846,6 +846,21 @@ cargo test --locked --workspace --verbose
 npm run validate:local
 ```
 
+For an intermittent Rust fixture failure, use
+`cargo test --locked -p <package> --lib --no-run` to locate the test executable.
+Run that same executable from the package directory with and without the test
+name filter. Preserve the DLL search path from Cargo's test invocation for
+fixtures that relaunch a copy of the executable. Record the build features,
+`RUST_TEST_THREADS`, concurrent builds,
+and test results including ignored cases. Use the first assertion and the
+fixture's endpoint, process, and lifecycle observations to locate the failure.
+Windows direct voice fixtures supply their own recognition backend and drive
+PTT through test events. The native model and gamepad are unnecessary for
+those focused cases.
+For the HTTP handoff fixture, a rebind failure records Windows TCP rows only
+for the test-owned addresses, after the server has joined and the client has
+observed EOF and closed.
+
 Each run writes a `report.json` under `validation-timings/<run-id>/` in Cargo's
 effective target directory, including when `CARGO_TARGET_DIR` is set. The
 report records elapsed time and status for completed stages and the stage that

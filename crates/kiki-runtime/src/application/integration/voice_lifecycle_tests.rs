@@ -28,6 +28,18 @@ const B: &str = "abcdef0123456789abcdef0123456789";
 const WAIT: Duration = Duration::from_secs(12);
 const QUIET: Duration = Duration::from_millis(100);
 
+fn startup_snapshot(app: &DesktopApplication) -> String {
+    let generation = app.0.current.lock();
+    let state = generation.state.borrow();
+    format!(
+        "stage={:?}, startup={:?}, critical_stopped={}, quit_requested={}",
+        state.fixture_startup_stage,
+        state.startup,
+        state.critical_stopped,
+        state.quit_at.is_some()
+    )
+}
+
 #[derive(Default)]
 struct Owner {
     pcm: Vec<u8>,
@@ -250,8 +262,19 @@ impl Fixture {
                 }),
             )
             .unwrap();
-        let startup = timeout(WAIT, app.startup()).await.unwrap();
-        assert!(matches!(startup, HeadlessStartup::Ready), "{startup:?}");
+        let startup = timeout(WAIT, app.startup()).await;
+        if !matches!(startup, Ok(HeadlessStartup::Ready)) {
+            eprintln!(
+                "Integration Ready failed: {startup:?}; {}; parent={}, peer={endpoint}, local fixture listener={:?}, legacy={:?}",
+                startup_snapshot(&app),
+                std::process::id(),
+                listener.local_addr(),
+                legacy.local_addr(),
+            );
+            let retirement = app.quit().wait().await;
+            let host_retirement = timeout(WAIT, host.retire()).await;
+            panic!("Integration Ready failed; runtime retirement={retirement:?}, host retirement={host_retirement:?}");
+        }
         Self {
             _temp,
             host,
@@ -269,16 +292,36 @@ impl Fixture {
     }
 
     async fn observe(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
-        timeout(WAIT, async {
-            loop {
-                let value = self.observations.recv().await.unwrap();
+        let mut last_keys = Vec::new();
+        let observation = timeout(WAIT, async {
+            while let Some(value) = self.observations.recv().await {
                 if predicate(&value) {
-                    return value;
+                    return Some(value);
                 }
+                last_keys = value
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|fields| fields.keys().cloned())
+                    .collect();
             }
+            None
         })
-        .await
-        .unwrap()
+        .await;
+        if let Ok(Some(value)) = observation {
+            return value;
+        }
+        eprintln!(
+            "Integration observation failed: channel_closed={}, last message fields={last_keys:?}; {}; parent={}, synthetic listener={:?}, edge gate open={}, media gate open={}",
+            observation.is_ok(),
+            startup_snapshot(&self.app),
+            std::process::id(),
+            self.listener.local_addr(),
+            *self.allow_edges.borrow(),
+            *self.allow_media.borrow(),
+        );
+        let retirement = self.app.quit().wait().await;
+        let host_retirement = timeout(WAIT, self.host.retire()).await;
+        panic!("Integration observation failed; runtime retirement={retirement:?}, host retirement={host_retirement:?}");
     }
 
     async fn connect(&mut self, operation: Option<&str>, cursor: u32, mark: &str) -> Framed {
@@ -357,7 +400,14 @@ impl Fixture {
 
     async fn quit(&self) {
         assert!(timeout(QUIET, self.legacy.accept()).await.is_err());
-        assert_eq!(self.app.quit().wait().await, HeadlessRetirement::Complete);
+        assert_eq!(
+            self.app.quit().wait().await,
+            HeadlessRetirement::Complete,
+            "Integration retirement failed: {}; parent={}, synthetic listener={:?}",
+            startup_snapshot(&self.app),
+            std::process::id(),
+            self.listener.local_addr()
+        );
     }
 
     async fn finish(self) {
@@ -377,6 +427,10 @@ async fn guarded_integration_retires_only_its_own_ipc_token() {
     assert!(!first_token.is_empty(), "first Core token is usable");
 
     let second = Fixture::start().await;
+    assert_ne!(
+        first.listener.local_addr().unwrap(),
+        second.listener.local_addr().unwrap()
+    );
     let second_dir = second.host.configuration.fixture_ipc_token_dir();
     assert_ne!(first_dir, second_dir);
     let second_token =
