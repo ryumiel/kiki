@@ -121,20 +121,17 @@ impl DeviceCapabilities {
         match frame["type"].as_str() {
             Some("capability_publish_reply") if self.expects_publication_reply(frame) => {
                 self.pending = None;
-                self.publication = None;
                 if frame["result"] == "ok" {
-                    if let Some((provider, revision)) = frame["provider_id"]
+                    self.publication = frame["provider_id"]
                         .as_str()
                         .zip(frame["publication_id"].as_str())
-                    {
-                        self.publication = Some(Publication {
+                        .map(|(provider, revision)| Publication {
                             provider: provider.to_owned(),
                             revision: revision.to_owned(),
                             visible_in: None,
                             clock: false,
                             programs: Vec::new(),
                         });
-                    }
                 }
                 None
             }
@@ -338,6 +335,56 @@ mod tests {
             invoke["capability_id"] = json!("log");
             assert!(peer.claim_saved_program(&invoke, "c").is_some());
         }
+    }
+
+    #[test]
+    fn rejected_replacement_preserves_current_clock_and_program_authority() {
+        let hello = json!({"optional_features": [FEATURE, SAVED_PROGRAMS, SAVED_SHORTCUTS]});
+        let mut peer = DeviceCapabilities::default();
+        peer.negotiate(true, &hello);
+        peer.negotiate_saved_commands(true, &hello);
+        peer.expect_publication(3);
+        let clock = || "2026-12-03T10:00:00+09:00".to_owned();
+        peer.receive(
+            &json!({
+                "type": "capability_publish_reply", "request_id": 3, "result": "ok",
+                "provider_id": "a", "publication_id": "p"
+            }),
+            Some("c"),
+            clock,
+        );
+        peer.receive(
+            &json!({
+                "type": "capability_availability", "conversation_id": "c",
+                "providers": [{"provider_id": "a", "capabilities": [
+                    {"id": CLOCK, "readOnly": true},
+                    {"id": "log", "readOnly": false, "saved_program": {"success": "completed"}}
+                ]}]
+            }),
+            Some("c"),
+            clock,
+        );
+        peer.expect_publication(4);
+        peer.receive(
+            &json!({
+                "type": "capability_publish_reply", "request_id": 4, "result": "invalid",
+            }),
+            Some("c"),
+            clock,
+        );
+        let mut invoke = json!({
+            "type": "capability_invoke", "conversation_id": "c", "provider_id": "a",
+            "publication_id": "p", "call_id": "1", "capability_id": CLOCK,
+            "arguments": {}, "read_only": true
+        });
+        assert_eq!(
+            peer.receive(&invoke, Some("c"), clock).unwrap()["result"],
+            "executed"
+        );
+        invoke["call_id"] = json!("2");
+        invoke["capability_id"] = json!("log");
+        invoke["read_only"] = json!(false);
+        assert!(peer.claim_saved_program(&invoke, "c").is_some());
     }
 
     #[test]

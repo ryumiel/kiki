@@ -1,8 +1,14 @@
 //! Dispatch fixed, locally registered shortcuts under the current Windows token.
 
+use sha2::{Digest, Sha256};
 use std::{
+    fs::{File, OpenOptions},
+    io,
     mem::size_of,
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::{
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -13,6 +19,9 @@ use windows::{
         Security::{
             GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid,
             TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+        },
+        Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_SHARE_READ,
         },
         System::Threading::{
             GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
@@ -51,7 +60,7 @@ pub(super) enum DispatchError {
 
 pub(super) struct ShortcutTarget {
     configured: PathBuf,
-    published: Option<PathBuf>,
+    published: Option<ImageIdentity>,
 }
 
 impl ShortcutTarget {
@@ -59,26 +68,64 @@ impl ShortcutTarget {
         if !configured.is_absolute() {
             return Err(DispatchError::InvalidShortcut);
         }
-        let published = configured.canonicalize().ok();
+        let published = PinnedImage::open(&configured)
+            .ok()
+            .map(|image| image.identity);
         Ok(Self {
             configured,
             published,
         })
     }
 
-    fn resolve(&self) -> Result<&Path, DispatchError> {
-        let published = self
-            .published
-            .as_deref()
-            .ok_or(DispatchError::Unavailable)?;
-        let current = self
-            .configured
-            .canonicalize()
-            .map_err(|_| DispatchError::Unavailable)?;
-        if current != published {
+    fn resolve(&self) -> Result<PinnedImage, DispatchError> {
+        let published = self.published.as_ref().ok_or(DispatchError::Unavailable)?;
+        let current = PinnedImage::open(&self.configured)?;
+        if &current.identity != published {
             return Err(DispatchError::TargetChanged);
         }
-        Ok(published)
+        Ok(current)
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct ImageIdentity {
+    path: PathBuf,
+    volume: u32,
+    file_index: (u32, u32),
+    digest: [u8; 32],
+}
+
+struct PinnedImage {
+    identity: ImageIdentity,
+    _file: File,
+}
+
+impl PinnedImage {
+    fn open(configured: &Path) -> Result<Self, DispatchError> {
+        let path = configured
+            .canonicalize()
+            .map_err(|_| DispatchError::Unavailable)?;
+        let mut file = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .open(&path)
+            .map_err(|_| DispatchError::Unavailable)?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: file owns a live handle and info is a writable out parameter.
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
+            .map_err(|_| DispatchError::Unavailable)?;
+        let mut digest = Sha256::new();
+        io::copy(&mut file, &mut digest).map_err(|_| DispatchError::Unavailable)?;
+        let identity = ImageIdentity {
+            path,
+            volume: info.dwVolumeSerialNumber,
+            file_index: (info.nFileIndexHigh, info.nFileIndexLow),
+            digest: digest.finalize().into(),
+        };
+        Ok(Self {
+            identity,
+            _file: file,
+        })
     }
 }
 
@@ -95,9 +142,14 @@ pub(super) fn prepare(
     check_deadline(deadline)?;
     let destination = match target {
         Some(executable) => {
-            let target = TargetWindow::find(executable.resolve()?)?;
+            let image = executable.resolve()?;
+            let target = TargetWindow::find(&image.identity.path)?;
             let events = key_events(keys, target.identity.thread)?;
-            Destination::Window { target, events }
+            Destination::Window {
+                target,
+                events,
+                image,
+            }
         }
         None => Destination::Foreground(keys.to_vec()),
     };
@@ -117,6 +169,7 @@ enum Destination {
     Window {
         target: TargetWindow,
         events: Vec<KeyEvent>,
+        image: PinnedImage,
     },
 }
 
@@ -125,11 +178,13 @@ impl PreparedShortcut {
         check_deadline(self.deadline)?;
         match self.destination {
             Destination::Foreground(keys) => send_to_foreground(&keys, self.deadline),
-            Destination::Window { target, events } => {
-                send_to_window(events.len(), self.deadline, |index| {
-                    target.post(&events[index])
-                })
-            }
+            Destination::Window {
+                target,
+                events,
+                image: _image,
+            } => send_to_window(events.len(), self.deadline, |index| {
+                target.post(&events[index])
+            }),
         }
     }
 }
@@ -580,12 +635,13 @@ mod tests {
     #[test]
     fn target_lookup_refuses_a_different_resolved_image() {
         let configured = std::env::current_exe().unwrap();
-        let published = configured.with_extension("other.exe");
+        let mut published = PinnedImage::open(&configured).unwrap().identity;
+        published.path.set_extension("other.exe");
         let target = ShortcutTarget {
             configured,
             published: Some(published),
         };
-        assert_eq!(target.resolve(), Err(DispatchError::TargetChanged));
+        assert_eq!(target.resolve().err(), Some(DispatchError::TargetChanged));
     }
 
     #[test]

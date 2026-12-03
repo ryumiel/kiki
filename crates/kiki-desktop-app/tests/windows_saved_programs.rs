@@ -327,6 +327,43 @@ fn shortcuts_keep_the_program_manifest_readable_and_accept_no_call_arguments() {
 }
 
 #[test]
+fn replacement_executable_at_the_same_path_requires_a_fresh_shortcut_publication() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("shortcuts.json");
+    let target = fixture.root.join("target.exe");
+    fs::copy(&fixture.executable, &target).unwrap();
+    fs::write(
+        &path,
+        serde_json::to_vec(&json!({
+            "device": "Office PC",
+            "shortcuts": [{
+                "id": "cue", "description": "Send the cue",
+                "keys": [119], "target_executable": target, "allow_paired_invocation": true
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let catalog = saved_shortcut_catalog::ShortcutCatalog::load_file(path.clone(), &[]).unwrap();
+    fs::rename(&target, fixture.root.join("prior-target.exe")).unwrap();
+    fs::copy(&fixture.executable, &target).unwrap();
+    assert_eq!(
+        catalog.prepare("cue", &Map::new(), deadline()).err(),
+        Some(ProgramError::TargetChanged)
+    );
+    let refreshed = saved_shortcut_catalog::ShortcutCatalog::load_file(path, &[]).unwrap();
+    assert_eq!(
+        refreshed.prepare("cue", &Map::new(), deadline()).err(),
+        Some(ProgramError::Unavailable)
+    );
+    fs::write(&target, b"updated contents in the same file").unwrap();
+    assert_eq!(
+        refreshed.prepare("cue", &Map::new(), deadline()).err(),
+        Some(ProgramError::TargetChanged)
+    );
+}
+
+#[test]
 fn start_can_be_confirmed_while_the_process_is_still_held() {
     let fixture = Fixture::new();
     let mut programs = SavedPrograms::default();

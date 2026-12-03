@@ -427,7 +427,7 @@ hardware input or system modifier state may disregard those messages. Rio never
 receives the registered keys or executable path, and the shortcut takes no
 invocation inputs.
 Reconnect to publish the shortcut again if its configured path resolves to a
-different executable.
+different executable or the executable file was replaced.
 
 In OpenAI-backed General, describe the action in your own words and name a
 device if you want a specific provider. Rio follows the

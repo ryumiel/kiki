@@ -24,12 +24,12 @@ mod saved_shortcut_catalog;
 mod saved_shortcuts;
 
 #[cfg(windows)]
-enum SavedCommandOutcome {
-    Complete(Value),
-    Shortcut(
-        device_capabilities::SavedProgramCall,
-        saved_shortcut_catalog::ShortcutInvocation,
-    ),
+struct PendingShortcut {
+    call: device_capabilities::SavedProgramCall,
+    result: mpsc::Receiver<
+        Result<saved_shortcut_catalog::ShortcutInvocation, saved_programs::ProgramError>,
+    >,
+    deadline: Instant,
 }
 use kiki_desktop_contracts::shared_conversation::{Cursor, FrameKind};
 use kiki_desktop_contracts::voice_handoff::{self, VoiceRole};
@@ -797,7 +797,11 @@ struct Worker {
     #[cfg(windows)]
     shortcut_catalog_load: Option<mpsc::Receiver<Option<saved_shortcut_catalog::ShortcutCatalog>>>,
     #[cfg(windows)]
-    saved_outcome: Option<mpsc::Receiver<SavedCommandOutcome>>,
+    shortcut_outcome: Option<PendingShortcut>,
+    #[cfg(windows)]
+    shortcut_workers: Arc<tokio::sync::Semaphore>,
+    #[cfg(windows)]
+    saved_outcome: Option<mpsc::Receiver<Value>>,
     shared_cursor: Cursor,
     shared_operation_active: bool,
     mode: Option<ConversationMode>,
@@ -920,6 +924,10 @@ impl Worker {
             #[cfg(windows)]
             shortcut_catalog_load: None,
             #[cfg(windows)]
+            shortcut_outcome: None,
+            #[cfg(windows)]
+            shortcut_workers: Arc::new(tokio::sync::Semaphore::new(2)),
+            #[cfg(windows)]
             saved_outcome: None,
             shared_cursor: Cursor::default(),
             shared_operation_active: false,
@@ -976,6 +984,7 @@ impl Worker {
             #[cfg(windows)]
             {
                 self.poll_saved_program();
+                self.poll_saved_shortcut();
                 self.poll_shortcut_catalog();
             }
             if self.endpoint.is_v3() {
@@ -2746,16 +2755,21 @@ impl Worker {
         if self.device_capabilities.negotiated() {
             #[cfg(windows)]
             {
-                self.shortcut_catalog = None;
-                self.shortcut_catalog_load = None;
-                if self.device_capabilities.saved_programs() {
+                // Keep the definitions backing a live publication across
+                // recovery. A new attachment can load edited local files.
+                if self.device_capabilities.saved_programs() && self.saved_catalog.is_none() {
                     self.saved_catalog = saved_program_catalog::ProgramCatalog::load();
                 }
-                if self.device_capabilities.saved_shortcuts() {
+                if self.device_capabilities.saved_shortcuts()
+                    && self.shortcut_catalog.is_none()
+                    && self.shortcut_catalog_load.is_none()
+                {
                     self.load_shortcut_catalog();
                 }
             }
-            if !self.publish_device_capabilities() {
+            if !self.device_capabilities.publication_pending()
+                && !self.publish_device_capabilities()
+            {
                 return;
             }
         }
@@ -2792,6 +2806,10 @@ impl Worker {
 
     #[cfg(windows)]
     fn load_shortcut_catalog(&mut self) {
+        // Bound file lookups across reconnects and expired preparations.
+        let Ok(work) = self.shortcut_workers.clone().try_acquire_owned() else {
+            return;
+        };
         let programs = self
             .saved_catalog
             .as_ref()
@@ -2801,6 +2819,7 @@ impl Worker {
         if thread::Builder::new()
             .name("kiki-shortcut-catalog".into())
             .spawn(move || {
+                let _work = work;
                 let _ = send.send(saved_shortcut_catalog::ShortcutCatalog::load(&programs));
             })
             .is_ok()
@@ -2812,6 +2831,7 @@ impl Worker {
     #[cfg(windows)]
     fn poll_shortcut_catalog(&mut self) {
         if self.saved_outcome.is_some()
+            || self.shortcut_outcome.is_some()
             || self.device_capabilities.publication_pending()
             || self.shared_cursor.ready().is_none()
         {
@@ -2857,7 +2877,16 @@ impl Worker {
         if let Some(call) =
             conversation.and_then(|id| self.device_capabilities.claim_saved_program(frame, id))
         {
-            self.run_saved_program(call);
+            if let Some(catalog) = self
+                .shortcut_catalog
+                .as_ref()
+                .filter(|catalog| catalog.contains(&call.id))
+                .cloned()
+            {
+                self.run_shortcut(catalog, call);
+            } else {
+                self.run_saved_program(call);
+            }
             return;
         }
         if let Some(result) = self.device_capabilities.receive(frame, conversation, || {
@@ -2872,62 +2901,44 @@ impl Worker {
     #[cfg(windows)]
     fn run_saved_program(&mut self, call: device_capabilities::SavedProgramCall) {
         use saved_programs::ProgramError;
-        let deadline = Instant::now() + Duration::from_secs(4);
-        if self.saved_outcome.is_none() {
-            if let Some(catalog) = self
-                .shortcut_catalog
-                .as_ref()
-                .filter(|catalog| catalog.contains(&call.id))
-                .cloned()
-            {
-                let (send, outcome) = mpsc::sync_channel(1);
-                if thread::Builder::new()
-                    .name("kiki-saved-shortcut".into())
-                    .spawn(move || {
-                        let prepared = catalog.prepare(&call.id, &call.arguments, deadline);
-                        let outcome = match prepared {
-                            Ok(prepared) => SavedCommandOutcome::Shortcut(call, prepared),
-                            Err(error) => SavedCommandOutcome::Complete(
-                                saved_program_catalog::settle(call.reply, Err(error)),
-                            ),
-                        };
-                        let _ = send.send(outcome);
-                    })
-                    .is_ok()
-                {
-                    self.saved_outcome = Some(outcome);
-                }
-                return;
-            }
-        }
         let invocation = if self.saved_outcome.is_some() {
             Err(ProgramError::Unavailable)
         } else {
             self.saved_catalog
                 .as_ref()
                 .ok_or(ProgramError::Unavailable)
-                .and_then(|catalog| catalog.launch(&call.id, &call.arguments, deadline))
+                .and_then(|catalog| {
+                    catalog.launch(
+                        &call.id,
+                        &call.arguments,
+                        Instant::now() + Duration::from_secs(4),
+                    )
+                })
         };
-        let reply = match invocation {
+        match invocation {
             Ok(invocation) => {
                 let (send, outcome) = mpsc::sync_channel(1);
                 if thread::Builder::new()
                     .name("kiki-saved-program".into())
                     .spawn(move || {
-                        let _ = send.send(SavedCommandOutcome::Complete(
-                            saved_program_catalog::settle(call.reply, Ok(invocation.observe())),
+                        let _ = send.send(saved_program_catalog::settle(
+                            call.reply,
+                            Ok(invocation.observe()),
                         ));
                     })
                     .is_ok()
                 {
                     self.saved_outcome = Some(outcome);
                 }
-                return;
             }
-            Err(error) => saved_program_catalog::settle(call.reply, Err(error)),
-        };
-        if self.queue(reply, false).is_err() {
-            self.disconnect("Could not send the saved command result");
+            Err(error) => {
+                if self
+                    .queue(saved_program_catalog::settle(call.reply, Err(error)), false)
+                    .is_err()
+                {
+                    self.disconnect("Could not send the saved program result");
+                }
+            }
         }
     }
 
@@ -2941,30 +2952,102 @@ impl Worker {
             return;
         }
         self.saved_outcome = None;
+        if let Ok(reply) = outcome {
+            if self
+                .shared_cursor
+                .ready()
+                .is_some_and(|(id, _)| reply["conversation_id"] == id)
+                && self.queue(reply, false).is_err()
+            {
+                self.disconnect("Could not send the saved program result");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn run_shortcut(
+        &mut self,
+        catalog: Arc<saved_shortcut_catalog::ShortcutCatalog>,
+        call: device_capabilities::SavedProgramCall,
+    ) {
+        use saved_programs::ProgramError;
+        let work = match (
+            self.shortcut_outcome.is_none(),
+            self.shortcut_workers.clone().try_acquire_owned(),
+        ) {
+            (true, Ok(work)) => work,
+            _ => {
+                let reply =
+                    saved_program_catalog::settle(call.reply, Err(ProgramError::Unavailable));
+                if self.queue(reply, false).is_err() {
+                    self.disconnect("Could not send the saved shortcut result");
+                }
+                return;
+            }
+        };
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let (send, result) = mpsc::sync_channel(1);
+        let id = call.id.clone();
+        let arguments = call.arguments.clone();
+        if thread::Builder::new()
+            .name("kiki-saved-shortcut".into())
+            .spawn(move || {
+                let _work = work;
+                let prepared = catalog.prepare(&id, &arguments, deadline);
+                let _ = send.send(prepared);
+            })
+            .is_ok()
+        {
+            self.shortcut_outcome = Some(PendingShortcut {
+                call,
+                result,
+                deadline,
+            });
+        } else {
+            let reply = saved_program_catalog::settle(call.reply, Err(ProgramError::Unavailable));
+            if self.queue(reply, false).is_err() {
+                self.disconnect("Could not send the saved shortcut result");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn poll_saved_shortcut(&mut self) {
+        use saved_programs::ProgramError;
+        let Some(pending) = self.shortcut_outcome.as_ref() else {
+            return;
+        };
+        let ready = if Instant::now() >= pending.deadline {
+            Err(ProgramError::DeadlineElapsed)
+        } else {
+            match pending.result.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => Err(ProgramError::Unavailable),
+            }
+        };
+        let Some(PendingShortcut { call, .. }) = self.shortcut_outcome.take() else {
+            return;
+        };
         let Some((conversation, _)) = self.shared_cursor.ready() else {
             return;
         };
-        let reply = match outcome {
-            Ok(SavedCommandOutcome::Complete(reply))
-                if reply["conversation_id"] == conversation =>
-            {
-                reply
-            }
-            Ok(SavedCommandOutcome::Shortcut(call, prepared))
-                if self
-                    .device_capabilities
-                    .shortcut_call_current(&call, conversation)
-                    && self
-                        .shortcut_catalog
-                        .as_ref()
-                        .is_some_and(|catalog| catalog.contains(&call.id)) =>
-            {
-                saved_shortcut_catalog::settle(call.reply, prepared.dispatch())
-            }
-            _ => return,
+        if !self
+            .device_capabilities
+            .shortcut_call_current(&call, conversation)
+            || !self
+                .shortcut_catalog
+                .as_ref()
+                .is_some_and(|catalog| catalog.contains(&call.id))
+        {
+            return;
+        }
+        let reply = match ready {
+            Ok(prepared) => saved_shortcut_catalog::settle(call.reply, prepared.dispatch()),
+            Err(error) => saved_program_catalog::settle(call.reply, Err(error)),
         };
         if self.queue(reply, false).is_err() {
-            self.disconnect("Could not send the saved command result");
+            self.disconnect("Could not send the saved shortcut result");
         }
     }
 
@@ -5113,6 +5196,7 @@ impl Worker {
             self.saved_catalog = None;
             self.shortcut_catalog = None;
             self.shortcut_catalog_load = None;
+            self.shortcut_outcome = None;
             self.saved_outcome = None;
         }
         self.shared_cursor = Cursor::default();
@@ -5592,23 +5676,51 @@ mod managed_windows_tests {
             "type": "conversation_ready", "conversation_id": SHARED_CONVERSATION, "seq": "0"
         }));
         let (preparation, pending) = mpsc::sync_channel(1);
-        worker.saved_outcome = Some(pending);
+        worker.shortcut_outcome = Some(PendingShortcut {
+            call: device_capabilities::SavedProgramCall {
+                id: "test-shortcut".into(),
+                arguments: serde_json::Map::new(),
+                reply: json!({"conversation_id": SHARED_CONVERSATION}),
+            },
+            result: pending,
+            deadline: Instant::now() + Duration::from_secs(10),
+        });
 
-        worker.poll_saved_program();
+        worker.poll_saved_shortcut();
         worker.receive(json!({
             "type": "conversation_event", "conversation_id": SHARED_CONVERSATION, "seq": "1",
             "event": {"type": "state", "state": {"operation_id": null, "activity": null}}
         }));
         assert_eq!(worker.shared_cursor.ready(), Some((SHARED_CONVERSATION, 1)));
-        assert!(worker.saved_outcome.is_some());
+        assert!(worker.shortcut_outcome.is_some());
+        assert!(worker.saved_outcome.is_none());
 
         worker.disconnect("fixture attachment closed");
         assert!(preparation
-            .send(SavedCommandOutcome::Complete(json!({
-                "conversation_id": SHARED_CONVERSATION
-            })))
+            .send(Err(saved_programs::ProgramError::Unavailable))
             .is_err());
+        assert!(worker.shortcut_outcome.is_none());
+    }
+
+    #[test]
+    fn expired_shortcut_preparation_closes_its_receiver_before_a_late_result() {
+        let mut worker = shared_settings_fixture(None);
+        let (late, result) = mpsc::sync_channel(1);
+        worker.shortcut_outcome = Some(PendingShortcut {
+            call: device_capabilities::SavedProgramCall {
+                id: "test-shortcut".into(),
+                arguments: serde_json::Map::new(),
+                reply: json!({"conversation_id": SHARED_CONVERSATION}),
+            },
+            result,
+            deadline: Instant::now(),
+        });
+        worker.poll_saved_shortcut();
+        assert!(worker.shortcut_outcome.is_none());
         assert!(worker.saved_outcome.is_none());
+        assert!(late
+            .send(Err(saved_programs::ProgramError::Unavailable))
+            .is_err());
     }
 
     #[test]
