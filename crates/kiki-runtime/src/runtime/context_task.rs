@@ -1,7 +1,7 @@
 //! Consume admitted #493 observations under the same WorldModel publication lock.
 
 use kiki_api::world_model::WorldModel;
-use kiki_core::mission_context::LifecycleReason;
+use kiki_core::mission_context::{LifecycleReason, LifecycleStatus};
 use kiki_dcs::producer::{CapturePayload, OwnerChange, OwnerPhase, ProducerEvent};
 
 /// Returns publication change and any radio accepted by the mission reducer.
@@ -91,12 +91,15 @@ pub(super) fn apply_producer_event(
             }
         }
         ProducerEvent::Lost => {
-            model.mark_radio_incomplete();
-            withdraw = model.context.unknown(LifecycleReason::SourceLost);
+            published = model.mark_radio_incomplete();
+            // The export owner closes the stream after a confirmed end.
+            // A bare disconnect only invalidates an unconfirmed mission state.
+            if model.context.lifecycle.status != LifecycleStatus::Ended {
+                withdraw = model.context.unknown(LifecycleReason::SourceLost);
+            }
         }
         ProducerEvent::Capture { envelope, payload } => {
-            let current_mission = model.context.lifecycle.status
-                == kiki_core::mission_context::LifecycleStatus::Active
+            let current_mission = model.context.lifecycle.status == LifecycleStatus::Active
                 && envelope.epoch.is_some()
                 && envelope.epoch == model.context.lifecycle.producer_epoch;
             match payload {
@@ -225,6 +228,49 @@ mod tests {
         Registration,
     };
     use serde_json::json;
+
+    #[test]
+    fn confirmed_end_survives_the_loss_of_its_producer_stream() {
+        let mut model = WorldModel::default();
+        let observe = |model: &mut WorldModel, event| {
+            let revision = model
+                .context
+                .dispatch_fence
+                .lock()
+                .unwrap()
+                .withdraw_for_observation();
+            apply_producer_event(
+                model,
+                ProducerEvent::Observed {
+                    revision,
+                    event: Box::new(event),
+                },
+            );
+        };
+        let handshake = OwnerHandshake::new();
+        observe(
+            &mut model,
+            ProducerEvent::Connected(welcome(&handshake, "E1", "pilot")),
+        );
+        let end = serde_json::from_value(json!({
+            "protocol":1,"producer_id":"kiki_export","epoch":"E1","stream_id":"E1:export",
+            "sequence":1,"player_epoch":"pilot","frame_id":null,"kind":"lifecycle",
+            "registration_id":"export-registration","payload":{"phase":"ended","lifecycle_sequence":2}
+        })).unwrap();
+        observe(&mut model, ProducerEvent::Lifecycle(end));
+        observe(&mut model, ProducerEvent::Lost);
+        assert_eq!(model.context.lifecycle.status, LifecycleStatus::Ended);
+        assert!(model.context.observation_is_current());
+        assert!(!model.context.player_available());
+
+        observe(
+            &mut model,
+            ProducerEvent::Connected(welcome(&handshake, "E2", "pilot")),
+        );
+        observe(&mut model, ProducerEvent::Lost);
+        assert_eq!(model.context.lifecycle.status, LifecycleStatus::Unknown);
+        assert_eq!(model.context.lifecycle.reason, LifecycleReason::SourceLost);
+    }
 
     fn welcome(handshake: &OwnerHandshake, epoch: &str, player: &str) -> PeerWelcome {
         let registration = Registration {

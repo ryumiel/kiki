@@ -748,7 +748,10 @@
         }
       },
       "then": {
-        "properties": { "previous_publication_id": true },
+        "properties": {
+          "previous_publication_id": true,
+          "capabilities": { "type": "array", "maxItems": 0 }
+        },
         "required": ["previous_publication_id"]
       },
       "additionalProperties": false

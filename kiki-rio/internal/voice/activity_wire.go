@@ -102,7 +102,7 @@ func validCoreRelayPublication(m object) bool {
 		return fields(state, "status", "")
 	}
 	if state["status"] == "unavailable" {
-		return fields(state, "status", "") && relayPublicationID(m["previous_publication_id"]) != 0
+		return len(items) == 0 && fields(state, "status", "") && relayPublicationID(m["previous_publication_id"]) != 0
 	}
 	binding, ok := state["binding"].(object)
 	return state["status"] == "current" && fields(state, "status binding", "") && ok &&

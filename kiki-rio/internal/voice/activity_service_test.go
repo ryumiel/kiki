@@ -306,6 +306,15 @@ func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 	if reply := app.read("activity_reply"); reply["activity_revision"] != "1" || reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
+	core.send(object{"type": coreRelayPublish, "request_id": 19, "core_instance_id": "core-one",
+		"previous_publication_id": publication["publication_id"], "mission_state": object{"status": "unavailable"},
+		"capabilities": []object{{"id": "query_flight_state", "readOnly": true, "tool": object{
+			"type": "function", "name": "query_flight_state", "description": "Fixture state",
+			"parameters": object{"type": "object", "properties": object{}, "required": []string{}, "additionalProperties": false}}}}})
+	if reply := core.read("core_relay_publish_reply"); reply["request_id"] != float64(19) || reply["result"] != "invalid" {
+		t.Fatal(reply)
+	}
+
 	for i, step := range []struct{ mission, availability string }{
 		{"unavailable", "offline"}, {"no_mission", "ready_no_mission"},
 	} {
