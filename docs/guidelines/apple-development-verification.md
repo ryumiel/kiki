@@ -48,8 +48,9 @@ CGO_ENABLED=1 GOFLAGS=-tags=rio_control_verification go test -tags= -count=1 -v 
 The first command builds the sidecar and runs two deterministic loopback
 instances under the same login. It checks invalid directories, the startup and
 lease locks, and `start`, `status`, and `stop` across separate processes. It
-stops its own instances and removes its run directories. If a stop fails, the
-test reports the fixture path for recovery. The second command checks the
+stops its own instances and removes its run directories after confirmed
+retirement. If the test cannot confirm retirement, it reports the retained
+fixture path for recovery. The second command checks the
 distribution build's `~/Library/KikiRio/control.sock` selection with a disposable
 account home. The macOS bundle clears Go build tags for its distribution sidecar.
 

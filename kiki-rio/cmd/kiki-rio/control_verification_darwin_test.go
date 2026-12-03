@@ -21,6 +21,21 @@ import (
 
 const verifyControlEnv = "KIKI_RIO_VERIFY_CONTROL_DIR"
 
+type verificationFixture struct {
+	dir          string
+	mayBeRunning bool
+}
+
+func (f *verificationFixture) cleanup(stop func(string) error) error {
+	if f.mayBeRunning {
+		// A detached child can still publish its socket after its launcher fails.
+		if err := stop(f.dir); err != nil {
+			return fmt.Errorf("retained fixture in %s after unconfirmed retirement: %w", f.dir, err)
+		}
+	}
+	return os.RemoveAll(f.dir)
+}
+
 func TestDarwinVerificationControl(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "kiki-rio")
 	build := exec.CommandContext(t.Context(), "go", "build", "-tags=rio_control_verification", "-o", binary, ".")
@@ -44,34 +59,35 @@ func TestDarwinVerificationControl(t *testing.T) {
 		}
 		return status, json.Unmarshal(out, &status)
 	}
+	stopFixture := func(dir string) error {
+		out, err := run(dir, "y\n", "stop")
+		if err != nil {
+			return fmt.Errorf("stop: %w: %s", err, out)
+		}
+		if !bytes.HasSuffix(out, []byte("Rio stopped.\n")) {
+			return fmt.Errorf("stop did not confirm retirement: %s", out)
+		}
+		return nil
+	}
 
-	newDirectory := func(t *testing.T, pattern string) string {
+	newFixture := func(t *testing.T, pattern string) *verificationFixture {
 		t.Helper()
 		dir, err := os.MkdirTemp("/private/tmp", pattern)
 		if err != nil {
 			t.Fatal(err)
 		}
+		fixture := &verificationFixture{dir: dir}
 		t.Cleanup(func() {
-			socket := filepath.Join(dir, "control.sock")
-			if _, err := os.Lstat(socket); err == nil {
-				if out, err := run(dir, "y\n", "stop"); err != nil {
-					t.Errorf("stop fixture in %s: %v: %s", dir, err, out)
-					return
-				}
-			} else if !os.IsNotExist(err) {
-				t.Errorf("inspect fixture socket in %s: %v", dir, err)
-				return
-			}
-			if err := os.RemoveAll(dir); err != nil {
+			if err := fixture.cleanup(stopFixture); err != nil {
 				t.Error(err)
 			}
 		})
-		return dir
+		return fixture
 	}
 
 	t.Run("rejects invalid directory before management", func(t *testing.T) {
-		dir := newDirectory(t, "kiki-rio.")
-		long := newDirectory(t, "kiki-rio."+strings.Repeat("x", 90))
+		dir := newFixture(t, "kiki-rio.").dir
+		long := newFixture(t, "kiki-rio."+strings.Repeat("x", 90)).dir
 		if err := os.Chmod(dir, 0755); err != nil {
 			t.Fatal(err)
 		}
@@ -122,10 +138,26 @@ func TestDarwinVerificationControl(t *testing.T) {
 		}
 	})
 
+	t.Run("retains a directory until retirement is confirmed", func(t *testing.T) {
+		fixture := newFixture(t, "kiki-rio.")
+		// Model a launcher that returned before the child published its socket.
+		fixture.mayBeRunning = true
+		err := fixture.cleanup(stopFixture)
+		fixture.mayBeRunning = false // this test did not launch a child
+		if err == nil {
+			t.Fatal("cleanup accepted an absent socket as proof of retirement")
+		}
+		if _, err := os.Lstat(fixture.dir); err != nil {
+			t.Fatalf("cleanup removed the directory before retirement: %v", err)
+		}
+	})
+
 	t.Run("starts and stops two independent managed sidecars", func(t *testing.T) {
-		a, b := newDirectory(t, "kiki-rio."), newDirectory(t, "kiki-rio.")
-		start := func(dir string) lifecycle.Status {
+		a, b := newFixture(t, "kiki-rio."), newFixture(t, "kiki-rio.")
+		start := func(fixture *verificationFixture) lifecycle.Status {
 			t.Helper()
+			fixture.mayBeRunning = true
+			dir := fixture.dir
 			out, err := run(dir, "", "start", "-provider", "deterministic", "-listen", "127.0.0.1:0")
 			if err != nil {
 				t.Fatalf("start: %v: %s", err, out)
@@ -150,12 +182,13 @@ func TestDarwinVerificationControl(t *testing.T) {
 			}
 			return status
 		}
-		stop := func(dir string) {
+		stop := func(fixture *verificationFixture) {
 			t.Helper()
-			out, err := run(dir, "y\n", "stop")
-			if err != nil || !bytes.HasSuffix(out, []byte("Rio stopped.\n")) {
-				t.Fatalf("stop: %v: %s", err, out)
+			dir := fixture.dir
+			if err := stopFixture(dir); err != nil {
+				t.Fatal(err)
 			}
+			fixture.mayBeRunning = false
 			if _, err := os.Lstat(filepath.Join(dir, "control.sock")); !os.IsNotExist(err) {
 				t.Fatalf("stopped instance retains its socket: %v", err)
 			}
@@ -175,10 +208,10 @@ func TestDarwinVerificationControl(t *testing.T) {
 			t.Fatalf("expected distinct loopback instances: %+v, %+v", first, second)
 		}
 		stop(a)
-		assertStillReady(b, second)
+		assertStillReady(b.dir, second)
 		restarted := start(a)
 		stop(b)
-		assertStillReady(a, restarted)
+		assertStillReady(a.dir, restarted)
 		stop(a)
 	})
 }
