@@ -2,6 +2,8 @@
 
 Complete setup guide for running Kiki - Naval Aviation Voice Companion.
 
+For macOS and iPhone debugging, use the [Apple development verification guide](guidelines/apple-development-verification.md) to choose a fixture, exercise a signed device, and interpret the result.
+
 ## Offline macOS preparation
 
 For device-free development, start with [Rio's two-process simulation](../rio/README.md#offline-macos-two-process-simulation).
