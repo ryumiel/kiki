@@ -52,7 +52,9 @@ function buildRioSidecar(stage) {
       throw new Error(`Unsupported macOS Rio sidecar target: ${triple}`);
     }
     const binary = `${sidecar}-${triple}`;
-    execFileSync("go", ["build", "-o", binary, "./cmd/kiki-rio"], {
+    // A distribution sidecar uses the account endpoint even if the local
+    // environment enables verification build tags through GOFLAGS.
+    execFileSync("go", ["build", "-tags=", "-o", binary, "./cmd/kiki-rio"], {
       cwd: join(repository, "kiki-rio"),
       env: {
         ...env,

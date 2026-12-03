@@ -17,7 +17,7 @@ For broader device-free checks use `npm run validate:macos-preparation`. For def
 
 Use a dedicated checkout. Record the requested remote ref, compare its fetched SHA with `git rev-parse HEAD`, and record `git rev-parse 'HEAD^{tree}'`, the tested base, and `git status --short`. Identify each independently built peer, app and test runner. For a signed app, preserve the archive or IPA digest and its build-to-commit record. If only installed metadata is available, report the bundle ID, version and build and mark its source SHA unknown.
 
-Record the OS, architecture and applicable Rust, Go, Node and Xcode versions. Before starting a fixture, identify the existing listeners and processes. Use an unused port, disposable data roots and a short test home. The full macOS activation socket path must fit in 103 UTF-8 bytes. A disposable `HOME` redirects some files. The login Keychain and Rio management socket belong to the effective OS account. Check the socket owner, inode and listener before and after a run. Use an unlocked test login or explicitly scoped test entries, and preserve the shared device identity. For a shared phone, agree on the device window and which app, registrations and permissions may change.
+Record the OS, architecture and applicable Rust, Go, Node and Xcode versions. Before starting a fixture, identify the existing listeners and processes. Use an unused port, disposable data roots and a short test home. The full macOS activation socket path must fit in 103 UTF-8 bytes. A disposable `HOME` redirects some files. The login Keychain and distribution Rio management socket belong to the effective OS account. Check the socket owner, inode and listener before and after a run. Use an unlocked test login or explicitly scoped test entries, and preserve the shared device identity. For a shared phone, agree on the device window and which app, registrations and permissions may change.
 
 If a configuration storage test reports `UnsafePath`, record which temporary root the test used. Retry the same test with `TMPDIR` set to a fresh private directory under the test user's home, then rerun the aggregate with that setting. Keep the original error and the retry result. Remove the temporary root after its consumers exit.
 
@@ -34,6 +34,40 @@ Exercise invitation replacement, reuse after one successful redemption, and expi
 **Protected Integration.** Launch the candidate Integration with `--protected-rio tls+v3://<numeric-address>:<port>` using its paired test profile. Match authentication, v3 hello and media readiness to one TLS connection. Disconnect the fixture peer, then look for all three on the new connection. When testing LAN controls, first observe refusal with LAN disabled. Enable the private test endpoint, pair from the other device, disable LAN during the connection, then re-enable it and retry with the saved credential. If credentials were seeded by a fixture, record enrollment through the Settings UI as untested. After revocation, check the next authentication result and observe whether further attempts cease during a stated interval. [Protected LAN controls](../ipc/rio-local-lifecycle.md#manage-protected-lan-access)
 
 **Operation recovery.** Record which process owns Rio. App-owned recovery can reuse its child PID and Quit should retire it. Check an independently launched Rio by reconnecting after app exit. For a delayed Start with a deterministic fixture, record when the server answers and when the client stops waiting. After End during setup or delayed media, try a fresh Start on the same connection and check for late audio from the previous operation. Use the candidate's deadlines and identify any injected delay or synthetic PCM in the report.
+
+### Isolated managed Rio sidecar on macOS
+
+From `kiki-rio/`, run the managed sidecar check and the distribution endpoint
+check with the Apple SDK:
+
+```sh
+CGO_ENABLED=1 go test -tags=rio_control_verification -count=1 -v ./cmd/kiki-rio -run '^TestDarwinVerificationControl$'
+CGO_ENABLED=1 GOFLAGS=-tags=rio_control_verification go test -tags= -count=1 -v ./internal/lifecycle -run '^TestDarwinDistributionControlEndpoint$'
+```
+
+The first command builds the sidecar and runs two deterministic loopback
+instances under the same login. It checks invalid directories, the startup and
+lease locks, and `start`, `status`, and `stop` across separate processes. It
+stops its own instances and removes its run directories. If a stop fails, the
+test reports the fixture path for recovery. The second command checks the
+distribution build's `~/Library/KikiRio/control.sock` selection with a disposable
+account home. The macOS bundle clears Go build tags for its distribution sidecar.
+
+To use the verification sidecar in another authorized fixture, build
+`./cmd/kiki-rio` with `CGO_ENABLED=1 go build -tags=rio_control_verification`
+and write the binary into the fixture's staging directory using `-o`. Create
+each control directory with `mktemp -d /private/tmp/kiki-rio.XXXXXX`. Set
+`KIKI_RIO_VERIFY_CONTROL_DIR` to that exact path for `start` and every
+management command. The child inherits the setting. Use `-provider
+deterministic -listen 127.0.0.1:0` for a loopback-only run. The private
+directory must already exist and the complete socket path must fit in 103
+bytes. Stop that instance, confirm its socket is gone, and remove the
+directory created for the run.
+
+Use `pair-code` with the same directory only in an approved protected fixture.
+The deterministic loopback check exercises process isolation without
+initializing protected pairing. Follow the protected pairing setup above
+for credential custody and cleanup.
 
 ### Offline voice and process controls
 
