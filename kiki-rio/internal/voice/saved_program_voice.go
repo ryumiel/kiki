@@ -455,18 +455,43 @@ func semanticSavedProgramInputEvidence(text string, proposal savedProgramProposa
 		return answer, false
 	}
 	properties := selection.definition["tool"].(object)["parameters"].(object)["properties"].(object)
+	answer, ok = savedProgramQuotedFieldEvidence(text, unquoted, properties, proposal.inputs)
+	if !ok {
+		return answer, false
+	}
+	unmarked := unquoted
 	if index := savedProgramMarker(unquoted, " with "); index >= 0 {
 		inputs := text[index+len(" with "):]
 		for key := range properties {
 			if _, named := cutProgramPrefix(inputs, spokenProgramName(key)+" "); named {
+				unmarked = unquoted[:index]
 				var unresolved savedProgramUnresolvedInput
 				if !matchSavedProgramInputs(inputs, proposal, selection, &unresolved, false) {
 					return answer, false
 				}
-				answer = unresolved
+				if unresolved.field != "" {
+					if answer.field != "" && answer.field != unresolved.field {
+						return answer, false
+					}
+					answer = unresolved
+				}
 				break
 			}
 		}
+	}
+	words := " " + savedProgramWords(unmarked) + " "
+	for key, property := range properties {
+		if property.(object)["type"] != "string" {
+			continue
+		}
+		_, value, named := strings.Cut(words, " "+savedProgramWords(key)+" ")
+		if !named || !savedProgramValueHasChoices(value) {
+			continue
+		}
+		if answer.field != "" && answer.field != key {
+			return answer, false
+		}
+		answer = savedProgramUnresolvedInput{field: key, condition: true}
 	}
 	for _, marker := range []string{" named ", " titled "} {
 		if index := savedProgramMarker(unquoted, marker); index >= 0 {
@@ -512,21 +537,69 @@ func semanticSavedProgramInputEvidence(text string, proposal savedProgramProposa
 			return answer, valid && ok && value == explicit
 		}
 	}
-	words := " " + savedProgramWords(unquoted) + " "
-	for key, property := range properties {
-		if property.(object)["type"] != "string" {
-			continue
+	return answer, true
+}
+
+// A typed field immediately before an explicit quote binds that value even
+// when the pilot puts the field first or PTT transcription adds punctuation.
+func savedProgramQuotedFieldEvidence(text, unquoted string, properties, inputs object) (savedProgramUnresolvedInput, bool) {
+	var answer savedProgramUnresolvedInput
+	for offset := 0; offset < len(text); {
+		index := strings.IndexByte(text[offset:], '"')
+		if index < 0 {
+			break
 		}
-		_, value, named := strings.Cut(words, " "+savedProgramWords(key)+" ")
-		if !named || !savedProgramValueHasChoices(value) {
-			continue
-		}
-		if answer.field != "" && answer.field != key {
+		start := offset + index
+		quoted, err := strconv.QuotedPrefix(text[start:])
+		if err != nil {
 			return answer, false
 		}
-		answer = savedProgramUnresolvedInput{field: key, condition: true}
+		offset = start + len(quoted)
+		field, unique := savedProgramQuotedField(unquoted[:start], properties)
+		if !unique {
+			return answer, false
+		}
+		if field == "" {
+			continue
+		}
+		if answer.field == field {
+			continue
+		}
+		suffix := strings.TrimSpace(unquoted[offset:])
+		next, _, _ := strings.Cut(savedProgramWords(suffix), " ")
+		if savedProgramValueMayBeCondition(suffix, true) || next == "or" {
+			if answer.field != "" && answer.field != field {
+				return answer, false
+			}
+			answer = savedProgramUnresolvedInput{field: field, condition: true}
+			continue
+		}
+		literal, valid, _ := savedProgramLiteralText(quoted)
+		proposed, supplied := inputs[field].(string)
+		if !valid || !supplied || proposed != literal {
+			return answer, false
+		}
 	}
 	return answer, true
+}
+
+func savedProgramQuotedField(prefix string, properties object) (string, bool) {
+	prefix = " " + savedProgramWords(prefix)
+	prefix = strings.TrimSuffix(prefix, " is")
+	var field string
+	width, unique := 0, true
+	for key, property := range properties {
+		label := savedProgramWords(key)
+		if property.(object)["type"] != "string" || label == "" || !strings.HasSuffix(prefix, " "+label) {
+			continue
+		}
+		if len(label) > width {
+			field, width, unique = key, len(label), true
+		} else if len(label) == width {
+			unique = false
+		}
+	}
+	return field, unique
 }
 
 func competingSavedProgramOperand(text, command string, choices []capabilitySelection) bool {
@@ -1000,7 +1073,7 @@ func (s *voiceService) proposeSavedProgram(g *generation, proposal *savedProgram
 	}
 	r.selection = selection
 	if r.semantic {
-		for _, alternative := range savedProgramDisjunctions(pilot.text, selection, choices) {
+		for _, alternative := range savedProgramExplicitActionChoices(pilot.text, selection, choices) {
 			id := alternative.definition["id"].(string)
 			if id != r.proposal.command && !slices.Contains(r.proposal.otherCommands, id) {
 				r.proposal.otherCommands = append(slices.Clone(r.proposal.otherCommands), id)
@@ -1141,7 +1214,7 @@ func (s *voiceService) clarifySavedProgramCommand(r *savedProgramRequest, before
 	candidates := []capabilitySelection{r.selection}
 	var explicit []capabilitySelection
 	if r.semantic {
-		explicit = savedProgramDisjunctions(r.requestText, r.selection, current)
+		explicit = savedProgramExplicitActionChoices(r.requestText, r.selection, current)
 	}
 	for _, choice := range current {
 		if competes(choice) || slices.ContainsFunc(explicit, func(other capabilitySelection) bool {
@@ -1781,7 +1854,9 @@ func savedProgramReplyDistinguishes(answer, request string, selection capability
 	if len(choices) < 2 {
 		return true
 	}
-	if len(savedProgramDisjunctions(answer, selection, choices)) != 0 {
+	affirmed := strings.Fields(savedProgramAffirmativeWords(answer))
+	if len(affirmed) == 0 || savedProgramExplicitNonChoice(answer, affirmed) ||
+		len(savedProgramExplicitActionChoices(answer, selection, choices)) != 0 {
 		return false
 	}
 	vocabularies := make([][]string, 0, len(choices))
@@ -1790,11 +1865,6 @@ func savedProgramReplyDistinguishes(answer, request string, selection capability
 		if !sameSavedProgramAction(selection, choice) {
 			vocabularies = append(vocabularies, savedProgramToolTerms(choice))
 		}
-	}
-	words := savedProgramAffirmativeWords(answer)
-	affirmed := strings.Fields(words)
-	if len(affirmed) == 0 || slices.Contains([]string{"either", "whichever", "whatever", "any"}, affirmed[0]) {
-		return false
 	}
 	var affirmative []string
 	for _, term := range affirmed {
@@ -1831,6 +1901,35 @@ func savedProgramReplyDistinguishes(answer, request string, selection capability
 	return slices.ContainsFunc(affirmed, func(term string) bool {
 		return savedProgramDescriptiveTerm(term) && !slices.Contains(prior, term)
 	})
+}
+
+// Check explicit uncertainty before separating positive descriptions from
+// contrast clauses. In "I am not sure", "I am" supplies no preference.
+func savedProgramExplicitNonChoice(text string, affirmative []string) bool {
+	unquoted, ok := savedProgramUnquotedText(text)
+	if !ok {
+		return true
+	}
+	words := savedProgramWords(unquoted)
+	first, _, _ := strings.Cut(words, " ")
+	if slices.Contains([]string{"any", "whichever", "whatever", "maybe", "undecided", "unsure"}, first) {
+		return true
+	}
+	if slices.Contains(affirmative, "either") || slices.Contains(affirmative, "neither") ||
+		affirmative[len(affirmative)-1] == "both" {
+		return true
+	}
+	words = " " + words + " "
+	for _, phrase := range []string{
+		"not sure", "not certain", "not decided", "still deciding", "no preference", "am undecided", "am unsure",
+		"m undecided", "m unsure", "do not know", "don t know", "cannot decide", "can t decide",
+		"you choose", "you decide", "up to you", "does not matter", "doesn t matter", "both options", "both of them", "both please",
+	} {
+		if strings.Contains(words, " "+phrase+" ") {
+			return true
+		}
+	}
+	return false
 }
 
 func savedProgramExcludedWords(answer string) []string {
@@ -1879,10 +1978,21 @@ func savedProgramToolTerms(choice capabilitySelection) []string {
 	return strings.Fields(savedProgramWords(tool["name"].(string) + " " + tool["description"].(string)))
 }
 
-// An explicit disjunction naming two meanings remains unresolved even if
-// the model provides only one otherwise valid nomination.
-func savedProgramDisjunctions(text string, selection capabilitySelection, choices []capabilitySelection) []capabilitySelection {
-	groups := strings.Split(savedProgramAffirmativeWords(text), " or ")
+// When the pilot names distinct actions as choices or explicitly asks for
+// both, one otherwise valid nomination cannot settle the request.
+func savedProgramExplicitActionChoices(text string, selection capabilitySelection, choices []capabilitySelection) []capabilitySelection {
+	affirmative := savedProgramAffirmativeWords(text)
+	groups := strings.Split(affirmative, " or ")
+	requireAction := false
+	if len(groups) < 2 {
+		_, both, found := strings.Cut(affirmative, " both ")
+		if found {
+			groups = strings.Split(both, " and ")
+		} else {
+			groups = strings.Split(affirmative, " and ")
+			requireAction = true
+		}
+	}
 	if len(groups) < 2 {
 		return nil
 	}
@@ -1900,11 +2010,12 @@ candidate:
 			})
 		}
 		for a, group := range groups {
-			if !mentions(group, selected, other) {
+			if !mentions(group, selected, other) || requireAction && !savedProgramClauseNamesAction(group, selection) {
 				continue
 			}
 			for b, alternative := range groups {
-				if a != b && mentions(alternative, other, selected) {
+				if a != b && mentions(alternative, other, selected) &&
+					(!requireAction || savedProgramClauseNamesAction(alternative, choice)) {
 					others = append(others, choice)
 					continue candidate
 				}
@@ -1912,6 +2023,20 @@ candidate:
 		}
 	}
 	return others
+}
+
+// Plain "and" can join values or describe one action. Treat it as a
+// competing action only when each clause also names its own tool action.
+func savedProgramClauseNamesAction(clause string, choice capabilitySelection) bool {
+	tool := choice.definition["tool"].(object)
+	words := strings.Fields(clause)
+	for _, label := range []string{tool["name"].(string), tool["description"].(string)} {
+		head, _, _ := strings.Cut(savedProgramWords(label), " ")
+		if head != "" && savedProgramDescriptiveTerm(head) && slices.Contains(words, head) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *savedProgramRequest) markSavedProgramSlotResolved(slot string) {

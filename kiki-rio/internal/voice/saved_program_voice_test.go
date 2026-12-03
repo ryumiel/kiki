@@ -350,6 +350,7 @@ func TestSavedProgramSemanticReplyMustDistinguishEveryOtherMeaning(t *testing.T)
 	}
 	if !savedProgramReplyDistinguishes("The entire project", "Export it", choices[0], choices) ||
 		!savedProgramReplyDistinguishes("Everything together", "Export it", choices[0], choices) ||
+		!savedProgramReplyDistinguishes("Export the entire project including sketches and hole coordinates", "Export it", choices[0], choices) ||
 		!savedProgramReplyDistinguishes("Hole coordinates, not the entire project", "Export it", choices[2], choices) {
 		t.Fatal("a clear positive description did not resolve the selected action")
 	}
@@ -369,7 +370,7 @@ func TestSavedProgramSemanticChoiceUsesToolMeaningAndFullDevice(t *testing.T) {
 		choice.definition["tool"].(object)["parameters"].(object)["required"] = []any{}
 	}
 	const unresolved = "Export the entire project or the hole coordinates"
-	if len(savedProgramDisjunctions(unresolved, whole, choices)) != 1 ||
+	if len(savedProgramExplicitActionChoices(unresolved, whole, choices)) != 1 ||
 		savedProgramReplyDistinguishes(unresolved, "Export it", whole, choices) ||
 		!savedProgramReplyDistinguishes("Everything together", "Export it", whole, choices) {
 		t.Fatal("shared routing ID obscured different advertised meanings")
@@ -395,20 +396,35 @@ func TestSavedProgramSemanticNamedAndWithValuesBothBind(t *testing.T) {
 	if semanticSavedProgramInputs(text, proposal, selection) {
 		t.Fatal("a matching destination hid an overwritten project name")
 	}
-	proposal.inputs = object{"project": "Test Flight or Training Flight"}
 	for _, trial := range []struct {
-		text string
-		held bool
+		text, value string
+		valid, held bool
 	}{
-		{"Export project Test Flight or Training Flight", true},
-		{`Export project "Test Flight or Training Flight"`, false},
-		{"Export project Test Flight", false},
+		{"Export project Test Flight or Training Flight", "Test Flight or Training Flight", true, true},
+		{`Export project "Test Flight or Training Flight"`, "Test Flight or Training Flight", true, false},
+		{"Export project Test Flight", "Test Flight", true, false},
+		{`Export project "Test Flight"`, "Training Flight", false, false},
+		{`Export project: "Test Flight"`, "Training Flight", false, false},
+		{`Project "Test Flight", export it`, "Training Flight", false, false},
+		{`Export project is "Test Flight"`, "Training Flight", false, false},
+		{`Project "Test Flight", export it`, "Test Flight", true, false},
+		{`Export project "Test Flight" destination named "Archive"`, "Training Flight", false, false},
 	} {
+		proposal.inputs = object{"project": trial.value, "destination": "Archive"}
 		in, ok := semanticSavedProgramInputEvidence(trial.text, proposal, selection)
-		if !ok || trial.held && in != (savedProgramUnresolvedInput{field: "project", condition: true}) ||
+		if ok != trial.valid || trial.held && in != (savedProgramUnresolvedInput{field: "project", condition: true}) ||
 			!trial.held && in.field != "" {
 			t.Fatalf("%q: input evidence %+v, valid %t", trial.text, in, ok)
 		}
+	}
+	proposal.inputs = object{"project": "Test Flight", "destination": "Archive if cleared"}
+	quoted := `Export project "Test Flight" with destination "Archive if cleared"`
+	if in, ok := semanticSavedProgramInputEvidence(quoted, proposal, selection); !ok || in.field != "" {
+		t.Fatalf("another field's quoted text qualified the project value: %+v, valid %t", in, ok)
+	}
+	if in, ok := semanticSavedProgramInputEvidence(`Export project "Test Flight" if cleared`, proposal, selection); !ok ||
+		in != (savedProgramUnresolvedInput{field: "project", condition: true}) {
+		t.Fatalf("actual condition after the quoted project was lost: %+v, valid %t", in, ok)
 	}
 }
 
@@ -485,7 +501,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 		"semantic_project_never", "semantic_project_always", "semantic_ambiguous_exports", "semantic_explicit_alternatives", "semantic_conditional_echo",
 		"semantic_overridden_project", "semantic_overridden_mixed_fields", "semantic_omitted_device", "semantic_named_device", "semantic_unavailable_device", "semantic_device_in_title",
 		"semantic_same_id_remote", "semantic_same_id_equivalent", "semantic_same_id_ambiguous", "semantic_same_id_disjunction", "semantic_equivalent_remotes", "semantic_shared_device_alias",
-		"semantic_republished", "semantic_input_choices", "semantic_quoted_choice", "semantic_possessive_device", "semantic_contrast",
+		"semantic_republished", "semantic_input_choices", "semantic_destination_choices", "semantic_quoted_choice", "semantic_quoted_override", "semantic_possessive_device", "semantic_contrast",
 		"semantic_ambiguous_value_followup",
 		"cross_provider_same_device", "cross_provider_same_device_after_command", "clarify_input_slot_required", "clarify_input_slot_then_missing",
 		"exact_homophone_never", "exact_homophone_always", "exact_homophone_after_republish", "clarify_input_compound_cancel", "clarify_input_cancel_command", "clarify_input_cancel_please", "clarify_input_cancel_punctuation", "clarify_input_multiword", "clarify_input_named_multiword", "clarify_input_large_catalog",
@@ -514,7 +530,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				policy = "inherit"
 			case "clarify_input_cancel_named_program", "clarify_input_cancel_named_literal", "ate_homophone_never", "clear_multiword_never", "model_uncertain_title", "clarify_input_spoken_hundred", "clarify_device_cancel_named", "direct_only_with_condition", "clarify_input_cancel_named_target", "direct_control_suffix", "direct_control_prefix":
 				policy = "never"
-			case "semantic_same_id_remote", "semantic_same_id_equivalent", "semantic_same_id_ambiguous", "semantic_same_id_disjunction", "semantic_equivalent_remotes", "semantic_shared_device_alias", "semantic_republished", "semantic_input_choices", "semantic_quoted_choice", "semantic_possessive_device", "semantic_contrast", "semantic_ambiguous_value_followup":
+			case "semantic_same_id_remote", "semantic_same_id_equivalent", "semantic_same_id_ambiguous", "semantic_same_id_disjunction", "semantic_equivalent_remotes", "semantic_shared_device_alias", "semantic_republished", "semantic_input_choices", "semantic_destination_choices", "semantic_quoted_choice", "semantic_quoted_override", "semantic_possessive_device", "semantic_contrast", "semantic_ambiguous_value_followup":
 				policy = "never"
 			case "semantic_project_never", "semantic_ambiguous_exports", "semantic_explicit_alternatives", "semantic_conditional_echo", "semantic_overridden_project", "semantic_overridden_mixed_fields", "semantic_omitted_device", "semantic_named_device", "semantic_unavailable_device", "semantic_device_in_title":
 				policy = "never"
@@ -574,10 +590,10 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				for _, target := range []peer{requester, executor, legacy} {
 					target.read("capability_availability")
 				}
-			case "semantic_project_never", "semantic_project_always", "semantic_ambiguous_exports", "semantic_explicit_alternatives", "semantic_conditional_echo", "semantic_overridden_project", "semantic_overridden_mixed_fields", "semantic_omitted_device", "semantic_named_device", "semantic_unavailable_device", "semantic_device_in_title", "semantic_republished", "semantic_input_choices", "semantic_quoted_choice", "semantic_possessive_device", "semantic_contrast", "semantic_ambiguous_value_followup":
+			case "semantic_project_never", "semantic_project_always", "semantic_ambiguous_exports", "semantic_explicit_alternatives", "semantic_conditional_echo", "semantic_overridden_project", "semantic_overridden_mixed_fields", "semantic_omitted_device", "semantic_named_device", "semantic_unavailable_device", "semantic_device_in_title", "semantic_republished", "semantic_input_choices", "semantic_destination_choices", "semantic_quoted_choice", "semantic_quoted_override", "semantic_possessive_device", "semantic_contrast", "semantic_ambiguous_value_followup":
 				proposedCommand, nominatedAlternative = "export_whole", "export_hole"
 				fields := object{"project": object{"type": "string"}}
-				if trial == "semantic_overridden_project" || trial == "semantic_overridden_mixed_fields" {
+				if trial == "semantic_overridden_project" || trial == "semantic_overridden_mixed_fields" || trial == "semantic_destination_choices" {
 					fields["destination"] = object{"type": "string"}
 				}
 				descriptor["id"], descriptor["tool"] = proposedCommand, dcsTool("export_project", "Export the entire project.", fields)
@@ -839,7 +855,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				if trial == "semantic_same_id_disjunction" {
 					speech = "Export the entire project or the hole coordinates"
 				}
-			case "semantic_project_never", "semantic_project_always", "semantic_ambiguous_exports", "semantic_explicit_alternatives", "semantic_conditional_echo", "semantic_overridden_project", "semantic_overridden_mixed_fields", "semantic_omitted_device", "semantic_named_device", "semantic_unavailable_device", "semantic_device_in_title", "semantic_republished", "semantic_input_choices", "semantic_quoted_choice", "semantic_possessive_device", "semantic_contrast", "semantic_ambiguous_value_followup":
+			case "semantic_project_never", "semantic_project_always", "semantic_ambiguous_exports", "semantic_explicit_alternatives", "semantic_conditional_echo", "semantic_overridden_project", "semantic_overridden_mixed_fields", "semantic_omitted_device", "semantic_named_device", "semantic_unavailable_device", "semantic_device_in_title", "semantic_republished", "semantic_input_choices", "semantic_destination_choices", "semantic_quoted_choice", "semantic_quoted_override", "semantic_possessive_device", "semantic_contrast", "semantic_ambiguous_value_followup":
 				proposedDevice = ""
 				proposedInputs = object{"project": "Search and Rescue"}
 				speech = "Export the entire project named Search and Rescue"
@@ -853,6 +869,14 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 						project = strconv.Quote(project)
 					}
 					speech = "Export project " + project
+				}
+				if trial == "semantic_destination_choices" {
+					speech = "Export project Test Flight with destination Deck or Hangar"
+					proposedInputs = object{"project": "Test Flight", "destination": "Deck"}
+				}
+				if trial == "semantic_quoted_override" {
+					speech = `Export project: "Test Flight"`
+					proposedInputs["project"] = "Training Flight"
 				}
 				if trial == "semantic_ambiguous_value_followup" {
 					speech, proposedInputs = "Export the entire project", object{}
@@ -1141,18 +1165,34 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 					target.send(object{"type": "heartbeat"})
 					expectSavedProgramFrame(t, target, "heartbeat", "")
 				}
-				const reply = "Everything together"
-				const item = "distinct-export-meaning"
-				answer(6, 2, item, reply, -0.01, false)
-				choice := f.wsCommand("response.create")["response"].(object)
-				f.provider(responseCreated("first-"+item, choice["metadata"].(object)["turn"].(string)))
-				args, err := json.Marshal(object{
-					"command": proposedCommand, "provider": competingRegistration["provider_id"], "inputs": object{}, "request": reply,
-				})
-				if err != nil {
-					t.Fatal(err)
+				nominate := func(request, utterance int, item, reply string) {
+					t.Helper()
+					answer(request, utterance, item, reply, -0.01, false)
+					choice := f.wsCommand("response.create")["response"].(object)
+					f.provider(responseCreated("first-"+item, choice["metadata"].(object)["turn"].(string)))
+					args, err := json.Marshal(object{
+						"command": proposedCommand, "provider": competingRegistration["provider_id"], "inputs": object{}, "request": reply,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					f.provider(dcsToolTerminal(item, savedProgramToolName, string(args)))
 				}
-				f.provider(dcsToolTerminal(item, savedProgramToolName, string(args)))
+				nonChoices := []string{
+					"I am not sure", "You choose", "Both", "Neither", "I want neither", "I want either", "I want both",
+					"Both the entire project and the hole coordinates",
+					"Export the entire project and separately export the hole coordinates",
+				}
+				for i, reply := range nonChoices {
+					item := fmt.Sprintf("no-choice-%d", i)
+					nominate(6+2*i, 2+i, item, reply)
+					readBack("question-after-"+item, readBackText)
+					for _, target := range []peer{requester, *competitor} {
+						target.send(object{"type": "heartbeat"})
+						expectSavedProgramFrame(t, target, "heartbeat", "")
+					}
+				}
+				nominate(6+2*len(nonChoices), 2+len(nonChoices), "distinct-export-meaning", "Everything together")
 				requester.send(object{"type": "heartbeat"})
 				expectSavedProgramFrame(t, requester, "heartbeat", "")
 				executor, registered = *competitor, competingRegistration
@@ -1188,6 +1228,16 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				executor.send(object{"type": "heartbeat"})
 				expectSavedProgramFrame(t, executor, "heartbeat", "")
 				answer(6, 2, "semantic-project-approval", "Confirm command", -0.01, false)
+			case "semantic_destination_choices":
+				readBackText = "What value should I use for destination? Give the value if the command can run now."
+				readBack("destination-only-question", readBackText)
+				executor.send(object{"type": "heartbeat"})
+				expectSavedProgramFrame(t, executor, "heartbeat", "")
+				answer(6, 2, "specific-destination", "Hangar", -0.01, false)
+				choice := f.wsCommand("response.create")["response"].(object)
+				f.provider(responseCreated("first-specific-destination", choice["metadata"].(object)["turn"].(string)))
+				f.provider(dcsToolTerminal("specific-destination", savedProgramToolName, `{"command":"export_whole","inputs":{"destination":"Hangar"}}`))
+				proposedInputs["destination"] = "Hangar"
 			case "semantic_input_choices", "semantic_ambiguous_value_followup":
 				readBackText = "What value should I use for project?"
 				request, utterance := 6, 2
@@ -1243,7 +1293,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				f.provider(responseCreated("first-semantic-export-choice", choice["metadata"].(object)["turn"].(string)))
 				f.provider(dcsToolTerminal("semantic-export-choice", savedProgramToolName, `{"command":"export_hole","inputs":{},"request":"The hole coordinates from the drawing"}`))
 				proposedCommand, proposedInputs = nominatedAlternative, object{}
-			case "semantic_conditional_echo", "semantic_overridden_project", "semantic_overridden_mixed_fields", "semantic_omitted_device", "semantic_unavailable_device", "semantic_device_in_title", "semantic_possessive_device":
+			case "semantic_conditional_echo", "semantic_overridden_project", "semantic_overridden_mixed_fields", "semantic_omitted_device", "semantic_unavailable_device", "semantic_device_in_title", "semantic_possessive_device", "semantic_quoted_override":
 				expectRejection("request_not_explicit")
 				return
 			case "ate_homophone_never", "eight_homophone_always", "model_homophone_always":
