@@ -79,7 +79,7 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 					if start {
 						args["op"] = "start"
 					}
-					result["result"] = s.applyActivitySelection(p, args, !start || activity != "flight_training")
+					result["result"] = s.applyActivity(p, args)
 				}
 			}
 		}

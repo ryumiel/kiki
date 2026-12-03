@@ -85,18 +85,14 @@ func (s *voiceService) handleActivityRequest(p *voiceAttachment, m object) error
 }
 
 func (s *voiceService) applyActivity(p *voiceAttachment, request object) string {
-	return s.applyActivitySelection(p, request, true)
-}
-
-func (s *voiceService) applyActivitySelection(p *voiceAttachment, request object, switchProvider bool) string {
 	before := s.activities.selection
 	result := s.changeActivity(p, request)
 	if s.activities.selection == before {
 		return result
 	}
 	s.activitySelectionChanged()
-	if switchProvider {
-		s.switchHostedTraining(before.kind)
+	if before.kind == activityFlightTraining && s.operationMode() == "training" {
+		s.retireHostedVoice()
 	}
 	if before.kind == activityDCS {
 		for peer := range s.peers {
@@ -138,20 +134,17 @@ func (s *voiceService) changeActivity(p *voiceAttachment, m object) string {
 	return activityStartStatus(selection.startDCS(target, p.capabilityEnrollment.device, candidates))
 }
 
-func (s *voiceService) switchHostedTraining(previous activityKind) {
+func (s *voiceService) retireHostedVoice() {
 	op := s.operation
 	if op == nil {
 		return
 	}
-	entering := s.activities.selection.kind == activityFlightTraining && s.operationMode() != "training"
-	leaving := previous == activityFlightTraining && s.activities.selection.kind != activityFlightTraining && s.operationMode() == "training"
-	if !entering && !leaving {
-		return
-	}
 	if p := s.current; p != nil {
+		p.rememberHostedInput()
 		if err := s.revoke(p, true); err != nil {
 			s.detach(p)
 		} else {
+			p.rememberEndedPlayback()
 			p.resetMedia()
 		}
 	}

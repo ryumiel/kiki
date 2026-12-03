@@ -54,31 +54,43 @@ func TestActivityHostedTrainingKeepsSelectionUntilEnd(t *testing.T) {
 	p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
 	p.reply(2)
 	p.read("status")
-	startVoice := func(id int, target string) {
+	startVoice := func(id int, target string) any {
 		t.Helper()
 		p.send(object{"type": "start", "request_id": id})
 		p.reply(id)
-		p.read("status")
+		status := p.read("status")
 		p.read("conversation_event")
 		if got := <-composers; got != target {
 			t.Fatalf("started %q composer, want %q", got, target)
 		}
+		return status["operation_id"]
 	}
 	selectTraining := func(id int, op, revision string) object {
 		p.send(object{"type": activityRequest, "request_id": id, "op": op, "conversation_id": conversation,
 			"activity_revision": revision, "activity": "flight_training"})
-		p.read("status")
-		p.read("conversation_event")
+		if op == "end" {
+			p.read("status")
+			p.read("conversation_event")
+		}
 		state := p.read("activity_state")
 		if reply := p.read("activity_reply"); reply["result"] != "ok" {
 			t.Fatal(reply)
 		}
 		return state
 	}
-	startVoice(3, "general")
+	general := startVoice(3, "general")
 	if state := selectTraining(4, "start", "0"); state["selection"].(object)["activity"] != "flight_training" {
 		t.Fatal(state)
 	}
+	p.send(object{"type": "media_ready", "request_id": 12, "ready": true})
+	p.reply(12)
+	if status := p.read("status"); status["operation_id"] != general {
+		t.Fatal(status)
+	}
+	p.send(object{"type": "end", "request_id": 13, "operation_id": general})
+	p.reply(13)
+	p.read("status")
+	p.read("conversation_event")
 	startVoice(5, "fallon")
 	p.send(object{"type": activityRequest, "request_id": 6, "op": "list", "conversation_id": conversation})
 	p.read("activity_reply")
@@ -97,7 +109,8 @@ func TestActivityHostedTrainingKeepsSelectionUntilEnd(t *testing.T) {
 }
 
 func TestHostedFallonSpokenTransition(t *testing.T) {
-	for _, scenario := range []string{"qualified playback", "observer end during setup", "restart during setup", "detach during setup", "setup failure", "playback failure"} {
+	for _, scenario := range []string{"qualified playback", "observer enable and end during playback", "observer end during capture",
+		"device playback failure", "observer end during setup", "restart during setup", "detach during setup", "setup failure", "playback failure"} {
 		t.Run(scenario, func(t *testing.T) { testHostedFallonTransition(t, scenario) })
 	}
 }
@@ -215,34 +228,52 @@ func testHostedFallonTransition(t *testing.T, scenario string) {
 			{"type": "function_call", "status": "completed", "id": "item-" + name, "call_id": "call-" + name, "name": name, "arguments": arguments},
 		}}})
 	}
-	tool(5, 1, "start_rio_activity", `{"activity":"flight_training"}`)
+	endActivity := func() {
+		observer.send(object{"type": activityRequest, "request_id": 10, "conversation_id": conversationID, "op": "end", "activity": "flight_training", "activity_revision": "1"})
+		if reply := hostedRead(observer, "activity_reply", nil); reply["result"] != "ok" {
+			t.Fatal(reply)
+		}
+	}
+	checkOwner := func(ready bool) object {
+		owner.send(object{"type": "media_ready", "request_id": 19, "ready": ready})
+		return hostedRead(owner, "reply", func(m object) bool { return m["request_id"] == float64(19) && m["result"] == "ok" })
+	}
+	observerEnable := scenario == "observer enable and end during playback"
+	if observerEnable {
+		observer.send(object{"type": activityRequest, "request_id": 12, "conversation_id": conversationID, "op": "start", "activity": "flight_training", "activity_revision": "0"})
+	} else {
+		tool(5, 1, "start_rio_activity", `{"activity":"flight_training"}`)
+	}
 	hostedRead(observer, "activity_state", func(m object) bool {
 		return m["activity_revision"] == "1" && m["selection"].(object)["activity"] == "flight_training"
 	})
-	item := f.wsCommand("conversation.item.create")["item"].(object)
-	if item["call_id"] != "call-start_rio_activity" {
-		t.Fatal(item)
-	}
 	select {
 	case <-requested:
 		t.Fatal("Enable started provider setup")
 	default:
 	}
-	follow := f.wsCommand("response.create")["response"].(object)
-	token := follow["metadata"].(object)["turn"].(string)
-	f.provider(object{"type": "response.created", "response": object{"id": "enable-reply", "metadata": object{"turn": token, "rio_tool_result": "true"}}})
-	for _, data := range []object{responsePCM("enable-reply", []byte{1, 2}), responsePartDone("enable-reply"), assistantTerminalText("enable-reply", "Enabled.")} {
-		f.provider(data)
+	if observerEnable {
+		if reply := hostedRead(observer, "activity_reply", nil); reply["result"] != "ok" {
+			t.Fatal(reply)
+		}
+	} else {
+		item := f.wsCommand("conversation.item.create")["item"].(object)
+		if item["call_id"] != "call-start_rio_activity" {
+			t.Fatal(item)
+		}
+		follow := f.wsCommand("response.create")["response"].(object)
+		token := follow["metadata"].(object)["turn"].(string)
+		f.provider(object{"type": "response.created", "response": object{"id": "enable-reply", "metadata": object{"turn": token, "rio_tool_result": "true"}}})
+		for _, data := range []object{responsePCM("enable-reply", []byte{1, 2}), responsePartDone("enable-reply"), assistantTerminalText("enable-reply", "Enabled.")} {
+			f.provider(data)
+		}
+		hostedPlayback(owner, general)
 	}
-	hostedPlayback(owner, general)
 	tool(7, 2, "start_fallon_drill", `{}`)
 	waitSignal(t, f.ctx, requested)
 	switch scenario {
 	case "observer end during setup":
-		observer.send(object{"type": activityRequest, "request_id": 10, "conversation_id": conversationID, "op": "end", "activity": "flight_training", "activity_revision": "1"})
-		if reply := hostedRead(observer, "activity_reply", nil); reply["result"] != "ok" {
-			t.Fatal(reply)
-		}
+		endActivity()
 		waitSignal(t, f.ctx, cancelled)
 		waitSignal(t, f.ctx, lateClosed)
 		return
@@ -292,13 +323,31 @@ func testHostedFallonTransition(t *testing.T, scenario string) {
 		}
 		return
 	}
-	token = brief["metadata"].(object)["turn"].(string)
+	token := brief["metadata"].(object)["turn"].(string)
 	for _, event := range []object{responseCreated("fallon-brief", token),
 		{"type": "response.output_item.added", "response_id": "fallon-brief", "item": object{"id": "assistant-fallon-brief", "type": "message", "role": "assistant"}},
 		responsePCM("fallon-brief", []byte{1, 2}), responsePartDone("fallon-brief"), assistantTerminalText("fallon-brief", "Fallon briefing.")} {
 		if err := writeJSONMessage(f.ctx, instructor, event); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if observerEnable || scenario == "device playback failure" {
+		output := hostedReadPlayback(owner, hosted)
+		if observerEnable {
+			endActivity()
+		} else if reply := checkOwner(false); reply["operation_id"] != nil {
+			t.Fatal(reply)
+		}
+		hostedCompletePlayback(owner, hosted, output)
+		if reply := checkOwner(true); reply["operation_id"] != nil {
+			t.Fatal(reply)
+		}
+		select {
+		case <-drained:
+			t.Fatal("retired playback qualified a briefing")
+		default:
+		}
+		return
 	}
 	hostedPlayback(owner, hosted)
 	select {
@@ -313,6 +362,14 @@ func testHostedFallonTransition(t *testing.T, scenario string) {
 	owner.send(object{"type": "utterance_start", "request_id": 9, "operation_id": hosted,
 		"utterance_id": 1, "interruption": object{"kind": "none"}})
 	hostedRead(owner, "reply", func(m object) bool { return m["request_id"] == float64(9) && m["result"] == "ok" })
+	if scenario == "observer end during capture" {
+		endActivity()
+		sendInputFrame(owner, hosted, 1, 0, pcm[:maxFrame*2])
+		if reply := checkOwner(true); reply["operation_id"] != nil {
+			t.Fatal(reply)
+		}
+		return
+	}
 	for offset := 0; offset < len(pcm); offset += maxFrame * 2 {
 		sendInputFrame(owner, hosted, 1, offset/2, pcm[offset:min(offset+maxFrame*2, len(pcm))])
 	}
@@ -357,14 +414,24 @@ func hostedRead(p peer, kind string, accept func(object) bool) object {
 
 func hostedPlayback(p peer, operationID any) {
 	p.t.Helper()
+	hostedCompletePlayback(p, operationID, hostedReadPlayback(p, operationID))
+	hostedRead(p, "status", func(m object) bool { return m["operation_id"] == operationID && m["output_active"] == false })
+}
+
+func hostedReadPlayback(p peer, operationID any) any {
+	p.t.Helper()
 	audio := hostedRead(p, "output_audio", nil)
 	done := hostedRead(p, "output_done", nil)
 	if audio["operation_id"] != operationID || audio["output_id"] != done["output_id"] {
 		p.t.Fatal(audio, done)
 	}
-	p.send(object{"type": "playback", "operation_id": operationID, "output_id": done["output_id"],
+	return done["output_id"]
+}
+
+func hostedCompletePlayback(p peer, operationID, outputID any) {
+	p.t.Helper()
+	p.send(object{"type": "playback", "operation_id": operationID, "output_id": outputID,
 		"played_samples": 1, "state": "complete"})
-	hostedRead(p, "status", func(m object) bool { return m["operation_id"] == operationID && m["output_active"] == false })
 }
 
 func readHostedProvider(t *testing.T, ctx context.Context, conn *websocket.Conn, kind string) object {

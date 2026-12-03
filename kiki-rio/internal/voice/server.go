@@ -215,6 +215,7 @@ type voiceAttachment struct {
 	coreRelay                *attachedCoreRelay
 	timedOutInstructor       *playbackReceipt
 	endedPlayback            *playbackReceipt
+	retiredHostedCapture     *retiredHostedCapture
 }
 
 type acceptedPeer struct{ net.Conn }
@@ -1036,7 +1037,7 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		}
 		return
 	}
-	if p.ignoresRestartedMedia(cmd) {
+	if p.ignoresRestartedMedia(cmd) || p.matchesRetiredHostedInput(cmd) {
 		return
 	}
 	observe := s.config.afterVoiceCommand
@@ -1045,6 +1046,19 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 			observe(cmd)
 		}
 		return
+	}
+	if op := s.operation; op != nil && op.briefing != nil && cmd.data["operation_id"] == op.state.id {
+		switch {
+		case cmd.kind == "playback" && cmd.data["state"] == "aborted" && p.output != 0 &&
+			cmd.num("output_id") == p.output && cmd.num("played_samples") <= p.outputSamples:
+			s.retireHostedVoice()
+			return
+		case cmd.kind == "utterance_start":
+			if err := p.reply(cmd, "busy", "media_active"); err != nil {
+				s.detach(p)
+			}
+			return
+		}
 	}
 	if (cmd.kind == "playback" || cmd.kind == "utterance_start") && s.roleTimedOut() {
 		reason := s.trainingTimeoutReason()
@@ -1559,6 +1573,13 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 }
 
 func (s *voiceService) revoke(p *voiceAttachment, ending bool) error {
+	if !ending && s.operation != nil && s.operation.briefing != nil {
+		s.retireHostedVoice()
+		if s.current != p {
+			return net.ErrClosed
+		}
+		return nil
+	}
 	if ending {
 		s.settleInputReply("not_ready", "operation_ended")
 		s.dropInterruption(p, "operation_ended")
@@ -3473,8 +3494,9 @@ func (s *voiceService) positiveDrain(p *voiceAttachment) {
 				return
 			}
 			d.trainingReservation = nil
-			if s.operation != nil && r.Action == trainingBrief {
-				s.operation.briefing = nil
+			if op := s.operation; op != nil && op.briefing != nil && r.Action == trainingBrief &&
+				op.briefing.turn == r.ID.Turn && op.briefing.current(s) {
+				op.briefing = nil
 			}
 		}
 		if s.operation != nil {

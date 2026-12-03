@@ -11,6 +11,23 @@ type hostedBriefingStart struct {
 	epoch                           *deliveryEpoch
 	conversation                    string
 	voiceRevision, activityRevision uint64
+	turn                            uint64
+}
+
+type retiredHostedCapture struct {
+	operation string
+	utterance int
+}
+
+func (p *voiceAttachment) rememberHostedInput() {
+	if p.session.id != "" && p.input != 0 {
+		p.retiredHostedCapture = &retiredHostedCapture{operation: p.session.id, utterance: p.input}
+	}
+}
+
+func (p *voiceAttachment) matchesRetiredHostedInput(c command) bool {
+	r := p.retiredHostedCapture
+	return r != nil && c.kind == "input_audio" && c.data["operation_id"] == r.operation && c.num("utterance_id") == r.utterance
 }
 
 func (b *hostedBriefingStart) current(s *voiceService) bool {
@@ -31,14 +48,14 @@ func (s *voiceService) requestHostedBriefing(g *generation) string {
 		return "stale"
 	}
 	conversationID, voiceRevision := s.shared.id, s.voiceRevision
-	result := s.applyActivitySelection(p, object{"op": "start", "activity": "flight_training"}, false)
+	result := s.applyActivity(p, object{"op": "start", "activity": "flight_training"})
 	if result != "ok" && result != "already_selected" {
 		return result
 	}
 	if _, attached := s.peers[p]; !attached || s.current != p {
 		return "unavailable"
 	}
-	s.switchHostedTraining(activityFlightTraining)
+	s.retireHostedVoice()
 	if s.current != p || !p.ready || s.operation != nil {
 		return "unavailable"
 	}
@@ -67,6 +84,7 @@ func (s *voiceService) beginHostedBriefing(op *voiceOperation) {
 	p := op.briefing.peer
 	s.nextToken++
 	g := s.reserveGeneration(s.nextToken, p)
+	op.briefing.turn = g.token
 	g.createDispatch = &providerDispatch{}
 	scene := provider.scene
 	id := trainingTurnID{Operation: op.state.id, Peer: fmt.Sprintf("%p", p), Epoch: p.epochID + 1, Turn: g.token}
