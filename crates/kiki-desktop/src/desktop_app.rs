@@ -27,6 +27,9 @@ mod integration_lifecycle;
 mod integration_protected_rio;
 #[cfg(windows)]
 mod integration_rio;
+#[cfg(any(windows, target_os = "macos"))]
+#[path = "local_rio_service/listener.rs"]
+mod local_rio_listener;
 #[cfg(windows)]
 mod local_rio_service;
 #[cfg(target_os = "macos")]

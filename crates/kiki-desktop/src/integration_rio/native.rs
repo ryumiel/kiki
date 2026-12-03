@@ -1,3 +1,4 @@
+use crate::local_rio_listener::LocalListener;
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -43,6 +44,10 @@ pub(crate) struct Connection {
 
 impl Connection {
     pub(crate) fn open() -> io::Result<Self> {
+        Self::observe()?.require()
+    }
+
+    pub(crate) fn observe() -> io::Result<LocalListener<Self>> {
         #[cfg(test)]
         assert!(
             !super::super::tests::native_integration_fixture(),
@@ -52,7 +57,7 @@ impl Connection {
         let name = format!(r"\\.\pipe\KikiRioLifecycle-{}", user.text()?);
         // Match Rio's narrow access: in particular, omit FILE_CREATE_PIPE_INSTANCE,
         // which is covered by generic write, and prohibit impersonation.
-        let file = OpenOptions::new()
+        let open = OpenOptions::new()
             .access_mode(
                 (READ_CONTROL
                     | SYNCHRONIZE
@@ -64,17 +69,21 @@ impl Connection {
             .share_mode(0)
             .custom_flags(FILE_FLAG_OVERLAPPED.0)
             .security_qos_flags(SECURITY_IDENTIFICATION.0)
-            .open(name)?;
+            .open(name);
+        let file = match LocalListener::observe(open)? {
+            LocalListener::Connected(file) => file,
+            LocalListener::Absent(error) => return Ok(LocalListener::Absent(error)),
+        };
         verify_pipe(&file, &user)?;
         let process = ObservedProcess::from_pipe(&file, &user)?;
         // SAFETY: unique overlapped handle ownership transfers to Tokio. Callers
         // run on the Tauri Tokio runtime before opening an endpoint.
         let pipe = unsafe { NamedPipeClient::from_raw_handle(file.into_raw_handle()) }
             .map_err(io::Error::other)?;
-        Ok(Self {
+        Ok(LocalListener::Connected(Self {
             stream: BufReader::new(pipe),
             process,
-        })
+        }))
     }
 }
 

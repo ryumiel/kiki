@@ -6,6 +6,7 @@ use crate::{
         native::{timed, Connection, IO_TIMEOUT},
         wire,
     },
+    local_rio_listener::LocalListener,
 };
 use kiki_runtime::supervisor::LocalRioPortConflict;
 use parking_lot::Mutex;
@@ -17,10 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::process::Command;
-use windows::Win32::{
-    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY},
-    System::Threading::CREATE_NO_WINDOW,
-};
+use windows::Win32::{Foundation::ERROR_PIPE_BUSY, System::Threading::CREATE_NO_WINDOW};
 
 const CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(60);
 const RETIREMENT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -47,8 +45,8 @@ pub(super) async fn ensure_running(
     port_conflict: impl FnOnce(SocketAddr) -> Option<LocalRioPortConflict>,
 ) -> Result<wire::Ready, StartError> {
     let protected = target.map(local_target).transpose()?;
-    match connect().await {
-        Ok(mut connection) => {
+    match connect().await? {
+        LocalListener::Connected(mut connection) => {
             if let (Some(ready), _) = timed(
                 IO_TIMEOUT,
                 wire::inspect_managed(&mut connection.stream, protected.is_some()),
@@ -61,8 +59,7 @@ pub(super) async fn ensure_running(
                 return Err(io::Error::other("Local Rio is not ready").into());
             }
         }
-        Err(error) if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) => {}
-        Err(error) => return Err(error.into()),
+        LocalListener::Absent(_) => {}
     }
     let mut command = start_command(&find_rio(&std::env::current_exe()?)?);
     if let Some((address, profile)) = protected {
@@ -95,7 +92,7 @@ fn recover_failed_start(
 }
 
 async fn inspect_ready(allow_protected: bool) -> io::Result<wire::Ready> {
-    let mut connection = connect().await?;
+    let mut connection = connect().await?.require()?;
     timed(
         IO_TIMEOUT,
         wire::inspect_managed(&mut connection.stream, allow_protected),
@@ -153,10 +150,10 @@ fn find_rio(executable: &Path) -> io::Result<PathBuf> {
         "Kiki Rio executable was not found. Build kiki-rio.exe in the project's kiki-rio folder or provide it beside Integration."))
 }
 
-async fn connect() -> io::Result<Connection> {
+async fn connect() -> io::Result<LocalListener<Connection>> {
     timed(IO_TIMEOUT, async {
         loop {
-            match Connection::open() {
+            match Connection::observe() {
                 Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
@@ -204,7 +201,7 @@ pub(super) struct StopPreview {
 }
 
 pub(super) async fn preview_stop(target: Option<&LaunchTarget>) -> io::Result<StopPreview> {
-    let mut connection = connect().await?;
+    let mut connection = connect().await?.require()?;
     let (ready, requested_at) =
         timed(IO_TIMEOUT, inspect_stop(&mut connection.stream, target)).await?;
     Ok(StopPreview {

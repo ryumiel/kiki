@@ -1,6 +1,8 @@
 //! Verify the managed control peer and the very TCP stream used for v3.
+use crate::local_rio_listener::LocalListener;
 use crate::managed_rio_wire::{self, Ready};
 use std::{
+    ffi::{c_char, CStr},
     io,
     net::SocketAddr,
     os::fd::{AsRawFd, FromRawFd},
@@ -13,35 +15,62 @@ use tokio::{
 
 #[link(name = "kiki_darwin_peer", kind = "static")]
 unsafe extern "C" {
-    fn kiki_rio_open_control(peer: *mut i32) -> i32;
+    fn kiki_rio_connect_control(identity: *mut u64, path: *mut c_char, capacity: usize) -> i32;
+    fn kiki_rio_verify_control(fd: i32, identity: *const u64, path: *const c_char, peer: *mut i32) -> i32;
     fn kiki_rio_verify_tcp_peer(tcp: i32, peer: i32) -> i32;
 }
 
 pub(crate) async fn connect_voice() -> io::Result<(TcpStream, String)> {
-    let (mut control, pid) = open_control().map_err(voice_control_open_error)?;
+    let (mut control, pid) = voice_control(observe_control()?)?;
     connect_observed(&mut control, pid).await
 }
 
-fn voice_control_open_error(error: io::Error) -> io::Error {
-    match error.kind() {
-        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => io::Error::new(
+fn voice_control<T>(listener: LocalListener<T>) -> io::Result<T> {
+    match listener {
+        LocalListener::Connected(control) => Ok(control),
+        LocalListener::Absent(error) => Err(io::Error::new(
             error.kind(),
             "No managed Rio is listening. Choose Run General Rio or connect to a configured Rio Host.",
-        ),
-        _ => error,
+        )),
     }
 }
 
-pub(crate) fn open_control() -> io::Result<(BufReader<UnixStream>, i32)> {
-    let mut pid = 0;
-    // SAFETY: the pointer is writable and a nonnegative result is an owned FD.
-    let fd = unsafe { kiki_rio_open_control(&mut pid) };
+type Control = (BufReader<UnixStream>, i32);
+
+pub(crate) fn open_control() -> io::Result<Control> {
+    observe_control()?.require()
+}
+
+fn observe_control() -> io::Result<LocalListener<Control>> {
+    let mut identity = [0; 2];
+    let mut path = [0; 104]; // Darwin sockaddr_un.sun_path
+    // SAFETY: both outputs are writable at the supplied sizes. A successful
+    // call returns an owned FD and copies its NUL-terminated original path.
+    let fd = unsafe { kiki_rio_connect_control(identity.as_mut_ptr(), path.as_mut_ptr(), path.len()) };
     if fd < 0 {
-        return Err(io::Error::from_raw_os_error(-fd));
+        return LocalListener::observe(Err(io::Error::from_raw_os_error(-fd)));
     }
-    // SAFETY: the verified helper returned a unique, nonblocking Unix socket.
+    // SAFETY: the helper transferred a unique, nonblocking Unix socket.
     let stream = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
-    Ok((BufReader::new(UnixStream::from_std(stream)?), pid))
+    // SAFETY: a successful connect copied the path and its terminating NUL.
+    verify_control(stream, identity, unsafe { CStr::from_ptr(path.as_ptr()) })
+}
+
+fn verify_control(
+    stream: std::os::unix::net::UnixStream,
+    identity: [u64; 2],
+    path: &CStr,
+) -> io::Result<LocalListener<Control>> {
+    let mut pid = 0;
+    // SAFETY: the socket, identity and path remain live and pid is writable.
+    let error = unsafe { kiki_rio_verify_control(stream.as_raw_fd(), identity.as_ptr(), path.as_ptr(), &mut pid) };
+    if error != 0 {
+        return Err(io::Error::from_raw_os_error(error));
+    }
+    Ok(LocalListener::Connected((
+        BufReader::new(UnixStream::from_std(stream)?),
+        pid,
+    )))
 }
 
 async fn connect_observed(
@@ -97,21 +126,50 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn stale_control_socket_guides_both_local_targets() {
+    async fn missing_and_listenerless_sockets_guide_both_local_targets() {
         use crate::client_transport::{Endpoint, MANAGED_LABEL};
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let path = root.path().join("control.sock");
         let legacy = root.path().join("voice.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        drop(listener);
-        for requested in [MANAGED_LABEL, legacy.to_str().unwrap()] {
-            let target = Endpoint::select_frontend_local(&legacy, requested).unwrap();
-            assert_eq!(target.label(), MANAGED_LABEL);
-            let error = UnixStream::connect(&path).await.unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
-            assert!(voice_control_open_error(error).to_string().contains("Run General Rio"));
+        for kind in [io::ErrorKind::NotFound, io::ErrorKind::ConnectionRefused] {
+            if kind == io::ErrorKind::ConnectionRefused {
+                drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+            }
+            for requested in [MANAGED_LABEL, legacy.to_str().unwrap()] {
+                let target = Endpoint::select_frontend_local(&legacy, requested).unwrap();
+                assert_eq!(target.label(), MANAGED_LABEL);
+                let observation = LocalListener::observe(UnixStream::connect(&path).await).unwrap();
+                let error = voice_control(observation).unwrap_err();
+                assert_eq!(error.kind(), kind);
+                assert!(error.to_string().contains("Run General Rio"));
+            }
         }
         assert!(path.exists());
+    }
+
+    #[test]
+    fn connected_socket_path_recheck_preserves_enoent() {
+        use std::os::unix::{
+            fs::{MetadataExt, PermissionsExt},
+            net::{UnixListener, UnixStream},
+        };
+
+        // Native path inspection requires private, same-account ancestry.
+        let root = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = root.path().join("control.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let metadata = path.metadata().unwrap();
+        let stream = UnixStream::connect(&path).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        let result = verify_control(stream, [metadata.dev() as u64, metadata.ino()], &path)
+            .and_then(voice_control);
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(error.raw_os_error(), Some(2)); // Darwin ENOENT
     }
 
     #[tokio::test]
