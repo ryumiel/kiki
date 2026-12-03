@@ -52,7 +52,14 @@ func userSID(process syscall.Handle) (string, error) {
 	return user.User.Sid.String()
 }
 
+const verificationNamespaceEnv = "KIKI_RIO_TEST_MANAGEMENT_NAMESPACE"
+
 func newNative() (native, error) {
+	namespace, present := os.LookupEnv(verificationNamespaceEnv)
+	suffix, err := managementSuffix(namespace, present, verificationBuild)
+	if err != nil {
+		return native{}, err
+	}
 	process, err := syscall.GetCurrentProcess()
 	if err != nil {
 		return native{}, err
@@ -61,7 +68,31 @@ func newNative() (native, error) {
 	if err != nil {
 		return native{}, err
 	}
-	return native{name: "KikiRioLifecycle-" + sid, sid: sid}, nil
+	n := native{name: managementNamePrefix + sid + suffix, sid: sid}
+	if verificationBuild {
+		n.verificationLaunch = &verificationLaunch{}
+	}
+	return n, nil
+}
+
+// The verification build has no route to the account-default namespace.
+func managementSuffix(namespace string, present, verification bool) (string, error) {
+	if !verification {
+		if present {
+			return "", errors.New("Rio management namespace requires a verification build")
+		}
+		return "", nil
+	}
+	const invalid = "Rio verification management namespace must be 32 lowercase hexadecimal characters"
+	if !present || len(namespace) != 32 {
+		return "", errors.New(invalid)
+	}
+	for i := range len(namespace) {
+		if c := namespace[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return "", errors.New(invalid)
+		}
+	}
+	return "-verify-" + namespace, nil
 }
 
 func (n native) pipeName() string { return `\\.\pipe\` + n.name }
@@ -417,7 +448,15 @@ func (n native) spawn(executable string, args []string) (<-chan error, error) {
 		return nil, fmt.Errorf("cannot launch Rio independently of the client: %w", err)
 	}
 	done := make(chan error, 1)
+	var exited chan struct{}
+	if launch := n.verificationLaunch; launch != nil {
+		exited = make(chan struct{})
+		*launch = verificationLaunch{process: cmd.Process, exited: exited}
+	}
 	go func() {
+		if exited != nil {
+			defer close(exited)
+		}
 		err := cmd.Wait()
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
