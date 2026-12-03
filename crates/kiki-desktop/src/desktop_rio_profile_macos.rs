@@ -1,4 +1,9 @@
-use super::{PairingError, MAX_PROFILE};
+#[cfg(not(test))]
+use super::PairingError;
+#[cfg(not(test))]
+use super::MAX_PROFILE;
+#[cfg(not(test))]
+use std::path::PathBuf;
 use std::{
     ffi::{c_char, c_int, CStr, CString},
     fs::{File, Metadata},
@@ -7,22 +12,31 @@ use std::{
         fd::FromRawFd,
         unix::{ffi::OsStrExt, fs::MetadataExt},
     },
-    path::{Path, PathBuf},
+    path::Path,
 };
+#[cfg(not(test))]
 use zeroize::Zeroizing;
 
-// Link both dependencies of the C adapter from the desktop test harness too.
+#[cfg(test)]
+#[path = "desktop_rio_profile_macos_fixture.rs"]
+pub(super) mod fixture;
+#[cfg(test)]
+pub(super) use fixture::{device_directory, load, save};
+
+// The C adapter also supplies Darwin filesystem operations for the test harness.
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {}
 
 #[link(name = "Security", kind = "framework")]
 extern "C" {
+    #[cfg(not(test))]
     fn kiki_desktop_pairing_read(
         service: *const c_char,
         account: *const u8,
         out: *mut u8,
         cap: usize,
     ) -> isize;
+    #[cfg(not(test))]
     fn kiki_desktop_pairing_write(
         service: *const c_char,
         account: *const u8,
@@ -32,6 +46,7 @@ extern "C" {
     ) -> bool;
 }
 
+#[cfg(not(test))]
 pub(super) fn load(
     _: &Path,
     namespace: &str,
@@ -58,6 +73,7 @@ pub(super) fn load(
     }
 }
 
+#[cfg(not(test))]
 pub(super) fn save(
     _: &Path,
     namespace: &str,
@@ -85,12 +101,14 @@ pub(super) fn save(
 extern "C" {
     fn gethostname(name: *mut c_char, size: usize) -> c_int;
     fn geteuid() -> u32;
+    #[cfg(not(test))]
     fn kiki_desktop_device_directory(path: *mut c_char, cap: usize) -> bool;
     fn kiki_desktop_open_device_id(path: *const c_char) -> c_int;
     fn kiki_desktop_publish_device_id(from: *const c_char, to: *const c_char) -> c_int;
     fn kiki_desktop_sync_device_directory(path: *const c_char) -> c_int;
 }
 
+#[cfg(not(test))]
 pub(super) fn device_directory() -> Result<PathBuf, PairingError> {
     let mut path = [0u8; 4096];
     // SAFETY: the adapter writes a bounded, NUL-terminated path into path.

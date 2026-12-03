@@ -31,6 +31,63 @@ For a packaged launch failure, build with `npm --prefix desktop run bundle:macos
 
 Exercise invitation replacement, reuse after one successful redemption, and expiry separately. Verify each rejected invitation leaves existing registrations intact. If the GUI reports a storage error before Rio lists a new installation, trace the first failing boundary in the actual app: profile path resolution, installation-marker creation and sync, or Keychain access. Capture the error status without recording credential values. If a host moved, retry the saved pin against its new address. For an identity-change control, use a different test host at the old address and observe rejection. For a CLI-only reproduction, run `go test -count=1 -v ./cmd/kiki-rio -run '^TestProtectedPairingThroughCLI$'` from `kiki-rio/` in a test login session with the managed service slot free.
 
+### Isolated pairing credentials on macOS
+
+Use the verification harness to exercise protected registration and saved
+reconnect without a login Keychain session. The harness creates two
+owner-only directories under `/private/tmp` and uses synthetic credentials.
+Fresh client processes enroll and reconnect through Go and the Desktop
+Frontend and Integration profiles. Selective revocation checks role and
+installation separation. Both runs use the same fixture selectors, and
+cleanup of the first run leaves the second usable. The harness checks bad
+store paths and inspects the test binaries for login Keychain imports.
+
+From the repository root, build the Desktop test executable after preparing
+the native assets. [macOS native build setup](../getting-started.md#macos-native-tests)
+
+```sh
+desktop_test=$(
+  cargo test --locked -p kiki-desktop --bin kiki-desktop --no-default-features \
+    --no-run --message-format=json |
+    jq -er 'select(.executable != null and .target.name == "kiki-desktop") | .executable'
+)
+(
+  cd kiki-rio
+  KIKI_RIO_VERIFY_DESKTOP_TEST="$desktop_test" CGO_ENABLED=1 \
+    go test -mod=readonly -tags=rio_pairing_verification -count=1 -v \
+    ./cmd/kiki-rio -run '^TestMacOSPairingVerification$'
+)
+```
+
+For the combined check, use a checkout that also includes Rio's
+`rio_control_verification` build tag. From the repository root, build a managed
+fixture with both tags and pass it to the same test. Each run supplies its
+private directory to both the credential store and the management endpoint.
+The test issues codes and lists and revokes registrations through the private
+socket, then stops Rio through that socket. [Management isolation issue](https://github.com/ryumiel/kiki/issues/960)
+
+```sh
+(
+  staging=$(mktemp -d /private/tmp/kiki-pair-build.XXXXXX) || exit 1
+  trap 'rm -rf "$staging"' EXIT
+  cd kiki-rio
+  CGO_ENABLED=1 go build -mod=readonly \
+    -tags=rio_control_verification,rio_pairing_verification \
+    -o "$staging/kiki-rio" ./cmd/kiki-rio &&
+  KIKI_RIO_VERIFY_MANAGED_PRODUCT="$staging/kiki-rio" \
+    KIKI_RIO_VERIFY_DESKTOP_TEST="$desktop_test" CGO_ENABLED=1 \
+    go test -mod=readonly -tags=rio_pairing_verification -count=1 -v \
+    ./cmd/kiki-rio -run '^TestMacOSPairingVerification$'
+)
+```
+
+Record the worker and Rio build identities, the test result, and whether
+the managed endpoint was included. Ordinary Go builds and Desktop app
+binaries use the login Keychain. For UI and native credential-store proof,
+follow the login-session pairing procedure above.
+
+### Protected integration and operation recovery
+
 **Protected Integration.** Launch the candidate Integration with `--protected-rio tls+v3://<numeric-address>:<port>` using its paired test profile. Match authentication, v3 hello and media readiness to one TLS connection. Disconnect the fixture peer, then look for all three on the new connection. When testing LAN controls, first observe refusal with LAN disabled. Enable the private test endpoint, pair from the other device, disable LAN during the connection, then re-enable it and retry with the saved credential. If credentials were seeded by a fixture, record enrollment through the Settings UI as untested. After revocation, check the next authentication result and observe whether further attempts cease during a stated interval. [Protected LAN controls](../ipc/rio-local-lifecycle.md#manage-protected-lan-access)
 
 **Operation recovery.** Record which process owns Rio. App-owned recovery can reuse its child PID and Quit should retire it. Check an independently launched Rio by reconnecting after app exit. For a delayed Start with a deterministic fixture, record when the server answers and when the client stops waiting. After End during setup or delayed media, try a fresh Start on the same connection and check for late audio from the previous operation. Use the candidate's deadlines and identify any injected delay or synthetic PCM in the report.
