@@ -97,23 +97,68 @@ func reliableSavedProgramTranscript(text string, tokens []savedProgramASRToken) 
 	return offset == len(text)
 }
 
-func classifySavedProgramReply(text string, reliable bool) savedProgramDecision {
-	if !reliable {
-		return savedProgramUnclear
+type savedProgramAnswerKind uint8
+
+const (
+	savedAnswerUnclear savedProgramAnswerKind = iota
+	savedAnswerCancel
+	savedAnswerApprove
+	savedAnswerDeny
+	savedAnswerValue
+)
+
+type savedProgramAnswer struct {
+	kind         savedProgramAnswerKind
+	raw          string
+	literal      string
+	text         string
+	textGrounded bool
+}
+
+func assessSavedProgramAnswer(text string, reliable bool, field string) savedProgramAnswer {
+	answer := savedProgramAnswer{raw: text}
+	if !reliable || strings.HasSuffix(strings.TrimSpace(text), "?") {
+		return answer
 	}
 	if savedProgramCancellation(text) {
-		return savedProgramDeny
+		answer.kind = savedAnswerCancel
+		return answer
 	}
-	phrase := strings.Join(strings.Fields(text), " ")
-	phrase = strings.TrimRight(phrase, ".!")
-	switch strings.ToLower(phrase) {
-	case "confirm command", "yes", "yes, go ahead", "yes go ahead":
+	literal, named := text, false
+	if field != "" {
+		literal, named = cutProgramPrefix(text, spokenProgramName(field)+" is ")
+	}
+	answer.literal = literal
+	if !named {
+		normalized := strings.ToLower(strings.TrimRight(strings.Join(strings.Fields(text), " "), ".!"))
+		switch normalized {
+		case "confirm command", "yes", "yes, go ahead", "yes go ahead":
+			answer.kind = savedAnswerApprove
+			return answer
+		case "no":
+			answer.kind = savedAnswerDeny
+			return answer
+		}
+		if startsSpokenProgram(text) {
+			return answer
+		}
+	}
+	var clause bool
+	answer.text, answer.textGrounded, clause = savedProgramLiteralText(literal)
+	if !clause {
+		answer.kind = savedAnswerValue
+	}
+	return answer
+}
+
+func classifySavedProgramReply(text string, reliable bool) savedProgramDecision {
+	switch assessSavedProgramAnswer(text, reliable, "").kind {
+	case savedAnswerCancel, savedAnswerDeny:
+		return savedProgramDeny
+	case savedAnswerApprove:
 		return savedProgramApprove
-	case "no":
-		return savedProgramDeny
-	default:
-		return savedProgramUnclear
 	}
+	return savedProgramUnclear
 }
 
 func validSavedProgramPolicy(value any) bool {
@@ -246,30 +291,32 @@ func canClarifySavedProgramValue(literal string, value any) bool {
 		return valid && spoken == number
 	}
 	proposed, ok := value.(string)
-	if !ok {
-		return false
-	}
+	grounded, valid, _ := savedProgramLiteralText(literal)
+	return ok && valid && proposed == grounded
+}
+
+func savedProgramLiteralText(literal string) (text string, valid, clause bool) {
 	literal = strings.TrimSuffix(literal, ".")
 	if strings.HasPrefix(literal, `"`) {
 		value, err := strconv.Unquote(literal)
-		return err == nil && value == proposed
+		return value, err == nil, false
 	}
-	if literal != proposed || strings.ContainsFunc(literal, func(c rune) bool {
+	if strings.ContainsFunc(literal, func(c rune) bool {
 		return !unicode.IsLetter(c) && !unicode.IsDigit(c) && c != ' '
 	}) {
-		return false
+		return "", false, false
 	}
 	words := strings.Fields(strings.ToLower(literal))
 	for i, word := range words {
 		switch word {
 		case "if", "unless", "until", "when", "before", "after", "then", "only", "except", "and", "or", "but", "not", "never",
 			"provided", "assuming", "contingent", "depending":
-			return false
+			return "", false, true
 		case "please":
 			if i+1 < len(words) {
 				switch words[i+1] {
 				case "cancel", "stop", "abort", "wait":
-					return false
+					return "", false, true
 				}
 			}
 		}
@@ -278,16 +325,19 @@ func canClarifySavedProgramValue(literal string, value any) bool {
 	// An unquoted suffix can be a control clause rather than part of the
 	// value. Check it using the same parser that handles a direct reply.
 	_, remaining, more := strings.Cut(normalized, " ")
-	for more && strings.Contains(remaining, " ") {
+	for more {
 		if savedProgramCancellationPhrase(remaining) {
-			return false
+			return "", false, true
 		}
 		_, remaining, more = strings.Cut(remaining, " ")
 	}
 	phrase := " " + normalized + " "
-	return normalized != "" && !strings.Contains(phrase, " as long as ") &&
-		!strings.Contains(phrase, " in case ") && !strings.Contains(phrase, " on condition ") &&
-		!strings.Contains(phrase, " subject to ")
+	for _, marker := range []string{" as long as ", " so long as ", " in case ", " on condition ", " subject to "} {
+		if strings.Contains(phrase, marker) {
+			return "", false, true
+		}
+	}
+	return literal, normalized != "", false
 }
 
 func cutProgramPrefix(text, prefix string) (string, bool) {
@@ -493,6 +543,7 @@ type savedProgramClarification struct {
 	commands []capabilitySelection
 	slot     string
 	slots    []string
+	answer   savedProgramAnswer
 }
 
 func (r *savedProgramRequest) originCurrent(s *voiceService) bool {
@@ -672,7 +723,7 @@ func (s *voiceService) clarifySavedProgramCommand(r *savedProgramRequest, before
 		if r.commandAnswer != "" && !clarifiedProgramNameMatches(r.commandAnswer, savedProgramSpelledAnswer(r.commandAnswer), id) {
 			return false
 		}
-		return couldShareSavedProgramInputs(choice.definition, r.inputs)
+		return possibleSavedProgramInputs(choice.definition, r.inputs, r.resolvedSlots, true).match(-1, -1) != nil
 	}
 	if !sameSavedProgramCatalog(before, current) {
 		if slices.ContainsFunc(before, competes) || slices.ContainsFunc(current, competes) {
@@ -801,40 +852,115 @@ func applicableSavedProgramDevices(proposal *savedProgramProposal, choices []cap
 // Detect a competing binding without trusting the type used by the model's
 // nomination. These alternate values never become request arguments.
 func couldShareSavedProgramInputs(definition, known object) bool {
-	if _, valid := nextSavedProgramInput(definition, known); valid {
+	return possibleSavedProgramInputs(definition, known, nil, true).match(-1, -1) != nil
+}
+
+type savedProgramInputGraph struct {
+	fields, properties []string
+	edges              [][]int
+}
+
+func possibleSavedProgramInputs(definition, known object, resolved map[string]bool, allowTypeAlternatives bool) savedProgramInputGraph {
+	properties := definition["tool"].(object)["parameters"].(object)["properties"].(object)
+	fields, names := slices.Sorted(maps.Keys(known)), slices.Sorted(maps.Keys(properties))
+	edges := make([][]int, len(fields))
+	for i, field := range fields {
+		for j, name := range names {
+			if field != name && (resolved[field] || !spokenLabelsMayOverlap(field, name)) {
+				continue
+			}
+			if savedProgramInputFits(known[field], properties[name].(object)["type"].(string), allowTypeAlternatives) {
+				edges[i] = append(edges[i], j)
+			}
+		}
+	}
+	return savedProgramInputGraph{fields: fields, properties: names, edges: edges}
+}
+
+// Match all spoken fields to distinct inputs. The caller can exclude one
+// edge to check whether a mapping has an equally plausible alternative.
+func (graph savedProgramInputGraph) match(excludedField, excludedProperty int) []int {
+	owners := make([]int, len(graph.properties))
+	for i := range owners {
+		owners[i] = -1
+	}
+	var assign func(int, []bool) bool
+	assign = func(field int, seen []bool) bool {
+		for _, property := range graph.edges[field] {
+			if seen[property] || field == excludedField && property == excludedProperty {
+				continue
+			}
+			seen[property] = true
+			if owners[property] < 0 || assign(owners[property], seen) {
+				owners[property] = field
+				return true
+			}
+		}
+		return false
+	}
+	for field := range graph.fields {
+		if !assign(field, make([]bool, len(owners))) {
+			return nil
+		}
+	}
+	result := make([]int, len(graph.fields))
+	for property, field := range owners {
+		if field >= 0 {
+			result[field] = property
+		}
+	}
+	return result
+}
+
+func savedProgramInputFits(value any, kind string, alternatives bool) bool {
+	switch kind {
+	case "string":
+		_, text := value.(string)
+		return text || alternatives
+	case "boolean":
+		if _, boolean := value.(bool); boolean {
+			return true
+		}
+		text, ok := value.(string)
+		return alternatives && ok && slices.Contains([]string{"true", "yes", "false", "no"}, strings.ToLower(text))
+	case "number", "integer":
+		number, ok := value.(float64)
+		if text, written := value.(string); alternatives && written {
+			number, ok = spokenSavedProgramNumber(text)
+		}
+		return ok && (kind == "number" || integer(number, -maxID, maxID))
+	}
+	return false
+}
+
+func (r *savedProgramRequest) rebindSavedProgramInputs(selection capabilitySelection) bool {
+	properties := selection.definition["tool"].(object)["parameters"].(object)["properties"].(object)
+	if r.unresolvedInput != "" && properties[r.unresolvedInput] == nil {
+		return false
+	}
+	needsBinding := false
+	for field := range r.inputs {
+		needsBinding = needsBinding || properties[field] == nil
+	}
+	if !needsBinding {
 		return true
 	}
-	properties := definition["tool"].(object)["parameters"].(object)["properties"].(object)
-	possible := maps.Clone(known)
-	for field, value := range known {
-		property, present := properties[field].(object)
-		if !present {
+	// The confirmed command can change which spelling denotes a field.
+	// Only transfer original typed values, and only with one mapping.
+	graph := possibleSavedProgramInputs(selection.definition, r.inputs, r.resolvedSlots, false)
+	binding := graph.match(-1, -1)
+	if binding == nil {
+		return false
+	}
+	args := make(object, len(binding))
+	for field, property := range binding {
+		if graph.match(field, property) != nil {
 			return false
 		}
-		switch property["type"] {
-		case "string":
-			if _, written := value.(string); !written {
-				possible[field] = fmt.Sprint(value)
-			}
-		case "integer", "number":
-			if written, ok := value.(string); ok {
-				if number, valid := spokenSavedProgramNumber(written); valid {
-					possible[field] = number
-				}
-			}
-		case "boolean":
-			if written, ok := value.(string); ok {
-				switch strings.ToLower(written) {
-				case "true", "yes":
-					possible[field] = true
-				case "false", "no":
-					possible[field] = false
-				}
-			}
-		}
+		args[graph.properties[property]] = r.inputs[graph.fields[field]]
 	}
-	_, valid := nextSavedProgramInput(definition, possible)
-	return valid
+	r.inputs = args
+	return true
 }
 
 func (s *voiceService) clarifyGroundingSavedProgramInput(r *savedProgramRequest, before, current []capabilitySelection) bool {
@@ -932,12 +1058,12 @@ func (s *voiceService) interpretSavedProgramClarification(g *generation, pilot *
 		s.retrySavedProgramClarification(g)
 		return
 	}
-	if savedProgramCancellation(pilot.text) {
-		s.finishGeneration()
-		s.programRequest = nil
-		s.programFailure(r.origin, r.proposal.command, "cancelled_by_pilot")
+	answerMeaning := assessSavedProgramAnswer(pilot.text, pilot.reliableASR, r.clarification.field)
+	if answerMeaning.kind == savedAnswerCancel {
+		s.answerSavedProgram(g, savedProgramDeny)
 		return
 	}
+	r.clarification.answer = answerMeaning
 	tool := savedProgramModelTool("Return only the value in the pilot's answer to the specified question, using the supplied command ID. Do not call the function for an unrelated or unclear answer.")
 	question, _ := json.Marshal(r.readBack)
 	answer, _ := json.Marshal(pilot.text)
@@ -991,7 +1117,7 @@ func (s *voiceService) resolveSavedProgramClarification(g *generation, pilot *pi
 		return
 	}
 	if pilot == nil || pilot != g.programAnswer || pilot.origin != r.origin || pilot.epoch != r.epoch || !pilot.published || !pilot.reliableASR ||
-		!r.applySavedProgramClarification(pilot.text, proposal) {
+		!r.applySavedProgramClarification(r.clarification.answer, proposal) {
 		s.promptSavedProgramClarification(r, r.readBack)
 		return
 	}
@@ -1081,22 +1207,25 @@ func (s *voiceService) advanceSavedProgram(r *savedProgramRequest, current []cap
 	}
 }
 
-func (r *savedProgramRequest) applySavedProgramClarification(text string, proposal *savedProgramProposal) bool {
+func (r *savedProgramRequest) applySavedProgramClarification(answer savedProgramAnswer, proposal *savedProgramProposal) bool {
 	c := r.clarification
+	if c.field == "" && answer.kind != savedAnswerValue {
+		return false
+	}
 	if len(c.commands) != 0 {
-		return proposal.device == "" && len(proposal.inputs) == 0 && r.resolveClarifiedName(text, proposal.command, c.commands, false, "")
+		return proposal.device == "" && len(proposal.inputs) == 0 && r.resolveClarifiedName(answer.raw, proposal.command, c.commands, false, "")
 	}
 	if len(c.devices) != 0 {
-		return len(proposal.inputs) == 0 && r.resolveClarifiedName(text, proposal.device, c.devices, true, proposal.command)
+		return len(proposal.inputs) == 0 && r.resolveClarifiedName(answer.raw, proposal.device, c.devices, true, proposal.command)
 	}
 	if proposal.command != r.proposal.command || proposal.device != "" {
 		return false
 	}
 	if c.slot != "" {
-		return r.resolveClarifiedSlot(text, proposal.inputs)
+		return r.resolveClarifiedSlot(answer.raw, proposal.inputs)
 	}
 	value, ok := proposal.inputs[c.field]
-	if len(proposal.inputs) != 1 || !ok || !matchesClarifiedInput(text, c.field, value) {
+	if len(proposal.inputs) != 1 || !ok || !answer.matchesValue(value) {
 		return false
 	}
 	args := maps.Clone(r.inputs)
@@ -1201,8 +1330,12 @@ func (r *savedProgramRequest) resolveClarifiedName(text, proposed string, choice
 			r.clarification.commands = matches
 			return true
 		}
+		if !r.rebindSavedProgramInputs(matches[0]) {
+			return false
+		}
 		r.selection = matches[0]
 		r.proposal.command = id
+		r.proposal.inputs = r.inputs
 		r.proposal.device = label
 		r.deviceAnswered = true
 	} else {
@@ -1212,6 +1345,10 @@ func (r *savedProgramRequest) resolveClarifiedName(text, proposed string, choice
 		if reason != "" && reason != "ambiguous_device" {
 			return false
 		}
+		if reason == "" && !r.rebindSavedProgramInputs(match) {
+			return false
+		}
+		next.inputs = r.inputs
 		r.proposal = next
 		r.commandAnswer = answer
 		r.selection = match
@@ -1346,18 +1483,30 @@ func savedProgramCancellationPhrase(phrase string) bool {
 	phrase = strings.TrimPrefix(phrase, "please ")
 	phrase = strings.TrimSuffix(strings.TrimSuffix(phrase, " please"), " now")
 	switch phrase {
-	case "never mind", "nevermind", "do not run it", "don't run it":
+	case "never mind", "nevermind":
 		return true
 	}
-	verb, target, _ := strings.Cut(phrase, " ")
-	switch verb {
-	case "cancel", "stop", "abort":
-		switch target {
-		case "", "it", "this", "that", "command", "the command", "this command", "that command", "the saved command":
-			return true
+	instruction := strings.TrimPrefix(strings.TrimPrefix(phrase, "do not "), "don't ")
+	verb, target, _ := strings.Cut(instruction, " ")
+	if instruction != phrase {
+		if verb != "run" && verb != "execute" {
+			return false
+		}
+	} else if verb != "cancel" && verb != "stop" && verb != "abort" {
+		return false
+	}
+	switch target {
+	case "", "it", "this", "that":
+		return true
+	}
+	for _, determiner := range []string{"the ", "this ", "that ", "my "} {
+		if descriptor, found := strings.CutPrefix(target, determiner); found {
+			target = descriptor
+			break
 		}
 	}
-	return false
+	target = strings.TrimPrefix(target, "saved ")
+	return target == "command" || target == "program"
 }
 
 func spokenSavedProgramNumber(text string) (float64, bool) {
@@ -1449,26 +1598,23 @@ func savedProgramNumberGroup(words []string) (int, bool) {
 	return 0, false
 }
 
-func matchesClarifiedInput(text, field string, value any) bool {
-	if strings.HasSuffix(text, "?") {
+func (answer savedProgramAnswer) matchesValue(value any) bool {
+	if answer.kind == savedAnswerCancel || answer.kind == savedAnswerUnclear {
 		return false
 	}
-	text, named := cutProgramPrefix(text, spokenProgramName(field)+" is ")
 	if value, ok := value.(bool); ok {
-		answer := strings.ToLower(strings.TrimSuffix(text, "."))
-		return (answer == "yes" || answer == "true") && value || (answer == "no" || answer == "false") && !value
+		literal := strings.ToLower(strings.TrimSuffix(answer.literal, "."))
+		return (literal == "yes" || literal == "true") && value || (literal == "no" || literal == "false") && !value
 	}
-	if !named && (startsSpokenProgram(text) || classifySavedProgramReply(text, true) != savedProgramUnclear) {
+	if answer.kind != savedAnswerValue {
 		return false
 	}
 	if number, ok := value.(float64); ok {
-		spoken, valid := spokenSavedProgramNumber(text)
+		spoken, valid := spokenSavedProgramNumber(answer.literal)
 		return valid && spoken == number
 	}
-	if _, ok := value.(string); ok {
-		return canClarifySavedProgramValue(text, value)
-	}
-	return exactSpokenProgramValue(text, value, true, false)
+	text, ok := value.(string)
+	return ok && answer.textGrounded && answer.text == text
 }
 
 // A text value needs an audible representation of each exact character.
@@ -1709,7 +1855,7 @@ func (s *voiceService) answerSavedProgram(g *generation, decision savedProgramDe
 	if r == nil || s.programRequest != r {
 		return
 	}
-	id := r.selection.definition["id"].(string)
+	id := r.proposal.command
 	if !r.originCurrent(s) {
 		s.programRequest = nil
 		if s.operation == r.operation && s.current == r.origin && r.origin.epoch == r.epoch {
