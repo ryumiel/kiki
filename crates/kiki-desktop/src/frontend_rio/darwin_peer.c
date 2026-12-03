@@ -94,7 +94,7 @@ static int connect_control(int fd, const struct sockaddr_un *address) {
     return error;
 }
 
-int kiki_rio_open_control(pid_t *peer) {
+int kiki_rio_open_control(pid_t *peer, int *connected) {
     struct sockaddr_un address = {0};
     struct stat before, after;
     int error = control_address(&address);
@@ -108,7 +108,10 @@ int kiki_rio_open_control(pid_t *peer) {
         return -error;
     }
     error = connect_control(fd, &address);
-    if (!error) error = verify_path(&address, &after);
+    if (!error) {
+        *connected = 1;
+        error = verify_path(&address, &after);
+    }
     if (!error && (before.st_dev != after.st_dev || before.st_ino != after.st_ino)) error = EACCES;
     uid_t uid = (uid_t)-1;
     gid_t gid = (gid_t)-1;

@@ -1,4 +1,5 @@
 //! Verify the managed control peer and the very TCP stream used for v3.
+use crate::local_rio_listener::LocalListener;
 use crate::managed_rio_wire::{self, Ready};
 use std::{
     io,
@@ -13,35 +14,50 @@ use tokio::{
 
 #[link(name = "kiki_darwin_peer", kind = "static")]
 unsafe extern "C" {
-    fn kiki_rio_open_control(peer: *mut i32) -> i32;
+    fn kiki_rio_open_control(peer: *mut i32, connected: *mut i32) -> i32;
     fn kiki_rio_verify_tcp_peer(tcp: i32, peer: i32) -> i32;
 }
 
 pub(crate) async fn connect_voice() -> io::Result<(TcpStream, String)> {
-    let (mut control, pid) = open_control().map_err(voice_control_open_error)?;
+    let (mut control, pid) = voice_control(observe_control()?)?;
     connect_observed(&mut control, pid).await
 }
 
-fn voice_control_open_error(error: io::Error) -> io::Error {
-    match error.kind() {
-        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => io::Error::new(
+fn voice_control<T>(listener: LocalListener<T>) -> io::Result<T> {
+    match listener {
+        LocalListener::Connected(control) => Ok(control),
+        LocalListener::Absent(error) => Err(io::Error::new(
             error.kind(),
             "No managed Rio is listening. Choose Run General Rio or connect to a configured Rio Host.",
-        ),
-        _ => error,
+        )),
     }
 }
 
-pub(crate) fn open_control() -> io::Result<(BufReader<UnixStream>, i32)> {
+type Control = (BufReader<UnixStream>, i32);
+
+pub(crate) fn open_control() -> io::Result<Control> {
+    observe_control()?.require()
+}
+
+fn observe_control() -> io::Result<LocalListener<Control>> {
     let mut pid = 0;
-    // SAFETY: the pointer is writable and a nonnegative result is an owned FD.
-    let fd = unsafe { kiki_rio_open_control(&mut pid) };
+    let mut connected = 0;
+    // SAFETY: both outputs are writable and a nonnegative result is an owned FD.
+    let fd = unsafe { kiki_rio_open_control(&mut pid, &mut connected) };
     if fd < 0 {
-        return Err(io::Error::from_raw_os_error(-fd));
+        let error = io::Error::from_raw_os_error(-fd);
+        return if connected == 0 {
+            LocalListener::observe(Err(error))
+        } else {
+            Err(error)
+        };
     }
     // SAFETY: the verified helper returned a unique, nonblocking Unix socket.
     let stream = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
-    Ok((BufReader::new(UnixStream::from_std(stream)?), pid))
+    Ok(LocalListener::Connected((
+        BufReader::new(UnixStream::from_std(stream)?),
+        pid,
+    )))
 }
 
 async fn connect_observed(
@@ -97,19 +113,23 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn stale_control_socket_guides_both_local_targets() {
+    async fn missing_and_listenerless_sockets_guide_both_local_targets() {
         use crate::client_transport::{Endpoint, MANAGED_LABEL};
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let path = root.path().join("control.sock");
         let legacy = root.path().join("voice.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        drop(listener);
-        for requested in [MANAGED_LABEL, legacy.to_str().unwrap()] {
-            let target = Endpoint::select_frontend_local(&legacy, requested).unwrap();
-            assert_eq!(target.label(), MANAGED_LABEL);
-            let error = UnixStream::connect(&path).await.unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
-            assert!(voice_control_open_error(error).to_string().contains("Run General Rio"));
+        for kind in [io::ErrorKind::NotFound, io::ErrorKind::ConnectionRefused] {
+            if kind == io::ErrorKind::ConnectionRefused {
+                drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+            }
+            for requested in [MANAGED_LABEL, legacy.to_str().unwrap()] {
+                let target = Endpoint::select_frontend_local(&legacy, requested).unwrap();
+                assert_eq!(target.label(), MANAGED_LABEL);
+                let observation = LocalListener::observe(UnixStream::connect(&path).await).unwrap();
+                let error = voice_control(observation).unwrap_err();
+                assert_eq!(error.kind(), kind);
+                assert!(error.to_string().contains("Run General Rio"));
+            }
         }
         assert!(path.exists());
     }
