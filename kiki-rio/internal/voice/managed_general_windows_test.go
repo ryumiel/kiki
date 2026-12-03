@@ -3,19 +3,239 @@
 package voice
 
 import (
+	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/pairing"
 	"golang.org/x/sys/windows"
 )
+
+func TestProtectedSavedProgramListenerRetirementOrdersWriter(t *testing.T) {
+	for _, policy := range []string{"always", "never", "inherit"} {
+		for _, order := range []string{"close_first", "retire_first", "unrelated_first", "writer_first", "writer_first_unknown"} {
+			t.Run(policy+"/"+order, func(t *testing.T) {
+				host, originProfile := protectedGeneralProfiles(t)
+				_, providerProfile := protectedGeneralProfiles(t)
+				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+				t.Cleanup(cancel)
+				newListener := func() net.Listener {
+					t.Helper()
+					listener, err := net.Listen("tcp", "127.0.0.1:0")
+					if err != nil {
+						t.Fatal(err)
+					}
+					protected := host.Protect(listener, func(admit func() string) string { return admit() })
+					t.Cleanup(func() { _ = protected.Close() })
+					return protected
+				}
+				connect := func(listener net.Listener, profile pairing.Profile) (*voiceAttachment, net.Conn) {
+					t.Helper()
+					type admission struct {
+						conn net.Conn
+						err  error
+					}
+					admissions := make(chan admission)
+					go func() {
+						conn, err := listener.Accept()
+						select {
+						case admissions <- admission{conn, err}:
+						case <-ctx.Done():
+							if conn != nil {
+								_ = conn.Close()
+							}
+						}
+					}()
+					code, err := host.IssueCode()
+					if err != nil || profile.Enroll(ctx, listener.Addr().String(), code, "Synthetic device", "Saved-program fixture") != nil {
+						t.Fatal("could not enroll protected fixture")
+					}
+					client, err := profile.ConnectSharedConversation(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = client.Close() })
+					var conn net.Conn
+					select {
+					case accepted := <-admissions:
+						if accepted.err != nil {
+							t.Fatal(accepted.err)
+						}
+						conn = accepted.conn
+					case <-ctx.Done():
+						t.Fatal("protected attachment did not connect")
+					}
+					lifecycle := conn.(interface {
+						ClaimPairingAttachment() bool
+						PairingAttachmentRetired()
+					})
+					if !lifecycle.ClaimPairingAttachment() {
+						t.Fatal("could not claim protected fixture attachment")
+					}
+					t.Cleanup(func() {
+						_ = conn.Close()
+						lifecycle.PairingAttachmentRetired()
+					})
+					device, revoked := conn.(capabilityPairing).PairingCapabilityEnrollment()
+					p := &voiceAttachment{
+						attachment: &attachment{hello: true}, conn: conn, epoch: &deliveryEpoch{},
+						out: make(chan deliveryItem, 1), capabilityNegotiated: true, capabilityProvider: newConversationID(),
+						capabilityEnrollment: capabilityEnrollment{device: device, revoked: revoked},
+					}
+					p.programAuthority.Store(true)
+					return p, client
+				}
+				originListener, providerListener := newListener(), newListener()
+				origin, _ := connect(originListener, originProfile)
+				provider, providerClient := connect(providerListener, providerProfile)
+				op := &voiceOperation{ctx: ctx}
+				s := &voiceService{
+					ctx: ctx, events: make(chan any, 2), current: origin,
+					peers: map[*voiceAttachment]struct{}{origin: {}, provider: {}},
+				}
+				s.shared.open()
+				publication := &capabilityPublication{peer: provider, revision: newConversationID()}
+				provider.publication = publication
+				definition := object{
+					"id": "test_program", "readOnly": false, "saved_program": object{"confirmation": policy, "success": "started"},
+					"tool": object{"parameters": object{"properties": object{}, "required": []any{}}},
+				}
+				authorization := &capabilityAuthorization{origin: origin, operation: op, epoch: origin.epoch, expires: time.Now().Add(time.Minute)}
+				if policy == "inherit" {
+					expected, err := origin.conn.(confirmationSettings).CommandConfirmationDefault(nil)
+					if err != nil || !expected {
+						t.Fatalf("expected inherited confirmation enabled: %t, %v", expected, err)
+					}
+					claimant := origin.conn.(confirmationWriteClaim)
+					authorization.claimWithPolicy = func(claim func() bool) bool {
+						return claimant.ClaimCommandConfirmationDefault(expected, claim)
+					}
+				}
+				var outcomes []string
+				if !s.invokeDeviceCapability(capabilitySelection{publication, definition}, s.shared.id, newConversationID(), object{},
+					func(result, _ string, _ object) { outcomes = append(outcomes, result) }, authorization) {
+					t.Fatal("could not queue a fixture invoke")
+				}
+				call := s.capabilityCalls["1"]
+				defer call.timer.Stop()
+				retire := func(listener net.Listener) {
+					t.Helper()
+					if len(listener.(interface{ Retire() []<-chan struct{} }).Retire()) != 1 {
+						t.Fatal("expected one claimed connection to retire")
+					}
+				}
+				switch order {
+				case "close_first":
+					if err := originListener.Close(); err != nil {
+						t.Fatal(err)
+					}
+					if pairingRevoked(origin.conn) {
+						t.Fatal("close-first must precede the per-connection retirement flag")
+					}
+				case "retire_first":
+					retire(originListener)
+				case "unrelated_first":
+					unrelated := newListener()
+					unrelated.(interface{ Retire() []<-chan struct{} }).Retire()
+				}
+				if !origin.capabilityEnrollment.active() || !provider.capabilityEnrollment.active() ||
+					!origin.programAuthority.Load() || origin.epoch.revoked.Load() || pairingRevoked(provider.conn) {
+					t.Fatal("fixture must isolate the listener fence from enrollment, epoch, and provider")
+				}
+				writerFirst := order == "writer_first" || order == "writer_first_unknown"
+				if writerFirst {
+					conn := provider.conn
+					writing, resume := make(chan struct{}), make(chan struct{})
+					writer := &savedProgramWriterConn{Conn: conn, write: func(data []byte) (int, error) {
+						close(writing)
+						select {
+						case <-resume:
+							return conn.Write(data)
+						case <-ctx.Done():
+							return 0, ctx.Err()
+						}
+					}}
+					provider.conn = struct {
+						*savedProgramWriterConn
+						protectedAttachment
+					}{writer, conn.(protectedAttachment)}
+					close(provider.out)
+					done := make(chan error, 1)
+					go func() { done <- s.writeDelivery(provider) }()
+					waitForFrontendSignal(t, writing, "writer did not reach transport after claiming")
+					retire(originListener)
+					close(resume)
+					select {
+					case err := <-done:
+						if err != nil {
+							t.Fatal(err)
+						}
+					case <-ctx.Done():
+						t.Fatal("provider writer did not stop")
+					}
+				} else {
+					close(provider.out)
+					if err := s.writeDelivery(provider); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if order == "close_first" || order == "retire_first" {
+					if call.state.Load() != capabilityQueued {
+						t.Fatal("writer claimed a call after the origin listener closed")
+					}
+					select {
+					case event := <-s.events:
+						if event != (capabilityExpired{call.id}) {
+							t.Fatal(event)
+						}
+					default:
+						t.Fatal("no settlement for the skipped write")
+					}
+					s.retireCapability(call, true)
+					if !slices.Equal(outcomes, []string{"rejected"}) || len(s.capabilityCalls) != 0 {
+						t.Fatalf("unexpected skipped-write settlement: %v", outcomes)
+					}
+					return
+				}
+				if err := providerClient.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				wire, err := bufio.NewReader(providerClient).ReadBytes('\n')
+				var frame object
+				if err != nil || json.Unmarshal(wire, &frame) != nil || frame["type"] != "capability_invoke" ||
+					frame["call_id"] != call.id || frame["provider_id"] != provider.capabilityProvider ||
+					frame["publication_id"] != publication.revision || frame["read_only"] != false {
+					t.Fatalf("unexpected invoke %s: %v", wire, err)
+				}
+				result := command{data: object{
+					"call_id": call.id, "conversation_id": s.shared.id, "provider_id": provider.capabilityProvider,
+					"publication_id": publication.revision, "result": "executed", "output": object{"status": "started"},
+				}}
+				want := "executed"
+				if order == "writer_first_unknown" {
+					want = "unknown"
+					s.retireCapability(call, true)
+				}
+				s.receiveCapabilityResult(origin, result)
+				s.receiveCapabilityResult(provider, result)
+				s.receiveCapabilityResult(provider, result)
+				if !slices.Equal(outcomes, []string{want}) || len(s.capabilityCalls) != 0 || s.nextCapabilityCall != 1 {
+					t.Fatalf("outcomes=%v pending=%d calls=%d", outcomes, len(s.capabilityCalls), s.nextCapabilityCall)
+				}
+			})
+		}
+	}
+}
 
 func TestProtectedManagedGeneralAdapters(t *testing.T) {
 	for _, provider := range []string{"openai", "grok"} {

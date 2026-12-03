@@ -53,3 +53,67 @@ func TestInvalidStoredCommandConfirmationDefaultIsUnavailable(t *testing.T) {
 		}
 	}
 }
+
+func TestConfirmationWriteClaimOrdersLocalAndPairedUpdates(t *testing.T) {
+	for _, source := range []string{"local", "paired"} {
+		t.Run(source, func(t *testing.T) {
+			host, credential, _ := managementFixture(t)
+			conn, _ := managementPeer(t, host)
+			conn.listener = newConversationIngress(t, host)
+			conn.shared = true
+			if host.admit(credential, conn) != "ok" || !conn.ClaimPairingAttachment() {
+				t.Fatal("unable to bind the protected fixture attachment")
+			}
+			set := host.CommandConfirmationDefault
+			if source == "paired" {
+				set = conn.CommandConfirmationDefault
+			}
+			off, on := false, true
+			if _, err := set(&off); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := conn.CommandConfirmationDefault(nil); err != nil || got {
+				t.Fatalf("prepare inherited off: %t %v", got, err)
+			}
+			if _, err := set(&on); err != nil {
+				t.Fatal(err)
+			}
+			if conn.ClaimCommandConfirmationDefault(off, func() bool {
+				t.Error("settings-first called the writer claim")
+				return true
+			}) {
+				t.Fatal("settings-first allowed a stale write")
+			}
+			if _, err := set(&off); err != nil {
+				t.Fatal(err)
+			}
+			started, updated := make(chan struct{}), make(chan error, 1)
+			if !conn.ClaimCommandConfirmationDefault(off, func() bool {
+				if host.mu.TryLock() {
+					host.mu.Unlock()
+					t.Error("writer claim is outside the settings lock")
+				}
+				go func() {
+					close(started)
+					_, err := set(&on)
+					updated <- err
+				}()
+				<-started
+				return true
+			}) {
+				t.Fatal("writer-first lost its valid claim")
+			}
+			select {
+			case err := <-updated:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("claim retained host lock after returning")
+			}
+			if conn.ClaimCommandConfirmationDefault(off, func() bool { return true }) {
+				t.Fatal("subsequent claim reused the superseded default")
+			}
+		})
+	}
+}

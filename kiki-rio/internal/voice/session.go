@@ -38,6 +38,7 @@ type attachment struct {
 	deferDrain                    func() bool
 	validateDrain                 func(int) bool
 	onDrain                       func()
+	afterDrain                    func()
 	revoke                        func(bool) error
 	submit                        func(command, []byte) error
 	admit                         func(command)
@@ -55,6 +56,7 @@ type attachment struct {
 	hello, ready, shared          bool
 	settingsAdvertised            bool
 	capabilitiesAdvertised        bool
+	savedPrograms                 bool
 	voiceHandoff                  bool
 	input                         int
 	samples                       []byte
@@ -137,6 +139,9 @@ func (a *attachment) handle(c command) error {
 		}
 		if a.capabilitiesAdvertised {
 			supported = append(supported, capabilityFeature)
+		}
+		if a.savedPrograms {
+			supported = append(supported, savedProgramsFeature)
 		}
 		if a.voiceHandoff {
 			supported = append(supported, voiceHandoffFeature)
@@ -311,7 +316,13 @@ func (a *attachment) completePlayback() error {
 	a.output = 0
 	a.outputSamples = 0
 	a.played = 0
-	return a.status("playback_progress")
+	if err := a.status("playback_progress"); err != nil {
+		return err
+	}
+	if a.afterDrain != nil {
+		a.afterDrain()
+	}
+	return nil
 }
 
 func (a *attachment) acceptsTurnContext(value any) bool {

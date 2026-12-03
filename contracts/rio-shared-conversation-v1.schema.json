@@ -429,6 +429,17 @@
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{1,64}$"
     },
+    "saved_program_policy": {
+      "type": "object",
+      "properties": {
+        "device": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "confirmation": { "enum": ["inherit", "always", "never"] },
+        "success": { "enum": ["started", "completed"] },
+        "feedback": { "enum": ["spoken", "sound", "quiet"] }
+      },
+      "required": ["device", "confirmation", "success", "feedback"],
+      "additionalProperties": false
+    },
     "capability_descriptor": {
       "type": "object",
       "properties": {
@@ -438,6 +449,7 @@
         "readOnly": {
           "type": "boolean"
         },
+        "saved_program": { "$ref": "#/definitions/saved_program_policy" },
         "tool": {
           "type": "object",
           "properties": {
@@ -497,6 +509,11 @@
         }
       },
       "required": ["id", "readOnly", "tool"],
+      "if": {
+        "properties": { "saved_program": {} },
+        "required": ["saved_program"]
+      },
+      "then": { "properties": { "readOnly": { "const": false } } },
       "additionalProperties": false
     },
     "capability_publish": {
@@ -578,7 +595,19 @@
               "$ref": "#/definitions/conversation_id"
             },
             "result": {
-              "const": "rejected"
+              "enum": ["rejected", "unknown"]
+            },
+            "reason": {
+              "enum": [
+                "unavailable",
+                "invalid_inputs",
+                "target_changed",
+                "deadline_elapsed",
+                "start_failed",
+                "nonzero_exit",
+                "start_unconfirmed",
+                "completion_unconfirmed"
+              ]
             }
           },
           "required": [
@@ -589,6 +618,29 @@
             "publication_id",
             "result"
           ],
+          "if": { "properties": { "result": { "const": "unknown" } } },
+          "then": {
+            "required": ["reason"],
+            "properties": {
+              "reason": {
+                "enum": ["start_unconfirmed", "completion_unconfirmed"]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "reason": {
+                "enum": [
+                  "unavailable",
+                  "invalid_inputs",
+                  "target_changed",
+                  "deadline_elapsed",
+                  "start_failed",
+                  "nonzero_exit"
+                ]
+              }
+            }
+          },
           "additionalProperties": false
         }
       ]
@@ -718,7 +770,7 @@
           }
         },
         "read_only": {
-          "const": true
+          "type": "boolean"
         }
       },
       "required": [
