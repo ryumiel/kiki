@@ -304,12 +304,14 @@ reloads it. Individual commands opt in explicitly. Named types are `string`,
 `boolean`, `number` and `integer`. The per-command `feedback` can replace
 the file's default with `spoken`, a preset `sound` or `quiet`.
 
-In OpenAI-backed General, ask Rio to run or execute the spoken command name.
-Name the device directly after the command when choosing a specific provider.
-The model can nominate a command and arguments. Rio checks the nomination
-against the matched pilot turn and the authenticated registration. The
-confirmation policy is `always`, `never` or `inherit` from the current
-Rio default. With confirmation required, the requesting Integration or
+In OpenAI-backed General, describe the action in your own words and name a
+device if you want a specific provider. Rio follows the
+[saved-command behavior](../specs/shared-rio-conversation.md#status-queries-and-custom-commands) for choosing a
+registration from the request and conversation, and asks when the intended
+action, target, or inputs are unclear. The model nominates a command and
+arguments. Rio checks the nomination against the matched pilot turn and the
+authenticated registration. The confirmation policy is `always`, `never` or
+`inherit` from the current Rio default. With confirmation required, the requesting Integration or
 Desktop receives an audible read-back of the command, inputs and target.
 After that playback completes, the same voice attachment can respond
 “confirm command” or “cancel command.” Rio checks the committed input item,
