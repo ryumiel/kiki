@@ -45,7 +45,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.4.7",
-    "@mermaid-js/mermaid-cli": "^11.12.0",
+    "@mermaid-js/mermaid-cli": "^12.2.0",
     "ajv": "^8.20.0",
     "ajv-formats": "^2.1.1",
     "dotenv": "^16.6.1",
@@ -72,6 +72,9 @@
   "overrides": {
     "markdownlint": {
       "re2js": "2.8.7"
+    },
+    "micromark-extension-math": {
+      "katex": "0.18.10"
     }
   }
 }
