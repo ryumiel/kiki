@@ -30,8 +30,9 @@ func (p Profile) verificationFile(role string) (string, error) {
 	default:
 		return "", ErrInvalidProfile
 	}
-	root, err := privateRoot()
-	if err != nil || filepath.Join(root, p.name) != p.directory || checkDirectory(p.directory, true) != nil {
+	// OpenProfile binds the directory to the validated run root. The
+	// opened profile keeps that binding independently of later env changes.
+	if !filepath.IsAbs(p.directory) || checkDirectory(p.directory, true) != nil {
 		return "", ErrInvalidProfile
 	}
 	path := filepath.Join(p.directory, role+".fixture")
