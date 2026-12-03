@@ -781,11 +781,10 @@ producer provenance validation is the separate #385 obligation. Advisory E2E
 is excluded from this aggregate. Both CI and docs workflows have no path filter.
 
 [`audits.yml`](../../.github/workflows/audits.yml) is independent of correctness:
-Cargo, root npm, Rio npm and desktop npm have independent results. The root
-and Rio audits share a job and retain separate reports for each selected lockfile.
+Cargo, root npm and desktop npm have independent results.
 The [audit selector](../../scripts/ci-policy.mjs)
 owns change-based selection. Monday 04:17 UTC schedules
-and manual dispatch run all four. Each audit retains JSON findings, stderr,
+and manual dispatch run all three. Each audit retains JSON findings, stderr,
 exit code and tool versions for 14 days and links maintainer triage in its run
 summary. Setup failure remains failing with a missing-evidence summary; findings
 are never masked with continue-on-error. See the

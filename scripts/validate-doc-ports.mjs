@@ -95,9 +95,11 @@ function extractPorts() {
     },
   ]);
 
-  // TypeScript source
-  extract("rio/src/index.ts", [
-    { re: /AUDIO_WS_PORT\s*\?\?\s*"(\d+)"/, name: "AUDIO_WS_PORT" },
+  extract("crates/kiki-runtime/src/rio_audio_sender.rs", [
+    {
+      re: /DEFAULT_RIO_URL: &str = "ws:\/\/127\.0\.0\.1:(\d+)\//,
+      name: "DEFAULT_RIO_URL",
+    },
   ]);
 
   extract("rio/src/conversation/role-voice.ts", [
