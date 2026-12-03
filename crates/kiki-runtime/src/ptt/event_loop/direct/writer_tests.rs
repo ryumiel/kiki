@@ -769,11 +769,11 @@ async fn application_reuses_only_the_attachment_with_a_settled_core() {
             .refresh_core_relay(|| Some(original_request))
             .unwrap()
             .unwrap();
-        socket
-            .receive_core_relay(
-                &json!({"type":"core_relay_publish_reply","request_id":original_request,
-            "result":"ok","provider_id":"provider","publication_id":"p1"}),
-            )
+        let publish_receipt = json!({"type":"core_relay_publish_reply","request_id":original_request,
+            "result":"ok","provider_id":"provider","publication_id":"p1"});
+        let closed_admission = DesktopAdmission::default();
+        closed_admission.close();
+        peer.accept_core_relay(&closed_admission, &publish_receipt)
             .unwrap();
 
         let invoke = |publication, call_id| {
@@ -781,7 +781,16 @@ async fn application_reuses_only_the_attachment_with_a_settled_core() {
             "provider_id":"provider","publication_id":publication,"call_id":call_id,"capability_id":"flight_state",
             "read_only":true,"arguments":{}})
         };
-        let completed = socket
+        let retired_invoke = peer.accept_core_relay(&closed_admission, &invoke("p1", "1"));
+        assert_eq!(
+            retired_invoke.unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(original.load(Ordering::SeqCst), 0);
+        let completed = peer
+            .socket
+            .protected()
+            .unwrap()
             .receive_core_relay(&invoke("p1", "1"))
             .unwrap()
             .unwrap();

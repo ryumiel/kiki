@@ -2459,9 +2459,15 @@ impl Peer {
         message: &Value,
     ) -> io::Result<()> {
         let socket = self.socket.protected().ok_or(io::ErrorKind::InvalidData)?;
-        let frame = admission
-            .publish(|| socket.receive_core_relay(message))
-            .ok_or(io::ErrorKind::Interrupted)??;
+        // Replies settle the attachment's protocol even if local execution
+        // admission closed after this complete frame was read.
+        let frame = if message["type"] == "core_relay_invoke" {
+            admission
+                .publish(|| socket.receive_core_relay(message))
+                .ok_or(io::ErrorKind::Interrupted)??
+        } else {
+            socket.receive_core_relay(message)?
+        };
         self.queue_core_relay(frame)
     }
 
