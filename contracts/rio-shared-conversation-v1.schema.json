@@ -1051,7 +1051,7 @@
       "properties": {
         "device": { "type": "string", "minLength": 1, "maxLength": 64 },
         "confirmation": { "enum": ["inherit", "always", "never"] },
-        "success": { "enum": ["started", "completed"] },
+        "success": { "enum": ["started", "completed", "dispatched"] },
         "feedback": { "enum": ["spoken", "sound", "quiet"] }
       },
       "required": ["device", "confirmation", "success", "feedback"],
@@ -1130,7 +1130,33 @@
         "properties": { "saved_program": {} },
         "required": ["saved_program"]
       },
-      "then": { "properties": { "readOnly": { "const": false } } },
+      "then": {
+        "properties": { "readOnly": { "const": false } },
+        "if": {
+          "properties": {
+            "saved_program": {
+              "type": "object",
+              "properties": { "success": { "const": "dispatched" } }
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "tool": {
+              "type": "object",
+              "properties": {
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "properties": { "type": "object", "maxProperties": 0 },
+                    "required": { "type": "array", "maxItems": 0 }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "additionalProperties": false
     },
     "capability_publish": {
@@ -1223,7 +1249,8 @@
                 "start_failed",
                 "nonzero_exit",
                 "start_unconfirmed",
-                "completion_unconfirmed"
+                "completion_unconfirmed",
+                "dispatch_unconfirmed"
               ]
             }
           },
@@ -1240,7 +1267,11 @@
             "required": ["reason"],
             "properties": {
               "reason": {
-                "enum": ["start_unconfirmed", "completion_unconfirmed"]
+                "enum": [
+                  "start_unconfirmed",
+                  "completion_unconfirmed",
+                  "dispatch_unconfirmed"
+                ]
               }
             }
           },

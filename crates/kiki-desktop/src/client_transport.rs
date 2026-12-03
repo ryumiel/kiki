@@ -16,6 +16,9 @@ mod saved_program_catalog;
 #[cfg(windows)]
 #[path = "../../kiki-desktop-app/src/saved_programs.rs"]
 mod saved_programs;
+#[cfg(windows)]
+#[path = "saved_shortcuts.rs"]
+mod saved_shortcuts;
 use kiki_desktop_contracts::shared_conversation::{Cursor, FrameKind};
 use kiki_desktop_contracts::voice_handoff::{self, VoiceRole};
 use parking_lot::Mutex;
@@ -1227,7 +1230,8 @@ impl Worker {
                 device_capabilities::FEATURE,
                 voice_handoff::FEATURE,
                 activity::FEATURE,
-                device_capabilities::SAVED_PROGRAMS
+                device_capabilities::SAVED_PROGRAMS,
+                device_capabilities::SAVED_SHORTCUTS
             ]);
         }
         if self.issue("hello", fields, None).is_err() {
@@ -2722,7 +2726,9 @@ impl Worker {
             let publication = {
                 let mut publication = publication;
                 if self.device_capabilities.saved_programs() {
-                    self.saved_catalog = saved_program_catalog::ProgramCatalog::load();
+                    self.saved_catalog = saved_program_catalog::ProgramCatalog::load(
+                        self.device_capabilities.saved_shortcuts(),
+                    );
                 }
                 if let (Some(items), Some(catalog)) = (
                     publication["capabilities"].as_array_mut(),
@@ -2781,6 +2787,7 @@ impl Worker {
 
     #[cfg(windows)]
     fn run_saved_program(&mut self, call: device_capabilities::SavedProgramCall) {
+        use saved_program_catalog::CommandInvocation;
         use saved_programs::ProgramError;
         let invocation = if self.saved_outcome.is_some() {
             Err(ProgramError::Unavailable)
@@ -2796,8 +2803,8 @@ impl Worker {
                     )
                 })
         };
-        match invocation {
-            Ok(invocation) => {
+        let reply = match invocation {
+            Ok(CommandInvocation::Program(invocation)) => {
                 let (send, outcome) = mpsc::sync_channel(1);
                 if thread::Builder::new()
                     .name("kiki-saved-program".into())
@@ -2811,15 +2818,15 @@ impl Worker {
                 {
                     self.saved_outcome = Some(outcome);
                 }
+                return;
             }
-            Err(error) => {
-                if self
-                    .queue(saved_program_catalog::settle(call.reply, Err(error)), false)
-                    .is_err()
-                {
-                    self.disconnect("Could not send the saved program result");
-                }
+            Ok(CommandInvocation::Shortcut(result)) => {
+                saved_program_catalog::settle_shortcut(call.reply, result)
             }
+            Err(error) => saved_program_catalog::settle(call.reply, Err(error)),
+        };
+        if self.queue(reply, false).is_err() {
+            self.disconnect("Could not send the saved command result");
         }
     }
 
@@ -3283,7 +3290,7 @@ impl Worker {
             self.device_capabilities
                 .negotiate(self.shared_stream, &value);
             self.device_capabilities
-                .negotiate_saved_programs(self.shared_stream, &value);
+                .negotiate_saved_commands(self.shared_stream, &value);
             self.voice_handoff_negotiated = voice_handoff::negotiated(self.shared_stream, &value);
             self.activities = ActivityClient::from_hello(self.shared_stream, &value);
             self.confirmation_available = self.shared_stream

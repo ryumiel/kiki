@@ -42,7 +42,7 @@ func (r *sharedRecovery) write(conn net.Conn) error {
 func (s *voiceService) subscribeShared(peer *voiceAttachment) error {
 	recovery := s.shared.snapshot()
 	if peer.capabilityAccess() {
-		recovery.availability = s.capabilityAvailability(nil, nil, peer.savedPrograms)
+		recovery.availability = s.capabilityAvailability(nil, nil, peer.savedPrograms, peer.savedShortcuts)
 	}
 	if peer.attachment != nil && peer.voiceHandoff {
 		recovery.voiceState = s.voiceState(peer)
