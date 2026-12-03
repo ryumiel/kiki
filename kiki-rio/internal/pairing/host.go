@@ -39,6 +39,7 @@ type Host struct {
 	lanWriteUnknown   bool
 
 	confirmationWriteUnknown bool
+	confirmationClaim        commandConfirmationClaim
 }
 
 func OpenHost(profile Profile) (*Host, error) {

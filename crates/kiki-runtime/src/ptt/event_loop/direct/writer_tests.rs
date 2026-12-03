@@ -710,7 +710,8 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
             json!([
                 device_capabilities::FEATURE,
                 voice_handoff::FEATURE,
-                kiki_desktop_contracts::activity::FEATURE
+                kiki_desktop_contracts::activity::FEATURE,
+                device_capabilities::SAVED_PROGRAMS
             ])
         );
         if accepted {

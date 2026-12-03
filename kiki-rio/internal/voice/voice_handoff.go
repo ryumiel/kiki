@@ -112,6 +112,7 @@ func (s *voiceService) selectVoice(p *voiceAttachment, c command) error {
 	}
 	p.mediaOwner, p.ready = true, false
 	p.resetMedia()
+	s.programRequest = nil
 	s.current, s.voicePaused = p, false
 	s.transferTrainingVoice(p, retired)
 	s.voiceRevision++

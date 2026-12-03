@@ -47,6 +47,15 @@ General and Radio Training compositions do not require Core.
 - Rio owns conversational UX, transcription/orchestration, and tool-selection logic.
 - Rio is not allowed to bypass Core contracts or recreate simulation semantics inside `rio/`.
 
+Core's local cockpit voice fast path uses Vosk to recognize configured phrases.
+Its grammar and recognition thresholds govern that local route. When a request
+reaches Rio, the model selects a function and proposes arguments from the
+pilot's request, conversation context, and advertised tool names, descriptions,
+and parameter schemas. Tool identifiers address registrations. A pilot can
+request an action in their own words. Rio validates the selected registration,
+arguments, and applicable user approval before dispatch. The provider checks
+its execution authority and availability immediately before acting.
+
 Core also owns observed mission occurrence and player Binding. Its
 [context reducer and protocol](../ipc/core-rio.md#observed-mission-context)
 atomically withdraw stale facts and fence unsent actions. Rio captures that Binding

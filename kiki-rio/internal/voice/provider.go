@@ -16,23 +16,25 @@ type assistantPart struct {
 }
 
 type providerFact struct {
-	instructor bool
-	direction  *trainingDirectorResult
-	stream     *trainingStreamEvent
-	assessment *trainingAssessmentResult
-	kind       providerFactKind
-	token      uint64
-	response   string
-	part       assistantPart
-	pcm        []byte
-	action     providerActionID
-	item       string
-	text       string
-	cancelled  bool
-	edit       historyEdit
-	afterWrite bool
-	tool       *dcsToolCall
-	clockCall  string
+	instructor  bool
+	direction   *trainingDirectorResult
+	stream      *trainingStreamEvent
+	assessment  *trainingAssessmentResult
+	kind        providerFactKind
+	token       uint64
+	response    string
+	part        assistantPart
+	pcm         []byte
+	action      providerActionID
+	item        string
+	text        string
+	cancelled   bool
+	edit        historyEdit
+	afterWrite  bool
+	tool        *dcsToolCall
+	clockCall   string
+	program     *savedProgramProposal
+	reliableASR bool
 
 	terminalIDs []string
 }
@@ -64,6 +66,7 @@ const (
 	factEndConversation
 	factDeviceClock
 	factRioConversationTool
+	factSavedProgram
 )
 
 type voiceProvider interface {
@@ -82,6 +85,7 @@ const (
 	providerTruncate
 	providerDelete
 	providerProbe
+	providerProgramReceipt
 )
 
 type providerActionID struct {
@@ -108,6 +112,10 @@ type providerAction struct {
 	clockResult       *realtimeToolReply
 	rioTools          bool
 	rioResult         *realtimeToolReply
+	programTool       object
+	programClarify    bool
+	programSpeech     string
+	programReceipt    string
 }
 
 type historyEdit struct {

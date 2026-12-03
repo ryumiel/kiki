@@ -218,6 +218,13 @@ definitions. The providing app validates optional named inputs and passes them a
 separate arguments. The target device owns the executable, argument bindings, and OS
 permissions.
 
+For example, suppose one tool exports a whole project and another exports hole
+coordinates from a drawing. “Export the entire project” selects the first tool
+by its description, even if the tool identifiers sound alike. If “export it”
+could refer to either action after Rio considers the conversation, Rio asks
+which export the pilot means. Resolving the meaning of a request leaves the
+command's execution confirmation policy in effect.
+
 If the pilot names a device for a saved command, Rio considers only registrations
 on that device and reports why the command is unavailable there if it cannot run.
 Otherwise Rio prefers a matching registration on the device that supplied the

@@ -256,6 +256,171 @@
       }
     },
     {
+      "id": "saved_program_publication",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "capability_publish",
+        "request_id": 91,
+        "capabilities": [
+          {
+            "id": "flight_log",
+            "readOnly": false,
+            "saved_program": {
+              "device": "Office PC",
+              "confirmation": "inherit",
+              "success": "completed",
+              "feedback": "spoken"
+            },
+            "tool": {
+              "type": "function",
+              "name": "flight_log",
+              "description": "Write a local flight-log label.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "title"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "saved_program_publication_cannot_claim_read_only",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_publish",
+        "request_id": 92,
+        "capabilities": [
+          {
+            "id": "flight_log",
+            "readOnly": true,
+            "saved_program": {
+              "device": "Office PC",
+              "confirmation": "inherit",
+              "success": "completed",
+              "feedback": "spoken"
+            },
+            "tool": {
+              "type": "function",
+              "name": "flight_log",
+              "description": "Write a local flight-log label.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "title"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "saved_program_write_invoke",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "capability_invoke",
+        "conversation_id": "00000000000000000000000000000001",
+        "call_id": "81",
+        "provider_id": "00000000000000000000000000000002",
+        "publication_id": "00000000000000000000000000000003",
+        "capability_id": "flight_log",
+        "arguments": {
+          "title": "two words"
+        },
+        "read_only": false
+      }
+    },
+    {
+      "id": "saved_program_known_exit_failure",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "capability_result",
+        "conversation_id": "00000000000000000000000000000001",
+        "call_id": "81",
+        "provider_id": "00000000000000000000000000000002",
+        "publication_id": "00000000000000000000000000000003",
+        "result": "rejected",
+        "reason": "nonzero_exit"
+      }
+    },
+    {
+      "id": "saved_program_completion_unconfirmed",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "capability_result",
+        "conversation_id": "00000000000000000000000000000001",
+        "call_id": "81",
+        "provider_id": "00000000000000000000000000000002",
+        "publication_id": "00000000000000000000000000000003",
+        "result": "unknown",
+        "reason": "completion_unconfirmed"
+      }
+    },
+    {
+      "id": "saved_program_unknown_requires_safe_reason",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_result",
+        "conversation_id": "00000000000000000000000000000001",
+        "call_id": "81",
+        "provider_id": "00000000000000000000000000000002",
+        "publication_id": "00000000000000000000000000000003",
+        "result": "unknown",
+        "reason": "nonzero_exit"
+      }
+    },
+    {
+      "id": "saved_program_rejection_cannot_claim_unconfirmed",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_result",
+        "conversation_id": "00000000000000000000000000000001",
+        "call_id": "81",
+        "provider_id": "00000000000000000000000000000002",
+        "publication_id": "00000000000000000000000000000003",
+        "result": "rejected",
+        "reason": "start_unconfirmed"
+      }
+    },
+    {
+      "id": "saved_program_completed",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "capability_result",
+        "conversation_id": "00000000000000000000000000000001",
+        "call_id": "81",
+        "provider_id": "00000000000000000000000000000002",
+        "publication_id": "00000000000000000000000000000003",
+        "result": "executed",
+        "output": {
+          "status": "completed"
+        }
+      }
+    },
+    {
       "id": "voice_prompt_sets",
       "direction": "client",
       "valid": true,

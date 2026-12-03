@@ -240,8 +240,20 @@ func decodeShared(line []byte, shared bool) (command, error) {
 			required += " output"
 			output, ok := m["output"].(object)
 			valid = ok && output != nil
+		} else if m["result"] == "unknown" {
+			required += " reason"
+			valid = m["reason"] == "start_unconfirmed" || m["reason"] == "completion_unconfirmed"
+		} else if m["result"] == "rejected" {
+			optional = "reason"
+			if reason, supplied := m["reason"]; supplied {
+				switch reason {
+				case "unavailable", "invalid_inputs", "target_changed", "deadline_elapsed", "start_failed", "nonzero_exit":
+				default:
+					valid = false
+				}
+			}
 		} else {
-			valid = m["result"] == "rejected"
+			valid = false
 		}
 		valid = valid && shared && operation(m["conversation_id"]) && operation(m["provider_id"]) &&
 			operation(m["publication_id"]) && validCapabilityCallID(m["call_id"])

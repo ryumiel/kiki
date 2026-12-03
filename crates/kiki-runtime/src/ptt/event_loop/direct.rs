@@ -1883,6 +1883,7 @@ impl Peer {
                 device_capabilities::FEATURE,
                 voice_handoff::FEATURE,
                 kiki_desktop_contracts::activity::FEATURE,
+                device_capabilities::SAVED_PROGRAMS,
             ];
             if socket
                 .protected()

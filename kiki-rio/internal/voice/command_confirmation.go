@@ -13,6 +13,10 @@ type confirmationSettings interface {
 	CommandConfirmationDefault(value *bool) (bool, error)
 }
 
+type confirmationWriteClaim interface {
+	ClaimCommandConfirmationDefault(expected bool, claim func() bool) bool
+}
+
 func (p *voiceAttachment) negotiateConfirmationDefault(c command) {
 	features, _ := c.data["optional_features"].([]any)
 	p.confirmationNegotiated = p.commandConfirmation != nil && slices.Contains(features, any(confirmationFeature))
