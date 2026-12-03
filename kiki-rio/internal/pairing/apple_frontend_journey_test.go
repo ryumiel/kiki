@@ -1,0 +1,216 @@
+package pairing
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
+)
+
+// The Apple controller supplies its captured Rust test executable. Use only
+// disposable identities, a loopback listener and the worker's synthetic devices.
+func TestAppleFrontendVoiceJourney(t *testing.T) {
+	worker := os.Getenv("KIKI_APPLE_FRONTEND_WORKER")
+	if worker == "" {
+		t.Skip("requires the Apple qualification worker")
+	}
+	if !filepath.IsAbs(worker) {
+		t.Fatal("worker must be an absolute build artifact")
+	}
+	route := os.Getenv("KIKI_APPLE_VOICE_ROUTE")
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var invite string
+	switch route {
+	case "local":
+	case "protected":
+		// Exercise the normal TLS host with a fresh certificate and isolated DB.
+		db := newFixtureDB(t)
+		seed := make([]byte, ed25519.SeedSize)
+		if _, err = rand.Read(seed); err != nil {
+			t.Fatal(err)
+		}
+		cert, pin, err := hostCertificate(seed)
+		clear(seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := &Host{store: openFixtureStore(t, boltBackend{db.db}, time.Now), db: db.db, path: db.path, pin: pin, tls: hostTLSConfig(cert)}
+		defer h.Close()
+		invite, err = h.IssueCode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln = h.Protect(ln, func(admit func() string) string { return admit() })
+	default:
+		t.Fatal("unknown qualification route")
+	}
+	expectedInput := bytes.Repeat([]byte{0, 32}, 967)
+	committed := make(chan bool, 1)
+	stopped := make(chan struct{})
+	var serverErr error
+	go func() {
+		defer close(stopped)
+		serverErr = voice.Serve(ctx, ln, func(ctx context.Context, pcm []byte) ([]byte, error) {
+			select {
+			case committed <- bytes.Equal(pcm, expectedInput):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return voice.DeterministicReply(ctx, pcm)
+		})
+	}()
+	defer func() {
+		cancel()
+		ln.Close()
+		select {
+		case <-stopped:
+			if serverErr != nil {
+				t.Error(serverErr)
+			}
+		case <-time.After(3 * time.Second):
+			t.Error("Rio failed to stop")
+		}
+	}()
+
+	cmd := exec.CommandContext(ctx, worker, "--exact", "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver", "--ignored", "--nocapture")
+	scratch := t.TempDir()
+	cmd.Dir = scratch
+	cmd.Env = append(os.Environ(), "KIKI_NATIVE_ENDPOINT="+filepath.Join(scratch, "fixture"), "KIKI_RIO_CLIENT_ENDPOINT=tcp+v3://"+ln.Addr().String())
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diagnostic bytes.Buffer
+	cmd.Stderr = &diagnostic
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waited := false
+	waitWorker := func() {
+		waited = true
+		stdin.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("Rust worker: %v: %s", err, diagnostic.String())
+		}
+	}
+	defer func() {
+		if !waited {
+			cancel()
+			waitWorker()
+		}
+	}()
+	if invite != "" {
+		if _, err = fmt.Fprintln(stdin, invite); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan := bufio.NewScanner(stdout)
+	scan.Buffer(make([]byte, 4096), 1<<20)
+	type reply struct {
+		Event    string
+		Snapshot struct {
+			Authorized bool
+			Active     bool   `json:"operation_active"`
+			Generation uint64 `json:"operation_generation"`
+		}
+		Media struct {
+			Active  bool `json:"output_active"`
+			Done    bool `json:"output_done"`
+			Samples int  `json:"output_samples"`
+		}
+	}
+	read := func(event string) reply {
+		t.Helper()
+		for scan.Scan() {
+			var r reply
+			if json.Unmarshal(scan.Bytes(), &r) == nil && r.Event != "" {
+				if r.Event != event {
+					t.Fatalf("received %s awaiting %s", r.Event, event)
+				}
+				return r
+			}
+		}
+		t.Fatalf("worker exited awaiting %s", event)
+		return reply{}
+	}
+	request := func(event string, args map[string]any) reply {
+		t.Helper()
+		if args == nil {
+			args = map[string]any{}
+		}
+		args["op"] = event
+		if err := json.NewEncoder(stdin).Encode(args); err != nil {
+			t.Fatal(err)
+		}
+		return read(event)
+	}
+	if !read("ready").Snapshot.Authorized {
+		t.Fatal("voice attachment unavailable")
+	}
+	first := request("start", nil)
+	if !first.Snapshot.Active {
+		t.Fatal("Start did not activate voice")
+	}
+	request("press", nil)
+	request("samples", map[string]any{"count": 967})
+	request("release", nil)
+	select {
+	case ok := <-committed:
+		if !ok {
+			t.Fatal("unexpected captured PCM")
+		}
+	case <-ctx.Done():
+		t.Fatal("missing voice input")
+	}
+	for {
+		m := request("media", nil).Media
+		if m.Done {
+			expected, _ := voice.DeterministicReply(ctx, nil)
+			if 2*m.Samples != len(expected) {
+				t.Fatalf("unexpected reply length: %d samples", m.Samples)
+			}
+			request("drain", map[string]any{"frames": 1920})
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for request("media", nil).Media.Active {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if request("end", nil).Snapshot.Active {
+		t.Fatal("End left voice active")
+	}
+	next := request("start", nil)
+	if !next.Snapshot.Active || next.Snapshot.Generation <= first.Snapshot.Generation {
+		t.Fatal("fresh Start did not advance generation")
+	}
+	request("end", nil)
+	request("quit", nil)
+	waitWorker()
+	select {
+	case <-stopped:
+		t.Fatalf("independent Rio exited with Frontend: %v", serverErr)
+	default:
+	}
+}

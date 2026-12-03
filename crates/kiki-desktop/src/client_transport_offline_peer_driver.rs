@@ -33,11 +33,49 @@ fn offline_native_peer_driver() {
     let endpoint = std::env::var("KIKI_NATIVE_ENDPOINT").expect("explicit private endpoint");
     let path = PathBuf::from(&endpoint);
     assert!(path.is_absolute(), "endpoint must be absolute");
-    let selected = Endpoint::select(
+    let mut selected = Endpoint::select(
         path,
         std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
     )
     .expect("valid explicit test endpoint");
+    // The protected qualification keeps its fixture credentials in process memory.
+    let socket = if std::env::var("KIKI_APPLE_VOICE_ROUTE").as_deref() == Ok("protected") {
+        let Endpoint::TcpV3(address) = selected else {
+            panic!("expected a numeric v3 fixture")
+        };
+        assert!(address.ip().is_loopback());
+        let mut line = zeroize::Zeroizing::new(String::new());
+        io::stdin()
+            .read_line(&mut line)
+            .expect("read fixture invitation");
+        let invitation =
+            crate::protected_rio::Invitation::decode(line.trim()).expect("valid invitation");
+        let mut pairings = crate::protected_rio::SavedPairings::default();
+        let mut saved = zeroize::Zeroizing::new(Vec::new());
+        pairings
+            .pair_for_app(
+                address,
+                &invitation,
+                "Offline fixture",
+                "Kiki Frontend",
+                || Ok([53; 16]),
+                |state| {
+                    *saved = serde_json::to_vec(state).expect("serialize fixture pairing");
+                    Ok(())
+                },
+            )
+            .expect("pair fixture");
+        let restored: crate::protected_rio::SavedPairings =
+            serde_json::from_slice(&saved).expect("restore fixture pairing");
+        let pairing = restored.active.expect("active pairing");
+        assert_eq!(pairing.pin, invitation.pin);
+        let stream = crate::protected_rio::reconnect(address, &pairing, || Ok([53; 16]))
+            .expect("authenticate with saved pin");
+        selected = Endpoint::ProtectedV3(address, std::path::PathBuf::from(&endpoint));
+        Some(ClientStream::Protected(Box::new(stream)))
+    } else {
+        None
+    };
     let snapshot = Arc::new(SnapshotSource::new(ClientSnapshot {
         endpoint: selected.label(),
         service_ready: false,
@@ -64,7 +102,9 @@ fn offline_native_peer_driver() {
         recovery: String::new(),
         restart_required: false,
     }));
-    let worker = ClientTransport::spawn(selected, Arc::clone(&snapshot));
+    let worker =
+        ClientTransport::spawn_with_socket(selected, Arc::clone(&snapshot), None, None, socket)
+            .expect("start qualification worker");
     let deadline = Instant::now() + Duration::from_secs(7);
     while !snapshot.lock().recovery.contains("Start is available") {
         assert!(
