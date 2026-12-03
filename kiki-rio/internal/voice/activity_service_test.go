@@ -2,6 +2,7 @@ package voice
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -24,8 +26,32 @@ func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testi
 	t.Run("end with a writing call keeps General voice", func(t *testing.T) { testSelectedActivityTool(t, "end_while_writing") })
 }
 
-func testSelectedActivityTool(t *testing.T, tool string) {
+func TestCoreRelayReadSpeechRetiresWithPublication(t *testing.T) {
+	for _, stage := range []string{"outage_before_audio", "mission_end_with_queued_audio", "mission_replacement_during_playback"} {
+		t.Run(stage, func(t *testing.T) { testSelectedActivityTool(t, "query_flight_state", stage) })
+	}
+}
+
+func TestCoreRelayConfirmedWriteSurvivesObservationLoss(t *testing.T) {
+	testSelectedActivityTool(t, "execute_checklist", "confirmed_write_survives_outage")
+}
+
+func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...string) {
+	stage := ""
+	if len(readRetirement) != 0 {
+		stage = readRetirement[0]
+	}
+	writerEntered, writerRelease := make(chan struct{}), make(chan struct{})
+	releaseWriter := sync.OnceFunc(func() { close(writerRelease) })
+	t.Cleanup(releaseWriter)
+	retired, completion, lateTerminal := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		if stage == "mission_end_with_queued_audio" {
+			ln = &firstWriteListener{Listener: ln, entered: writerEntered, release: writerRelease,
+				match: func(frame []byte) bool {
+					return bytes.Contains(frame, []byte(`"type":"status"`)) && bytes.Contains(frame, []byte(`"reason":"output_active"`))
+				}}
+		}
 		capabilities := &capabilityFixtureListener{Listener: ln}
 		if tool == savedProgramToolName {
 			return savedProgramSettingsListener{capabilities, false}
@@ -33,6 +59,15 @@ func testSelectedActivityTool(t *testing.T, tool string) {
 		return capabilities
 	}, nil, func(c *serviceConfig) {
 		c.mode = "general"
+		if stage != "" {
+			c.afterDCSRetirement = func() { retired <- struct{}{} }
+			c.observeOutputCompletion = func(*deliveryState) { completion <- struct{}{} }
+			c.afterProviderFact = func(fact providerFact) {
+				if fact.kind == factTerminal && fact.response == "read-speech" {
+					lateTerminal <- struct{}{}
+				}
+			}
+		}
 		c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
 			return coreRelayGrant{coreRef: fixtureCoreRef, name: "Isolated Core"}, e.device == ([16]byte{1})
 		}
@@ -42,6 +77,7 @@ func testSelectedActivityTool(t *testing.T, tool string) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	defer releaseWriter()
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -78,8 +114,11 @@ func testSelectedActivityTool(t *testing.T, tool string) {
 	checklist := object{"type": "function", "name": "execute_checklist", "description": "Operate a checklist on explicit request.",
 		"parameters": object{"type": "object", "properties": object{"intent": object{"type": "string"}, "action": object{"type": "string"}},
 			"required": []string{"intent", "action"}, "additionalProperties": false}}
-	p.send(object{"type": coreRelayPublish, "request_id": 2, "core_instance_id": "local-runtime", "capabilities": []object{
-		{"id": "execute_checklist", "readOnly": false, "tool": checklist}}, "mission_state": object{"status": "current", "binding": object{
+	capabilities := []object{{"id": "execute_checklist", "readOnly": false, "tool": checklist}}
+	if stage != "" && tool == "query_flight_state" {
+		capabilities = append(capabilities, object{"id": "query_flight_state", "readOnly": true, "tool": dcsReadTools[0]})
+	}
+	p.send(object{"type": coreRelayPublish, "request_id": 2, "core_instance_id": "local-runtime", "capabilities": capabilities, "mission_state": object{"status": "current", "binding": object{
 		"core_instance_id": "local-runtime", "mission_id": "local-mission", "generation": 1, "player_revision": 1}}})
 	publication := p.read("core_relay_publish_reply")
 	if publication["result"] != "ok" {
@@ -109,6 +148,14 @@ func testSelectedActivityTool(t *testing.T, tool string) {
 	f.provider(f.committed("checklist-pilot"))
 	response := f.wsCommand("response.create")["response"].(object)
 	tools, _ := response["tools"].([]any)
+	if stage == "confirmed_write_survives_outage" {
+		verifyConfirmedRelayWrite(t, f, p, op, publication, response)
+		return
+	}
+	if stage != "" {
+		testCoreRelayReadSpeechRetirement(t, stage, f, p, op, publication, capabilities, response, writerEntered, releaseWriter, retired, completion, lateTerminal)
+		return
+	}
 	wantTools := 2 + len(rioConversationTools)
 	if tool == savedProgramToolName {
 		wantTools++
@@ -233,6 +280,186 @@ func testSelectedActivityTool(t *testing.T, tool string) {
 	var result object
 	if item["call_id"] != "checklist-call" || json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result["outcome"] != "executed" {
 		t.Fatal(item)
+	}
+}
+
+func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFixture, p peer, op any, publication object,
+	capabilities []object, response object, writerEntered <-chan struct{}, releaseWriter func(), retired, completion, lateTerminal <-chan struct{}) {
+	t.Helper()
+	proposeDCSTool(f, response["metadata"].(object)["turn"].(string), "flight-state", "query_flight_state", "{}")
+	p.reply(7)
+	call := p.read("core_relay_invoke")
+	if call["publication_id"] != publication["publication_id"] || call["read_only"] != true || call["capability_id"] != "query_flight_state" {
+		t.Fatal(call)
+	}
+	p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"],
+		"call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{"altitude": 1200}})
+	item := f.wsCommand("conversation.item.create")["item"].(object)
+	if !strings.Contains(item["output"].(string), "1200") {
+		t.Fatal(item)
+	}
+	followup := f.wsCommand("response.create")["response"].(object)
+	const answer = "read-speech"
+	f.provider(object{"type": "response.created", "response": object{"id": answer, "metadata": followup["metadata"]}})
+
+	// Leave one answer awaiting its first sample, another queued behind a
+	// blocked writer, and one fully delivered to the client's playback queue.
+	var output object
+	if stage != "outage_before_audio" {
+		f.provider(responsePCM(answer, testPCM(48, 3)))
+		f.provider(responsePartDone(answer))
+		f.provider(assistantTerminalText(answer, "The simulator altitude is 1200."))
+		waitSignal(t, f.ctx, completion)
+		if stage == "mission_end_with_queued_audio" {
+			waitSignal(t, f.ctx, writerEntered)
+		} else {
+			output = hostedRead(p, "output_audio", nil)
+			hostedRead(p, "output_done", nil)
+			p.send(object{"type": "playback", "operation_id": op, "output_id": output["output_id"], "state": "playing", "played_samples": 24})
+			hostedRead(p, "status", func(m object) bool { return m["reason"] == "playback_progress" })
+		}
+	}
+	var mission object
+	switch stage {
+	case "outage_before_audio":
+		mission, capabilities = object{"status": "unavailable"}, []object{}
+	case "mission_end_with_queued_audio":
+		mission = object{"status": "no_mission"}
+	default:
+		mission = object{"status": "current", "binding": object{
+			"core_instance_id": "local-runtime", "mission_id": "new-mission", "generation": 2, "player_revision": 1}}
+	}
+	p.send(object{"type": coreRelayPublish, "request_id": 22, "previous_publication_id": publication["publication_id"],
+		"core_instance_id": "local-runtime", "capabilities": capabilities, "mission_state": mission})
+	waitSignal(t, f.ctx, retired)
+	releaseWriter()
+	if stage == "outage_before_audio" {
+		if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != answer {
+			t.Fatal(cancel)
+		}
+		f.provider(responsePCM(answer, testPCM(48, 3)))
+		f.provider(assistantTerminalText(answer, "Late output from the retired reading."))
+		waitSignal(t, f.ctx, lateTerminal)
+	}
+	var sawAbort bool
+	for {
+		var m object
+		line, err := readLine(p.r)
+		if err != nil || json.Unmarshal(line, &m) != nil {
+			t.Fatalf("publication did not retire speech: %v (%s)", err, line)
+		}
+		switch m["type"] {
+		case "output_audio", "output_done":
+			t.Fatal("retired audio passed the output fence", m)
+		case "output_abort":
+			sawAbort = m["reason"] == "context_changed" && m["operation_id"] == op &&
+				(output == nil || m["output_id"] == output["output_id"])
+		case coreRelayPublish + "_reply":
+			if m["result"] != "ok" || sawAbort != (output != nil) {
+				t.Fatal(m, sawAbort)
+			}
+			if output != nil {
+				p.send(object{"type": "playback", "operation_id": op, "output_id": output["output_id"], "state": "complete", "played_samples": 48})
+			}
+			verifyVoiceAfterRetiredRelayRead(t, f, p, op, call["conversation_id"], item["id"])
+			return
+		}
+	}
+}
+
+func verifyVoiceAfterRetiredRelayRead(t *testing.T, f *realtimeFixture, p peer, op, conversationID, resultItem any) {
+	t.Helper()
+	p.send(object{"type": activityRequest, "request_id": 23, "conversation_id": conversationID, "op": "end",
+		"activity": "dcs", "activity_revision": "1"})
+	if reply := hostedRead(p, "activity_reply", nil); reply["result"] != "ok" {
+		t.Fatal(reply)
+	}
+	p.send(object{"type": "utterance_start", "request_id": 24, "operation_id": op, "utterance_id": 2, "interruption": object{"kind": "none"}})
+	if reply := hostedRead(p, "reply", func(m object) bool { return m["request_id"] == float64(24) }); reply["result"] != "ok" {
+		t.Fatal(reply)
+	}
+	pcm := testPCM(12, 9)
+	sendInputFrame(p, op, 2, 0, pcm)
+	endInput(p, op, 25, 2, len(pcm)/2)
+	f.wsCommand("input_audio_buffer.append")
+	var removedResult bool
+	for {
+		select {
+		case command := <-f.commands:
+			switch command["type"] {
+			case "conversation.item.delete":
+				removedResult = removedResult || command["item_id"] == resultItem
+				f.provider(object{"type": "conversation.item.deleted", "item_id": command["item_id"]})
+			case "conversation.item.truncate":
+				if command["audio_end_ms"] != float64(1) {
+					t.Fatal(command)
+				}
+				command["type"] = "conversation.item.truncated"
+				f.provider(command)
+			case "input_audio_buffer.commit":
+				if !removedResult {
+					t.Fatal("obsolete Core reading preceded the next provider turn")
+				}
+				f.provider(f.committed("general-after-observation"))
+				reply := hostedRead(p, "reply", func(m object) bool { return m["request_id"] == float64(25) })
+				if reply["result"] != "ok" || reply["operation_id"] != op {
+					t.Fatal(reply)
+				}
+				response := f.wsCommand("response.create")["response"].(object)
+				if !strings.Contains(response["instructions"].(string), "General profile") {
+					t.Fatal(response)
+				}
+				return
+			default:
+				t.Fatal(command)
+			}
+		case <-f.ctx.Done():
+			t.Fatal("next General turn did not reach the provider")
+		}
+	}
+}
+
+func verifyConfirmedRelayWrite(t *testing.T, f *realtimeFixture, p peer, op any, publication, response object) {
+	t.Helper()
+	proposeDCSTool(f, response["metadata"].(object)["turn"].(string), "checklist", "execute_checklist", `{"intent":"CHK.LANDING","action":"start"}`)
+	p.reply(7)
+	call := p.read("core_relay_invoke")
+	result := object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"],
+		"call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{"executed": true}}
+	p.send(result)
+	event := hostedRead(p, "conversation_event", func(m object) bool {
+		return m["event"].(object)["type"] == "outcome"
+	})["event"].(object)
+	if record := event["record"].(object); record["result"] != "executed" || record["intent_id"] != "execute_checklist" {
+		t.Fatal(record)
+	}
+	f.wsCommand("conversation.item.create")
+	followup := f.wsCommand("response.create")["response"].(object)
+	const answer = "confirmed-checklist"
+	f.provider(object{"type": "response.created", "response": object{"id": answer, "metadata": followup["metadata"]}})
+	p.send(object{"type": coreRelayPublish, "request_id": 22, "previous_publication_id": publication["publication_id"],
+		"core_instance_id": "local-runtime", "capabilities": []object{}, "mission_state": object{"status": "unavailable"}})
+	if reply := hostedRead(p, "core_relay_publish_reply", nil); reply["result"] != "ok" {
+		t.Fatal(reply)
+	}
+	f.provider(responsePCM(answer, []byte{1, 2}))
+	f.provider(responsePartDone(answer))
+	f.provider(assistantTerminalText(answer, "Checklist started."))
+	hostedPlayback(p, op)
+	p.send(result)
+	p.send(object{"type": "heartbeat"})
+	for {
+		var m object
+		line, err := readLine(p.r)
+		if err != nil || json.Unmarshal(line, &m) != nil {
+			t.Fatalf("confirmed write did not leave voice usable: %v (%s)", err, line)
+		}
+		if m["type"] == "heartbeat" {
+			break
+		}
+		if m["type"] == "conversation_event" && m["event"].(object)["type"] == "outcome" {
+			t.Fatal("old result settled twice", m)
+		}
 	}
 }
 

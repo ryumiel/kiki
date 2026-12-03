@@ -11,6 +11,11 @@ import (
 
 type coreRelayGrant struct{ coreRef, name, host string }
 
+type coreRelayReadSpeech struct {
+	relay       *attachedCoreRelay
+	publication uint64
+}
+
 type attachedCoreRelay struct {
 	grant              coreRelayGrant
 	binding            activityCoreBinding
@@ -146,6 +151,7 @@ func (s *voiceService) admitCoreRelay(p *voiceAttachment) {
 func (s *voiceService) detachCoreRelay(p *voiceAttachment) {
 	if relay := p.coreRelay; relay != nil {
 		p.coreRelay = nil
+		s.retireCoreRelayReadSpeech(relay, relay.state.current.id)
 		if receipt := relay.receipt; receipt != nil && receipt.waiting != nil {
 			_ = p.replyCoreRelayUnavailable(*receipt.waiting)
 			receipt.waiting = nil
@@ -207,6 +213,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			relay.capabilities, _ = capabilityDescriptors(m["capabilities"].([]any))
 			relay.mission, _ = missionState["binding"].(object)
 			relay.missionUnavailable = missionUnavailable
+			s.retireCoreRelayReadSpeech(relay, previous)
 			reply["core_ref"], reply["provider_id"], reply["publication_id"] = relay.binding.logicalID, relay.state.provider, fmt.Sprintf("%032x", id)
 		}
 		if _, attached := s.peers[p]; !attached {
@@ -221,11 +228,13 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		}
 		return err
 	case coreRelayWithdraw:
-		status := relay.state.withdraw(m["provider_id"].(string), relayPublicationID(m["publication_id"]))
+		publication := relayPublicationID(m["publication_id"])
+		status := relay.state.withdraw(m["provider_id"].(string), publication)
 		result := relayChangeStatus(status)
 		if status == coreRelayAccepted {
 			result = "settled"
 			relay.mission, relay.capabilities = nil, nil
+			s.retireCoreRelayReadSpeech(relay, publication)
 			s.broadcastActivity()
 		}
 		if _, attached := s.peers[p]; !attached {
@@ -250,6 +259,20 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		}
 	}
 	return nil
+}
+
+func (s *voiceService) retireCoreRelayReadSpeech(relay *attachedCoreRelay, publication uint64) {
+	p := s.current
+	if _, attached := s.peers[p]; !attached || s.operation == nil || publication == 0 {
+		return
+	}
+	key := coreRelayReadSpeech{relay: relay, publication: publication}
+	if g := s.generation; g != nil && !g.retired && g.origin == p && g.epoch == p.epoch && g.coreRelaySpeech == key {
+		s.withdrawDCSOutput(p)
+	} else if d := p.delivery; p.output != 0 && d != nil && d.roleEpoch == p.epoch && d.coreRelaySpeech == key {
+		// The provider can finish the generation before client playback drains.
+		s.withdrawDCSOutput(p)
+	}
 }
 
 func (s *voiceService) finishCoreRelayReceipt(e coreRelayReceiptWritten) {

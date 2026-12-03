@@ -325,15 +325,19 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		return err
 	}
 	var toolResult object
-	if a.dcs != nil {
-		if a.dcs.ctx.Err() != nil {
-			return nil
+	if a.dcs != nil && a.dcs.ctx.Err() != nil {
+		return nil
+	}
+	if a.kind == providerCommit {
+		// A prior DCS answer can be retired before the next turn starts
+		// in General or binds to a newly published Core.
+		if err := p.clearDCSHistory(ctx); err != nil {
+			p.close()
+			return err
 		}
+	}
+	if a.dcs != nil {
 		if a.kind == providerCommit {
-			if err := p.clearDCSHistory(ctx); err != nil {
-				p.close()
-				return err
-			}
 			current, err := a.dcs.verifyBinding()
 			if err != nil {
 				return dcsWriterContextChange{current: current}

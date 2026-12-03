@@ -97,6 +97,7 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 	if before.kind == activityDCS {
 		for peer := range s.peers {
 			if relay := peer.coreRelay; relay != nil && relay.binding == before.core {
+				s.retireCoreRelayReadSpeech(relay, relay.state.current.id)
 				relay.retireConversation(s.shared.id)
 			}
 		}

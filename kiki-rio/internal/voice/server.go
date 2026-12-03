@@ -132,6 +132,7 @@ type deliveryItem struct {
 	pcm             *deliveryPCM
 	completed       *deliveryState
 	abort           *deliveryState
+	abortAfterDone  bool // output_done can precede playback of a retired Core reading
 	fence           *deliveryEpoch
 	retireAfterBusy *voiceOperation
 }
@@ -166,7 +167,8 @@ type deliveryState struct {
 	frames              sync.Mutex
 	sent, inFlightEnd   int
 	dcsHistory          *dcsOutputHistory // service owner only
-	terminalClaimed     bool              // frames guards the writer claim and deadline retirement
+	coreRelaySpeech     coreRelayReadSpeech
+	terminalClaimed     bool // frames guards the writer claim and deadline retirement
 }
 type playbackReceipt struct {
 	operation       string
@@ -649,6 +651,7 @@ func (op *voiceOperation) discardTrainingDraft() {
 }
 
 type generation struct {
+	coreRelaySpeech     coreRelayReadSpeech
 	activityBound       bool
 	activityRevision    uint64
 	activityCore        *attachedCoreRelay
@@ -1400,7 +1403,7 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 		if item.turn != nil && item.turn.revoked.Load() {
 			continue
 		}
-		if item.abort != nil && (!item.abort.published.Load() || item.abort.complete.Load()) {
+		if item.abort != nil && (!item.abort.published.Load() || item.abort.complete.Load() && !item.abortAfterDone) {
 			continue
 		}
 		if item.transcript != nil {
@@ -2674,7 +2677,7 @@ func (s *voiceService) correctRetiredDCSHistory(r *dcsOutputRetirement) {
 			s.correctRetiredDCSCorrection(r)
 			return
 		}
-		if r.delivery.complete.Load() {
+		if r.delivery.complete.Load() && r.delivery.coreRelaySpeech.relay == nil {
 			return
 		}
 		r.delivery.frames.Lock()
@@ -3496,7 +3499,7 @@ func (s *voiceService) withdrawDCSOutput(p *voiceAttachment) {
 	p.epoch.revoked.Store(true)
 	if p.output != 0 && p.delivery != nil {
 		abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": "context_changed"}
-		if p.enqueue(deliveryItem{message: abort, abort: p.delivery}) != nil {
+		if p.enqueue(deliveryItem{message: abort, abort: p.delivery, abortAfterDone: p.delivery.coreRelaySpeech.relay != nil}) != nil {
 			s.detach(p)
 			return
 		}
@@ -3524,7 +3527,8 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 		s.state.lastOutput++
 		p.output = s.state.lastOutput
 		_, verified := g.assistantItems[g.part.item]
-		p.delivery = &deliveryState{role: g.role, instructor: g.instructor, roleEpoch: g.epoch, token: g.token, response: g.response, part: g.part, itemVerified: verified}
+		p.delivery = &deliveryState{role: g.role, instructor: g.instructor, roleEpoch: g.epoch, token: g.token,
+			response: g.response, part: g.part, itemVerified: verified, coreRelaySpeech: g.coreRelaySpeech}
 		if g.trainingScene != nil && g.trainingReservation != nil {
 			r, ok := g.trainingScene.bindOutput(*g.trainingReservation, strconv.Itoa(p.output))
 			if !ok {
