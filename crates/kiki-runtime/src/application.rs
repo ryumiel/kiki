@@ -67,6 +67,8 @@ pub enum HeadlessRetirement {
 #[derive(Default)]
 struct State {
     startup: Option<HeadlessStartup>,
+    #[cfg(all(test, windows, feature = "audio-hardware"))]
+    fixture_startup_stage: Option<&'static str>,
     critical: Option<[AbortHandle; 2]>,
     critical_stopped: bool,
     wiring: Option<Arc<RuntimeWiring>>,
@@ -106,6 +108,12 @@ impl Drop for CriticalListenerGuard {
 }
 
 impl HeadlessAdmission {
+    #[cfg(all(test, windows, feature = "audio-hardware"))]
+    pub(crate) fn record_fixture_startup_stage(&self, stage: &'static str) {
+        self.1
+            .send_modify(|state| state.fixture_startup_stage = Some(stage));
+    }
+
     #[cfg(test)]
     pub(crate) fn retiring_for_test() -> Self {
         let (state, admission) = watch::channel(State {
@@ -974,6 +982,8 @@ async fn acquire(
             }
         }
     };
+    #[cfg(all(test, windows, feature = "audio-hardware"))]
+    admission.record_fixture_startup_stage("configuration loaded");
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     let desktop = if let Some(mut adapters) = desktop {
         if let Some(inputs) = adapters.direct_inputs.take() {
@@ -1000,6 +1010,8 @@ async fn acquire(
             result: Ok(()),
         };
     }
+    #[cfg(all(test, windows, feature = "audio-hardware"))]
+    admission.record_fixture_startup_stage("connector selected");
     let listeners = match bind(
         &network,
         admission,
@@ -1019,6 +1031,10 @@ async fn acquire(
             }
         }
     };
+    #[cfg(all(test, windows, feature = "audio-hardware"))]
+    listeners
+        .admission
+        .record_fixture_startup_stage("Core listeners bound");
     if ephemeral_core {
         network.ws_port = listeners
             .control

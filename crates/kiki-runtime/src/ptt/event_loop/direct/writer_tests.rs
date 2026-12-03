@@ -1522,10 +1522,16 @@ async fn end_closes_a_partial_playback_report_and_retains_the_exact_target() {
 
 #[test]
 fn voice_status_child() {
-    use std::io::{BufRead, Write};
+    use std::io::{BufRead, Read, Write};
     if std::env::var_os("KIKI_TEST_OWNED_VOICE_STATUS_CHILD").is_none() {
         return;
     }
+    // The supervisor closes the lifetime pipe on retirement. A synthetic
+    // child waiting on an open peer must still honor that notification.
+    std::thread::spawn(|| match std::io::stdin().read(&mut [0]) {
+        Ok(0) => std::process::exit(0),
+        _ => std::process::exit(1),
+    });
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     println!(
         "Kiki Rio v3 listening on {}",
@@ -1839,20 +1845,53 @@ async fn owned_tx4_capture_fences_retirement_during_native_build() {
 async fn verified_voice_status_clears_after_context_denial_end_and_provider_loss() {
     use crate::supervisor::{ProcessManager, RioVoiceState};
 
+    struct ReportOnFailure<'a>(&'a ProcessManager);
+    impl Drop for ReportOnFailure<'_> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!(
+                    "voice status fixture: parent={}, {}",
+                    std::process::id(),
+                    self.0.voice_test_child_observation()
+                );
+                eprintln!("voice status fixture cleanup: {:?}", self.0.stop_rio());
+            }
+        }
+    }
+
     let directory = tempfile::tempdir().unwrap();
     let manager =
         Arc::new(ProcessManager::new(directory.path().into(), Default::default()).unwrap());
+    let _failure_report = ReportOnFailure(&manager);
     let start = || start_voice_status_child(&manager);
     start();
     let handler = PttHandler::new();
     let admission = DesktopAdmission::default();
     let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
     let sink = Arc::new(crate::audio::MixerHandle::new(writer)).estimated_sink();
-    let open = |generation| dial_peer(DialTarget::Owned(manager.clone()), sink.clone(), generation);
-    let mut peer = open(1).await.peer.expect("verified synthetic child");
+    let open = |generation| {
+        let dial = dial_peer(DialTarget::Owned(manager.clone()), sink.clone(), generation);
+        async move {
+            let result = dial.await;
+            result.peer.unwrap_or_else(|| {
+                panic!(
+                    "voice status fixture could not open generation {generation}: {:?}; {:?}",
+                    result.diagnostic, result.failure
+                )
+            })
+        }
+    };
+    let mut peer = open(1).await;
 
     async fn receive(peer: &mut Peer, handler: &PttHandler, admission: &DesktopAdmission) -> Value {
-        let message = timeout(WAIT, peer.socket.read()).await.unwrap().unwrap();
+        let message = timeout(WAIT, peer.socket.read())
+            .await
+            .expect("next voice status fixture frame timed out")
+            .expect("failed to read next voice status fixture frame");
+        eprintln!(
+            "voice status fixture frame: type={}, reason={}",
+            message["type"], message["reason"]
+        );
         peer.apply(handler, admission, SocketStep::Read(Ok(message.clone())))
             .unwrap();
         message
@@ -1910,7 +1949,7 @@ async fn verified_voice_status_clears_after_context_denial_end_and_provider_loss
     receive(&mut peer, &handler, &admission).await;
     assert_eq!(state(), Some(RioVoiceState::Ready));
     drop(peer);
-    let mut peer = open(2).await.peer.expect("reconnect after provider loss");
+    let mut peer = open(2).await;
     let after_handshake_loss = state();
     assert_eq!(
         receive(&mut peer, &handler, &admission).await["reason"],
@@ -1925,7 +1964,7 @@ async fn verified_voice_status_clears_after_context_denial_end_and_provider_loss
     receive(&mut peer, &handler, &admission).await;
     assert_eq!(state(), Some(RioVoiceState::Ready));
     drop(peer);
-    let mut peer = open(3).await.peer.expect("reconnect to idle provider");
+    let mut peer = open(3).await;
     let after_idle_reconnect = state();
     let original_launch = peer.instance.clone().unwrap();
 
