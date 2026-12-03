@@ -2316,6 +2316,7 @@ impl Worker {
 
     fn recover_activity(&mut self) {
         self.activities.require_list();
+        update_snapshot(&self.snapshot, |snapshot| snapshot.shared_activity = None);
         if self.activity_exchange.is_none() {
             self.issue_activity(activity::Operation::List, None);
         }
@@ -2334,9 +2335,18 @@ impl Worker {
             return;
         }
         if value["type"] == "activity_state" {
-            if self.activities.receive_state(value) == SnapshotEffect::ListRequired {
-                self.recover_activity();
-                return;
+            match self.activities.receive_state(value) {
+                SnapshotEffect::ListRequired => {
+                    self.recover_activity();
+                    return;
+                }
+                SnapshotEffect::Applied => {
+                    let activity = self.activities.snapshot().cloned();
+                    update_snapshot(&self.snapshot, |snapshot| {
+                        snapshot.shared_activity = activity
+                    });
+                }
+                SnapshotEffect::Ignored => {}
             }
         } else {
             let Some(exchange) = &mut self.activity_exchange else {
@@ -2757,6 +2767,7 @@ impl Worker {
             snapshot.transcript.clear();
             snapshot.observed_actions.clear();
             snapshot.shared_conversation_id = conversation.map(str::to_owned);
+            snapshot.shared_activity = None;
         });
     }
 
@@ -6417,6 +6428,7 @@ mod tests {
             observed_actions: vec![],
             shared_conversation_id: None,
             shared_voice_role: None,
+            shared_activity: None,
             recovery: String::new(),
             restart_required: false,
         }))

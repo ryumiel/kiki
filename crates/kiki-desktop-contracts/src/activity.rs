@@ -22,6 +22,7 @@ pub enum Activity {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ReadyCore {
     ReadyNoMission,
@@ -29,6 +30,7 @@ pub enum ReadyCore {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum CoreAvailability {
     Offline,
@@ -37,30 +39,44 @@ pub enum CoreAvailability {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "activity", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
+#[serde(tag = "activity", rename_all = "snake_case")]
+#[serde(deny_unknown_fields)]
 pub enum Selection {
     FlightTraining,
     Dcs {
         core_ref: String,
+        #[cfg_attr(feature = "typegen", ts(inline))]
         availability: CoreAvailability,
     },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct Core {
     pub core_ref: String,
     pub name: String,
+    #[cfg_attr(feature = "typegen", ts(inline))]
     pub availability: ReadyCore,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(
+    feature = "typegen",
+    derive(ts_rs::TS),
+    ts(rename = "RioActivitySnapshot")
+)]
 pub struct Snapshot {
     #[serde(serialize_with = "serialize_revision")]
+    #[cfg_attr(feature = "typegen", ts(type = "string"))]
     pub activity_revision: u64,
     #[serde(serialize_with = "serialize_revision")]
+    #[cfg_attr(feature = "typegen", ts(type = "string"))]
     pub state_revision: u64,
+    #[cfg_attr(feature = "typegen", ts(inline))]
     pub selection: Option<Selection>,
+    #[cfg_attr(feature = "typegen", ts(inline))]
     pub cores: Vec<Core>,
 }
 

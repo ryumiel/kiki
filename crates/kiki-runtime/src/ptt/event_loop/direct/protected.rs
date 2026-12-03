@@ -131,19 +131,7 @@ impl PeerSocket {
             Self::Protected(socket) => socket,
         };
         let admission = admission.ok_or_else(|| io::Error::other("missing desktop admission"))?;
-        let mut frame = ProtectedRioFrame::new(Framed::encode_line(value)?);
-        loop {
-            let step = admission
-                .publish(|| socket.try_step(&mut frame))
-                .ok_or_else(|| io::Error::other("desktop audio retired"))??;
-            match step {
-                FrameStep::Submitted => return Ok(()),
-                FrameStep::Progress => {}
-                FrameStep::WaitForSocket => {
-                    poll_fn(|cx| socket.reader.get_mut().0.poll_write_ready(cx)).await?;
-                }
-            }
-        }
+        socket.send_control(value, Some(admission)).await
     }
 
     pub(super) fn protected(&mut self) -> Option<&mut ProtectedFramed> {
@@ -155,6 +143,31 @@ impl PeerSocket {
 
     pub(super) fn observes_only(&self) -> bool {
         matches!(self, Self::Protected(socket) if socket.observes_only)
+    }
+}
+
+impl ProtectedFramed {
+    pub(super) async fn send_control(
+        &mut self,
+        value: &Value,
+        admission: Option<&DesktopAdmission>,
+    ) -> io::Result<()> {
+        let mut frame = ProtectedRioFrame::new(Framed::encode_line(value)?);
+        loop {
+            let step = match admission {
+                Some(admission) => admission
+                    .publish(|| self.try_step(&mut frame))
+                    .ok_or_else(|| io::Error::other("desktop audio retired"))??,
+                None => self.try_step(&mut frame)?,
+            };
+            match step {
+                FrameStep::Submitted => return Ok(()),
+                FrameStep::Progress => {}
+                FrameStep::WaitForSocket => {
+                    poll_fn(|cx| self.reader.get_mut().0.poll_write_ready(cx)).await?;
+                }
+            }
+        }
     }
 }
 
@@ -181,6 +194,7 @@ pub(super) struct ProtectedFramed {
     restart_control: Option<ConversationRestart>,
     pending_restart: Option<(u32, RestartRequest)>,
     voice_negotiated: bool,
+    activity_negotiated: bool,
     voice_state: Option<VoiceState>,
     pending_voice: Option<(u32, RestartRequest)>,
     voice_admission: Option<(u32, VoiceState, RestartRequest)>,
@@ -190,6 +204,36 @@ pub(super) struct ProtectedFramed {
 }
 
 impl ProtectedFramed {
+    pub(super) fn retire_runtime(&mut self) -> bool {
+        if let Some(relay) = &mut self.core_relay {
+            relay.retire_local();
+        }
+        let withdraw_readiness = !self.observes_only || self.voice_admission.is_some();
+        self.cancel_voice_selection_for_restart();
+        self.observe_only();
+        withdraw_readiness
+    }
+
+    pub(super) fn can_return_to_application(&self) -> bool {
+        self.shared() && self.has_voice_handoff() && self.incoming.is_empty()
+    }
+
+    pub(super) fn core_retirement_complete(&self) -> bool {
+        self.core_relay
+            .as_ref()
+            .is_none_or(|relay| relay.local_retirement_complete())
+    }
+
+    pub(super) fn resume_runtime(
+        &mut self,
+        source: Option<&super::CoreRelaySource>,
+    ) -> io::Result<()> {
+        if let Some((relay, source)) = self.core_relay.as_mut().zip(source) {
+            relay.replace_local(source())?;
+        }
+        Ok(())
+    }
+
     pub(super) fn bind_local_core(&mut self, source: super::CoreRelaySource) {
         if self.shared.is_some() && self.core_relay.is_none() {
             self.core_relay = Some(source());
@@ -213,6 +257,7 @@ impl ProtectedFramed {
             restart_control: None,
             pending_restart: None,
             voice_negotiated: false,
+            activity_negotiated: false,
             voice_state: None,
             pending_voice: None,
             voice_admission: None,
@@ -461,6 +506,8 @@ impl ProtectedFramed {
     pub(super) fn negotiate_capabilities(&mut self, reply: &Value) {
         self.device_capabilities.negotiate(self.shared(), reply);
         self.voice_negotiated = voice_handoff::negotiated(self.shared(), reply);
+        self.activity_negotiated =
+            kiki_desktop_contracts::activity::negotiated(self.shared(), reply);
     }
 
     pub(super) fn offers_core_relay(&self) -> bool {
@@ -575,6 +622,18 @@ impl ProtectedFramed {
             return Ok(false);
         };
         match message["type"].as_str() {
+            Some("activity_state" | "activity_reply") => {
+                if !self.activity_negotiated || shared.cursor.ready().is_none() {
+                    return Err(io::Error::other(
+                        "Rio activity received before negotiated recovery",
+                    ));
+                }
+                self.reader
+                    .get_ref()
+                    .0
+                    .validate_shared_server_frame(message)?;
+                Ok(true)
+            }
             Some(voice_handoff::STATE | voice_handoff::REPLY) => {
                 if !self.voice_negotiated {
                     return Err(io::Error::other("Unnegotiated Rio voice handoff frame"));

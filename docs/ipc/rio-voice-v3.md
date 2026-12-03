@@ -236,7 +236,7 @@ attachment. Return `capability_result` with the same conversation, call,
 provider, and publication IDs and either `executed` with an output object or
 `rejected` without an output. Stale or duplicate results cannot settle a call.
 
-The explicit real-world time request in OpenAI-backed General uses
+An explicit real-world time request in OpenAI-backed General or DCS uses
 `read_device_clock` with an empty argument object. The capture attachment must publish this read-only
 function. An executed result contains only `local_time`, an RFC 3339 timestamp
 with UTC designator or numeric offset. If its clock is unavailable, Rio
@@ -276,6 +276,13 @@ state only for its current conversation, discards older revisions, and
 applies an identical repeated revision once. On lost state or a lost reply,
 read the current snapshot with list. Do not replay activity mutations.
 
+In the paired Frontend Conversation view, both the media owner and an
+observer can select an activity or choose **DCS 활동 종료** for the active DCS
+selection. This ends Rio's DCS tools and continues the shared conversation in
+General. It leaves the simulator, mission, Core, Integration, local PTT, and
+shortcuts running. OpenAI-backed cockpit voice on a negotiated attachment uses
+the same Rio selection and keeps the voice owner when DCS ends.
+
 The extension uses the shared writer and consumes no base event sequence
 numbers. Connections that did not negotiate it keep their existing frames.
 See the [shared conversation schema](../../contracts/rio-shared-conversation-v1.schema.json)
@@ -293,7 +300,8 @@ authenticated Integration attachment owns its independent provider.
 
 Integration verifies the local Core it runs and publishes its complete
 capability set and current mission binding, or an explicit no-mission state,
-with `core_relay_publish`. An invocation uses the publication and the same
+with `core_relay_publish`. A rejected body with a valid request address returns
+`invalid` and preserves the last accepted publication. An invocation uses the publication and the same
 attachment. Integration checks the original runtime and mission binding at
 the actual local write. Core remains responsible for executing and validating
 its requests. Rio holds no alternate Core route or credential on behalf of
@@ -310,6 +318,14 @@ correlated `settled` receipt after these outcomes are recorded. Integration
 can publish a freshly verified replacement only after that receipt. Losing
 the attachment retires its dispatch and result authority before any new
 attachment publishes. Reconnect and recovery never replay invocations.
+
+During a local Core restart in the same Integration process, Integration keeps
+the negotiated attachment after retiring that runtime's Core and media. It
+withdraws media readiness and submits any known Core results before withdrawing
+the Core. A replacement runtime uses fresh local audio admission. Integration
+closes the attachment if a partial frame makes retirement unsafe or Rio's
+settlement receipt fails to arrive. Recovery then authenticates and negotiates
+on a new connection.
 
 ## Voice stream
 

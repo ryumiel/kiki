@@ -2164,6 +2164,7 @@ impl RuntimeWiring {
                                 .unwrap_or((sink, qualified_drain, voice_mixer));
                             Some(crate::ptt::event_loop::DirectDesktopInput {
                                 endpoint: inputs.loopback_endpoint(),
+                                attachment_owner: inputs.attachment_owner.clone(),
                                 managed: inputs.managed.clone(),
                                 protected: inputs
                                     .protected
@@ -4437,6 +4438,7 @@ mod tests {
 
         let managed: ManagedRioConnector = Arc::new(|| panic!("the fixture must not dial Rio"));
         let owned_v3 = DirectInputs {
+            attachment_owner: None,
             protected: None,
             foreground: ForegroundSelection::Owned,
             endpoint: None,
@@ -4444,6 +4446,7 @@ mod tests {
             controls: None,
         };
         let managed_v3 = DirectInputs {
+            attachment_owner: None,
             protected: None,
             foreground: ForegroundSelection::OnManagedAbsence,
             managed: Some(managed),

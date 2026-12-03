@@ -81,6 +81,25 @@ enum Phase {
 }
 
 impl VerifiedCoreRelay {
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn retire_local(&mut self) {
+        self.local = Box::new(|| None);
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn local_retirement_complete(&self) -> bool {
+        matches!(self.phase, Phase::Idle { .. } | Phase::Disabled)
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn replace_local(&mut self, mut replacement: Self) -> io::Result<()> {
+        if !self.local_retirement_complete() {
+            return Err(unavailable());
+        }
+        std::mem::swap(&mut self.local, &mut replacement.local);
+        Ok(())
+    }
+
     pub(crate) fn from_local_runtime(
         instance: String,
         world: &Arc<tokio::sync::RwLock<kiki_api::world_model::WorldModel>>,
@@ -109,7 +128,7 @@ impl VerifiedCoreRelay {
             let args = request["arguments"].as_object();
             match request["capability_id"].as_str() {
                 Some("query_flight_state") if args.is_some_and(|args| args.is_empty()) => {
-                    Ok(world.ownship_context_data())
+                    Ok(flight_status(&world))
                 }
                 Some("execute_checklist") if request["read_only"] == false => {
                     let Some(args) = args.filter(|args| args.len() == 2) else {
@@ -165,7 +184,11 @@ impl VerifiedCoreRelay {
                 if let (Ok(current), Ok(runtime)) = (world.try_read(), runtime.try_read()) {
                     if !owns_world(&runtime, &current)
                         || current.context.lifecycle.core_instance_id != instance
+                        || !current.context.observation_is_current()
+                        || current.context.lifecycle.status
+                            == kiki_core::mission_context::LifecycleStatus::Unknown
                     {
+                        *mission = None;
                         return None;
                     }
                     *mission = Some(mission_ref(&current, &instance));
@@ -402,6 +425,35 @@ fn owns_world(
         .is_some_and(|fence| Arc::ptr_eq(fence, &world.context.dispatch_fence))
 }
 
+fn flight_status(world: &kiki_api::world_model::WorldModel) -> Value {
+    use kiki_core::world_model_types::SOURCE_DCS_LUA;
+
+    let mut readings = serde_json::Map::new();
+    if world
+        .sources
+        .get(SOURCE_DCS_LUA)
+        .is_some_and(|source| source.connected && !source.stale && !source.realtime_stale())
+    {
+        let lua = &world.get_snapshot_v2().lua;
+        for (key, reading) in [
+            ("altitude_ft", lua.altitude_ft),
+            ("ias_kts", lua.ias_kts),
+            ("fuel_internal_kg", lua.fuel_internal_kg),
+            ("fuel_external_kg", lua.fuel_external_kg),
+        ] {
+            if let Some(value) = reading.filter(|value| value.is_finite()) {
+                readings.insert(key.to_owned(), json!(value));
+            }
+        }
+    }
+    let status = if readings.is_empty() {
+        "unavailable"
+    } else {
+        "current"
+    };
+    json!({"status": status, "readings": readings})
+}
+
 impl Drop for VerifiedCoreRelay {
     fn drop(&mut self) {
         self.gate.detach();
@@ -486,19 +538,39 @@ mod tests {
     };
 
     #[test]
+    fn flight_status_reports_current_readings_without_inventing_missing_values() {
+        let mut world = kiki_api::world_model::WorldModel::default();
+        assert_eq!(flight_status(&world)["status"], "unavailable");
+        world.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
+            altitude_ft: Some(12_000.0),
+            ias_kts: Some(240.0),
+            ..Default::default()
+        });
+        assert_eq!(
+            flight_status(&world),
+            json!({"status":"current","readings":{"altitude_ft":12000.0,"ias_kts":240.0}})
+        );
+    }
+
+    #[test]
     fn core_relay_uses_the_owned_runtime_and_fences_a_changed_player() {
         use tokio::sync::{broadcast, mpsc, RwLock};
         let (commands, _command_rx) = mpsc::channel(4);
         let (overlay, mut feedback) = broadcast::channel(16);
-        let mut world = kiki_api::world_model::WorldModel::default();
+        let world = kiki_api::world_model::WorldModel::default();
         let mut core = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
         core.context_fence = Some(world.context.dispatch_fence.clone());
-        world.context.active("mission-source", Some("player-one"));
         let instance = world.context.lifecycle.core_instance_id.clone();
         let world = Arc::new(RwLock::new(world));
         let core = Arc::new(RwLock::new(core));
         let mut relay = VerifiedCoreRelay::from_local_runtime(instance.clone(), &world, &core);
         let conversation = "conversation";
+        assert!(relay.refresh(conversation, || Some(1)).unwrap().is_none());
+        world
+            .try_write()
+            .unwrap()
+            .context
+            .active("mission-source", Some("player-one"));
         let published = relay.refresh(conversation, || Some(1)).unwrap().unwrap();
         assert_eq!(published["core_instance_id"], instance);
         assert_eq!(published["mission_state"]["status"], "current");

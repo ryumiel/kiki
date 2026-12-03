@@ -66,20 +66,7 @@ func (s *voiceService) handleActivityRequest(p *voiceAttachment, m object) error
 	if m["conversation_id"] == s.shared.id && (op == "list" || relayWireID(m["activity_revision"]) == s.activities.selectionRevision) {
 		result = "ok"
 		if op != "list" {
-			before := s.activities.selection
-			result = s.changeActivity(p, m)
-			if s.activities.selection != before {
-				s.activitySelectionChanged()
-				s.switchHostedTraining(before.kind)
-				if before.kind == activityDCS {
-					for peer := range s.peers {
-						if relay := peer.coreRelay; relay != nil && relay.binding == before.core {
-							relay.retireConversation(s.shared.id)
-						}
-					}
-				}
-				s.broadcastActivity()
-			}
+			result = s.applyActivity(p, m)
 		}
 	}
 	if _, attached := s.peers[p]; !attached {
@@ -91,6 +78,25 @@ func (s *voiceService) handleActivityRequest(p *voiceAttachment, m object) error
 		return p.send(s.activitySnapshot())
 	}
 	return err
+}
+
+func (s *voiceService) applyActivity(p *voiceAttachment, request object) string {
+	before := s.activities.selection
+	result := s.changeActivity(p, request)
+	if s.activities.selection == before {
+		return result
+	}
+	s.activitySelectionChanged()
+	s.switchHostedTraining(before.kind)
+	if before.kind == activityDCS {
+		for peer := range s.peers {
+			if relay := peer.coreRelay; relay != nil && relay.binding == before.core {
+				relay.retireConversation(s.shared.id)
+			}
+		}
+	}
+	s.broadcastActivity()
+	return result
 }
 
 func (s *voiceService) changeActivity(p *voiceAttachment, m object) string {

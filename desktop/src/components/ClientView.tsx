@@ -16,6 +16,7 @@ import type { NativeStateEnvelope } from "../contracts/NativeStateEnvelope";
 import {
   type BootstrapSnapshot,
   beginOwnedEffect,
+  changeClientActivity,
   cleanupOwnedEffect,
   enableClientAudio,
   endClient,
@@ -35,6 +36,7 @@ import { AudioStatusPanel } from "./AudioStatusPanel";
 import { ConversationView } from "./ConversationView";
 import { conversationDisplay } from "./conversationDisplay";
 import { DeploymentSettings } from "./DeploymentSettings";
+import { RioActivityControls } from "./RioActivityControls";
 import { ConversationPromptSettings } from "./settings/ConversationPromptSettings";
 import { HostRioPairing } from "./settings/HostRioPairing";
 import { RioCommandConfirmation } from "./settings/RioCommandConfirmation";
@@ -530,6 +532,27 @@ export function ClientView({
       error={error ?? connection.error}
       recovery={recovery}
       audioStatus={eligible ? <AudioStatusPanel /> : null}
+      activityControls={
+        eligible &&
+        !connecting &&
+        rioSettingsEpoch &&
+        sharedConversation &&
+        client?.shared_activity ? (
+          <RioActivityControls
+            key={transcriptSource}
+            snapshot={client.shared_activity}
+            change={(operation) =>
+              run(() =>
+                changeClientActivity(
+                  rioSettingsEpoch,
+                  sharedConversation,
+                  operation,
+                ),
+              )
+            }
+          />
+        ) : undefined
+      }
       settings={settings}
       dismissing={dismissing}
       preservePttOnConnect={attachedV3.current && pressIntent.current !== null}

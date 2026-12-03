@@ -630,6 +630,26 @@ impl Attachment {
         self.generation += 1;
         self.starting = false;
     }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn retire_runtime_media(&mut self, sink: &dyn super::AudioPlaybackSink) {
+        let mut pending = std::mem::take(&mut self.outgoing);
+        pending.retain(|message| {
+            matches!(
+                message["type"].as_str(),
+                Some(
+                    "core_relay_publish"
+                        | "core_relay_result"
+                        | "core_relay_withdraw"
+                        | "capability_publish"
+                        | "capability_result"
+                )
+            )
+        });
+        self.detach(sink);
+        self.status(None, None);
+        self.outgoing = pending;
+    }
     #[cfg(test)]
     pub(super) fn recover(&mut self, operation: Option<String>, cursor: Option<u32>) {
         self.pending = None;

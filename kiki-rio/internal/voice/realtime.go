@@ -98,6 +98,8 @@ type realtimeCreate struct {
 	endTool      bool
 	clockTool    bool
 	clockResult  bool
+	rioTools     bool
+	rioResult    bool
 }
 
 func (c realtimeCreate) eventID() string {
@@ -165,9 +167,14 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		return p.writeInterruption(ctx, a)
 	}
 	m := object{"event_id": inputEventID(a.providerActionID)}
-	create := realtimeCreate{dcs: a.dcs, token: a.turn, dcsFirst: a.dcs != nil && a.tool == nil, followup: a.tool != nil}
+	create := realtimeCreate{dcs: a.dcs, token: a.turn,
+		dcsFirst: a.dcs != nil && a.tool == nil && a.clockResult == nil && a.rioResult == nil, followup: a.tool != nil}
 	if a.clockResult != nil {
 		create.clockResult = true
+		create.sequence = 2
+	}
+	if a.rioResult != nil {
+		create.rioResult = true
 		create.sequence = 2
 	}
 	ownedReadResult := create.followup && a.dcs != nil && a.dcs.attachment != nil && a.tool.readOnly()
@@ -194,7 +201,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		id := strconv.FormatUint(a.turn, 10)
 		metadata := object{"turn": id}
 		response := object{"metadata": metadata}
-		if a.dcs == nil && a.clockResult == nil {
+		if a.dcs == nil && a.clockResult == nil && a.rioResult == nil {
 			var tools []object
 			if p.generalEndTool {
 				create.endTool = true
@@ -204,12 +211,20 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				create.clockTool = true
 				tools = append(tools, a.clockTool)
 			}
+			if a.rioTools {
+				create.rioTools = true
+				tools = append(tools, rioConversationTools...)
+			}
 			if len(tools) != 0 {
 				response["tools"], response["tool_choice"] = tools, "auto"
 			}
 		}
 		if create.clockResult {
 			metadata["device_clock_result"] = "true"
+			response["tool_choice"] = "none"
+		}
+		if create.rioResult {
+			metadata["rio_tool_result"] = "true"
 			response["tool_choice"] = "none"
 		}
 		if a.instructions != "" {
@@ -225,6 +240,21 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			}
 			response["instructions"] = a.dcs.instructions()
 			tools := a.dcs.availableTools(create.followup, create.readFollowup)
+			if create.clockResult {
+				tools = []object{}
+				response["instructions"] = a.dcs.instructions() + "\nUse the supplied clock result and identify it as the capturing device's real-world clock."
+			}
+			if create.dcsFirst && a.clockTool != nil {
+				create.clockTool = true
+				tools = slices.Concat(tools, []object{a.clockTool})
+			}
+			if create.dcsFirst && a.rioTools {
+				create.rioTools = true
+				tools = slices.Concat(tools, rioConversationTools)
+			}
+			if create.rioResult {
+				tools = []object{}
+			}
 			response["tools"] = tools
 			response["tool_choice"] = "none"
 			if len(tools) != 0 {
@@ -236,6 +266,13 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 					metadata["dcs_read_sequence"] = strconv.Itoa(int(create.sequence))
 				}
 			}
+		}
+		if create.rioTools {
+			instructions, _ := response["instructions"].(string)
+			if instructions == "" {
+				instructions = personalInstructions
+			}
+			response["instructions"] = instructions + rioConversationRouting
 		}
 		m = object{"type": "response.create", "event_id": create.eventID(), "response": response}
 	default:
@@ -336,7 +373,12 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		return err
 	}
 	if a.clockResult != nil {
-		if err := p.writeDeviceClockReply(ctx, a.clockResult); err != nil {
+		if err := p.writeToolReply(ctx, a.clockResult); err != nil {
+			return err
+		}
+	}
+	if a.rioResult != nil {
+		if err := p.writeToolReply(ctx, a.rioResult); err != nil {
 			return err
 		}
 	}
@@ -967,7 +1009,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					settlement.response = id
 				}
 			} else {
-				wantsFollowup := create.followup || create.clockResult
+				wantsFollowup := create.followup || create.clockResult || create.rioResult
 				if dcs && settlement.terminal || expected < token || (expected == token && (!wantsFollowup || isFollowup && create.sequence <= activeSequence)) {
 					continue
 				}
@@ -975,7 +1017,8 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				if json.Unmarshal(h.Response.Metadata, &metadata) != nil || metadata["turn"] != strconv.FormatUint(expected, 10) ||
 					(metadata["dcs_tool_result"] == "true") != create.followup ||
 					(metadata["device_clock_result"] == "true") != create.clockResult ||
-					(!create.clockResult && !create.matchesReadSequence(metadata)) {
+					(metadata["rio_tool_result"] == "true") != create.rioResult ||
+					(!create.clockResult && !create.rioResult && !create.matchesReadSequence(metadata)) {
 					continue
 				}
 				_, reused := seenResponses[id]
@@ -1091,6 +1134,19 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			if h.Type == "response.done" && clockTerminalAccepted {
 				continue
 			}
+			if h.Type == "response.done" && create.rioTools && decodeRioConversationTool(raw, &fact) {
+				if dcs {
+					ids, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items)
+					if err != nil || settlement.terminal || !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
+						fact.kind = factInvalid
+						break
+					}
+					fact.terminalIDs = ids
+				}
+				fact.kind = factRioConversationTool
+				clockTerminalAccepted = true
+				break
+			}
 			if h.Type == "response.done" &&
 				((create.endTool && decodeEndConversationTerminal(raw, &fact)) ||
 					(create.clockTool && decodeDeviceClockTerminal(raw, &fact))) {
@@ -1098,6 +1154,27 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				if _, reused := endAssistantItems[fact.item]; reused ||
 					(fact.item != "" && len(endAssistantItems) == maxRealtimeResponses) {
 					continue
+				}
+				if dcs {
+					if settlement.terminal {
+						continue
+					}
+					ids, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items)
+					if err != nil {
+						fact.kind = factInvalid
+						break
+					}
+					if fact.kind == factDeviceClock {
+						fact.tool = &dcsToolCall{ItemID: fact.item, CallID: fact.clockCall, Name: deviceClockCapability}
+						if !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
+							fact.kind = factInvalid
+							break
+						}
+						fact.kind, fact.tool = factDeviceClock, nil
+					} else {
+						settlement.terminal = true
+					}
+					fact.terminalIDs = ids
 				}
 				clockTerminalAccepted = fact.kind == factDeviceClock
 				break
@@ -1251,7 +1328,11 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 		return nil, errRealtime
 	}
 	if m := event.Response.Metadata; m != nil &&
-		(m["turn"] != strconv.FormatUint(create.token, 10) || (m["dcs_tool_result"] == "true") != create.followup || !create.matchesReadSequence(m)) {
+		(m["turn"] != strconv.FormatUint(create.token, 10) ||
+			(m["dcs_tool_result"] == "true") != create.followup ||
+			(m["device_clock_result"] == "true") != create.clockResult ||
+			(m["rio_tool_result"] == "true") != create.rioResult ||
+			(!create.clockResult && !create.rioResult && !create.matchesReadSequence(m))) {
 		return nil, errRealtime
 	}
 	ids := make([]string, 0, len(event.Response.Output))

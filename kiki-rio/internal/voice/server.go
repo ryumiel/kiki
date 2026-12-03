@@ -834,6 +834,8 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				}
 			case coreRelayExpired:
 				e.relay.expire(e.call)
+			case coreRelayReceiptWritten:
+				s.finishCoreRelayReceipt(e)
 			case coreRelayRevoked:
 				if e.peer.coreRelay == e.relay {
 					s.detachCoreRelay(e.peer)
@@ -1293,10 +1295,12 @@ func readVoiceCommands(conn net.Conn, shared bool, forward func(command) bool) e
 func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 	for item := range p.out {
 		if receipt := item.coreReceipt; receipt != nil {
+			receipt.delivery.Store(coreReceiptWriting)
 			if err := s.writeDeliveryMessage(p, receipt.frame); err != nil {
 				return err
 			}
-			receipt.written.Store(true)
+			receipt.delivery.Store(coreReceiptWritten)
+			s.post(s.ctx, coreRelayReceiptWritten{peer: p, receipt: receipt})
 			continue
 		}
 		if relay := item.coreRelay; relay != nil {
@@ -2381,7 +2385,11 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 			dcs.retire()
 		}
 		ctx, cancel := context.WithCancel(s.operation.ctx)
-		dcs = &dcsTurn{ctx: ctx, cancelCtx: cancel, prompts: s.state.prompts, relayTools: []object{}}
+		prompts := s.state.prompts
+		if retained, ok := s.shared.promptSets["dcs"].(object); ok {
+			prompts = retained
+		}
+		dcs = &dcsTurn{ctx: ctx, cancelCtx: cancel, prompts: prompts, relayTools: []object{}}
 		if g.activityCore.mission != nil {
 			for _, descriptor := range g.activityCore.capabilities {
 				dcs.relayTools = append(dcs.relayTools, descriptor["tool"].(object))
@@ -2409,6 +2417,16 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 			g.clock = p.deviceClock()
 			if g.clock.publication != nil {
 				action.clockTool = deviceClockTool
+				if p.activityAccess() && (g.activityCore == nil || g.activityCore.mission == nil) {
+					action.clockTool = deviceClockFallbackTool
+				}
+			}
+		}
+		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && p.activityAccess() &&
+			p.capabilityEnrollment.active() && s.operationMode() == "general" {
+			action.rioTools = true
+			if action.dcs == nil {
+				action.instructions = withPersonalPreferences(personalInstructions, s.state.prompts)
 			}
 		}
 		op.writes <- action
@@ -3080,6 +3098,13 @@ func (s *voiceService) onProvider(f providerFact) {
 			return
 		}
 		g.donePart = f.part
+	case factRioConversationTool:
+		if f.tool == nil || g.part.item != "" || g.terminal {
+			s.lose()
+			return
+		}
+		s.dispatchRioConversationTool(g, f.tool)
+		return
 	case factDeviceClock, factDCSTool:
 		if f.kind == factDeviceClock {
 			if g.terminal {

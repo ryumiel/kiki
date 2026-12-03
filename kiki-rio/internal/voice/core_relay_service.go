@@ -43,8 +43,20 @@ func (d *coreRelayDelivery) beginWrite() bool {
 }
 
 type coreRelayReceipt struct {
-	frame   object
-	written atomic.Bool
+	frame    object
+	delivery atomic.Uint32
+	waiting  *command // owned by the voice loop
+}
+
+const (
+	coreReceiptQueued uint32 = iota
+	coreReceiptWriting
+	coreReceiptWritten
+)
+
+type coreRelayReceiptWritten struct {
+	peer    *voiceAttachment
+	receipt *coreRelayReceipt
 }
 type coreRelayExpired struct {
 	relay *attachedCoreRelay
@@ -132,6 +144,10 @@ func (s *voiceService) admitCoreRelay(p *voiceAttachment) {
 func (s *voiceService) detachCoreRelay(p *voiceAttachment) {
 	if relay := p.coreRelay; relay != nil {
 		p.coreRelay = nil
+		if receipt := relay.receipt; receipt != nil && receipt.waiting != nil {
+			_ = p.replyCoreRelayUnavailable(*receipt.waiting)
+			receipt.waiting = nil
+		}
 		if relay.stopWatching != nil {
 			close(relay.stopWatching)
 		}
@@ -162,9 +178,20 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 	relay, m := p.coreRelay, c.data
 	switch c.kind {
 	case coreRelayPublish:
+		if c.invalidCapabilityBody {
+			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
+		}
 		previous := relayPublicationID(m["previous_publication_id"])
-		if previous != 0 && previous == relay.state.retired.id && (relay.receipt == nil || !relay.receipt.written.Load()) {
-			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "withdraw_required"})
+		if previous != 0 && previous == relay.state.retired.id {
+			receipt := relay.receipt
+			if receipt != nil && receipt.waiting == nil && receipt.delivery.Load() == coreReceiptWriting {
+				// The peer can see the complete receipt before Conn.Write returns.
+				receipt.waiting = &c
+				return nil
+			}
+			if receipt == nil || receipt.waiting != nil || receipt.delivery.Load() != coreReceiptWritten {
+				return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "withdraw_required"})
+			}
 		}
 		id, status := relay.state.publish(m["core_instance_id"].(string), previous)
 		reply := object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": relayChangeStatus(status)}
@@ -209,6 +236,18 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		}
 	}
 	return nil
+}
+
+func (s *voiceService) finishCoreRelayReceipt(e coreRelayReceiptWritten) {
+	p, receipt := e.peer, e.receipt
+	if p.coreRelay == nil || p.coreRelay.receipt != receipt || receipt.waiting == nil {
+		return
+	}
+	publish := *receipt.waiting
+	receipt.waiting = nil
+	if err := s.handleActivityCommand(p, publish); err != nil {
+		s.detach(p)
+	}
 }
 
 func relayChangeStatus(status coreRelayChange) string {
@@ -269,7 +308,7 @@ func (s *voiceService) invokeSelectedCore(bound *attachedCoreRelay, publication 
 }
 
 func (s *voiceService) bindActivityGeneration(g *generation, p *voiceAttachment) {
-	if !p.shared || !(p.activityAccess() || s.activities.selectionRevision != 0) {
+	if !p.shared || !(p.activityAccess() || p.capabilityEnrollment.active() || s.activities.selectionRevision != 0) {
 		return
 	}
 	g.activityBound = true

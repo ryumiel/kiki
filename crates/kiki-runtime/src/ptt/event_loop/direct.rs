@@ -49,6 +49,7 @@ pub(crate) struct DirectDesktopInput {
     pub(crate) managed: Option<ManagedRioConnector>,
     pub(crate) protected: Option<ProtectedRioConnector>,
     pub(crate) core_relay: Option<CoreRelaySource>,
+    pub(crate) attachment_owner: Option<Arc<ProtectedAttachmentOwner>>,
     pub(crate) shared_restart: Option<ConversationRestart>,
     pub(crate) owned_foreground: Option<Arc<crate::supervisor::ProcessManager>>,
     pub(crate) epochs: Arc<Epochs>,
@@ -104,6 +105,70 @@ impl DirectDesktopInput {
 
 pub(crate) type QualifiedDrain = dyn Fn(u64, u64) -> Option<u64> + Send + Sync;
 pub(crate) type CoreRelaySource = Arc<dyn Fn() -> VerifiedCoreRelay + Send + Sync>;
+
+/// Integration's application lifetime owns custody of the authenticated attachment.
+/// A single runtime at a time drives it. Only an explicit restart can return it.
+#[derive(Default)]
+pub(crate) struct ProtectedAttachmentOwner(parking_lot::Mutex<AttachmentCustody>);
+
+#[derive(Default)]
+struct AttachmentCustody {
+    restarting: bool,
+    closed: bool,
+    parked: Option<oneshot::Sender<oneshot::Sender<Peer>>>,
+}
+
+impl ProtectedAttachmentOwner {
+    pub(crate) fn prepare_restart(&self) {
+        let mut custody = self.0.lock();
+        if !custody.closed {
+            custody.restarting = true;
+        }
+    }
+
+    pub(crate) fn cancel_restart(&self) {
+        let parked = {
+            let mut custody = self.0.lock();
+            custody.restarting = false;
+            custody.parked.take()
+        };
+        drop(parked);
+    }
+
+    pub(crate) fn close(&self) {
+        self.0.lock().closed = true;
+        self.cancel_restart();
+    }
+
+    async fn take(&self) -> Option<Peer> {
+        let parked = {
+            let mut custody = self.0.lock();
+            custody.restarting = false;
+            custody.parked.take()?
+        };
+        let (send, receive) = oneshot::channel();
+        parked.send(send).ok()?;
+        receive.await.ok()
+    }
+
+    async fn return_attachment(&self, mut peer: Peer) {
+        if !self.0.lock().restarting {
+            return;
+        }
+        if !tokio::time::timeout(Duration::from_millis(2500), peer.retire_runtime())
+            .await
+            .is_ok_and(|result| result.is_ok())
+        {
+            return;
+        }
+        let mut custody = self.0.lock();
+        if custody.restarting && !custody.closed && custody.parked.is_none() {
+            let (claim, parked) = oneshot::channel();
+            custody.parked = Some(claim);
+            tokio::spawn(peer.wait_for_runtime(parked));
+        }
+    }
+}
 
 #[cfg_attr(not(all(test, windows)), allow(dead_code))]
 pub(crate) enum DirectLifecycleCommand {
@@ -164,12 +229,16 @@ pub(crate) async fn run_selected_desktop_ptt_event_loop(
         ..PttMutableState::default()
     };
     let dispatcher = PttDispatcher::new(ctx.core_runtime.clone(), ctx.world_model.clone(), "cli");
+    let owner = direct
+        .as_ref()
+        .and_then(|input| input.attachment_owner.clone());
+    let mut peer = None;
     let run = async {
         if let Some(direct) = direct {
             if direct.protected.is_some() && !direct.admission.wait_for_protected_attach().await {
                 return;
             }
-            run_selected(&ctx, &dispatcher, &mut state, direct).await;
+            run_selected(&ctx, &dispatcher, &mut state, direct, &mut peer).await;
         } else {
             // Installation failure still closes both legacy network paths.
             let events = ctx.ptt_handler.get_event_rx();
@@ -178,10 +247,13 @@ pub(crate) async fn run_selected_desktop_ptt_event_loop(
             }
         }
     };
-    tokio::select! {
+    let retired = tokio::select! {
         biased;
-        _ = retiring.wait_for(|closed| *closed) => {},
-        () = run => {},
+        result = retiring.wait_for(|closed| *closed) => result.is_ok(),
+        () = run => false,
+    };
+    if let Some((owner, peer)) = owner.zip(peer).filter(|_| retired) {
+        owner.return_attachment(peer).await;
     }
     ctx.active_tx_tx.send_replace(ActiveTx::None);
     state.join_retiring_tasks().await
@@ -192,6 +264,7 @@ async fn run_selected(
     dispatcher: &PttDispatcher,
     state: &mut PttMutableState,
     mut input: DirectDesktopInput,
+    mut peer: &mut Option<Peer>,
 ) {
     #[cfg(test)]
     if let Some(fixture) = input
@@ -202,18 +275,28 @@ async fn run_selected(
         state.allow_timeout_watcher = Some(fixture.allow_timeout_watcher.clone());
         state.before_partial = fixture.before_partial.lock().take();
     }
-    let mut generation = 1;
-    let mut opening = input
-        .selected_target()
-        .or_else(|| input.endpoint.map(DialTarget::Loopback))
-        .map(|target| dial_peer(target, input.sink.clone(), generation));
+    if let Some(owner) = &input.attachment_owner {
+        *peer = owner.take().await.and_then(|mut peer| {
+            peer.resume_runtime(&input, ctx.ptt_handler.latest_direct_epoch())
+                .ok()?;
+            Some(peer)
+        });
+    }
+    let mut generation = peer.as_ref().map_or(1, |peer| peer.attachment.generation());
+    let mut opening = if peer.is_none() {
+        input
+            .selected_target()
+            .or_else(|| input.endpoint.map(DialTarget::Loopback))
+            .map(|target| dial_peer(target, input.sink.clone(), generation))
+    } else {
+        None
+    };
     let mut retry_at = tokio::time::Instant::now();
     let mut reported_connect_failure = false;
     let mut protected_auth_failed = false;
     let mut reconnect = None;
     let mut retired_output = None::<Attachment>;
     let mut unsettled_end = None;
-    let mut peer = None::<Peer>;
     let events = ctx.ptt_handler.get_event_rx();
     let speech_terminal = ctx.speech_handle.subscribe_session_terminal_events();
     let mut local = None;
@@ -597,7 +680,7 @@ async fn run_selected(
                 opening = None;
                 protected_auth_failed = ready.protected_auth_failed;
                 retry_at = tokio::time::Instant::now() + Duration::from_secs(1);
-                peer = ready.peer.and_then(|mut connection| {
+                *peer = ready.peer.and_then(|mut connection| {
                     connection.operation_floor = ctx.ptt_handler.latest_direct_epoch();
                     if let (Some(socket), Some(control)) = (connection.socket.protected(), &input.shared_restart) {
                         socket.enable_restart(control.clone());
@@ -1781,7 +1864,11 @@ impl Peer {
         let shared = socket.protected().is_some_and(|socket| socket.shared());
         let mut hello = json!({"type":"hello","request_id":1,"version":3});
         if shared {
-            let mut features = vec![device_capabilities::FEATURE, voice_handoff::FEATURE];
+            let mut features = vec![
+                device_capabilities::FEATURE,
+                voice_handoff::FEATURE,
+                kiki_desktop_contracts::activity::FEATURE,
+            ];
             if socket
                 .protected()
                 .is_some_and(|socket| socket.offers_core_relay())
@@ -2238,6 +2325,113 @@ impl Peer {
             .publish(|| socket.refresh_core_relay(|| self.attachment.reserve_capability_request()))
             .ok_or(io::ErrorKind::NotConnected)??;
         self.queue_core_relay(frame)
+    }
+
+    async fn retire_runtime(&mut self) -> io::Result<()> {
+        let unavailable = || io::Error::from(io::ErrorKind::NotConnected);
+        let socket = self.socket.protected().ok_or_else(unavailable)?;
+        let withdraw_readiness = socket.retire_runtime();
+        if self.closed
+            || !socket.can_return_to_application()
+            || self
+                .protected_write
+                .take()
+                .is_some_and(|(_, frame)| socket.retire(frame))
+        {
+            return Err(unavailable());
+        }
+
+        self.capture = None;
+        self.voice_media = None;
+        self.lease = None;
+        self.held_grant = None;
+        self.first_status_operation = None;
+        self.unsettled_end = None;
+        self.attachment.retire_runtime_media(self.sink.as_ref());
+        let mut media_receipt = if withdraw_readiness {
+            Some(
+                self.attachment
+                    .queue_voice_readiness(false)
+                    .ok_or_else(unavailable)?,
+            )
+        } else {
+            None
+        };
+
+        loop {
+            // Report any already executed result before withdrawing its publication.
+            self.flush_parked_control().await?;
+            let socket = self.socket.protected().ok_or_else(unavailable)?;
+            if let Some(frame) =
+                socket.refresh_core_relay(|| self.attachment.reserve_capability_request())?
+            {
+                socket.send_control(&frame, None).await?;
+            }
+            if media_receipt.is_none() && socket.core_retirement_complete() {
+                return Ok(());
+            }
+
+            let message = self.socket.read().await?;
+            self.apply_parked_control(&message)?;
+            if message["type"] == "reply"
+                && media_receipt.is_some_and(|id| message["request_id"] == id)
+            {
+                if !matches!(message["result"].as_str(), Some("ok" | "not_ready")) {
+                    return Err(unavailable());
+                }
+                media_receipt = None;
+            }
+        }
+    }
+
+    async fn wait_for_runtime(mut self, mut claim: oneshot::Receiver<oneshot::Sender<Peer>>) {
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut claim => {
+                    if let Ok(claimant) = result {
+                        if self.socket.protected().is_some_and(|socket| socket.can_return_to_application()) {
+                            let _ = claimant.send(self);
+                        }
+                    }
+                    return;
+                }
+                message = self.socket.read() => {
+                    if message.and_then(|message| self.apply_parked_control(&message)).is_err()
+                        || !tokio::time::timeout(Duration::from_secs(2), self.flush_parked_control())
+                            .await.is_ok_and(|result| result.is_ok()) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply_parked_control(&mut self, message: &Value) -> io::Result<()> {
+        if VerifiedCoreRelay::is_server_frame(message) {
+            let socket = self.socket.protected().ok_or(io::ErrorKind::NotConnected)?;
+            let frame = socket.receive_core_relay(message)?;
+            self.queue_core_relay(frame)
+        } else {
+            self.accept_handshake_status(message)
+        }
+    }
+
+    async fn flush_parked_control(&mut self) -> io::Result<()> {
+        let socket = self.socket.protected().ok_or(io::ErrorKind::NotConnected)?;
+        while let Some(message) = self.attachment.outgoing_front() {
+            socket.send_control(message, None).await?;
+            self.attachment.acknowledge_write();
+        }
+        Ok(())
+    }
+
+    fn resume_runtime(&mut self, input: &DirectDesktopInput, edge: u64) -> io::Result<()> {
+        let socket = self.socket.protected().ok_or(io::ErrorKind::NotConnected)?;
+        socket.resume_runtime(input.core_relay.as_ref())?;
+        self.sink = input.sink.clone();
+        self.operation_floor = edge;
+        Ok(())
     }
 
     fn accept_core_relay(
@@ -2701,6 +2895,7 @@ async fn retired_owned_tx4_discards_preroll_and_releases_rejected_capture() {
     let (epochs, packets) = capture.install_direct_input().unwrap();
     let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
     let input = DirectDesktopInput {
+        attachment_owner: None,
         protected: None,
         core_relay: None,
         shared_restart: None,

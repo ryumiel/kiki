@@ -714,14 +714,7 @@ impl CoreRuntime {
                 timestamp: request.timestamp,
             }
         } else if is_checklist {
-            self.execute_checklist_action(
-                &intent,
-                payload.as_ref(),
-                validation_ctx,
-                &request.version,
-                request.timestamp.as_deref(),
-                trace_id.as_deref(),
-            )
+            self.execute_checklist_action(&request, validation_ctx)
         } else {
             self.tool_bridge
                 .execute_with_audience(validation_ctx, request, audience)
@@ -993,14 +986,13 @@ impl CoreRuntime {
 
     fn execute_checklist_action(
         &mut self,
-        intent: &str,
-        payload: Option<&serde_json::Value>,
+        request: &ToolRequest,
         validation_ctx: &ToolValidationContext,
-        version: &str,
-        timestamp: Option<&str>,
-        trace_id: Option<&str>,
     ) -> ToolResponse {
-        let checklist_id = normalize_checklist_intent(intent);
+        let version = &request.version;
+        let timestamp = request.timestamp.as_deref();
+        let trace_id = request.trace_id.as_deref();
+        let checklist_id = normalize_checklist_intent(&request.intent);
         if !kiki_core::contracts::CHECKLIST_INTENTS.contains(&checklist_id.as_str()) {
             return self.checklist_response(
                 false,
@@ -1012,7 +1004,7 @@ impl CoreRuntime {
             );
         }
 
-        let Some(payload) = payload else {
+        let Some(payload) = request.payload.as_ref() else {
             return self.checklist_response(
                 false,
                 "WRONG_INPUT",
@@ -1039,6 +1031,28 @@ impl CoreRuntime {
 
         let starts_checklist = matches!(action, ChecklistAction::Start);
         let pre_action_status = self.checklist_engine.status();
+        // Recheck at the local mutation, where checklist execution differs
+        // from queued DCS writes whose sender checks the fence at delivery.
+        let fence = self.context_fence.clone();
+        let admission = request.expected_context.as_ref().and_then(|_| {
+            fence
+                .as_ref()
+                .map(|fence| fence.lock().expect("context dispatch fence"))
+        });
+        if request.expected_context.as_ref().is_some_and(|expected| {
+            admission
+                .as_ref()
+                .is_none_or(|current| !current.permits(expected))
+        }) {
+            return self.checklist_response(
+                false,
+                "context_changed",
+                None,
+                version,
+                timestamp,
+                trace_id,
+            );
+        }
         let result = match action {
             ChecklistAction::Start => self.checklist_engine.start(&checklist_id),
             ChecklistAction::Advance => self
@@ -1046,6 +1060,7 @@ impl CoreRuntime {
                 .advance(&checklist_id, self.checklist_evidence()),
             ChecklistAction::Abort => self.checklist_engine.abort(&checklist_id),
         };
+        drop(admission);
         if result.executed {
             self.last_checklist_mismatch_warning = None;
             self.checklist_episode.reconcile(
@@ -2016,6 +2031,40 @@ mod tests {
         assert!(sink.events().iter().any(|(channel, payload)| {
             channel == "action-outcome" && payload["trace_id"] == "trace-external"
         }));
+    }
+
+    #[test]
+    fn checklist_mutation_rechecks_context_after_request_admission() {
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, mut overlay_rx) = broadcast::channel(4);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot-a"));
+        let expected = world.context.lifecycle.binding();
+        runtime.context_fence = Some(world.context.dispatch_fence.clone());
+        let validation = world.validation_context();
+        assert!(world
+            .context
+            .dispatch_fence
+            .lock()
+            .unwrap()
+            .permits(&expected));
+        world.context.active("mission", Some("pilot-b"));
+
+        let request = ToolRequest {
+            expected_context: Some(expected),
+            version: kiki_core::contracts::CONTRACT_VERSION.into(),
+            intent: "CHK.LANDING".into(),
+            payload: Some(serde_json::json!({"action": "start"})),
+            context_id: "rio-context-v1".into(),
+            trace_id: None,
+            timestamp: None,
+        };
+        let response = runtime.execute_checklist_action(&request, &validation);
+        assert!(!response.executed);
+        assert_eq!(response.blocked_reason.as_deref(), Some("context_changed"));
+        assert_eq!(runtime.checklist_engine.status(), None);
+        assert!(overlay_rx.try_recv().is_err());
     }
 
     #[test]

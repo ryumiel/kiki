@@ -321,7 +321,7 @@ func decodeCapabilityPublication(line []byte, shared bool) (command, error) {
 	var envelope map[string]json.RawMessage
 	var kind string
 	if !shared || json.Unmarshal(line, &envelope) != nil ||
-		json.Unmarshal(envelope["type"], &kind) != nil || kind != capabilityPublish ||
+		json.Unmarshal(envelope["type"], &kind) != nil || (kind != capabilityPublish && kind != coreRelayPublish) ||
 		!uniqueVoiceFields(line, "type", "request_id") {
 		return command{}, errWire
 	}
@@ -330,6 +330,16 @@ func decodeCapabilityPublication(line []byte, shared bool) (command, error) {
 		return command{}, errWire
 	}
 	c := command{kind: kind, data: object{"request_id": requestID}}
+	if kind == coreRelayPublish {
+		var body object
+		c.invalidCapabilityBody = !uniqueCapabilityFields(line) || json.Unmarshal(line, &body) != nil ||
+			!validCoreRelayPublication(body)
+		if !c.invalidCapabilityBody {
+			body["request_id"] = requestID
+			c.data = body
+		}
+		return c, nil
+	}
 	var items []any
 	c.invalidCapabilityBody = len(envelope) != 3 || !uniqueCapabilityFields(line) ||
 		json.Unmarshal(envelope["capabilities"], &items) != nil || items == nil

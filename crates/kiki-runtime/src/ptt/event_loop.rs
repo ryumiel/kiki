@@ -25,7 +25,8 @@ pub use direct::protected_rio_dial_fixture;
 pub(crate) use direct::DirectTestControls;
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 pub(crate) use direct::{
-    run_selected_desktop_ptt_event_loop, CoreRelaySource, DirectDesktopInput, QualifiedDrain,
+    run_selected_desktop_ptt_event_loop, CoreRelaySource, DirectDesktopInput,
+    ProtectedAttachmentOwner, QualifiedDrain,
 };
 #[cfg(all(test, windows, feature = "audio-hardware"))]
 pub(crate) use direct::{

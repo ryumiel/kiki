@@ -228,6 +228,7 @@ impl ClientState {
             observed_actions: vec![],
             shared_conversation_id: None,
             shared_voice_role: None,
+            shared_activity: None,
             recovery: recovery.into(),
             restart_required: false,
         }));

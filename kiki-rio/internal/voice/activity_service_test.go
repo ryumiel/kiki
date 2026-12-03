@@ -6,11 +6,20 @@ import (
 	"encoding/json"
 	"net"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testing.T) {
+	t.Run("Core checklist", func(t *testing.T) { testSelectedActivityTool(t, "execute_checklist") })
+	t.Run("capture clock", func(t *testing.T) { testSelectedActivityTool(t, deviceClockCapability) })
+	t.Run("mission clock unavailable", func(t *testing.T) { testSelectedActivityTool(t, "get_mission_time") })
+	t.Run("Kiki status", func(t *testing.T) { testSelectedActivityTool(t, "get_kiki_status") })
+	t.Run("cockpit voice ends DCS activity", func(t *testing.T) { testSelectedActivityTool(t, "end_rio_activity") })
+}
+
+func testSelectedActivityTool(t *testing.T, tool string) {
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &capabilityFixtureListener{Listener: ln}
 	}, nil, func(c *serviceConfig) {
@@ -29,12 +38,18 @@ func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testi
 	}
 	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
 	p.send(object{"type": "hello", "request_id": 1, "version": 3,
-		"optional_features": []string{activityFeature, coreRelayFeature}})
+		"optional_features": []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature}})
 	p.read("hello_reply")
 	p.read("status")
 	initial := p.read("conversation_snapshot")
 	p.read("conversation_ready")
+	p.read("capability_availability")
+	p.read(voiceStateType)
 	p.read("activity_state")
+	if reply := publishClock(p, 12, true); reply["result"] != "ok" {
+		t.Fatal(reply)
+	}
+	p.read("capability_availability")
 	checklist := object{"type": "function", "name": "execute_checklist", "description": "Operate a checklist on explicit request.",
 		"parameters": object{"type": "object", "properties": object{"intent": object{"type": "string"}, "action": object{"type": "string"}},
 			"required": []string{"intent", "action"}, "additionalProperties": false}}
@@ -55,7 +70,10 @@ func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testi
 	p.send(object{"type": "media_ready", "request_id": 4, "ready": true})
 	p.reply(4)
 	p.status(nil, false, false)
-	p.send(object{"type": "start", "request_id": 5})
+	p.send(object{"type": "start", "request_id": 5, "prompt_sets": object{
+		"general": object{"user_profile": "", "ai_persona": "General profile"},
+		"dcs":     object{"user_profile": "", "ai_persona": "DCS profile"},
+	}})
 	op := p.reply(5)["operation_id"]
 	p.status(op, false, false)
 	expectSharedEvent(p, "conversation_event", initial, "1", "state")
@@ -66,11 +84,70 @@ func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testi
 	f.provider(f.committed("checklist-pilot"))
 	response := f.wsCommand("response.create")["response"].(object)
 	tools, _ := response["tools"].([]any)
-	if len(tools) != 1 || tools[0].(object)["name"] != "execute_checklist" {
+	if len(tools) != 2+len(rioConversationTools) || tools[0].(object)["name"] != "execute_checklist" ||
+		tools[1].(object)["name"] != deviceClockCapability ||
+		!strings.Contains(response["instructions"].(string), "DCS profile") {
 		t.Fatal(response)
 	}
 	f.provider(responseCreated("checklist-response", response["metadata"].(object)["turn"].(string)))
 	p.reply(7)
+	if tool == deviceClockCapability {
+		f.provider(clockTerminal("checklist-response"))
+		call := p.read("capability_invoke")
+		if call["capability_id"] != deviceClockCapability || call["read_only"] != true {
+			t.Fatal(call)
+		}
+		p.send(object{"type": capabilityResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"],
+			"call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed",
+			"output": object{"local_time": "2026-12-03T12:00:00+09:00"}})
+		item := f.wsCommand("conversation.item.create")["item"].(object)
+		var result object
+		if item["call_id"] != "clock-call" || json.Unmarshal([]byte(item["output"].(string)), &result) != nil ||
+			result["local_time"] != "2026-12-03T12:00:00+09:00" {
+			t.Fatal(item)
+		}
+		followup := f.wsCommand("response.create")["response"].(object)
+		if followup["tool_choice"] != "none" || followup["metadata"].(object)["device_clock_result"] != "true" {
+			t.Fatal(followup)
+		}
+		return
+	}
+	if tool != "execute_checklist" {
+		args := "{}"
+		if tool == "end_rio_activity" {
+			args = `{"activity":"dcs"}`
+		}
+		f.provider(object{"type": "response.done", "response": object{"id": "checklist-response", "status": "completed", "output": []object{
+			{"type": "function_call", "status": "completed", "id": "builtin-item", "call_id": "builtin-call",
+				"name": tool, "arguments": args},
+		}}})
+		if tool == "end_rio_activity" {
+			if state := p.read("activity_state"); state["selection"] != nil || state["activity_revision"] != "2" {
+				t.Fatal(state)
+			}
+		}
+		item := f.wsCommand("conversation.item.create")["item"].(object)
+		var result object
+		if item["call_id"] != "builtin-call" || json.Unmarshal([]byte(item["output"].(string)), &result) != nil {
+			t.Fatal(item)
+		}
+		switch tool {
+		case "get_mission_time":
+			if result["result"] != "unavailable" || result["source"] != "mission_clock" || result["local_time"] != nil {
+				t.Fatal(result)
+			}
+		case "get_kiki_status":
+			if result["result"] != "ok" || result["rio_connected"] != true || result["voice_active"] != true ||
+				result["activity"].(object)["activity"] != "dcs" {
+				t.Fatal(result)
+			}
+		case "end_rio_activity":
+			if result["result"] != "ok" {
+				t.Fatal(result)
+			}
+		}
+		return
+	}
 	f.provider(object{"type": "response.done", "response": object{"id": "checklist-response", "status": "completed", "output": []object{
 		{"type": "function_call", "status": "completed", "id": "checklist-item", "call_id": "checklist-call", "name": "execute_checklist",
 			"arguments": `{"intent":"CHK.LANDING","action":"start"}`},
@@ -148,6 +225,14 @@ func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 	if state["activity_revision"] != "0" || len(state["cores"].([]any)) != 1 {
 		t.Fatal(state)
 	}
+	core.send(object{"type": coreRelayPublish, "request_id": 15, "core_instance_id": "core-one",
+		"previous_publication_id": publication["publication_id"], "capabilities": []object{},
+		"mission_state": object{"status": "current", "binding": object{"core_instance_id": "wrong-instance"}}})
+	if reply := core.read("core_relay_publish_reply"); reply["result"] != "invalid" || reply["request_id"] != float64(15) {
+		t.Fatal(reply)
+	}
+	core.send(object{"type": "heartbeat"})
+	core.read("heartbeat")
 	request := func(id int, op string, revision string) {
 		m := object{"type": activityRequest, "request_id": id, "conversation_id": initial["conversation_id"], "op": op}
 		if op != "list" {
@@ -255,8 +340,23 @@ func TestActivityRelayReceiptSettlesOlderWritingRevision(t *testing.T) {
 	if reply := providerFrames[len(providerFrames)-1]; reply["result"] != "withdraw_required" {
 		t.Fatal("publication was accepted before the withdrawal receipt write", reply)
 	}
-	receipt.written.Store(true)
-	p3 := publish("replacement", p2)
+	receipt.delivery.Store(coreReceiptWriting)
+	before := len(providerFrames)
+	if err := s.handleCoreRelay(p, command{kind: coreRelayPublish, data: object{"request_id": 4,
+		"core_instance_id": "replacement", "previous_publication_id": p2, "capabilities": tools,
+		"mission_state": object{"status": "no_mission"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(providerFrames) != before || receipt.waiting == nil {
+		t.Fatal("replacement did not wait for the in-progress receipt")
+	}
+	receipt.delivery.Store(coreReceiptWritten)
+	s.finishCoreRelayReceipt(coreRelayReceiptWritten{peer: p, receipt: receipt})
+	reply := providerFrames[len(providerFrames)-1]
+	if reply["result"] != "ok" || reply["request_id"] != 4 {
+		t.Fatal(reply)
+	}
+	p3 := reply["publication_id"].(string)
 	if p3 == p2 || s.invokeSelectedCore(p.coreRelay, relayPublicationID(p1), "query_flight_state", object{}, true, func(string, object) { t.Fatal("old call replayed") }) {
 		t.Fatal("replacement inherited old dispatch")
 	}

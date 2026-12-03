@@ -82,6 +82,18 @@ the settings screen opens and offers a fresh read after an unconfirmed write.
 See the [protected conversation protocol](rio-voice-v3.md#command-confirmation-default)
 for the feature and authorization rules.
 
+## Shared Rio activities
+
+The Frontend observes the negotiated activity selection in its native client
+snapshot. `client_activity` sends a List, Start, or End request on the
+authenticated attachment using the displayed conversation and selection
+revision. A paired observer uses this command while the current voice owner
+keeps microphone input, PTT, and playback. **DCS 활동 종료** returns the shared
+conversation to General without stopping the simulator or Integration.
+
+See [shared activity selection](rio-voice-v3.md#shared-activity-selection)
+for recovery and revision rules.
+
 ## Conversation mode reporting
 
 The [native transport decision](../adr/native-client-transport.md) requires one

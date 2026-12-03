@@ -24,7 +24,13 @@ func isActivityCommand(kind string) bool {
 }
 
 func decodeActivityCommand(line []byte, m object, kind string, shared bool) (command, error) {
-	if !shared || !uniqueCapabilityFields(line) {
+	if !shared {
+		return command{}, errWire
+	}
+	if kind == coreRelayPublish {
+		return decodeCapabilityPublication(line, shared)
+	}
+	if !uniqueCapabilityFields(line) {
 		return command{}, errWire
 	}
 	if kind != coreRelayResult && !integer(m["request_id"], 1, maxID) {
@@ -34,8 +40,6 @@ func decodeActivityCommand(line []byte, m object, kind string, shared bool) (com
 	switch kind {
 	case activityRequest:
 		valid = validActivityRequest(m)
-	case coreRelayPublish:
-		valid = validCoreRelayPublication(m)
 	case coreRelayWithdraw:
 		valid = fields(m, "type request_id provider_id publication_id", "") && operation(m["provider_id"]) && relayPublicationID(m["publication_id"]) != 0
 	case coreRelayResult:
