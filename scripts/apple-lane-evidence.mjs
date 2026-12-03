@@ -229,6 +229,11 @@ export function assembleAppleEvidence(
       result,
     };
   });
+  assert.deepEqual(
+    stepResult("macos-rio-sidecar"),
+    { code: 0, signal: null, ownedGroupAbsent: true },
+    "Packaged Rio smoke did not exit successfully with owned cleanup",
+  );
   const lifecycleResult = stepResult("native-lifecycle");
   const lifecycles = report.lifecycles.map((record) => {
     const matches = outputs.filter(

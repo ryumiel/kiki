@@ -213,7 +213,8 @@ Both macOS qualification builds use `npm run --prefix desktop bundle:macos`.
 Each checks the executable `Contents/MacOS/kiki-rio` in its own built
 `Kiki.app`, verifies the qualifying architecture, and starts the packaged
 binary in deterministic isolated mode on an ephemeral loopback port. The
-workload requires readiness and a clean shutdown and retains the smoke output.
+workload requires readiness and a clean shutdown. The smoke diagnostics
+retain the Go build version read from the packaged executable.
 
 The workflow selects an installed Xcode 26 toolchain and provisions the declared
 Rust targets and existing native build tools. On the ephemeral hosted runner it

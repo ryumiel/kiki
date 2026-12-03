@@ -22,6 +22,20 @@ execFileSync("/usr/bin/lipo", ["-verify_arch", architecture, sidecar], {
   stdio: "inherit",
 });
 
+const versionOutput = execFileSync("go", ["version", sidecar], {
+  encoding: "utf8",
+  timeout: 5_000,
+}).trimEnd();
+const versionPrefix = `${sidecar}: `;
+assert(
+  versionOutput.startsWith(versionPrefix) &&
+    versionOutput.length > versionPrefix.length,
+  "Packaged Rio Go build version missing",
+);
+console.error(
+  `Packaged Rio Go build version: ${versionOutput.slice(versionPrefix.length)}`,
+);
+
 const args = [
   "-isolated",
   "-provider",

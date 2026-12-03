@@ -347,6 +347,11 @@ function inputs() {
     });
   }
   report.steps.push({
+    name: "macos-rio-sidecar",
+    success: true,
+    result: result(),
+  });
+  report.steps.push({
     name: "native-lifecycle",
     success: true,
     result: result(),
@@ -388,6 +393,20 @@ test("independent invocation/compiler normalization reaches the real full API on
     "/synthetic/macosApp/kiki-desktop",
   );
 });
+test("Apple qualification rejects an omitted or failed packaged Rio smoke", () => {
+  const missing = inputs();
+  missing.report.steps = missing.report.steps.filter(
+    (step) => step.name !== "macos-rio-sidecar",
+  );
+  assert.throws(missing.check, /Owned step did not succeed: macos-rio-sidecar/);
+
+  const failed = inputs();
+  failed.report.steps.find(
+    (step) => step.name === "macos-rio-sidecar",
+  ).success = false;
+  assert.throws(failed.check, /Owned step did not succeed: macos-rio-sidecar/);
+});
+
 for (const [name, mutate] of [
   [
     "stale checkout",
