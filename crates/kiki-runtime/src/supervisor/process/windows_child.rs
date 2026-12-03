@@ -13,14 +13,19 @@ use windows::Win32::Foundation::{BOOL, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_
 use windows::Win32::Globalization::{
     CompareStringOrdinal, CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN,
 };
-use windows::Win32::System::JobObjects::IsProcessInJob;
+use windows::Win32::System::JobObjects::{
+    IsProcessInJob, JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+    QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+};
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList, ResumeThread,
-    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW,
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
-    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
+    InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
+    WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+    EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW,
 };
 
 pub(crate) struct Child {
@@ -178,10 +183,33 @@ impl Drop for Attributes<'_> {
     }
 }
 
+const CREATE_RIO_IN_JOB: &str = "create suspended Rio child in Job";
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) enum ForegroundStart {
+    #[default]
+    First,
+    Replacement {
+        prior_exit_code: Option<u32>,
+    },
+}
+
+impl ForegroundStart {
+    fn description(self) -> String {
+        match self {
+            Self::First => "first launch".into(),
+            Self::Replacement { prior_exit_code } => {
+                format!("replacement, prior child exited, exit_code={prior_exit_code:?}")
+            }
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
-#[error("{operation}")]
+#[error("{operation}{diagnostic}")]
 struct SpawnOperation {
     operation: Cow<'static, str>,
+    diagnostic: String,
     #[source]
     source: io::Error,
 }
@@ -191,8 +219,78 @@ fn spawn_error(operation: impl Into<Cow<'static, str>>, source: io::Error) -> io
         source.kind(),
         SpawnOperation {
             operation: operation.into(),
+            diagnostic: String::new(),
             source,
         },
+    )
+}
+
+pub(super) fn diagnose_foreground_create_failure(
+    error: &mut io::Error,
+    job: HANDLE,
+    start: ForegroundStart,
+) {
+    let Some(operation) = error
+        .get_mut()
+        .and_then(|source| source.downcast_mut::<SpawnOperation>())
+        .filter(|operation| operation.operation == CREATE_RIO_IN_JOB)
+    else {
+        return;
+    };
+    operation.diagnostic = format!(
+        " [{}; creator pid={}; owned job: {}; creator immediate job: {}]",
+        start.description(),
+        std::process::id(),
+        job_state(job),
+        job_state(HANDLE::default()),
+    );
+    let hresult = operation
+        .source
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<windows::core::Error>())
+        .map(windows::core::Error::code);
+    log::warn!(
+        "[Supervisor] {} {hresult:?}{}",
+        operation.operation,
+        operation.diagnostic,
+    );
+}
+
+fn job_state(job: HANDLE) -> String {
+    let mut member = BOOL::default();
+    let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    // SAFETY: job is supervisor-owned or NULL (any membership and the creator's
+    // immediate job). Each query has initialized storage of the requested type.
+    let (membership, active, limits) = unsafe {
+        let membership =
+            IsProcessInJob(GetCurrentProcess(), job, &mut member).map(|()| member.as_bool());
+        let active = QueryInformationJobObject(
+            job,
+            JobObjectBasicAccountingInformation,
+            (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+            size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+            None,
+        )
+        .map(|()| accounting.ActiveProcesses);
+        let limits = QueryInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&mut limits as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            None,
+        )
+        .map(|()| {
+            let basic = limits.BasicLimitInformation;
+            (basic.LimitFlags.0, basic.ActiveProcessLimit)
+        });
+        (membership, active, limits)
+    };
+    format!(
+        "creator_member={:?}, active={:?}, (limit_flags, active_limit)={:?}",
+        membership.map_err(|error| error.code().0),
+        active.map_err(|error| error.code().0),
+        limits.map_err(|error| error.code().0),
     )
 }
 
@@ -236,7 +334,6 @@ pub(super) fn spawn_foreground(
 
 fn inheritable_copy(source: std::os::windows::io::BorrowedHandle<'_>) -> io::Result<OwnedHandle> {
     use windows::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
-    use windows::Win32::System::Threading::GetCurrentProcess;
 
     let mut duplicate = HANDLE::default();
     // SAFETY: source is borrowed for this call. Both process arguments refer to
@@ -293,7 +390,7 @@ fn spawn_in_job(
         &environment,
         &startup,
     )
-    .map_err(|e| spawn_error("create suspended Rio child in Job", e))?;
+    .map_err(|e| spawn_error(CREATE_RIO_IN_JOB, e))?;
     Ok(owned_child(info))
 }
 
@@ -534,28 +631,72 @@ mod tests {
 
     #[test]
     fn spawn_diagnostic_retains_operation_and_hresult() {
-        let denied = windows::core::Error::from_hresult(windows::Win32::Foundation::E_ACCESSDENIED);
-        let error = spawn_error(
-            "create suspended Rio child in Job",
-            io::Error::other(denied),
-        );
-        let error = crate::RuntimeError::from(crate::ProcessError::ProcessSpawn { source: error });
-        let report = anyhow::Error::new(error);
-        let native = report
-            .chain()
-            .find_map(|cause| {
-                cause
-                    .downcast_ref::<io::Error>()?
-                    .get_ref()?
-                    .downcast_ref::<windows::core::Error>()
-            })
-            .expect("original Windows error");
-        assert_eq!(native.code(), windows::Win32::Foundation::E_ACCESSDENIED);
-        let message = format!("{report:#}");
-        assert!(
-            message.contains("create suspended Rio child in Job"),
-            "{message}"
-        );
-        assert!(message.contains("0x80070005"), "{message}");
+        let directory = tempfile::tempdir().unwrap();
+        let manager =
+            super::super::ProcessManager::new(directory.path().into(), Default::default()).unwrap();
+        let job = manager.job_handle;
+        for (start, details) in [
+            (ForegroundStart::First, "first launch"),
+            (
+                ForegroundStart::Replacement {
+                    prior_exit_code: Some(1),
+                },
+                "replacement, prior child exited, exit_code=Some(1)",
+            ),
+            (
+                ForegroundStart::Replacement {
+                    prior_exit_code: None,
+                },
+                "replacement, prior child exited, exit_code=None",
+            ),
+        ] {
+            let denied =
+                windows::core::Error::from_hresult(windows::Win32::Foundation::E_ACCESSDENIED);
+            let mut source = spawn_error(CREATE_RIO_IN_JOB, io::Error::other(denied));
+            diagnose_foreground_create_failure(&mut source, job, start);
+            let report = anyhow::Error::new(crate::RuntimeError::from(
+                crate::ProcessError::ProcessSpawn { source },
+            ));
+            let native = report
+                .chain()
+                .find_map(|cause| {
+                    cause
+                        .downcast_ref::<io::Error>()?
+                        .get_ref()?
+                        .downcast_ref::<windows::core::Error>()
+                })
+                .expect("original Windows error");
+            assert_eq!(native.code(), windows::Win32::Foundation::E_ACCESSDENIED);
+            let message = format!("{report:#}");
+            for expected in [
+                CREATE_RIO_IN_JOB,
+                "0x80070005",
+                details,
+                "owned job: creator_member=Ok(false), active=Ok(0)",
+                "creator immediate job: creator_member=",
+            ] {
+                assert!(
+                    message.contains(expected),
+                    "missing {expected:?} in {message}"
+                );
+            }
+        }
+
+        let mut other = spawn_error("resolve Rio executable", io::Error::other("other stage"));
+        diagnose_foreground_create_failure(&mut other, job, ForegroundStart::First);
+        assert_eq!(other.to_string(), "resolve Rio executable");
+
+        let mut command = Command::new(directory.path().join(super::super::FOREGROUND_RIO_BINARY));
+        command
+            .arg("fixture-argument-must-not-escape")
+            .env("KIKI_TEST_RIO_DIAGNOSTIC", "fixture-value-must-not-escape");
+        let error = manager
+            .start_foreground_locked(command, None, false)
+            .unwrap_err();
+        let report = format!("{:#}", anyhow::Error::new(error));
+        assert!(report.contains(CREATE_RIO_IN_JOB), "{report}");
+        assert!(report.contains("first launch"), "{report}");
+        assert!(!report.contains("must-not-escape"), "{report}");
+        assert!(!report.contains("KIKI_TEST_RIO_DIAGNOSTIC"), "{report}");
     }
 }
