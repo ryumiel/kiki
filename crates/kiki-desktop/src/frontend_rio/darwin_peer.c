@@ -4,6 +4,7 @@
 #include <libproc.h>
 #include <poll.h>
 #include <pwd.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/acl.h>
@@ -94,9 +95,10 @@ static int connect_control(int fd, const struct sockaddr_un *address) {
     return error;
 }
 
-int kiki_rio_open_control(pid_t *peer, int *connected) {
+// The caller owns the connected FD and must verify it before using it.
+int kiki_rio_connect_control(uint64_t identity[2], char *path, size_t capacity) {
     struct sockaddr_un address = {0};
-    struct stat before, after;
+    struct stat before;
     int error = control_address(&address);
     if (!error) error = verify_path(&address, &before);
     if (error) return -error;
@@ -104,26 +106,37 @@ int kiki_rio_open_control(pid_t *peer, int *connected) {
     if (fd < 0) return -errno;
     if (fcntl(fd, F_SETFD, FD_CLOEXEC) || fcntl(fd, F_SETFL, O_NONBLOCK)) {
         error = errno;
+    } else {
+        error = connect_control(fd, &address);
+    }
+    if (error) {
         close(fd);
         return -error;
     }
-    error = connect_control(fd, &address);
-    if (!error) {
-        *connected = 1;
-        error = verify_path(&address, &after);
+    if (strlcpy(path, address.sun_path, capacity) >= capacity) {
+        close(fd);
+        return -ENAMETOOLONG;
     }
-    if (!error && (before.st_dev != after.st_dev || before.st_ino != after.st_ino)) error = EACCES;
+    identity[0] = (uint64_t)before.st_dev;
+    identity[1] = (uint64_t)before.st_ino;
+    return fd;
+}
+
+int kiki_rio_verify_control(int fd, const uint64_t identity[2], const char *path, pid_t *peer) {
+    struct sockaddr_un address = {0};
+    if (strlcpy(address.sun_path, path, sizeof(address.sun_path)) >= sizeof(address.sun_path))
+        return ENAMETOOLONG;
+    struct stat after;
+    int error = verify_path(&address, &after);
+    if (!error && (identity[0] != (uint64_t)after.st_dev ||
+                   identity[1] != (uint64_t)after.st_ino)) error = EACCES;
     uid_t uid = (uid_t)-1;
     gid_t gid = (gid_t)-1;
     socklen_t length = sizeof(*peer);
     if (!error && (getpeereid(fd, &uid, &gid) ||
                   getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, peer, &length))) error = errno;
     if (!error && (uid != geteuid() || length != sizeof(*peer) || *peer <= 0)) error = EACCES;
-    if (error) {
-        close(fd);
-        return -error;
-    }
-    return fd;
+    return error;
 }
 
 static int matches_tuple(const struct socket_info *socket,

@@ -2,6 +2,7 @@
 use crate::local_rio_listener::LocalListener;
 use crate::managed_rio_wire::{self, Ready};
 use std::{
+    ffi::{c_char, CStr},
     io,
     net::SocketAddr,
     os::fd::{AsRawFd, FromRawFd},
@@ -14,7 +15,8 @@ use tokio::{
 
 #[link(name = "kiki_darwin_peer", kind = "static")]
 unsafe extern "C" {
-    fn kiki_rio_open_control(peer: *mut i32, connected: *mut i32) -> i32;
+    fn kiki_rio_connect_control(identity: *mut u64, path: *mut c_char, capacity: usize) -> i32;
+    fn kiki_rio_verify_control(fd: i32, identity: *const u64, path: *const c_char, peer: *mut i32) -> i32;
     fn kiki_rio_verify_tcp_peer(tcp: i32, peer: i32) -> i32;
 }
 
@@ -40,20 +42,31 @@ pub(crate) fn open_control() -> io::Result<Control> {
 }
 
 fn observe_control() -> io::Result<LocalListener<Control>> {
-    let mut pid = 0;
-    let mut connected = 0;
-    // SAFETY: both outputs are writable and a nonnegative result is an owned FD.
-    let fd = unsafe { kiki_rio_open_control(&mut pid, &mut connected) };
+    let mut identity = [0; 2];
+    let mut path = [0; 104]; // Darwin sockaddr_un.sun_path
+    // SAFETY: both outputs are writable at the supplied sizes. A successful
+    // call returns an owned FD and copies its NUL-terminated original path.
+    let fd = unsafe { kiki_rio_connect_control(identity.as_mut_ptr(), path.as_mut_ptr(), path.len()) };
     if fd < 0 {
-        let error = io::Error::from_raw_os_error(-fd);
-        return if connected == 0 {
-            LocalListener::observe(Err(error))
-        } else {
-            Err(error)
-        };
+        return LocalListener::observe(Err(io::Error::from_raw_os_error(-fd)));
     }
-    // SAFETY: the verified helper returned a unique, nonblocking Unix socket.
+    // SAFETY: the helper transferred a unique, nonblocking Unix socket.
     let stream = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
+    // SAFETY: a successful connect copied the path and its terminating NUL.
+    verify_control(stream, identity, unsafe { CStr::from_ptr(path.as_ptr()) })
+}
+
+fn verify_control(
+    stream: std::os::unix::net::UnixStream,
+    identity: [u64; 2],
+    path: &CStr,
+) -> io::Result<LocalListener<Control>> {
+    let mut pid = 0;
+    // SAFETY: the socket, identity and path remain live and pid is writable.
+    let error = unsafe { kiki_rio_verify_control(stream.as_raw_fd(), identity.as_ptr(), path.as_ptr(), &mut pid) };
+    if error != 0 {
+        return Err(io::Error::from_raw_os_error(error));
+    }
     Ok(LocalListener::Connected((
         BufReader::new(UnixStream::from_std(stream)?),
         pid,
@@ -132,6 +145,31 @@ mod tests {
             }
         }
         assert!(path.exists());
+    }
+
+    #[test]
+    fn connected_socket_path_recheck_preserves_enoent() {
+        use std::os::unix::{
+            fs::{MetadataExt, PermissionsExt},
+            net::{UnixListener, UnixStream},
+        };
+
+        // Native path inspection requires private, same-account ancestry.
+        let root = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = root.path().join("control.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let metadata = path.metadata().unwrap();
+        let stream = UnixStream::connect(&path).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        let result = verify_control(stream, [metadata.dev() as u64, metadata.ino()], &path)
+            .and_then(voice_control);
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(error.raw_os_error(), Some(2)); // Darwin ENOENT
     }
 
     #[tokio::test]
