@@ -42,11 +42,6 @@
     "vite": "^7.0.4",
     "vitest": "^4.0.18"
   },
-  "overrides": {
-    "@ts-morph/common@0.29.0": {
-      "minimatch": "11.0.4"
-    }
-  },
   "engines": {
     "node": "^24.22.2",
     "npm": ">=11 <12"
