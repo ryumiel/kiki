@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"reflect"
 	"strings"
@@ -17,6 +19,7 @@ func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testi
 	t.Run("mission clock unavailable", func(t *testing.T) { testSelectedActivityTool(t, "get_mission_time") })
 	t.Run("Kiki status", func(t *testing.T) { testSelectedActivityTool(t, "get_kiki_status") })
 	t.Run("cockpit voice ends DCS activity", func(t *testing.T) { testSelectedActivityTool(t, "end_rio_activity") })
+	t.Run("end with a writing call keeps General voice", func(t *testing.T) { testSelectedActivityTool(t, "end_while_writing") })
 }
 
 func testSelectedActivityTool(t *testing.T, tool string) {
@@ -112,7 +115,7 @@ func testSelectedActivityTool(t *testing.T, tool string) {
 		}
 		return
 	}
-	if tool != "execute_checklist" {
+	if tool != "execute_checklist" && tool != "end_while_writing" {
 		args := "{}"
 		if tool == "end_rio_activity" {
 			args = `{"activity":"dcs"}`
@@ -156,6 +159,30 @@ func testSelectedActivityTool(t *testing.T, tool string) {
 	if call["publication_id"] != publication["publication_id"] || call["capability_id"] != "execute_checklist" || call["read_only"] != false {
 		t.Fatal(call)
 	}
+	if tool == "end_while_writing" {
+		p.send(object{"type": activityRequest, "request_id": 8, "conversation_id": initial["conversation_id"],
+			"activity": "dcs", "op": "end", "activity_revision": "1"})
+		outcome := p.read("conversation_event")["event"].(object)
+		if outcome["type"] != "outcome" || outcome["record"].(object)["result"] != "unknown" {
+			t.Fatal(outcome)
+		}
+		if state := p.read("activity_state"); state["selection"] != nil {
+			t.Fatal(state)
+		}
+		if reply := p.read("activity_reply"); reply["result"] != "ok" {
+			t.Fatal(reply)
+		}
+		p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"],
+			"call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{}})
+		sendTurn(p, op, 9, 2, pcm)
+		f.commit(pcm)
+		f.provider(f.committed("general-pilot"))
+		reply := f.wsCommand("response.create")["response"].(object)
+		if !strings.Contains(reply["instructions"].(string), "General profile") {
+			t.Fatal(reply)
+		}
+		return
+	}
 	p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"],
 		"call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{"executed": true}})
 	item := f.wsCommand("conversation.item.create")["item"].(object)
@@ -166,6 +193,38 @@ func testSelectedActivityTool(t *testing.T, tool string) {
 }
 
 const fixtureCoreRef = "0123456789abcdef0123456789abcdef"
+
+func TestCoreWithdrawalDoesNotReplyAfterActivityBroadcastDetachesProvider(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &voiceService{ctx: ctx, peers: make(map[*voiceAttachment]struct{})}
+	t.Cleanup(func() { cancel(); s.workers.Wait() })
+	s.shared.open()
+	enrollment := make(chan struct{})
+	s.config.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
+		return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture Core"}, e.revoked == enrollment
+	}
+	conn, remote := net.Pipe()
+	t.Cleanup(func() { conn.Close(); remote.Close() })
+	p := &voiceAttachment{conn: conn, capabilityEnrollment: capabilityEnrollment{device: [16]byte{1}, revoked: enrollment}, out: make(chan deliveryItem, 1)}
+	p.attachment = &attachment{shared: true, send: func(frame object) error { return p.enqueue(deliveryItem{message: frame}) }}
+	s.peers[p] = struct{}{}
+	s.admitCoreRelay(p)
+	p.hello = true
+	p.activityFeatures = append(p.activityFeatures, activityFeature)
+	publication, result := p.coreRelay.state.publish("original", 0)
+	if result != coreRelayAccepted {
+		t.Fatal(result)
+	}
+	s.broadcastActivity()
+	if len(p.out) != 1 {
+		t.Fatal("expected an already full output queue")
+	}
+	err := s.handleCoreRelay(p, command{kind: coreRelayWithdraw, data: object{"request_id": 1,
+		"provider_id": p.coreRelay.state.provider, "publication_id": fmt.Sprintf("%032x", publication)}})
+	if !errors.Is(err, net.ErrClosed) || len(s.peers) != 0 {
+		t.Fatal(err, len(s.peers))
+	}
+}
 
 func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 	// Only the first protected installation receives the fixture's explicit grant.

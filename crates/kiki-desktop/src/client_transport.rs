@@ -5313,6 +5313,39 @@ mod managed_windows_tests {
         ));
         assert!(stale.try_recv().unwrap().is_err());
         assert_eq!(frames(&worker, "activity_request").len(), 2);
+
+        let (reply, mut lost) = oneshot::channel();
+        worker.command(Command::Activity(
+            worker.snapshot.attachment_epoch(),
+            SHARED_CONVERSATION.into(),
+            activity::Operation::End {
+                activity: activity::Activity::FlightTraining,
+                activity_revision: "1".into(),
+            },
+            reply,
+        ));
+        let cleared = json!({"type":"activity_state","conversation_id":SHARED_CONVERSATION,"activity_revision":"2",
+            "state_revision":"2","selection":null,"cores":[]});
+        worker.receive(cleared.clone());
+        worker.finish_activity(Err(unavailable("Activity reply timed out")));
+        worker.recover_activity();
+        assert!(lost.try_recv().unwrap().is_err());
+        assert!(worker.snapshot.lock().shared_activity.is_none());
+        let list = frames(&worker, "activity_request").pop().unwrap();
+        assert_eq!(list["op"], "list");
+        worker.receive(json!({"type":"activity_reply","conversation_id":SHARED_CONVERSATION,"request_id":list["request_id"],
+            "activity_revision":"2","state_revision":"2","result":"ok"}));
+        worker.receive(cleared);
+        assert_eq!(
+            worker
+                .snapshot
+                .lock()
+                .shared_activity
+                .as_ref()
+                .unwrap()
+                .activity_revision,
+            2
+        );
     }
 
     #[test]

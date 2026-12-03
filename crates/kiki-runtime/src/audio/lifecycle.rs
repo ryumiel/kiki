@@ -97,6 +97,15 @@ impl DesktopAdmission {
         }
         self.open.load(Ordering::Acquire)
     }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) async fn wait_for_protected_retirement(&self) {
+        if let Some(mut application) = self.application.clone() {
+            application.wait_for_device_retirement().await;
+        } else {
+            self.closed().await;
+        }
+    }
 }
 
 impl AudioAdmission {

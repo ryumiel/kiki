@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"net"
 	"reflect"
 	"slices"
 	"strconv"
@@ -53,6 +54,9 @@ func (s *voiceService) handleActivityCommand(p *voiceAttachment, c command) erro
 	if !p.relayAccess() {
 		if p.hello && slices.Contains(p.activityFeatures, coreRelayFeature) && !pairingRevoked(p.conn) {
 			s.detachCoreRelay(p)
+			if _, attached := s.peers[p]; !attached {
+				return net.ErrClosed
+			}
 			return p.replyCoreRelayUnavailable(c)
 		}
 		return errWire

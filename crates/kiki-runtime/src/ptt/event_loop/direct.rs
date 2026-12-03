@@ -232,6 +232,10 @@ pub(crate) async fn run_selected_desktop_ptt_event_loop(
     let owner = direct
         .as_ref()
         .and_then(|input| input.attachment_owner.clone());
+    let admission = direct
+        .as_ref()
+        .filter(|input| input.protected.is_some())
+        .map(|input| input.admission.clone());
     let mut peer = None;
     let run = async {
         if let Some(direct) = direct {
@@ -249,6 +253,12 @@ pub(crate) async fn run_selected_desktop_ptt_event_loop(
     };
     let retired = tokio::select! {
         biased;
+        () = async {
+            match &admission {
+                Some(admission) => admission.wait_for_protected_retirement().await,
+                None => std::future::pending().await,
+            }
+        } => true,
         result = retiring.wait_for(|closed| *closed) => result.is_ok(),
         () = run => false,
     };
@@ -1046,8 +1056,10 @@ async fn run_selected(
                             peer.held_grant.get_or_insert(message);
                         }
                         _ => {
-                            if peer.apply(&ctx.ptt_handler, &input.admission, step).is_err() {
-                                peer.close();
+                            if let Err(error) = peer.apply(&ctx.ptt_handler, &input.admission, step) {
+                                if error.kind() != io::ErrorKind::Interrupted || input.admission.publish(|| ()).is_some() {
+                                    peer.close();
+                                }
                             }
                         }
                     }
@@ -1059,8 +1071,10 @@ async fn run_selected(
             }
             _ = tick.tick() => {
                 if let Some(peer) = peer.as_mut().filter(|peer| !peer.closed) {
-                    if peer.refresh_core_relay(&input.admission).is_err() {
-                        peer.close();
+                    if let Err(error) = peer.refresh_core_relay(&input.admission) {
+                        if error.kind() != io::ErrorKind::Interrupted || input.admission.publish(|| ()).is_some() {
+                            peer.close();
+                        }
                     }
                 }
             }
@@ -1434,6 +1448,7 @@ struct Peer {
     sink: Arc<dyn AudioPlaybackSink>,
     operation_floor: u64,
     held_grant: Option<Value>,
+    pending_media_withdrawal: Option<u32>,
     first_status_operation: Option<Option<String>>,
     unsettled_end: Option<String>,
 }
@@ -1916,6 +1931,7 @@ impl Peer {
             sink,
             operation_floor: 0,
             held_grant: None,
+            pending_media_withdrawal: None,
             first_status_operation: None,
             unsettled_end: None,
         };
@@ -2227,9 +2243,11 @@ impl Peer {
     fn withdraw_voice_readiness(&mut self) -> io::Result<()> {
         // Rio may already have granted readiness. Withdraw it before any
         // following selection can write on this connection.
-        self.attachment
-            .queue_voice_readiness(false)
-            .ok_or_else(|| io::Error::other("Rio request identifiers exhausted"))?;
+        self.pending_media_withdrawal = Some(
+            self.attachment
+                .queue_voice_readiness(false)
+                .ok_or_else(|| io::Error::other("Rio request identifiers exhausted"))?,
+        );
         Ok(())
     }
 
@@ -2323,7 +2341,7 @@ impl Peer {
         };
         let frame = admission
             .publish(|| socket.refresh_core_relay(|| self.attachment.reserve_capability_request()))
-            .ok_or(io::ErrorKind::NotConnected)??;
+            .ok_or(io::ErrorKind::Interrupted)??;
         self.queue_core_relay(frame)
     }
 
@@ -2331,6 +2349,7 @@ impl Peer {
         let unavailable = || io::Error::from(io::ErrorKind::NotConnected);
         let socket = self.socket.protected().ok_or_else(unavailable)?;
         let withdraw_readiness = socket.retire_runtime();
+        let pending_media_withdrawal = self.pending_media_withdrawal.take().is_some();
         if self.closed
             || !socket.can_return_to_application()
             || self
@@ -2348,7 +2367,7 @@ impl Peer {
         self.first_status_operation = None;
         self.unsettled_end = None;
         self.attachment.retire_runtime_media(self.sink.as_ref());
-        let mut media_receipt = if withdraw_readiness {
+        let mut media_receipt = if withdraw_readiness || pending_media_withdrawal {
             Some(
                 self.attachment
                     .queue_voice_readiness(false)
@@ -2442,7 +2461,7 @@ impl Peer {
         let socket = self.socket.protected().ok_or(io::ErrorKind::InvalidData)?;
         let frame = admission
             .publish(|| socket.receive_core_relay(message))
-            .ok_or(io::ErrorKind::NotConnected)??;
+            .ok_or(io::ErrorKind::Interrupted)??;
         self.queue_core_relay(frame)
     }
 
@@ -2461,6 +2480,15 @@ impl Peer {
         if let Some(socket) = self.socket.protected() {
             if message["type"] == "reply" {
                 validate_server(message).map_err(io::Error::other)?;
+                if self
+                    .pending_media_withdrawal
+                    .is_some_and(|id| message["request_id"] == id)
+                {
+                    if !matches!(message["result"].as_str(), Some("ok" | "not_ready")) {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    self.pending_media_withdrawal = None;
+                }
                 let ready = self
                     .voice_media
                     .as_ref()
@@ -2841,7 +2869,7 @@ fn publish_voice_write<T>(
             }),
             None => Some(write()),
         })
-        .ok_or_else(|| io::Error::other("desktop audio retired"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::Interrupted, "desktop audio retired"))
 }
 
 impl Drop for Peer {

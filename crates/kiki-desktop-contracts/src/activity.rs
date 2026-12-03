@@ -238,8 +238,9 @@ impl ActivityClient {
                 if next != *old {
                     return self.list_required();
                 }
-                if from_list {
+                if from_list && self.needs_list {
                     self.needs_list = false;
+                    return SnapshotEffect::Applied;
                 }
                 return SnapshotEffect::Ignored;
             }
@@ -444,7 +445,7 @@ mod tests {
         assert!(client.end(45, Activity::Dcs).is_none());
         reply["request_id"] = json!(44);
         client.receive_list_reply(&reply);
-        assert_eq!(client.receive_state(&state), SnapshotEffect::Ignored);
+        assert_eq!(client.receive_state(&state), SnapshotEffect::Applied);
         assert_eq!(client.end(45, Activity::Dcs).unwrap()["request_id"], 45);
     }
 

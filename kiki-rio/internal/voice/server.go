@@ -2380,7 +2380,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	if g == nil {
 		g = s.reserveGeneration(in.token, p)
 	}
-	if g.activityBound && g.activityCore != nil {
+	if g.activityBound && s.activities.selection.kind == activityDCS {
 		if dcs != nil {
 			dcs.retire()
 		}
@@ -2390,7 +2390,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 			prompts = retained
 		}
 		dcs = &dcsTurn{ctx: ctx, cancelCtx: cancel, prompts: prompts, relayTools: []object{}}
-		if g.activityCore.mission != nil {
+		if g.activityCore != nil && g.activityCore.mission != nil {
 			for _, descriptor := range g.activityCore.capabilities {
 				dcs.relayTools = append(dcs.relayTools, descriptor["tool"].(object))
 			}

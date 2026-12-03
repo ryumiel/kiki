@@ -242,6 +242,7 @@ impl WriterFixture {
                 sink: Arc::new(crate::audio::MixerHandle::new(writer)).estimated_sink(),
                 operation_floor: 0,
                 held_grant: None,
+                pending_media_withdrawal: None,
                 first_status_operation: Some(Some(OPERATION.into())),
                 unsettled_end: None,
             },
@@ -732,7 +733,12 @@ async fn application_reuses_only_the_attachment_with_a_settled_core() {
     use crate::protected_rio_transport::verified_core_relay::{relay_fixture, FEATURE};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    for fault in [None, Some("lost_receipt"), Some("partial_frame")] {
+    for fault in [
+        None,
+        Some("pending_media_withdrawal"),
+        Some("lost_receipt"),
+        Some("partial_frame"),
+    ] {
         let fixture = WriterFixture::connect().await;
         let mut peer = fixture.peer;
         let io = Arc::new(parking_lot::Mutex::new(IoState::default()));
@@ -782,9 +788,15 @@ async fn application_reuses_only_the_attachment_with_a_settled_core() {
         assert_eq!(completed["result"], "executed");
         peer.queue_core_relay(Some(completed)).unwrap();
         let delayed = invoke("p1", "2");
-        let media = json!({"type":"reply","request_id":original_request+1,"result":"ok",
+        let mut next_request = original_request + 1;
+        if fault == Some("pending_media_withdrawal") {
+            peer.socket.protected().unwrap().observe_only();
+            peer.withdraw_voice_readiness().unwrap();
+            next_request += 1;
+        }
+        let media = json!({"type":"reply","request_id":next_request,"result":"ok",
             "operation_id":null,"reason":"media_updated"});
-        let receipt = json!({"type":"core_relay_withdraw_reply","request_id":original_request+2,
+        let receipt = json!({"type":"core_relay_withdraw_reply","request_id":next_request+1,
             "result":"settled","provider_id":"provider","publication_id":"p1"});
         match fault {
             Some("partial_frame") => {
@@ -820,7 +832,7 @@ async fn application_reuses_only_the_attachment_with_a_settled_core() {
         owner.prepare_restart();
         owner.return_attachment(peer).await;
         let attached = owner.take().await;
-        if fault.is_some() {
+        if matches!(fault, Some("lost_receipt" | "partial_frame")) {
             assert!(attached.is_none());
             assert!(io.lock().closed);
             assert_eq!(original.load(Ordering::SeqCst), 1);

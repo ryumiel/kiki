@@ -3,6 +3,7 @@ package voice
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -201,6 +202,9 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			relay.mission, _ = m["mission_state"].(object)["binding"].(object)
 			reply["core_ref"], reply["provider_id"], reply["publication_id"] = relay.binding.logicalID, relay.state.provider, fmt.Sprintf("%032x", id)
 		}
+		if _, attached := s.peers[p]; !attached {
+			return net.ErrClosed
+		}
 		if !p.relayAccess() {
 			return p.replyCoreRelayUnavailable(c)
 		}
@@ -216,6 +220,9 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			result = "settled"
 			relay.mission, relay.capabilities = nil, nil
 			s.broadcastActivity()
+		}
+		if _, attached := s.peers[p]; !attached {
+			return net.ErrClosed
 		}
 		if !p.relayAccess() {
 			return p.replyCoreRelayUnavailable(c)
@@ -337,6 +344,9 @@ func (s *voiceService) dispatchActivityCoreTool(g *generation, op *voiceOperatio
 		publicationRetired := g.activityCore != nil && g.activityCore.state.current.id != g.activityPublication
 		if !originAttached || publicationRetired || g.activityRevision != s.activities.selectionRevision {
 			s.settleDCSOutcome(event)
+			if s.operation == op && s.generation == g {
+				s.finishGeneration()
+			}
 			return
 		}
 		s.onDCSToolResult(event)
