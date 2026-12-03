@@ -225,12 +225,19 @@ dependency is identified.
 - **Status:** `Active`
 - **Current baseline:** The standalone v3 service completes a keyless loopback
   exchange. The existing v2 service still serves both product clients.
-- **Remaining delivery:** Qualify providers and migrate both apps before
-  selecting v3 by default. Paired clients, shared activities and device-provided
-  commands follow in the shared-service release.
+- **Remaining delivery:** The [shared service sequence](#delivery-sequencing)
+  records the activities and device commands baseline. The delivery plan
+  retains provider and platform acceptance.
 - **Roadmap doc:** [Kiki Rio delivery](kiki-rio.md).
 
 ## Delivery Sequencing
+
+The [activities and device capabilities baseline](https://github.com/ryumiel/kiki/milestone/12)
+lets paired pilots select General Conversation, DCS, or Flight Training and
+invoke saved programs and shortcuts on their providing device. Training can
+use local NVIDIA-accelerated speech on supported Windows configurations.
+See [shared conversation behavior](../specs/shared-rio-conversation.md) and
+the [shared-service acceptance criteria](kiki-rio.md#shared-service).
 
 ### Pilot outcomes for the next version
 
@@ -239,8 +246,6 @@ dependency is identified.
 | Fly in VR with Integration alone | Configure cockpit devices and bindings on the DCS PC. In VR, start and end a Rio conversation, use local shortcuts and ask for flight status with Frontend closed. | [Desktop UI transition](desktop-ui-and-api-surface-reorganization.md) and [voice migration](kiki-rio.md) |
 | Personalize the conversation | Save a User Profile and AI Persona for General Conversation and DCS in each app. | [Client prompt delivery](kiki-rio.md#voice-migration) |
 | Use Kiki across devices | Run Rio on Windows or Mac, join from Mac, Windows or iOS on the same LAN, and explicitly move voice while keeping the conversation. | [Shared conversation](../specs/shared-rio-conversation.md) |
-| Choose an activity | Keep General Conversation available, enter DCS or Flight Training, and review a completed Fallon drill. Use local NVIDIA-accelerated Training speech on Windows. | [Activities](../specs/shared-rio-conversation.md#conversation-voice-and-activities) and [platform qualification](kiki-rio.md#shared-service) |
-| Extend Kiki with personal commands | Invoke a built-in action, keyboard shortcut or saved program on its providing device and receive the result in the conversation. | [Device commands](../specs/shared-rio-conversation.md#status-queries-and-custom-commands) |
 
 A future 3D Avatar module can render video for a viewer. Rio would coordinate
 WebRTC signaling while the renderer sends video to the viewing client.
