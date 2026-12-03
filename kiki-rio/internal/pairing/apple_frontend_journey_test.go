@@ -138,6 +138,10 @@ func TestAppleFrontendVoiceJourney(t *testing.T) {
 			Active  bool `json:"output_active"`
 			Done    bool `json:"output_done"`
 			Samples int  `json:"output_samples"`
+			Live    struct {
+				Completed bool `json:"completed"`
+				Played    int  `json:"played"`
+			} `json:"live"`
 		}
 	}
 	read := func(event string) reply {
@@ -195,7 +199,15 @@ func TestAppleFrontendVoiceJourney(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	for request("media", nil).Media.Active {
+	for {
+		m := request("media", nil).Media
+		if !m.Active {
+			expected, _ := voice.DeterministicReply(ctx, nil)
+			if !m.Live.Completed || 2*m.Live.Played != len(expected) {
+				t.Fatalf("incomplete device playback: completed=%t played=%d", m.Live.Completed, m.Live.Played)
+			}
+			break
+		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	if request("end", nil).Snapshot.Active {
