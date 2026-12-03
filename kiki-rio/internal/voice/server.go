@@ -2599,14 +2599,24 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	pilot.published = true
 	pilot.text = f.text
 	pilot.reliableASR = f.reliableASR
+	m := object{"type": "transcript", "operation_id": pilot.origin.id(), "speaker": "pilot", "text": f.text, "final": true}
 	if g := s.generation; g != nil && g.origin == pilot.origin && g.epoch == pilot.epoch && g.programReply != nil {
-		if g.programReply.clarification != nil {
-			s.interpretSavedProgramClarification(g, pilot)
-			return
-		}
-		if !f.reliableASR || !startsSpokenProgram(f.text) {
-			command, _ := g.programReply.selection.definition["id"].(string)
-			s.answerSavedProgram(g, classifySavedProgramReply(f.text, f.reliableASR, command))
+		reply := g.programReply
+		clarifying := reply.clarification != nil
+		if clarifying || !f.reliableASR || !startsSpokenProgram(f.text) {
+			s.publishSharedRecord(m)
+			// Delivering the transcript can detach the origin. Shared history
+			// is for display; only the still-current reply can authorize work.
+			if s.current != pilot.origin || pilot.origin.epoch != pilot.epoch || s.pilot != pilot ||
+				s.generation != g || g.retired || g.programReply != reply {
+				return
+			}
+			if clarifying {
+				s.interpretSavedProgramClarification(g, pilot)
+			} else {
+				command, _ := reply.selection.definition["id"].(string)
+				s.answerSavedProgram(g, classifySavedProgramReply(f.text, f.reliableASR, command))
+			}
 			return
 		}
 		// A new explicit request replaces rather than approves the read-back.
@@ -2621,7 +2631,6 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 			dispatch:         g.createDispatch, programTool: tool,
 		}
 	}
-	m := object{"type": "transcript", "operation_id": pilot.origin.id(), "speaker": "pilot", "text": f.text, "final": true}
 	if !pilot.origin.shared {
 		if err := pilot.origin.enqueue(deliveryItem{message: m, epoch: pilot.epoch, turn: pilot.delivery}); err != nil {
 			s.detach(pilot.origin)

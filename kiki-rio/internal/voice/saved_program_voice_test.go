@@ -1139,6 +1139,38 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				t.Fatal(receipt)
 			}
 
+			conversationSeq := 2
+			nextSharedEvent := func(kind string) object {
+				t.Helper()
+				conversationSeq++
+				return expectSharedEvent(requester, "conversation_event", initial, strconv.Itoa(conversationSeq), kind)
+			}
+			checkTranscript := func(event object, phrase string) {
+				t.Helper()
+				if event["type"] != "transcript" || event["operation_id"] != op ||
+					event["speaker"] != "pilot" || event["text"] != phrase || event["final"] != true {
+					t.Fatalf("unexpected pilot transcript: %v", event)
+				}
+			}
+			checkRecoveredReply := func(phrase string) {
+				t.Helper()
+				rejoined, snapshot := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+				if snapshot["conversation_id"] != initial["conversation_id"] || snapshot["seq"] != strconv.Itoa(conversationSeq) {
+					t.Fatalf("unexpected recovery snapshot: %v", snapshot)
+				}
+				count := 0
+				for seq := 1; seq <= conversationSeq; seq++ {
+					event := expectSharedFrame(rejoined, "conversation_history", initial, strconv.Itoa(seq))["event"].(object)
+					if event["text"] == phrase {
+						checkTranscript(event, phrase)
+						count++
+					}
+				}
+				expectSharedFrame(rejoined, "conversation_ready", initial, strconv.Itoa(conversationSeq))
+				if count != 1 {
+					t.Fatalf("recovered %q %d times, want once", phrase, count)
+				}
+			}
 			readBackText := `Command: flight log. Device: Office PC. Input name: title. Value: "Test Flight", exact spelling: uppercase T, lowercase e, lowercase s, lowercase t, space, uppercase F, lowercase l, lowercase i, lowercase g, lowercase h, lowercase t, end spelling. Should I run it? Say confirm command or cancel command.`
 			if trial == "registration_during_nomination" {
 				readBackText = strings.Replace(readBackText, `"Test Flight"`, `"Test, Flight"`, 1)
@@ -1175,7 +1207,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				requester.read("output_done")
 				requester.send(object{"type": "playback", "operation_id": op, "output_id": audio["output_id"], "played_samples": len(pcm) / 2, "state": "complete"})
 				if responseID == "cancelled-feedback" {
-					expectSharedEvent(requester, "conversation_event", initial, "4", "transcript")
+					nextSharedEvent("transcript")
 				}
 				requester.status(op, false, false)
 			}
@@ -1189,6 +1221,10 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				f.provider(f.committed(item))
 				requester.reply(request + 1)
 				if !early {
+					f.provider(savedProgramFinal(item, phrase, score))
+				}
+				checkTranscript(nextSharedEvent("transcript"), phrase)
+				if trial == "lost_result" || trial == "deny" || trial == "clarify_input" {
 					f.provider(savedProgramFinal(item, phrase, score))
 				}
 			}
@@ -1446,6 +1482,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				requester.reply(7)
 				registered = republish(false)
 				f.provider(savedProgramFinal("approval-before-homophone", "Confirm command", -0.01))
+				checkTranscript(nextSharedEvent("transcript"), "Confirm command")
 				readBackText = "Command: " + spelledSavedProgramLabel("queue") + ". Device: Office PC. No inputs. Should I run it? Say confirm command or cancel command."
 				readBack("replacement-queue-readback", readBackText)
 				executor.send(object{"type": "heartbeat"})
@@ -1497,7 +1534,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				}
 				answer(request, utterance, "compound-cancel", reply, -0.01, false)
 				expectRejection("cancelled_by_pilot")
-				expectSharedEvent(requester, "conversation_event", initial, "3", "outcome")
+				nextSharedEvent("outcome")
 				readBackText = "The saved command was cancelled."
 				readBack("cancelled-feedback", readBackText)
 				if retiredTurn != "" {
@@ -1664,6 +1701,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				requester.reply(9)
 				registered = republish(trial == "clarify_input_then_republish_invalid")
 				f.provider(savedProgramFinal("stale-clarified-approval", "Confirm command", -0.01))
+				checkTranscript(nextSharedEvent("transcript"), "Confirm command")
 				if trial == "clarify_input_then_republish_invalid" {
 					expectRejection("invalid_inputs")
 					return
@@ -1689,7 +1727,6 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				choice := f.wsCommand("response.create")["response"].(object)
 				f.provider(responseCreated("first-replacement-nomination", choice["metadata"].(object)["turn"].(string)))
 				f.provider(dcsToolTerminal("replacement-nomination", savedProgramToolName, `{"command":"archive_flight","device":"Office PC","inputs":{"title":"Officer Briefing"}}`))
-				expectSharedEvent(requester, "conversation_event", initial, "3", "transcript")
 				f.wsCommand("conversation.item.create")
 				readBackText = "What value should I use for title?"
 				readBack("replacement-field-question", readBackText)
@@ -1794,7 +1831,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				if trial == "clarify_device_cancel_named" {
 					answer(6, 2, "cancel-before-device", "Cancel Flight Log", -0.01, false)
 					expectRejection("cancelled_by_pilot")
-					expectSharedEvent(requester, "conversation_event", initial, "3", "outcome")
+					nextSharedEvent("outcome")
 					readBackText = "The saved command was cancelled."
 					readBack("cancelled-feedback", readBackText)
 					answer(8, 3, "name-after-cancelled-device", "Office PC", -0.01, false)
@@ -1857,6 +1894,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 					f.provider(f.committed("title-answer"))
 					requester.reply(7)
 					f.provider(savedProgramFinal("title-answer", phrase, -0.01))
+					checkTranscript(nextSharedEvent("transcript"), phrase)
 				} else if trial == "clarify_input_decimal" {
 					answer(6, 2, "split-decimal", "one. Point five.", -0.01, false)
 					choice := f.wsCommand("response.create")["response"].(object)
@@ -1956,8 +1994,8 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				if record["result"] != "rejected" || record["reason"] != "saved_program_cancelled_by_pilot" {
 					t.Fatal(record)
 				}
+				nextSharedEvent("outcome")
 				if trial != "deny" {
-					expectSharedEvent(requester, "conversation_event", initial, "3", "outcome")
 					readBackText = "The saved command was cancelled."
 					readBack("cancelled-feedback", readBackText)
 					answer(request+2, utterance+1, "yes-after-denial", "Yes", -0.01, false)
@@ -1966,6 +2004,8 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 					}
 					executor.send(object{"type": "heartbeat"})
 					expectSavedProgramFrame(t, executor, "heartbeat", "")
+				} else {
+					checkRecoveredReply(denial)
 				}
 				return
 			case "registration_changed", "registration_rejects_inputs", "registration_adds_competitor":
@@ -1976,6 +2016,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				requester.reply(7)
 				next := republish(trial == "registration_rejects_inputs")
 				f.provider(savedProgramFinal("stale-reply", "Confirm command", -0.01))
+				checkTranscript(nextSharedEvent("transcript"), "Confirm command")
 				if trial == "registration_changed" {
 					registered = next
 					readBack("new-registration-readback", readBackText)
@@ -2032,8 +2073,10 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				if record["result"] != "unknown" {
 					t.Fatal(record)
 				}
+				nextSharedEvent("outcome")
+				checkRecoveredReply("Confirm command")
 				rejoined, replay := savedProgramPeer(t, f.ln, true)
-				if replay["seq"] != "3" {
+				if replay["seq"] != strconv.Itoa(conversationSeq) {
 					t.Fatalf("unexpected settlement history: %v", replay)
 				}
 				rejoined.send(publication)
@@ -2057,11 +2100,10 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			if record["result"] != "executed" || record["reason"] != "saved_program_completed" {
 				t.Fatal(record)
 			}
-			seq := "3"
-			if trial == "clarify_replacement_forced_approval" {
-				seq = "4"
+			nextSharedEvent("outcome")
+			if trial == "clarify_input" {
+				checkRecoveredReply("Training")
 			}
-			expectSharedEvent(requester, "conversation_event", initial, seq, "outcome")
 			requester.status(op, false, false)
 			executor.send(object{"type": "heartbeat"})
 			expectSavedProgramFrame(t, executor, "heartbeat", "")
