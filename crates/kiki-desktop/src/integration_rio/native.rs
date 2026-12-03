@@ -53,8 +53,9 @@ impl Connection {
             !super::super::tests::native_integration_fixture(),
             "isolated desktop attempted to contact installed Rio"
         );
+        let suffix = management_suffix()?;
         let user = Account::read(unsafe { GetCurrentProcess() })?;
-        let name = format!(r"\\.\pipe\KikiRioLifecycle-{}", user.text()?);
+        let name = format!(r"\\.\pipe\{MANAGEMENT_NAME_PREFIX}{}{suffix}", user.text()?);
         // Match Rio's narrow access: in particular, omit FILE_CREATE_PIPE_INSTANCE,
         // which is covered by generic write, and prohibit impersonation.
         let open = OpenOptions::new()
@@ -85,6 +86,41 @@ impl Connection {
             process,
         }))
     }
+}
+
+pub(crate) const VERIFICATION_NAMESPACE_ENV: &str = "KIKI_RIO_TEST_MANAGEMENT_NAMESPACE";
+
+#[cfg(not(test))]
+const MANAGEMENT_NAME_PREFIX: &str = "KikiRioLifecycle-";
+#[cfg(test)]
+const MANAGEMENT_NAME_PREFIX: &str = "KikiRioVerificationLifecycle-";
+
+#[cfg(not(test))]
+fn management_suffix() -> io::Result<String> {
+    if std::env::var_os(VERIFICATION_NAMESPACE_ENV).is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Rio management namespace requires a verification build",
+        ));
+    }
+    Ok(String::new())
+}
+
+// Tests must supply a private endpoint before this caller can open a pipe.
+#[cfg(test)]
+fn management_suffix() -> io::Result<String> {
+    let namespace = std::env::var(VERIFICATION_NAMESPACE_ENV).unwrap_or_default();
+    if namespace.len() != 32
+        || !namespace
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Rio verification management namespace must be 32 lowercase hexadecimal characters",
+        ));
+    }
+    Ok(format!("-verify-{namespace}"))
 }
 
 fn handle(owner: &impl AsRawHandle) -> HANDLE {

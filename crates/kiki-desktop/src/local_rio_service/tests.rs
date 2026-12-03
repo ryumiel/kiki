@@ -1,3 +1,5 @@
+mod isolation;
+
 use super::*;
 use serde_json::{json, Value};
 use tokio::io::{duplex, AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
@@ -248,7 +250,7 @@ fn ready_status(provider: &str) -> Value {
 }
 
 #[tokio::test]
-#[ignore = "requires a built deterministic Rio CLI and an unused same-user endpoint"]
+#[ignore = "requires a built Windows verification Rio CLI and a private namespace"]
 async fn native_cli_start_reuse_cancel_stop_and_replacement() -> io::Result<()> {
     let binary = std::env::var_os("KIKI_TEST_RIO_LIFECYCLE_EXE")
         .map(PathBuf::from)
@@ -256,7 +258,7 @@ async fn native_cli_start_reuse_cancel_stop_and_replacement() -> io::Result<()> 
     assert!(binary.is_absolute() && binary.is_file());
     if !matches!(Connection::open(), Err(error) if error.kind() == io::ErrorKind::NotFound) {
         return Err(io::Error::other(
-            "Fixture requires an unused same-user endpoint",
+            "Fixture requires an unused private endpoint",
         ));
     }
 
