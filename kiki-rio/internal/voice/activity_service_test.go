@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,13 +19,18 @@ func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testi
 	t.Run("capture clock", func(t *testing.T) { testSelectedActivityTool(t, deviceClockCapability) })
 	t.Run("mission clock unavailable", func(t *testing.T) { testSelectedActivityTool(t, "get_mission_time") })
 	t.Run("Kiki status", func(t *testing.T) { testSelectedActivityTool(t, "get_kiki_status") })
+	t.Run("saved program stays on its registering peer", func(t *testing.T) { testSelectedActivityTool(t, savedProgramToolName) })
 	t.Run("cockpit voice ends DCS activity", func(t *testing.T) { testSelectedActivityTool(t, "end_rio_activity") })
 	t.Run("end with a writing call keeps General voice", func(t *testing.T) { testSelectedActivityTool(t, "end_while_writing") })
 }
 
 func testSelectedActivityTool(t *testing.T, tool string) {
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
-		return &capabilityFixtureListener{Listener: ln}
+		capabilities := &capabilityFixtureListener{Listener: ln}
+		if tool == savedProgramToolName {
+			return savedProgramSettingsListener{capabilities, false}
+		}
+		return capabilities
 	}, nil, func(c *serviceConfig) {
 		c.mode = "general"
 		c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
@@ -40,8 +46,12 @@ func testSelectedActivityTool(t *testing.T, tool string) {
 		t.Fatal(err)
 	}
 	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	features := []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature}
+	if tool == savedProgramToolName {
+		features = append(features, savedProgramsFeature)
+	}
 	p.send(object{"type": "hello", "request_id": 1, "version": 3,
-		"optional_features": []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature}})
+		"optional_features": features})
 	p.read("hello_reply")
 	p.read("status")
 	initial := p.read("conversation_snapshot")
@@ -49,6 +59,18 @@ func testSelectedActivityTool(t *testing.T, tool string) {
 	p.read("capability_availability")
 	p.read(voiceStateType)
 	p.read("activity_state")
+	var executor peer
+	if tool == savedProgramToolName {
+		executor, _ = savedProgramPeer(t, f.ln, true)
+		executor.send(object{"type": capabilityPublish, "request_id": 2, "capabilities": []object{{
+			"id": "flight_log", "readOnly": false, "tool": dcsTool("flight_log", "Save a pilot log.", object{}),
+			"saved_program": object{"device": "Office PC", "confirmation": "never", "success": "completed", "feedback": "quiet"},
+		}}})
+		if reply := executor.read("capability_publish_reply"); reply["result"] != "ok" {
+			t.Fatal(reply)
+		}
+		p.read("capability_availability")
+	}
 	if reply := publishClock(p, 12, true); reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
@@ -87,13 +109,35 @@ func testSelectedActivityTool(t *testing.T, tool string) {
 	f.provider(f.committed("checklist-pilot"))
 	response := f.wsCommand("response.create")["response"].(object)
 	tools, _ := response["tools"].([]any)
-	if len(tools) != 2+len(rioConversationTools) || tools[0].(object)["name"] != "execute_checklist" ||
+	wantTools := 2 + len(rioConversationTools)
+	if tool == savedProgramToolName {
+		wantTools++
+	}
+	if len(tools) != wantTools || tools[0].(object)["name"] != "execute_checklist" ||
 		tools[1].(object)["name"] != deviceClockCapability ||
 		!strings.Contains(response["instructions"].(string), "DCS profile") {
 		t.Fatal(response)
 	}
 	f.provider(responseCreated("checklist-response", response["metadata"].(object)["turn"].(string)))
 	p.reply(7)
+	if tool == savedProgramToolName {
+		if !slices.ContainsFunc(tools, func(tool any) bool { return tool.(object)["name"] == savedProgramToolName }) {
+			t.Fatal(response)
+		}
+		f.provider(object{"type": "response.done", "response": object{"id": "checklist-response", "status": "completed", "output": []object{
+			{"type": "function_call", "status": "completed", "id": "program-item", "call_id": "program-call", "name": savedProgramToolName,
+				"arguments": `{"command":"flight_log","device":"Office PC","inputs":{}}`},
+		}}})
+		f.provider(savedProgramFinal("checklist-pilot", "Run flight log on Office PC.", -0.1))
+		if receipt := f.wsCommand("conversation.item.create")["item"].(object); receipt["call_id"] != "program-call" {
+			t.Fatal(receipt)
+		}
+		invoke := hostedRead(executor, "capability_invoke", nil)
+		if invoke["capability_id"] != "flight_log" || invoke["conversation_id"] != initial["conversation_id"] {
+			t.Fatal(invoke)
+		}
+		return
+	}
 	if tool == deviceClockCapability {
 		f.provider(clockTerminal("checklist-response"))
 		call := p.read("capability_invoke")

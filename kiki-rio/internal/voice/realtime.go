@@ -276,6 +276,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				create.rioTools = true
 				tools = slices.Concat(tools, rioConversationTools)
 			}
+			if create.dcsFirst && a.dcs.relayTools != nil && a.programTool != nil {
+				create.programTool = true
+				tools = slices.Concat(tools, []object{a.programTool})
+			}
 			if create.rioResult {
 				tools = []object{}
 			}
@@ -1205,13 +1209,18 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 						fact.kind = factInvalid
 						break
 					}
-					if fact.kind == factDeviceClock {
-						fact.tool = &dcsToolCall{ItemID: fact.item, CallID: fact.clockCall, Name: deviceClockCapability}
+					if fact.kind == factDeviceClock || fact.kind == factSavedProgram {
+						kind := fact.kind
+						if kind == factDeviceClock {
+							fact.tool = &dcsToolCall{ItemID: fact.item, CallID: fact.clockCall, Name: deviceClockCapability}
+						} else {
+							fact.tool = &dcsToolCall{ItemID: fact.item, CallID: fact.program.callID, Name: savedProgramToolName}
+						}
 						if !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
 							fact.kind = factInvalid
 							break
 						}
-						fact.kind, fact.tool = factDeviceClock, nil
+						fact.kind, fact.tool = kind, nil
 					} else {
 						settlement.terminal = true
 					}
