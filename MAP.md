@@ -6,6 +6,7 @@
 - What is the contribution workflow? → [WORKFLOW.md](WORKFLOW.md)
 - How do I run the system locally? → [docs/getting-started.md](docs/getting-started.md)
 - How do I verify the workspace? → [docs/getting-started.md#verification](docs/getting-started.md#verification)
+- How do I debug Kiki and Rio on macOS or iPhone? → [Apple development verification](docs/guidelines/apple-development-verification.md)
 - Where is the docs hub? → [docs/README.md](docs/README.md)
 - Where are product and domain specs indexed? → [docs/specs/README.md](docs/specs/README.md)
 - Where are desktop Audio/PTT settings workflows specified? → [docs/specs/desktop-ui-workflows.md](docs/specs/desktop-ui-workflows.md)

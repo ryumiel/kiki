@@ -4,6 +4,7 @@ Bucket index for `docs/guidelines/`: reusable engineering and documentation rule
 
 | Document | What it covers |
 |---|---|
+| [apple-development-verification.md](apple-development-verification.md) | Debugging Kiki and Rio with Apple Silicon fixtures, macOS processes, Simulator and a signed iPhone |
 | [code-review-guideline.md](code-review-guideline.md) | Review priorities (P0–P3) and the review workflow |
 | [decision-record-template.md](decision-record-template.md) | Decision record template and usage notes |
 | [dependency-audit-guideline.md](dependency-audit-guideline.md) | Dependency audit, runtime exposure, and lockfile policy |
