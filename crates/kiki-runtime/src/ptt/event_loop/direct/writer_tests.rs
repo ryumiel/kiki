@@ -1522,10 +1522,16 @@ async fn end_closes_a_partial_playback_report_and_retains_the_exact_target() {
 
 #[test]
 fn voice_status_child() {
-    use std::io::{BufRead, Write};
+    use std::io::{BufRead, Read, Write};
     if std::env::var_os("KIKI_TEST_OWNED_VOICE_STATUS_CHILD").is_none() {
         return;
     }
+    // The supervisor closes the lifetime pipe on retirement. A synthetic
+    // child waiting on an open peer must still honor that notification.
+    std::thread::spawn(|| match std::io::stdin().read(&mut [0]) {
+        Ok(0) => std::process::exit(0),
+        _ => std::process::exit(1),
+    });
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     println!(
         "Kiki Rio v3 listening on {}",
