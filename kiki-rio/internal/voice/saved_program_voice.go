@@ -16,6 +16,7 @@ import (
 )
 
 const savedProgramsFeature = "saved-programs/1"
+const savedShortcutsFeature = "saved-shortcuts/1"
 const savedProgramToolName = "run_saved_program"
 const savedProgramCommandQuestion = "Which saved command should I run? You can spell the part of the name that differs."
 const savedProgramMeaningQuestion = "Which saved command should I run? Describe the action you mean."
@@ -199,7 +200,7 @@ func validSavedProgramPolicy(value any) bool {
 		return false
 	}
 	return (p["confirmation"] == "inherit" || p["confirmation"] == "always" || p["confirmation"] == "never") &&
-		(p["success"] == "started" || p["success"] == "completed") &&
+		(p["success"] == "started" || p["success"] == "completed" || p["success"] == "dispatched") &&
 		(p["feedback"] == "spoken" || p["feedback"] == "sound" || p["feedback"] == "quiet")
 }
 
@@ -856,7 +857,8 @@ func (s *voiceService) savedProgramChoices() []capabilitySelection {
 			continue
 		}
 		for _, definition := range p.publication.descriptors {
-			if _, ok := definition["saved_program"].(object); ok {
+			if definition["saved_program"] != nil &&
+				(!isSavedShortcut(definition) || p.savedShortcuts && s.current != nil && s.current.savedShortcuts) {
 				choices = append(choices, capabilitySelection{p.publication, definition})
 			}
 		}
@@ -2816,7 +2818,12 @@ func (s *voiceService) invokeSavedProgram(r *savedProgramRequest) {
 		}
 		if result != "executed" {
 			text := "The saved command did not run successfully."
-			if result == "unknown" {
+			if r.policy["success"] == "dispatched" {
+				text = "I could not send the shortcut's key events."
+				if result == "unknown" {
+					text = "I could not confirm that all shortcut key events were sent."
+				}
+			} else if result == "unknown" {
 				text = "I could not confirm that the saved command " + r.policy["success"].(string) + "."
 			}
 			s.savedProgramSpeech(r.origin, text, nil)
@@ -2824,7 +2831,11 @@ func (s *voiceService) invokeSavedProgram(r *savedProgramRequest) {
 		}
 		switch r.policy["feedback"] {
 		case "spoken":
-			s.savedProgramSpeech(r.origin, "The saved command "+output["status"].(string)+".", nil)
+			text := "The saved command " + output["status"].(string) + "."
+			if output["status"] == "dispatched" {
+				text = "I sent the shortcut's key events."
+			}
+			s.savedProgramSpeech(r.origin, text, nil)
 		case "sound":
 			s.savedProgramChime(r.origin)
 		default:
@@ -2886,7 +2897,8 @@ func (s *voiceService) settleSavedProgramCapability(call *capabilityCall, policy
 		reason = output["status"].(string)
 	case "unknown":
 		if reason == "start_unconfirmed" && policy["success"] != "started" ||
-			reason == "completion_unconfirmed" && policy["success"] != "completed" {
+			reason == "completion_unconfirmed" && policy["success"] != "completed" ||
+			reason == "dispatch_unconfirmed" && policy["success"] != "dispatched" {
 			reason = "invalid_result"
 		}
 	case "rejected":

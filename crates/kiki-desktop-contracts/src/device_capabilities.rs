@@ -4,12 +4,14 @@ use serde_json::{json, Value};
 
 pub const FEATURE: &str = "device-capabilities/1";
 pub const SAVED_PROGRAMS: &str = "saved-programs/1";
+pub const SAVED_SHORTCUTS: &str = "saved-shortcuts/1";
 const CLOCK: &str = "read_device_clock";
 
 #[derive(Default)]
 pub struct DeviceCapabilities {
     negotiated: bool,
     programs: bool,
+    shortcuts: bool,
     pending: Option<u32>,
     publication: Option<Publication>,
     last_call: u64,
@@ -56,16 +58,22 @@ impl DeviceCapabilities {
         self.negotiated
     }
 
-    pub fn negotiate_saved_programs(&mut self, offered: bool, hello_reply: &Value) {
-        self.programs = self.negotiated
-            && offered
-            && hello_reply["optional_features"]
+    pub fn negotiate_saved_commands(&mut self, offered: bool, hello_reply: &Value) {
+        let accepted = |name| {
+            hello_reply["optional_features"]
                 .as_array()
-                .is_some_and(|list| list.iter().any(|feature| feature == SAVED_PROGRAMS));
+                .is_some_and(|list| list.iter().any(|feature| feature == name))
+        };
+        self.programs = self.negotiated && offered && accepted(SAVED_PROGRAMS);
+        self.shortcuts = self.programs && accepted(SAVED_SHORTCUTS);
     }
 
     pub fn saved_programs(&self) -> bool {
         self.programs
+    }
+
+    pub fn saved_shortcuts(&self) -> bool {
+        self.shortcuts
     }
 
     pub fn expect_publication(&mut self, request: u32) {
@@ -74,6 +82,22 @@ impl DeviceCapabilities {
 
     pub fn expects_publication_reply(&self, frame: &Value) -> bool {
         self.pending.is_some_and(|id| frame["request_id"] == id)
+    }
+
+    pub fn publication_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn shortcut_call_current(&self, call: &SavedProgramCall, conversation: &str) -> bool {
+        self.shortcuts
+            && !self.publication_pending()
+            && self.publication.as_ref().is_some_and(|publication| {
+                publication.visible_in.as_deref() == Some(conversation)
+                    && call.reply["conversation_id"] == conversation
+                    && call.reply["provider_id"] == publication.provider
+                    && call.reply["publication_id"] == publication.revision
+                    && publication.programs.contains(&call.id)
+            })
     }
 
     pub fn is_frame(kind: &str) -> bool {
@@ -97,20 +121,17 @@ impl DeviceCapabilities {
         match frame["type"].as_str() {
             Some("capability_publish_reply") if self.expects_publication_reply(frame) => {
                 self.pending = None;
-                self.publication = None;
                 if frame["result"] == "ok" {
-                    if let Some((provider, revision)) = frame["provider_id"]
+                    self.publication = frame["provider_id"]
                         .as_str()
                         .zip(frame["publication_id"].as_str())
-                    {
-                        self.publication = Some(Publication {
+                        .map(|(provider, revision)| Publication {
                             provider: provider.to_owned(),
                             revision: revision.to_owned(),
                             visible_in: None,
                             clock: false,
                             programs: Vec::new(),
                         });
-                    }
                 }
                 None
             }
@@ -139,9 +160,14 @@ impl DeviceCapabilities {
                         publication
                             .programs
                             .extend(capabilities.into_iter().flatten().filter_map(|item| {
-                                (item["readOnly"] == false && item["saved_program"].is_object())
-                                    .then(|| item["id"].as_str().map(str::to_owned))
-                                    .flatten()
+                                if item["readOnly"] != false
+                                    || !item["saved_program"].is_object()
+                                    || !self.shortcuts
+                                        && item["saved_program"]["success"] == "dispatched"
+                                {
+                                    return None;
+                                }
+                                item["id"].as_str().map(str::to_owned)
                             }));
                     }
                 }
@@ -224,7 +250,7 @@ mod tests {
         let hello = json!({"optional_features": [FEATURE, SAVED_PROGRAMS]});
         let mut peer = DeviceCapabilities::default();
         peer.negotiate(true, &hello);
-        peer.negotiate_saved_programs(false, &hello);
+        peer.negotiate_saved_commands(false, &hello);
         peer.expect_publication(3);
         let reply = json!({
             "type": "capability_publish_reply", "request_id": 3, "result": "ok",
@@ -245,7 +271,7 @@ mod tests {
             "arguments": {"title": "Test Flight"}, "read_only": false
         });
         assert!(peer.claim_saved_program(&call, "c").is_none());
-        peer.negotiate_saved_programs(true, &hello);
+        peer.negotiate_saved_commands(true, &hello);
         peer.receive(&availability, Some("c"), never);
         assert!(peer.claim_saved_program(&call, "other").is_none());
         call["publication_id"] = json!("retired");
@@ -261,6 +287,104 @@ mod tests {
         peer.receive(&withdrawn, Some("c"), never);
         call["call_id"] = json!("2");
         assert!(peer.claim_saved_program(&call, "c").is_none());
+    }
+
+    #[test]
+    fn shortcuts_require_the_feature_and_cannot_replay_a_claim() {
+        for shortcuts in [false, true] {
+            let mut features = vec![FEATURE, SAVED_PROGRAMS];
+            if shortcuts {
+                features.push(SAVED_SHORTCUTS);
+            }
+            let hello = json!({ "optional_features": features });
+            let mut peer = DeviceCapabilities::default();
+            peer.negotiate(true, &hello);
+            peer.negotiate_saved_commands(true, &hello);
+            assert_eq!(peer.saved_shortcuts(), shortcuts);
+            peer.expect_publication(3);
+            let never = || panic!("shortcut invoked the clock");
+            peer.receive(
+                &json!({
+                    "type": "capability_publish_reply", "request_id": 3, "result": "ok",
+                    "provider_id": "a", "publication_id": "p"
+                }),
+                Some("c"),
+                never,
+            );
+            peer.receive(&json!({
+                "type": "capability_availability", "conversation_id": "c",
+                "providers": [{"provider_id": "a", "capabilities": [
+                    {"id": "cue", "readOnly": false, "saved_program": {"success": "dispatched"}},
+                    {"id": "log", "readOnly": false, "saved_program": {"success": "completed"}}
+                ]}]
+            }), Some("c"), never);
+            let mut invoke = json!({
+                "type": "capability_invoke", "conversation_id": "c", "provider_id": "a",
+                "publication_id": "p", "call_id": "1", "capability_id": "cue",
+                "arguments": {}, "read_only": false
+            });
+            let claimed = peer.claim_saved_program(&invoke, "c");
+            assert_eq!(claimed.is_some(), shortcuts);
+            if let Some(claimed) = claimed {
+                assert!(peer.shortcut_call_current(&claimed, "c"));
+                assert!(!peer.shortcut_call_current(&claimed, "other"));
+                assert!(!DeviceCapabilities::default().shortcut_call_current(&claimed, "c"));
+            }
+            assert!(peer.claim_saved_program(&invoke, "c").is_none());
+            invoke["call_id"] = json!("2");
+            invoke["capability_id"] = json!("log");
+            assert!(peer.claim_saved_program(&invoke, "c").is_some());
+        }
+    }
+
+    #[test]
+    fn rejected_replacement_preserves_current_clock_and_program_authority() {
+        let hello = json!({"optional_features": [FEATURE, SAVED_PROGRAMS, SAVED_SHORTCUTS]});
+        let mut peer = DeviceCapabilities::default();
+        peer.negotiate(true, &hello);
+        peer.negotiate_saved_commands(true, &hello);
+        peer.expect_publication(3);
+        let clock = || "2026-12-03T10:00:00+09:00".to_owned();
+        peer.receive(
+            &json!({
+                "type": "capability_publish_reply", "request_id": 3, "result": "ok",
+                "provider_id": "a", "publication_id": "p"
+            }),
+            Some("c"),
+            clock,
+        );
+        peer.receive(
+            &json!({
+                "type": "capability_availability", "conversation_id": "c",
+                "providers": [{"provider_id": "a", "capabilities": [
+                    {"id": CLOCK, "readOnly": true},
+                    {"id": "log", "readOnly": false, "saved_program": {"success": "completed"}}
+                ]}]
+            }),
+            Some("c"),
+            clock,
+        );
+        peer.expect_publication(4);
+        peer.receive(
+            &json!({
+                "type": "capability_publish_reply", "request_id": 4, "result": "invalid",
+            }),
+            Some("c"),
+            clock,
+        );
+        let mut invoke = json!({
+            "type": "capability_invoke", "conversation_id": "c", "provider_id": "a",
+            "publication_id": "p", "call_id": "1", "capability_id": CLOCK,
+            "arguments": {}, "read_only": true
+        });
+        assert_eq!(
+            peer.receive(&invoke, Some("c"), clock).unwrap()["result"],
+            "executed"
+        );
+        invoke["call_id"] = json!("2");
+        invoke["capability_id"] = json!("log");
+        invoke["read_only"] = json!(false);
+        assert!(peer.claim_saved_program(&invoke, "c").is_some());
     }
 
     #[test]

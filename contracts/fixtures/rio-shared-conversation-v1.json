@@ -256,6 +256,118 @@
       }
     },
     {
+      "id": "saved_shortcut_publication",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "capability_publish",
+        "request_id": 20,
+        "capabilities": [
+          {
+            "id": "cue",
+            "readOnly": false,
+            "saved_program": {
+              "device": "Office PC",
+              "confirmation": "always",
+              "success": "dispatched",
+              "feedback": "spoken"
+            },
+            "tool": {
+              "type": "function",
+              "name": "cue",
+              "description": "Send the configured cue shortcut.",
+              "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "saved_shortcut_rejects_input_properties",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_publish",
+        "request_id": 20,
+        "capabilities": [
+          {
+            "id": "cue",
+            "readOnly": false,
+            "saved_program": {
+              "device": "Office PC",
+              "confirmation": "always",
+              "success": "dispatched",
+              "feedback": "spoken"
+            },
+            "tool": {
+              "type": "function",
+              "name": "cue",
+              "description": "Send the configured cue shortcut.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "integer"
+                  }
+                },
+                "required": [],
+                "additionalProperties": false
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "saved_shortcut_dispatched",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "capability_result",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "call_id": "12",
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "publication_id": "fedcba9876543210fedcba9876543210",
+        "result": "executed",
+        "output": {
+          "status": "dispatched"
+        }
+      }
+    },
+    {
+      "id": "saved_shortcut_partial_dispatch",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "capability_result",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "call_id": "12",
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "publication_id": "fedcba9876543210fedcba9876543210",
+        "result": "unknown",
+        "reason": "dispatch_unconfirmed"
+      }
+    },
+    {
+      "id": "saved_shortcut_rejection_cannot_claim_partial_dispatch",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_result",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "call_id": "12",
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "publication_id": "fedcba9876543210fedcba9876543210",
+        "result": "rejected",
+        "reason": "dispatch_unconfirmed"
+      }
+    },
+    {
       "id": "saved_program_publication",
       "direction": "client",
       "valid": true,

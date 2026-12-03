@@ -5,6 +5,11 @@
 mod saved_program_catalog;
 #[path = "../src/saved_programs.rs"]
 mod saved_programs;
+#[path = "../src/saved_shortcut_catalog.rs"]
+#[allow(dead_code)]
+mod saved_shortcut_catalog;
+#[path = "../../kiki-desktop/src/saved_shortcuts.rs"]
+mod saved_shortcuts;
 
 #[path = "fixtures/saved_program_probe.rs"]
 #[allow(dead_code)]
@@ -255,6 +260,107 @@ fn provider_manifest_publishes_only_opted_in_commands_and_fences_edits() {
         Some(ProgramError::DefinitionChanged)
     );
     assert_eq!(fixture.starts(), 1);
+}
+
+#[test]
+fn shortcuts_keep_the_program_manifest_readable_and_accept_no_call_arguments() {
+    let fixture = Fixture::new();
+    let program_path = fixture.root.join("commands.json");
+    let path = fixture.root.join("shortcuts.json");
+    let target = fixture.root.join("local-target.exe");
+    fs::write(
+        &program_path,
+        serde_json::to_vec(&json!({
+            "device": "Office PC",
+            "programs": [{
+                "id": "log", "description": "Write a log", "executable": fixture.executable,
+                "allow_paired_invocation": true, "success": "started"
+            }],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let document = json!({
+        "device": "Office PC", "feedback": "sound",
+        "shortcuts": [{
+            "id": "cue", "description": "Send the cue",
+            "keys": [17, 119], "target_executable": target,
+            "allow_paired_invocation": true
+        }, {
+            "id": "private_cue", "description": "Send the private cue", "keys": [119]
+        }]
+    });
+    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    let legacy = saved_program_catalog::ProgramCatalog::load_file(program_path).unwrap();
+    assert_eq!(legacy.descriptions().len(), 1);
+    assert_eq!(legacy.descriptions()[0]["id"], "log");
+    assert_eq!(
+        legacy.launch("cue", &Map::new(), deadline()).err(),
+        Some(ProgramError::Unavailable),
+    );
+
+    let current =
+        saved_shortcut_catalog::ShortcutCatalog::load_file(path.clone(), legacy.descriptions())
+            .unwrap();
+    let [descriptor] = current.descriptions() else {
+        panic!("expected one opted-in shortcut");
+    };
+    assert_eq!(descriptor["saved_program"]["success"], "dispatched");
+    assert_eq!(descriptor["saved_program"]["feedback"], "sound");
+    assert_eq!(descriptor["tool"]["parameters"]["properties"], json!({}));
+    assert!(!descriptor.to_string().contains("local-target.exe"));
+    assert_eq!(
+        current
+            .prepare("cue", &inputs(json!({"keys":"12"})), deadline())
+            .err(),
+        Some(ProgramError::InvalidInputs),
+    );
+    assert_eq!(
+        current.prepare("cue", &Map::new(), deadline()).err(),
+        Some(ProgramError::Unavailable),
+    );
+    fs::write(path, b"{}").unwrap();
+    assert_eq!(
+        current.prepare("cue", &Map::new(), deadline()).err(),
+        Some(ProgramError::DefinitionChanged),
+    );
+}
+
+#[test]
+fn replacement_executable_at_the_same_path_requires_a_fresh_shortcut_publication() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("shortcuts.json");
+    let target = fixture.root.join("target.exe");
+    fs::copy(&fixture.executable, &target).unwrap();
+    fs::write(
+        &path,
+        serde_json::to_vec(&json!({
+            "device": "Office PC",
+            "shortcuts": [{
+                "id": "cue", "description": "Send the cue",
+                "keys": [119], "target_executable": target, "allow_paired_invocation": true
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let catalog = saved_shortcut_catalog::ShortcutCatalog::load_file(path.clone(), &[]).unwrap();
+    fs::rename(&target, fixture.root.join("prior-target.exe")).unwrap();
+    fs::copy(&fixture.executable, &target).unwrap();
+    assert_eq!(
+        catalog.prepare("cue", &Map::new(), deadline()).err(),
+        Some(ProgramError::TargetChanged)
+    );
+    let refreshed = saved_shortcut_catalog::ShortcutCatalog::load_file(path, &[]).unwrap();
+    assert_eq!(
+        refreshed.prepare("cue", &Map::new(), deadline()).err(),
+        Some(ProgramError::Unavailable)
+    );
+    fs::write(&target, b"updated contents in the same file").unwrap();
+    assert_eq!(
+        refreshed.prepare("cue", &Map::new(), deadline()).err(),
+        Some(ProgramError::TargetChanged)
+    );
 }
 
 #[test]

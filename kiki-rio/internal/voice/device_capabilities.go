@@ -105,6 +105,7 @@ func (s *voiceService) negotiateCapabilities(p *voiceAttachment, c command) {
 	p.capabilityNegotiated = true
 	p.capabilitiesAdvertised = true
 	p.savedPrograms = s.config.mode == "general" && slices.Contains(features, any(savedProgramsFeature))
+	p.savedShortcuts = p.savedPrograms && slices.Contains(features, any(savedShortcutsFeature))
 	p.programAuthority.Store(p.savedPrograms)
 	p.capabilityProvider = newConversationID()
 	for prior := range s.peers {
@@ -224,7 +225,7 @@ func capabilityDescriptor(value any) (object, bool) {
 		return nil, false
 	}
 	properties, ok := params["properties"].(object)
-	if !ok || len(properties) > maxCapabilityArguments {
+	if !ok || len(properties) > maxCapabilityArguments || isSavedShortcut(descriptor) && len(properties) != 0 {
 		return nil, false
 	}
 	for name, value := range properties {
@@ -251,6 +252,15 @@ func capabilityDescriptor(value any) (object, bool) {
 		seen[name] = true
 	}
 	return descriptor, true
+}
+
+func isSavedShortcut(definition object) bool {
+	policy, _ := definition["saved_program"].(object)
+	return policy["success"] == "dispatched"
+}
+
+func capabilityVisible(definition object, programs, shortcuts bool) bool {
+	return definition["saved_program"] == nil || programs && (!isSavedShortcut(definition) || shortcuts)
 }
 
 func isCapabilityID(value any) bool {
@@ -319,11 +329,13 @@ func (s *voiceService) publishCapabilities(p *voiceAttachment, cmd command) erro
 		return p.send(reply)
 	}
 	items, ok := capabilityDescriptors(cmd.data["capabilities"].([]any))
-	if !ok || !p.savedPrograms && slices.ContainsFunc(items, func(d object) bool { return d["saved_program"] != nil }) {
+	if !ok || slices.ContainsFunc(items, func(d object) bool {
+		return !capabilityVisible(d, p.savedPrograms, p.savedShortcuts)
+	}) {
 		return p.send(reply)
 	}
 	next := &capabilityPublication{p, newConversationID(), items}
-	encoded, err := json.Marshal(s.capabilityAvailability(p, next, true))
+	encoded, err := json.Marshal(s.capabilityAvailability(p, next, true, true))
 	if err != nil || len(encoded)+1 > maxLine {
 		return p.send(reply)
 	}
@@ -350,7 +362,7 @@ func (s *voiceService) publishCapabilities(p *voiceAttachment, cmd command) erro
 
 // One bounded snapshot goes on the attachment's existing writer, without a
 // shared sequence number. Unnegotiated peers continue to see contiguous events.
-func (s *voiceService) capabilityAvailability(replace *voiceAttachment, next *capabilityPublication, includePrograms bool) object {
+func (s *voiceService) capabilityAvailability(replace *voiceAttachment, next *capabilityPublication, programs, shortcuts bool) object {
 	providers := make([]object, 0)
 	for p := range s.peers {
 		publication := p.publication
@@ -361,8 +373,10 @@ func (s *voiceService) capabilityAvailability(replace *voiceAttachment, next *ca
 			continue
 		}
 		items := publication.descriptors
-		if !includePrograms {
-			items = slices.DeleteFunc(slices.Clone(items), func(d object) bool { return d["saved_program"] != nil })
+		if !shortcuts {
+			items = slices.DeleteFunc(slices.Clone(items), func(d object) bool {
+				return !capabilityVisible(d, programs, false)
+			})
 		}
 		if len(items) != 0 {
 			providers = append(providers, object{"provider_id": p.capabilityProvider, "capabilities": items})
@@ -375,12 +389,15 @@ func (s *voiceService) capabilityAvailability(replace *voiceAttachment, next *ca
 }
 
 func (s *voiceService) broadcastCapabilities() {
-	base := s.capabilityAvailability(nil, nil, false)
-	programs := s.capabilityAvailability(nil, nil, true)
+	base := s.capabilityAvailability(nil, nil, false, false)
+	programs := s.capabilityAvailability(nil, nil, true, false)
+	shortcuts := s.capabilityAvailability(nil, nil, true, true)
 	var failed []*voiceAttachment
 	for p := range s.peers {
 		frame := base
-		if p.savedPrograms {
+		if p.savedShortcuts {
+			frame = shortcuts
+		} else if p.savedPrograms {
 			frame = programs
 		}
 		if p.capabilityAccess() && p.send(frame) != nil {
@@ -452,6 +469,10 @@ func (s *voiceService) invokeDeviceCapability(selected capabilitySelection, conv
 	}
 	p := publication.peer
 	if _, attached := s.peers[p]; !attached || !p.capabilityAccess() || p.publication != publication {
+		return false
+	}
+	if isSavedShortcut(selected.definition) &&
+		(!p.savedShortcuts || authorization == nil || authorization.origin == nil || !authorization.origin.savedShortcuts) {
 		return false
 	}
 	s.nextCapabilityCall++
