@@ -291,37 +291,44 @@ impl Fixture {
         }
     }
 
-    async fn observe(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
-        let mut last_keys = Vec::new();
-        let observation = timeout(WAIT, async {
-            while let Some(value) = self.observations.recv().await {
-                if predicate(&value) {
-                    return Some(value);
+    #[track_caller]
+    fn observe<'a>(
+        &'a mut self,
+        predicate: impl Fn(&Value) -> bool + 'a,
+    ) -> impl std::future::Future<Output = Value> + 'a {
+        let awaited_at = std::panic::Location::caller();
+        async move {
+            let mut last_keys = Vec::new();
+            let observation = timeout(WAIT, async {
+                while let Some(value) = self.observations.recv().await {
+                    if predicate(&value) {
+                        return Some(value);
+                    }
+                    last_keys = value
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|fields| fields.keys().cloned())
+                        .collect();
                 }
-                last_keys = value
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|fields| fields.keys().cloned())
-                    .collect();
+                None
+            })
+            .await;
+            if let Ok(Some(value)) = observation {
+                return value;
             }
-            None
-        })
-        .await;
-        if let Ok(Some(value)) = observation {
-            return value;
+            eprintln!(
+                "Integration observation awaited at {awaited_at} failed: channel_closed={}, last message fields={last_keys:?}; {}; parent={}, synthetic listener={:?}, edge gate open={}, media gate open={}",
+                observation.is_ok(),
+                startup_snapshot(&self.app),
+                std::process::id(),
+                self.listener.local_addr(),
+                *self.allow_edges.borrow(),
+                *self.allow_media.borrow(),
+            );
+            let retirement = self.app.quit().wait().await;
+            let host_retirement = timeout(WAIT, self.host.retire()).await;
+            panic!("Integration observation awaited at {awaited_at} failed; runtime retirement={retirement:?}, host retirement={host_retirement:?}");
         }
-        eprintln!(
-            "Integration observation failed: channel_closed={}, last message fields={last_keys:?}; {}; parent={}, synthetic listener={:?}, edge gate open={}, media gate open={}",
-            observation.is_ok(),
-            startup_snapshot(&self.app),
-            std::process::id(),
-            self.listener.local_addr(),
-            *self.allow_edges.borrow(),
-            *self.allow_media.borrow(),
-        );
-        let retirement = self.app.quit().wait().await;
-        let host_retirement = timeout(WAIT, self.host.retire()).await;
-        panic!("Integration observation failed; runtime retirement={retirement:?}, host retirement={host_retirement:?}");
     }
 
     async fn connect(&mut self, operation: Option<&str>, cursor: u32, mark: &str) -> Framed {
@@ -414,6 +421,35 @@ impl Fixture {
         self.quit().await;
         assert!(self.host.retire().await);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_observations_report_distinct_wait_sites_and_retire() {
+    let mut failures = Vec::new();
+    for first_site in [true, false] {
+        let error = tokio::spawn(async move {
+            let mut fixture = Fixture::start().await;
+            fixture.observations.close();
+            if first_site {
+                fixture
+                    .observe(|value| value["test_missing_before_overflow"] == true)
+                    .await;
+            } else {
+                fixture
+                    .observe(|value| value["test_missing_after_capture"] == true)
+                    .await;
+            }
+        })
+        .await
+        .unwrap_err();
+        let message = error.into_panic().downcast::<String>().unwrap();
+        assert!(
+            message.contains("runtime retirement=Complete, host retirement=Ok(true)"),
+            "{message}"
+        );
+        failures.push(message);
+    }
+    assert_ne!(failures[0], failures[1]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

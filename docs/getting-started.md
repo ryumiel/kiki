@@ -857,9 +857,10 @@ fixture's endpoint, process, and lifecycle observations to locate the failure.
 Windows direct voice fixtures supply their own recognition backend and drive
 PTT through test events. The native model and gamepad are unnecessary for
 those focused cases.
-For the HTTP handoff fixture, a rebind failure records Windows TCP rows only
-for the test-owned addresses, after the server has joined and the client has
-observed EOF and closed.
+For the HTTP handoff fixture, a rebind failure records the Windows TCP state
+and owning PID for the fixture endpoints and wildcard binds to the server port.
+This happens after the server has joined and the client has observed EOF and
+closed.
 
 Each run writes a `report.json` under `validation-timings/<run-id>/` in Cargo's
 effective target directory, including when `CARGO_TARGET_DIR` is set. The

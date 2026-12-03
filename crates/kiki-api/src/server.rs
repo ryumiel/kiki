@@ -2203,7 +2203,7 @@ mod tests {
         let output = tokio::time::timeout(
             std::time::Duration::from_secs(2),
             tokio::process::Command::new(netstat)
-                .args(["-ano", "-p", "TCP"])
+                .arg("-anoq")
                 .kill_on_drop(true)
                 .output(),
         )
@@ -2214,7 +2214,8 @@ mod tests {
             Ok(Err(error)) => return format!("netstat failed: {error}"),
             Err(_) => return "netstat timed out".into(),
         };
-        let wildcard = format!("0.0.0.0:{}", server.port());
+        let any_v4 = format!("0.0.0.0:{}", server.port());
+        let any_v6 = format!("[::]:{}", server.port());
         let server = server.to_string();
         let client = client.to_string();
         let table = String::from_utf8_lossy(&output);
@@ -2227,8 +2228,13 @@ mod tests {
                 }
                 let local = fields.next()?;
                 let remote = fields.next()?;
-                (local == server || local == wildcard || (local == client && remote == server))
-                    .then_some(line.trim())
+                let state = fields.next()?;
+                let pid = fields.next()?;
+                (local == server
+                    || local == any_v4
+                    || local == any_v6
+                    || (local == client && remote == server))
+                    .then(|| format!("local={local}, state={state}, pid={pid}"))
             })
             .collect();
         if rows.is_empty() {
