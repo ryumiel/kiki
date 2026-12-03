@@ -106,6 +106,41 @@ fn offline_native_peer_driver() {
         ClientTransport::spawn_with_socket(selected, Arc::clone(&snapshot), None, None, socket)
             .expect("start qualification worker");
     let deadline = Instant::now() + Duration::from_secs(7);
+    if std::env::var_os("KIKI_APPLE_SELECT_PAUSED_VOICE").is_some() {
+        // A departing protected owner leaves the shared voice slot paused.
+        // The independent Frontend must explicitly claim it before media Ready.
+        let conversation = loop {
+            let state = snapshot.lock();
+            if state.authorized && state.shared_voice_role == Some(VoiceRole::Paused) {
+                if let Some(id) = &state.shared_conversation_id {
+                    break id.clone();
+                }
+            }
+            drop(state);
+            assert!(Instant::now() < deadline, "post-Quit paused state missing");
+            thread::sleep(TICK);
+        };
+        report("paused", &snapshot);
+        let mut selection = String::new();
+        io::stdin()
+            .read_line(&mut selection)
+            .expect("read voice selection");
+        assert_eq!(
+            selection.trim(),
+            "select",
+            "explicit voice selection required"
+        );
+        let (tx, rx) = oneshot::channel();
+        worker
+            .send(Command::SelectVoice(
+                snapshot.attachment_epoch(),
+                conversation,
+                tx,
+            ))
+            .expect("submit explicit voice selection");
+        let _ = response(rx);
+        report("selected", &snapshot);
+    }
     while !snapshot.lock().recovery.contains("Start is available") {
         assert!(
             Instant::now() < deadline,

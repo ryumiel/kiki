@@ -134,6 +134,7 @@ func TestAppleFrontendVoiceJourney(t *testing.T) {
 		Snapshot struct {
 			Authorized   bool
 			Conversation string `json:"shared_conversation_id"`
+			Role         string `json:"shared_voice_role"`
 			Pressed      bool   `json:"ptt_pressed"`
 			Active       bool   `json:"operation_active"`
 			Generation   uint64 `json:"operation_generation"`
@@ -251,7 +252,7 @@ func TestAppleFrontendVoiceJourney(t *testing.T) {
 	waitWorker()
 	// The first Frontend has exited. Require another independent attachment
 	// to become Ready on the same still-serving listener before cleanup.
-	probeCtx, stopProbe := context.WithTimeout(ctx, 8*time.Second)
+	probeCtx, stopProbe := context.WithTimeout(ctx, 15*time.Second)
 	defer stopProbe()
 	probe := exec.CommandContext(probeCtx, worker, cmd.Args[1:]...)
 	probe.Dir, probe.Env = t.TempDir(), cmd.Env
@@ -261,26 +262,37 @@ func TestAppleFrontendVoiceJourney(t *testing.T) {
 		if err != nil {
 			t.Fatal("post-Quit fixture invitation failed")
 		}
+		probe.Env = append(probe.Env, "KIKI_APPLE_SELECT_PAUSED_VOICE=1")
 		fmt.Fprintln(&input, code)
+		fmt.Fprintln(&input, "select")
 	}
 	fmt.Fprintln(&input, `{"op":"quit"}`)
 	probe.Stdin = &input
 	output, err := probe.Output()
-	if err != nil {
-		t.Fatalf("post-Quit Frontend: %v", err)
-	}
-	ready := false
+	paused, selected, ready := false, false, false
 	for _, line := range bytes.Split(output, []byte{'\n'}) {
 		var r reply
-		if json.Unmarshal(line, &r) == nil && r.Event == "ready" &&
-			r.Snapshot.Authorized && !r.Snapshot.Active &&
-			(host == nil || r.Snapshot.Conversation != "") {
-			ready = true
+		if json.Unmarshal(line, &r) != nil {
+			continue
+		}
+		state := r.Snapshot
+		if !state.Authorized || state.Active || state.Conversation != first.Snapshot.Conversation {
+			continue
+		}
+		switch r.Event {
+		case "paused":
+			paused = state.Role == "paused"
+		case "selected":
+			selected = paused && state.Role == "owner"
+		case "ready":
+			ready = host == nil || (selected && state.Role == "owner")
 		}
 	}
-	if !ready {
-		t.Fatal("independent Rio failed fresh Ready after Frontend quit")
+	if err != nil || !ready {
+		// Never print raw peer output, invitations or authentication diagnostics.
+		t.Fatalf("post-Quit Ready failed: process=%v paused=%t selected=%t ready=%t", err, paused, selected, ready)
 	}
+
 	select {
 	case <-stopped:
 		t.Fatalf("independent Rio exited with Frontend: %v", serverErr)
