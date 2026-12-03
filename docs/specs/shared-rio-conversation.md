@@ -251,6 +251,12 @@ Recovery, refresh, and catch-up never repeat an earlier command. A new explicit
 request starts a separate invocation. Local cockpit shortcuts retain their existing
 recognition and feedback paths.
 
+Windows sends a saved shortcut to the current foreground window when the
+registration leaves the app unspecified. A registration that names an app uses
+that app's window without activating it. If the app is unavailable, Rio reports
+the failure and the current foreground window receives no keys. Shortcut success
+confirms the operating system accepted every key event.
+
 ## Acceptance scenarios
 
 Use these scenarios to verify the planned shared service. Provider fixtures can

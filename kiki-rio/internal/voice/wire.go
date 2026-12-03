@@ -242,7 +242,8 @@ func decodeShared(line []byte, shared bool) (command, error) {
 			valid = ok && output != nil
 		} else if m["result"] == "unknown" {
 			required += " reason"
-			valid = m["reason"] == "start_unconfirmed" || m["reason"] == "completion_unconfirmed"
+			valid = m["reason"] == "start_unconfirmed" || m["reason"] == "completion_unconfirmed" ||
+				m["reason"] == "dispatch_unconfirmed"
 		} else if m["result"] == "rejected" {
 			optional = "reason"
 			if reason, supplied := m["reason"]; supplied {

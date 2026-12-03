@@ -244,7 +244,7 @@ fn check_deadline(deadline: Instant) -> Result<(), ProgramError> {
     }
 }
 
-fn valid_identifier(value: &str) -> bool {
+pub(super) fn valid_identifier(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value
             .bytes()

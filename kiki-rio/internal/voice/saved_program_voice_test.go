@@ -511,6 +511,7 @@ func TestSavedProgramModelToolKeepsAllIdentifiersWhenCompactCatalogOverflows(t *
 func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 	for _, trial := range []string{
 		"approve_after_unclear", "deny", "confirmation_disabled", "inherited_off", "lost_result",
+		"shortcut_dispatched", "shortcut_partial", "shortcut_lost_result",
 		"registration_changed", "registration_rejects_inputs", "registration_adds_competitor", "direct_input_mismatch", "direct_weak_asr", "direct_missing_asr",
 		"direct_command_prefix", "direct_competing_command_period", "direct_unquoted_condition", "direct_single_word", "direct_no_inputs",
 		"readback_case_changed", "readback_spaces_changed", "readback_command_collision", "readback_input_collision",
@@ -545,8 +546,13 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			f := newRealtimeFixture(t, func(ln net.Listener) net.Listener {
 				return savedProgramSettingsListener{&capabilityFixtureListener{Listener: ln}, trial != "inherited_off" && trial != "deny"}
 			})
-			requester, initial := savedProgramPeer(t, f.ln, true)
-			executor, _ := savedProgramPeer(t, f.ln, true)
+			shortcut := strings.HasPrefix(trial, "shortcut_")
+			var commandFeatures []string
+			if shortcut {
+				commandFeatures = []string{savedShortcutsFeature}
+			}
+			requester, initial := savedProgramPeer(t, f.ln, true, commandFeatures...)
+			executor, _ := savedProgramPeer(t, f.ln, true, commandFeatures...)
 			legacy, _ := savedProgramPeer(t, f.ln, false)
 			policy := "always"
 			switch trial {
@@ -578,6 +584,15 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				"tool":          dcsTool("flight_log", "Write a flight label.", object{"title": object{"type": "string"}}),
 			}}}
 			descriptor := publication["capabilities"].([]object)[0]
+			proof := "completed"
+			if shortcut {
+				proof = "dispatched"
+				descriptor["saved_program"].(object)["success"] = proof
+				if trial == "shortcut_dispatched" {
+					descriptor["saved_program"].(object)["feedback"] = "spoken"
+				}
+				descriptor["tool"] = dcsTool("flight_log", "Send the flight log shortcut.", object{})
+			}
 			if trial == "semantic_logger_particle" {
 				descriptor["tool"] = dcsTool("turn_on_logger", "Turn on the flight logger.", object{})
 			}
@@ -986,7 +1001,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			case "direct_command_prefix":
 				proposedDevice = ""
 				speech = `Run flight log archive with title "Test Flight"`
-			case "direct_competing_command_period", "direct_no_inputs":
+			case "direct_competing_command_period", "direct_no_inputs", "shortcut_dispatched", "shortcut_partial", "shortcut_lost_result":
 				speech = "Run flight log on Office PC."
 				proposedInputs = object{}
 			case "direct_unquoted_condition":
@@ -1172,6 +1187,9 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				}
 			}
 			readBackText := `Command: flight log. Device: Office PC. Input name: title. Value: "Test Flight", exact spelling: uppercase T, lowercase e, lowercase s, lowercase t, space, uppercase F, lowercase l, lowercase i, lowercase g, lowercase h, lowercase t, end spelling. Should I run it? Say confirm command or cancel command.`
+			if shortcut {
+				readBackText = "Command: flight log. Device: Office PC. No inputs. Should I run it? Say confirm command or cancel command."
+			}
 			if trial == "registration_during_nomination" {
 				readBackText = strings.Replace(readBackText, `"Test Flight"`, `"Test, Flight"`, 1)
 				readBackText = strings.Replace(readBackText, "lowercase t, space, uppercase F", "lowercase t, Unicode code point 002C, space, uppercase F", 1)
@@ -1183,6 +1201,9 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				t.Helper()
 				next := f.wsCommand("response.create")["response"].(object)
 				expected := readBackText
+				if responseID == "shortcut-feedback" {
+					expected = spoken
+				}
 				if responseID == "original-confirmation" {
 					// Let the prior source reach the replacement decision even if it spells the unrelated original command.
 					prior := strings.Replace(expected, "Command: flight log.", "Command: "+spelledSavedProgramLabel("flight_log")+".", 1)
@@ -1206,7 +1227,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				f.provider(terminal)
 				requester.read("output_done")
 				requester.send(object{"type": "playback", "operation_id": op, "output_id": audio["output_id"], "played_samples": len(pcm) / 2, "state": "complete"})
-				if responseID == "cancelled-feedback" {
+				if responseID == "cancelled-feedback" || responseID == "shortcut-feedback" {
 					nextSharedEvent("transcript")
 				}
 				requester.status(op, false, false)
@@ -1965,7 +1986,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				answer(8, 3, "question-reply", "Confirm command?", -0.01, false)
 				readBack("question-readback", readBackText)
 				answer(10, 4, "strong-reply", "Confirm command", -0.01, false)
-			case "lost_result":
+			case "lost_result", "shortcut_dispatched", "shortcut_partial", "shortcut_lost_result":
 				readBack("initial-readback", readBackText)
 				answer(6, 2, "strong-reply", "Confirm command", -0.01, true)
 			case "deny", "deny_abort", "deny_cancel", "deny_stop", "deny_saved_program", "deny_named_program", "deny_named_target":
@@ -2067,7 +2088,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				!maps.Equal(sentInputs, proposedInputs) {
 				t.Fatal(invoke)
 			}
-			if trial == "lost_result" {
+			if trial == "lost_result" || trial == "shortcut_lost_result" {
 				executor.c.Close()
 				record := expectSavedProgramFrame(t, legacy, "conversation_event", "outcome")["event"].(object)["record"].(object)
 				if record["result"] != "unknown" {
@@ -2075,7 +2096,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				}
 				nextSharedEvent("outcome")
 				checkRecoveredReply("Confirm command")
-				rejoined, replay := savedProgramPeer(t, f.ln, true)
+				rejoined, replay := savedProgramPeer(t, f.ln, true, commandFeatures...)
 				if replay["seq"] != strconv.Itoa(conversationSeq) {
 					t.Fatalf("unexpected settlement history: %v", replay)
 				}
@@ -2092,22 +2113,77 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			result := object{
 				"type": capabilityResult, "conversation_id": invoke["conversation_id"], "call_id": invoke["call_id"],
 				"provider_id": invoke["provider_id"], "publication_id": invoke["publication_id"],
-				"result": "executed", "output": object{"status": "completed"},
+				"result": "executed", "output": object{"status": proof},
+			}
+			wantResult, wantReason := "executed", "saved_program_"+proof
+			if trial == "shortcut_partial" {
+				delete(result, "output")
+				wantResult, wantReason = "unknown", "saved_program_dispatch_unconfirmed"
+				result["result"], result["reason"] = wantResult, "dispatch_unconfirmed"
 			}
 			executor.send(result)
 			executor.send(result)
 			record := expectSavedProgramFrame(t, legacy, "conversation_event", "outcome")["event"].(object)["record"].(object)
-			if record["result"] != "executed" || record["reason"] != "saved_program_completed" {
+			if record["result"] != wantResult || record["reason"] != wantReason {
 				t.Fatal(record)
 			}
 			nextSharedEvent("outcome")
 			if trial == "clarify_input" {
 				checkRecoveredReply("Training")
 			}
-			requester.status(op, false, false)
+			switch trial {
+			case "shortcut_dispatched":
+				readBack("shortcut-feedback", "I sent the shortcut's key events.")
+			case "shortcut_partial":
+				readBack("shortcut-feedback", "I could not confirm that all shortcut key events were sent.")
+			default:
+				requester.status(op, false, false)
+			}
 			executor.send(object{"type": "heartbeat"})
 			expectSavedProgramFrame(t, executor, "heartbeat", "")
 		})
+	}
+}
+
+func TestSavedShortcutNegotiationSeparatesLegacyAndCurrentPublications(t *testing.T) {
+	f := newRealtimeFixture(t, func(ln net.Listener) net.Listener {
+		return savedProgramSettingsListener{&capabilityFixtureListener{Listener: ln}, true}
+	})
+	base, _ := savedProgramPeer(t, f.ln, false, savedShortcutsFeature)
+	legacy, _ := savedProgramPeer(t, f.ln, true)
+	current, _ := savedProgramPeer(t, f.ln, true, savedShortcutsFeature)
+	descriptor := func(id, proof string) object {
+		return object{"id": id, "readOnly": false, "tool": dcsTool(id, id, object{}),
+			"saved_program": object{"device": "Office PC", "confirmation": "always", "success": proof, "feedback": "quiet"}}
+	}
+	legacy.send(object{"type": capabilityPublish, "request_id": 2,
+		"capabilities": []object{descriptor("shortcut", "dispatched")}})
+	if reply := legacy.read("capability_publish_reply"); reply["result"] != "invalid" {
+		t.Fatal(reply)
+	}
+	current.send(object{"type": capabilityPublish, "request_id": 2,
+		"capabilities": []object{descriptor("program", "completed"), descriptor("shortcut", "dispatched")}})
+	if reply := current.read("capability_publish_reply"); reply["result"] != "ok" {
+		t.Fatal(reply)
+	}
+	for _, test := range []struct {
+		peer peer
+		want []string
+	}{
+		{base, nil},
+		{legacy, []string{"completed"}},
+		{current, []string{"completed", "dispatched"}},
+	} {
+		frame := test.peer.read("capability_availability")
+		var proofs []string
+		for _, publication := range frame["providers"].([]any) {
+			for _, item := range publication.(object)["capabilities"].([]any) {
+				proofs = append(proofs, item.(object)["saved_program"].(object)["success"].(string))
+			}
+		}
+		if !slices.Equal(test.want, proofs) {
+			t.Fatalf("availability has proofs %v, want %v", proofs, test.want)
+		}
 	}
 }
 
@@ -2208,8 +2284,10 @@ func savedProgramPeer(t *testing.T, ln net.Listener, offersPrograms bool, featur
 	}
 	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": offer})
 	h := p.read("hello_reply")
+	offersShortcuts := offersPrograms && slices.Contains(features, savedShortcutsFeature)
 	if features, ok := h["optional_features"].([]any); !ok || !slices.Contains(features, any(capabilityFeature)) ||
-		slices.Contains(features, any(savedProgramsFeature)) != offersPrograms {
+		slices.Contains(features, any(savedProgramsFeature)) != offersPrograms ||
+		slices.Contains(features, any(savedShortcutsFeature)) != offersShortcuts {
 		t.Fatalf("unexpected saved program negotiation: %v", h)
 	}
 	p.read("status")

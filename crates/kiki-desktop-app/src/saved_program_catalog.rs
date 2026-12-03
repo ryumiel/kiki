@@ -47,20 +47,40 @@ struct Definition {
 
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Feedback {
+pub(super) enum Feedback {
     #[default]
     Spoken,
     Sound,
     Quiet,
 }
 
+impl Feedback {
+    pub(super) fn wire_name(self) -> &'static str {
+        match self {
+            Self::Spoken => "spoken",
+            Self::Sound => "sound",
+            Self::Quiet => "quiet",
+        }
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Confirmation {
+pub(super) enum Confirmation {
     #[default]
     Inherit,
     Always,
     Never,
+}
+
+impl Confirmation {
+    pub(super) fn wire_name(self) -> &'static str {
+        match self {
+            Self::Inherit => "inherit",
+            Self::Always => "always",
+            Self::Never => "never",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -188,20 +208,12 @@ impl ProgramCatalog {
                 }
             });
         }
-        let confirmation = match entry.confirmation {
-            Confirmation::Inherit => "inherit",
-            Confirmation::Always => "always",
-            Confirmation::Never => "never",
-        };
+        let confirmation = entry.confirmation.wire_name();
         let (success, proof) = match entry.success {
             Proof::Started => ("started", SuccessProof::Started),
             Proof::Completed => ("completed", SuccessProof::Completed),
         };
-        let feedback = match entry.feedback.unwrap_or(feedback) {
-            Feedback::Spoken => "spoken",
-            Feedback::Sound => "sound",
-            Feedback::Quiet => "quiet",
-        };
+        let feedback = entry.feedback.unwrap_or(feedback).wire_name();
         self.programs.save(
             entry.id.clone(),
             LocalProgram {
@@ -241,7 +253,7 @@ impl ProgramCatalog {
     }
 }
 
-fn read_catalog(path: &std::path::Path) -> io::Result<(File, Vec<u8>)> {
+pub(super) fn read_catalog(path: &std::path::Path) -> io::Result<(File, Vec<u8>)> {
     let mut file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ.0)
