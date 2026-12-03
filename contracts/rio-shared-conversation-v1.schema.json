@@ -676,7 +676,7 @@
               "type": "object",
               "properties": {
                 "status": {
-                  "const": "no_mission"
+                  "enum": ["no_mission", "unavailable"]
                 }
               },
               "required": ["status"],
@@ -739,6 +739,18 @@
         "capabilities",
         "mission_state"
       ],
+      "if": {
+        "properties": {
+          "mission_state": {
+            "type": "object",
+            "properties": { "status": { "const": "unavailable" } }
+          }
+        }
+      },
+      "then": {
+        "properties": { "previous_publication_id": true },
+        "required": ["previous_publication_id"]
+      },
       "additionalProperties": false
     },
     "core_relay_publish_reply": {

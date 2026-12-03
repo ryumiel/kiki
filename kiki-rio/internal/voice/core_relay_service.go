@@ -12,17 +12,18 @@ import (
 type coreRelayGrant struct{ coreRef, name, host string }
 
 type attachedCoreRelay struct {
-	grant        coreRelayGrant
-	binding      activityCoreBinding
-	state        *coreRelayState
-	mission      object
-	capabilities []object
-	calls        map[coreRelayCallRef]relayCompletion
-	receipt      *coreRelayReceipt
-	revoked      <-chan struct{}
-	admit        func(func() bool) bool
-	stopWatching chan struct{}
-	retired      func()
+	grant              coreRelayGrant
+	binding            activityCoreBinding
+	state              *coreRelayState
+	mission            object
+	missionUnavailable bool
+	capabilities       []object
+	calls              map[coreRelayCallRef]relayCompletion
+	receipt            *coreRelayReceipt
+	revoked            <-chan struct{}
+	admit              func(func() bool) bool
+	stopWatching       chan struct{}
+	retired            func()
 }
 
 type relayCompletion struct {
@@ -183,6 +184,11 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
 		}
 		previous := relayPublicationID(m["previous_publication_id"])
+		missionState, _ := m["mission_state"].(object)
+		missionUnavailable := missionState["status"] == "unavailable"
+		if missionUnavailable && relay.state.current.id == 0 {
+			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "stale"})
+		}
 		if previous != 0 && previous == relay.state.retired.id {
 			receipt := relay.receipt
 			if receipt != nil && receipt.waiting == nil && receipt.delivery.Load() == coreReceiptWriting {
@@ -199,7 +205,8 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		if status == coreRelayAccepted {
 			relay.receipt = nil
 			relay.capabilities, _ = capabilityDescriptors(m["capabilities"].([]any))
-			relay.mission, _ = m["mission_state"].(object)["binding"].(object)
+			relay.mission, _ = missionState["binding"].(object)
+			relay.missionUnavailable = missionUnavailable
 			reply["core_ref"], reply["provider_id"], reply["publication_id"] = relay.binding.logicalID, relay.state.provider, fmt.Sprintf("%032x", id)
 		}
 		if _, attached := s.peers[p]; !attached {

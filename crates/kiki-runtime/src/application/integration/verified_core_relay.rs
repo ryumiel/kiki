@@ -34,9 +34,25 @@ impl LocalCoreWriter for PinnedWriter {
 #[derive(Clone)]
 struct VerifiedLocalCore {
     instance: String,
-    mission: Option<MissionRef>,
+    mission: MissionObservation,
     capabilities: Value,
     writer: Arc<PinnedWriter>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum MissionObservation {
+    Unavailable,
+    NoMission,
+    Current(MissionRef),
+}
+
+impl MissionObservation {
+    fn binding(&self) -> Option<&MissionRef> {
+        match self {
+            Self::Current(binding) => Some(binding),
+            Self::Unavailable | Self::NoMission => None,
+        }
+    }
 }
 
 impl VerifiedLocalCore {
@@ -184,14 +200,18 @@ impl VerifiedCoreRelay {
                 if let (Ok(current), Ok(runtime)) = (world.try_read(), runtime.try_read()) {
                     if !owns_world(&runtime, &current)
                         || current.context.lifecycle.core_instance_id != instance
-                        || !current.context.observation_is_current()
-                        || current.context.lifecycle.status
-                            == kiki_core::mission_context::LifecycleStatus::Unknown
                     {
                         *mission = None;
                         return None;
                     }
-                    *mission = Some(mission_ref(&current, &instance));
+                    use kiki_core::mission_context::LifecycleStatus;
+                    *mission = Some(match current.context.lifecycle.status {
+                        LifecycleStatus::Ended if current.context.observation_is_current() => {
+                            MissionObservation::NoMission
+                        }
+                        _ => mission_ref(&current, &instance)
+                            .map_or(MissionObservation::Unavailable, MissionObservation::Current),
+                    });
                 }
                 Some(VerifiedLocalCore {
                     instance: instance.clone(),
@@ -251,7 +271,11 @@ impl VerifiedCoreRelay {
                 };
             }
         };
-        if let Some(current) = (self.local)() {
+        // An observation outage updates an existing publication of this runtime.
+        // A new runtime waits for its first qualified observation.
+        if let Some(current) =
+            (self.local)().filter(|local| local.mission != MissionObservation::Unavailable)
+        {
             self.publish(current, previous, reserve)
         } else {
             Ok(None)
@@ -265,12 +289,21 @@ impl VerifiedCoreRelay {
         reserve: impl FnOnce() -> Option<u32>,
     ) -> io::Result<Option<Value>> {
         let request = reserve().ok_or_else(unavailable)?;
-        let state = local.mission.as_ref().map_or_else(|| json!({"status":"no_mission"}), |mission| {
-            json!({"status":"current", "binding":{"core_instance_id":local.instance,"mission_id":mission.mission,
+        let state = match &local.mission {
+            MissionObservation::Unavailable => json!({"status":"unavailable"}),
+            MissionObservation::NoMission => json!({"status":"no_mission"}),
+            MissionObservation::Current(mission) => {
+                json!({"status":"current", "binding":{"core_instance_id":local.instance,"mission_id":mission.mission,
                 "generation":mission.generation,"player_revision":mission.player_revision}})
-        });
+            }
+        };
+        let capabilities = if local.mission == MissionObservation::Unavailable {
+            json!([])
+        } else {
+            local.capabilities.clone()
+        };
         let mut frame = json!({"type":"core_relay_publish","request_id":request,"core_instance_id":local.instance,
-            "capabilities":local.capabilities,"mission_state":state});
+            "capabilities":capabilities,"mission_state":state});
         if let Some(previous) = &previous {
             frame["previous_publication_id"] = json!(previous.publication);
         }
@@ -315,7 +348,7 @@ impl VerifiedCoreRelay {
                 let publication = VerifiedPublication {
                     instance: local.instance.clone(),
                     reference: reference.clone(),
-                    mission: local.mission.clone(),
+                    mission: local.mission.binding().cloned(),
                     owned_writer: local.writer.clone(),
                 };
                 if !self.gate.publish(publication, previous.as_ref()) {
@@ -371,6 +404,7 @@ impl VerifiedCoreRelay {
             return Ok(reply);
         };
         if invocation_conversation != conversation
+            || local.mission.binding().is_none()
             || !((self.local)().is_some_and(|current| current.unchanged(local)))
             || !allows_invocation(local, message)
         {
@@ -513,7 +547,7 @@ fn fixture_runtime(
 ) -> VerifiedLocalCore {
     VerifiedLocalCore {
         instance: instance.into(),
-        mission: Some(MissionRef {
+        mission: MissionObservation::Current(MissionRef {
             mission: "fixture-mission".into(),
             generation: 1,
             player_revision: 0,
@@ -605,6 +639,33 @@ mod tests {
             .try_write()
             .unwrap()
             .context
+            .unknown(kiki_core::mission_context::LifecycleReason::SourceLost);
+        assert_eq!(
+            relay
+                .receive(conversation, &request("2", "abort"))
+                .unwrap()
+                .unwrap()["result"],
+            "rejected"
+        );
+        let outage = relay.refresh(conversation, || Some(2)).unwrap().unwrap();
+        assert_eq!(outage["type"], "core_relay_publish");
+        assert_eq!(outage["core_instance_id"], instance);
+        assert_eq!(outage["mission_state"], json!({"status":"unavailable"}));
+        assert_eq!(outage["capabilities"], json!([]));
+        assert_eq!(outage["previous_publication_id"], "p1");
+        relay
+            .receive(
+                conversation,
+                &json!({"type":"core_relay_publish_reply","request_id":2,"result":"ok",
+            "provider_id":"provider","publication_id":"p2"}),
+            )
+            .unwrap();
+        assert!(relay.refresh(conversation, || Some(3)).unwrap().is_none());
+
+        world
+            .try_write()
+            .unwrap()
+            .context
             .active("mission-source", Some("player-two"));
         assert_eq!(
             relay
@@ -613,16 +674,32 @@ mod tests {
                 .unwrap()["result"],
             "rejected"
         );
-        let republish = relay.refresh(conversation, || Some(2)).unwrap().unwrap();
-        assert_eq!(republish["previous_publication_id"], "p1");
+        let republish = relay.refresh(conversation, || Some(3)).unwrap().unwrap();
+        assert_eq!(republish["previous_publication_id"], "p2");
+        assert_eq!(republish["core_instance_id"], instance);
+        assert_eq!(republish["mission_state"]["status"], "current");
+        assert_eq!(republish["capabilities"], published["capabilities"]);
         relay
             .receive(
                 conversation,
-                &json!({"type":"core_relay_publish_reply","request_id":2,
-            "result":"unavailable"}),
+                &json!({"type":"core_relay_publish_reply","request_id":3,"result":"ok",
+            "provider_id":"provider","publication_id":"p3"}),
             )
             .unwrap();
-        assert!(relay.refresh(conversation, || Some(3)).unwrap().is_none());
+        assert_eq!(
+            relay
+                .receive(conversation, &request("2", "abort"))
+                .unwrap()
+                .unwrap()["result"],
+            "rejected"
+        );
+        let mut fresh = request("3", "advance");
+        fresh["publication_id"] = json!("p3");
+        assert_eq!(
+            relay.receive(conversation, &fresh).unwrap().unwrap()["result"],
+            "executed"
+        );
+        assert!(relay.refresh(conversation, || Some(4)).unwrap().is_none());
 
         let (other_commands, _other_rx) = mpsc::channel(4);
         let (other_overlay, _other_feedback) = broadcast::channel(4);

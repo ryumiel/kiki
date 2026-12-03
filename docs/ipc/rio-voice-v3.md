@@ -308,6 +308,17 @@ its requests. Rio holds no alternate Core route or credential on behalf of
 this registration. Result acceptance matches the conversation, provider,
 publication and call, and applies only to its pending invocation.
 
+When the verified local Core is still running and DCS observation becomes
+unavailable, Integration publishes `mission_state: {"status":"unavailable"}`
+with the same instance and its current `previous_publication_id`. Integration
+sends no capabilities in this update. Rio keeps the authenticated attachment
+and the DCS selection reference and revision, marks the selected Core's
+availability `offline`, and blocks new mission-dependent calls. A confirmed
+mission absence uses `no_mission` and remains `ready_no_mission`. When qualified
+observation returns, a fresh full publication for the same instance restores
+its current capabilities. Calls remain tied to their original publications
+and are never replayed.
+
 On Core loss, Integration closes local dispatch before sending withdrawal.
 On the same attachment it sends `core_relay_withdraw` with the current
 publication ID. Rio disables that Core and settles all pending calls for its

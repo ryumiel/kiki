@@ -98,6 +98,31 @@
       }
     },
     {
+      "id": "relay_publish_observation_unavailable",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_publish",
+        "request_id": 22,
+        "core_instance_id": "local-core-1",
+        "capabilities": [],
+        "previous_publication_id": "00000000000000000000000000000001",
+        "mission_state": { "status": "unavailable" }
+      }
+    },
+    {
+      "id": "relay_publish_observation_unavailable_without_previous",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "core_relay_publish",
+        "request_id": 22,
+        "core_instance_id": "local-core-1",
+        "capabilities": [],
+        "mission_state": { "status": "unavailable" }
+      }
+    },
+    {
       "id": "relay_publish_without_binding",
       "direction": "client",
       "valid": false,

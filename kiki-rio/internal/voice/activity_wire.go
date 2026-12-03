@@ -101,6 +101,9 @@ func validCoreRelayPublication(m object) bool {
 	if state["status"] == "no_mission" {
 		return fields(state, "status", "")
 	}
+	if state["status"] == "unavailable" {
+		return fields(state, "status", "") && relayPublicationID(m["previous_publication_id"]) != 0
+	}
 	binding, ok := state["binding"].(object)
 	return state["status"] == "current" && fields(state, "status binding", "") && ok &&
 		fields(binding, "core_instance_id mission_id generation player_revision", "") &&

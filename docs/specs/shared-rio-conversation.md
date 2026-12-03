@@ -163,6 +163,12 @@ runtime instance on the same simulator PC while Integration stays open.
 Integration keeps its healthy, authenticated Rio connection. The pilot's DCS
 selection stays in place while Integration verifies the new local instance.
 
+If DCS observation is lost while the local Core is still running, Conversation
+shows that the Core status is unavailable. The protected attachment and DCS
+selection stay in place. Mission-dependent requests become available after
+Integration verifies and publishes fresh observation on the same attachment.
+A confirmed mission end still shows a ready Core without a current mission.
+
 When the selected Core is lost, Integration immediately stops dispatching to it.
 Rio withdraws the affected capabilities as soon as it observes the loss, marks
 the prior simulator state stale, and retains the DCS selection. The same logical Core can
@@ -253,3 +259,4 @@ exercise routing independently of the local saved-command executor.
 8. **Local Core runtime restart and lost outcome.** Restart the selected local Core runtime while the same Integration stays connected to Rio. Delay the fresh publication and verify that DCS remains selected with its Core capabilities unavailable. Verify recovery once current mission state and capabilities arrive. Repeat with **DCS 활동 종료** during the outage and with a fresh Integration enrollment. In both cases, verify that the old selection stays cleared. Lose the original connection after a command may have executed and before the result arrives. Verify that the final unknown appears once in shared history, with no replay or completion on reconnect.
 9. **Publication and execution authority.** Register Integration's verified local Core using the existing pairing. Submit an invalid replacement publication and verify that the provider's previous capabilities remain available. Have an ordinary paired client claim the Core's name and capability identities and verify that it acquires no Core authority. On a read-only route, verify that Rio exposes only read-only tools and that the executor rejects a disallowed operation even if advertised as read-only. On an authorized route, change the simulator binding before execution and verify that Core rejects the stale call without acting.
 10. **Replacement on an open connection.** Keep Integration connected and delay an invocation for the original Core across its replacement. Verify that the delayed invocation never reaches the replacement and that an old publication cannot withdraw or overwrite the replacement's capabilities. Verify that a fresh invocation can execute after recovery and that a late result can settle only its original pending invocation.
+11. **Observation outage on an open connection.** Interrupt and restore DCS observation while the same local Core is running. Verify that the protected attachment, selected Core reference, and selection revision stay the same. Verify that mission-dependent calls are unavailable during the outage and that fresh calls work after a full publication. Delayed calls from the prior publication cannot execute again.

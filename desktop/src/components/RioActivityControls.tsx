@@ -20,7 +20,7 @@ export function RioActivityControls({
   const label =
     selected?.activity === "dcs"
       ? selected.availability === "offline"
-        ? "DCS · Core offline"
+        ? "DCS · Core status unavailable"
         : selected.availability === "ready_no_mission"
           ? "DCS · No current mission"
           : "DCS · Mission active"

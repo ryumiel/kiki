@@ -306,6 +306,25 @@ func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 	if reply := app.read("activity_reply"); reply["activity_revision"] != "1" || reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
+	for i, step := range []struct{ mission, availability string }{
+		{"unavailable", "offline"}, {"no_mission", "ready_no_mission"},
+	} {
+		core.send(object{"type": coreRelayPublish, "request_id": 16 + i, "core_instance_id": "core-one",
+			"previous_publication_id": publication["publication_id"], "capabilities": []object{},
+			"mission_state": object{"status": step.mission}})
+		reply := core.read("core_relay_publish_reply")
+		if reply["result"] != "ok" || reply["provider_id"] != publication["provider_id"] ||
+			reply["publication_id"] == publication["publication_id"] {
+			t.Fatal(reply, publication)
+		}
+		state := app.read("activity_state")
+		selected := state["selection"].(object)
+		if selected["availability"] != step.availability || selected["core_ref"] != publication["core_ref"] ||
+			state["activity_revision"] != "1" {
+			t.Fatal(state)
+		}
+		publication = reply
+	}
 	core.send(object{"type": coreRelayWithdraw, "request_id": 3, "provider_id": publication["provider_id"], "publication_id": publication["publication_id"]})
 	if reply := core.read("core_relay_withdraw_reply"); reply["result"] != "settled" {
 		t.Fatal(reply)
