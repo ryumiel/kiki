@@ -61,7 +61,9 @@ desktop_test=$(
 
 For the combined check, use a checkout that also includes Rio's
 `rio_control_verification` build tag. From the repository root, build a managed
-fixture with both tags and pass it to the same test. Each run supplies its
+fixture with both tags and its default symbol table and pass it to the same
+test. The harness checks that Rio contains the compiled control backend and
+that the launched process owns the private socket. Each run supplies its
 private directory to both the credential store and the management endpoint.
 The test issues codes and lists and revokes registrations through the private
 socket, then stops Rio through that socket. [Management isolation issue](https://github.com/ryumiel/kiki/issues/960)

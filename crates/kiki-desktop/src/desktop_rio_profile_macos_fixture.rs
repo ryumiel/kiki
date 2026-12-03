@@ -14,7 +14,7 @@ extern "C" {
     fn kiki_desktop_pairing_fixture_directory(path: *const c_char) -> bool;
 }
 
-fn check_directory(path: &Path) -> Result<(), PairingError> {
+pub(in crate::desktop_rio_profile) fn check_directory(path: &Path) -> Result<(), PairingError> {
     let resolved = path.canonicalize().map_err(|_| PairingError::Storage)?;
     if path.as_os_str() != resolved.as_os_str() {
         return Err(PairingError::Storage);

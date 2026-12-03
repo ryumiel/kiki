@@ -40,11 +40,21 @@ fn pairing_worker() {
             platform::fixture::root(),
             Err(PairingError::Storage)
         ));
-        // Test-only linkage gives Profile no native credential backend.
+        let folder = std::env::current_dir().expect("fixture probe directory");
+        assert!(folder.ends_with("reject-probe"));
+        assert_eq!(
+            folder.parent().and_then(Path::parent),
+            Some(Path::new("/private/tmp"))
+        );
+        platform::fixture::check_directory(&folder).expect("private fixture probe directory");
         assert!(matches!(
-            Profile::open(Path::new("/"), role, true),
+            Profile::open(&folder, role, true),
             Err(PairingError::Storage)
         ));
+        assert_eq!(
+            fs::read_dir(folder).expect("inspect fixture probe").count(),
+            0
+        );
         return;
     }
     let folder = platform::fixture::root()

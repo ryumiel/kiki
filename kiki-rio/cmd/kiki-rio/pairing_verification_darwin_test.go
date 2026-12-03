@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"debug/buildinfo"
+	"debug/macho"
 	"encoding/json"
 	"errors"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/lifecycle"
 	"github.com/ryumiel/kiki/kiki-rio/internal/pairing"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -189,6 +191,29 @@ func startLoopbackPairingFixture(t *testing.T, root, address string) pairingFixt
 	}
 }
 
+// Observe the private socket's peer identity without sending a control request.
+func socketBelongsToProcess(socket string, pid int) bool {
+	info, err := os.Lstat(socket)
+	if err != nil || info.Mode()&os.ModeSocket == 0 {
+		return false
+	}
+	conn, err := net.DialTimeout("unix", socket, 200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	raw, err := conn.(*net.UnixConn).SyscallConn()
+	if err != nil {
+		return false
+	}
+	var peer int
+	var peerErr error
+	err = raw.Control(func(fd uintptr) {
+		peer, peerErr = unix.GetsockoptInt(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERPID)
+	})
+	return err == nil && peerErr == nil && peer == pid
+}
+
 func startManagedPairingFixture(t *testing.T, executable, root, address string) pairingFixture {
 	t.Helper()
 	env := append(os.Environ(), pairingRunRoot+"="+root, controlRunRoot+"="+root)
@@ -209,9 +234,15 @@ func startManagedPairingFixture(t *testing.T, executable, root, address string) 
 			_ = process.Wait()
 		}
 	})
+	socket := filepath.Join(root, "control.sock")
+	ownedSocket := func() bool { return socketBelongsToProcess(socket, process.Process.Pid) }
 	var ready lifecycle.Status
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
+		if !ownedSocket() {
+			time.Sleep(25 * time.Millisecond)
+			continue
+		}
 		body, err := command("status").Output()
 		if err == nil && json.Unmarshal(body, &ready) == nil && ready.State == "ready" {
 			break
@@ -223,6 +254,9 @@ func startManagedPairingFixture(t *testing.T, executable, root, address string) 
 	}
 	control := func(action string, reply any, args ...string) {
 		t.Helper()
+		if !ownedSocket() {
+			t.Fatal("private management socket lost its fixture owner")
+		}
 		data, err := command(append([]string{action}, args...)...).Output()
 		defer clear(data)
 		if err != nil || json.Unmarshal(data, reply) != nil {
@@ -255,6 +289,9 @@ func startManagedPairingFixture(t *testing.T, executable, root, address string) 
 			}
 		},
 		stop: func() {
+			if !ownedSocket() {
+				t.Fatal("refuse to stop an unverified fixture socket")
+			}
 			stop := command("stop")
 			stop.Stdin = strings.NewReader("y\n")
 			if err := stop.Run(); err != nil {
@@ -267,22 +304,70 @@ func startManagedPairingFixture(t *testing.T, executable, root, address string) 
 	}
 }
 
-// Check tags without executing an incorrectly built Rio against the login account.
-func requireVerificationRio(t *testing.T, path string) {
-	t.Helper()
+var errVerificationControlBackend = errors.New("managed fixture lacks the compiled #960 control backend")
+
+// Requested tags can appear in build metadata even when the source has no
+// implementation for them. Verify the linked backend before any launch.
+func checkVerificationRio(path string) error {
+	if !filepath.IsAbs(path) {
+		return errors.New("expected an absolute path to a verification Rio executable")
+	}
 	info, err := buildinfo.ReadFile(path)
-	if err != nil || !filepath.IsAbs(path) || info.Path != "github.com/ryumiel/kiki/kiki-rio/cmd/kiki-rio" {
-		t.Fatal("expected an absolute path to a verification Rio executable")
+	if err != nil || info.Path != "github.com/ryumiel/kiki/kiki-rio/cmd/kiki-rio" {
+		return errors.New("expected a verification Rio executable")
 	}
 	for _, setting := range info.Settings {
-		if setting.Key == "-tags" {
-			tags := strings.FieldsFunc(setting.Value, func(r rune) bool { return r == ',' || r == ' ' })
-			if slices.Contains(tags, "rio_pairing_verification") && slices.Contains(tags, "rio_control_verification") {
-				return
-			}
+		if setting.Key != "-tags" {
+			continue
+		}
+		tags := strings.FieldsFunc(setting.Value, func(r rune) bool { return r == ',' || r == ' ' })
+		if slices.Contains(tags, "rio_pairing_verification") && slices.Contains(tags, "rio_control_verification") {
+			return checkVerificationControlBackend(path)
 		}
 	}
-	t.Fatal("managed fixture requires both Rio verification build tags")
+	return errors.New("managed fixture requires both Rio verification build tags")
+}
+
+func checkVerificationControlBackend(path string) error {
+	image, err := macho.Open(path)
+	if err != nil {
+		return err
+	}
+	defer image.Close()
+	const symbol = "github.com/ryumiel/kiki/kiki-rio/internal/lifecycle.verificationNative"
+	if image.Symtab != nil && slices.ContainsFunc(image.Symtab.Syms, func(entry macho.Symbol) bool {
+		return entry.Name == symbol && entry.Sect != 0
+	}) {
+		return nil
+	}
+	return errVerificationControlBackend
+}
+
+func checkTagOnlyBuild(t *testing.T) {
+	t.Helper()
+	root := t.TempDir()
+	source := filepath.Join(root, "cmd", "kiki-rio")
+	if err := os.MkdirAll(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module github.com/ryumiel/kiki/kiki-rio\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "main.go"), []byte("package main\nfunc main() { panic(\"fixture must not run\") }\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(root, "tag-only")
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	build := exec.CommandContext(ctx, "go", "build", "-tags=rio_control_verification,rio_pairing_verification", "-o", fake, "./cmd/kiki-rio")
+	build.Dir = root
+	build.Env = append(os.Environ(), "GOWORK=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build tag-only fixture: %v\n%s", err, out)
+	}
+	if err := checkVerificationRio(fake); !errors.Is(err, errVerificationControlBackend) {
+		t.Fatalf("expected backend rejection for a matching package and tags, got %v", err)
+	}
 }
 
 // A storage error alone could also come from a failed native fallback. Check
@@ -313,11 +398,22 @@ func TestMacOSPairingVerification(t *testing.T) {
 	requireNoLoginKeychain(t, worker)
 	start := startLoopbackPairingFixture
 	if rio := os.Getenv("KIKI_RIO_VERIFY_MANAGED_PRODUCT"); rio != "" {
-		requireVerificationRio(t, rio)
+		if err := checkVerificationRio(rio); err != nil {
+			t.Fatal(err)
+		}
 		requireNoLoginKeychain(t, rio)
 		start = func(t *testing.T, root, address string) pairingFixture {
 			return startManagedPairingFixture(t, rio, root, address)
 		}
+	}
+
+	if !t.Run("reject_tag_only_managed_binary", checkTagOnlyBuild) {
+		return
+	}
+	rootA, rootB := newPairingRun(t), newPairingRun(t)
+	rejectProbe := filepath.Join(rootB, "reject-probe")
+	if err := os.Mkdir(rejectProbe, 0700); err != nil {
+		t.Fatal(err)
 	}
 
 	run := func(root string, request pairingRequest) {
@@ -329,6 +425,9 @@ func TestMacOSPairingVerification(t *testing.T) {
 			cmd = exec.CommandContext(ctx, goTest, "-test.run=^TestMacOSPairingGoClientWorker$")
 		} else {
 			cmd = exec.CommandContext(ctx, worker, "--exact", "desktop_rio_profile::macos_verification::pairing_worker", "--ignored")
+			if request.Action == "reject-store" {
+				cmd.Dir = rejectProbe
+			}
 		}
 		cmd.Env = append(os.Environ(), pairingRunRoot+"="+root, goClientWorker+"=1")
 		input, err := json.Marshal(request)
@@ -360,7 +459,6 @@ func TestMacOSPairingVerification(t *testing.T) {
 		}
 	}
 
-	rootA, rootB := newPairingRun(t), newPairingRun(t)
 	a := start(t, rootA, "127.0.0.1:0")
 	b := start(t, rootB, "127.0.0.1:0")
 	runClients(rootA, a, "enroll")
