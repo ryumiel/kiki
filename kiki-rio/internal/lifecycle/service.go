@@ -49,8 +49,9 @@ type retirement interface {
 }
 
 type native struct {
-	name string
-	sid  string
+	name               string
+	sid                string
+	verificationLaunch *verificationLaunch
 }
 
 type Config struct {
