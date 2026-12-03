@@ -174,6 +174,8 @@ pub struct ProcessManager {
     network: NetworkConfig,
     #[cfg(windows)]
     job_handle: HANDLE,
+    #[cfg(windows)]
+    foreground_start: Mutex<windows_child::ForegroundStart>,
     #[cfg(unix)]
     process_group: Mutex<Option<UnixGroup>>,
 }
@@ -289,6 +291,8 @@ impl ProcessManager {
             network,
             #[cfg(windows)]
             job_handle,
+            #[cfg(windows)]
+            foreground_start: Mutex::default(),
             #[cfg(unix)]
             process_group: Mutex::new(None),
         })
@@ -905,7 +909,16 @@ impl ProcessManager {
                     launch.set_lifetime(lifetime);
                     (Ok((child, None)), Some(stdout))
                 }
-                Err(error) => (Err(error), None),
+                Err(mut error) => {
+                    let start =
+                        *Self::recover_cleanup_lock(&self.foreground_start, "Rio foreground start");
+                    windows_child::diagnose_foreground_create_failure(
+                        &mut error,
+                        self.job_handle,
+                        start,
+                    );
+                    (Err(error), None)
+                }
             }
         } else {
             (
@@ -1232,6 +1245,13 @@ impl ProcessManager {
         };
         match result {
             Ok(()) => {
+                #[cfg(windows)]
+                if let Some(stopped) = process.as_ref().filter(|child| child.foreground.is_some()) {
+                    *Self::recover_cleanup_lock(&self.foreground_start, "Rio foreground start") =
+                        windows_child::ForegroundStart::Replacement {
+                            prior_exit_code: stopped.child.exit_code().ok(),
+                        };
+                }
                 if process.take().is_some() {
                     log::info!("[Supervisor] Stopped Rio");
                 }
