@@ -75,6 +75,8 @@ struct Profile<'a> {
 
 impl<'a> Profile<'a> {
     fn open(folder: &'a Path, app: AppProfile, create: bool) -> Result<Self, PairingError> {
+        #[cfg(all(test, target_os = "macos"))]
+        platform::fixture::check_installation(folder)?;
         if create {
             fs::create_dir_all(folder).map_err(|_| PairingError::Storage)?;
         }
@@ -492,3 +494,7 @@ mod tests {
         assert_eq!(exchanges.load(Ordering::Relaxed), 1);
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "desktop_rio_pairing_verification.rs"]
+mod macos_verification;
