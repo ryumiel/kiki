@@ -4,9 +4,10 @@ import "encoding/json"
 
 var rioConversationTools = []object{
 	dcsTool("list_rio_activities", "Show the selected Rio activity and available DCS Cores.", object{}),
-	dcsTool("start_rio_activity", "Select DCS or Flight Training only when the pilot explicitly requests it. An optional target is a named DCS Core or host.", object{
+	dcsTool("start_rio_activity", "Select DCS or enable Flight Training without beginning the drill. An optional target is a named DCS Core or host.", object{
 		"activity": enum("dcs", "flight_training"), "target_name": object{"type": "string"},
 	}, "activity"),
+	dcsTool("start_fallon_drill", "Begin the Fallon briefing when the pilot explicitly says Start Flight Training or Start the Fallon drill. Use start_rio_activity to only enable Flight Training.", object{}),
 	dcsTool("end_rio_activity", "End the selected Rio activity only on explicit request. Ending DCS returns the shared conversation to General and leaves the simulator and local controls running.", object{
 		"activity": enum("dcs", "flight_training"),
 	}, "activity"),
@@ -26,7 +27,7 @@ func decodeRioConversationTool(raw []byte, fact *providerFact) bool {
 		return false
 	}
 	switch call.Name {
-	case "list_rio_activities", "start_rio_activity", "end_rio_activity", "get_kiki_status", "get_mission_time":
+	case "list_rio_activities", "start_rio_activity", "start_fallon_drill", "end_rio_activity", "get_kiki_status", "get_mission_time":
 		candidate.tool = call
 		candidate.kind = factRioConversationTool
 		*fact = candidate
@@ -60,6 +61,10 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 			if len(args) == 0 {
 				result = object{"result": "ok", "activities": s.activitySnapshot()}
 			}
+		case "start_fallon_drill":
+			if len(args) == 0 {
+				result["result"] = s.requestHostedBriefing(g)
+			}
 		case "start_rio_activity", "end_rio_activity":
 			activity, _ := args["activity"].(string)
 			target, hasTarget := args["target_name"]
@@ -74,7 +79,7 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 					if start {
 						args["op"] = "start"
 					}
-					result["result"] = s.applyActivity(p, args)
+					result["result"] = s.applyActivitySelection(p, args, !start || activity != "flight_training")
 				}
 			}
 		}

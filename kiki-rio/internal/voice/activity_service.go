@@ -85,13 +85,19 @@ func (s *voiceService) handleActivityRequest(p *voiceAttachment, m object) error
 }
 
 func (s *voiceService) applyActivity(p *voiceAttachment, request object) string {
+	return s.applyActivitySelection(p, request, true)
+}
+
+func (s *voiceService) applyActivitySelection(p *voiceAttachment, request object, switchProvider bool) string {
 	before := s.activities.selection
 	result := s.changeActivity(p, request)
 	if s.activities.selection == before {
 		return result
 	}
 	s.activitySelectionChanged()
-	s.switchHostedTraining(before.kind)
+	if switchProvider {
+		s.switchHostedTraining(before.kind)
+	}
 	if before.kind == activityDCS {
 		for peer := range s.peers {
 			if relay := peer.coreRelay; relay != nil && relay.binding == before.core {
