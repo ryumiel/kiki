@@ -130,9 +130,11 @@ func TestAppleFrontendVoiceJourney(t *testing.T) {
 	type reply struct {
 		Event    string
 		Snapshot struct {
-			Authorized bool
-			Active     bool   `json:"operation_active"`
-			Generation uint64 `json:"operation_generation"`
+			Authorized   bool
+			Conversation string `json:"shared_conversation_id"`
+			Pressed      bool   `json:"ptt_pressed"`
+			Active       bool   `json:"operation_active"`
+			Generation   uint64 `json:"operation_generation"`
 		}
 		Media struct {
 			Active  bool `json:"output_active"`
@@ -210,14 +212,39 @@ func TestAppleFrontendVoiceJourney(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if request("end", nil).Snapshot.Active {
-		t.Fatal("End left voice active")
+	// The End acknowledgement precedes publication of the shared idle state.
+	// Require both, on the original authorized attachment, before a fresh Start.
+	endAndObserveIdle := func(start reply) {
+		t.Helper()
+		state := request("end", nil).Snapshot
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if !state.Authorized || state.Pressed || state.Generation != start.Snapshot.Generation ||
+				state.Conversation != start.Snapshot.Conversation {
+				t.Fatal("End lost attachment identity, generation or local PTT retirement")
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("End shared state convergence deadline exceeded")
+			}
+			if route == "protected" && state.Conversation == "" {
+				t.Fatal("protected End missing shared conversation identity")
+			}
+			if !state.Active {
+				return
+			}
+			if route != "protected" {
+				t.Fatal("End acknowledged but voice did not become idle")
+			}
+			time.Sleep(10 * time.Millisecond)
+			state = request("snapshot", nil).Snapshot
+		}
 	}
+	endAndObserveIdle(first)
 	next := request("start", nil)
 	if !next.Snapshot.Active || next.Snapshot.Generation <= first.Snapshot.Generation {
 		t.Fatal("fresh Start did not advance generation")
 	}
-	request("end", nil)
+	endAndObserveIdle(next)
 	request("quit", nil)
 	waitWorker()
 	select {

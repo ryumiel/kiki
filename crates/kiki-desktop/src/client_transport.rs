@@ -6236,6 +6236,44 @@ mod managed_windows_tests {
     }
 
     #[test]
+    fn shared_owner_end_acknowledgement_precedes_the_idle_projection() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+        finish_active_shared_recovery(&mut worker);
+        let readiness = issue_shared_readiness(&mut worker);
+        accept_shared_readiness(&mut worker, readiness);
+        worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
+
+        let (reply, result) = oneshot::channel();
+        worker.command(Command::End(Some(reply)));
+        let request = worker
+            .pending
+            .iter()
+            .find(|(_, item)| item.kind == "end")
+            .unwrap()
+            .0;
+        worker.receive(json!({
+            "type": "reply", "request_id": *request, "operation_id": null,
+            "result": "ok", "reason": "operation_ended"
+        }));
+        let acknowledged = result.blocking_recv().unwrap().unwrap();
+        assert!(acknowledged.authorized && acknowledged.operation_active);
+        assert!(!acknowledged.ptt_pressed && worker.operation.is_none());
+
+        worker.receive(json!({
+            "type": "conversation_event", "conversation_id": SHARED_CONVERSATION, "seq": "2",
+            "event": {"type": "state", "state": {"operation_id": null, "activity": null}}
+        }));
+        let idle = worker.snapshot.lock();
+        assert!(idle.authorized && !idle.operation_active);
+        assert_eq!(
+            idle.shared_conversation_id,
+            acknowledged.shared_conversation_id
+        );
+        assert_eq!(idle.operation_generation, acknowledged.operation_generation);
+    }
+
+    #[test]
     fn shared_media_owner_recovers_the_operation_after_admission() {
         let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
