@@ -132,10 +132,11 @@ Use server-side required statuses when actually configured; otherwise retain
 explicit manual verification through the
 [contribution policy](../../CONTRIBUTING.md#merge-verification) and
 [merge procedure](../../WORKFLOW.md#verifying-a-merge).
-The merger determines whether ordinary PR check evidence remains applicable
-after the base advances using that contribution policy. CI still reports the
-actual tested revision, with fixture custody bound to that revision. Release
-qualification retains its candidate-specific evidence requirements.
+After the base advances, the merger applies that contribution policy to each
+ordinary PR verification claim. CI still reports the actual tested revision,
+with fixture custody bound to that revision. The aggregate retains its
+selection and evidence requirements. Release qualification retains its
+candidate-specific evidence requirements.
 
 Before retiring required names, enumerate actual branch protection and applicable
 rules, including expected GitHub App, branch targeting, strictness and bypass

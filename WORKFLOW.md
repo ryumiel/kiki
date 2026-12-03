@@ -126,13 +126,46 @@ not prove remaining native obligations or enforcement. The
 [CI architecture](docs/ci/pipeline-architecture.md#current-enforcement-and-resource-observations)
 provides the protection-inspection procedure and current limitations.
 
-To apply the base-advance exception, identify the published head, tested base,
-and current base by SHA. Inspect every intervening base commit, preview merging
-the published head into the current base, and compare the delta with the PR's
-affected components, contracts, dependencies, and CI inputs. Record the three
-SHAs, passing run references, clean merge result, and the concrete reason the
-base changes are unrelated in the merge verification evidence. If the PR
-fails the exception criteria, get new passing checks for the current base.
+### Assessing Evidence After a Base Advance
+
+1. Bind the evidence to the unchanged published head and its tested base by
+   SHA. Confirm the tested base is an ancestor of the current base. Inspect
+   every intervening base commit and the full diff. Preview merging the
+   published head into the current base and record the exact clean result by
+   tree or candidate SHA. If the head changed, refresh head-bound checks and
+   independent review. If ancestry or a clean preview is missing, use the
+   normal current-base verification path.
+2. For each applicable check, identify what its passing result actually
+   proves. Compare the tested and current combinations for the behavior under
+   test, dependency and configuration inputs, toolchain, workflow selection
+   and execution assumptions. For consumed fixtures or artifacts, verify the
+   producer and consumer expectations, source checkout, run and attempt, and
+   required content identities. Apply any checkout or run binding the check
+   requires even when payload bytes match.
+3. In the merge verification record, capture the published head, tested and
+   current base SHAs, exact merge preview, and for each check the claim, tested
+   revision, passing run and attempt, relevant input and custody provenance,
+   and reason to reuse or refresh. Obtain and record passing evidence for
+   affected or uncertain claims on the exact current combination. Re-evaluate
+   aggregate selection and required results. Follow the gate's own evidence
+   rules for candidate-bound or same-run inputs.
+
+For [#955](https://github.com/ryumiel/kiki/pull/955) after
+[#954](https://github.com/ryumiel/kiki/pull/954), the two combinations had
+identical root and Desktop npm manifests and lockfiles. The earlier independent
+npm audit can support the same graph under the recorded toolchain, workflow,
+configuration and advisory data for that run. A claim about newer advisory
+data needs fresh audit evidence. The intervening Rust source and runtime test
+fixture changes require fresh affected Rust and fixture checks. A clean preview
+and the older Code Gate result alone leave those obligations open.
+
+If a lockfile changes, refresh its audit and any checks that consume the
+changed graph. If a shared fixture changes, refresh its producer and affected
+consumers under the applicable custody rules. If the published head changes,
+use current-head evidence. If a run, attempt, or required provenance cannot
+be verified, refresh the affected check. Independently confirm the applicable
+server protections, review and discussion disposition, and any required
+native or RC qualification before merging.
 
 Use a head-matched merge operation, such as `gh pr merge --match-head-commit`
 with the verified full head SHA and the approved merge method. This guards the
