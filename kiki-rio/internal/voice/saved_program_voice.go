@@ -286,20 +286,44 @@ func savedProgramMarker(text, marker string) int {
 	return -1
 }
 
-func savedProgramSemanticDevice(text, device string, choices []capabilitySelection) bool {
+func savedProgramSemanticDevice(text string, proposal *savedProgramProposal, choices []capabilitySelection) bool {
 	unquoted, ok := savedProgramUnquotedText(text)
 	if !ok {
 		return false
 	}
 	words := " " + savedProgramWords(unquoted) + " "
-	selected := savedProgramWords(device)
+	selected := savedProgramWords(proposal.device)
+	startsAction := func(text, device string) bool {
+		words := savedProgramWords(text)
+		if startsSpokenProgram(words) {
+			return true
+		}
+		first, _, hasOperand := strings.Cut(words, " ")
+		if !hasOperand {
+			return false
+		}
+		return slices.ContainsFunc(choices, func(choice capabilitySelection) bool {
+			return choice.definition["id"] == proposal.command &&
+				savedProgramWords(choice.definition["saved_program"].(object)["device"].(string)) == device &&
+				(proposal.provider == "" || choice.publication.peer.capabilityProvider == proposal.provider) &&
+				savedProgramClauseNamesAction(first, choice)
+		})
+	}
 	// Bind explicit execution phrases in their own clause. A device mentioned
 	// elsewhere, such as in a project's name, cannot satisfy that target.
-	for _, clause := range strings.FieldsFunc(unquoted, func(c rune) bool { return c == ',' || c == ';' || c == ':' }) {
+	clauses := strings.Split(strings.NewReplacer(";", ",", ":", ",").Replace(unquoted), ",")
+	for clauseIndex, clause := range clauses {
 		parts := strings.Fields(savedProgramWords(clause))
 		for i, word := range parts {
 			if !slices.Contains([]string{"on", "from", "using"}, word) {
 				continue
+			}
+			if word == "on" && i > 0 {
+				previous := parts[i-1]
+				if previous == "based" || !startsSpokenProgram(clause) &&
+					slices.Contains([]string{"turn", "switch", "power", "report", "comment", "focus"}, previous) {
+					continue
+				}
 			}
 			target := parts[i+1:]
 			if end := slices.IndexFunc(target, func(term string) bool {
@@ -322,15 +346,21 @@ func savedProgramSemanticDevice(text, device string, choices []capabilitySelecti
 			deviceNoun := slices.ContainsFunc(target, func(term string) bool {
 				return slices.Contains([]string{"pc", "laptop", "desktop", "computer", "workstation", "tablet", "device"}, term)
 			})
-			if known != "" && (i == 0 || known == label || !deviceNoun) {
-				label = known
+			if known != "" && i == 0 && clauseIndex == len(clauses)-1 {
+				// Preserve the full label before an explicit delimiter. An
+				// undelimited fronted label may end at the nominated action.
+				if tail, hasTail := strings.CutPrefix(label, known+" "); hasTail && startsAction(tail, known) {
+					label = known
+				}
 			}
-			if (known != "" || deviceNoun) && label != selected {
+			// An execution "on" phrase still constrains routing when its
+			// label is absent from the catalog.
+			if (word == "on" || known != "" || deviceNoun) && (label == "" || label != selected) {
 				return false
 			}
 		}
 	}
-	return device == "" || selected != "" && strings.Contains(words, " "+selected+" ")
+	return proposal.device == "" || selected != "" && strings.Contains(words, " "+selected+" ")
 }
 
 // The direct path needs an entire, unambiguous request. Only the grammar and
@@ -1043,7 +1073,7 @@ func (s *voiceService) proposeSavedProgram(g *generation, proposal *savedProgram
 	r := s.newSavedProgramRequest(p, pilot.text, proposal)
 	r.catalog = g.programChoices
 	r.requireApproval = g.programReplaced
-	r.semantic = savedProgramSemanticSource(pilot.text, proposal.request) && savedProgramSemanticDevice(pilot.text, proposal.device, choices)
+	r.semantic = savedProgramSemanticSource(pilot.text, proposal.request) && savedProgramSemanticDevice(pilot.text, proposal, choices)
 	if r.semantic && !sameSavedProgramCatalog(r.catalog, choices) {
 		if !sameSemanticSavedProgramCatalog(r.catalog, choices) {
 			s.programFailure(p, proposal.command, "definition_changed")
@@ -1304,7 +1334,7 @@ func (s *voiceService) promptSavedProgramDevice(r *savedProgramRequest, current,
 }
 
 func savedProgramDeviceChoices(text string, proposal *savedProgramProposal, current []capabilitySelection) []capabilitySelection {
-	semantic := savedProgramSemanticSource(text, proposal.request) && savedProgramSemanticDevice(text, proposal.device, current)
+	semantic := savedProgramSemanticSource(text, proposal.request) && savedProgramSemanticDevice(text, proposal, current)
 	if !semantic && competingSavedProgramOperand(text, proposal.command, current) {
 		return nil
 	}

@@ -376,8 +376,42 @@ func TestSavedProgramSemanticChoiceUsesToolMeaningAndFullDevice(t *testing.T) {
 		t.Fatal("shared routing ID obscured different advertised meanings")
 	}
 	const request = "Export the entire project on Hangar PC"
-	if !savedProgramSemanticDevice(request, "Hangar PC", choices) || savedProgramSemanticDevice(request, "Hangar", choices) {
+	deviceProposal := func(device string) *savedProgramProposal {
+		return &savedProgramProposal{command: "export", device: device}
+	}
+	if !savedProgramSemanticDevice(request, deviceProposal("Hangar PC"), choices) || savedProgramSemanticDevice(request, deviceProposal("Hangar"), choices) {
 		t.Fatal("a registered device prefix obscured the full requested device")
+	}
+	for _, tt := range []struct {
+		request, proposed string
+		want              bool
+	}{
+		{"Export the entire project on ThinkPad", "", false},
+		{"Export the entire project on ThinkPad", "Hangar PC", false},
+		{"Export the entire project on Hangar Backup", "Hangar", false},
+		{"Export the entire project using Hangar Backup", "Hangar", false},
+		{"On Hangar Backup, export the entire project", "Hangar", false},
+		{"On my Hangar PC export the entire project", "Hangar PC", true},
+		{"Export the entire project", "", true},
+		{"Export the hole coordinates from the drawing", "", true},
+		{"Export the project based on the notes using the existing layout", "", true},
+		{`Export the project named "Flight on ThinkPad"`, "", true},
+	} {
+		if got := savedProgramSemanticDevice(tt.request, deviceProposal(tt.proposed), choices); got != tt.want {
+			t.Errorf("request %q with proposal %q: got %t, want %t", tt.request, tt.proposed, got, tt.want)
+		}
+	}
+	backup := capabilitySelection{definition: object{
+		"id": "backup", "tool": dcsTool("backup_files", "Back up files.", object{}),
+		"saved_program": object{"device": "Hangar"},
+	}}
+	if savedProgramSemanticDevice("On Hangar Backup, export the entire project", deviceProposal("Hangar"), append(choices, backup)) {
+		t.Fatal("an unrelated action shortened the unavailable fronted target to a registered alias")
+	}
+	backupProposal := &savedProgramProposal{command: "backup", device: "Hangar"}
+	if savedProgramSemanticDevice("On Hangar Backup, please back up the flight log", backupProposal, append(choices, backup)) ||
+		!savedProgramSemanticDevice("On Hangar, please back up the flight log", backupProposal, append(choices, backup)) {
+		t.Fatal("the nominated action altered the complete device label before a comma")
 	}
 }
 
@@ -503,6 +537,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 		"semantic_same_id_remote", "semantic_same_id_equivalent", "semantic_same_id_ambiguous", "semantic_same_id_disjunction", "semantic_equivalent_remotes", "semantic_shared_device_alias",
 		"semantic_republished", "semantic_input_choices", "semantic_destination_choices", "semantic_quoted_choice", "semantic_quoted_override", "semantic_possessive_device", "semantic_contrast",
 		"semantic_ambiguous_value_followup",
+		"semantic_unknown_device_alias", "semantic_target_omitted", "semantic_device_adjuncts", "semantic_logger_particle",
 		"cross_provider_same_device", "cross_provider_same_device_after_command", "clarify_input_slot_required", "clarify_input_slot_then_missing",
 		"exact_homophone_never", "exact_homophone_always", "exact_homophone_after_republish", "clarify_input_compound_cancel", "clarify_input_cancel_command", "clarify_input_cancel_please", "clarify_input_cancel_punctuation", "clarify_input_multiword", "clarify_input_named_multiword", "clarify_input_large_catalog",
 	} {
@@ -532,6 +567,8 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				policy = "never"
 			case "semantic_same_id_remote", "semantic_same_id_equivalent", "semantic_same_id_ambiguous", "semantic_same_id_disjunction", "semantic_equivalent_remotes", "semantic_shared_device_alias", "semantic_republished", "semantic_input_choices", "semantic_destination_choices", "semantic_quoted_choice", "semantic_quoted_override", "semantic_possessive_device", "semantic_contrast", "semantic_ambiguous_value_followup":
 				policy = "never"
+			case "semantic_unknown_device_alias", "semantic_target_omitted", "semantic_device_adjuncts", "semantic_logger_particle":
+				policy = "never"
 			case "semantic_project_never", "semantic_ambiguous_exports", "semantic_explicit_alternatives", "semantic_conditional_echo", "semantic_overridden_project", "semantic_overridden_mixed_fields", "semantic_omitted_device", "semantic_named_device", "semantic_unavailable_device", "semantic_device_in_title":
 				policy = "never"
 			}
@@ -541,6 +578,9 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				"tool":          dcsTool("flight_log", "Write a flight label.", object{"title": object{"type": "string"}}),
 			}}}
 			descriptor := publication["capabilities"].([]object)[0]
+			if trial == "semantic_logger_particle" {
+				descriptor["tool"] = dcsTool("turn_on_logger", "Turn on the flight logger.", object{})
+			}
 			proposedCommand := "flight_log"
 			var nominatedAlternative, distinguishingSpelling string
 			var competitor, sameNameProvider *peer
@@ -850,6 +890,14 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			speech := `Run flight log on Office PC with title "Test Flight"`
 			score := -0.02
 			switch trial {
+			case "semantic_unknown_device_alias":
+				proposedDevice, speech, proposedInputs = "", "Run flight log on ThinkPad", object{}
+			case "semantic_target_omitted":
+				proposedDevice, speech, proposedInputs = "", "Write a flight label", object{}
+			case "semantic_device_adjuncts":
+				proposedDevice, speech, proposedInputs = "", "Write a flight label based on the notes using the existing layout", object{}
+			case "semantic_logger_particle":
+				proposedDevice, speech, proposedInputs = "", "Turn on the flight logger", object{}
 			case "semantic_same_id_remote", "semantic_same_id_equivalent", "semantic_same_id_ambiguous", "semantic_same_id_disjunction", "semantic_equivalent_remotes", "semantic_shared_device_alias":
 				proposedDevice, speech, proposedInputs = "", "Export the entire project", object{}
 				if trial == "semantic_same_id_disjunction" {
@@ -1293,6 +1341,9 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				f.provider(responseCreated("first-semantic-export-choice", choice["metadata"].(object)["turn"].(string)))
 				f.provider(dcsToolTerminal("semantic-export-choice", savedProgramToolName, `{"command":"export_hole","inputs":{},"request":"The hole coordinates from the drawing"}`))
 				proposedCommand, proposedInputs = nominatedAlternative, object{}
+			case "semantic_unknown_device_alias":
+				expectRejection("request_not_explicit")
+				return
 			case "semantic_conditional_echo", "semantic_overridden_project", "semantic_overridden_mixed_fields", "semantic_omitted_device", "semantic_unavailable_device", "semantic_device_in_title", "semantic_possessive_device", "semantic_quoted_override":
 				expectRejection("request_not_explicit")
 				return
