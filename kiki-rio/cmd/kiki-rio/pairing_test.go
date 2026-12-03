@@ -95,6 +95,9 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
 	defer cancel()
+	// Each successful race-instrumented child otherwise waits one second at exit.
+	// Omit that delay for fixture children while retaining race detection.
+	fixtureRaceOptions := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
 	command := func(mode string, args ...string) *exec.Cmd {
 		if product := os.Getenv("KIKI_TEST_RIO_PRODUCT"); mode == "rio" && product != "" {
 			cmd := exec.CommandContext(ctx, product, args...)
@@ -102,7 +105,7 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 			return cmd
 		}
 		cmd := exec.CommandContext(ctx, executable, append([]string{"-test.run=^TestPairingSubprocess$", "--"}, args...)...)
-		cmd.Env = append(os.Environ(), testPairingRole+"="+mode)
+		cmd.Env = append(os.Environ(), testPairingRole+"="+mode, "GORACE="+fixtureRaceOptions)
 		cmd.Stderr = io.Discard
 		return cmd
 	}
@@ -184,7 +187,7 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 			code = result.ExitCode()
 		}
 		if code != want {
-			t.Fatalf("test client %s yielded status %d, want %d", mode, code, want)
+			t.Fatalf("test client %s yielded status %d, want %d (process: %v, harness context: %v)", mode, code, want, err, ctx.Err())
 		}
 	}
 	list := func(want int) []pairing.Installation {
