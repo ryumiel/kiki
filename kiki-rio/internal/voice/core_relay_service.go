@@ -272,9 +272,6 @@ func (s *voiceService) retireCoreRelayReadSpeech(relay *attachedCoreRelay, publi
 	// The provider can finish the generation before client playback drains.
 	playing := p.output != 0 && d != nil && d.roleEpoch == p.epoch && d.coreRelaySpeech == key
 	if generating || playing {
-		if provider, ok := s.operation.provider.(*realtimeProvider); ok {
-			provider.retiredRelayRead.Store(true)
-		}
 		s.withdrawDCSOutput(p)
 	}
 }

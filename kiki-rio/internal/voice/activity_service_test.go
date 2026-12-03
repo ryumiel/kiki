@@ -27,7 +27,7 @@ func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testi
 }
 
 func TestCoreRelayReadSpeechRetiresWithPublication(t *testing.T) {
-	for _, stage := range []string{"outage_before_audio", "mission_end_with_queued_audio", "mission_replacement_during_playback"} {
+	for _, stage := range []string{"outage_before_audio", "mission_end_with_queued_audio", "mission_replacement_during_playback", "owner_detach_during_playback"} {
 		t.Run(stage, func(t *testing.T) { testSelectedActivityTool(t, "query_flight_state", stage) })
 	}
 }
@@ -319,6 +319,22 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 			hostedRead(p, "status", func(m object) bool { return m["reason"] == "playback_progress" })
 		}
 	}
+	if stage == "owner_detach_during_playback" {
+		observer, _ := savedProgramPeer(t, f.ln, false, activityFeature, voiceHandoffFeature)
+		p.c.Close()
+		paused := hostedRead(observer, voiceStateType, func(m object) bool { return m["role"] == "paused" })
+		endRelayReadActivity(t, observer, call["conversation_id"])
+		observer.send(object{"type": voiceSelect, "request_id": 30, "conversation_id": call["conversation_id"], "voice_revision": paused["voice_revision"]})
+		if reply := hostedRead(observer, voiceSelectReply, nil); reply["result"] != "ok" {
+			t.Fatal(reply)
+		}
+		observer.send(object{"type": "media_ready", "request_id": 31, "ready": true})
+		if reply := hostedRead(observer, "reply", func(m object) bool { return m["request_id"] == float64(31) }); reply["result"] != "ok" {
+			t.Fatal(reply)
+		}
+		verifyVoiceAfterRetiredRelayRead(t, f, observer, op, 3, item["id"])
+		return
+	}
 	var mission object
 	switch stage {
 	case "outage_before_audio":
@@ -361,26 +377,31 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 			if output != nil {
 				p.send(object{"type": "playback", "operation_id": op, "output_id": output["output_id"], "state": "complete", "played_samples": 48})
 			}
-			verifyVoiceAfterRetiredRelayRead(t, f, p, op, call["conversation_id"], item["id"])
+			endRelayReadActivity(t, p, call["conversation_id"])
+			verifyVoiceAfterRetiredRelayRead(t, f, p, op, 2, item["id"])
 			return
 		}
 	}
 }
 
-func verifyVoiceAfterRetiredRelayRead(t *testing.T, f *realtimeFixture, p peer, op, conversationID, resultItem any) {
+func endRelayReadActivity(t *testing.T, p peer, conversationID any) {
 	t.Helper()
 	p.send(object{"type": activityRequest, "request_id": 23, "conversation_id": conversationID, "op": "end",
 		"activity": "dcs", "activity_revision": "1"})
 	if reply := hostedRead(p, "activity_reply", nil); reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
-	p.send(object{"type": "utterance_start", "request_id": 24, "operation_id": op, "utterance_id": 2, "interruption": object{"kind": "none"}})
+}
+
+func verifyVoiceAfterRetiredRelayRead(t *testing.T, f *realtimeFixture, p peer, op any, utterance int, resultItem any) {
+	t.Helper()
+	p.send(object{"type": "utterance_start", "request_id": 24, "operation_id": op, "utterance_id": utterance, "interruption": object{"kind": "none"}})
 	if reply := hostedRead(p, "reply", func(m object) bool { return m["request_id"] == float64(24) }); reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
 	pcm := testPCM(12, 9)
-	sendInputFrame(p, op, 2, 0, pcm)
-	endInput(p, op, 25, 2, len(pcm)/2)
+	sendInputFrame(p, op, utterance, 0, pcm)
+	endInput(p, op, 25, utterance, len(pcm)/2)
 	f.wsCommand("input_audio_buffer.append")
 	var removedResult bool
 	for {

@@ -78,15 +78,15 @@ type realtimeProvider struct {
 	trainingInput       bool
 	beforeResultHistory func()
 
-	expected         atomic.Pointer[realtimeCreate]
-	dcsHistoryMu     sync.Mutex
-	dcsHistory       []historyEdit
-	retiredRelayRead atomic.Bool
-	dcsEditing       atomic.Pointer[realtimeDCSHistoryEdit]
-	inputDispatch    atomic.Pointer[realtimeInputWrite]
-	editMu           sync.Mutex // Serializes receipt snapshot changes by the writer and owner.
-	edits            atomic.Pointer[map[historyEdit]realtimeEdit]
-	editEvents       map[string]struct{} // owned by the single reader
+	expected                atomic.Pointer[realtimeCreate]
+	dcsHistoryMu            sync.Mutex
+	dcsHistory              []historyEdit
+	relayReadHistoryPending atomic.Bool
+	dcsEditing              atomic.Pointer[realtimeDCSHistoryEdit]
+	inputDispatch           atomic.Pointer[realtimeInputWrite]
+	editMu                  sync.Mutex // Serializes receipt snapshot changes by the writer and owner.
+	edits                   atomic.Pointer[map[historyEdit]realtimeEdit]
+	editEvents              map[string]struct{} // owned by the single reader
 }
 
 type realtimeCreate struct {
@@ -330,9 +330,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		return nil
 	}
 	if a.kind == providerCommit {
-		// A prior DCS answer can be retired before the next turn starts
-		// in General or binds to a newly published Core.
-		if retired := p.retiredRelayRead.Swap(false); retired || a.dcs != nil {
+		// Relay readings are turn-local, including when the next input
+		// comes from another owner or after a return to General.
+		if relayRead := p.relayReadHistoryPending.Swap(false); relayRead || a.dcs != nil {
 			if err := p.clearDCSHistory(ctx); err != nil {
 				p.close()
 				return err

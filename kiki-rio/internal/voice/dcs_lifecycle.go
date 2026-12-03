@@ -313,6 +313,9 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 	if s.generation == g && !g.retired && s.current == g.origin && g.origin.epoch == g.epoch && g.origin.ready {
 		if g.activityCore != nil && event.call.readOnly() && event.result["data"] != nil {
 			g.coreRelaySpeech = coreRelayReadSpeech{relay: g.activityCore, publication: g.activityPublication}
+			if provider, ok := op.provider.(*realtimeProvider); ok {
+				provider.relayReadHistoryPending.Store(true)
+			}
 		}
 		op.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
