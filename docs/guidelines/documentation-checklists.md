@@ -199,9 +199,12 @@ Check these Kiki-specific impact areas:
   [WORKFLOW.md](../../WORKFLOW.md#verifying-a-merge). Check current-head
   independent review, selected correctness and fixture evidence, discussion
   disposition, actual protection/rules and any manual enforcement limitation.
-  If checks were reused after the base advanced, verify the recorded head,
-  tested and current base SHAs, passing runs, clean merge preview, and evidence
-  that the intervening changes are unrelated under the contribution policy.
+  If the base advanced, verify the recorded head, tested and current base
+  SHAs, ancestry, complete change inspection, and exact clean merge preview.
+  Check the claim, passing run and attempt, input and custody provenance, and
+  reuse or refresh rationale for each applicable check. Confirm fresh passing
+  evidence for affected or uncertain checks on the current combination and
+  verify aggregate selection and evidence requirements.
   Unimplemented replacement names, cancelled runs and unexplained skips are not
   passing evidence. Verify the platform decision's negative cases before gate
   migration or native promotion; documentation advisories remain advisory.

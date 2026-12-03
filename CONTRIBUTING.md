@@ -117,13 +117,18 @@ disposition of review discussions for the current published PR head. Refresh
 head-bound evidence whenever that head changes.
 
 Use checks run against the current base by default. When only the base
-advances, an authorized merger may reuse passing checks for the unchanged
-published head if the tested base is an ancestor of the current base, the PR
-merges cleanly into the current base, and the complete intervening diff is
-demonstrably unrelated to the PR. Compare the affected behavior, architecture,
-and build and verification inputs as well as changed paths. If any interaction
-is suspected or the evidence is incomplete, refresh checks against the current
-base. Apply all existing review, protection, and applicable check requirements.
+advances, an authorized merger may assess passing evidence claim by claim for
+the unchanged published head. This exception requires an ancestor tested base,
+a clean preview of merging the head into the current base, and inspection of
+the complete intervening change.
+
+Reuse a claim only when the behavior it verifies and its assumptions,
+including dependency and configuration inputs, toolchain, workflow selection,
+and fixture or artifact provenance, are demonstrably equivalent for the
+current combination. Obtain fresh passing evidence on that exact combination
+for every affected or uncertain claim. An aggregate gate must satisfy its
+current selection, required results, and evidence rules. Apply all existing
+review, discussion disposition, protection, and applicable check requirements.
 
 Audit findings remain independently actionable under the
 [dependency audit guideline](docs/guidelines/dependency-audit-guideline.md#8-independent-audit-reporting).
