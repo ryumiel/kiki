@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"strconv"
 	"testing"
 	"time"
 
@@ -277,14 +276,16 @@ func TestRevokingNonAdmittingLegacyEnrollmentPreservesItsReplacement(t *testing.
 
 	freshCode, err := host.IssueCode()
 	requireError(t, err, nil)
-	invite, err := decodeCode(freshCode)
+	shortCode, err := normalizeShortCode(freshCode)
 	requireError(t, err, nil)
+	defer clear(shortCode)
+	enrollment, _, err := proveShortHost(ctx, listeners.local.Addr().String(), shortCode)
+	requireError(t, err, nil)
+	defer enrollment.Close()
 	fresh := clientRecord{Installation: [16]byte{9}, Credential: [32]byte{10}}
 	enroll := fresh.request("enroll")
-	enroll.Sequence = strconv.FormatUint(invite.sequence, 10)
-	enroll.Secret = base64url.EncodeToString(invite.secret[:])
 	enroll.Device, enroll.App, enroll.DeviceID = label, label, &device
-	_, _, err = connectConversationFixture(t, ctx, listeners.local, pin, enroll, devicePairProtocol)
+	_, err = exchange(ctx, enrollment, enroll, ErrInvalidCode)
 	requireError(t, err, nil)
 	freshRequest := fresh.request("reconnect")
 	freshRequest.DeviceID = &device

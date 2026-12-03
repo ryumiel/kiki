@@ -9,10 +9,12 @@ the pairing and recovery behavior.
 
 ## Decision
 
-Use a manually transferred host-issued invitation to establish the expected
-Rio public key. Require a full pinned TLS 1.3 handshake and proof of key possession
-before a client sends pairing or reconnect data. Retain that pin across
-restarts. An identity mismatch calls for explicit new pairing.
+Use a manually transferred eight-character code for first enrollment. On a
+dedicated TLS 1.3 connection, require an RFC 9383 SPAKE2+ exchange with mutual
+confirmation bound to the TLS exporter, the presented leaf SPKI hash, the
+participant roles and the invitation. Use the authenticated pin to stage and
+send installation credentials. Retain that pin across restarts and verify it
+on every saved reconnect.
 
 Give each installation its own persistent credential. The invitation expires
 independently, and Rio consumes it in the same transaction that authorizes the
@@ -26,13 +28,13 @@ wire and admission details.
 
 ## Rationale
 
-The invitation transfers the authority to pair and the expected identity
-together, so users can select their Rio without provisioning certificates.
-Separating the one-use secret from its public-key pin lets the host replace or
-consume the invitation while preserving its identity. A distinct credential
-for each installation gives Rio a stable authorization target across restarts.
-Platform secret storage preserves account custody while the service stores only
-the verifier required to check a credential.
+The code authorizes a limited number of online proof attempts. Binding the
+proof to the connection authenticates the key presented by the intended Rio.
+The host keeps the invitation registration record in memory until expiration,
+replacement, consumption or shutdown. Persistent installation verifiers remain
+independent of the temporary registration record. Separate installation
+credentials give Rio a stable authorization target across restarts. Platform
+secret storage preserves account custody.
 
 ## Rejected alternatives
 

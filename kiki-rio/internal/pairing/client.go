@@ -85,49 +85,7 @@ func (p Profile) clientDeviceID() (string, error) {
 // Enroll performs the protected exchange. Reconnection with a staged
 // credential can recover a committed enrollment whose reply was lost.
 func (p Profile) Enroll(ctx context.Context, address, code, device, app string) error {
-	invite, err := decodeCode(code)
-	if err != nil {
-		return err
-	}
-	if !validAddress(address) || len(device) == 0 || len(device) > 128 || len(app) == 0 || len(app) > 128 {
-		return ErrInvalidProfile
-	}
-	lock, err := p.lockClient()
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	slot, err := p.prepareEnrollment(ctx, address, invite.pin)
-	if err != nil || slot == "" {
-		return err
-	}
-	conn, err := dialPinned(ctx, address, invite.pin, devicePairProtocol, pairProtocol)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	record := clientRecord{Pin: invite.pin, Address: address, Pending: true}
-	if _, err := rand.Read(record.Installation[:]); err != nil {
-		return ErrUnavailable
-	}
-	if _, err := rand.Read(record.Credential[:]); err != nil {
-		return ErrUnavailable
-	}
-	req := record.request("enroll")
-	req.Sequence, req.Secret, req.Device, req.App = strconv.FormatUint(invite.sequence, 10), base64url.EncodeToString(invite.secret[:]), device, app
-	if err := p.addDeviceID(conn, &req); err != nil {
-		return err
-	}
-	if err := p.saveClient(slot, record, false); err != nil {
-		return err
-	}
-	if _, err := exchange(ctx, conn, req, ErrInvalidCode); err != nil {
-		if errors.Is(err, ErrInvalidCode) && p.remove(slot) != nil {
-			return errors.Join(err, ErrInvalidProfile)
-		}
-		return err
-	}
-	return p.promoteClient(slot, record)
+	return p.enrollShort(ctx, address, code, device, app)
 }
 
 func (p Profile) prepareEnrollment(ctx context.Context, address string, pin [32]byte) (string, error) {

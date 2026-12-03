@@ -48,14 +48,12 @@ fn offline_native_peer_driver() {
         io::stdin()
             .read_line(&mut line)
             .expect("read fixture invitation");
-        let invitation =
-            crate::protected_rio::Invitation::decode(line.trim()).expect("valid invitation");
         let mut pairings = crate::protected_rio::SavedPairings::default();
         let mut saved = zeroize::Zeroizing::new(Vec::new());
         pairings
-            .pair_for_app(
+            .pair_from_code(
                 address,
-                &invitation,
+                line.trim(),
                 "Offline fixture",
                 "Kiki Frontend",
                 || Ok([53; 16]),
@@ -68,7 +66,6 @@ fn offline_native_peer_driver() {
         let restored: crate::protected_rio::SavedPairings =
             serde_json::from_slice(&saved).expect("restore fixture pairing");
         let pairing = restored.active.expect("active pairing");
-        assert_eq!(pairing.pin, invitation.pin);
         let stream = crate::protected_rio::reconnect(address, &pairing, || Ok([53; 16]))
             .expect("authenticate with saved pin");
         selected = Endpoint::ProtectedV3(address, std::path::PathBuf::from(&endpoint));

@@ -136,6 +136,18 @@ func (s *store) issue(proof verifier) (uint64, error) {
 	return next.Sequence, nil
 }
 
+// The upgraded host calls this before exposing enrollment or reconnect.
+func (s *store) discardLegacyInvitation() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Active == nil {
+		return nil
+	}
+	next := s.state
+	next.Active = nil
+	return s.commit(next, nil)
+}
+
 func (s *store) redeem(sequence uint64, proof verifier, id string, record installation) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

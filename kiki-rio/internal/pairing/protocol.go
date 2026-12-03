@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -24,7 +23,6 @@ const (
 	conversationProtocol       = "kiki-rio-pair/1+conversation/1"
 	devicePairProtocol         = "kiki-rio-pair/2"
 	deviceConversationProtocol = "kiki-rio-pair/2+conversation/1"
-	codePrefix                 = "kiki1."
 	frameLimit                 = 4096
 	handshakeTimeout           = 5 * time.Second
 )
@@ -38,40 +36,7 @@ var (
 	ErrInvalidProfile       = errors.New("invalid or unavailable Rio pairing profile")
 )
 
-type invitation struct {
-	sequence uint64
-	pin      [32]byte
-	secret   [16]byte
-}
-
 var base64url = base64.RawURLEncoding.Strict()
-
-func (i invitation) encode() string {
-	var data [56]byte
-	binary.BigEndian.PutUint64(data[:8], i.sequence)
-	copy(data[8:40], i.pin[:])
-	copy(data[40:], i.secret[:])
-	return codePrefix + base64url.EncodeToString(data[:])
-}
-
-func decodeCode(code string) (invitation, error) {
-	var i invitation
-	if len(code) != len(codePrefix)+base64url.EncodedLen(56) || code[:len(codePrefix)] != codePrefix {
-		return i, ErrInvalidCode
-	}
-	data, err := base64url.DecodeString(code[len(codePrefix):])
-	defer clear(data)
-	if err != nil || len(data) != 56 || base64url.EncodeToString(data) != code[len(codePrefix):] {
-		return i, ErrInvalidCode
-	}
-	i.sequence = binary.BigEndian.Uint64(data[:8])
-	copy(i.pin[:], data[8:40])
-	copy(i.secret[:], data[40:])
-	if i.sequence == 0 {
-		return invitation{}, ErrInvalidCode
-	}
-	return i, nil
-}
 
 func proof(label string, secret []byte) verifier {
 	hash := sha256.New()

@@ -71,7 +71,7 @@ GitHub Actions cache.
 On Windows or macOS, start Rio with `kiki-rio start -pairing-profile home-rio`.
 Choose a fixed loopback address with `-listen` if clients will reconnect after
 Rio restarts. Run `kiki-rio pair-code` from the same OS account. The command
-prints the bound address and one-time code as JSON for private transfer to the
+prints the bound address and one-time `XXXX-XXXX` code as JSON for private transfer to the
 client. Keep the code out of shell history, shared output and logs. A new code
 invalidates the previous one.
 

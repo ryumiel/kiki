@@ -118,8 +118,8 @@ When a profile was supplied, it must also match the ready service.
 
 On the verified same-user connection, query status and send the schema's
 pair-code request with the ready instance observed on that connection. A ready
-protected Rio returns its bound loopback address and a newly issued code. Rio closes the
-management exchange after the reply. An absent profile, stale instance or
+protected Rio returns its bound loopback address and a newly issued uppercase
+code in `XXXX-XXXX` form. Rio closes the management exchange after the reply. An absent profile, stale instance or
 unavailable store closes the exchange without a code. Treat the reply as secret.
 
 The desktop apps use the same-user endpoint for local pairing controls. **Add

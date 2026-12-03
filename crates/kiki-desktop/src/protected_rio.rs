@@ -20,6 +20,9 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+#[path = "short_enrollment.rs"]
+pub(super) mod short_enrollment;
+
 #[cfg(any(windows, target_os = "macos"))]
 use crate::{
     desktop_rio_profile::CredentialSubmission,
@@ -50,18 +53,21 @@ pub(crate) enum PairingError {
     Storage,
 }
 
+#[cfg(test)]
 pub(super) struct Invitation {
     pub(super) pin: [u8; 32],
     sequence: u64,
     secret: [u8; 16],
 }
 
+#[cfg(test)]
 impl Drop for Invitation {
     fn drop(&mut self) {
         self.secret.zeroize();
     }
 }
 
+#[cfg(test)]
 impl Invitation {
     pub(super) fn decode(code: &str) -> Result<Self, PairingError> {
         let encoded = code
@@ -114,6 +120,18 @@ pub(super) struct SavedPairings {
 }
 
 impl SavedPairings {
+    pub(super) fn pair_from_code(
+        &mut self,
+        address: SocketAddr,
+        code: &str,
+        device: &str,
+        app: &'static str,
+        load_device_id: impl Fn() -> Result<[u8; 16], PairingError>,
+        persist: impl FnMut(&Self) -> Result<(), PairingError>,
+    ) -> Result<(), PairingError> {
+        short_enrollment::enroll(self, address, code, device, app, load_device_id, persist)
+    }
+
     pub(super) fn recovering(&self, address: &str) -> bool {
         self.staged
             .as_ref()
@@ -135,7 +153,7 @@ impl SavedPairings {
         }
     }
 
-    #[cfg(any(target_os = "ios", all(test, any(windows, target_os = "macos"))))]
+    #[cfg(all(test, any(windows, target_os = "macos", target_os = "ios")))]
     pub(super) fn pair_explicitly(
         &mut self,
         address: SocketAddr,
@@ -154,6 +172,7 @@ impl SavedPairings {
         )
     }
 
+    #[cfg(all(test, any(windows, target_os = "macos", target_os = "ios")))]
     pub(super) fn pair_for_app(
         &mut self,
         address: SocketAddr,
@@ -163,41 +182,9 @@ impl SavedPairings {
         load_device_id: impl Fn() -> Result<[u8; 16], PairingError>,
         mut persist: impl FnMut(&Self) -> Result<(), PairingError>,
     ) -> Result<(), PairingError> {
-        if let Some(staged) = self
-            .staged
-            .as_ref()
-            .filter(|staged| staged.pin == invitation.pin)
-        {
-            match reconnect(address, staged, &load_device_id) {
-                Ok(stream) => {
-                    drop(stream);
-                    let mut confirmed = self.staged.take().ok_or(PairingError::Storage)?;
-                    confirmed.address = address.to_string();
-                    self.active = Some(confirmed);
-                    return persist(self);
-                }
-                Err(PairingError::CredentialRejected | PairingError::ReenrollmentRequired) => {
-                    self.staged = None;
-                    persist(self)?;
-                }
-                Err(error) => return Err(error),
-            }
-        } else if let Some(active) = self
-            .active
-            .as_ref()
-            .filter(|active| active.pin == invitation.pin)
-        {
-            match reconnect(address, active, &load_device_id) {
-                Ok(stream) => {
-                    drop(stream);
-                    self.reselect_active(address.to_string());
-                    return persist(self);
-                }
-                Err(PairingError::CredentialRejected | PairingError::ReenrollmentRequired) => {}
-                Err(error) => return Err(error),
-            }
+        if self.resume_pairing(address, invitation.pin, &load_device_id, &mut persist)? {
+            return Ok(());
         }
-
         self.staged = Some(InstallationPairing {
             pin: invitation.pin,
             installation: random()?,
@@ -214,6 +201,53 @@ impl SavedPairings {
             load_device_id,
             || persist(self),
         );
+        self.finish_pairing(result, persist)
+    }
+
+    fn resume_pairing(
+        &mut self,
+        address: SocketAddr,
+        pin: [u8; 32],
+        load_device_id: &impl Fn() -> Result<[u8; 16], PairingError>,
+        persist: &mut impl FnMut(&Self) -> Result<(), PairingError>,
+    ) -> Result<bool, PairingError> {
+        if let Some(staged) = self.staged.as_ref().filter(|staged| staged.pin == pin) {
+            match reconnect(address, staged, load_device_id) {
+                Ok(stream) => {
+                    drop(stream);
+                    let mut confirmed = self.staged.take().ok_or(PairingError::Storage)?;
+                    confirmed.address = address.to_string();
+                    self.active = Some(confirmed);
+                    persist(self)?;
+                    return Ok(true);
+                }
+                Err(PairingError::CredentialRejected | PairingError::ReenrollmentRequired) => {
+                    self.staged = None;
+                    persist(self)?;
+                }
+                Err(error) => return Err(error),
+            }
+        } else if let Some(active) = self.active.as_ref().filter(|active| active.pin == pin) {
+            match reconnect(address, active, load_device_id) {
+                Ok(stream) => {
+                    drop(stream);
+                    self.reselect_active(address.to_string());
+                    persist(self)?;
+                    return Ok(true);
+                }
+                Err(PairingError::CredentialRejected | PairingError::ReenrollmentRequired) => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        Ok(false)
+    }
+
+    fn finish_pairing(
+        &mut self,
+        result: Result<(), PairingError>,
+        mut persist: impl FnMut(&Self) -> Result<(), PairingError>,
+    ) -> Result<(), PairingError> {
         match result {
             Ok(()) => {
                 self.active = self.staged.take();
@@ -263,7 +297,14 @@ pub(super) fn reconnect(
 ) -> Result<AuthenticatedStream, PairingError> {
     let mut stream = connect_pinned(address, pairing.pin, true)?;
     let device_id = negotiated_device_id(&stream, load_device_id)?;
-    exchange(&mut stream, Exchange::Reconnect, pairing, device_id, None)?;
+    exchange(
+        &mut stream,
+        Exchange::Reconnect,
+        pairing,
+        device_id,
+        #[cfg(test)]
+        None,
+    )?;
     let socket = &mut stream.get_mut().sock;
     socket.deadline = None;
     socket
@@ -290,7 +331,13 @@ pub(super) fn reconnect_integration(
 ) -> Result<AuthenticatedStream, PairingError> {
     let pinned = connect_pinned(address, pairing.pin, true)?;
     let device_id = negotiated_device_id(&pinned, load_device_id)?;
-    let frame = encode_request(Exchange::Reconnect, pairing, device_id, None)?;
+    let frame = encode_request(
+        Exchange::Reconnect,
+        pairing,
+        device_id,
+        #[cfg(test)]
+        None,
+    )?;
     if !submission.begin_exchange() {
         return Err(PairingError::Unavailable);
     }
@@ -407,6 +454,7 @@ async fn read_credential_reply(
     }
 }
 
+#[cfg(test)]
 pub(super) fn enroll(
     address: SocketAddr,
     pairing: &InstallationPairing,
@@ -449,10 +497,12 @@ struct Request<'a> {
     credential: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     deviceid: Option<String>,
+    #[cfg(test)]
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     enrollment: Option<Enrollment<'a>>,
 }
 
+#[cfg(test)]
 #[derive(Serialize)]
 struct Enrollment<'a> {
     sequence: String,
@@ -466,9 +516,15 @@ fn exchange(
     operation: Exchange,
     pairing: &InstallationPairing,
     device_id: Option<[u8; 16]>,
-    enrollment: Option<(&Invitation, &str, &'static str)>,
+    #[cfg(test)] enrollment: Option<(&Invitation, &str, &'static str)>,
 ) -> Result<(), PairingError> {
-    let frame = encode_request(operation, pairing, device_id, enrollment)?;
+    let frame = encode_request(
+        operation,
+        pairing,
+        device_id,
+        #[cfg(test)]
+        enrollment,
+    )?;
     let tls = stream.get_mut();
     tls.write_all(&frame)
         .and_then(|()| tls.flush())
@@ -485,10 +541,11 @@ fn encode_request(
     operation: Exchange,
     pairing: &InstallationPairing,
     device_id: Option<[u8; 16]>,
-    enrollment: Option<(&Invitation, &str, &'static str)>,
+    #[cfg(test)] enrollment: Option<(&Invitation, &str, &'static str)>,
 ) -> Result<Zeroizing<Vec<u8>>, PairingError> {
     let installation = Zeroizing::new(URL_SAFE_NO_PAD.encode(pairing.installation));
     let credential = Zeroizing::new(URL_SAFE_NO_PAD.encode(pairing.credential));
+    #[cfg(test)]
     let secret =
         enrollment.map(|(invite, _, _)| Zeroizing::new(URL_SAFE_NO_PAD.encode(invite.secret)));
     let request = Request {
@@ -496,6 +553,7 @@ fn encode_request(
         installation: &installation,
         credential: &credential,
         deviceid: device_id.map(|id| URL_SAFE_NO_PAD.encode(id)),
+        #[cfg(test)]
         enrollment: enrollment
             .zip(secret.as_deref())
             .map(|((invite, device, app), secret)| Enrollment {
@@ -551,8 +609,21 @@ fn connect_pinned(
     pin: [u8; 32],
     shared: bool,
 ) -> Result<PairStream, PairingError> {
+    let supported = if shared {
+        vec![DEVICE_SHARED_ALPN, DEVICE_ALPN, SHARED_ALPN, ALPN]
+    } else {
+        vec![DEVICE_ALPN, ALPN]
+    };
+    connect_tls(address, Some(pin), &supported)
+}
+
+fn connect_tls(
+    address: SocketAddr,
+    pin: Option<[u8; 32]>,
+    protocols: &[&[u8]],
+) -> Result<PairStream, PairingError> {
     let provider = crypto::ring::default_provider();
-    let verifier = PinnedCertificate {
+    let verifier = ProtectedTlsCertificate {
         pin,
         signatures: provider.signature_verification_algorithms,
     };
@@ -562,16 +633,7 @@ fn connect_pinned(
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
-    config.alpn_protocols = if shared {
-        vec![
-            DEVICE_SHARED_ALPN.to_vec(),
-            DEVICE_ALPN.to_vec(),
-            SHARED_ALPN.to_vec(),
-            ALPN.to_vec(),
-        ]
-    } else {
-        vec![DEVICE_ALPN.to_vec(), ALPN.to_vec()]
-    };
+    config.alpn_protocols = protocols.iter().map(|protocol| protocol.to_vec()).collect();
     config.resumption = Resumption::disabled();
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     let tcp = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
@@ -598,9 +660,9 @@ fn connect_pinned(
             PairingError::Unavailable
         }
     })?;
-    let alpn = tls.alpn_protocol();
-    let supported = matches!(alpn, Some(ALPN | DEVICE_ALPN))
-        || shared && matches!(alpn, Some(SHARED_ALPN | DEVICE_SHARED_ALPN));
+    let supported = tls
+        .alpn_protocol()
+        .is_some_and(|alpn| protocols.contains(&alpn));
     if tls.is_handshaking() || !supported {
         return Err(PairingError::Unavailable);
     }
@@ -611,12 +673,12 @@ fn connect_pinned(
 }
 
 #[derive(Debug)]
-struct PinnedCertificate {
-    pin: [u8; 32],
+struct ProtectedTlsCertificate {
+    pin: Option<[u8; 32]>,
     signatures: WebPkiSupportedAlgorithms,
 }
 
-impl danger::ServerCertVerifier for PinnedCertificate {
+impl danger::ServerCertVerifier for ProtectedTlsCertificate {
     fn verify_server_cert(
         &self,
         end_entity: &CertificateDer<'_>,
@@ -626,7 +688,9 @@ impl danger::ServerCertVerifier for PinnedCertificate {
         _now: UnixTime,
     ) -> Result<danger::ServerCertVerified, rustls::Error> {
         let cert = ParsedCertificate::try_from(end_entity)?;
-        if Sha256::digest(cert.subject_public_key_info().as_ref()).as_slice() != self.pin {
+        if self.pin.is_some_and(|pin| {
+            Sha256::digest(cert.subject_public_key_info().as_ref()).as_slice() != pin
+        }) {
             return Err(CertificateError::ApplicationVerificationFailure.into());
         }
         Ok(danger::ServerCertVerified::assertion())

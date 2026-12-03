@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.kiki.dev/rio-protected-pairing.schema.json",
   "title": "Kiki Rio protected pairing",
-  "description": "Pairing frames for ALPN pairing versions 1 and 2. Version 2 requires the device variants of client requests. The reenrollment_required reply is valid only for a version 2 reconnect.",
+  "description": "Initial enrollment on kiki-rio-enroll/1 and saved reconnect on pairing versions 1 and 2. Version 2 reconnect requires deviceid. The reenrollment_required reply is valid only for a version 2 reconnect.",
   "oneOf": [
     { "$ref": "#/$defs/client-to-rio" },
     { "$ref": "#/$defs/rio-to-client" }
@@ -22,30 +22,46 @@
       "maxLength": 128,
       "$comment": "The encoded label must also fit in 128 UTF-8 bytes."
     },
-    "enroll": {
+    "share": {
+      "type": "string",
+      "pattern": "^B[A-Za-z0-9_-]{85}[AEIMQUYcgkosw048]$",
+      "$comment": "65-byte uncompressed SEC1 point. Validate the prefix byte and curve membership in the protocol."
+    },
+    "prove": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "type",
-        "installation",
-        "credential",
-        "sequence",
-        "secret",
-        "device",
-        "app"
-      ],
+      "required": ["type", "share"],
       "properties": {
-        "type": { "const": "enroll" },
-        "installation": { "$ref": "#/$defs/base64url-16" },
-        "credential": { "$ref": "#/$defs/credential" },
-        "sequence": {
-          "type": "string",
-          "pattern": "^[1-9][0-9]{0,19}$",
-          "$comment": "The decimal value must fit in uint64."
-        },
-        "secret": { "$ref": "#/$defs/base64url-16" },
-        "device": { "$ref": "#/$defs/label" },
-        "app": { "$ref": "#/$defs/label" }
+        "type": { "const": "prove" },
+        "share": { "$ref": "#/$defs/share" }
+      }
+    },
+    "client-confirm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "confirmation"],
+      "properties": {
+        "type": { "const": "confirm" },
+        "confirmation": { "$ref": "#/$defs/credential" }
+      }
+    },
+    "invitation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "invitation"],
+      "properties": {
+        "type": { "const": "invitation" },
+        "invitation": { "$ref": "#/$defs/base64url-16" }
+      }
+    },
+    "verify": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "share", "confirmation"],
+      "properties": {
+        "type": { "const": "verify" },
+        "share": { "$ref": "#/$defs/share" },
+        "confirmation": { "$ref": "#/$defs/credential" }
       }
     },
     "reconnect": {
@@ -60,21 +76,20 @@
     },
     "client-to-rio": {
       "oneOf": [
-        { "$ref": "#/$defs/enroll" },
+        { "$ref": "#/$defs/prove" },
+        { "$ref": "#/$defs/client-confirm" },
         { "$ref": "#/$defs/reconnect" },
-        { "$ref": "#/$defs/device-enroll" },
+        { "$ref": "#/$defs/enroll" },
         { "$ref": "#/$defs/device-reconnect" }
       ]
     },
-    "device-enroll": {
+    "enroll": {
       "type": "object",
       "additionalProperties": false,
       "required": [
         "type",
         "installation",
         "credential",
-        "sequence",
-        "secret",
         "device",
         "app",
         "deviceid"
@@ -83,8 +98,6 @@
         "type": { "const": "enroll" },
         "installation": { "$ref": "#/$defs/base64url-16" },
         "credential": { "$ref": "#/$defs/credential" },
-        "sequence": { "$ref": "#/$defs/enroll/properties/sequence" },
-        "secret": { "$ref": "#/$defs/base64url-16" },
         "device": { "$ref": "#/$defs/label" },
         "app": { "$ref": "#/$defs/label" },
         "deviceid": { "$ref": "#/$defs/base64url-16" }
@@ -102,6 +115,13 @@
       }
     },
     "rio-to-client": {
+      "oneOf": [
+        { "$ref": "#/$defs/invitation" },
+        { "$ref": "#/$defs/verify" },
+        { "$ref": "#/$defs/result" }
+      ]
+    },
+    "result": {
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "status"],
@@ -110,7 +130,7 @@
       },
       "then": { "properties": { "type": { "const": "reconnect" } } },
       "properties": {
-        "type": { "enum": ["enroll", "reconnect"] },
+        "type": { "enum": ["confirm", "enroll", "reconnect"] },
         "status": {
           "enum": ["ok", "rejected", "unavailable", "reenrollment_required"]
         }

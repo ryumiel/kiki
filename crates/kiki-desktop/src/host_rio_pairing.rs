@@ -119,12 +119,7 @@ fn valid_text(label: &str) -> bool {
 }
 
 fn valid_code(code: &str) -> bool {
-    code.strip_prefix("kiki1.").is_some_and(|value| {
-        value.len() == 75
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    })
+    crate::protected_rio::short_enrollment::normalize_code(code).is_ok()
 }
 
 fn valid_lan(address: SocketAddr) -> bool {

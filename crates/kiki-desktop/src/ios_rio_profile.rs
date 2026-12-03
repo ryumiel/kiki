@@ -1,7 +1,6 @@
 //! This-device Keychain state, scoped by a nonsecret app-container installation ID.
 use crate::protected_rio::{
-    self, account, AuthenticatedStream, Invitation, PairingError, SavedPairings,
-    INSTALLATION_MARKER,
+    self, account, AuthenticatedStream, PairingError, SavedPairings, INSTALLATION_MARKER,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use sha2::{Digest, Sha256};
@@ -134,7 +133,6 @@ pub(super) fn connect(
 
 pub(super) fn enroll(folder: &Path, address: SocketAddr, code: &str) -> Result<(), PairingError> {
     let _access = PROFILE_ACCESS.lock();
-    let invitation = Invitation::decode(code)?;
     fs::create_dir_all(folder).map_err(|_| PairingError::Storage)?;
     let account = account(folder, true)?;
     let marker = CString::new(folder.join(INSTALLATION_MARKER).as_os_str().as_bytes())
@@ -146,10 +144,11 @@ pub(super) fn enroll(folder: &Path, address: SocketAddr, code: &str) -> Result<(
     let existing = load(&account)?;
     let mut replace = existing.is_some();
     let mut saved = existing.unwrap_or_default();
-    saved.pair_explicitly(
+    saved.pair_from_code(
         address,
-        &invitation,
+        code,
         "iPhone",
+        "Kiki Frontend",
         || load_or_create_device_id(&account),
         |profile| {
             save(&account, profile, replace)?;
