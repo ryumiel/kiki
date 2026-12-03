@@ -152,11 +152,22 @@ and invalid endpoints leave the current attachment untouched.
 
 ### DCS and Fallon on a paired Rio host
 
-Connect to the [protected Go Rio host](#iphone-v3-on-a-paired-rio-host).
-In the shared activity controls, choose the intended Core and select DCS.
-For Fallon, prepare General voice, select Flight Training and say “Start the
-Fallon drill”. The instructor gives the first briefing over the authenticated
-voice connection. See the [shared activity behavior](../specs/shared-rio-conversation.md).
+Pair the Frontend with the [protected Go Rio host](#iphone-v3-on-a-paired-rio-host).
+
+**DCS.** Pair the Integration that runs the intended Core. On the Rio host,
+grant Core relay access to that Integration's current enrollment, then
+reconnect Integration so it negotiates the grant and publishes its verified
+Core. Once the Core appears in the Frontend's shared activity controls, select
+it and choose DCS. See the [Rio host pairing and grant commands](../../kiki-rio/README.md#protected-deterministic-rio).
+
+**Fallon.** Configure [protected OpenAI General](../../kiki-rio/README.md#protected-openai-and-grok-general)
+and the host's role voice provider. The Go guide covers
+[Apple Silicon role voice setup](../../kiki-rio/README.md#fallon-training) and
+[Windows role voice qualification](../../kiki-rio/README.md#qualify-windows-training-synthesis).
+Keep the host in General mode for shared activity selection. Once General
+voice is ready, select Flight Training and say “Start the Fallon drill”.
+The first briefing plays on the authenticated voice connection.
+See the [shared activity behavior](../specs/shared-rio-conversation.md).
 
 ### Passive audio status
 
