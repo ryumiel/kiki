@@ -521,62 +521,25 @@ old-session events, pending limits and shutdown without a consuming UI.
 
 ## Offline native-client qualification
 
-On Apple Silicon macOS, from the repository root:
+On Apple Silicon, install the repository toolchain and fetch its LFS assets.
+From the root, run:
 
 ```bash
 git lfs pull
 npm ci
-npm run test:legacy-offline-native
-# Same production peers over TCP loopback (runner adds --tcp)
-npm run test:legacy-offline-remote
+npm run test:v3-offline-local
+npm run test:v3-offline-protected
 ```
 
-The [runner](tests/sim/native-client.ts) first builds the existing Rust client
-test executable with `--no-default-features` and two Cargo jobs. Its bounded build
-environment preserves the caller's selected Xcode, offline, incremental-build
-and compiler-wrapper controls, including intentional empty wrapper overrides.
-The [Apple workload](../docs/ci/pipeline-architecture.md#apple-qualification-workload)
-sets those controls for its no-wrapper baseline. Unrelated ambient credential
-variables are not inherited by Cargo. It exercises
-General against the production Rio process and a separately controlled production
-gateway/session with the deterministic native provider. This phase starts no
-Core or simulated Core, supplies no Core authentication token, and counts any
-attempted control/state/audio connections using TCP sentinels that implement no
-Core behavior. General mode/readiness, PTT, measured fixture playback,
-interruption, End/fresh Start, stale callbacks and provider/media/Rio loss are
-checked through the actual Rust worker. A failed device owner is recovered by
-explicit client restart; provider and Rio recovery remain idle until Start.
-
-Training advances only after its current output is fully admitted, the single
-fixture drain is measured complete, and Rio acknowledges playback for that turn
-while the same operation remains active. Inactive output alone is insufficient;
-operation loss fails with bounded private diagnostics before cleanup. This is
-test evidence, not a guarantee that a prior hosted startup or authority-loss
-failure has been fixed.
-
-For the Core-free phase alone, append `-- --general-only` to the command above.
-The default then builds and starts authenticated Core simulation for the
-separate DCS regression journey. Both phases use private `/private/tmp`
-directories and software media; neither reads provider credentials or normal
-app data. Missing prerequisites and unsupported platforms fail the command.
-Fixture playback establishes software accounting, not audible output. The
-[General qualification boundary](../docs/specs/general-voice-chat.md#qualification-boundary)
-owns the distinct real microphone/playback requirement.
-
-| Evidence command | Boundary checked |
-| --- | --- |
-| `npm run test:legacy-offline-native -- --general-only` | Production Rust/Rio General and Training without Core: startup with zero Core connection attempts, authoritative mode and readiness, PTT, measured fixture output/interruption, End/fresh Start, stale fencing, tool rejection, provider/media/Rio failure and explicit recovery without input replay. Training adds a fixture brief/call/correction/retry/review and fresh drill journey. No microphone or speaker is activated. |
-| `npm run test:legacy-offline-native` | Actual Rust/Rio/Core attach, Ready, Start, contiguous 967-sample PTT, recorded Core action, separate Rio/Core rejection, observed outcome, media-pressure End, fresh Start, pending-Start cancellation and 10-second setup timeout; production Rio on the Frontend voice route admits the Rust client with no Integration PCM listener or Core audio connection despite inherited audio settings, and external Rio/Core survive client quit. |
-| Historical v2 package suites for transport, session and audio | Owner cases for partial/oversize frames, noncontiguous input, silent peers, bounded queues, output bursts, unseen-output interruption, closure before/after dispatch, correlation loss, retention/expiry, restart loss and stale callbacks. Production startup rejects unsupported selector pairs before allocation; coordinator tests verify retained audio and control-only sockets. |
-| `npm run test:legacy-simulation` | Separate Rio/Core process faults, authenticated simulation and no replay. |
-| `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 cargo test -p kiki-speech --no-default-features ptt_dispatcher::tests::e2e_dispatched_simple_produces_correct_tool_request -- --exact` | Independent Rust local speech/PTT recognition-to-tool path. |
-
-These are software-boundary checks. The [spec qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05)
-owns the passed live adapter exchange and scoped physical PTT-to-simulated-action/audio
-journey; acoustic timing and separate headset/echo qualification remain outside
-that baseline's acceptance gates. Native compatibility resources are retired under the
-[deployment matrix](../docs/arch/rio-boundary.md#deployment-and-resource-matrix). The OpenAI adapter is not required for this offline
-test.
+Both commands build the native Rust Frontend test worker and headless Core. The
+worker connects to Go Rio on a temporary loopback port. The protected journey
+pairs a disposable identity in memory and reconnects with its saved pin. Each
+journey checks 967 input samples, 481 frames of completed digital playback,
+End, a fresh Start and the independent Rio lifetime after the Frontend quits.
+Separate tests exercise authenticated simulated Core results, hosted Fallon
+briefing, pending setup cancellation and provider loss. A skipped or missing
+test fails the command. For live audio requirements, see the
+[General qualification boundary](../docs/specs/general-voice-chat.md#qualification-boundary).
 
 ## Deployment boundary
 

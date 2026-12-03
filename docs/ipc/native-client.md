@@ -623,7 +623,5 @@ qualification exercises those consumers together; it must not substitute a
 second implementation of their state machine. Runtime-dependent wire changes
 must update this guide, schema and affected consumers together.
 
-Run `npm run test:legacy-offline-native` on Apple Silicon macOS for the
-actual Rust worker, Rio gateway/session and authenticated simulated Core path.
-The [Rio runbook](../../rio/README.md#offline-native-client-qualification)
-maps its combined evidence separately from the owner tests above.
+On Apple Silicon, the [offline qualification runbook](../../rio/README.md#offline-native-client-qualification)
+covers the Rust Frontend with Go Rio and the separate authenticated Core simulation.

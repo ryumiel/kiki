@@ -349,7 +349,7 @@ which modes retain their operation across detachment.
 
 ## Run on one Mac
 
-For the supported service use [Run v3 on one Mac](#run-v3-on-one-mac). The root commands `npm run test:legacy-offline-native` and `npm run test:legacy-offline-remote` still start a TypeScript v2 peer for compatibility qualification.
+For the supported service, see [Run v3 on one Mac](#run-v3-on-one-mac).
 
 ## Exchange examples and rejection evidence
 
@@ -422,19 +422,15 @@ budgets and cleanup semantics; TCP introduces no new media limits.
 On Apple Silicon macOS, after repository setup and Git LFS assets are available:
 
 ```bash
-npm run test:legacy-offline-remote
-npm run test:legacy-offline-native
+npm run test:v3-offline-protected
+npm run test:v3-offline-local
 npm run validate:docs
 ```
 
-The [package scripts](../../package.json) invoke the same actual-peer runner;
-`test:legacy-offline-remote` adds `--tcp`, while `test:legacy-offline-native` uses Unix.
-The [offline runbook](../../rio/README.md#offline-native-client-qualification)
-owns prerequisites, build preparation and evidence details. Deterministic fixture
-conformance is completed for TCP and retained Unix: gateway, session, worker,
-mode/readiness, Start/PTT/End, playback accounting, competition, malformed/oversized
-input, stale identities, bounded loss/pressure and fresh recovery. Fixture media
-does not establish physical audio.
+Both commands exercise the Rust Frontend with Go Rio on loopback. The protected
+journey pairs a disposable identity and reconnects with the saved pin before
+exercising the voice session. The [offline runbook](../../rio/README.md#offline-native-client-qualification)
+describes the software media and simulated Core coverage.
 
 ### Shared shell on macOS and iOS
 

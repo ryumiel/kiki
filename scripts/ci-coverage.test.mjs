@@ -370,7 +370,7 @@ test("Tauri dependency intent requires declared reachable exact locked dependenc
   }
 });
 
-test("both full transports require all six named phases, their own actual peer build receipts and final cleanup", () => {
+test("both v3 routes require both named phases, their own actual peer build receipts and final cleanup", () => {
   const mutations = [
     (j) => {
       j.phases.pop();
@@ -406,7 +406,7 @@ test("both full transports require all six named phases, their own actual peer b
       j.simulationExecutable = "/synthetic/wrong";
     },
   ];
-  for (const transport of ["unix", "tcp"])
+  for (const transport of ["local", "protected"])
     for (const mutate of mutations) {
       const { context, actual } = appleFixture();
       mutate(actual.journeys.find((j) => j.transport === transport));

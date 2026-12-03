@@ -289,7 +289,7 @@ function inputs() {
         : a,
     );
   simulation.push(bin("kiki-headless", "kiki-headless", []));
-  for (const transport of ["unix", "tcp"]) {
+  for (const transport of ["local", "protected"]) {
     const worker = make(
       "journeyWorker",
       [
@@ -326,9 +326,9 @@ function inputs() {
     const command = [
       "npm",
       "run",
-      transport === "unix"
-        ? "test:legacy-offline-native"
-        : "test:legacy-offline-remote",
+      transport === "local"
+        ? "test:v3-offline-local"
+        : "test:v3-offline-protected",
     ];
     report.steps.push({
       name: transport,
@@ -423,15 +423,16 @@ for (const [name, mutate] of [
   [
     "unknown cleanup",
     (f) => {
-      f.report.steps.find((s) => s.name === "tcp").result.ownedGroupAbsent =
-        false;
+      f.report.steps.find(
+        (s) => s.name === "protected",
+      ).result.ownedGroupAbsent = false;
     },
   ],
   [
     "wrong full command",
     (f) => {
       f.report.journeys[0].command.push("--general-only");
-      f.report.steps.find((s) => s.name === "unix").command = [
+      f.report.steps.find((s) => s.name === "local").command = [
         ...f.report.journeys[0].command,
       ];
     },
@@ -451,15 +452,15 @@ for (const [name, mutate] of [
   [
     "wrong actual peer",
     (f) => {
-      f.files.get("tcp/worker.capture").selectedExecutable = "/wrong/peer";
+      f.files.get("protected/worker.capture").selectedExecutable =
+        "/wrong/peer";
     },
   ],
   [
     "default headless substituted for simulation",
     (f) => {
-      f.files.get("tcp/simulation.capture").invocation.command = f.files.get(
-        "cliHeadless.capture",
-      ).invocation.command;
+      f.files.get("protected/simulation.capture").invocation.command =
+        f.files.get("cliHeadless.capture").invocation.command;
     },
   ],
   [

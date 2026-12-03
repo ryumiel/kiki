@@ -344,21 +344,17 @@
     ],
     "journeys": [
       {
-        "transport": "unix",
-        "command": ["npm", "run", "test:legacy-offline-native"]
+        "transport": "local",
+        "command": ["npm", "run", "test:v3-offline-local"]
       },
       {
-        "transport": "tcp",
-        "command": ["npm", "run", "test:legacy-offline-remote"]
+        "transport": "protected",
+        "command": ["npm", "run", "test:v3-offline-protected"]
       }
     ],
     "phases": [
-      "PASS production General startup with no Core token/process, zero Core control/state/audio attempts and no legacy PCM listener; Rio survives client quit",
-      "PASS deterministic Training startup rejects unavailable fixture controls before accepting a session",
-      "PASS Training actual Rust/Rio peers: mode, Core isolation, silent Start, PTT brief/call/correction/retry/review, measured fixture playback, End/fresh Start (no physical audio)",
-      "PASS Core-free General actual Rust/Rio gateway/session: mode, PTT, fixture playback, interruption, End/fresh Start, stale fencing, provider/media/Rio loss and explicit recovery without replay (no physical audio)",
-      "PASS production native-source process: client admitted without legacy PCM or Core audio; Rio and Core survive client quit",
-      "PASS actual Rust worker, Rio gateway/session/coordinator/state and authenticated simulated Core"
+      "PASS native Frontend and Go Rio: PTT capture, digital playback, End and fresh Start",
+      "PASS authenticated simulated Core outcomes, hosted Fallon briefing and voice retirement"
     ],
     "lifecycles": [
       {

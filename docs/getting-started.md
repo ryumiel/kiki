@@ -891,10 +891,10 @@ powershell -ExecutionPolicy Bypass -File scripts/run-tests.ps1
 npm run test:shared-fixtures
 
 # Apple Silicon offline native-client integration (builds test peers)
-npm run test:legacy-offline-native
+npm run test:v3-offline-local
 
-# Same actual peers over TCP loopback, using fixture media
-npm run test:legacy-offline-remote
+# Protected loopback with ephemeral pairing and synthetic media
+npm run test:v3-offline-protected
 
 # Documentation checks, including Mermaid validator unit tests and rendering
 npm run validate:docs

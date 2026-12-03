@@ -1,9 +1,7 @@
 {
   "provenance": {
-    "head": "1ffeaa912a1536cdd184219bbdbc2e4dbb07e655",
-    "run": "41002420994",
-    "rawSha256": "a5dff752a008912454e3152e082ec9c3e672642614cb1d6dcf2d516634c9a1a9",
-    "description": "Historical actual phase output used only as independent test fixture; not current execution evidence."
+    "head": "3ae9212e351bfd98c90332581691e171721efb92",
+    "description": "Phase output from the Apple Silicon offline local and protected qualification runs. Test fixture only."
   },
-  "stdout": "PASS production General startup with no Core token/process, zero Core control/state/audio attempts and no legacy PCM listener; Rio survives client quit\nPASS deterministic Training startup rejects unavailable fixture controls before accepting a session\nPASS Training actual Rust/Rio peers: mode, Core isolation, silent Start, PTT brief/call/correction/retry/review, measured fixture playback, End/fresh Start (no physical audio)\nPASS Core-free General actual Rust/Rio gateway/session: mode, PTT, fixture playback, interruption, End/fresh Start, stale fencing, provider/media/Rio loss and explicit recovery without replay (no physical audio)\nPASS production native-source process: client admitted without legacy PCM or Core audio; Rio and Core survive client quit\nPASS actual Rust worker, Rio gateway/session/coordinator/state and authenticated simulated Core\n"
+  "stdout": "PASS native Frontend and Go Rio: PTT capture, digital playback, End and fresh Start\nPASS authenticated simulated Core outcomes, hosted Fallon briefing and voice retirement\n"
 }

@@ -262,7 +262,7 @@ defaults still compile audio-hardware/gamepad/Vosk behavior in the qualified
 configuration. Matching compiler and feature-tree records own that distinction;
 `--no-default-features` is not a global native-feature exclusion. The existing
 offline peer driver remains ignored in ordinary harness execution and runs under
-both full Unix and TCP Rio journeys. The separate live cloud/physical CPAL driver
+the local and protected Go Rio voice journeys. The separate live cloud/physical CPAL driver
 is an explicit offline exclusion, revisited with physical qualification. This
 discovery and outcomes are checked against the independently listed current
 executable, not an archived test-name array. The adapter derives configuration
@@ -397,7 +397,7 @@ longer production expectations. Synthetic adapter inputs are test data, never
 current native execution evidence. Changes to source tests require code review;
 no archived list automatically rejects a removed test.
 
-Full Apple qualification still requires all primary builds, both complete Unix/TCP
+Full Apple qualification still requires all primary builds, both complete local and protected
 journeys with their distinct desktop-worker and headless-simulation build
 receipts, and packaged app/CLI/headless lifecycles. Partial desktop validation and
 individual build results keep `laneQualified:false`. Missing roles, failed
