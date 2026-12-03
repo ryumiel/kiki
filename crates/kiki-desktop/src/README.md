@@ -503,6 +503,40 @@ reported alongside the original timeout.
 The negative retirement-receipt check scans the complete output with bounded
 memory; truncating the displayed tail does not narrow that assertion.
 
+### Bundled Rio management isolation on Windows
+
+From a Windows checkout with Go on PATH and the desktop icons materialized
+through Git LFS, compile the Integration test harness and then run it directly
+from a shell that permits detached processes. Cargo's test job can prevent Rio
+from launching its detached child.
+
+```powershell
+$build = cargo test --locked -p kiki-desktop --bin kiki-desktop --no-default-features --no-run --message-format=json
+if ($LASTEXITCODE -ne 0) { throw 'Integration test harness build failed' }
+$harness = @($build | ConvertFrom-Json | Where-Object {
+    $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'kiki-desktop' -and $_.profile.test -and $_.executable
+} | Select-Object -ExpandProperty executable)
+if ($harness.Count -ne 1) { throw 'Expected one Integration test harness' }
+& $harness[0] --ignored --nocapture --exact local_rio_service::tests::isolation::bundled_windows_rio_management_isolation
+if ($LASTEXITCODE -ne 0) { throw 'Bundled Rio management isolation test failed' }
+```
+
+The test builds the installer sidecar's Go entry point with
+`CGO_ENABLED=0` and the private `kiki_windows_rio_verification` build tag. It
+places the sidecar beside a copy of the Integration test executable and starts
+two deterministic, unpaired instances with separate temporary working directories
+and OS-assigned loopback ports.
+
+Each fixture passes a fresh 32-character lowercase hexadecimal
+`KIKI_RIO_TEST_MANAGEMENT_NAMESPACE` to Integration and the CLI. The Windows
+verification builds require this selector and add it to the per-SID pipe,
+startup reservation, and service lease names. Standard Windows binaries use
+the account-scoped names and reject the fixture selector. The test prints both
+instances' identities, checks that B keeps its identity after malformed
+management requests and after stopping A, and attempts both private Stop
+operations during cleanup even if a check fails. Temporary directories are
+removed when the test exits.
+
 ## Related Documentation
 
 - [`kiki-runtime/src/bridge/`](../../kiki-runtime/src/bridge/) (bridge implementation)

@@ -21,7 +21,10 @@ are lowercase and unique, and the version is the JSON integer token `1`.
 
 On Windows, Rio publishes a local named pipe with a protected same-user DACL
 and remote-client rejection. The native adapter checks the OS account
-and observes the original process through a retained handle.
+and observes the original process through a retained handle. The
+[bundled Rio management test](../../crates/kiki-desktop/src/README.md#bundled-rio-management-isolation-on-windows)
+exercises separate same-account pipe, reservation, and lease names in Windows
+verification builds.
 
 On macOS, Rio uses an owner-only Unix stream socket in a checked local
 directory. The endpoints check peer UID. The host opens an exit watch against
