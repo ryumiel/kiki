@@ -1,0 +1,136 @@
+package voice
+
+import (
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	activityFeature   = "activity-selection/1"
+	coreRelayFeature  = "dcs-core-relay/1"
+	activityRequest   = "activity_request"
+	coreRelayPublish  = "core_relay_publish"
+	coreRelayWithdraw = "core_relay_withdraw"
+	coreRelayResult   = "core_relay_result"
+)
+
+func isActivityCommand(kind string) bool {
+	switch kind {
+	case activityRequest, coreRelayPublish, coreRelayWithdraw, coreRelayResult:
+		return true
+	}
+	return false
+}
+
+func decodeActivityCommand(line []byte, m object, kind string, shared bool) (command, error) {
+	if !shared || !uniqueCapabilityFields(line) {
+		return command{}, errWire
+	}
+	if kind != coreRelayResult && !integer(m["request_id"], 1, maxID) {
+		return command{}, errWire
+	}
+	valid := false
+	switch kind {
+	case activityRequest:
+		valid = validActivityRequest(m)
+	case coreRelayPublish:
+		valid = validCoreRelayPublication(m)
+	case coreRelayWithdraw:
+		valid = fields(m, "type request_id provider_id publication_id", "") && operation(m["provider_id"]) && relayPublicationID(m["publication_id"]) != 0
+	case coreRelayResult:
+		valid = validCoreRelayResult(m)
+	}
+	if !valid {
+		return command{}, errWire
+	}
+	return command{kind: kind, data: m}, nil
+}
+
+func validActivityRequest(m object) bool {
+	if !operation(m["conversation_id"]) {
+		return false
+	}
+	const required = "type request_id conversation_id op"
+	if m["op"] == "list" {
+		return fields(m, required, "")
+	}
+	if m["op"] != "start" && m["op"] != "end" || !validVoiceRevision(m["activity_revision"]) {
+		return false
+	}
+	if m["activity"] != "dcs" && m["activity"] != "flight_training" {
+		return false
+	}
+	const mutation = required + " activity_revision activity"
+	if m["op"] == "start" && m["activity"] == "dcs" {
+		_, byRef := m["target_core_ref"]
+		_, byName := m["target_name"]
+		return fields(m, mutation, "target_core_ref target_name") && !(byRef && byName) &&
+			(!byRef || operation(m["target_core_ref"])) && (!byName || activityText(m["target_name"]))
+	}
+	return fields(m, mutation, "")
+}
+
+func activityText(v any) bool {
+	s, ok := v.(string)
+	return ok && s != "" && utf8.RuneCountInString(s) <= 128 && !strings.ContainsRune(s, 0)
+}
+
+func validCoreRelayPublication(m object) bool {
+	if !fields(m, "type request_id core_instance_id capabilities mission_state", "previous_publication_id") || !activityText(m["core_instance_id"]) {
+		return false
+	}
+	if ref, present := m["previous_publication_id"]; present && relayPublicationID(ref) == 0 {
+		return false
+	}
+	items, ok := m["capabilities"].([]any)
+	if !ok {
+		return false
+	}
+	if _, ok := capabilityDescriptors(items); !ok {
+		return false
+	}
+	state, ok := m["mission_state"].(object)
+	if !ok {
+		return false
+	}
+	if state["status"] == "no_mission" {
+		return fields(state, "status", "")
+	}
+	binding, ok := state["binding"].(object)
+	return state["status"] == "current" && fields(state, "status binding", "") && ok &&
+		fields(binding, "core_instance_id mission_id generation player_revision", "") &&
+		binding["core_instance_id"] == m["core_instance_id"] && activityText(binding["mission_id"]) &&
+		integer(binding["generation"], 0, maxID) && integer(binding["player_revision"], 0, maxID)
+}
+
+func validCoreRelayResult(m object) bool {
+	required := "type provider_id conversation_id publication_id call_id result"
+	if m["result"] == "executed" {
+		if _, ok := m["output"].(object); !ok {
+			return false
+		}
+		required += " output"
+	} else if m["result"] != "rejected" {
+		return false
+	}
+	return fields(m, required, "") && operation(m["provider_id"]) && operation(m["conversation_id"]) &&
+		relayPublicationID(m["publication_id"]) != 0 && validCapabilityCallID(m["call_id"])
+}
+
+func relayPublicationID(v any) uint64 {
+	if !operation(v) {
+		return 0
+	}
+	n, err := strconv.ParseUint(v.(string), 16, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func relayWireID(v any) uint64 {
+	text, _ := v.(string)
+	n, _ := strconv.ParseUint(text, 10, 64)
+	return n
+}

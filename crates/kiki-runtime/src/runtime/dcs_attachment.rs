@@ -53,7 +53,7 @@ const SCOPED_INTENTS: &[&str] = &[
     "JESTER.TUNE_TACAN",
 ];
 
-pub(super) fn rejection_reason(
+pub(crate) fn rejection_reason(
     request: &kiki_core::contracts::ToolRequest,
 ) -> Option<&'static str> {
     if !SCOPED_INTENTS.contains(&request.intent.as_str()) {

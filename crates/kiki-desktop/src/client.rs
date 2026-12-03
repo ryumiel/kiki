@@ -1322,6 +1322,33 @@ pub async fn client_select_voice(
 }
 
 #[tauri::command]
+pub async fn client_activity(
+    window: tauri::Webview,
+    state: State<'_, ClientState>,
+    epoch: String,
+    conversation_id: String,
+    operation: kiki_desktop_contracts::activity::Operation,
+) -> Result<kiki_desktop_contracts::activity::Snapshot, DesktopCommandError> {
+    if window.label() != "main" {
+        return Err(denied("Change Rio activity from the main window"));
+    }
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    {
+        let transport = state.transport.lock().clone();
+        if let Some(transport) = transport {
+            let (send, receive) = tokio::sync::oneshot::channel();
+            transport.send(Command::Activity(epoch, conversation_id, operation, send))?;
+            return receive
+                .await
+                .map_err(|_| denied("Rio did not confirm the activity"))?;
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
+    let _ = (state, epoch, conversation_id, operation);
+    Err(denied("Connect to a shared Rio conversation"))
+}
+
+#[tauri::command]
 pub async fn client_ptt(
     pressed: bool,
     state: State<'_, ClientState>,
@@ -1372,9 +1399,11 @@ pub(crate) fn command_allowed(command: &str, has_client: bool, role: Application
                 && (cfg!(target_os = "macos")
                     || (cfg!(windows) && role == ApplicationRole::Frontend))
         }
-        "client_start" | "client_ptt" | "client_restart_conversation" | "client_select_voice" => {
-            has_client && (!cfg!(windows) || role == ApplicationRole::Frontend)
-        }
+        "client_start"
+        | "client_ptt"
+        | "client_restart_conversation"
+        | "client_select_voice"
+        | "client_activity" => has_client && (!cfg!(windows) || role == ApplicationRole::Frontend),
         "get_bootstrap"
         | "save_deployment_mode"
         | "show_window"

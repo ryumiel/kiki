@@ -185,6 +185,21 @@ revoke exchange.
 {"type":"pairrevoke","version":1,"instance":"123456789abcdeffedcba98765432100","id":"AQEBAQEBAQEBAQEBAQEBAQ","result":"revoked"}
 ```
 
+## Grant or revoke Core relay access
+
+After a ready status query on the same-user control connection, send
+`coregrant` or `corerevoke` with the current protected instance and enrollment
+handle from `pairlist`. Both use the request and response fields of
+`pairrevoke`. A successful grant returns `granted` and takes effect on the
+next protected connection if that installation offers the Core relay feature.
+A new enrollment needs a new grant.
+
+`revoked` confirms that Rio removed the grant and settled any calls still
+pending on its Core relay. The pairing and voice attachment remain usable.
+A stale enrollment handle returns `not-found`. `unavailable` or a missing reply
+leaves the outcome unconfirmed. Rio retires the affected Core relay if a
+revocation's storage outcome is uncertain.
+
 ## Manage protected LAN access
 
 After querying ready status, a same-user controller can send `lanstatus`,

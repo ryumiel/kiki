@@ -1,0 +1,270 @@
+package voice
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"net"
+	"reflect"
+	"testing"
+	"time"
+)
+
+func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testing.T) {
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &capabilityFixtureListener{Listener: ln}
+	}, nil, func(c *serviceConfig) {
+		c.mode = "general"
+		c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
+			return coreRelayGrant{coreRef: fixtureCoreRef, name: "Isolated Core"}, e.device == ([16]byte{1})
+		}
+	})
+	conn, err := net.DialTimeout("tcp", f.ln.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	p.send(object{"type": "hello", "request_id": 1, "version": 3,
+		"optional_features": []string{activityFeature, coreRelayFeature}})
+	p.read("hello_reply")
+	p.read("status")
+	initial := p.read("conversation_snapshot")
+	p.read("conversation_ready")
+	p.read("activity_state")
+	checklist := object{"type": "function", "name": "execute_checklist", "description": "Operate a checklist on explicit request.",
+		"parameters": object{"type": "object", "properties": object{"intent": object{"type": "string"}, "action": object{"type": "string"}},
+			"required": []string{"intent", "action"}, "additionalProperties": false}}
+	p.send(object{"type": coreRelayPublish, "request_id": 2, "core_instance_id": "local-runtime", "capabilities": []object{
+		{"id": "execute_checklist", "readOnly": false, "tool": checklist}}, "mission_state": object{"status": "current", "binding": object{
+		"core_instance_id": "local-runtime", "mission_id": "local-mission", "generation": 1, "player_revision": 1}}})
+	publication := p.read("core_relay_publish_reply")
+	if publication["result"] != "ok" {
+		t.Fatal(publication)
+	}
+	p.read("activity_state")
+	p.send(object{"type": activityRequest, "request_id": 3, "conversation_id": initial["conversation_id"],
+		"activity": "dcs", "op": "start", "activity_revision": "0"})
+	p.read("activity_state")
+	if result := p.read("activity_reply"); result["result"] != "ok" {
+		t.Fatal(result)
+	}
+	p.send(object{"type": "media_ready", "request_id": 4, "ready": true})
+	p.reply(4)
+	p.status(nil, false, false)
+	p.send(object{"type": "start", "request_id": 5})
+	op := p.reply(5)["operation_id"]
+	p.status(op, false, false)
+	expectSharedEvent(p, "conversation_event", initial, "1", "state")
+	f.watch(f.peers)
+	pcm := testPCM(12, 9)
+	sendTurn(p, op, 6, 1, pcm)
+	f.commit(pcm)
+	f.provider(f.committed("checklist-pilot"))
+	response := f.wsCommand("response.create")["response"].(object)
+	tools, _ := response["tools"].([]any)
+	if len(tools) != 1 || tools[0].(object)["name"] != "execute_checklist" {
+		t.Fatal(response)
+	}
+	f.provider(responseCreated("checklist-response", response["metadata"].(object)["turn"].(string)))
+	p.reply(7)
+	f.provider(object{"type": "response.done", "response": object{"id": "checklist-response", "status": "completed", "output": []object{
+		{"type": "function_call", "status": "completed", "id": "checklist-item", "call_id": "checklist-call", "name": "execute_checklist",
+			"arguments": `{"intent":"CHK.LANDING","action":"start"}`},
+	}}})
+	call := p.read("core_relay_invoke")
+	if call["publication_id"] != publication["publication_id"] || call["capability_id"] != "execute_checklist" || call["read_only"] != false {
+		t.Fatal(call)
+	}
+	p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"],
+		"call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{"executed": true}})
+	item := f.wsCommand("conversation.item.create")["item"].(object)
+	var result object
+	if item["call_id"] != "checklist-call" || json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result["outcome"] != "executed" {
+		t.Fatal(item)
+	}
+}
+
+const fixtureCoreRef = "0123456789abcdef0123456789abcdef"
+
+func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
+	// Only the first protected installation receives the fixture's explicit grant.
+	var granted <-chan struct{}
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &capabilityFixtureListener{Listener: ln}
+	}, nil, func(c *serviceConfig) {
+		c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
+			if granted == nil && e.device == ([16]byte{1}) {
+				granted = e.revoked
+			}
+			return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture Core"}, granted != nil && e.revoked == granted
+		}
+	})
+	join := func(offers, want []string) (peer, object) {
+		t.Helper()
+		conn, err := net.DialTimeout("tcp", f.ln.Addr().String(), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+		p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": offers})
+		reply := p.read("hello_reply")
+		var got []string
+		if list, ok := reply["optional_features"].([]any); ok {
+			for _, feature := range list {
+				got = append(got, feature.(string))
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("features = %v, want %v", got, want)
+		}
+		p.read("status")
+		initial := p.read("conversation_snapshot")
+		p.read("conversation_ready")
+		return p, initial
+	}
+	core, _ := join([]string{coreRelayFeature}, []string{coreRelayFeature})
+	app, initial := join([]string{coreRelayFeature, activityFeature}, []string{activityFeature})
+	if state := app.read("activity_state"); state["selection"] != nil {
+		t.Fatal(state)
+	}
+	legacy, _ := join([]string{coreRelayFeature}, nil)
+	legacy.send(object{"type": "heartbeat"})
+	legacy.read("heartbeat")
+
+	core.send(object{"type": coreRelayPublish, "request_id": 2, "core_instance_id": "core-one", "capabilities": []object{}, "mission_state": object{"status": "no_mission"}})
+	publication := core.read("core_relay_publish_reply")
+	if publication["result"] != "ok" {
+		t.Fatal(publication)
+	}
+	state := app.read("activity_state")
+	if state["activity_revision"] != "0" || len(state["cores"].([]any)) != 1 {
+		t.Fatal(state)
+	}
+	request := func(id int, op string, revision string) {
+		m := object{"type": activityRequest, "request_id": id, "conversation_id": initial["conversation_id"], "op": op}
+		if op != "list" {
+			m["activity"], m["activity_revision"] = "dcs", revision
+		}
+		app.send(m)
+	}
+	request(2, "start", "0")
+	if state := app.read("activity_state"); state["selection"].(object)["availability"] != "ready_no_mission" {
+		t.Fatal(state)
+	}
+	if reply := app.read("activity_reply"); reply["activity_revision"] != "1" || reply["result"] != "ok" {
+		t.Fatal(reply)
+	}
+	core.send(object{"type": coreRelayWithdraw, "request_id": 3, "provider_id": publication["provider_id"], "publication_id": publication["publication_id"]})
+	if reply := core.read("core_relay_withdraw_reply"); reply["result"] != "settled" {
+		t.Fatal(reply)
+	}
+	if state := app.read("activity_state"); state["selection"].(object)["availability"] != "offline" || state["activity_revision"] != "1" {
+		t.Fatal(state)
+	}
+	request(3, "end", "1")
+	if state := app.read("activity_state"); state["selection"] != nil {
+		t.Fatal(state)
+	}
+	if reply := app.read("activity_reply"); reply["activity_revision"] != "2" || reply["result"] != "ok" {
+		t.Fatal(reply)
+	}
+	core.send(object{"type": coreRelayPublish, "request_id": 4, "core_instance_id": "core-two", "capabilities": []object{},
+		"previous_publication_id": publication["publication_id"], "mission_state": object{"status": "no_mission"}})
+	if reply := core.read("core_relay_publish_reply"); reply["result"] != "ok" || reply["publication_id"] == publication["publication_id"] {
+		t.Fatal(reply)
+	}
+	if state := app.read("activity_state"); state["selection"] != nil || state["activity_revision"] != "2" {
+		t.Fatal("replacement restored a selection ended while offline", state)
+	}
+	request(4, "start", "1")
+	if reply := app.read("activity_reply"); reply["result"] != "stale" {
+		t.Fatal(reply)
+	}
+	request(5, "list", "")
+	reply := app.read("activity_reply")
+	if state := app.read("activity_state"); state["selection"] != nil || state["state_revision"] != reply["state_revision"] {
+		t.Fatal(state, reply)
+	}
+}
+
+func TestActivityRelayReceiptSettlesOlderWritingRevision(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &voiceService{ctx: ctx, peers: make(map[*voiceAttachment]struct{})}
+	t.Cleanup(func() { cancel(); s.workers.Wait() })
+	s.shared.open()
+	enrollment := make(chan struct{})
+	s.config.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
+		return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture Core"}, e.revoked == enrollment
+	}
+	var providerFrames []object
+	p := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{device: [16]byte{1}, revoked: enrollment}, out: make(chan deliveryItem, 8)}
+	p.attachment = &attachment{shared: true, send: func(frame object) error { providerFrames = append(providerFrames, frame); return nil }}
+	s.peers[p] = struct{}{}
+	s.admitCoreRelay(p)
+	p.hello = true
+	tools := []any{object{"id": "query_flight_state", "readOnly": true, "tool": object{"type": "function", "name": "query_flight_state", "description": "Fixture", "parameters": object{"type": "object", "properties": object{}, "required": []any{}, "additionalProperties": false}}}}
+	publish := func(instance, previous string) string {
+		t.Helper()
+		generation := float64(1)
+		if previous != "" {
+			generation++
+		}
+		m := object{"type": coreRelayPublish, "request_id": 1, "core_instance_id": instance, "capabilities": tools,
+			"mission_state": object{"status": "current", "binding": object{"core_instance_id": instance, "mission_id": "fixture-mission", "generation": generation, "player_revision": float64(0)}}}
+		if previous != "" {
+			m["previous_publication_id"] = previous
+		}
+		if err := s.handleCoreRelay(p, command{kind: coreRelayPublish, data: m}); err != nil {
+			t.Fatal(err)
+		}
+		reply := providerFrames[len(providerFrames)-1]
+		if reply["result"] != "ok" {
+			t.Fatal(reply)
+		}
+		return reply["publication_id"].(string)
+	}
+	p1 := publish("original", "")
+	s.activities.selection = activitySelection{kind: activityDCS, core: p.coreRelay.binding}
+	var outcomes []string
+	if !s.invokeSelectedCore(p.coreRelay, relayPublicationID(p1), "query_flight_state", object{}, true, func(result string, _ object) { outcomes = append(outcomes, result) }) {
+		t.Fatal("call was not queued")
+	}
+	item := (<-p.out).coreRelay
+	if !item.call.beginWrite() {
+		t.Fatal("writer claim failed")
+	}
+	p2 := publish("original", p1)
+	if err := s.handleCoreRelay(p, command{kind: coreRelayWithdraw, data: object{"request_id": 2, "provider_id": p.coreRelay.state.provider, "publication_id": p2}}); err != nil {
+		t.Fatal(err)
+	}
+	receipt := (<-p.out).coreReceipt
+	if reply := receipt.frame; reply["result"] != "settled" || !reflect.DeepEqual(outcomes, []string{"unknown"}) {
+		t.Fatal(reply, outcomes)
+	}
+	if err := s.handleCoreRelay(p, command{kind: coreRelayPublish, data: object{"request_id": 3, "core_instance_id": "replacement", "previous_publication_id": p2}}); err != nil {
+		t.Fatal(err)
+	}
+	if reply := providerFrames[len(providerFrames)-1]; reply["result"] != "withdraw_required" {
+		t.Fatal("publication was accepted before the withdrawal receipt write", reply)
+	}
+	receipt.written.Store(true)
+	p3 := publish("replacement", p2)
+	if p3 == p2 || s.invokeSelectedCore(p.coreRelay, relayPublicationID(p1), "query_flight_state", object{}, true, func(string, object) { t.Fatal("old call replayed") }) {
+		t.Fatal("replacement inherited old dispatch")
+	}
+	ref := item.call.ref
+	if err := s.handleCoreRelay(p, command{kind: coreRelayResult, data: object{"provider_id": ref.provider, "conversation_id": ref.conversation, "publication_id": p1, "call_id": item.frame["call_id"], "result": "executed", "output": object{}}}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(outcomes, []string{"unknown"}) || len(p.out) != 0 {
+		t.Fatal(outcomes)
+	}
+}

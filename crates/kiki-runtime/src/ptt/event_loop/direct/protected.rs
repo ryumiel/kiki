@@ -175,6 +175,7 @@ pub(super) struct ProtectedFramed {
     incoming: Vec<u8>,
     shared: Option<SharedCatchup>,
     device_capabilities: DeviceCapabilities,
+    core_relay: Option<crate::protected_rio_transport::VerifiedCoreRelay>,
     observes_only: bool,
     connection: Arc<()>,
     restart_control: Option<ConversationRestart>,
@@ -189,14 +190,24 @@ pub(super) struct ProtectedFramed {
 }
 
 impl ProtectedFramed {
-    pub(super) fn new(stream: ProtectedRioStream) -> Self {
+    pub(super) fn bind_local_core(&mut self, source: super::CoreRelaySource) {
+        if self.shared.is_some() && self.core_relay.is_none() {
+            self.core_relay = Some(source());
+        }
+    }
+
+    pub(super) fn new(mut stream: ProtectedRioStream) -> Self {
         let shared =
             (stream.alpn() == ProtectedRioAlpn::SharedConversation).then(SharedCatchup::default);
+        let core_relay = shared
+            .as_ref()
+            .and_then(|_| stream.take_verified_core_relay());
         Self {
             reader: BufReader::new(PlainReader(stream)),
             incoming: Vec::new(),
             shared,
             device_capabilities: DeviceCapabilities::default(),
+            core_relay,
             observes_only: false,
             connection: Arc::new(()),
             restart_control: None,
@@ -452,6 +463,66 @@ impl ProtectedFramed {
         self.voice_negotiated = voice_handoff::negotiated(self.shared(), reply);
     }
 
+    pub(super) fn offers_core_relay(&self) -> bool {
+        self.core_relay.is_some()
+    }
+
+    pub(super) fn confirm_core_relay(&mut self, hello: &Value) -> io::Result<()> {
+        let negotiated = hello["optional_features"]
+            .as_array()
+            .is_some_and(|features| {
+                features.iter().any(|feature| {
+                    feature == crate::protected_rio_transport::verified_core_relay::FEATURE
+                })
+            });
+        if negotiated && self.core_relay.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Rio advertised a Core relay without a local grant",
+            ));
+        }
+        if !negotiated {
+            self.core_relay = None;
+        }
+        Ok(())
+    }
+
+    pub(super) fn refresh_core_relay(
+        &mut self,
+        reserve: impl FnOnce() -> Option<u32>,
+    ) -> io::Result<Option<Value>> {
+        let Some((relay, (conversation, _))) = self.core_relay.as_mut().zip(
+            self.shared
+                .as_ref()
+                .and_then(|shared| shared.cursor.ready()),
+        ) else {
+            return Ok(None);
+        };
+        relay.refresh(conversation, reserve)
+    }
+
+    pub(super) fn receive_core_relay(&mut self, message: &Value) -> io::Result<Option<Value>> {
+        self.reader
+            .get_ref()
+            .0
+            .validate_shared_server_frame(message)?;
+        let (relay, (conversation, _)) = self
+            .core_relay
+            .as_mut()
+            .zip(
+                self.shared
+                    .as_ref()
+                    .and_then(|shared| shared.cursor.ready()),
+            )
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Core relay is unavailable on this attachment",
+                )
+            })?;
+        relay.receive(conversation, message)
+    }
+
     pub(super) fn has_device_capabilities(&self) -> bool {
         self.device_capabilities.negotiated()
     }
@@ -644,6 +715,7 @@ impl ProtectedFramed {
     }
 
     pub(super) fn abort(&mut self) {
+        self.core_relay = None;
         if let Some(control) = self.restart_control.take() {
             control.withdraw(&self.connection);
         }
@@ -695,11 +767,17 @@ mod tests {
     use crate::protected_rio_transport::ProtectedRioIo;
     use serde_json::json;
 
-    struct EnvelopeFixture;
+    #[derive(Default)]
+    struct EnvelopeFixture(Option<crate::protected_rio_transport::VerifiedCoreRelay>);
 
     impl ProtectedRioIo for EnvelopeFixture {
         fn alpn(&self) -> ProtectedRioAlpn {
             ProtectedRioAlpn::SharedConversation
+        }
+        fn take_verified_core_relay(
+            &mut self,
+        ) -> Option<crate::protected_rio_transport::VerifiedCoreRelay> {
+            self.0.take()
         }
         fn validate_shared_server_frame(&self, _: &Value) -> io::Result<()> {
             Ok(())
@@ -724,11 +802,62 @@ mod tests {
     }
 
     #[test]
+    fn shared_core_relay_requires_grant_and_submits_only_after_publish_reply() {
+        use crate::protected_rio_transport::verified_core_relay::{relay_fixture, FEATURE};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hello = json!({"optional_features":[FEATURE]});
+        let mut ungranted = ProtectedFramed::new(Box::new(EnvelopeFixture::default()));
+        assert!(!ungranted.offers_core_relay());
+        assert!(ungranted.confirm_core_relay(&hello).is_err());
+        let writes = Arc::new(AtomicUsize::new(0));
+        let mut peer = ProtectedFramed::new(Box::new(EnvelopeFixture(Some(relay_fixture(
+            "original",
+            writes.clone(),
+        )))));
+        assert!(peer.offers_core_relay());
+        peer.confirm_core_relay(&hello).unwrap();
+        assert!(peer.refresh_core_relay(|| Some(4)).unwrap().is_none());
+        const CONVERSATION: &str = "0123456789abcdef0123456789abcdef";
+        peer.accept_shared(&json!({"type":"status"})).unwrap();
+        for kind in ["conversation_snapshot", "conversation_ready"] {
+            peer.accept_shared(&json!({"type":kind,"conversation_id":CONVERSATION,"seq":"0"}))
+                .unwrap();
+        }
+        assert_eq!(
+            peer.refresh_core_relay(|| Some(4)).unwrap().unwrap()["core_instance_id"],
+            "original"
+        );
+        let call = json!({"type":"core_relay_invoke","conversation_id":CONVERSATION,"publication_id":"p1",
+            "provider_id":"provider","capability_id":"flight_state","read_only":true,"arguments":{},"call_id":"1"});
+        assert_eq!(
+            peer.receive_core_relay(&call).unwrap().unwrap()["result"],
+            "rejected"
+        );
+        peer.receive_core_relay(
+            &json!({"type":"core_relay_publish_reply","request_id":4,"provider_id":"provider",
+            "publication_id":"p1","result":"ok"}),
+        )
+        .unwrap();
+        assert_eq!(
+            peer.receive_core_relay(&call).unwrap().unwrap()["result"],
+            "executed"
+        );
+        assert_eq!(
+            peer.receive_core_relay(&call).unwrap().unwrap()["result"],
+            "rejected"
+        );
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        peer.abort();
+        assert!(peer.receive_core_relay(&call).is_err());
+    }
+
+    #[test]
     fn shared_device_clock_keeps_capability_frames_out_of_the_conversation_cursor() {
         const CONVERSATION: &str = "0123456789abcdef0123456789abcdef";
         const PROVIDER: &str = "22222222222222222222222222222222";
         const REVISION: &str = "33333333333333333333333333333333";
-        let mut peer = ProtectedFramed::new(Box::new(EnvelopeFixture));
+        let mut peer = ProtectedFramed::new(Box::new(EnvelopeFixture::default()));
         peer.negotiate_capabilities(&json!({"optional_features": [device_capabilities::FEATURE]}));
         peer.accept_shared(&json!({"type": "status"})).unwrap();
         for kind in ["conversation_snapshot", "conversation_ready"] {
@@ -776,7 +905,7 @@ mod tests {
     async fn shared_voice_handoff_keeps_integration_observing_until_media_admission() {
         const CONVERSATION: &str = "0123456789abcdef0123456789abcdef";
         let control = ConversationRestart::default();
-        let mut socket = ProtectedFramed::new(Box::new(EnvelopeFixture));
+        let mut socket = ProtectedFramed::new(Box::new(EnvelopeFixture::default()));
         socket.negotiate_capabilities(&json!({"optional_features":[voice_handoff::FEATURE]}));
         socket.enable_restart(control.clone());
         for kind in ["status", "conversation_snapshot", "conversation_ready"] {
@@ -832,7 +961,7 @@ mod tests {
         const OLD: &str = "0123456789abcdef0123456789abcdef";
         const NEW: &str = "11111111111111111111111111111111";
         let control = ConversationRestart::default();
-        let mut observer = ProtectedFramed::new(Box::new(EnvelopeFixture));
+        let mut observer = ProtectedFramed::new(Box::new(EnvelopeFixture::default()));
         observer.observe_only();
         observer.enable_restart(control.clone());
         assert!(control.restart_conversation().is_err());
@@ -896,7 +1025,7 @@ mod tests {
         let request = control.receive().await.unwrap();
         observer.abort();
         assert!(control.restart_conversation().is_err());
-        let mut replacement = ProtectedFramed::new(Box::new(EnvelopeFixture));
+        let mut replacement = ProtectedFramed::new(Box::new(EnvelopeFixture::default()));
         replacement.restart(request, |_| {
             panic!("restart moved to the replacement socket")
         });

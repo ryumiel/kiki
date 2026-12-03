@@ -11,6 +11,7 @@ import (
 )
 
 type dcsTurn struct {
+	relayTools     []object
 	actions        bool
 	attachment     *integrationDCSConn
 	route          *DCSRoute
@@ -108,7 +109,9 @@ func (t *dcsTurn) instructions() string {
 			policy += "\n" + preference.title + ":\n" + value
 		}
 	}
-	if baseline := t.baseline.Load(); baseline != nil {
+	if t.relayTools != nil {
+		policy += "\nThe selected Core validates every tool request against the current mission."
+	} else if baseline := t.baseline.Load(); baseline != nil {
 		raw, _ := json.Marshal(object{"binding": baseline.Binding, "observation_id": baseline.Observation})
 		policy += "\nCurrent cockpit context identity: " + string(raw)
 	} else {

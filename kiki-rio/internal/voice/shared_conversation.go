@@ -29,7 +29,12 @@ func (r *sharedRecovery) write(conn net.Conn) error {
 		}
 	}
 	if r.voiceState != nil {
-		return writeMessage(conn, r.voiceState, voiceWriteTimeout)
+		if err := writeMessage(conn, r.voiceState, voiceWriteTimeout); err != nil {
+			return err
+		}
+	}
+	if r.activityState != nil {
+		return writeMessage(conn, r.activityState, voiceWriteTimeout)
 	}
 	return nil
 }
@@ -41,6 +46,9 @@ func (s *voiceService) subscribeShared(peer *voiceAttachment) error {
 	}
 	if peer.attachment != nil && peer.voiceHandoff {
 		recovery.voiceState = s.voiceState(peer)
+	}
+	if peer.activityAccess() {
+		recovery.activityState = s.activitySnapshot()
 	}
 	return peer.enqueue(deliveryItem{recovery: recovery})
 }
@@ -74,8 +82,8 @@ func (s *voiceService) publishSharedState() {
 		return
 	}
 	state := sharedState{operation: s.state.id}
-	if state.operation != "" && s.config.mode != "general" {
-		state.activity = s.config.mode
+	if mode := s.operationMode(); state.operation != "" && mode != "general" {
+		state.activity = mode
 	}
 	if state != c.state {
 		c.state = state
@@ -116,6 +124,7 @@ func (s *voiceService) restartShared(requester *voiceAttachment, c command) erro
 	shared := &s.shared
 	result := "stale"
 	if c.data["conversation_id"] == shared.id {
+		s.resetActivities()
 		for _, call := range s.capabilityCalls {
 			s.retireCapability(call, false)
 		}
@@ -143,6 +152,7 @@ func (s *voiceService) restartShared(requester *voiceAttachment, c command) erro
 		s.deliverSharedEvent(shared.restart())
 		s.broadcastCapabilities()
 		s.broadcastVoiceState(nil)
+		s.broadcastActivity()
 		result = "ok"
 	}
 	if _, attached := s.peers[requester]; !attached {

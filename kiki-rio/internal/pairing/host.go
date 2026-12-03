@@ -34,6 +34,7 @@ type Host struct {
 	tls               *tls.Config
 	connections       map[EnrollmentRef]map[*installationConn]struct{}
 	revocations       map[EnrollmentRef]chan struct{}
+	coreGrants        map[EnrollmentRef]*coreGrantLease
 	pendingRevocation *EnrollmentRef
 	lanWriteUnknown   bool
 
@@ -269,6 +270,9 @@ func (h *Host) admit(req request, conn *installationConn) string {
 		ref := EnrollmentRef{req.ID, record.Generation}
 		conn.identity = h.enrollmentIdentity(ref, record.RoutingDevice)
 		conn.appName, conn.deviceName = record.AppName, record.DeviceName
+		if conn.shared && record.CoreRelay {
+			conn.coreGrant = h.coreGrantForEnrollment(ref)
+		}
 	default:
 		return "rejected"
 	}

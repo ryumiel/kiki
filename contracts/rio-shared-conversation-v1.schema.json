@@ -6,6 +6,10 @@
   "definitions": {
     "client": {
       "oneOf": [
+        { "$ref": "#/definitions/activity_request" },
+        { "$ref": "#/definitions/core_relay_publish" },
+        { "$ref": "#/definitions/core_relay_withdraw" },
+        { "$ref": "#/definitions/core_relay_result" },
         { "$ref": "#/definitions/voice_select" },
         { "$ref": "#/definitions/shared_prompt_start" },
         {
@@ -86,6 +90,11 @@
     },
     "server": {
       "oneOf": [
+        { "$ref": "#/definitions/activity_reply" },
+        { "$ref": "#/definitions/activity_state" },
+        { "$ref": "#/definitions/core_relay_publish_reply" },
+        { "$ref": "#/definitions/core_relay_withdraw_reply" },
+        { "$ref": "#/definitions/core_relay_invoke" },
         { "$ref": "#/definitions/voice_select_reply" },
         { "$ref": "#/definitions/voice_state" },
         {
@@ -357,6 +366,599 @@
         "ai_persona": { "type": "string", "format": "kiki-prompt-utf8" }
       },
       "additionalProperties": false
+    },
+    "activity_request": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "activity_request"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "conversation_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "op": {
+              "const": "list"
+            }
+          },
+          "required": ["type", "request_id", "conversation_id", "op"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "activity_request"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "conversation_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "op": {
+              "const": "end"
+            },
+            "activity_revision": {
+              "$ref": "#/definitions/voice_revision"
+            },
+            "activity": {
+              "enum": ["dcs", "flight_training"]
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "conversation_id",
+            "op",
+            "activity_revision",
+            "activity"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "activity_request"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "conversation_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "op": {
+              "const": "start"
+            },
+            "activity_revision": {
+              "$ref": "#/definitions/voice_revision"
+            },
+            "activity": {
+              "const": "flight_training"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "conversation_id",
+            "op",
+            "activity_revision",
+            "activity"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "activity_request"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "conversation_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "op": {
+              "const": "start"
+            },
+            "activity_revision": {
+              "$ref": "#/definitions/voice_revision"
+            },
+            "activity": {
+              "const": "dcs"
+            },
+            "target_core_ref": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "target_name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\u0000]+$"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "conversation_id",
+            "op",
+            "activity_revision",
+            "activity"
+          ],
+          "additionalProperties": false,
+          "not": {
+            "properties": {
+              "target_core_ref": true,
+              "target_name": true
+            },
+            "required": ["target_core_ref", "target_name"]
+          }
+        }
+      ]
+    },
+    "activity_reply": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "activity_reply"
+        },
+        "request_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "conversation_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "activity_revision": {
+          "$ref": "#/definitions/voice_revision"
+        },
+        "state_revision": {
+          "$ref": "#/definitions/voice_revision"
+        },
+        "result": {
+          "enum": [
+            "ok",
+            "stale",
+            "already_selected",
+            "not_selected",
+            "unavailable",
+            "ambiguous",
+            "invalid"
+          ]
+        },
+        "candidates": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/definitions/conversation_id"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "conversation_id",
+        "activity_revision",
+        "state_revision",
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    "activity_state": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "activity_state"
+        },
+        "conversation_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "activity_revision": {
+          "$ref": "#/definitions/voice_revision"
+        },
+        "state_revision": {
+          "$ref": "#/definitions/voice_revision"
+        },
+        "selection": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "activity": {
+                  "const": "flight_training"
+                }
+              },
+              "required": ["activity"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "activity": {
+                  "const": "dcs"
+                },
+                "core_ref": {
+                  "$ref": "#/definitions/conversation_id"
+                },
+                "availability": {
+                  "enum": ["offline", "ready_no_mission", "ready_with_mission"]
+                }
+              },
+              "required": ["activity", "core_ref", "availability"],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "cores": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "properties": {
+              "core_ref": {
+                "$ref": "#/definitions/conversation_id"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[^\\u0000]+$"
+              },
+              "availability": {
+                "enum": ["ready_no_mission", "ready_with_mission"]
+              }
+            },
+            "required": ["core_ref", "name", "availability"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "type",
+        "conversation_id",
+        "activity_revision",
+        "state_revision",
+        "selection",
+        "cores"
+      ],
+      "additionalProperties": false
+    },
+    "core_relay_publication_id": {
+      "type": "string",
+      "pattern": "^0{16}(?!0{16}$)[0-9a-f]{16}$"
+    },
+    "core_relay_publish": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "core_relay_publish"
+        },
+        "request_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "core_instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "capabilities": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/definitions/capability_descriptor"
+          }
+        },
+        "mission_state": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "const": "no_mission"
+                }
+              },
+              "required": ["status"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "const": "current"
+                },
+                "binding": {
+                  "type": "object",
+                  "properties": {
+                    "core_instance_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "pattern": "^[^\\u0000]+$"
+                    },
+                    "mission_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "pattern": "^[^\\u0000]+$"
+                    },
+                    "generation": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 2147483647
+                    },
+                    "player_revision": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 2147483647
+                    }
+                  },
+                  "required": [
+                    "core_instance_id",
+                    "mission_id",
+                    "generation",
+                    "player_revision"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["status", "binding"],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "previous_publication_id": {
+          "$ref": "#/definitions/core_relay_publication_id"
+        }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "core_instance_id",
+        "capabilities",
+        "mission_state"
+      ],
+      "additionalProperties": false
+    },
+    "core_relay_publish_reply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "core_relay_publish_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "const": "ok"
+            },
+            "core_ref": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "provider_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "publication_id": {
+              "$ref": "#/definitions/core_relay_publication_id"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "result",
+            "core_ref",
+            "provider_id",
+            "publication_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "core_relay_publish_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "enum": ["invalid", "stale", "unavailable", "withdraw_required"]
+            }
+          },
+          "required": ["type", "request_id", "result"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "core_relay_withdraw": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "core_relay_withdraw"
+        },
+        "request_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "provider_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "publication_id": {
+          "$ref": "#/definitions/core_relay_publication_id"
+        }
+      },
+      "required": ["type", "request_id", "provider_id", "publication_id"],
+      "additionalProperties": false
+    },
+    "core_relay_withdraw_reply": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "core_relay_withdraw_reply"
+        },
+        "request_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "provider_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "publication_id": {
+          "$ref": "#/definitions/core_relay_publication_id"
+        },
+        "result": {
+          "enum": ["settled", "stale", "unavailable", "invalid"]
+        }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "provider_id",
+        "publication_id",
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    "core_relay_invoke": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "core_relay_invoke"
+        },
+        "provider_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "conversation_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "publication_id": {
+          "$ref": "#/definitions/core_relay_publication_id"
+        },
+        "call_id": {
+          "$ref": "#/definitions/capability_call_id"
+        },
+        "capability_id": {
+          "$ref": "#/definitions/capability_identifier"
+        },
+        "arguments": {
+          "type": "object"
+        },
+        "read_only": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "provider_id",
+        "conversation_id",
+        "publication_id",
+        "call_id",
+        "capability_id",
+        "arguments",
+        "read_only"
+      ],
+      "additionalProperties": false
+    },
+    "core_relay_result": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "core_relay_result"
+            },
+            "provider_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "conversation_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "publication_id": {
+              "$ref": "#/definitions/core_relay_publication_id"
+            },
+            "call_id": {
+              "$ref": "#/definitions/capability_call_id"
+            },
+            "result": {
+              "const": "rejected"
+            }
+          },
+          "required": [
+            "type",
+            "provider_id",
+            "conversation_id",
+            "publication_id",
+            "call_id",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "core_relay_result"
+            },
+            "provider_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "conversation_id": {
+              "$ref": "#/definitions/conversation_id"
+            },
+            "publication_id": {
+              "$ref": "#/definitions/core_relay_publication_id"
+            },
+            "call_id": {
+              "$ref": "#/definitions/capability_call_id"
+            },
+            "result": {
+              "const": "executed"
+            },
+            "output": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "type",
+            "provider_id",
+            "conversation_id",
+            "publication_id",
+            "call_id",
+            "result",
+            "output"
+          ],
+          "additionalProperties": false
+        }
+      ]
     },
     "voice_revision": {
       "type": "string",

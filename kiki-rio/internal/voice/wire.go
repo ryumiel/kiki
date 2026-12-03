@@ -205,6 +205,9 @@ func decodeShared(line []byte, shared bool) (command, error) {
 		return decodeCapabilityPublication(line, shared)
 	}
 	kind, _ := m["type"].(string)
+	if isActivityCommand(kind) {
+		return decodeActivityCommand(line, m, kind, shared)
+	}
 	if ((shared && kind == "hello") || kind == confirmationGet || kind == confirmationSet || kind == voiceSelect) && !uniqueVoiceFields(line) {
 		return command{}, errWire
 	}

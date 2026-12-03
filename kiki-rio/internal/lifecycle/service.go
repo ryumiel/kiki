@@ -226,7 +226,7 @@ func (s *service) handle(c stream) bool {
 				s.manageCommandConfirmation(c, req, fields)
 			}
 			return false
-		case "pairlist", "pairrevoke":
+		case "pairlist", "pairrevoke", "coregrant", "corerevoke":
 			if preview.State == "ready" && req.Instance == preview.Instance && time.Now().Before(expires) {
 				s.managePairings(c, req, len(fields))
 			}

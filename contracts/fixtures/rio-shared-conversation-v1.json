@@ -2,6 +2,213 @@
   "alpn": "kiki-rio-pair/1+conversation/1",
   "wire_cases": [
     {
+      "id": "activity_list",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "activity_request",
+        "request_id": 20,
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "op": "list"
+      }
+    },
+    {
+      "id": "activity_start",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "activity_request",
+        "request_id": 20,
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "op": "start",
+        "activity": "dcs",
+        "activity_revision": "0",
+        "target_core_ref": "abcdef0123456789abcdef0123456789"
+      }
+    },
+    {
+      "id": "activity_ambiguous_wire_target",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "activity_request",
+        "request_id": 20,
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "op": "start",
+        "activity": "dcs",
+        "activity_revision": "0",
+        "target_core_ref": "abcdef0123456789abcdef0123456789",
+        "target_name": "Core"
+      }
+    },
+    {
+      "id": "activity_end_requires_revision",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "activity_request",
+        "request_id": 20,
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "op": "end",
+        "activity": "dcs"
+      }
+    },
+    {
+      "id": "activity_snapshot",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "activity_state",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "activity_revision": "1",
+        "state_revision": "3",
+        "selection": {
+          "activity": "dcs",
+          "core_ref": "abcdef0123456789abcdef0123456789",
+          "availability": "offline"
+        },
+        "cores": []
+      }
+    },
+    {
+      "id": "activity_stale",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "activity_reply",
+        "request_id": 20,
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "activity_revision": "1",
+        "state_revision": "3",
+        "result": "stale"
+      }
+    },
+    {
+      "id": "relay_publish_no_mission",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_publish",
+        "request_id": 21,
+        "core_instance_id": "local-core-1",
+        "capabilities": [],
+        "mission_state": {
+          "status": "no_mission"
+        }
+      }
+    },
+    {
+      "id": "relay_publish_without_binding",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "core_relay_publish",
+        "request_id": 21,
+        "core_instance_id": "local-core-1",
+        "capabilities": [],
+        "mission_state": {
+          "status": "current"
+        }
+      }
+    },
+    {
+      "id": "relay_publish_ready",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_publish",
+        "request_id": 21,
+        "core_instance_id": "local-core-1",
+        "capabilities": [],
+        "previous_publication_id": "00000000000000000000000000000001",
+        "mission_state": {
+          "status": "current",
+          "binding": {
+            "core_instance_id": "local-core-1",
+            "mission_id": "mission-1",
+            "generation": 2,
+            "player_revision": 3
+          }
+        }
+      }
+    },
+    {
+      "id": "relay_publish_ack",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "core_relay_publish_reply",
+        "request_id": 21,
+        "result": "ok",
+        "core_ref": "abcdef0123456789abcdef0123456789",
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "publication_id": "00000000000000000000000000000001"
+      }
+    },
+    {
+      "id": "relay_withdraw",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_withdraw",
+        "request_id": 22,
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "publication_id": "00000000000000000000000000000001"
+      }
+    },
+    {
+      "id": "relay_withdraw_receipt",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "core_relay_withdraw_reply",
+        "request_id": 22,
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "publication_id": "00000000000000000000000000000001",
+        "result": "settled"
+      }
+    },
+    {
+      "id": "relay_withdraw_receipt_requires_publication",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "core_relay_withdraw_reply",
+        "request_id": 22,
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "result": "settled"
+      }
+    },
+    {
+      "id": "relay_invoke",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "core_relay_invoke",
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "publication_id": "00000000000000000000000000000001",
+        "call_id": "2",
+        "capability_id": "query_flight_state",
+        "arguments": {},
+        "read_only": true
+      }
+    },
+    {
+      "id": "relay_result",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_result",
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "publication_id": "00000000000000000000000000000001",
+        "call_id": "2",
+        "result": "executed",
+        "output": {}
+      }
+    },
+    {
       "id": "voice_prompt_sets",
       "direction": "client",
       "valid": true,

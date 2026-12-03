@@ -50,7 +50,7 @@ async fn protected_auth_result_survives_the_v3_handshake_deadline() {
     let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
     let sink = Arc::new(crate::audio::MixerHandle::new(writer));
     let dial = dial_peer(
-        DialTarget::Protected(connect, Arc::new(DesktopAdmission::default())),
+        DialTarget::Protected(connect, Arc::new(DesktopAdmission::default()), None),
         sink,
         1,
     )
@@ -87,7 +87,7 @@ async fn protected_reenrollment_stops_retry_but_tls_permission_denied_does_not()
         let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
         let sink = Arc::new(crate::audio::MixerHandle::new(writer));
         let dial = dial_peer(
-            DialTarget::Protected(connect, Arc::new(DesktopAdmission::default())),
+            DialTarget::Protected(connect, Arc::new(DesktopAdmission::default()), None),
             sink,
             1,
         )
@@ -116,7 +116,7 @@ async fn protected_hello_tls_permission_denied_is_retryable_after_authentication
     let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
     let sink = Arc::new(crate::audio::MixerHandle::new(writer));
     let dial = dial_peer(
-        DialTarget::Protected(connect, Arc::new(DesktopAdmission::default())),
+        DialTarget::Protected(connect, Arc::new(DesktopAdmission::default()), None),
         sink,
         1,
     )
@@ -167,7 +167,11 @@ async fn protected_dial_discards_authentication_result_after_generation_close() 
         let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
         let sink = Arc::new(crate::audio::MixerHandle::new(writer));
         let (result, ()) = tokio::join!(
-            dial_peer(DialTarget::Protected(connect, admission.clone()), sink, 1),
+            dial_peer(
+                DialTarget::Protected(connect, admission.clone(), None),
+                sink,
+                1
+            ),
             async {
                 waiting.await.unwrap();
                 assert!(admission.close());
@@ -687,7 +691,7 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
         let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
         let sink = Arc::new(crate::audio::MixerHandle::new(writer));
         let dial = dial_peer(
-            DialTarget::Protected(connect, Arc::new(DesktopAdmission::default())),
+            DialTarget::Protected(connect, Arc::new(DesktopAdmission::default()), None),
             sink,
             1,
         )
@@ -771,7 +775,7 @@ async fn protected_shared_playback_requires_status_after_media_admission() {
         });
         let fixture = WriterFixture::connect().await;
         let mut peer = dial_peer(
-            DialTarget::Protected(connect, Arc::new(DesktopAdmission::default())),
+            DialTarget::Protected(connect, Arc::new(DesktopAdmission::default()), None),
             fixture.peer.sink.clone(),
             1,
         )
@@ -1596,6 +1600,7 @@ async fn owned_tx4_capture_fences_retirement_during_native_build() {
 
     let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
     let input = DirectDesktopInput {
+        core_relay: None,
         protected: None,
         shared_restart: None,
         endpoint: None,

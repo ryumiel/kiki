@@ -18,6 +18,8 @@ use uuid::Uuid;
 
 #[cfg(any(target_os = "macos", windows))]
 mod administration;
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+pub(crate) mod core_relay_write;
 #[cfg(any(target_os = "macos", windows))]
 mod frontend_observation;
 #[cfg(any(target_os = "macos", windows))]

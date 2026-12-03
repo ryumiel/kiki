@@ -176,8 +176,15 @@ pub(crate) struct Attachment {
 }
 
 fn keep_during_operation_reset(message: &Value) -> bool {
-    message["type"] == "conversation_restart"
-        || (message["type"] == "media_ready" && message["ready"] == false)
+    matches!(
+        message["type"].as_str(),
+        Some(
+            "conversation_restart"
+                | "core_relay_publish"
+                | "core_relay_withdraw"
+                | "core_relay_result"
+        )
+    ) || (message["type"] == "media_ready" && message["ready"] == false)
 }
 
 impl Attachment {
@@ -699,7 +706,14 @@ impl Attachment {
         self.outgoing.retain(|message| {
             matches!(
                 message["type"].as_str(),
-                Some("conversation_restart" | "conversation_voice_select" | "capability_result")
+                Some(
+                    "conversation_restart"
+                        | "conversation_voice_select"
+                        | "capability_result"
+                        | "core_relay_publish"
+                        | "core_relay_withdraw"
+                        | "core_relay_result"
+                )
             )
         });
         self.status(None, None);
@@ -723,6 +737,26 @@ impl Attachment {
             return false;
         }
         self.outgoing.push(result);
+        true
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn queue_core_relay(&mut self, frame: Value) -> bool {
+        if self
+            .outgoing
+            .iter()
+            .filter(|message| {
+                matches!(
+                    message["type"].as_str(),
+                    Some("core_relay_publish" | "core_relay_withdraw" | "core_relay_result")
+                )
+            })
+            .count()
+            >= 16
+        {
+            return false;
+        }
+        self.outgoing.push(frame);
         true
     }
 

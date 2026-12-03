@@ -83,6 +83,12 @@ unknown enrollment makes the command fail. See the
 [local lifecycle contract](../docs/ipc/rio-local-lifecycle.md#list-or-revoke-a-paired-installation)
 for reply and storage failure behavior.
 
+Run `kiki-rio pair-core-grant <enrollment-handle>` on the Rio host to allow
+Core relay negotiation on that installation's next protected connection. Run
+`kiki-rio pair-core-revoke <enrollment-handle>` to retire the Core relay and
+settle pending calls while keeping the pairing and voice connection. Use the
+current handle from `pair-list` after any new enrollment.
+
 Run `kiki-rio command-confirmation-default` to read the saved-command
 confirmation default from the ready protected service on this host. Append
 `true` or `false` to change the setting. The command prints the current value

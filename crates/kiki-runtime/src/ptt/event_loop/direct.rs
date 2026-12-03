@@ -14,9 +14,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use self::protected::{strip_shared_hello_features, PeerSocket, ProtectedFramed};
 use crate::application::ManagedRioConnector;
+use crate::protected_rio_transport::verified_core_relay;
 use crate::protected_rio_transport::{
     ConversationRestart, FrameStep, ProtectedRioConnectAdmission, ProtectedRioConnectError,
-    ProtectedRioConnector, ProtectedRioFrame,
+    ProtectedRioConnector, ProtectedRioFrame, VerifiedCoreRelay,
 };
 
 mod protected;
@@ -47,6 +48,7 @@ pub(crate) struct DirectDesktopInput {
     pub(crate) endpoint: Option<SocketAddr>,
     pub(crate) managed: Option<ManagedRioConnector>,
     pub(crate) protected: Option<ProtectedRioConnector>,
+    pub(crate) core_relay: Option<CoreRelaySource>,
     pub(crate) shared_restart: Option<ConversationRestart>,
     pub(crate) owned_foreground: Option<Arc<crate::supervisor::ProcessManager>>,
     pub(crate) epochs: Arc<Epochs>,
@@ -90,6 +92,7 @@ impl DirectDesktopInput {
             return Some(DialTarget::Protected(
                 connect.clone(),
                 self.admission.clone(),
+                self.core_relay.clone(),
             ));
         }
         self.owned_foreground
@@ -100,6 +103,7 @@ impl DirectDesktopInput {
 }
 
 pub(crate) type QualifiedDrain = dyn Fn(u64, u64) -> Option<u64> + Send + Sync;
+pub(crate) type CoreRelaySource = Arc<dyn Fn() -> VerifiedCoreRelay + Send + Sync>;
 
 #[cfg_attr(not(all(test, windows)), allow(dead_code))]
 pub(crate) enum DirectLifecycleCommand {
@@ -970,7 +974,13 @@ async fn run_selected(
                     }
                 }
             }
-            _ = tick.tick() => {}
+            _ = tick.tick() => {
+                if let Some(peer) = peer.as_mut().filter(|peer| !peer.closed) {
+                    if peer.refresh_core_relay(&input.admission).is_err() {
+                        peer.close();
+                    }
+                }
+            }
         }
     }
 }
@@ -1435,7 +1445,11 @@ impl VoiceMediaPreparation {
 type DialPeer = Pin<Box<dyn Future<Output = PeerDial> + Send>>;
 
 enum DialTarget {
-    Protected(ProtectedRioConnector, Arc<DesktopAdmission>),
+    Protected(
+        ProtectedRioConnector,
+        Arc<DesktopAdmission>,
+        Option<CoreRelaySource>,
+    ),
     Owned(Arc<crate::supervisor::ProcessManager>),
     Managed(ManagedRioConnector),
     Loopback(SocketAddr),
@@ -1551,7 +1565,7 @@ pub async fn protected_rio_dial_fixture(connect: ProtectedRioConnector) -> Resul
     let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
     let sink = Arc::new(crate::audio::MixerHandle::new(writer));
     let result = dial_peer(
-        DialTarget::Protected(connect, Arc::new(DesktopAdmission::default())),
+        DialTarget::Protected(connect, Arc::new(DesktopAdmission::default()), None),
         sink,
         1,
     )
@@ -1674,7 +1688,7 @@ impl Peer {
         #[cfg(test)] stage: &mut HandshakeStage,
     ) -> io::Result<Self> {
         let (socket, instance, admission) = match target {
-            DialTarget::Protected(connect, admission) => {
+            DialTarget::Protected(connect, admission, core_relay) => {
                 let authorize = || {
                     admission
                         .publish(|| ())
@@ -1696,7 +1710,11 @@ impl Peer {
                     };
                     io::Error::new(kind, error)
                 })?;
-                (PeerSocket::new_protected(stream), None, Some(admission))
+                let mut socket = PeerSocket::new_protected(stream);
+                if let (Some(socket), Some(source)) = (socket.protected(), core_relay) {
+                    socket.bind_local_core(source);
+                }
+                (socket, None, Some(admission))
             }
 
             DialTarget::Owned(manager) => {
@@ -1763,8 +1781,14 @@ impl Peer {
         let shared = socket.protected().is_some_and(|socket| socket.shared());
         let mut hello = json!({"type":"hello","request_id":1,"version":3});
         if shared {
-            hello["optional_features"] =
-                json!([device_capabilities::FEATURE, voice_handoff::FEATURE]);
+            let mut features = vec![device_capabilities::FEATURE, voice_handoff::FEATURE];
+            if socket
+                .protected()
+                .is_some_and(|socket| socket.offers_core_relay())
+            {
+                features.push(verified_core_relay::FEATURE);
+            }
+            hello["optional_features"] = json!(features);
         }
         socket.send_handshake(&hello, admission.as_deref()).await?;
         #[cfg(test)]
@@ -1774,6 +1798,7 @@ impl Peer {
         let mut reply = socket.read().await?;
         if let Some(protected) = socket.protected().filter(|socket| socket.shared()) {
             protected.negotiate_capabilities(&reply);
+            protected.confirm_core_relay(&reply)?;
             strip_shared_hello_features(&mut reply)?;
         }
         validate_server(&reply).map_err(io::Error::other)?;
@@ -2185,14 +2210,53 @@ impl Peer {
         step: SocketStep,
     ) -> io::Result<()> {
         match step {
-            SocketStep::Read(message) => self.receive_verified(&message?, |peer, message| {
-                peer.apply_message(handler, message)
-            }),
+            SocketStep::Read(message) => {
+                let message = message?;
+                if VerifiedCoreRelay::is_server_frame(&message) {
+                    return self.accept_core_relay(admission, &message);
+                }
+                self.receive_verified(&message, |peer, message| {
+                    peer.apply_message(handler, message)
+                })
+            }
             SocketStep::Write(ready) => {
                 ready?;
                 self.write_one(handler, admission)
             }
         }
+    }
+
+    fn refresh_core_relay(&mut self, admission: &DesktopAdmission) -> io::Result<()> {
+        let Some(socket) = self
+            .socket
+            .protected()
+            .filter(|socket| socket.offers_core_relay())
+        else {
+            return Ok(());
+        };
+        let frame = admission
+            .publish(|| socket.refresh_core_relay(|| self.attachment.reserve_capability_request()))
+            .ok_or(io::ErrorKind::NotConnected)??;
+        self.queue_core_relay(frame)
+    }
+
+    fn accept_core_relay(
+        &mut self,
+        admission: &DesktopAdmission,
+        message: &Value,
+    ) -> io::Result<()> {
+        let socket = self.socket.protected().ok_or(io::ErrorKind::InvalidData)?;
+        let frame = admission
+            .publish(|| socket.receive_core_relay(message))
+            .ok_or(io::ErrorKind::NotConnected)??;
+        self.queue_core_relay(frame)
+    }
+
+    fn queue_core_relay(&mut self, frame: Option<Value>) -> io::Result<()> {
+        if frame.is_some_and(|frame| !self.attachment.queue_core_relay(frame)) {
+            return Err(io::Error::other("Rio Core relay queue is full"));
+        }
+        Ok(())
     }
 
     fn apply_message(&mut self, handler: &PttHandler, message: &Value) -> io::Result<()> {
@@ -2638,6 +2702,7 @@ async fn retired_owned_tx4_discards_preroll_and_releases_rejected_capture() {
     let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
     let input = DirectDesktopInput {
         protected: None,
+        core_relay: None,
         shared_restart: None,
         endpoint: None,
         managed: None,

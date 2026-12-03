@@ -117,6 +117,7 @@ func (h *Host) enrollmentIdentity(ref EnrollmentRef, device routingDeviceID) Enr
 }
 
 func (h *Host) confirmRevocation(ref EnrollmentRef) {
+	h.retireCoreGrant(ref)
 	if signal := h.revocations[ref]; signal != nil {
 		close(signal)
 		delete(h.revocations, ref)
@@ -135,6 +136,8 @@ type installationConn struct {
 	deviceAware bool
 	revoked     atomic.Bool
 	retired     chan struct{} // Set and closed under host.mu.
+	coreGrant   *coreGrantLease
+	coreRetired chan struct{} // Set and closed under host.mu.
 }
 
 func (h *Host) track(enrollment EnrollmentRef, conn *installationConn) {
@@ -199,6 +202,7 @@ func (c *installationConn) PairingAttachmentRetired() {
 	c.host.mu.Lock()
 	defer c.host.mu.Unlock()
 	c.host.untrack(c)
+	c.finishCoreRelay()
 	close(c.retired)
 }
 

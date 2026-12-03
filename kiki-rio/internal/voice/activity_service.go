@@ -1,0 +1,285 @@
+package voice
+
+import (
+	"context"
+	"reflect"
+	"slices"
+	"strconv"
+)
+
+type sharedActivities struct {
+	selection         activitySelection
+	selectionRevision uint64
+	stateRevision     uint64
+	view              object
+	stopWatching      chan struct{}
+}
+
+type activityEnrollmentRevoked struct{ enrollment <-chan struct{} }
+
+type hostedTraining struct {
+	setup    func(context.Context, object) (streamingProvider, error)
+	openRole func(context.Context) (trainingRoleVoice, error)
+}
+
+func (s *voiceService) operationMode() string {
+	if s.operation != nil && s.operation.hostedTraining != nil {
+		return "training"
+	}
+	return s.config.mode
+}
+
+func (p *voiceAttachment) activityAccess() bool {
+	return p.attachment != nil && p.hello && slices.Contains(p.activityFeatures, activityFeature) && !pairingRevoked(p.conn)
+}
+
+func (s *voiceService) negotiateActivities(p *voiceAttachment, c command) {
+	features, _ := c.data["optional_features"].([]any)
+	if slices.Contains(features, activityFeature) {
+		p.activityFeatures = append(p.activityFeatures, activityFeature)
+	}
+	if slices.Contains(features, coreRelayFeature) {
+		s.admitCoreRelay(p)
+	}
+}
+
+func (s *voiceService) handleActivityCommand(p *voiceAttachment, c command) error {
+	if c.kind == activityRequest {
+		if !p.activityAccess() {
+			return errWire
+		}
+		return s.handleActivityRequest(p, c.data)
+	}
+	if !p.relayAccess() {
+		if p.hello && slices.Contains(p.activityFeatures, coreRelayFeature) && !pairingRevoked(p.conn) {
+			s.detachCoreRelay(p)
+			return p.replyCoreRelayUnavailable(c)
+		}
+		return errWire
+	}
+	return s.handleCoreRelay(p, c)
+}
+
+func (s *voiceService) handleActivityRequest(p *voiceAttachment, m object) error {
+	result := "stale"
+	op := m["op"]
+	if m["conversation_id"] == s.shared.id && (op == "list" || relayWireID(m["activity_revision"]) == s.activities.selectionRevision) {
+		result = "ok"
+		if op != "list" {
+			before := s.activities.selection
+			result = s.changeActivity(p, m)
+			if s.activities.selection != before {
+				s.activitySelectionChanged()
+				s.switchHostedTraining(before.kind)
+				if before.kind == activityDCS {
+					for peer := range s.peers {
+						if relay := peer.coreRelay; relay != nil && relay.binding == before.core {
+							relay.retireConversation(s.shared.id)
+						}
+					}
+				}
+				s.broadcastActivity()
+			}
+		}
+	}
+	if _, attached := s.peers[p]; !attached {
+		return errWire
+	}
+	err := p.send(object{"type": "activity_reply", "request_id": m["request_id"], "conversation_id": s.shared.id,
+		"activity_revision": strconv.FormatUint(s.activities.selectionRevision, 10), "state_revision": strconv.FormatUint(s.activities.stateRevision, 10), "result": result})
+	if err == nil && op == "list" && result == "ok" {
+		return p.send(s.activitySnapshot())
+	}
+	return err
+}
+
+func (s *voiceService) changeActivity(p *voiceAttachment, m object) string {
+	selection := &s.activities.selection
+	kind := activityDCS
+	if m["activity"] == "flight_training" {
+		kind = activityFlightTraining
+	}
+	if m["op"] == "end" {
+		if !selection.end(kind) {
+			return "not_selected"
+		}
+		return "ok"
+	}
+	if kind == activityFlightTraining {
+		if selection.kind == activityNone && s.config.mode != "training" && s.config.hostedTraining == nil {
+			return "unavailable"
+		}
+		return activityStartStatus(selection.startFlightTraining())
+	}
+	candidates := s.activityCandidates()
+	target, _ := m["target_name"].(string)
+	if ref, byRef := m["target_core_ref"].(string); byRef {
+		for i := range candidates {
+			candidates[i].name, candidates[i].host = candidates[i].binding.logicalID, ""
+		}
+		target = ref
+	}
+	return activityStartStatus(selection.startDCS(target, p.capabilityEnrollment.device, candidates))
+}
+
+func (s *voiceService) switchHostedTraining(previous activityKind) {
+	op := s.operation
+	if op == nil {
+		return
+	}
+	entering := s.activities.selection.kind == activityFlightTraining && s.operationMode() != "training"
+	leaving := previous == activityFlightTraining && s.activities.selection.kind != activityFlightTraining && s.operationMode() == "training"
+	if !entering && !leaving {
+		return
+	}
+	if p := s.current; p != nil {
+		if err := s.revoke(p, true); err != nil {
+			s.detach(p)
+		} else {
+			p.resetMedia()
+		}
+	}
+	s.end()
+	if op.provider == nil {
+		s.setupStatus(op, s.current, "not_ready", "operation_ended")
+	} else if p := s.current; p != nil && p.status("operation_ended") != nil {
+		s.detach(p)
+	}
+	s.publishSharedState()
+}
+
+func activityStartStatus(r activityStartResult) string {
+	switch r {
+	case activityStarted:
+		return "ok"
+	case activityAlreadySelected:
+		return "already_selected"
+	case activityCoreAmbiguous:
+		return "ambiguous"
+	default:
+		return "unavailable"
+	}
+}
+
+func (s *voiceService) activitySelectionChanged() {
+	a := &s.activities
+	a.selectionRevision++
+	if a.stopWatching != nil {
+		close(a.stopWatching)
+		a.stopWatching = nil
+	}
+	if enrollment := a.selection.core.enrollment; enrollment != nil {
+		stop := make(chan struct{})
+		a.stopWatching = stop
+		s.launch(func() {
+			select {
+			case <-enrollment:
+				s.post(s.ctx, activityEnrollmentRevoked{enrollment})
+			case <-stop:
+			case <-s.ctx.Done():
+			}
+		})
+	}
+}
+
+func (s *voiceService) revokeActivityEnrollment(enrollment <-chan struct{}) {
+	before := s.activities.selection
+	s.activities.selection.revokeEnrollment(enrollment)
+	if before != s.activities.selection {
+		s.activitySelectionChanged()
+		s.broadcastActivity()
+	}
+}
+
+func (s *voiceService) resetActivities() {
+	s.activities.selection = activitySelection{}
+	s.activities.selectionRevision++
+	for peer := range s.peers {
+		if relay := peer.coreRelay; relay != nil {
+			relay.retireConversation(s.shared.id)
+		}
+	}
+	if stop := s.activities.stopWatching; stop != nil {
+		close(stop)
+	}
+	s.activities = sharedActivities{}
+}
+
+func (s *voiceService) activityCandidates() []activityCoreCandidate {
+	var candidates []activityCoreCandidate
+	for p := range s.peers {
+		if relay := p.coreRelay; p.relayAccess() && relay.state.current.id != 0 {
+			candidates = append(candidates, activityCoreCandidate{binding: relay.binding, device: p.capabilityEnrollment.device,
+				name: relay.grant.name, host: relay.grant.host, ready: true, missionReady: relay.mission != nil})
+		}
+	}
+	return candidates
+}
+
+func activityAvailability(available activityCoreAvailability) string {
+	if !available.ready {
+		return "offline"
+	}
+	if available.missionReady {
+		return "ready_with_mission"
+	}
+	return "ready_no_mission"
+}
+
+func (s *voiceService) activitySnapshot() object {
+	if s.activities.view == nil {
+		s.activities.view = s.activityView()
+	}
+	view := object{"selection": s.activities.view["selection"], "cores": s.activities.view["cores"]}
+	view["type"], view["conversation_id"] = "activity_state", s.shared.id
+	view["activity_revision"] = strconv.FormatUint(s.activities.selectionRevision, 10)
+	view["state_revision"] = strconv.FormatUint(s.activities.stateRevision, 10)
+	return view
+}
+
+func (s *voiceService) activityView() object {
+	selection := s.activities.selection
+	candidates := s.activityCandidates()
+	slices.SortFunc(candidates, func(a, b activityCoreCandidate) int {
+		if a.binding.logicalID < b.binding.logicalID {
+			return -1
+		}
+		if a.binding.logicalID > b.binding.logicalID {
+			return 1
+		}
+		return 0
+	})
+	cores := make([]object, 0, len(candidates))
+	for _, candidate := range candidates {
+		cores = append(cores, object{"core_ref": candidate.binding.logicalID, "name": candidate.name,
+			"availability": activityAvailability(activityCoreAvailability{ready: true, missionReady: candidate.missionReady})})
+	}
+	var selected any
+	switch selection.kind {
+	case activityFlightTraining:
+		selected = object{"activity": "flight_training"}
+	case activityDCS:
+		selected = object{"activity": "dcs", "core_ref": selection.core.logicalID,
+			"availability": activityAvailability(selection.coreAvailability(candidates))}
+	}
+	return object{"selection": selected, "cores": cores}
+}
+
+func (s *voiceService) broadcastActivity() {
+	view := s.activityView()
+	if reflect.DeepEqual(view, s.activities.view) {
+		return
+	}
+	s.activities.view = view
+	s.activities.stateRevision++
+	frame := s.activitySnapshot()
+	var failed []*voiceAttachment
+	for p := range s.peers {
+		if p.activityAccess() && p.send(frame) != nil {
+			failed = append(failed, p)
+		}
+	}
+	for _, p := range failed {
+		s.detach(p)
+	}
+}
