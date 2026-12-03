@@ -36,9 +36,10 @@ fn legacy_code(code: &str) -> bool {
     else {
         return false;
     };
-    let mut decoded = Zeroizing::new([0; 56]);
-    URL_SAFE_NO_PAD.decode_slice(encoded, decoded.as_mut()).ok() == Some(56)
-        && decoded[..8] != [0; 8]
+    URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map(Zeroizing::new)
+        .is_ok_and(|decoded| decoded.len() == 56 && decoded[..8] != [0; 8])
 }
 
 #[derive(Deserialize)]
