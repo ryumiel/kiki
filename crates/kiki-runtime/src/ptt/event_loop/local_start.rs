@@ -23,10 +23,11 @@ impl LocalStartRecognizer {
         (radio, Self { backend, minimum })
     }
 
-    pub(super) async fn matches(&self, epoch: u64, pcm: &[i16]) -> bool {
-        recognize(self.backend.as_ref(), epoch, pcm)
-            .await
-            .is_some_and(|value| value.accepted(self.minimum))
+    pub(super) async fn assess(&self, epoch: u64, pcm: &[i16]) -> StartAssessment {
+        assess(
+            recognize(self.backend.as_ref(), epoch, pcm).await,
+            self.minimum,
+        )
     }
 }
 
@@ -78,18 +79,55 @@ impl RecognizerBackend for SharedBackend {
     }
 }
 
+pub(super) struct StartAssessment {
+    #[cfg(windows)]
+    pub(super) has_result: bool,
+    pub(super) exact: bool,
+    pub(super) score_passed: bool,
+}
+
+impl StartAssessment {
+    pub(super) fn accepted(&self) -> bool {
+        self.exact && self.score_passed
+    }
+}
+
+fn assess(value: Option<StartRecognition>, minimum: f32) -> StartAssessment {
+    StartAssessment {
+        #[cfg(windows)]
+        has_result: value.is_some(),
+        exact: value.as_ref().is_some_and(|value| value.text == PHRASE),
+        score_passed: value.is_some_and(|value| {
+            value.confidence.is_finite() && minimum.is_finite() && value.confidence >= minimum
+        }),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn start_assessment_requires_both_exact_phrase_and_finite_passing_score() {
+    let outcome = |text: &str, confidence| {
+        Some(StartRecognition {
+            text: text.to_owned(),
+            confidence,
+        })
+    };
+    assert!(assess(outcome(PHRASE, 0.5), 0.5).accepted());
+    let wrong_phrase = assess(outcome("start", 1.0), 0.5);
+    assert!(!wrong_phrase.exact && wrong_phrase.score_passed && !wrong_phrase.accepted());
+    let low_score = assess(outcome(PHRASE, 0.1), 0.5);
+    assert!(low_score.exact && !low_score.score_passed && !low_score.accepted());
+    assert!(!assess(outcome(PHRASE, f32::INFINITY), 0.5).accepted());
+    assert!(!assess(outcome(PHRASE, 0.5), f32::NAN).accepted());
+    let no_result = assess(None, 0.5);
+    assert!(!no_result.accepted());
+    #[cfg(windows)]
+    assert!(wrong_phrase.has_result && low_score.has_result && !no_result.has_result);
+}
+
 pub(super) struct StartRecognition {
     text: String,
     confidence: f32,
-}
-
-impl StartRecognition {
-    pub(super) fn accepted(&self, minimum: f32) -> bool {
-        self.text == PHRASE
-            && self.confidence.is_finite()
-            && minimum.is_finite()
-            && self.confidence >= minimum
-    }
 }
 
 pub(super) async fn recognize(
@@ -186,16 +224,13 @@ mod tests {
         }
         assert!(valid_format);
         let recognition = recognize(&backend, 1, &pcm.expect("PCM data")).await;
+        let assessment = assess(recognition, minimum);
         eprintln!(
-            "fixture={} model={} grammar={} threshold={} transcript={:?} confidence={:?} accepted={}",
-            fixture.display(),
-            model,
-            GRAMMAR,
-            minimum,
-            recognition.as_ref().map(|value| &value.text),
-            recognition.as_ref().map(|value| value.confidence),
-            recognition.as_ref().is_some_and(|value| value.accepted(minimum))
+            "offline_start exact={} score_passed={} accepted={}",
+            assessment.exact,
+            assessment.score_passed,
+            assessment.accepted()
         );
-        assert!(recognition.is_some_and(|value| value.accepted(minimum)));
+        assert!(assessment.accepted());
     }
 }

@@ -20,6 +20,9 @@ use crate::protected_rio_transport::{
 };
 use crate::runtime::rio_v3_attachment::Framed;
 
+#[cfg(windows)]
+use super::voice_trace::VoiceTrace;
+
 /// Validate the feature offer before passing the remaining hello to v3.
 pub(super) fn strip_shared_hello_features(reply: &mut Value) -> io::Result<()> {
     let Some(offer) = reply
@@ -181,6 +184,8 @@ pub(super) struct ProtectedFramed {
     pending_voice: Option<(u32, RestartRequest)>,
     voice_admission: Option<(u32, VoiceState, RestartRequest)>,
     selected_voice: Option<RestartRequest>,
+    #[cfg(windows)]
+    voice_trace: Option<VoiceTrace>,
 }
 
 impl ProtectedFramed {
@@ -201,7 +206,14 @@ impl ProtectedFramed {
             pending_voice: None,
             voice_admission: None,
             selected_voice: None,
+            #[cfg(windows)]
+            voice_trace: VoiceTrace::from_env(),
         }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn voice_trace(&mut self) -> Option<&mut VoiceTrace> {
+        self.voice_trace.as_mut()
     }
 
     pub(super) fn observe_only(&mut self) {
@@ -424,6 +436,10 @@ impl ProtectedFramed {
             false
         };
         self.observes_only = !accepted;
+        #[cfg(windows)]
+        if let Some(trace) = self.voice_trace() {
+            trace.media_ack(message, accepted);
+        }
         Some(accepted)
     }
 
@@ -507,6 +523,10 @@ impl ProtectedFramed {
                     }
                     self.voice_state = Some(next);
                     self.publish_conversation();
+                    #[cfg(windows)]
+                    if let Some(trace) = self.voice_trace() {
+                        trace.role(next);
+                    }
                 } else if self
                     .pending_voice
                     .as_ref()
@@ -527,6 +547,10 @@ impl ProtectedFramed {
                                     .and_then(|value| value.parse().ok())
                                     == Some(state.revision)
                         });
+                    #[cfg(windows)]
+                    if let Some(trace) = &mut self.voice_trace {
+                        trace.selection(confirmed);
+                    }
                     if confirmed {
                         self.selected_voice = Some(request);
                     } else {
