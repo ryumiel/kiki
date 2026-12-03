@@ -96,9 +96,10 @@ The validator supplies diagram strings and Puppeteer configuration without
 passing Mermaid's `--configFile` or custom DOMPurify settings. The inspected
 Mermaid sanitizer call sites use defaults or `FORBID_TAGS` for text and
 `ADD_TAGS`, `ADD_ATTR` and `HTML_INTEGRATION_POINTS` for final SVG output;
-link hooks adjust attributes rather than detach subtrees. ZenUML sanitizes
-parsed comment HTML with default options. These observed call sites do not
-establish the specific template/shadow-root/in-place/XHTML preconditions above.
+link hooks adjust link attributes. The inspected ZenUML comment renderer
+converts parsed comment tokens to SVG text and tspan elements. These observed
+call sites do not establish the specific template, shadow-root, in-place
+sanitization, or XHTML preconditions above.
 Diagram-supplied configuration and other bundled paths are not proven harmless
 by this inspection or ordinary corpus rendering. No exploit reproduction or
 comprehensive bundled-sanitizer audit is claimed.
