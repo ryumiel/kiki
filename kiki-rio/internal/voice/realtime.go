@@ -174,7 +174,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		if !a.dispatch.start() {
 			return nil
 		}
-		return p.writeToolReply(ctx, &realtimeToolReply{a.programReceipt, object{"result": "proposal_only"}})
+		return p.writeToolReply(ctx, &realtimeToolReply{callID: a.programReceipt, output: object{"result": "proposal_only"}})
 	}
 	m := object{"event_id": inputEventID(a.providerActionID)}
 	create := realtimeCreate{dcs: a.dcs, token: a.turn,

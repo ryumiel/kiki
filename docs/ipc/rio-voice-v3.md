@@ -343,7 +343,9 @@ binding, `source: "mission_clock"`, and a status of `current`, `stale`, or
 Core adds the DCS mission start and elapsed model time from the same admitted
 export capture, wraps at midnight, and reports whole seconds. The sample expires
 at the Lua source freshness threshold. Rio checks the returned binding before
-formatting the time as `HH:MM:SS`.
+formatting the time as `HH:MM:SS`. The successful tool output belongs to that
+turn. Rio deletes it from provider history before committing the next input,
+including when the conversation returns to General.
 
 When the verified local Core is still running and DCS observation becomes
 unavailable, Integration publishes `mission_state: {"status":"unavailable"}`

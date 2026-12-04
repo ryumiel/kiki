@@ -6,8 +6,6 @@ import (
 	"regexp"
 	"slices"
 	"time"
-
-	"github.com/coder/websocket"
 )
 
 const deviceClockCapability = "read_device_clock"
@@ -107,8 +105,9 @@ func decodeDeviceClockTerminal(raw []byte, f *providerFact) bool {
 }
 
 type realtimeToolReply struct {
-	callID string
-	output object
+	turnLocalID string
+	callID      string
+	output      object
 }
 
 func (s *voiceService) dispatchDeviceClock(g *generation, callID string) {
@@ -133,7 +132,7 @@ func (s *voiceService) dispatchDeviceClock(g *generation, callID string) {
 		s.operation.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 			dispatch:         g.createDispatch,
-			clockResult:      &realtimeToolReply{callID, response},
+			clockResult:      &realtimeToolReply{callID: callID, output: response},
 			dcs:              g.dcs,
 		}
 	}
@@ -156,12 +155,16 @@ func (p *realtimeProvider) writeToolReply(ctx context.Context, reply *realtimeTo
 	if err != nil {
 		return err
 	}
-	message := object{"type": "conversation.item.create", "item": object{
-		"type": "function_call_output", "call_id": reply.callID, "output": string(output),
-	}}
-	wire, err := json.Marshal(message)
-	if err != nil {
+	item := object{"type": "function_call_output", "call_id": reply.callID, "output": string(output)}
+	if reply.turnLocalID != "" {
+		item["id"] = reply.turnLocalID
+	}
+	if err := writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.create", "item": item}); err != nil {
 		return err
 	}
-	return p.conn.Write(ctx, websocket.MessageText, wire)
+	if reply.turnLocalID != "" {
+		p.rememberDCSHistory(reply.turnLocalID)
+		p.relayReadHistoryPending.Store(true)
+	}
+	return nil
 }

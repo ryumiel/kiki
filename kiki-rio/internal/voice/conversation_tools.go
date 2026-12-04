@@ -109,9 +109,6 @@ func (s *voiceService) readMissionClock(g *generation, call *dcsToolCall) {
 			if clock, ok := missionClockTime(output); ok {
 				result["result"], result["mission_time"] = "ok", clock
 				g.coreRelaySpeech = coreRelayReadSpeech{relay: relay, publication: g.activityPublication}
-				if provider, ok := op.provider.(*realtimeProvider); ok {
-					provider.relayReadHistoryPending.Store(true)
-				}
 			} else if output["status"] == "stale" {
 				result["status"] = "stale"
 			}
@@ -140,7 +137,10 @@ func (s *voiceService) replyRioConversationTool(g *generation, call *dcsToolCall
 	reply := providerAction{
 		providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 		dispatch:         g.createDispatch,
-		rioResult:        &realtimeToolReply{call.CallID, result},
+		rioResult:        &realtimeToolReply{callID: call.CallID, output: result},
+	}
+	if call.Name == "get_mission_time" && result["result"] == "ok" {
+		reply.rioResult.turnLocalID = dcsResultItemID(g.token)
 	}
 	// After End DCS the follow-up uses the normal General instructions.
 	if s.activities.selection.kind == activityDCS {

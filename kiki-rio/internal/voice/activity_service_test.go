@@ -256,6 +256,23 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			if result["mission_time"] != "01:01:01" || result["result"] != "ok" {
 				t.Fatal(result)
 			}
+			id, ok := item["id"].(string)
+			if !ok || id == "" {
+				t.Fatal("mission clock output has no history ID", item)
+			}
+			followup := f.wsCommand("response.create")["response"].(object)
+			f.provider(object{"type": "response.created", "response": object{"id": "clock-speech", "metadata": followup["metadata"]}})
+			f.provider(responsePCM("clock-speech", []byte{1, 2}))
+			f.provider(responsePartDone("clock-speech"))
+			f.provider(assistantTerminalText("clock-speech", "The mission time is 01:01:01."))
+			hostedPlayback(p, op)
+			p.send(object{"type": coreRelayPublish, "request_id": 22, "previous_publication_id": publication["publication_id"],
+				"core_instance_id": "local-runtime", "capabilities": capabilities, "mission_state": object{"status": "no_mission"}})
+			if reply := hostedRead(p, "core_relay_publish_reply", nil); reply["result"] != "ok" {
+				t.Fatal(reply)
+			}
+			endRelayReadActivity(t, p, initial["conversation_id"])
+			verifyVoiceAfterRetiredRelayRead(t, f, p, op, 2, id)
 		case "replaced_core_clock", "stale_mission_clock", "get_mission_time":
 			if result["mission_time"] != nil || (tool == "stale_mission_clock" && result["status"] != "stale") {
 				t.Fatal(result)
