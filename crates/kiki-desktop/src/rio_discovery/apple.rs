@@ -1,10 +1,10 @@
 use super::{
-    resolver::{Records, Route, ServiceRecords, Target},
+    resolver::{AddressRecords, Route, ServiceRecords, Target},
     RioHost, SERVICE_TYPE,
 };
 use std::{
     ffi::{c_char, c_int, c_void, CStr, CString},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    net::{Ipv4Addr, Ipv6Addr},
     ptr,
     time::{Duration, Instant},
 };
@@ -36,6 +36,7 @@ type RecordCallback = unsafe extern "C" fn(
 
 const ADD: u32 = 2;
 const SHARE_CONNECTION: u32 = 0x4000;
+const RETURN_INTERMEDIATES: u32 = 0x1000;
 const NO_SUCH_RECORD: i32 = -65554;
 const POLICY_DENIED: i32 = -65570;
 const MAX_SERVICES: usize = 32;
@@ -99,10 +100,12 @@ impl Operation {
         context: *mut c_void,
     ) -> Option<Self> {
         let mut op = self.0;
+        // SAFETY: The shared ref is live and the query name is NUL-terminated.
+        // The caller retains the matching callback context until deallocation.
         let status = unsafe {
             DNSServiceQueryRecord(
                 &mut op,
-                SHARE_CONNECTION,
+                SHARE_CONNECTION | RETURN_INTERMEDIATES,
                 interface,
                 name.as_ptr(),
                 kind,
@@ -117,6 +120,8 @@ impl Operation {
 
 impl Drop for Operation {
     fn drop(&mut self) {
+        // SAFETY: Each Operation owns one live reference, dropped once on
+        // this worker, with all child references dropped before the parent.
         unsafe { DNSServiceRefDeallocate(self.0) }
     }
 }
@@ -135,6 +140,8 @@ struct BrowseEvents {
     instances: Vec<(bool, Instance)>,
 }
 
+// SAFETY: The context is the worker's pinned-in-place BrowseEvents, live
+// until the browse ref is released. Bonjour owns result strings during the call.
 unsafe extern "C" fn on_browse(
     _: ServiceRef,
     flags: u32,
@@ -148,7 +155,7 @@ unsafe extern "C" fn on_browse(
     let events = &mut *context.cast::<BrowseEvents>();
     if error != 0 {
         events.error = error;
-    } else {
+    } else if !name.is_null() && !kind.is_null() && !domain.is_null() {
         events.instances.push((
             flags & ADD != 0,
             Instance {
@@ -163,6 +170,7 @@ unsafe extern "C" fn on_browse(
 
 struct ServiceState {
     interface: u32,
+    full_name: CString,
     records: ServiceRecords,
 }
 
@@ -197,12 +205,14 @@ fn srv_target(data: &[u8]) -> Option<Target> {
     None
 }
 
+// SAFETY: The SRV and TXT refs share a worker-owned, heap-stable context.
+// The callbacks run serially and copy the supplied Bonjour RDATA in this call.
 unsafe extern "C" fn on_record(
     _: ServiceRef,
     flags: u32,
     interface: u32,
     error: i32,
-    _: *const c_char,
+    owner: *const c_char,
     kind: u16,
     class: u16,
     len: u16,
@@ -218,7 +228,13 @@ unsafe extern "C" fn on_record(
     if interface != service.interface {
         return;
     }
-    if class != IN || (data.is_null() && len != 0) {
+    if class != IN
+        || owner.is_null()
+        || (data.is_null() && len != 0)
+        || !CStr::from_ptr(owner)
+            .to_bytes()
+            .eq_ignore_ascii_case(service.full_name.as_bytes())
+    {
         return;
     }
     let data = if len == 0 {
@@ -238,10 +254,11 @@ unsafe extern "C" fn on_record(
 struct AddressState {
     interface: u32,
     hostname: CString,
-    failed: bool,
-    records: Records<IpAddr>,
+    records: AddressRecords,
 }
 
+// SAFETY: This query owns a heap-stable context until deallocation. On
+// success Bonjour supplies a NUL-terminated owner and len live RDATA bytes.
 unsafe extern "C" fn on_address(
     _: ServiceRef,
     flags: u32,
@@ -257,8 +274,7 @@ unsafe extern "C" fn on_address(
 ) {
     let addresses = &mut *context.cast::<AddressState>();
     if error != 0 {
-        addresses.records = Records::default();
-        addresses.failed = error != NO_SUCH_RECORD;
+        addresses.records.reset(error == NO_SUCH_RECORD);
         return;
     }
     if interface != addresses.interface {
@@ -301,8 +317,7 @@ impl AddressLookup {
         let mut state = Box::new(AddressState {
             interface,
             hostname,
-            failed: false,
-            records: Records::default(),
+            records: AddressRecords::default(),
         });
         let context = ptr::from_mut(state.as_mut()).cast();
         let operation = connection.query(interface, &state.hostname, kind, on_address, context)?;
@@ -333,6 +348,7 @@ impl AddressQuery {
 fn interface_name(index: u32) -> Option<[c_char; 16]> {
     // IF_NAMESIZE on Darwin.
     let mut name = [0; 16];
+    // SAFETY: Darwin's if_indextoname writes at most IF_NAMESIZE bytes.
     let found = unsafe { if_indextoname(index, name.as_mut_ptr()) };
     (!found.is_null()).then_some(name)
 }
@@ -352,6 +368,8 @@ impl Service {
         let interface_name = interface_name(instance.interface)?;
         // kDNSServiceMaxDomainName includes the trailing NUL.
         let mut full_name = [0; 1009];
+        // SAFETY: All inputs are live C strings and the output buffer has
+        // kDNSServiceMaxDomainName bytes as required by Bonjour.
         let status = unsafe {
             DNSServiceConstructFullName(
                 full_name.as_mut_ptr(),
@@ -363,14 +381,29 @@ impl Service {
         if status != 0 {
             return None;
         }
+        // SAFETY: The successful construction initialized a NUL-terminated name
+        // within the output buffer.
+        let full_name = unsafe { CStr::from_ptr(full_name.as_ptr()) }.to_owned();
         let mut state = Box::new(ServiceState {
             interface: instance.interface,
+            full_name,
             records: ServiceRecords::default(),
         });
         let context = ptr::from_mut(state.as_mut()).cast();
-        let full_name = unsafe { CStr::from_ptr(full_name.as_ptr()) };
-        let srv = connection.query(instance.interface, full_name, SRV, on_record, context)?;
-        let txt = connection.query(instance.interface, full_name, TXT, on_record, context)?;
+        let srv = connection.query(
+            instance.interface,
+            &state.full_name,
+            SRV,
+            on_record,
+            context,
+        )?;
+        let txt = connection.query(
+            instance.interface,
+            &state.full_name,
+            TXT,
+            on_record,
+            context,
+        )?;
         Some(Self {
             _srv: srv,
             _txt: txt,
@@ -403,6 +436,7 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
     // The DNS-SD connection and its callback contexts are used only on this
     // worker, and all children are dropped before their parent connection.
     let mut connection = ptr::null_mut();
+    // SAFETY: Bonjour initializes this writable reference slot on success.
     let status = unsafe { DNSServiceCreateConnection(&mut connection) };
     if status != 0 {
         return Err(discovery_error(status));
@@ -412,6 +446,8 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
     let kind = CString::new(SERVICE_TYPE).unwrap();
     let domain = c"local.";
     let mut browse = connection.0;
+    // SAFETY: The shared ref and input strings are live. The events context
+    // stays in place until after the browse reference has been released.
     let status = unsafe {
         DNSServiceBrowse(
             &mut browse,
@@ -429,6 +465,7 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
     let _browse = Operation(browse);
     let mut services: Vec<Service> = Vec::new();
     let mut fd = PollFd {
+        // SAFETY: The operation owns an initialized connection reference.
         fd: unsafe { DNSServiceRefSockFD(connection.0) },
         events: 1,
         revents: 0,
@@ -438,6 +475,7 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
     }
     let deadline = Instant::now() + Duration::from_secs(3);
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        // SAFETY: The pointer describes exactly one initialized pollfd.
         let ready = unsafe { poll(&mut fd, 1, remaining.as_millis().max(1) as i32) };
         if ready < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
             continue;
@@ -448,6 +486,8 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
         if ready == 0 {
             break;
         }
+        // SAFETY: The connection and its registered contexts are live. Only
+        // this worker dispatches callbacks, after poll reported readable data.
         let status = unsafe { DNSServiceProcessResult(connection.0) };
         if status != 0 || events.error != 0 {
             return Err(discovery_error(if events.error != 0 {
@@ -475,22 +515,12 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
         .into_iter()
         .filter_map(|service| {
             let addresses = service.addresses.as_ref()?;
-            if addresses.a.state.failed
-                || addresses.aaaa.state.failed
-                || interface_name(service.instance.interface)? != service.interface_name
-            {
+            if interface_name(service.instance.interface)? != service.interface_name {
                 return None;
             }
-            let ips = addresses
-                .a
-                .state
-                .records
-                .live(now)
-                .chain(addresses.aaaa.state.records.live(now))
-                .copied();
             let address = service.state.records.endpoint(
                 &addresses.route,
-                ips,
+                [&addresses.a.state.records, &addresses.aaaa.state.records],
                 service.instance.interface,
                 now,
             )?;

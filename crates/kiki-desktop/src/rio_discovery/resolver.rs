@@ -101,7 +101,7 @@ impl<T: Eq> Records<T> {
         }
     }
 
-    pub(super) fn live(&self, now: Instant) -> impl Iterator<Item = &T> {
+    fn live(&self, now: Instant) -> impl Iterator<Item = &T> {
         self.0
             .iter()
             .filter_map(move |(value, expiry)| (now < *expiry).then_some(value))
@@ -111,6 +111,30 @@ impl<T: Eq> Records<T> {
         let mut values = self.live(now);
         let value = values.next()?;
         values.next().is_none().then_some(value)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct AddressRecords {
+    records: Records<IpAddr>,
+    no_records: bool,
+}
+
+impl AddressRecords {
+    pub(super) fn update(&mut self, ip: IpAddr, ttl: u32, now: Instant) {
+        self.no_records = false;
+        self.records.update(ip, ttl, now);
+    }
+
+    pub(super) fn reset(&mut self, no_records: bool) {
+        *self = Self {
+            no_records,
+            ..Self::default()
+        };
+    }
+
+    fn observed(&self, now: Instant) -> bool {
+        self.no_records || self.records.live(now).next().is_some()
     }
 }
 
@@ -137,7 +161,7 @@ impl ServiceRecords {
     pub(super) fn endpoint(
         &self,
         route: &Route,
-        addresses: impl IntoIterator<Item = IpAddr>,
+        addresses: [&AddressRecords; 2],
         interface: u32,
         now: Instant,
     ) -> Option<SocketAddr> {
@@ -147,13 +171,21 @@ impl ServiceRecords {
             return None;
         }
         let hint = AddressHint::from_txt(&route.properties);
+        if hint == AddressHint::Absent && addresses.iter().any(|family| !family.observed(now)) {
+            return None;
+        }
         let port = route.target.port;
-        hint.select(addresses.into_iter().map(|ip| match ip {
-            IpAddr::V6(ip) if ip.is_unicast_link_local() => {
-                SocketAddr::V6(SocketAddrV6::new(ip, port, 0, interface))
-            }
-            ip => SocketAddr::new(ip, port),
-        }))
+        hint.select(
+            addresses
+                .into_iter()
+                .flat_map(|family| family.records.live(now))
+                .map(|&ip| match ip {
+                    IpAddr::V6(ip) if ip.is_unicast_link_local() => {
+                        SocketAddr::V6(SocketAddrV6::new(ip, port, 0, interface))
+                    }
+                    ip => SocketAddr::new(ip, port),
+                }),
+        )
     }
 }
 
@@ -239,28 +271,30 @@ mod tests {
         let old: IpAddr = "192.168.1.7".parse().unwrap();
         let selected: IpAddr = "192.168.1.8".parse().unwrap();
         let other_family: IpAddr = "fe80::8".parse().unwrap();
-        let mut addresses = Records::default();
-        addresses.update(old, 1, now);
-        addresses.update(selected, 15, now);
-        addresses.update(other_family, 15, now);
+        let mut ipv4 = AddressRecords::default();
+        let mut ipv6 = AddressRecords::default();
+        ipv4.update(old, 1, now);
+        ipv4.update(selected, 15, now);
         let mut records = ServiceRecords::default();
         let initial = Target::new("rio.local.", 7202);
         let legacy = txt(&["version=1"]);
         records.targets.update(initial.clone(), 15, now);
         records.properties.update(legacy.clone(), 15, now);
         let old_route = records.route(now).unwrap();
+        assert_eq!(records.endpoint(&old_route, [&ipv4, &ipv6], 11, now), None);
         assert_eq!(
-            records.endpoint(&old_route, addresses.live(now).copied(), 11, now),
+            records.endpoint(&old_route, [&ipv4, &ipv6], 11, one_second_later),
             None
         );
-        addresses.update(other_family, 0, now);
+        ipv6.update(other_family, 15, now);
         assert_eq!(
-            records.endpoint(
-                &old_route,
-                addresses.live(one_second_later).copied(),
-                11,
-                one_second_later
-            ),
+            records.endpoint(&old_route, [&ipv4, &ipv6], 11, one_second_later),
+            None
+        );
+        ipv6.reset(true);
+        assert_eq!(records.endpoint(&old_route, [&ipv4, &ipv6], 11, now), None);
+        assert_eq!(
+            records.endpoint(&old_route, [&ipv4, &ipv6], 11, one_second_later),
             Some("192.168.1.8:7202".parse().unwrap()),
         );
 
@@ -268,13 +302,10 @@ mod tests {
         records.properties.update(replacement_hint, 15, now);
         assert!(records.route(now).is_none());
         records.properties.update(legacy, 0, now);
-        assert_eq!(
-            records.endpoint(&old_route, addresses.live(now).copied(), 11, now),
-            None
-        );
+        assert_eq!(records.endpoint(&old_route, [&ipv4, &ipv6], 11, now), None);
         let new_route = records.route(now).unwrap();
         assert_eq!(
-            records.endpoint(&new_route, addresses.live(now).copied(), 11, now),
+            records.endpoint(&new_route, [&ipv4, &ipv6], 11, now),
             Some("192.168.1.8:7202".parse().unwrap()),
         );
 
@@ -283,19 +314,17 @@ mod tests {
             .update(Target::new("other.local.", 47751), 15, now);
         assert!(records.route(now).is_none());
         records.targets.update(initial, 0, now);
-        assert_eq!(
-            records.endpoint(&new_route, addresses.live(now).copied(), 11, now),
-            None
-        );
+        assert_eq!(records.endpoint(&new_route, [&ipv4, &ipv6], 11, now), None);
         let route = records.route(now).unwrap();
-        let mut refreshed = Records::default();
+        let mut refreshed = AddressRecords::default();
+        let pending = AddressRecords::default();
         assert_eq!(
-            records.endpoint(&route, refreshed.live(now).copied(), 11, now),
+            records.endpoint(&route, [&refreshed, &pending], 11, now),
             None
         );
         refreshed.update(selected, 15, now);
         assert_eq!(
-            records.endpoint(&route, refreshed.live(now).copied(), 11, now),
+            records.endpoint(&route, [&refreshed, &pending], 11, now),
             Some("192.168.1.8:47751".parse().unwrap()),
         );
     }

@@ -1,10 +1,11 @@
 use super::{
-    resolver::{Records, Route, ServiceRecords, Target},
+    resolver::{AddressRecords, Records, Route, ServiceRecords, Target},
     RioHost, SERVICE_TYPE,
 };
 use std::{
     collections::HashMap,
     ffi::c_void,
+    mem::{offset_of, size_of},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     ptr,
     sync::{
@@ -14,15 +15,16 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    core::{GUID, PCWSTR},
+    core::{GUID, PCWSTR, PWSTR},
     Win32::Foundation::DNS_INFO_NO_RECORDS,
     Win32::NetworkManagement::{
         Dns::{
             DnsCharSetUnicode, DnsFree, DnsFreeRecordList, DnsRecordCopyEx, DnsServiceBrowse,
             DnsServiceBrowseCancel, DnsStartMulticastQuery, DnsStopMulticastQuery,
             DNS_QUERY_REQUEST_VERSION1, DNS_QUERY_RESULT, DNS_RECORDW, DNS_SERVICE_BROWSE_REQUEST,
-            DNS_SERVICE_BROWSE_REQUEST_0, DNS_SERVICE_CANCEL, DNS_TYPE_A, DNS_TYPE_AAAA,
-            DNS_TYPE_PTR, DNS_TYPE_SRV, DNS_TYPE_TEXT, MDNS_QUERY_HANDLE, MDNS_QUERY_REQUEST,
+            DNS_SERVICE_BROWSE_REQUEST_0, DNS_SERVICE_CANCEL, DNS_TXT_DATAW, DNS_TYPE_A,
+            DNS_TYPE_AAAA, DNS_TYPE_PTR, DNS_TYPE_SRV, DNS_TYPE_TEXT, MDNS_QUERY_HANDLE,
+            MDNS_QUERY_REQUEST,
         },
         IpHelper::{
             FreeMibTable, GetIfTable2, IF_TYPE_SOFTWARE_LOOPBACK, MIB_IF_ROW2, MIB_IF_TABLE2,
@@ -72,6 +74,7 @@ impl Drop for Request {
     fn drop(&mut self) {
         CALLBACKS.lock().unwrap().remove(&self.token);
         if self.pending {
+            // SAFETY: This handle was initialized by a pending DnsServiceBrowse.
             unsafe {
                 DnsServiceBrowseCancel(&self.cancel);
             }
@@ -85,6 +88,8 @@ fn publish(token: usize, event: Event) {
     }
 }
 
+// SAFETY: DNSAPI owns each returned PTR list until the callback frees it.
+// Read only the common header and the union member selected by wType.
 unsafe extern "system" fn on_browse(
     status: u32,
     context: *const c_void,
@@ -92,16 +97,16 @@ unsafe extern "system" fn on_browse(
 ) {
     if status == 0 {
         let mut next = records;
-        while let Some(record) = next.as_ref() {
-            if record.wType == DNS_TYPE_PTR.0 {
-                let target = record.Data.PTR.pNameHost;
+        while !next.is_null() {
+            if (*next).wType == DNS_TYPE_PTR.0 {
+                let target = (*next).Data.PTR.pNameHost;
                 if !target.is_null() {
                     if let Ok(name) = target.to_string() {
-                        publish(context as usize, Event::Browse(name, record.dwTtl));
+                        publish(context as usize, Event::Browse(name, (*next).dwTtl));
                     }
                 }
             }
-            next = record.pNext;
+            next = (*next).pNext;
         }
     } else {
         publish(context as usize, Event::BrowseFailed);
@@ -133,6 +138,8 @@ impl RecordQuery {
         });
         let mut handle = Box::new(MDNS_QUERY_HANDLE::default());
         CALLBACKS.lock().unwrap().insert(token, sender.clone());
+        // SAFETY: Request, UTF-16 name, and output handle stay at fixed
+        // addresses until the matching stop; the context is an opaque cookie.
         if unsafe { DnsStartMulticastQuery(&*request, &mut *handle) } != 0 {
             CALLBACKS.lock().unwrap().remove(&token);
             return None;
@@ -149,6 +156,8 @@ impl RecordQuery {
 impl Drop for RecordQuery {
     fn drop(&mut self) {
         CALLBACKS.lock().unwrap().remove(&self.token);
+        // SAFETY: Pass the same live handle storage used for the successful
+        // start. Removing the cookie first makes late callbacks inert.
         unsafe { DnsStopMulticastQuery(&mut *self.handle) };
     }
 }
@@ -165,16 +174,23 @@ enum RecordData {
     Address(IpAddr),
 }
 
-unsafe fn txt(record: &DNS_RECORDW) -> Option<Vec<u8>> {
-    let data = &record.Data.TXT;
-    let count = usize::try_from(data.dwStringCount).ok()?;
-    if count > 512 {
+// SAFETY: The caller holds the original, live DNSAPI TXT record.
+// windnsdef.h defines the record extent from Data + wDataLength and the
+// TXT pointer tail from the offset of pStringArray plus a pointer per string.
+unsafe fn txt(record: *const DNS_RECORDW) -> Option<Vec<u8>> {
+    let data = ptr::addr_of!((*record).Data).cast::<u8>();
+    let data_len = usize::from((*record).wDataLength);
+    let entries_offset = offset_of!(DNS_TXT_DATAW, pStringArray);
+    if data_len < entries_offset {
         return None;
     }
-    let entries = std::slice::from_raw_parts(ptr::addr_of!(data.pStringArray).cast(), count);
+    let count = data.cast::<u32>().read() as usize;
+    if count > (data_len - entries_offset) / size_of::<PWSTR>() {
+        return None;
+    }
+    let entries = std::slice::from_raw_parts(data.add(entries_offset).cast::<PWSTR>(), count);
     let mut text = Vec::new();
     for entry in entries {
-        let entry: &windows::core::PWSTR = entry;
         if entry.is_null() {
             return None;
         }
@@ -185,14 +201,17 @@ unsafe fn txt(record: &DNS_RECORDW) -> Option<Vec<u8>> {
     Some(text)
 }
 
-unsafe fn read_record(record: &DNS_RECORDW) -> Option<Record> {
-    if record.pName.is_null() {
+// SAFETY: DNSAPI returned this live Unicode record. Its header and the
+// type-selected data are readable. Avoid forming a reference to the whole
+// variable-sized record, and copy names and data before the caller frees it.
+unsafe fn read_record(record: *const DNS_RECORDW) -> Option<Record> {
+    if (*record).pName.is_null() {
         return None;
     }
-    let owner = record.pName.to_string().ok()?;
-    let data = match record.wType {
+    let owner = (*record).pName.to_string().ok()?;
+    let data = match (*record).wType {
         kind if kind == DNS_TYPE_SRV.0 => {
-            let srv = record.Data.SRV;
+            let srv = (*record).Data.SRV;
             let target = (!srv.pNameTarget.is_null())
                 .then(|| srv.pNameTarget.to_string().ok())
                 .flatten()
@@ -203,20 +222,22 @@ unsafe fn read_record(record: &DNS_RECORDW) -> Option<Record> {
             RecordData::Text(txt(record).unwrap_or_else(|| vec![255]))
         }
         kind if kind == DNS_TYPE_A.0 => {
-            RecordData::Address(Ipv4Addr::from(record.Data.A.IpAddress.to_ne_bytes()).into())
+            RecordData::Address(Ipv4Addr::from((*record).Data.A.IpAddress.to_ne_bytes()).into())
         }
         kind if kind == DNS_TYPE_AAAA.0 => {
-            RecordData::Address(Ipv6Addr::from(record.Data.AAAA.Ip6Address.IP6Byte).into())
+            RecordData::Address(Ipv6Addr::from((*record).Data.AAAA.Ip6Address.IP6Byte).into())
         }
         _ => return None,
     };
     Some(Record {
         owner,
-        ttl: record.dwTtl,
+        ttl: (*record).dwTtl,
         data,
     })
 }
 
+// SAFETY: DNSAPI provides a live result header and a caller-owned record list.
+// Each DnsRecordCopyEx result is separately owned and released after decoding.
 unsafe extern "system" fn on_records(
     context: *const c_void,
     _: *mut MDNS_QUERY_HANDLE,
@@ -228,15 +249,15 @@ unsafe extern "system" fn on_records(
     let mut records = Vec::new();
     if result.QueryStatus == 0 {
         let mut next = result.pQueryRecords;
-        while let Some(record) = next.as_ref() {
+        while !next.is_null() {
             // The callback exposes an encoding-neutral record list. Use
             // DNSAPI to convert strings according to each record's flags.
             let copy = DnsRecordCopyEx(next, DnsCharSetUnicode, DnsCharSetUnicode);
-            if let Some(wide) = copy.cast::<DNS_RECORDW>().as_ref() {
-                records.extend(read_record(wide));
+            if !copy.is_null() {
+                records.extend(read_record(copy.cast()));
                 DnsFree(Some(copy.cast()), DnsFreeRecordList);
             }
-            next = record.pNext;
+            next = (*next).pNext;
         }
     }
     if !result.pQueryRecords.is_null() {
@@ -254,9 +275,12 @@ unsafe extern "system" fn on_records(
 
 fn interfaces() -> Result<HashMap<u32, GUID>, String> {
     let mut table: *mut MIB_IF_TABLE2 = ptr::null_mut();
+    // SAFETY: GetIfTable2 initializes the output pointer on success.
     if unsafe { GetIfTable2(&mut table) }.0 != 0 || table.is_null() {
         return Err(UNAVAILABLE.into());
     }
+    // SAFETY: The API owns a table with NumEntries initialized rows, which
+    // are read before freeing the table once with its corresponding API.
     let result = unsafe {
         let rows = std::slice::from_raw_parts(
             ptr::addr_of!((*table).Table).cast::<MIB_IF_ROW2>(),
@@ -281,16 +305,14 @@ struct AddressQuery {
 
 struct AddressLookup {
     query: RecordQuery,
-    records: Records<IpAddr>,
-    failed: bool,
+    records: AddressRecords,
 }
 
 impl AddressLookup {
     fn start(sender: &CallbackSender, interface: u32, name: &str, kind: u16) -> Option<Self> {
         Some(Self {
             query: RecordQuery::start(sender, interface, name, kind)?,
-            records: Records::default(),
-            failed: false,
+            records: AddressRecords::default(),
         })
     }
 }
@@ -332,7 +354,6 @@ impl Service {
                             && name.eq_ignore_ascii_case(&addresses.route.target.name)
                         {
                             query.records.update(*ip, record.ttl, now);
-                            query.failed = false;
                         }
                     }
                 }
@@ -349,8 +370,7 @@ impl Service {
         } else if let Some(addresses) = &mut self.addresses {
             for lookup in [&mut addresses.a, &mut addresses.aaaa] {
                 if token == lookup.query.token {
-                    lookup.records = Records::default();
-                    lookup.failed = status != DNS_INFO_NO_RECORDS;
+                    lookup.records.reset(status == DNS_INFO_NO_RECORDS);
                 }
             }
         }
@@ -373,16 +393,12 @@ impl Service {
 
     fn address(&self, interface: u32, now: Instant) -> Option<SocketAddr> {
         let addresses = self.addresses.as_ref()?;
-        if addresses.a.failed || addresses.aaaa.failed {
-            return None;
-        }
-        let ips = addresses
-            .a
-            .records
-            .live(now)
-            .chain(addresses.aaaa.records.live(now))
-            .copied();
-        self.records.endpoint(&addresses.route, ips, interface, now)
+        self.records.endpoint(
+            &addresses.route,
+            [&addresses.a.records, &addresses.aaaa.records],
+            interface,
+            now,
+        )
     }
 }
 
@@ -403,6 +419,8 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
             },
             pQueryContext: browse.token as *mut c_void,
         };
+        // SAFETY: The name stays alive for all requests, and DNSAPI initializes
+        // the cancellation handle for this request before returning pending.
         browse.pending =
             unsafe { DnsServiceBrowse(&params, &mut browse.cancel) } == REQUEST_PENDING;
         if browse.pending {
@@ -493,4 +511,39 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
             })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::NetworkManagement::Dns::DNS_RECORDW_0;
+
+    #[test]
+    fn txt_reads_the_declared_pointer_tail() {
+        let offset = offset_of!(DNS_TXT_DATAW, pStringArray);
+        let data_len = offset + 2 * size_of::<PWSTR>();
+        assert!(data_len <= size_of::<DNS_RECORDW_0>());
+        let mut first: Vec<_> = "version=1".encode_utf16().chain([0]).collect();
+        let mut second: Vec<_> = "addr=192.168.1.7".encode_utf16().chain([0]).collect();
+        let mut record = DNS_RECORDW {
+            wDataLength: data_len as u16,
+            ..Default::default()
+        };
+        let raw = ptr::from_mut(&mut record);
+        // SAFETY: The checked union extent and its alignment cover the
+        // declared TXT tail. Both UTF-16 strings live through both decodes.
+        unsafe {
+            let data = ptr::addr_of_mut!((*raw).Data).cast::<u8>();
+            data.cast::<u32>().write(2);
+            let entries = data.add(offset).cast::<PWSTR>();
+            entries.write(PWSTR(first.as_mut_ptr()));
+            entries.add(1).write(PWSTR(second.as_mut_ptr()));
+            assert_eq!(
+                txt(raw).as_deref(),
+                Some(b"\x09version=1\x10addr=192.168.1.7".as_slice()),
+            );
+            (*raw).wDataLength = (data_len - size_of::<PWSTR>()) as u16;
+            assert!(txt(raw).is_none());
+        }
+    }
 }
