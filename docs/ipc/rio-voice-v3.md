@@ -336,6 +336,17 @@ its requests. Rio holds no alternate Core route or credential on behalf of
 this registration. Result acceptance matches the conversation, provider,
 publication and call, and applies only to its pending invocation.
 
+Rio's `get_mission_time` reads the selected publication's read-only
+`query_mission_time` capability with empty arguments. Core returns the mission
+binding, `source: "mission_clock"`, and a status of `current`, `stale`, or
+`unavailable`. Only a current result includes `seconds_since_midnight`.
+Core adds the DCS mission start and elapsed model time from the same admitted
+export capture, wraps at midnight, and reports whole seconds. The sample expires
+at the Lua source freshness threshold. Rio checks the returned binding before
+formatting the time as `HH:MM:SS`. The successful tool output belongs to that
+turn. Rio deletes it from provider history before committing the next input,
+including when the conversation returns to General.
+
 When the verified local Core is still running and DCS observation becomes
 unavailable, Integration publishes `mission_state: {"status":"unavailable"}`
 with the same instance and its current `previous_publication_id`. Integration

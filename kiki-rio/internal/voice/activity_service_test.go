@@ -19,6 +19,9 @@ import (
 func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testing.T) {
 	t.Run("Core checklist", func(t *testing.T) { testSelectedActivityTool(t, "execute_checklist") })
 	t.Run("capture clock", func(t *testing.T) { testSelectedActivityTool(t, deviceClockCapability) })
+	t.Run("clock from replaced Core", func(t *testing.T) { testSelectedActivityTool(t, "replaced_core_clock") })
+	t.Run("stale mission clock", func(t *testing.T) { testSelectedActivityTool(t, "stale_mission_clock") })
+	t.Run("current mission clock", func(t *testing.T) { testSelectedActivityTool(t, "current_mission_clock") })
 	t.Run("mission clock unavailable", func(t *testing.T) { testSelectedActivityTool(t, "get_mission_time") })
 	t.Run("Kiki status", func(t *testing.T) { testSelectedActivityTool(t, "get_kiki_status") })
 	t.Run("saved program stays on its registering peer", func(t *testing.T) { testSelectedActivityTool(t, savedProgramToolName) })
@@ -37,6 +40,7 @@ func TestCoreRelayConfirmedWriteSurvivesObservationLoss(t *testing.T) {
 }
 
 func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...string) {
+	clockRead := tool == "current_mission_clock" || tool == "replaced_core_clock" || tool == "stale_mission_clock"
 	stage := ""
 	if len(readRetirement) != 0 {
 		stage = readRetirement[0]
@@ -118,8 +122,11 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	if stage != "" && tool == "query_flight_state" {
 		capabilities = append(capabilities, object{"id": "query_flight_state", "readOnly": true, "tool": dcsReadTools[0]})
 	}
-	p.send(object{"type": coreRelayPublish, "request_id": 2, "core_instance_id": "local-runtime", "capabilities": capabilities, "mission_state": object{"status": "current", "binding": object{
-		"core_instance_id": "local-runtime", "mission_id": "local-mission", "generation": 1, "player_revision": 1}}})
+	binding := object{"core_instance_id": "local-runtime", "mission_id": "local-mission", "generation": 1, "player_revision": 1}
+	if clockRead {
+		capabilities = append(capabilities, object{"id": "query_mission_time", "readOnly": true, "tool": dcsTool("query_mission_time", "Read the current simulator clock.", object{})})
+	}
+	p.send(object{"type": coreRelayPublish, "request_id": 2, "core_instance_id": binding["core_instance_id"], "capabilities": capabilities, "mission_state": object{"status": "current", "binding": binding}})
 	publication := p.read("core_relay_publish_reply")
 	if publication["result"] != "ok" {
 		t.Fatal(publication)
@@ -207,14 +214,33 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		return
 	}
 	if tool != "execute_checklist" && tool != "end_while_writing" {
+		name := tool
+		if clockRead {
+			name = "get_mission_time"
+		}
 		args := "{}"
 		if tool == "end_rio_activity" {
 			args = `{"activity":"dcs"}`
 		}
 		f.provider(object{"type": "response.done", "response": object{"id": "checklist-response", "status": "completed", "output": []object{
 			{"type": "function_call", "status": "completed", "id": "builtin-item", "call_id": "builtin-call",
-				"name": tool, "arguments": args},
+				"name": name, "arguments": args},
 		}}})
+		if clockRead {
+			call := p.read("core_relay_invoke")
+			if call["capability_id"] != "query_mission_time" || call["read_only"] != true || call["publication_id"] != publication["publication_id"] {
+				t.Fatal(call)
+			}
+			output := object{"status": "current", "source": "mission_clock", "binding": binding, "seconds_since_midnight": 3661}
+			switch tool {
+			case "replaced_core_clock":
+				binding["core_instance_id"] = "retired-core"
+			case "stale_mission_clock":
+				output["status"] = "stale"
+				delete(output, "seconds_since_midnight")
+			}
+			p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": output})
+		}
 		if tool == "end_rio_activity" {
 			if state := p.read("activity_state"); state["selection"] != nil || state["activity_revision"] != "2" {
 				t.Fatal(state)
@@ -226,7 +252,31 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			t.Fatal(item)
 		}
 		switch tool {
-		case "get_mission_time":
+		case "current_mission_clock":
+			if result["mission_time"] != "01:01:01" || result["result"] != "ok" {
+				t.Fatal(result)
+			}
+			id, ok := item["id"].(string)
+			if !ok || id == "" {
+				t.Fatal("mission clock output has no history ID", item)
+			}
+			followup := f.wsCommand("response.create")["response"].(object)
+			f.provider(object{"type": "response.created", "response": object{"id": "clock-speech", "metadata": followup["metadata"]}})
+			f.provider(responsePCM("clock-speech", []byte{1, 2}))
+			f.provider(responsePartDone("clock-speech"))
+			f.provider(assistantTerminalText("clock-speech", "The mission time is 01:01:01."))
+			hostedPlayback(p, op)
+			p.send(object{"type": coreRelayPublish, "request_id": 22, "previous_publication_id": publication["publication_id"],
+				"core_instance_id": "local-runtime", "capabilities": capabilities, "mission_state": object{"status": "no_mission"}})
+			if reply := hostedRead(p, "core_relay_publish_reply", nil); reply["result"] != "ok" {
+				t.Fatal(reply)
+			}
+			endRelayReadActivity(t, p, initial["conversation_id"])
+			verifyVoiceAfterRetiredRelayRead(t, f, p, op, 2, id)
+		case "replaced_core_clock", "stale_mission_clock", "get_mission_time":
+			if result["mission_time"] != nil || (tool == "stale_mission_clock" && result["status"] != "stale") {
+				t.Fatal(result)
+			}
 			if result["result"] != "unavailable" || result["source"] != "mission_clock" || result["local_time"] != nil {
 				t.Fatal(result)
 			}

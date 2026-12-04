@@ -104,14 +104,18 @@ pub(super) fn apply_producer_event(
                 && envelope.epoch == model.context.lifecycle.producer_epoch;
             match payload {
                 CapturePayload::Telemetry(telemetry)
+                    if current_mission
+                        && envelope.player_epoch.as_deref() == model.context.player_epoch() =>
+                {
+                    model.observe_mission_clock(telemetry.mission_start_s, telemetry.model_time_s);
                     if model.context.accepts_capture(
                         envelope.epoch.as_deref(),
                         envelope.player_epoch.as_deref(),
-                    ) =>
-                {
-                    model.update_from_associated_lua(&kiki_dcs::dcs_lua::lua_payload_to_snapshot(
-                        &telemetry,
-                    ));
+                    ) {
+                        model.update_from_associated_lua(
+                            &kiki_dcs::dcs_lua::lua_payload_to_snapshot(&telemetry),
+                        );
+                    }
                     published = true;
                 }
                 CapturePayload::State(state)
@@ -257,7 +261,9 @@ mod tests {
             "sequence":1,"player_epoch":"pilot","frame_id":null,"kind":"lifecycle",
             "registration_id":"export-registration","payload":{"phase":"ended","lifecycle_sequence":2}
         })).unwrap();
+        model.observe_mission_clock(Some(0.0), Some(42.0));
         observe(&mut model, ProducerEvent::Lifecycle(end));
+        assert_eq!(model.mission_clock_seconds(), Err("unavailable"));
         observe(&mut model, ProducerEvent::Lost);
         assert_eq!(model.context.lifecycle.status, LifecycleStatus::Ended);
         assert!(model.context.observation_is_current());
@@ -267,7 +273,9 @@ mod tests {
             &mut model,
             ProducerEvent::Connected(welcome(&handshake, "E2", "pilot")),
         );
+        model.observe_mission_clock(Some(0.0), Some(84.0));
         observe(&mut model, ProducerEvent::Lost);
+        assert_eq!(model.mission_clock_seconds(), Err("unavailable"));
         assert_eq!(model.context.lifecycle.status, LifecycleStatus::Unknown);
         assert_eq!(model.context.lifecycle.reason, LifecycleReason::SourceLost);
     }
@@ -630,7 +638,7 @@ mod tests {
         let envelope: ProducerEnvelope = serde_json::from_value(json!({
             "protocol":1,"producer_id":"kiki_export","epoch":"E1","stream_id":"E1:export",
             "sequence":1,"player_epoch":"pilot","frame_id":"frame-1","kind":"state",
-            "registration_id":"export-registration","payload":{"indicated_airspeed_kt":250.0,
+            "registration_id":"export-registration","payload":{"indicated_airspeed_kt":250.0,"mission_start_s":86390.5,"model_time_s":11.7,
                 "ownship_position":{"latitude_deg":36.2,"longitude_deg":-115.0,"altitude_m":null},
                 "magnetic_yaw_rad":-std::f64::consts::FRAC_PI_2}
         }))
@@ -638,6 +646,7 @@ mod tests {
         let capture = source.accept(envelope.clone()).unwrap().unwrap();
         let delayed = capture.clone();
         assert!(apply_producer_event(&mut model, capture).0);
+        assert_eq!(model.mission_clock_seconds(), Ok(2));
         assert_eq!(model.snapshot_v2.lua.ias_kts, Some(250.0));
         assert_eq!(
             model.snapshot_for_publication().lua.magnetic_heading_deg,
@@ -686,6 +695,7 @@ mod tests {
             .unwrap()
             .permits(&original));
         assert!(!apply_producer_event(&mut model, delayed).0);
+        assert_eq!(model.mission_clock_seconds(), Err("unavailable"));
         assert!(model
             .snapshot_for_publication()
             .lua

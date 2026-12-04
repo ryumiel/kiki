@@ -37,6 +37,7 @@ pub struct WorldModel {
     context_catalog: Option<std::sync::Arc<kiki_core::cockpit_metadata::CockpitCatalog>>,
     current_aircraft_id: Option<String>,
     navigation: navigation::NavigationState,
+    mission_clock: Option<(u32, Instant)>,
     ownship_observation_id: Option<String>,
     pub snapshot_v2: ContextSnapshotV2,
     pub comms: Option<CommsState>,
@@ -83,6 +84,7 @@ impl Default for WorldModel {
             context_catalog: None,
             current_aircraft_id: None,
             navigation: Default::default(),
+            mission_clock: None,
             ownship_observation_id: None,
             snapshot_v2: ContextSnapshotV2::default(),
             comms: None,
@@ -428,9 +430,29 @@ impl WorldModel {
         self.last_updated = Instant::now();
     }
 
+    /// Replace the clock from one epoch-admitted simulator observation.
+    pub fn observe_mission_clock(&mut self, start: Option<f64>, elapsed: Option<f64>) {
+        self.mission_clock = start.zip(elapsed).and_then(|(start, elapsed)| {
+            let seconds = start + elapsed;
+            (start >= 0.0 && elapsed >= 0.0 && seconds.is_finite())
+                .then(|| ((seconds % 86_400.0) as u32, Instant::now()))
+        });
+    }
+
+    pub fn mission_clock_seconds(&self) -> Result<u32, &'static str> {
+        let (seconds, observed) = self.mission_clock.ok_or("unavailable")?;
+        if observed.elapsed()
+            > Duration::from_secs(kiki_core::world_model_types::SOURCE_STALE_AFTER_SECS)
+        {
+            return Err("stale");
+        }
+        Ok(seconds)
+    }
+
     /// Called in the same write critical section as the reducer transition.
     /// Retain discussion/radio transcripts across player-only invalidation.
     pub fn withdraw_context(&mut self, mission_changed: bool) {
+        self.mission_clock = None;
         self.withdraw_committed_radio();
         self.withdraw_navigation(mission_changed);
         self.ownship_observation_id = None;
@@ -580,6 +602,19 @@ mod tests {
     use super::*;
     use kiki_core::context::FlightPhase;
     use tokio::sync::mpsc;
+
+    #[test]
+    fn mission_clock_expires_and_incomplete_captures_replace_it() {
+        let mut model = WorldModel::default();
+        model.observe_mission_clock(Some(0.0), Some(0.0));
+        assert_eq!(model.mission_clock_seconds(), Ok(0));
+        model.mission_clock.as_mut().unwrap().1 -= Duration::from_secs(3);
+        assert_eq!(model.mission_clock_seconds(), Err("stale"));
+        model.observe_mission_clock(Some(86399.0), Some(5.75));
+        assert_eq!(model.mission_clock_seconds(), Ok(4));
+        model.observe_mission_clock(None, Some(6.0));
+        assert_eq!(model.mission_clock_seconds(), Err("unavailable"));
+    }
 
     #[test]
     fn same_mission_recovery_preserves_newer_discussion_in_full_mixed_transcripts() {
