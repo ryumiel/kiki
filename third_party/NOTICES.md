@@ -40,10 +40,23 @@ below retain their respective rights holders and terms.
 - The Windows archive also supplies `libgcc_s_seh-1.dll` and
   `libstdc++-6.dll`. See the [GNU GPL](vosk-win64-0.3.45/COPYING.GCC)
   and the [GCC Runtime Library Exception](vosk-win64-0.3.45/COPYING.RUNTIME).
-  When redistributing the runtime libraries themselves, provide access to
-  their corresponding source under the applicable GPL distribution terms.
-  The [winpthreads notices](vosk-win64-0.3.45/COPYING.winpthreads)
-  accompany `libwinpthread-1.dll`.
+  Both DLLs match Debian's
+  [10.2.1-6+24.2 POSIX runtime package](https://deb.debian.org/debian/pool/main/g/gcc-mingw-w64/gcc-mingw-w64-x86-64-posix-runtime_10.2.1-6+24.2_amd64.deb).
+  To obtain the corresponding source and build scripts, run these commands
+  with Debian's `devscripts` and `dpkg-dev` installed.
+
+  ```sh
+  dget https://deb.debian.org/debian/pool/main/g/gcc-10/gcc-10_10.2.1-6.dsc
+  dget https://deb.debian.org/debian/pool/main/g/gcc-mingw-w64/gcc-mingw-w64_24.2.dsc
+  ```
+
+  Each signed descriptor lists its source archives and checksums. Distributors
+  of the runtime DLLs must keep the corresponding source accessible to their
+  recipients under the GPL distribution terms. The third Windows runtime DLL,
+  `libwinpthread-1.dll`, matches Debian's
+  [mingw-w64 8.0.0-1 development package](https://deb.debian.org/debian/pool/main/m/mingw-w64/mingw-w64-x86-64-dev_8.0.0-1_all.deb).
+  Its [notices](vosk-win64-0.3.45/COPYING.winpthreads) accompany the DLL.
+  Debian provides the [corresponding source](https://deb.debian.org/debian/pool/main/m/mingw-w64/mingw-w64_8.0.0-1.dsc).
 - The bundled English **model weights** are `vosk-model-small-en-us-0.15`,
   Copyright 2020 Alpha Cephei Inc. Alpha Cephei lists this model under
   Apache-2.0 in its [model catalog](https://alphacephei.com/vosk/models).
