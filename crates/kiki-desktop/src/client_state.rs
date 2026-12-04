@@ -149,7 +149,7 @@ impl SnapshotSource {
         self.0.lock().authorized_epoch_matches(epoch)
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub(crate) fn attachment_epoch(&self) -> String {
         self.0.lock().identity.attachment_epoch.clone()
     }
