@@ -586,6 +586,12 @@ npm exec --prefix desktop -- tauri dev
 
 ## Testing
 
+Run `npm --prefix desktop test -- e2e/native-launcher.test.ts` from the
+repository root to check the launcher with a synthetic Frontend. On a readiness
+failure, compare the fixture's marker contents and write completion with its
+startup and exit records. The focused cases cover a held write, a write error,
+and a committed marker that the observer misses.
+
 For a focused conversation accessibility check, run
 `npx --no-install playwright test --config e2e/ptt-accessibility.config.ts`
 from `desktop/`. The [configuration](e2e/ptt-accessibility.config.ts) runs real
