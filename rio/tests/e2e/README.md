@@ -140,25 +140,9 @@ npm test -- regression.test.ts
 
 ---
 
-### Mode 4: Audio Pipeline Test (`audio-pipeline.test.ts`)
+### Audio preflight test
 
-This deterministic suite starts the production Rio entrypoint on an ephemeral loopback port.
-It sends authenticated `ptt_start` and binary PCM16 frames through the production audio server,
-conversation session, Grok adapter, and xAI realtime client. A controlled outbound provider
-socket observes the client’s real wire events without connecting to xAI.
-
-**Coverage**:
-
-- Valid SystemAgent and fallback metadata paths preserve exact PCM base64 append order, omit
-  an append for an empty final frame, and issue one commit and response for each nonempty turn.
-- A completed provider response permits the next turn. Pre-ready input is dropped, while a
-  fresh turn after readiness succeeds.
-- Missing and incorrect upgrade tokens close with code `1008`; malformed JSON, obsolete JSON
-  envelopes, and short binary headers produce no provider audio events after a processing barrier.
-- The suite distinguishes its one full provider initialization from per-turn context updates;
-  chunk frames do not create context updates.
-
-`audio-preflight.test.ts` separately runs the installed locked Vitest binary against an isolated
+`audio-preflight.test.ts` runs the installed locked Vitest binary against an isolated
 fixture. It proves that the optional audio registrar is awaited before collection: an available
 local listener executes its named body, while missing-key and unreachable-listener cases collect
 as skipped. This is transport-readiness coverage, not provider authentication or live-service
@@ -167,13 +151,8 @@ qualification.
 **Historical v2 package invocation**
 
 ```bash
-npm test -- audio-pipeline.test.ts audio-preflight.test.ts
+npm test -- audio-preflight.test.ts
 ```
-
-The tests use fixture-only values, temporary directories, and loopback sockets. They require no
-cloud credentials, running Rio process, Core process, or external network access. A skipped
-optional-preflight fixture is an asserted readiness result; a failure in either deterministic
-suite is a failure, not a coverage skip. Live xAI and device qualification remain separate.
 
 ---
 
@@ -271,9 +250,6 @@ scenarios and manual device qualification are separate from provider tool covera
 - **Mode 1 (IPC Chain)**: Uses an owned ephemeral Rust Core fixture; no installed service is contacted
 - **Mode 2 (xAI Intent)**: Requires `XAI_API_KEY` and network access; skipped in CI by default
 - **Mode 3 (Regression)**: IPC assertions use an owned fixture and fail on setup errors; optional provider phases retain their stated prerequisites
-- **Mode 4 (Audio Pipeline)**: Uses test-owned loopback sockets and fixture-only provider
-  configuration; no cloud service is contacted. Environments that forbid loopback listeners
-  cannot run this proof and should report that infrastructure limitation.
 
 For CI pipelines, use `describe.skipIf()` wrappers to conditionally skip modes based on environment:
 ```typescript
