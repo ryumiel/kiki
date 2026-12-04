@@ -2520,7 +2520,10 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		dcs = &dcsTurn{ctx: ctx, cancelCtx: cancel, prompts: prompts, relayTools: []object{}}
 		if g.activityCore != nil && g.activityCore.mission != nil {
 			for _, descriptor := range g.activityCore.capabilities {
-				dcs.relayTools = append(dcs.relayTools, descriptor["tool"].(object))
+				tool := descriptor["tool"].(object)
+				if tool["name"] != "query_mission_time" {
+					dcs.relayTools = append(dcs.relayTools, tool)
+				}
 			}
 		}
 	}

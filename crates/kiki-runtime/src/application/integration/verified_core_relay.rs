@@ -136,12 +136,28 @@ impl VerifiedCoreRelay {
             let binding = world.context.lifecycle.binding();
             if !owns_world(&runtime, &world)
                 || mission_ref(&world, instance).as_ref() != Some(mission)
-                || !world.context.player_available()
             {
                 return Ok(Value::Null);
             }
             let request: Value = serde_json::from_slice(request)?;
             let args = request["arguments"].as_object();
+            if request["capability_id"] == "query_mission_time"
+                && request["read_only"] == true
+                && args.is_some_and(|args| args.is_empty())
+            {
+                let mut output = json!({"source":"mission_clock","binding":binding});
+                match world.mission_clock_seconds() {
+                    Ok(seconds) => {
+                        output["status"] = json!("current");
+                        output["seconds_since_midnight"] = json!(seconds);
+                    }
+                    Err(status) => output["status"] = json!(status),
+                }
+                return Ok(output);
+            }
+            if !world.context.player_available() {
+                return Ok(Value::Null);
+            }
             match request["capability_id"].as_str() {
                 Some("query_flight_state") if args.is_some_and(|args| args.is_empty()) => {
                     Ok(flight_status(&world))
@@ -185,6 +201,8 @@ impl VerifiedCoreRelay {
             }
         })));
         let capabilities = json!([
+            {"id":"query_mission_time","readOnly":true,"tool":{"type":"function","name":"query_mission_time",
+                "description":"Read the current simulator clock.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}},
             {"id":"query_flight_state","readOnly":true,"tool":{"type":"function","name":"query_flight_state",
                 "description":"Read current qualified ownship state.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}},
             {"id":"execute_checklist","readOnly":false,"tool":{"type":"function","name":"execute_checklist",

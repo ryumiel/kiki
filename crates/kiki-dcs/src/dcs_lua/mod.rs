@@ -15,7 +15,7 @@ const MAX_AIRCRAFT_TYPE_LEN_BYTES: usize = 64;
 /// Convert a DCS Lua `TelemetryPayload` into the domain `LuaSnapshot` type.
 ///
 /// Legacy scalar fields narrow to `f32`; ownship coordinates/heading retain `f64`.
-/// `model_time_s` is intentionally ignored (no consumer).
+/// The mission clock consumes model time directly from an admitted producer capture.
 /// `updated_at` is left as `None` — the WorldModel sets it on receipt.
 pub fn lua_payload_to_snapshot(payload: &TelemetryPayload) -> kiki_core::context_v2::LuaSnapshot {
     use kiki_core::context_v2::{LuaSnapshot, WeaponStation};
