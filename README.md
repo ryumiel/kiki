@@ -33,5 +33,6 @@ future research topics. Interfaces and platform coverage can change during devel
 
 ## License
 
-Kiki's own work is currently all rights reserved. External components retain
-their respective licenses and notices.
+Original Kiki work that its contributors have authority to license is available
+under the [Apache License 2.0](LICENSE). External code, models, binaries,
+recordings and artwork retain their own terms. See the [third-party notices](third_party/NOTICES.md).
