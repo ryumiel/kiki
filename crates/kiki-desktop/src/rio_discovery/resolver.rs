@@ -47,6 +47,9 @@ impl AddressHint {
         self,
         candidates: impl IntoIterator<Item = SocketAddr>,
     ) -> Option<SocketAddr> {
+        let Self::Address(hint) = self else {
+            return None;
+        };
         let mut selected = None;
         for address in candidates {
             if address.port() == 0
@@ -56,10 +59,8 @@ impl AddressHint {
                 continue;
             }
 
-            match self {
-                Self::Address(ip) if ip != address.ip() => continue,
-                Self::Invalid => return None,
-                _ => (),
+            if hint != address.ip() {
+                continue;
             }
 
             if selected.is_some_and(|previous| previous != address) {
@@ -115,30 +116,6 @@ impl<T: Eq> Records<T> {
 }
 
 #[derive(Default)]
-pub(super) struct AddressRecords {
-    records: Records<IpAddr>,
-    no_records: bool,
-}
-
-impl AddressRecords {
-    pub(super) fn update(&mut self, ip: IpAddr, ttl: u32, now: Instant) {
-        self.no_records = false;
-        self.records.update(ip, ttl, now);
-    }
-
-    pub(super) fn reset(&mut self, no_records: bool) {
-        *self = Self {
-            no_records,
-            ..Self::default()
-        };
-    }
-
-    fn observed(&self, now: Instant) -> bool {
-        self.no_records || self.records.live(now).next().is_some()
-    }
-}
-
-#[derive(Default)]
 pub(super) struct ServiceRecords {
     pub(super) targets: Records<Option<Target>>,
     pub(super) properties: Records<Vec<u8>>,
@@ -152,16 +129,22 @@ pub(super) struct Route {
 
 impl ServiceRecords {
     pub(super) fn route(&self, now: Instant) -> Option<Route> {
+        let properties = self.properties.unique(now)?;
+        // The continuous native queries cannot certify a closed address set.
+        // A route without a valid hint remains available through manual entry.
+        let AddressHint::Address(_) = AddressHint::from_txt(properties) else {
+            return None;
+        };
         Some(Route {
             target: self.targets.unique(now)?.as_ref()?.clone(),
-            properties: self.properties.unique(now)?.clone(),
+            properties: properties.clone(),
         })
     }
 
     pub(super) fn endpoint(
         &self,
         route: &Route,
-        addresses: [&AddressRecords; 2],
+        addresses: [&Records<IpAddr>; 2],
         interface: u32,
         now: Instant,
     ) -> Option<SocketAddr> {
@@ -171,14 +154,11 @@ impl ServiceRecords {
             return None;
         }
         let hint = AddressHint::from_txt(&route.properties);
-        if hint == AddressHint::Absent && addresses.iter().any(|family| !family.observed(now)) {
-            return None;
-        }
         let port = route.target.port;
         hint.select(
             addresses
                 .into_iter()
-                .flat_map(|family| family.records.live(now))
+                .flat_map(|family| family.live(now))
                 .map(|&ip| match ip {
                     IpAddr::V6(ip) if ip.is_unicast_link_local() => {
                         SocketAddr::V6(SocketAddrV6::new(ip, port, 0, interface))
@@ -255,76 +235,93 @@ mod tests {
     }
 
     #[test]
-    fn legacy_without_hint_requires_a_single_distinct_endpoint() {
-        let ipv4 = "192.168.1.7:7202".parse().unwrap();
-        let ipv6 = "[fd00::7]:7202".parse().unwrap();
-        let absent = AddressHint::from_txt(&txt(&["version=1"]));
-        assert_eq!(absent.select([ipv4, ipv4]), Some(ipv4));
-        assert_eq!(absent.select([ipv4, ipv6]), None);
-        assert_eq!(absent.select([]), None);
+    fn unhinted_route_stays_manual_when_same_family_answers_arrive_late() {
+        let now = Instant::now();
+        let mut records = ServiceRecords::default();
+        records
+            .targets
+            .update(Target::new("rio.local.", 7202), 30, now);
+        let mut ipv4 = Records::default();
+        let ipv6 = Records::default();
+        ipv4.update("192.168.1.7".parse().unwrap(), 30, now);
+        records.properties.update(txt(&["version=1"]), 30, now);
+
+        // One known A answer and no AAAA results cannot certify that the
+        // only address was received. A later A answer leaves it ambiguous.
+        assert!(records.route(now).is_none());
+        ipv4.update("192.168.1.8".parse().unwrap(), 30, now);
+        assert!(records.route(now).is_none());
+
+        records.properties.update(txt(&["version=1"]), 0, now);
+        records
+            .properties
+            .update(txt(&["addr=192.168.1.8"]), 30, now);
+        let route = records.route(now).unwrap();
+        assert_eq!(
+            records.endpoint(&route, [&ipv4, &ipv6], 11, now),
+            Some("192.168.1.8:7202".parse().unwrap()),
+        );
     }
 
     #[test]
-    fn record_sets_require_all_live_addresses_and_drop_stale_routes() {
+    fn record_sets_expire_addresses_and_drop_stale_routes() {
         let now = Instant::now();
-        let one_second_later = now + Duration::from_secs(1);
+        let later = now + Duration::from_secs(1);
         let old: IpAddr = "192.168.1.7".parse().unwrap();
         let selected: IpAddr = "192.168.1.8".parse().unwrap();
-        let other_family: IpAddr = "fe80::8".parse().unwrap();
-        let mut ipv4 = AddressRecords::default();
-        let mut ipv6 = AddressRecords::default();
+        let mut ipv4 = Records::default();
+        let ipv6 = Records::default();
         ipv4.update(old, 1, now);
         ipv4.update(selected, 15, now);
+
         let mut records = ServiceRecords::default();
         let initial = Target::new("rio.local.", 7202);
-        let legacy = txt(&["version=1"]);
+        let old_hint = txt(&["addr=192.168.1.7"]);
         records.targets.update(initial.clone(), 15, now);
-        records.properties.update(legacy.clone(), 15, now);
+        records.properties.update(old_hint.clone(), 15, now);
         let old_route = records.route(now).unwrap();
-        assert_eq!(records.endpoint(&old_route, [&ipv4, &ipv6], 11, now), None);
         assert_eq!(
-            records.endpoint(&old_route, [&ipv4, &ipv6], 11, one_second_later),
-            None
+            records.endpoint(&old_route, [&ipv4, &ipv6], 11, now),
+            Some("192.168.1.7:7202".parse().unwrap()),
         );
-        ipv6.update(other_family, 15, now);
         assert_eq!(
-            records.endpoint(&old_route, [&ipv4, &ipv6], 11, one_second_later),
+            records.endpoint(&old_route, [&ipv4, &ipv6], 11, later),
             None
-        );
-        ipv6.reset(true);
-        assert_eq!(records.endpoint(&old_route, [&ipv4, &ipv6], 11, now), None);
-        assert_eq!(
-            records.endpoint(&old_route, [&ipv4, &ipv6], 11, one_second_later),
-            Some("192.168.1.8:7202".parse().unwrap()),
         );
 
-        let replacement_hint = txt(&["addr=192.168.1.8"]);
-        records.properties.update(replacement_hint, 15, now);
-        assert!(records.route(now).is_none());
-        records.properties.update(legacy, 0, now);
-        assert_eq!(records.endpoint(&old_route, [&ipv4, &ipv6], 11, now), None);
-        let new_route = records.route(now).unwrap();
+        records
+            .properties
+            .update(txt(&["addr=192.168.1.8"]), 15, later);
+        assert!(records.route(later).is_none());
+        records.properties.update(old_hint, 0, later);
         assert_eq!(
-            records.endpoint(&new_route, [&ipv4, &ipv6], 11, now),
+            records.endpoint(&old_route, [&ipv4, &ipv6], 11, later),
+            None
+        );
+        let new_route = records.route(later).unwrap();
+        assert_eq!(
+            records.endpoint(&new_route, [&ipv4, &ipv6], 11, later),
             Some("192.168.1.8:7202".parse().unwrap()),
         );
 
         records
             .targets
-            .update(Target::new("other.local.", 47751), 15, now);
-        assert!(records.route(now).is_none());
-        records.targets.update(initial, 0, now);
-        assert_eq!(records.endpoint(&new_route, [&ipv4, &ipv6], 11, now), None);
-        let route = records.route(now).unwrap();
-        let mut refreshed = AddressRecords::default();
-        let pending = AddressRecords::default();
+            .update(Target::new("other.local.", 47751), 15, later);
+        assert!(records.route(later).is_none());
+        records.targets.update(initial, 0, later);
         assert_eq!(
-            records.endpoint(&route, [&refreshed, &pending], 11, now),
+            records.endpoint(&new_route, [&ipv4, &ipv6], 11, later),
             None
         );
-        refreshed.update(selected, 15, now);
+        let route = records.route(later).unwrap();
+        let mut refreshed = Records::default();
         assert_eq!(
-            records.endpoint(&route, [&refreshed, &pending], 11, now),
+            records.endpoint(&route, [&refreshed, &ipv6], 11, later),
+            None
+        );
+        refreshed.update(selected, 15, later);
+        assert_eq!(
+            records.endpoint(&route, [&refreshed, &ipv6], 11, later),
             Some("192.168.1.8:47751".parse().unwrap()),
         );
     }

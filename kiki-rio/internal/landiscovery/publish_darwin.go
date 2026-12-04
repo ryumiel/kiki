@@ -8,6 +8,7 @@ package landiscovery
 #include <errno.h>
 #include <poll.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct {
 	DNSServiceRef connection;
@@ -31,6 +32,10 @@ static void rio_advertisement_free(RioAdvertisement *ad) {
 
 static RioAdvertisement *rio_advertisement_start(const char *name, const char *type,
 	const char *host, uint32_t interface, uint16_t port, const void *ip, uint16_t length) {
+	int family = length == 4 ? AF_INET : AF_INET6;
+	char address[INET6_ADDRSTRLEN];
+	if (!inet_ntop(family, ip, address, sizeof(address))) return NULL;
+
 	RioAdvertisement *ad = calloc(1, sizeof(*ad));
 	if (!ad) return NULL;
 	DNSServiceErrorType status = DNSServiceCreateConnection(&ad->connection);
@@ -41,9 +46,16 @@ static RioAdvertisement *rio_advertisement_start(const char *name, const char *t
 			kDNSServiceClass_IN, length, ip, 0, address_status, ad);
 	}
 	if (!status) {
-		DNSServiceRef service = ad->connection;
-		status = DNSServiceRegister(&service, kDNSServiceFlagsShareConnection, interface,
-			name, type, "local.", host, htons(port), 0, NULL, service_status, ad);
+		TXTRecordRef properties;
+		TXTRecordCreate(&properties, 0, NULL);
+		status = TXTRecordSetValue(&properties, "addr", (uint8_t)strlen(address), address);
+		if (!status) {
+			DNSServiceRef service = ad->connection;
+			status = DNSServiceRegister(&service, kDNSServiceFlagsShareConnection, interface,
+				name, type, "local.", host, htons(port), TXTRecordGetLength(&properties),
+				TXTRecordGetBytesPtr(&properties), service_status, ad);
+		}
+		TXTRecordDeallocate(&properties);
 	}
 	if (status) {
 		rio_advertisement_free(ad);

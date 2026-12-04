@@ -1,10 +1,11 @@
 use super::{
-    resolver::{AddressRecords, Route, ServiceRecords, Target},
+    resolver::{Records, Route, ServiceRecords, Target},
     RioHost, SERVICE_TYPE,
 };
 use std::{
+    cell::UnsafeCell,
     ffi::{c_char, c_int, c_void, CStr, CString},
-    net::{Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     ptr,
     time::{Duration, Instant},
 };
@@ -37,7 +38,6 @@ type RecordCallback = unsafe extern "C" fn(
 const ADD: u32 = 2;
 const SHARE_CONNECTION: u32 = 0x4000;
 const RETURN_INTERMEDIATES: u32 = 0x1000;
-const NO_SUCH_RECORD: i32 = -65554;
 const POLICY_DENIED: i32 = -65570;
 const MAX_SERVICES: usize = 32;
 const A: u16 = 1;
@@ -254,7 +254,7 @@ unsafe extern "C" fn on_record(
 struct AddressState {
     interface: u32,
     hostname: CString,
-    records: AddressRecords,
+    records: Records<IpAddr>,
 }
 
 // SAFETY: This query owns a heap-stable context until deallocation. On
@@ -274,7 +274,7 @@ unsafe extern "C" fn on_address(
 ) {
     let addresses = &mut *context.cast::<AddressState>();
     if error != 0 {
-        addresses.records.reset(error == NO_SUCH_RECORD);
+        addresses.records = Records::default();
         return;
     }
     if interface != addresses.interface {
@@ -309,18 +309,18 @@ unsafe extern "C" fn on_address(
 struct AddressLookup {
     // The native callback is dropped before its context.
     _operation: Operation,
-    state: Box<AddressState>,
+    state: Box<UnsafeCell<AddressState>>,
 }
 
 impl AddressLookup {
     fn start(connection: &Operation, interface: u32, hostname: CString, kind: u16) -> Option<Self> {
-        let mut state = Box::new(AddressState {
+        let state = Box::new(UnsafeCell::new(AddressState {
             interface,
-            hostname,
-            records: AddressRecords::default(),
-        });
-        let context = ptr::from_mut(state.as_mut()).cast();
-        let operation = connection.query(interface, &state.hostname, kind, on_address, context)?;
+            hostname: hostname.clone(),
+            records: Records::default(),
+        }));
+        let operation =
+            connection.query(interface, &hostname, kind, on_address, state.get().cast())?;
         Some(Self {
             _operation: operation,
             state,
@@ -358,7 +358,7 @@ struct Service {
     _srv: Operation,
     _txt: Operation,
     addresses: Option<AddressQuery>,
-    state: Box<ServiceState>,
+    state: Box<UnsafeCell<ServiceState>>,
     instance: Instance,
     interface_name: [c_char; 16],
 }
@@ -384,26 +384,14 @@ impl Service {
         // SAFETY: The successful construction initialized a NUL-terminated name
         // within the output buffer.
         let full_name = unsafe { CStr::from_ptr(full_name.as_ptr()) }.to_owned();
-        let mut state = Box::new(ServiceState {
+        let state = Box::new(UnsafeCell::new(ServiceState {
             interface: instance.interface,
-            full_name,
+            full_name: full_name.clone(),
             records: ServiceRecords::default(),
-        });
-        let context = ptr::from_mut(state.as_mut()).cast();
-        let srv = connection.query(
-            instance.interface,
-            &state.full_name,
-            SRV,
-            on_record,
-            context,
-        )?;
-        let txt = connection.query(
-            instance.interface,
-            &state.full_name,
-            TXT,
-            on_record,
-            context,
-        )?;
+        }));
+        let context = state.get().cast();
+        let srv = connection.query(instance.interface, &full_name, SRV, on_record, context)?;
+        let txt = connection.query(instance.interface, &full_name, TXT, on_record, context)?;
         Some(Self {
             _srv: srv,
             _txt: txt,
@@ -415,7 +403,9 @@ impl Service {
     }
 
     fn refresh(&mut self, connection: &Operation, now: Instant) {
-        let route = self.state.records.route(now);
+        // SAFETY: The worker dispatches callbacks only in ProcessResult.
+        // This borrow is used to copy the route before any further native call.
+        let route = unsafe { &*self.state.get() }.records.route(now);
         if self.addresses.as_ref().map(|active| &active.route) == route.as_ref() {
             return;
         }
@@ -442,7 +432,7 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
         return Err(discovery_error(status));
     }
     let connection = Operation(connection);
-    let mut events = BrowseEvents::default();
+    let events = UnsafeCell::new(BrowseEvents::default());
     let kind = CString::new(SERVICE_TYPE).unwrap();
     let domain = c"local.";
     let mut browse = connection.0;
@@ -456,7 +446,7 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
             kind.as_ptr(),
             domain.as_ptr(),
             on_browse,
-            ptr::from_mut(&mut events).cast(),
+            events.get().cast(),
         )
     };
     if status != 0 {
@@ -489,14 +479,16 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
         // SAFETY: The connection and its registered contexts are live. Only
         // this worker dispatches callbacks, after poll reported readable data.
         let status = unsafe { DNSServiceProcessResult(connection.0) };
-        if status != 0 || events.error != 0 {
-            return Err(discovery_error(if events.error != 0 {
-                events.error
-            } else {
-                status
-            }));
+        // SAFETY: ProcessResult has returned, and the mutable borrow ends
+        // before any other Bonjour calls. Callbacks also access this cell.
+        let (error, instances) = unsafe {
+            let events = &mut *events.get();
+            (events.error, std::mem::take(&mut events.instances))
+        };
+        if status != 0 || error != 0 {
+            return Err(discovery_error(if error != 0 { error } else { status }));
         }
-        for (added, instance) in events.instances.drain(..) {
+        for (added, instance) in instances {
             if !added {
                 services.retain(|service| service.instance != instance);
             } else if services.len() < MAX_SERVICES
@@ -518,12 +510,19 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
             if interface_name(service.instance.interface)? != service.interface_name {
                 return None;
             }
-            let address = service.state.records.endpoint(
-                &addresses.route,
-                [&addresses.a.state.records, &addresses.aaaa.state.records],
-                service.instance.interface,
-                now,
-            )?;
+            // SAFETY: No more callbacks are dispatched during result
+            // collection. The operations keep all three contexts live.
+            let address = unsafe {
+                let service_state = &*service.state.get();
+                let a = &*addresses.a.state.get();
+                let aaaa = &*addresses.aaaa.state.get();
+                service_state.records.endpoint(
+                    &addresses.route,
+                    [&a.records, &aaaa.records],
+                    service.instance.interface,
+                    now,
+                )?
+            };
             Some(RioHost {
                 name: service.instance.name.to_string_lossy().into_owned(),
                 address: address.to_string(),

@@ -1,5 +1,5 @@
 use super::{
-    resolver::{AddressRecords, Records, Route, ServiceRecords, Target},
+    resolver::{Records, Route, ServiceRecords, Target},
     RioHost, SERVICE_TYPE,
 };
 use std::{
@@ -16,7 +16,6 @@ use std::{
 };
 use windows::{
     core::{GUID, PCWSTR, PWSTR},
-    Win32::Foundation::DNS_INFO_NO_RECORDS,
     Win32::NetworkManagement::{
         Dns::{
             DnsCharSetUnicode, DnsFree, DnsFreeRecordList, DnsRecordCopyEx, DnsServiceBrowse,
@@ -40,7 +39,7 @@ const UNAVAILABLE: &str = "Rio discovery is unavailable. Enter the host address 
 enum Event {
     Browse(String, u32),
     Records(Vec<Record>),
-    RecordQueryFailed(i32),
+    RecordQueryFailed,
     BrowseFailed,
 }
 
@@ -264,10 +263,7 @@ unsafe extern "system" fn on_records(
         DnsFree(Some(result.pQueryRecords.cast()), DnsFreeRecordList);
     }
     if result.QueryStatus != 0 {
-        publish(
-            context as usize,
-            Event::RecordQueryFailed(result.QueryStatus),
-        );
+        publish(context as usize, Event::RecordQueryFailed);
     } else if !records.is_empty() {
         publish(context as usize, Event::Records(records));
     }
@@ -305,14 +301,14 @@ struct AddressQuery {
 
 struct AddressLookup {
     query: RecordQuery,
-    records: AddressRecords,
+    records: Records<IpAddr>,
 }
 
 impl AddressLookup {
     fn start(sender: &CallbackSender, interface: u32, name: &str, kind: u16) -> Option<Self> {
         Some(Self {
             query: RecordQuery::start(sender, interface, name, kind)?,
-            records: AddressRecords::default(),
+            records: Records::default(),
         })
     }
 }
@@ -362,7 +358,7 @@ impl Service {
         }
     }
 
-    fn query_failed(&mut self, token: usize, status: i32) {
+    fn query_failed(&mut self, token: usize) {
         if token == self.srv.token {
             self.records.targets = Records::default();
         } else if token == self.txt.token {
@@ -370,7 +366,7 @@ impl Service {
         } else if let Some(addresses) = &mut self.addresses {
             for lookup in [&mut addresses.a, &mut addresses.aaaa] {
                 if token == lookup.query.token {
-                    lookup.records.reset(status == DNS_INFO_NO_RECORDS);
+                    lookup.records = Records::default();
                 }
             }
         }
@@ -479,10 +475,10 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
                     service.refresh(&sender, *interface, now);
                 }
             }
-            Ok((token, Event::RecordQueryFailed(status))) => {
+            Ok((token, Event::RecordQueryFailed)) => {
                 let now = Instant::now();
                 for ((interface, _), service) in &mut services {
-                    service.query_failed(token, status);
+                    service.query_failed(token);
                     service.refresh(&sender, *interface, now);
                 }
             }
