@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -137,19 +138,33 @@ func publish(ctx context.Context, ad advertisement) error {
 	if result.instance != 0 {
 		request.instance = result.instance
 	}
-	request.context = nextRequest.Add(1)
-	requests.Store(request.context, finished)
-	status, _, _ = deregisterService.Call(uintptr(unsafe.Pointer(request)), 0)
-	if status != dnsRequestPending {
-		requests.Delete(request.context)
-		return fmt.Errorf("Windows DNS-SD withdrawal returned %d", status)
-	}
-	withdrawal := <-finished
-	if withdrawal.instance != 0 && withdrawal.instance != request.instance && withdrawal.instance != instance {
-		freeInstance.Call(withdrawal.instance)
-	}
-	if withdrawal.status != 0 {
-		return fmt.Errorf("Windows DNS-SD withdrawal completed with %d", withdrawal.status)
-	}
+	withdrawService(request, instance, func(request *registrationRequest) uintptr {
+		status, _, _ := deregisterService.Call(uintptr(unsafe.Pointer(request)), 0)
+		return status
+	}, func() { time.Sleep(250 * time.Millisecond) })
 	return nil
+}
+
+func withdrawService(request *registrationRequest, original uintptr, submit func(*registrationRequest) uintptr, retry func()) {
+	for {
+		finished := make(chan registrationResult, 1)
+		request.context = nextRequest.Add(1)
+		requests.Store(request.context, finished)
+		status := submit(request)
+		if status == dnsRequestPending {
+			// Retain this exact instance and wait for this attempt's callback.
+			// Timing out a caller must never submit another pending request.
+			withdrawal := <-finished
+			status = withdrawal.status
+			if withdrawal.instance != 0 && withdrawal.instance != request.instance && withdrawal.instance != original {
+				freeInstance.Call(withdrawal.instance)
+			}
+			if status == 0 {
+				return
+			}
+		} else {
+			requests.Delete(request.context)
+		}
+		retry()
+	}
 }

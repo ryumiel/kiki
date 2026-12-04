@@ -14,6 +14,8 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/pairing"
 )
 
+const discoveryWithdrawalTimeout = 2 * time.Second
+
 type LANStatus struct {
 	Type     string `json:"type"`
 	Version  int    `json:"version"`
@@ -40,8 +42,10 @@ type lanAccess struct {
 	localError chan error
 	done       chan struct{}
 	closeOnce  sync.Once
+	closeErr   error
 	forwarders sync.WaitGroup
 	discovery  *lanDiscovery
+	withdraw   func(context.Context) error
 
 	// The service lock owns the active and retiring ingress state.
 	active   *lanIngress
@@ -63,7 +67,8 @@ func (s *service) startLAN(local net.Listener, listen func(string, string) (net.
 		log.Printf("Rio LAN discovery: %v", err)
 	})
 	lan := &lanAccess{Listener: local, listen: listen, service: s, accepted: make(chan net.Conn),
-		localError: make(chan error, 1), done: make(chan struct{}), discovery: newLANDiscovery(publisher.Set)}
+		localError: make(chan error, 1), done: make(chan struct{}),
+		discovery: newLANDiscovery(publisher.Set), withdraw: publisher.Withdraw}
 	s.mu.Lock()
 	s.lan = lan
 	if address != "" {
@@ -118,19 +123,28 @@ func (l *lanAccess) Accept() (net.Conn, error) {
 }
 
 func (l *lanAccess) Close() error {
-	var err error
 	l.closeOnce.Do(func() {
-		close(l.done)
 		l.service.mu.Lock()
+		close(l.done)
 		l.stopIngress()
 		l.service.lan = nil
+		if l.discovery != nil {
+			l.discovery.set(netip.AddrPort{})
+		}
 		l.service.mu.Unlock()
-		err = l.Listener.Close()
-		// Only wait for listener forwarding here. The voice owner
-		// retires the current attachment after Close returns.
+		l.closeErr = l.Listener.Close()
+		// Join the intent watcher before waiting on its last registration.
+		// The voice owner retires the current attachment after Close returns.
 		l.forwarders.Wait()
+		if l.withdraw != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), discoveryWithdrawalTimeout)
+			defer cancel()
+			if err := l.withdraw(ctx); err != nil {
+				log.Printf("Rio LAN discovery withdrawal unconfirmed: %v", err)
+			}
+		}
 	})
-	return err
+	return l.closeErr
 }
 
 func (s *service) startIngress(raw net.Listener, address string) {

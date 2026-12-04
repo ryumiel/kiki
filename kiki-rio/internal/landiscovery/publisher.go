@@ -14,9 +14,14 @@ type Publisher struct {
 
 	mu      sync.Mutex
 	address netip.AddrPort
-	cancel  context.CancelFunc
+	active  *publication
 	version uint64
 	running bool
+}
+
+type publication struct {
+	cancel  context.CancelFunc
+	retired chan struct{}
 }
 
 func NewPublisher(failed func(error)) *Publisher {
@@ -28,13 +33,40 @@ func NewPublisher(failed func(error)) *Publisher {
 func (p *Publisher) Set(address netip.AddrPort) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.setLocked(address)
+}
+
+// Withdraw clears the current intent and waits for the registration owned at
+// that instant to retire. A caller timeout never releases native ownership.
+func (p *Publisher) Withdraw(ctx context.Context) error {
+	p.mu.Lock()
+	p.setLocked(netip.AddrPort{})
+	active := p.active
+	p.mu.Unlock()
+	if active == nil {
+		return nil
+	}
+	select {
+	case <-active.retired:
+		return nil
+	case <-ctx.Done():
+		select {
+		case <-active.retired:
+			return nil
+		default:
+			return ctx.Err()
+		}
+	}
+}
+
+func (p *Publisher) setLocked(address netip.AddrPort) {
 	if address == p.address {
 		return
 	}
 	p.address = address
 	p.version++
-	if p.cancel != nil {
-		p.cancel()
+	if p.active != nil {
+		p.active.cancel()
 	}
 	if !p.running && address.IsValid() {
 		p.running = true
@@ -47,7 +79,8 @@ func (p *Publisher) run() {
 	for p.address.IsValid() {
 		version, address := p.version, p.address
 		ctx, cancel := context.WithCancel(context.Background())
-		p.cancel = cancel
+		active := &publication{cancel: cancel, retired: make(chan struct{})}
+		p.active = active
 		p.mu.Unlock()
 
 		err := p.publish(ctx, address)
@@ -57,7 +90,8 @@ func (p *Publisher) run() {
 		}
 
 		p.mu.Lock()
-		p.cancel = nil
+		p.active = nil
+		close(active.retired)
 		if p.version == version {
 			// Keep manual enrollment available if platform registration fails.
 			// A subsequent enrollment state change can start a new registration.

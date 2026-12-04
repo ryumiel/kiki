@@ -1,7 +1,10 @@
-use super::{resolver::AddressHint, RioHost, SERVICE_TYPE};
+use super::{
+    resolver::{Records, Route, ServiceRecords, Target},
+    RioHost, SERVICE_TYPE,
+};
 use std::{
     ffi::{c_char, c_int, c_void, CStr, CString},
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     ptr,
     time::{Duration, Instant},
 };
@@ -17,25 +20,30 @@ type BrowseCallback = unsafe extern "C" fn(
     *const c_char,
     *mut c_void,
 );
-type ResolveCallback = unsafe extern "C" fn(
+type RecordCallback = unsafe extern "C" fn(
     ServiceRef,
     u32,
     u32,
     i32,
     *const c_char,
-    *const c_char,
+    u16,
     u16,
     u16,
     *const u8,
+    u32,
     *mut c_void,
 );
-type AddressCallback =
-    unsafe extern "C" fn(ServiceRef, u32, u32, i32, *const c_char, *const u8, u32, *mut c_void);
 
 const ADD: u32 = 2;
 const SHARE_CONNECTION: u32 = 0x4000;
+const NO_SUCH_RECORD: i32 = -65554;
 const POLICY_DENIED: i32 = -65570;
 const MAX_SERVICES: usize = 32;
+const A: u16 = 1;
+const AAAA: u16 = 28;
+const SRV: u16 = 33;
+const TXT: u16 = 16;
+const IN: u16 = 1;
 
 #[repr(C)]
 struct PollFd {
@@ -56,32 +64,56 @@ extern "C" {
         callback: BrowseCallback,
         context: *mut c_void,
     ) -> i32;
-    fn DNSServiceResolve(
+    fn DNSServiceConstructFullName(
+        full_name: *mut c_char,
+        name: *const c_char,
+        kind: *const c_char,
+        domain: *const c_char,
+    ) -> i32;
+    fn DNSServiceQueryRecord(
         service: *mut ServiceRef,
         flags: u32,
         interface: u32,
         name: *const c_char,
-        kind: *const c_char,
-        domain: *const c_char,
-        callback: ResolveCallback,
-        context: *mut c_void,
-    ) -> i32;
-    fn DNSServiceGetAddrInfo(
-        service: *mut ServiceRef,
-        flags: u32,
-        interface: u32,
-        protocols: u32,
-        host: *const c_char,
-        callback: AddressCallback,
+        record_type: u16,
+        class: u16,
+        callback: RecordCallback,
         context: *mut c_void,
     ) -> i32;
     fn DNSServiceRefSockFD(service: ServiceRef) -> c_int;
     fn DNSServiceProcessResult(service: ServiceRef) -> i32;
     fn DNSServiceRefDeallocate(service: ServiceRef);
+    fn if_indextoname(index: u32, name: *mut c_char) -> *mut c_char;
     fn poll(fds: *mut PollFd, count: u32, timeout: c_int) -> c_int;
 }
 
 struct Operation(ServiceRef);
+
+impl Operation {
+    fn query(
+        &self,
+        interface: u32,
+        name: &CStr,
+        kind: u16,
+        callback: RecordCallback,
+        context: *mut c_void,
+    ) -> Option<Self> {
+        let mut op = self.0;
+        let status = unsafe {
+            DNSServiceQueryRecord(
+                &mut op,
+                SHARE_CONNECTION,
+                interface,
+                name.as_ptr(),
+                kind,
+                IN,
+                callback,
+                context,
+            )
+        };
+        (status == 0).then(|| Self(op))
+    }
+}
 
 impl Drop for Operation {
     fn drop(&mut self) {
@@ -129,97 +161,234 @@ unsafe extern "C" fn on_browse(
     }
 }
 
-#[derive(Default)]
-struct Resolution {
-    target: Option<(CString, u16)>,
+struct ServiceState {
     interface: u32,
-    hint: AddressHint,
-    addresses: Vec<(SocketAddr, Instant)>,
+    records: ServiceRecords,
 }
 
-unsafe extern "C" fn on_resolve(
-    _: ServiceRef,
-    _: u32,
-    interface: u32,
-    error: i32,
-    _: *const c_char,
-    host: *const c_char,
-    port: u16,
-    txt_len: u16,
-    txt: *const u8,
-    context: *mut c_void,
-) {
-    let resolution = &mut *context.cast::<Resolution>();
-    if error != 0 || port == 0 || interface != resolution.interface || host.is_null() {
-        return;
-    }
-    let host = CStr::from_ptr(host);
-    if !host.to_bytes().to_ascii_lowercase().ends_with(b".local.") {
-        return;
-    }
-    resolution.hint = if txt_len == 0 {
-        AddressHint::Absent
-    } else if txt.is_null() {
-        AddressHint::Invalid
-    } else {
-        AddressHint::from_txt(std::slice::from_raw_parts(txt, usize::from(txt_len)))
+fn srv_target(data: &[u8]) -> Option<Target> {
+    let [_, _, _, _, port_hi, port_lo, labels @ ..] = data else {
+        return None;
     };
-    resolution.target = Some((host.to_owned(), u16::from_be(port)));
+    let mut labels = labels;
+    let mut name = String::new();
+    while let Some((&length, rest)) = labels.split_first() {
+        if length == 0 {
+            if !rest.is_empty() {
+                return None;
+            }
+            return Target::new(&name, u16::from_be_bytes([*port_hi, *port_lo]));
+        }
+        if length > 63 {
+            return None;
+        }
+        let (label, next) = rest.split_at_checked(usize::from(length))?;
+        // The target is a hostname, so label escaping is unnecessary.
+        if !label
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        {
+            return None;
+        }
+        name.push_str(std::str::from_utf8(label).ok()?);
+        name.push('.');
+        labels = next;
+    }
+    None
 }
 
-// Darwin sockaddr structs start with length and family bytes. Copy address
-// bytes before returning to the system. The interface belongs to this peer.
-unsafe extern "C" fn on_address(
+unsafe extern "C" fn on_record(
     _: ServiceRef,
     flags: u32,
     interface: u32,
     error: i32,
     _: *const c_char,
-    addr: *const u8,
+    kind: u16,
+    class: u16,
+    len: u16,
+    data: *const u8,
     ttl: u32,
     context: *mut c_void,
 ) {
-    if error != 0 || addr.is_null() {
+    let service = &mut *context.cast::<ServiceState>();
+    if error != 0 {
+        service.records = ServiceRecords::default();
         return;
     }
-    let resolution = &mut *context.cast::<Resolution>();
-    if interface != resolution.interface {
+    if interface != service.interface {
         return;
     }
-    let Some((_, port)) = resolution.target.as_ref() else {
+    if class != IN || (data.is_null() && len != 0) {
         return;
+    }
+    let data = if len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(data, usize::from(len))
     };
-    let addr = std::slice::from_raw_parts(addr, usize::from(*addr));
-    let address = match addr {
-        [16, 2, ..] => {
-            let ip = Ipv4Addr::new(addr[4], addr[5], addr[6], addr[7]);
-            SocketAddr::from((ip, *port))
-        }
-        [28, 30, ..] => {
-            let ip = Ipv6Addr::from(<[u8; 16]>::try_from(&addr[8..24]).unwrap());
-            let scope = if ip.is_unicast_link_local() {
-                interface
-            } else {
-                0
-            };
-            SocketAddr::V6(SocketAddrV6::new(ip, *port, 0, scope))
-        }
-        _ => return,
-    };
-    resolution.addresses.retain(|(entry, _)| *entry != address);
-    if flags & ADD != 0 && ttl != 0 {
-        resolution
-            .addresses
-            .push((address, Instant::now() + Duration::from_secs(ttl.into())));
+    let ttl = if flags & ADD == 0 { 0 } else { ttl };
+    let now = Instant::now();
+    match kind {
+        SRV => service.records.targets.update(srv_target(data), ttl, now),
+        TXT => service.records.properties.update(data.to_vec(), ttl, now),
+        _ => {}
     }
 }
 
+struct AddressState {
+    interface: u32,
+    hostname: CString,
+    failed: bool,
+    records: Records<IpAddr>,
+}
+
+unsafe extern "C" fn on_address(
+    _: ServiceRef,
+    flags: u32,
+    interface: u32,
+    error: i32,
+    owner: *const c_char,
+    kind: u16,
+    class: u16,
+    len: u16,
+    data: *const u8,
+    ttl: u32,
+    context: *mut c_void,
+) {
+    let addresses = &mut *context.cast::<AddressState>();
+    if error != 0 {
+        addresses.records = Records::default();
+        addresses.failed = error != NO_SUCH_RECORD;
+        return;
+    }
+    if interface != addresses.interface {
+        return;
+    }
+    if class != IN
+        || owner.is_null()
+        || data.is_null()
+        || !CStr::from_ptr(owner)
+            .to_bytes()
+            .eq_ignore_ascii_case(addresses.hostname.as_bytes())
+    {
+        return;
+    }
+    let bytes = std::slice::from_raw_parts(data, usize::from(len));
+    let ip = match kind {
+        A => <[u8; 4]>::try_from(bytes)
+            .ok()
+            .map(|ip| Ipv4Addr::from(ip).into()),
+        AAAA => <[u8; 16]>::try_from(bytes)
+            .ok()
+            .map(|ip| Ipv6Addr::from(ip).into()),
+        _ => None,
+    };
+    if let Some(ip) = ip {
+        addresses
+            .records
+            .update(ip, if flags & ADD == 0 { 0 } else { ttl }, Instant::now());
+    }
+}
+
+struct AddressLookup {
+    // The native callback is dropped before its context.
+    _operation: Operation,
+    state: Box<AddressState>,
+}
+
+impl AddressLookup {
+    fn start(connection: &Operation, interface: u32, hostname: CString, kind: u16) -> Option<Self> {
+        let mut state = Box::new(AddressState {
+            interface,
+            hostname,
+            failed: false,
+            records: Records::default(),
+        });
+        let context = ptr::from_mut(state.as_mut()).cast();
+        let operation = connection.query(interface, &state.hostname, kind, on_address, context)?;
+        Some(Self {
+            _operation: operation,
+            state,
+        })
+    }
+}
+
+struct AddressQuery {
+    a: AddressLookup,
+    aaaa: AddressLookup,
+    route: Route,
+}
+
+impl AddressQuery {
+    fn start(connection: &Operation, interface: u32, route: Route) -> Option<Self> {
+        let host = CString::new(format!("{}.", route.target.name)).ok()?;
+        Some(Self {
+            a: AddressLookup::start(connection, interface, host.clone(), A)?,
+            aaaa: AddressLookup::start(connection, interface, host, AAAA)?,
+            route,
+        })
+    }
+}
+
+fn interface_name(index: u32) -> Option<[c_char; 16]> {
+    // IF_NAMESIZE on Darwin.
+    let mut name = [0; 16];
+    let found = unsafe { if_indextoname(index, name.as_mut_ptr()) };
+    (!found.is_null()).then_some(name)
+}
+
 struct Service {
-    // Child references must be deallocated before dropping the callback state.
-    lookup: Option<Operation>,
-    resolve: Option<Operation>,
-    resolution: Box<Resolution>,
+    // Child references must be deallocated before dropping callback state.
+    _srv: Operation,
+    _txt: Operation,
+    addresses: Option<AddressQuery>,
+    state: Box<ServiceState>,
     instance: Instance,
+    interface_name: [c_char; 16],
+}
+
+impl Service {
+    fn start(connection: &Operation, instance: Instance) -> Option<Self> {
+        let interface_name = interface_name(instance.interface)?;
+        // kDNSServiceMaxDomainName includes the trailing NUL.
+        let mut full_name = [0; 1009];
+        let status = unsafe {
+            DNSServiceConstructFullName(
+                full_name.as_mut_ptr(),
+                instance.name.as_ptr(),
+                instance.kind.as_ptr(),
+                instance.domain.as_ptr(),
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        let mut state = Box::new(ServiceState {
+            interface: instance.interface,
+            records: ServiceRecords::default(),
+        });
+        let context = ptr::from_mut(state.as_mut()).cast();
+        let full_name = unsafe { CStr::from_ptr(full_name.as_ptr()) };
+        let srv = connection.query(instance.interface, full_name, SRV, on_record, context)?;
+        let txt = connection.query(instance.interface, full_name, TXT, on_record, context)?;
+        Some(Self {
+            _srv: srv,
+            _txt: txt,
+            addresses: None,
+            state,
+            instance,
+            interface_name,
+        })
+    }
+
+    fn refresh(&mut self, connection: &Operation, now: Instant) {
+        let route = self.state.records.route(now);
+        if self.addresses.as_ref().map(|active| &active.route) == route.as_ref() {
+            return;
+        }
+        self.addresses =
+            route.and_then(|route| AddressQuery::start(connection, self.instance.interface, route));
+    }
 }
 
 fn discovery_error(status: i32) -> String {
@@ -293,69 +462,37 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
             } else if services.len() < MAX_SERVICES
                 && !services.iter().any(|s| s.instance == instance)
             {
-                let mut resolution = Box::new(Resolution {
-                    interface: instance.interface,
-                    ..Resolution::default()
-                });
-                let mut op = connection.0;
-                let status = unsafe {
-                    DNSServiceResolve(
-                        &mut op,
-                        SHARE_CONNECTION,
-                        instance.interface,
-                        instance.name.as_ptr(),
-                        instance.kind.as_ptr(),
-                        instance.domain.as_ptr(),
-                        on_resolve,
-                        ptr::from_mut(resolution.as_mut()).cast(),
-                    )
-                };
-                if status == 0 {
-                    services.push(Service {
-                        lookup: None,
-                        resolve: Some(Operation(op)),
-                        resolution,
-                        instance,
-                    });
-                }
+                services.extend(Service::start(&connection, instance));
             }
         }
+        let now = Instant::now();
         for service in &mut services {
-            if let (Some((target, _)), Some(resolve)) = (
-                service.resolution.target.as_ref(),
-                service
-                    .resolve
-                    .take_if(|_| service.resolution.target.is_some()),
-            ) {
-                drop(resolve);
-                let mut op = connection.0;
-                let status = unsafe {
-                    DNSServiceGetAddrInfo(
-                        &mut op,
-                        SHARE_CONNECTION,
-                        service.instance.interface,
-                        3, // Query both A and AAAA, including on a dual-stack interface.
-                        target.as_ptr(),
-                        on_address,
-                        ptr::from_mut(service.resolution.as_mut()).cast(),
-                    )
-                };
-                if status == 0 {
-                    service.lookup = Some(Operation(op));
-                }
-            }
+            service.refresh(&connection, now);
         }
     }
     let now = Instant::now();
     Ok(services
         .into_iter()
         .filter_map(|service| {
-            let resolved = service.resolution;
-            let address = resolved.hint.select(
-                resolved
-                    .addresses
-                    .into_iter()
-                    .filter_map(|(addr, expires)| (now < expires).then_some(addr)),
+            let addresses = service.addresses.as_ref()?;
+            if addresses.a.state.failed
+                || addresses.aaaa.state.failed
+                || interface_name(service.instance.interface)? != service.interface_name
+            {
+                return None;
+            }
+            let ips = addresses
+                .a
+                .state
+                .records
+                .live(now)
+                .chain(addresses.aaaa.state.records.live(now))
+                .copied();
+            let address = service.state.records.endpoint(
+                &addresses.route,
+                ips,
+                service.instance.interface,
+                now,
             )?;
             Some(RioHost {
                 name: service.instance.name.to_string_lossy().into_owned(),
@@ -363,4 +500,25 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
             })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn srv_requires_a_complete_local_hostname() {
+        assert_eq!(
+            srv_target(b"\0\0\0\0\xba\x87\x03Rio\x05local\0"),
+            Target::new("rio.local.", 47751),
+        );
+        for invalid in [
+            b"\0\0\0\0\xba\x87\x03Rio\x05local".as_slice(),
+            b"\0\0\0\0\xba\x87\x03Rio\x05local\0X",
+            b"\0\0\0\0\xba\x87\xc0\x0c",
+            b"\0\0\0\0\xba\x87\x03Rio\x03com\0",
+        ] {
+            assert_eq!(srv_target(invalid), None);
+        }
+    }
 }

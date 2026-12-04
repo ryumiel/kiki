@@ -1,8 +1,11 @@
-use super::{resolver::AddressHint, RioHost, SERVICE_TYPE};
+use super::{
+    resolver::{Records, Route, ServiceRecords, Target},
+    RioHost, SERVICE_TYPE,
+};
 use std::{
     collections::HashMap,
     ffi::c_void,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     ptr,
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -11,13 +14,15 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    core::{GUID, PCWSTR, PWSTR},
+    core::{GUID, PCWSTR},
+    Win32::Foundation::DNS_INFO_NO_RECORDS,
     Win32::NetworkManagement::{
         Dns::{
-            DnsFree, DnsFreeRecordList, DnsServiceBrowse, DnsServiceBrowseCancel,
-            DnsServiceFreeInstance, DnsServiceResolve, DnsServiceResolveCancel, DNS_RECORDW,
-            DNS_SERVICE_BROWSE_REQUEST, DNS_SERVICE_BROWSE_REQUEST_0, DNS_SERVICE_CANCEL,
-            DNS_SERVICE_INSTANCE, DNS_SERVICE_RESOLVE_REQUEST, DNS_TYPE_PTR,
+            DnsCharSetUnicode, DnsFree, DnsFreeRecordList, DnsRecordCopyEx, DnsServiceBrowse,
+            DnsServiceBrowseCancel, DnsStartMulticastQuery, DnsStopMulticastQuery,
+            DNS_QUERY_REQUEST_VERSION1, DNS_QUERY_RESULT, DNS_RECORDW, DNS_SERVICE_BROWSE_REQUEST,
+            DNS_SERVICE_BROWSE_REQUEST_0, DNS_SERVICE_CANCEL, DNS_TYPE_A, DNS_TYPE_AAAA,
+            DNS_TYPE_PTR, DNS_TYPE_SRV, DNS_TYPE_TEXT, MDNS_QUERY_HANDLE, MDNS_QUERY_REQUEST,
         },
         IpHelper::{
             FreeMibTable, GetIfTable2, IF_TYPE_SOFTWARE_LOOPBACK, MIB_IF_ROW2, MIB_IF_TABLE2,
@@ -32,7 +37,8 @@ const UNAVAILABLE: &str = "Rio discovery is unavailable. Enter the host address 
 
 enum Event {
     Browse(String, u32),
-    Resolved(String, Resolution),
+    Records(Vec<Record>),
+    RecordQueryFailed(i32),
     BrowseFailed,
 }
 
@@ -47,18 +53,16 @@ static CALLBACKS: LazyLock<Mutex<HashMap<usize, CallbackSender>>> =
 struct Request {
     token: usize,
     cancel: DNS_SERVICE_CANCEL,
-    resolving: bool,
     pending: bool,
 }
 
 impl Request {
-    fn new(sender: &CallbackSender, resolving: bool) -> Self {
+    fn new(sender: &CallbackSender) -> Self {
         let token = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
         CALLBACKS.lock().unwrap().insert(token, sender.clone());
         Self {
             token,
             cancel: DNS_SERVICE_CANCEL::default(),
-            resolving,
             pending: false,
         }
     }
@@ -69,11 +73,7 @@ impl Drop for Request {
         CALLBACKS.lock().unwrap().remove(&self.token);
         if self.pending {
             unsafe {
-                if self.resolving {
-                    DnsServiceResolveCancel(&self.cancel);
-                } else {
-                    DnsServiceBrowseCancel(&self.cancel);
-                }
+                DnsServiceBrowseCancel(&self.cancel);
             }
         }
     }
@@ -111,81 +111,144 @@ unsafe extern "system" fn on_browse(
     }
 }
 
-struct Resolution {
-    interface: u32,
-    port: u16,
-    hint: AddressHint,
-    addresses: Vec<IpAddr>,
+struct RecordQuery {
+    token: usize,
+    handle: Box<MDNS_QUERY_HANDLE>,
+    _name: Box<[u16]>,
+    _request: Box<MDNS_QUERY_REQUEST>,
 }
 
-unsafe fn address_hint(instance: &DNS_SERVICE_INSTANCE) -> AddressHint {
-    let count = instance.dwPropertyCount as usize;
-    if count == 0 {
-        return AddressHint::Absent;
-    }
-    if instance.keys.is_null() || instance.values.is_null() || count > 512 {
-        return AddressHint::Invalid;
-    }
-
-    let keys = std::slice::from_raw_parts(instance.keys, count);
-    let values = std::slice::from_raw_parts(instance.values, count);
-    let mut hint = AddressHint::Absent;
-    for (key, value) in keys.iter().zip(values) {
-        if key.is_null() {
-            return AddressHint::Invalid;
+impl RecordQuery {
+    fn start(sender: &CallbackSender, interface: u32, name: &str, kind: u16) -> Option<Self> {
+        let token = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+        let name: Box<[u16]> = name.encode_utf16().chain([0]).collect();
+        let request = Box::new(MDNS_QUERY_REQUEST {
+            Version: DNS_QUERY_REQUEST_VERSION1.0,
+            Query: PCWSTR(name.as_ptr()),
+            QueryType: kind,
+            InterfaceIndex: interface,
+            pQueryCallback: Some(on_records),
+            pQueryContext: token as *mut c_void,
+            ..Default::default()
+        });
+        let mut handle = Box::new(MDNS_QUERY_HANDLE::default());
+        CALLBACKS.lock().unwrap().insert(token, sender.clone());
+        if unsafe { DnsStartMulticastQuery(&*request, &mut *handle) } != 0 {
+            CALLBACKS.lock().unwrap().remove(&token);
+            return None;
         }
-        let Ok(key) = key.to_string() else {
-            return AddressHint::Invalid;
-        };
-        let value = (!value.is_null()).then(|| value.to_string().ok()).flatten();
-        hint.record(key.as_bytes(), value.as_deref().map(str::as_bytes));
+        Some(Self {
+            token,
+            handle,
+            _name: name,
+            _request: request,
+        })
     }
-    hint
 }
 
-unsafe extern "system" fn on_resolve(
-    status: u32,
+impl Drop for RecordQuery {
+    fn drop(&mut self) {
+        CALLBACKS.lock().unwrap().remove(&self.token);
+        unsafe { DnsStopMulticastQuery(&mut *self.handle) };
+    }
+}
+
+struct Record {
+    owner: String,
+    ttl: u32,
+    data: RecordData,
+}
+
+enum RecordData {
+    Target(Option<Target>),
+    Text(Vec<u8>),
+    Address(IpAddr),
+}
+
+unsafe fn txt(record: &DNS_RECORDW) -> Option<Vec<u8>> {
+    let data = &record.Data.TXT;
+    let count = usize::try_from(data.dwStringCount).ok()?;
+    if count > 512 {
+        return None;
+    }
+    let entries = std::slice::from_raw_parts(ptr::addr_of!(data.pStringArray).cast(), count);
+    let mut text = Vec::new();
+    for entry in entries {
+        let entry: &windows::core::PWSTR = entry;
+        if entry.is_null() {
+            return None;
+        }
+        let value = entry.to_string().ok()?;
+        text.push(u8::try_from(value.len()).ok()?);
+        text.extend(value.bytes());
+    }
+    Some(text)
+}
+
+unsafe fn read_record(record: &DNS_RECORDW) -> Option<Record> {
+    if record.pName.is_null() {
+        return None;
+    }
+    let owner = record.pName.to_string().ok()?;
+    let data = match record.wType {
+        kind if kind == DNS_TYPE_SRV.0 => {
+            let srv = record.Data.SRV;
+            let target = (!srv.pNameTarget.is_null())
+                .then(|| srv.pNameTarget.to_string().ok())
+                .flatten()
+                .and_then(|name| Target::new(&name, srv.wPort));
+            RecordData::Target(target)
+        }
+        kind if kind == DNS_TYPE_TEXT.0 => {
+            RecordData::Text(txt(record).unwrap_or_else(|| vec![255]))
+        }
+        kind if kind == DNS_TYPE_A.0 => {
+            RecordData::Address(Ipv4Addr::from(record.Data.A.IpAddress.to_ne_bytes()).into())
+        }
+        kind if kind == DNS_TYPE_AAAA.0 => {
+            RecordData::Address(Ipv6Addr::from(record.Data.AAAA.Ip6Address.IP6Byte).into())
+        }
+        _ => return None,
+    };
+    Some(Record {
+        owner,
+        ttl: record.dwTtl,
+        data,
+    })
+}
+
+unsafe extern "system" fn on_records(
     context: *const c_void,
-    instance: *const DNS_SERVICE_INSTANCE,
+    _: *mut MDNS_QUERY_HANDLE,
+    result: *mut DNS_QUERY_RESULT,
 ) {
-    if let Some(result) = instance.as_ref() {
-        if status == 0
-            && result.wPort != 0
-            && !result.pszInstanceName.is_null()
-            && !result.pszHostName.is_null()
-        {
-            if let (Ok(name), Ok(target)) = (
-                result.pszInstanceName.to_string(),
-                result.pszHostName.to_string(),
-            ) {
-                if target
-                    .trim_end_matches('.')
-                    .to_ascii_lowercase()
-                    .ends_with(".local")
-                {
-                    let mut addresses = Vec::new();
-                    if let Some(ip) = result.ip4Address.as_ref() {
-                        addresses.push(Ipv4Addr::from(ip.to_ne_bytes()).into());
-                    }
-                    if let Some(ip) = result.ip6Address.as_ref() {
-                        addresses.push(Ipv6Addr::from(ip.IP6Byte).into());
-                    }
-                    publish(
-                        context as usize,
-                        Event::Resolved(
-                            name,
-                            Resolution {
-                                interface: result.dwInterfaceIndex,
-                                port: result.wPort,
-                                hint: address_hint(result),
-                                addresses,
-                            },
-                        ),
-                    );
-                }
+    let Some(result) = result.as_ref() else {
+        return;
+    };
+    let mut records = Vec::new();
+    if result.QueryStatus == 0 {
+        let mut next = result.pQueryRecords;
+        while let Some(record) = next.as_ref() {
+            // The callback exposes an encoding-neutral record list. Use
+            // DNSAPI to convert strings according to each record's flags.
+            let copy = DnsRecordCopyEx(next, DnsCharSetUnicode, DnsCharSetUnicode);
+            if let Some(wide) = copy.cast::<DNS_RECORDW>().as_ref() {
+                records.extend(read_record(wide));
+                DnsFree(Some(copy.cast()), DnsFreeRecordList);
             }
+            next = record.pNext;
         }
-        DnsServiceFreeInstance(instance);
+    }
+    if !result.pQueryRecords.is_null() {
+        DnsFree(Some(result.pQueryRecords.cast()), DnsFreeRecordList);
+    }
+    if result.QueryStatus != 0 {
+        publish(
+            context as usize,
+            Event::RecordQueryFailed(result.QueryStatus),
+        );
+    } else if !records.is_empty() {
+        publish(context as usize, Event::Records(records));
     }
 }
 
@@ -210,12 +273,117 @@ fn interfaces() -> Result<HashMap<u32, GUID>, String> {
     Ok(result)
 }
 
+struct AddressQuery {
+    route: Route,
+    a: AddressLookup,
+    aaaa: AddressLookup,
+}
+
+struct AddressLookup {
+    query: RecordQuery,
+    records: Records<IpAddr>,
+    failed: bool,
+}
+
+impl AddressLookup {
+    fn start(sender: &CallbackSender, interface: u32, name: &str, kind: u16) -> Option<Self> {
+        Some(Self {
+            query: RecordQuery::start(sender, interface, name, kind)?,
+            records: Records::default(),
+            failed: false,
+        })
+    }
+}
+
 struct Service {
-    request: Request,
-    _query: Vec<u16>,
+    srv: RecordQuery,
+    txt: RecordQuery,
+    records: ServiceRecords,
+    addresses: Option<AddressQuery>,
     name: String,
     expires: Instant,
-    address: Option<SocketAddr>,
+}
+
+impl Service {
+    fn update(&mut self, token: usize, records: &[Record], owner: &str, now: Instant) {
+        for record in records {
+            let name = record.owner.trim_end_matches('.');
+            match &record.data {
+                RecordData::Target(target)
+                    if token == self.srv.token && name.eq_ignore_ascii_case(owner) =>
+                {
+                    self.records.targets.update(target.clone(), record.ttl, now);
+                }
+                RecordData::Text(text)
+                    if token == self.txt.token && name.eq_ignore_ascii_case(owner) =>
+                {
+                    self.records
+                        .properties
+                        .update(text.clone(), record.ttl, now);
+                }
+                RecordData::Address(ip) => {
+                    if let Some(addresses) = &mut self.addresses {
+                        let query = if ip.is_ipv4() {
+                            &mut addresses.a
+                        } else {
+                            &mut addresses.aaaa
+                        };
+                        if token == query.query.token
+                            && name.eq_ignore_ascii_case(&addresses.route.target.name)
+                        {
+                            query.records.update(*ip, record.ttl, now);
+                            query.failed = false;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn query_failed(&mut self, token: usize, status: i32) {
+        if token == self.srv.token {
+            self.records.targets = Records::default();
+        } else if token == self.txt.token {
+            self.records.properties = Records::default();
+        } else if let Some(addresses) = &mut self.addresses {
+            for lookup in [&mut addresses.a, &mut addresses.aaaa] {
+                if token == lookup.query.token {
+                    lookup.records = Records::default();
+                    lookup.failed = status != DNS_INFO_NO_RECORDS;
+                }
+            }
+        }
+    }
+
+    fn refresh(&mut self, sender: &CallbackSender, interface: u32, now: Instant) {
+        let route = self.records.route(now);
+        if self.addresses.as_ref().map(|active| &active.route) == route.as_ref() {
+            return;
+        }
+        self.addresses = route.and_then(|route| {
+            let name = format!("{}.", route.target.name);
+            Some(AddressQuery {
+                a: AddressLookup::start(sender, interface, &name, DNS_TYPE_A.0)?,
+                aaaa: AddressLookup::start(sender, interface, &name, DNS_TYPE_AAAA.0)?,
+                route,
+            })
+        });
+    }
+
+    fn address(&self, interface: u32, now: Instant) -> Option<SocketAddr> {
+        let addresses = self.addresses.as_ref()?;
+        if addresses.a.failed || addresses.aaaa.failed {
+            return None;
+        }
+        let ips = addresses
+            .a
+            .records
+            .live(now)
+            .chain(addresses.aaaa.records.live(now))
+            .copied();
+        self.records.endpoint(&addresses.route, ips, interface, now)
+    }
 }
 
 pub(super) fn browse() -> Result<Vec<RioHost>, String> {
@@ -225,7 +393,7 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
     let initial_interfaces = interfaces()?;
     let mut browsers = HashMap::new();
     for &interface in initial_interfaces.keys() {
-        let mut browse = Request::new(&sender, false);
+        let mut browse = Request::new(&sender);
         let params = DNS_SERVICE_BROWSE_REQUEST {
             Version: 1,
             InterfaceIndex: interface,
@@ -268,50 +436,36 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
                 } else if let Some(service) = services.get_mut(&service_key) {
                     service.expires = expires;
                 } else if !display_name.is_empty() && services.len() < MAX_SERVICES {
-                    let mut query: Vec<_> = name.encode_utf16().chain([0]).collect();
-                    let mut request = Request::new(&sender, true);
-                    let params = DNS_SERVICE_RESOLVE_REQUEST {
-                        Version: 1,
-                        InterfaceIndex: interface,
-                        QueryName: PWSTR(query.as_mut_ptr()),
-                        pResolveCompletionCallback: Some(on_resolve),
-                        pQueryContext: request.token as *mut c_void,
-                    };
-                    request.pending = unsafe { DnsServiceResolve(&params, &mut request.cancel) }
-                        == REQUEST_PENDING;
-                    if request.pending {
+                    if let (Some(srv), Some(txt)) = (
+                        RecordQuery::start(&sender, interface, &name, DNS_TYPE_SRV.0),
+                        RecordQuery::start(&sender, interface, &name, DNS_TYPE_TEXT.0),
+                    ) {
                         services.insert(
                             service_key,
                             Service {
-                                request,
-                                _query: query,
+                                srv,
+                                txt,
+                                records: ServiceRecords::default(),
+                                addresses: None,
                                 name: display_name,
                                 expires,
-                                address: None,
                             },
                         );
                     }
                 }
             }
-            Ok((token, Event::Resolved(name, resolution))) => {
+            Ok((token, Event::Records(records))) => {
+                let now = Instant::now();
                 for ((interface, key), service) in &mut services {
-                    if service.request.token != token
-                        || !name.trim_end_matches('.').eq_ignore_ascii_case(key)
-                        || (resolution.interface != 0 && resolution.interface != *interface)
-                    {
-                        continue;
-                    }
-
-                    service.address =
-                        resolution
-                            .hint
-                            .select(resolution.addresses.iter().map(|&ip| match ip {
-                                IpAddr::V6(ip) if ip.is_unicast_link_local() => SocketAddr::V6(
-                                    SocketAddrV6::new(ip, resolution.port, 0, *interface),
-                                ),
-                                ip => SocketAddr::new(ip, resolution.port),
-                            }));
-                    break;
+                    service.update(token, &records, key, now);
+                    service.refresh(&sender, *interface, now);
+                }
+            }
+            Ok((token, Event::RecordQueryFailed(status))) => {
+                let now = Instant::now();
+                for ((interface, _), service) in &mut services {
+                    service.query_failed(token, status);
+                    service.refresh(&sender, *interface, now);
                 }
             }
             Ok((token, Event::BrowseFailed)) => {
@@ -332,9 +486,10 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
             {
                 return None;
             }
+            let address = service.address(interface, now)?.to_string();
             Some(RioHost {
                 name: service.name,
-                address: service.address?.to_string(),
+                address,
             })
         })
         .collect())

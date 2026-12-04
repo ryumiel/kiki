@@ -88,6 +88,7 @@ export function RioHostDiscovery({
                 onClick={() => {
                   onSelect(address);
                   setScan(0);
+                  setSearching(false);
                   setHosts([]);
                   setMessage("");
                 }}

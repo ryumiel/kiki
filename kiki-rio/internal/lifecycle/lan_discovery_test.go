@@ -1,10 +1,72 @@
 package lifecycle
 
 import (
+	"context"
+	"net"
 	"net/netip"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+type discoveryFixtureListener struct {
+	net.Listener
+	closed chan struct{}
+}
+
+func (l discoveryFixtureListener) Close() error {
+	close(l.closed)
+	return nil
+}
+
+func TestLANCloseFencesIngressAndWaitsForWithdrawal(t *testing.T) {
+	for _, confirm := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			svc := &service{state: "ready"}
+			local := discoveryFixtureListener{closed: make(chan struct{})}
+			entered := make(chan struct{})
+			ack := make(chan struct{})
+			lan := &lanAccess{
+				service: svc, done: make(chan struct{}), Listener: local,
+				withdraw: func(ctx context.Context) error {
+					close(entered)
+					select {
+					case <-ack:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				},
+			}
+			svc.lan = lan
+			closed := make(chan error, 1)
+			go func() { closed <- lan.Close() }()
+			<-entered
+			<-local.closed
+			if svc.lan != nil {
+				t.Error("LAN remained available during withdrawal")
+			}
+			_, err := lan.Accept()
+			if err != net.ErrClosed {
+				t.Errorf("accept during withdrawal = %v", err)
+			}
+			synctest.Wait()
+			if len(closed) != 0 {
+				t.Error("LAN closed before a withdrawal result")
+			}
+			started := time.Now()
+			if confirm {
+				close(ack)
+			}
+			if err := <-closed; err != nil {
+				t.Errorf("LAN close = %v", err)
+			}
+			if !confirm && time.Since(started) != discoveryWithdrawalTimeout {
+				t.Errorf("LAN close wait = %v, want %v", time.Since(started), discoveryWithdrawalTimeout)
+			}
+		})
+	}
+}
 
 func TestLANDiscoveryRequiresBothInvitationAndListener(t *testing.T) {
 	updates := make(chan netip.AddrPort, 8)

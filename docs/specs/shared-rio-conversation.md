@@ -47,8 +47,10 @@ Each installation remembers the address after a successful authenticated
 connection. If the address changes, enter the new address and reconnect with
 the saved pairing. Rio's identity must match the pinned identity. If a
 different Rio answers, the app reports the identity change and requires a
-fresh pairing before sending any credentials, settings or voice. Automatic
-host discovery is deferred.
+fresh pairing before sending any credentials, settings or voice. During new
+enrollment, **Find Rio Hosts** lists available hosts on the local network.
+Choosing a host fills its address. The user can also enter the address
+manually, then complete pairing with the invitation code.
 
 Pairing grants access to the conversation, available commands, and remote
 viewing and editing of shareable Rio settings. No separate management

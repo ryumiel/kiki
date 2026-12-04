@@ -1,6 +1,9 @@
-use std::net::{IpAddr, SocketAddr};
+use std::{
+    net::{IpAddr, SocketAddr, SocketAddrV6},
+    time::{Duration, Instant},
+};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum AddressHint {
     #[default]
     Absent,
@@ -23,7 +26,6 @@ impl AddressHint {
         };
     }
 
-    #[cfg(any(target_os = "macos", target_os = "ios", test))]
     pub(super) fn from_txt(mut bytes: &[u8]) -> Self {
         let mut hint = Self::Absent;
         while let Some((&length, rest)) = bytes.split_first() {
@@ -66,6 +68,92 @@ impl AddressHint {
             selected = Some(address);
         }
         selected
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Target {
+    pub(super) name: String,
+    pub(super) port: u16,
+}
+
+impl Target {
+    pub(super) fn new(name: &str, port: u16) -> Option<Self> {
+        let name = name.trim_end_matches('.').to_ascii_lowercase();
+        (port != 0 && name.ends_with(".local")).then_some(Self { name, port })
+    }
+}
+
+pub(super) struct Records<T>(Vec<(T, Instant)>);
+
+impl<T> Default for Records<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T: Eq> Records<T> {
+    pub(super) fn update(&mut self, value: T, ttl: u32, now: Instant) {
+        self.0
+            .retain(|(old, expiry)| old != &value && now < *expiry);
+        if ttl != 0 {
+            self.0.push((value, now + Duration::from_secs(ttl.into())));
+        }
+    }
+
+    pub(super) fn live(&self, now: Instant) -> impl Iterator<Item = &T> {
+        self.0
+            .iter()
+            .filter_map(move |(value, expiry)| (now < *expiry).then_some(value))
+    }
+
+    pub(super) fn unique(&self, now: Instant) -> Option<&T> {
+        let mut values = self.live(now);
+        let value = values.next()?;
+        values.next().is_none().then_some(value)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ServiceRecords {
+    pub(super) targets: Records<Option<Target>>,
+    pub(super) properties: Records<Vec<u8>>,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub(super) struct Route {
+    pub(super) target: Target,
+    properties: Vec<u8>,
+}
+
+impl ServiceRecords {
+    pub(super) fn route(&self, now: Instant) -> Option<Route> {
+        Some(Route {
+            target: self.targets.unique(now)?.as_ref()?.clone(),
+            properties: self.properties.unique(now)?.clone(),
+        })
+    }
+
+    pub(super) fn endpoint(
+        &self,
+        route: &Route,
+        addresses: impl IntoIterator<Item = IpAddr>,
+        interface: u32,
+        now: Instant,
+    ) -> Option<SocketAddr> {
+        if self.targets.unique(now)?.as_ref()? != &route.target
+            || self.properties.unique(now)? != &route.properties
+        {
+            return None;
+        }
+        let hint = AddressHint::from_txt(&route.properties);
+        let port = route.target.port;
+        hint.select(addresses.into_iter().map(|ip| match ip {
+            IpAddr::V6(ip) if ip.is_unicast_link_local() => {
+                SocketAddr::V6(SocketAddrV6::new(ip, port, 0, interface))
+            }
+            ip => SocketAddr::new(ip, port),
+        }))
     }
 }
 
@@ -142,5 +230,73 @@ mod tests {
         assert_eq!(absent.select([ipv4, ipv4]), Some(ipv4));
         assert_eq!(absent.select([ipv4, ipv6]), None);
         assert_eq!(absent.select([]), None);
+    }
+
+    #[test]
+    fn record_sets_require_all_live_addresses_and_drop_stale_routes() {
+        let now = Instant::now();
+        let one_second_later = now + Duration::from_secs(1);
+        let old: IpAddr = "192.168.1.7".parse().unwrap();
+        let selected: IpAddr = "192.168.1.8".parse().unwrap();
+        let other_family: IpAddr = "fe80::8".parse().unwrap();
+        let mut addresses = Records::default();
+        addresses.update(old, 1, now);
+        addresses.update(selected, 15, now);
+        addresses.update(other_family, 15, now);
+        let mut records = ServiceRecords::default();
+        let initial = Target::new("rio.local.", 7202);
+        let legacy = txt(&["version=1"]);
+        records.targets.update(initial.clone(), 15, now);
+        records.properties.update(legacy.clone(), 15, now);
+        let old_route = records.route(now).unwrap();
+        assert_eq!(
+            records.endpoint(&old_route, addresses.live(now).copied(), 11, now),
+            None
+        );
+        addresses.update(other_family, 0, now);
+        assert_eq!(
+            records.endpoint(
+                &old_route,
+                addresses.live(one_second_later).copied(),
+                11,
+                one_second_later
+            ),
+            Some("192.168.1.8:7202".parse().unwrap()),
+        );
+
+        let replacement_hint = txt(&["addr=192.168.1.8"]);
+        records.properties.update(replacement_hint, 15, now);
+        assert!(records.route(now).is_none());
+        records.properties.update(legacy, 0, now);
+        assert_eq!(
+            records.endpoint(&old_route, addresses.live(now).copied(), 11, now),
+            None
+        );
+        let new_route = records.route(now).unwrap();
+        assert_eq!(
+            records.endpoint(&new_route, addresses.live(now).copied(), 11, now),
+            Some("192.168.1.8:7202".parse().unwrap()),
+        );
+
+        records
+            .targets
+            .update(Target::new("other.local.", 47751), 15, now);
+        assert!(records.route(now).is_none());
+        records.targets.update(initial, 0, now);
+        assert_eq!(
+            records.endpoint(&new_route, addresses.live(now).copied(), 11, now),
+            None
+        );
+        let route = records.route(now).unwrap();
+        let mut refreshed = Records::default();
+        assert_eq!(
+            records.endpoint(&route, refreshed.live(now).copied(), 11, now),
+            None
+        );
+        refreshed.update(selected, 15, now);
+        assert_eq!(
+            records.endpoint(&route, refreshed.live(now).copied(), 11, now),
+            Some("192.168.1.8:47751".parse().unwrap()),
+        );
     }
 }
