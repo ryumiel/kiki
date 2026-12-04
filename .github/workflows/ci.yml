@@ -263,6 +263,11 @@ jobs:
           Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000;StartTime=(Get-Date).AddMinutes(-15)} -ErrorAction SilentlyContinue |
             Where-Object { $_.Properties[0].Value -like 'kiki_runtime-*.exe' } |
             ForEach-Object { Write-Host "Fault module=$($_.Properties[3].Value) exception=$($_.Properties[6].Value) offset=$($_.Properties[7].Value)" }
+          $lldb = Get-Command lldb.exe -ErrorAction SilentlyContinue
+          if ($lldb) {
+            & $lldb.Source --batch -o run -k 'thread backtrace -c 16' -- $binaries[0].FullName 2>&1 |
+              Select-String 'stop reason =|frame #|exited with status|error:'
+          }
           exit 0
 
       - name: Cargo test full core
