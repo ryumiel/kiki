@@ -16,8 +16,8 @@ mod producer_consumer_roundtrip {
     fn unique_shm_name() -> String {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tid = std::thread::current().id();
-        format!("Local\\KikiIntegTest_{id}_{tid:?}")
+        let pid = std::process::id();
+        format!("Local\\KikiIntegTest_{pid}_{id}")
     }
 
     #[test]
