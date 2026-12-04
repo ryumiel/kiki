@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"net/netip"
 	"sync"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/landiscovery"
 	"github.com/ryumiel/kiki/kiki-rio/internal/pairing"
 )
 
@@ -39,6 +41,7 @@ type lanAccess struct {
 	done       chan struct{}
 	closeOnce  sync.Once
 	forwarders sync.WaitGroup
+	discovery  *lanDiscovery
 
 	// The service lock owns the active and retiring ingress state.
 	active   *lanIngress
@@ -56,8 +59,11 @@ func (s *service) startLAN(local net.Listener, listen func(string, string) (net.
 	if err != nil || (address != "" && !validLANAddress(address)) {
 		return nil, pairing.ErrUnavailable
 	}
+	publisher := landiscovery.NewPublisher(func(err error) {
+		log.Printf("Rio LAN discovery: %v", err)
+	})
 	lan := &lanAccess{Listener: local, listen: listen, service: s, accepted: make(chan net.Conn),
-		localError: make(chan error, 1), done: make(chan struct{})}
+		localError: make(chan error, 1), done: make(chan struct{}), discovery: newLANDiscovery(publisher.Set)}
 	s.mu.Lock()
 	s.lan = lan
 	if address != "" {
@@ -68,6 +74,9 @@ func (s *service) startLAN(local net.Listener, listen func(string, string) (net.
 		}
 	}
 	lan.startLocal()
+	lan.forwarders.Go(func() {
+		lan.discovery.watch(lan, s.host.EnrollmentAvailability)
+	})
 	s.mu.Unlock()
 	return lan, nil
 }
@@ -136,6 +145,7 @@ func (s *service) startIngress(raw net.Listener, address string) {
 		})
 	})
 	lan.active = ingress
+	lan.discovery.notify()
 	lan.forwarders.Go(func() {
 		defer close(ingress.finished)
 		lan.forward(ingress.listener, ingress.done, func(error) {
@@ -152,6 +162,7 @@ func (l *lanAccess) stopIngress() {
 	if l.active != nil {
 		ingress := l.active
 		l.active = nil
+		l.discovery.notify()
 		close(ingress.done)
 		// Accept can own a raw socket that is not yet in the protected
 		// listener's pending slot. Join the forwarding worker as well.

@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { discoverRioHosts } from "../../core/deploymentApi";
 import { invokeCommand } from "../../core/invoke";
+import { RioHostDiscovery } from "../RioHostDiscovery";
+
+const apple = /Macintosh/.test(navigator.userAgent);
+const hasDesktopRioDiscovery = apple || /Windows/.test(navigator.userAgent);
 
 type Invitation = { address: string; code: string };
 type Installation = { id: string; device: string; app: string };
@@ -149,6 +154,14 @@ export function HostRioPairing({
         </fieldset>
       )}
       <h3>Pair this installation</h3>
+      {hasDesktopRioDiscovery && (
+        <RioHostDiscovery
+          apple={apple}
+          browse={discoverRioHosts}
+          disabled={busy}
+          onSelect={setAddress}
+        />
+      )}
       <label>
         Rio host address
         <input

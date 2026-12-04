@@ -76,6 +76,9 @@ export const commandConfirmationDefault = (
 
 export const getClientForegroundActivity = () =>
   invokeCommand<string | null>("client_foreground_activity");
+export type RioHost = { name: string; address: string };
+export const discoverRioHosts = () =>
+  invokeCommand<RioHost[]>("discover_rio_hosts");
 export const pairProtectedRio = (endpoint: string) =>
   invokeCommand<string | null>("client_pair_protected_rio", { endpoint });
 export const enableClientAudio = (attachmentId: string) =>

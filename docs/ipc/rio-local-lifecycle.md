@@ -225,6 +225,17 @@ retirement or until Rio can confirm the stored LAN policy. If a failed enable
 committed the address, the current listener stays closed until an explicit
 enable or service restart.
 
+While the LAN listener can accept a new enrollment and an invitation is open,
+Rio advertises the listener on that interface as `_kiki-rio._tcp.local.`.
+The DNS-SD profile uses the instance name as a display label and the SRV
+record as the source of the port. Windows advertises its system hostname
+and a single TXT `addr` field with the IP bound by the listener. The client
+uses that address only if it matches an address resolved on the receiving
+interface. A service without `addr` must resolve to a single endpoint.
+Selecting a service supplies the endpoint to the manual enrollment flow. Rio continues to check invitation
+availability even if a client still sees a cached advertisement. See
+[the client procedure](remote-client.md#iphone-v3-on-a-paired-rio-host).
+
 The protected voice service selects one connection for media at a time.
 Other protected shared connections can follow the conversation as observers.
 LAN control stays on the host-local management channel.

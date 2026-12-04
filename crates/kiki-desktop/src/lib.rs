@@ -30,6 +30,11 @@ mod native_client;
 mod native_media;
 #[cfg(target_os = "ios")]
 mod protected_rio;
+#[cfg(target_os = "ios")]
+mod rio_discovery;
+#[cfg(all(test, not(target_os = "ios")))]
+#[path = "rio_discovery/resolver.rs"]
+mod rio_discovery_resolver;
 
 #[cfg(target_os = "ios")]
 #[tauri::mobile_entry_point]
@@ -59,6 +64,7 @@ pub fn run() {
             client::client_connect,
             client::client_foreground_activity,
             client::client_pair_protected_rio,
+            rio_discovery::discover_rio_hosts,
             client::client_enable_audio,
             client::client_start,
             client::client_owned_effect,

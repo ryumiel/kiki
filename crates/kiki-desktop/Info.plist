@@ -2,6 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Kiki finds and connects to Rio Hosts and shares this host on your local network when enrollment is open.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_kiki-rio._tcp</string>
+    </array>
     <key>NSMicrophoneUsageDescription</key>
     <string>Kiki uses the microphone while you hold push-to-talk to send your voice request to the configured voice service.</string>
 </dict>

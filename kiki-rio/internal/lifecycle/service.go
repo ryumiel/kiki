@@ -99,13 +99,24 @@ func (s *service) publishReady(address string) bool {
 	}
 	s.address = address
 	s.state = "ready"
+	if s.lan != nil {
+		s.lan.discovery.notify()
+	}
 	return true
 }
 
 func (s *service) withdraw() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.stopAdmission()
+}
+
+// The caller owns s.mu.
+func (s *service) stopAdmission() {
 	s.state = "stopping"
+	if s.lan != nil {
+		s.lan.discovery.notify()
+	}
 }
 
 func (s *service) join(conn net.Conn, reply func() error) (func(), error) {
@@ -172,7 +183,7 @@ func (s *service) acceptStop(c stream, preview Status, expires time.Time, req re
 		req.Revision != preview.Revision || req.Revision != strconv.FormatUint(s.revision, 10) {
 		return false
 	}
-	s.state = "stopping"
+	s.stopAdmission()
 	s.requester = c
 	s.cancel()
 	return true

@@ -338,7 +338,12 @@ describe("deployment composition", () => {
     ).toBeNull();
   });
 
-  it("sends only the address to native pairing and enables protected audio explicitly", async () => {
+  it.each([
+    "permission denied",
+    "no results",
+    "one host",
+    "multiple hosts",
+  ])("preserves explicit address handoff and audio enablement in the %s case", async (route) => {
     const address = "192.0.2.1:7202";
     let snapshot: ClientSnapshot = client;
     invoke.mockImplementation((command: string) => {
@@ -348,6 +353,17 @@ describe("deployment composition", () => {
           config_path: "ios-client-only",
         });
       if (command === "read_native_state") return Promise.resolve(snapshot);
+      if (command === "discover_rio_hosts") {
+        if (route === "permission denied")
+          return Promise.reject("Allow Local Network access.");
+        if (route === "no results") return Promise.resolve([]);
+        const chosen = { name: "Chosen Rio", address };
+        return Promise.resolve(
+          route === "one host"
+            ? [chosen]
+            : [{ name: "Other Rio", address: "192.0.2.2:7202" }, chosen],
+        );
+      }
       if (command === "client_pair_protected_rio") return Promise.resolve("7");
       if (command === "client_connect") {
         snapshot = {
@@ -367,14 +383,33 @@ describe("deployment composition", () => {
     });
     render(<App />);
     await screen.findByText(client.recovery);
-    fireEvent.change(screen.getByLabelText("Rio Host"), {
-      target: { value: address },
-    });
+    const input = screen.getByLabelText("Rio Host");
+    fireEvent.click(screen.getByRole("button", { name: "Find Rio Hosts" }));
+    if (route === "one host" || route === "multiple hosts") {
+      const chosen = await screen.findByRole("button", {
+        name: /Chosen Rio/,
+      });
+      expect(input).toHaveValue(client.endpoint);
+      fireEvent.click(chosen);
+    } else {
+      await screen.findByText(
+        route === "permission denied"
+          ? "Allow Local Network access."
+          : /No Rio Hosts found/,
+      );
+      fireEvent.change(input, { target: { value: address } });
+    }
+    expect(input).toHaveValue(address);
+    expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
+      "client_pair_protected_rio",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Pair with Rio" }));
     expect(invoke).toHaveBeenCalledWith("client_pair_protected_rio", {
       endpoint: address,
     });
-    const enable = await screen.findByRole("button", { name: "Enable audio" });
+    const enable = await screen.findByRole("button", {
+      name: "Enable audio",
+    });
     expect(invoke).toHaveBeenCalledWith("client_connect", {
       endpoint: address,
       foregroundActivity: "7",
