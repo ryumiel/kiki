@@ -24,6 +24,10 @@ const childListen = "KIKI_RIO_TEST_CHILD_LISTEN"
 const childPairingProfile = "KIKI_RIO_TEST_CHILD_PAIRING_PROFILE"
 
 func TestNativeServiceChild(t *testing.T) {
+	runServiceFixture(t, false)
+}
+
+func runServiceFixture(t *testing.T, contained bool) {
 	name := os.Getenv(childNamespace)
 	if name == "" {
 		return
@@ -40,7 +44,11 @@ func TestNativeServiceChild(t *testing.T) {
 		listen = "127.0.0.1:0"
 	}
 	config := Config{Listen: listen, Provider: "deterministic", PairingProfile: os.Getenv(childPairingProfile)}
-	err = run(ctx, n, config, false, true, nil, func(string) {})
+	if contained {
+		err = serve(ctx, n, config, func(string) {})
+	} else {
+		err = run(ctx, n, config, false, true, nil, func(string) {})
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +90,7 @@ func assertStops(t *testing.T, ctx context.Context, n native, id string) {
 
 func spawnNativeTestChild(n native, executable string) func(Config) (<-chan error, error) {
 	return func(Config) (<-chan error, error) {
-		return n.spawn(executable, []string{"-test.run=^TestNativeServiceChild$"})
+		return launchServiceFixture(n, executable)
 	}
 }
 
