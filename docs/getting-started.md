@@ -1,6 +1,9 @@
 # Getting Started
 
-Complete setup guide for running Kiki - Naval Aviation Voice Companion.
+For a first device-free run, build Go Rio with the Go version in
+[kiki-rio/go.mod](../kiki-rio/go.mod) and follow the
+[isolated deterministic service instructions](../kiki-rio/README.md#isolated-deterministic-rio).
+The full desktop and DCS setup below adds platform and simulator dependencies.
 
 For macOS and iPhone debugging, use the [Apple development verification guide](guidelines/apple-development-verification.md) to choose a fixture, exercise a signed device, and interpret the result.
 
@@ -104,7 +107,8 @@ release artifact startup or unsigned Simulator release linking.
 |----------|---------|---------|
 | [DCS World](https://www.digitalcombatsimulator.com/) | Latest | Flight simulator |
 | [DCS-BIOS](https://github.com/DCS-Skunkworks/dcs-bios) | Latest | Cockpit telemetry export |
-| [Node.js](https://nodejs.org/) | [Declared Node baseline](../package.json) | Rio runtime and build tooling |
+| Go | [Declared Go version](../kiki-rio/go.mod) | Standalone and bundled Rio service |
+| [Node.js](https://nodejs.org/) | [Declared Node baseline](../package.json) | JavaScript tooling and compatibility fixtures |
 | [Rust](https://rustup.rs/) | [Pinned toolchain](../rust-toolchain.toml) | Core service build |
 | [cmake](https://github.com/Kitware/CMake/releases) | 3.20+ | Build tool for C/C++ dependencies |
 | Git LFS | Latest | Vosk runtime and test asset materialization |
@@ -266,7 +270,7 @@ For detailed integration information, see [crates/kiki-dcs/src/vaicom/README.md]
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/your-org/kiki.git
+git clone https://github.com/ryumiel/kiki.git
 cd kiki
 ```
 

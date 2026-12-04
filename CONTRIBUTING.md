@@ -25,6 +25,20 @@ blindly. If hooks stop running after local Git config changes, re-run
 
 Optional convenience: `git config commit.template .gitmessage.txt`.
 
+## Public contributions
+
+Kiki is a personally maintained research project. The maintainer chooses the
+project direction and decides which changes to merge. Use the issue workflow to
+discuss a change before investing in implementation. Review, support and
+responses depend on maintainer availability.
+
+By intentionally submitting a contribution for inclusion, you offer it under
+the license applicable to the work you are changing. Submit only material you
+have authority to contribute on those terms. Identify external sources, their
+licenses and any required notices so reviewers can verify them. The same
+source, verification and independent review requirements apply when you use AI
+tools. Explain how you checked the resulting contribution in the pull request.
+
 ## Repository Declarations
 
 The values the [Documentation Standard](docs/guidelines/documentation-standard.md) (AFDS) asks the repository-rules document to declare.
