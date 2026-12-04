@@ -58,40 +58,13 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
-	"strconv"
 	"syscall"
 	"time"
 	"unsafe"
 )
 
-func newNative() (native, error) {
-	account, err := user.Current()
-	if err != nil {
-		return native{}, err
-	}
-	if account.Uid != strconv.Itoa(os.Geteuid()) || !filepath.IsAbs(account.HomeDir) {
-		return native{}, errors.New("Rio requires the effective account's absolute home directory")
-	}
-	home := filepath.Clean(account.HomeDir)
-	parents := []string{filepath.Join(home, "Library")}
-	for path := home; ; path = filepath.Dir(path) {
-		parents = append(parents, path)
-		if path == "/" {
-			break
-		}
-	}
-	// All ancestors are checked before a directory is created or a socket is used.
-	for i := len(parents) - 1; i >= 0; i-- {
-		if err := safeDirectory(parents[i], false); err != nil {
-			return native{}, err
-		}
-	}
-	path := filepath.Join(home, "Library", "KikiRio")
-	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return native{}, err
-	}
+func nativeInDirectory(path string) (native, error) {
 	if err := safeDirectory(path, true); err != nil {
 		return native{}, err
 	}
