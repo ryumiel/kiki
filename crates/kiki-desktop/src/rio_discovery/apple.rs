@@ -7,6 +7,7 @@ use std::{
     ffi::{c_char, c_int, c_void, CStr, CString},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     ptr,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -86,6 +87,12 @@ extern "C" {
     fn DNSServiceRefDeallocate(service: ServiceRef);
     fn if_indextoname(index: u32, name: *mut c_char) -> *mut c_char;
     fn poll(fds: *mut PollFd, count: u32, timeout: c_int) -> c_int;
+}
+
+// Rc's raw pointer stays valid across moves of the strong owner. Keep that
+// owner alive until all native operations using it have been deallocated.
+fn state_ptr<T>(state: &Rc<UnsafeCell<T>>) -> *mut T {
+    UnsafeCell::raw_get(Rc::as_ptr(state))
 }
 
 struct Operation(ServiceRef);
@@ -309,18 +316,23 @@ unsafe extern "C" fn on_address(
 struct AddressLookup {
     // The native callback is dropped before its context.
     _operation: Operation,
-    state: Box<UnsafeCell<AddressState>>,
+    state: Rc<UnsafeCell<AddressState>>,
 }
 
 impl AddressLookup {
     fn start(connection: &Operation, interface: u32, hostname: CString, kind: u16) -> Option<Self> {
-        let state = Box::new(UnsafeCell::new(AddressState {
+        let state = Rc::new(UnsafeCell::new(AddressState {
             interface,
             hostname: hostname.clone(),
             records: Records::default(),
         }));
-        let operation =
-            connection.query(interface, &hostname, kind, on_address, state.get().cast())?;
+        let operation = connection.query(
+            interface,
+            &hostname,
+            kind,
+            on_address,
+            state_ptr(&state).cast(),
+        )?;
         Some(Self {
             _operation: operation,
             state,
@@ -358,7 +370,7 @@ struct Service {
     _srv: Operation,
     _txt: Operation,
     addresses: Option<AddressQuery>,
-    state: Box<UnsafeCell<ServiceState>>,
+    state: Rc<UnsafeCell<ServiceState>>,
     instance: Instance,
     interface_name: [c_char; 16],
 }
@@ -384,12 +396,12 @@ impl Service {
         // SAFETY: The successful construction initialized a NUL-terminated name
         // within the output buffer.
         let full_name = unsafe { CStr::from_ptr(full_name.as_ptr()) }.to_owned();
-        let state = Box::new(UnsafeCell::new(ServiceState {
+        let state = Rc::new(UnsafeCell::new(ServiceState {
             interface: instance.interface,
             full_name: full_name.clone(),
             records: ServiceRecords::default(),
         }));
-        let context = state.get().cast();
+        let context = state_ptr(&state).cast();
         let srv = connection.query(instance.interface, &full_name, SRV, on_record, context)?;
         let txt = connection.query(instance.interface, &full_name, TXT, on_record, context)?;
         Some(Self {
@@ -405,7 +417,7 @@ impl Service {
     fn refresh(&mut self, connection: &Operation, now: Instant) {
         // SAFETY: The worker dispatches callbacks only in ProcessResult.
         // This borrow is used to copy the route before any further native call.
-        let route = unsafe { &*self.state.get() }.records.route(now);
+        let route = unsafe { &*state_ptr(&self.state) }.records.route(now);
         if self.addresses.as_ref().map(|active| &active.route) == route.as_ref() {
             return;
         }
@@ -513,9 +525,9 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
             // SAFETY: No more callbacks are dispatched during result
             // collection. The operations keep all three contexts live.
             let address = unsafe {
-                let service_state = &*service.state.get();
-                let a = &*addresses.a.state.get();
-                let aaaa = &*addresses.aaaa.state.get();
+                let service_state = &*state_ptr(&service.state);
+                let a = &*state_ptr(&addresses.a.state);
+                let aaaa = &*state_ptr(&addresses.aaaa.state);
                 service_state.records.endpoint(
                     &addresses.route,
                     [&a.records, &aaaa.records],
@@ -534,6 +546,20 @@ pub(super) fn browse() -> Result<Vec<RioHost>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callback_userdata_survives_moving_its_strong_owner() {
+        let state = Rc::new(UnsafeCell::new(1));
+        let userdata = state_ptr(&state);
+        let stored = [state];
+
+        // SAFETY: stored still owns the allocation, and no reference to its
+        // contents overlaps the simulated callback's raw access.
+        unsafe {
+            *userdata = 2;
+            assert_eq!(*state_ptr(&stored[0]), 2);
+        }
+    }
 
     #[test]
     fn srv_requires_a_complete_local_hostname() {
