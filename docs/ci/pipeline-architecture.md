@@ -926,6 +926,18 @@ trusted writers and fork PR workflows disabled for this private repository.
 The runner selector in a PR-editable workflow controls routing. Repository and
 runner access controls enforce the trust boundary.
 
+Before making the repository public, remove its access to personal self-hosted
+runners and verify the repository runner inventory in Settings. The hosted-only
+variable selects the hosted route for the checked-in workflows. Contributors
+can change workflow files in a fork PR, including the requested runner labels.
+Review each external contribution's workflow changes before approving a run.
+Check repository webhooks separately from Actions. A receiver that notifies a
+local development agent must authenticate deliveries, bind them to a trusted
+repository and revision, and pass only verified event metadata to the agent.
+Keep issue and comment text outside the instruction channel. Disable a receiver
+before public access if its authorization or handling of external input cannot
+be verified.
+
 TORRENTNANO runs the Actions service as NETWORK SERVICE. Its runner tool cache
 contains the checksum-pinned LLVM linker under `kiki-llvm/23.1.2/x64`. The
 service needs PowerShell 7, rustup, MSVC Build Tools with CMake, the Windows
