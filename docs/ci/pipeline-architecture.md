@@ -520,22 +520,18 @@ checkout, schema identities and payload digest before testing.
 
 ### Current enforcement and resource observations
 
-Read-only GitHub checks on 2026-10-29 found no required status-check or independent
-review entries in `main` branch protection. The repository review ruleset is
-disabled and the effective branch-rule response is empty. A review request is
-not completed review. This is absent configuration, not evidence that the account
-cannot configure protection. The workflow emits `Code Gate` and `Documentation Gate`; neither is configured as a
-server-side required check. No prior required status names exist to retire.
-Successful replacement reports and negative qualification must precede any
-future enforcement change; the merge owner explicitly verifies both gates and
-selected-lane evidence under the manual procedure.
+The active `Require Kiki merge gates` ruleset requires `Code Gate` and
+`Documentation Gate` from GitHub Actions on `main`. The rule has no bypass
+actors and permits a PR branch to fall behind `main`. When the base advances,
+the merge owner reassesses selected checks under the
+[per-check evidence procedure](../../WORKFLOW.md#assessing-evidence-after-a-base-advance).
+The merge owner also verifies independent review and discussion disposition.
 
 Verification uses `gh api repos/ryumiel/kiki/branches/main/protection`,
 `gh api repos/ryumiel/kiki/rules/branches/main`, and each applicable ruleset's
 detail, then authorized Settings inspection if availability or bypass behavior
-is uncertain. Record access errors separately from absence. Apply the
-[manual merge procedure](../../WORKFLOW.md#verifying-a-merge) until actual
-replacement enforcement is demonstrated; do not infer it from workflow YAML.
+is uncertain. Record access errors separately from absence. Follow the
+[merge procedure](../../WORKFLOW.md#verifying-a-merge) for each candidate.
 
 The repository is private. The runner inventory returned one online Windows X64
 self-hosted runner and no registered Apple runner. Hosted Apple capacity is
