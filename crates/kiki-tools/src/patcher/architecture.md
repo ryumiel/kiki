@@ -106,7 +106,9 @@ Detection responsibilities:
 - default-path fallback follows
 - missing installs fail clearly
 
-VAICOM Lua sources are embedded at compile time from `scripts/vaicom-lua/`.
+VAICOM append scripts are embedded from `scripts/vaicom-lua/`. The game
+messages replacement reads its verified vanilla baseline from the installed
+DCS file or a trusted local baseline supplied by the operator.
 The `--vaicom-source` CLI option is an optional developer override that reads
 Lua files from a local VAICOM-Community checkout instead of the embedded copies.
 

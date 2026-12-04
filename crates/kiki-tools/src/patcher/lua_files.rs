@@ -51,7 +51,7 @@ pub struct LuaAppendSpec {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LuaReplaceSpec {
-    pub vanilla: LuaSourceSet,
+    pub baseline_resource: Option<&'static str>,
     pub content: LuaSourceSet,
     pub signature: LuaSourceSet,
 }
@@ -101,24 +101,10 @@ const COMMON_PATCH: [LuaSource; 1] = [LuaSource {
     bytes: vaicom_lua!("Append.Core.common.lua"),
     resource_name: Some("Append.Core.common.lua"),
 }];
-const GAME_MESSAGES_ORIG: [LuaSource; 1] = [LuaSource {
-    bytes: vaicom_lua!("Orig.Core.gameMessages.lua"),
-    resource_name: Some("Orig.Core.gameMessages.lua"),
-}];
 const GAME_MESSAGES_PATCH: [LuaSource; 1] = [LuaSource {
     bytes: vaicom_lua!("Append.Core.gameMessages.lua"),
     resource_name: Some("Append.Core.gameMessages.lua"),
 }];
-const GAME_MESSAGES_CONTENT: [LuaSource; 2] = [
-    LuaSource {
-        bytes: vaicom_lua!("Orig.Core.gameMessages.lua"),
-        resource_name: Some("Orig.Core.gameMessages.lua"),
-    },
-    LuaSource {
-        bytes: vaicom_lua!("Append.Core.gameMessages.lua"),
-        resource_name: Some("Append.Core.gameMessages.lua"),
-    },
-];
 const EXPORT_VAICOM_BLOCK: [LuaSource; 1] = [LuaSource {
     bytes: vaicom_lua!("Append.Core.Export.lua"),
     resource_name: Some("Append.Core.Export.lua"),
@@ -218,7 +204,7 @@ pub(crate) fn render_file_base_content(
 ) -> io::Result<Vec<u8>> {
     match file.content {
         LuaContentSpec::Append(spec) => render_source_set(spec.base_when_missing, override_dir),
-        LuaContentSpec::Replace(spec) => render_source_set(spec.content, override_dir),
+        LuaContentSpec::Replace(_) => render_file_replace_content(file, override_dir, None),
     }
 }
 
@@ -229,16 +215,77 @@ pub(crate) fn render_file_vanilla_content(
 ) -> io::Result<Vec<u8>> {
     match file.content {
         LuaContentSpec::Append(spec) => render_source_set(spec.base_when_missing, override_dir),
-        LuaContentSpec::Replace(spec) => render_source_set(spec.vanilla, override_dir),
+        LuaContentSpec::Replace(spec) => render_baseline(spec, override_dir, None),
     }
+}
+
+// An installed file can already contain a patch. Only reuse bytes that match
+// the complete pinned vanilla prefix, in either original line-ending form.
+fn verified_game_messages(installed: &[u8]) -> Option<&[u8]> {
+    let installed = strip_utf8_bom(installed);
+    [
+        (
+            6357,
+            "bc78d547b224a5db6f5c9d98c6dede7dd0316cd5fd3a4ee1c387ed9c827bf24e",
+        ),
+        (
+            6102,
+            "c5b148ce9465cf6a1c0ddf1cad2644cff1e53ec26bfecbccafa3af85b0a868c5",
+        ),
+    ]
+    .into_iter()
+    .find_map(|(len, digest)| {
+        let (prefix, suffix) = installed.split_at_checked(len)?;
+        let patch = strip_utf8_bom(vaicom_lua!("Append.Core.gameMessages.lua"));
+        let recognized = suffix.is_empty() || suffix.strip_prefix(b"\n") == Some(patch);
+        (recognized && super::markers::sha256_hex(prefix) == digest).then_some(prefix)
+    })
+}
+
+fn render_baseline(
+    spec: LuaReplaceSpec,
+    override_dir: Option<&Path>,
+    installed: Option<&[u8]>,
+) -> io::Result<Vec<u8>> {
+    let Some(resource) = spec.baseline_resource else {
+        return Ok(Vec::new());
+    };
+    // --vaicom-source explicitly selects local developer inputs for every Lua resource.
+    if let Some(dir) = override_dir {
+        match fs::read(dir.join(resource)) {
+            Ok(bytes) if !strip_utf8_bom(&bytes).is_empty() => {
+                return Ok(strip_utf8_bom(&bytes).to_vec())
+            }
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "empty VAICOM baseline",
+                ))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    const REQUIRED: &str =
+        "provide a recognized local gameMessages.lua or a trusted --vaicom-source baseline";
+    let missing = || io::Error::new(io::ErrorKind::InvalidData, REQUIRED);
+    installed
+        .and_then(verified_game_messages)
+        .map(<[u8]>::to_vec)
+        .ok_or_else(missing)
 }
 
 pub(crate) fn render_file_replace_content(
     file: &LuaFile,
     override_dir: Option<&Path>,
+    installed: Option<&[u8]>,
 ) -> io::Result<Vec<u8>> {
     match file.content {
-        LuaContentSpec::Replace(spec) => render_source_set(spec.content, override_dir),
+        LuaContentSpec::Replace(spec) => {
+            let baseline = render_baseline(spec, override_dir, installed)?;
+            let content = render_source_set(spec.content, override_dir)?;
+            Ok(join_rendered_parts(&[baseline, content]))
+        }
         LuaContentSpec::Append(spec) => {
             let mut parts = vec![render_source_set(spec.base_when_missing, override_dir)?];
             for block in spec.managed_blocks {
@@ -331,8 +378,8 @@ pub static CORE_LUA_FILES: &[LuaFile] = &[
         is_root: true,
         file_type: LuaFileType::Replace,
         content: LuaContentSpec::Replace(LuaReplaceSpec {
-            vanilla: LuaSourceSet::new(&GAME_MESSAGES_ORIG),
-            content: LuaSourceSet::new(&GAME_MESSAGES_CONTENT),
+            baseline_resource: Some("Orig.Core.gameMessages.lua"),
+            content: LuaSourceSet::new(&GAME_MESSAGES_PATCH),
             signature: LuaSourceSet::new(&GAME_MESSAGES_PATCH),
         }),
     },
@@ -354,7 +401,7 @@ pub static CORE_LUA_FILES: &[LuaFile] = &[
         is_root: false,
         file_type: LuaFileType::Replace,
         content: LuaContentSpec::Replace(LuaReplaceSpec {
-            vanilla: LuaSourceSet::new(&EMPTY_SOURCES),
+            baseline_resource: None,
             content: LuaSourceSet::new(&VAICOM_EXPORT_CONTENT),
             signature: LuaSourceSet::new(&VAICOM_EXPORT_PATCH),
         }),
@@ -366,9 +413,27 @@ pub static CORE_LUA_FILES: &[LuaFile] = &[
         is_root: false,
         file_type: LuaFileType::Replace,
         content: LuaContentSpec::Replace(LuaReplaceSpec {
-            vanilla: LuaSourceSet::new(&EMPTY_SOURCES),
+            baseline_resource: None,
             content: LuaSourceSet::new(&KIKI_EXPORT_FILE),
             signature: LuaSourceSet::new(&KIKI_EXPORT_FILE),
         }),
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn game_messages_refuses_unrecognized_installation_without_external_baseline() {
+        let game_messages = CORE_LUA_FILES
+            .iter()
+            .find(|file| file.name == "gameMessages")
+            .unwrap();
+        for bytes in [None, Some(b"unknown installation".as_slice())] {
+            let error = render_file_replace_content(game_messages, None, bytes).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains("--vaicom-source"));
+        }
+    }
+}

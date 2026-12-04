@@ -233,7 +233,7 @@ fn inspect_file(
 
     let has_append_signature =
         !append_signature.is_empty() && target_content.contains(append_signature);
-    let expected_patched = expected_patched_content(planned, override_dir);
+    let expected_patched = expected_patched_content(planned, override_dir, &target_bytes);
 
     match planned.operation {
         LuaFileType::Append => inspect_unmanaged_append_file(
@@ -695,8 +695,12 @@ fn read_managed_target_bytes(planned: &PlannedPatchFile) -> io::Result<Option<Ve
 fn expected_patched_content(
     planned: &PlannedPatchFile,
     override_dir: Option<&std::path::Path>,
+    target_bytes: &[u8],
 ) -> Option<String> {
-    String::from_utf8(render_file_replace_content(planned.definition, override_dir).ok()?).ok()
+    String::from_utf8(
+        render_file_replace_content(planned.definition, override_dir, Some(target_bytes)).ok()?,
+    )
+    .ok()
 }
 
 fn managed_drift_detail(
@@ -1038,6 +1042,7 @@ mod tests {
             crate::patcher::lua_files::render_file_replace_content(
                 file,
                 config.vaicom_files_path().as_deref(),
+                None,
             )
             .unwrap(),
         )

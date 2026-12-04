@@ -19,9 +19,10 @@ below retain their respective rights holders and terms.
   in its patcher. VAICOM's [MIT notice](../scripts/vaicom-lua/EULA.txt)
   identifies the 2022 VAICOM Community Edition copyright. Keep this notice
   with copies, including distributions that embed the Lua. The source
-  directory records the revision and local changes. Its three
-  `Orig.*.lua` files reproduce DCS or terrain baselines supplied in the
-  upstream archive. Rights in the underlying vendor material remain with
+  directory records the revision and local changes. Earlier Kiki revisions include three
+  `Orig.*.lua` DCS or terrain baselines from the upstream archive. The
+  patcher and terrain exporter now read those inputs from local installations
+  or separately acquired resources. Rights in the underlying vendor material remain with
   its owners. The [sample exporter](../scripts/dcs-sample/VAICOMPRO/VAICOMPRO.export.lua)
   also identifies VAICOM PRO as its source.
 - Use the [Heatblur F-14 manual](https://f14.manuals.heatblur.se/) for
