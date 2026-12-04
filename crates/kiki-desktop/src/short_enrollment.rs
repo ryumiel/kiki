@@ -42,6 +42,16 @@ fn legacy_code(code: &str) -> bool {
         .is_ok_and(|decoded| decoded.len() == 56 && decoded[..8] != [0; 8])
 }
 
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn valid_scan_code(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    normalize_code(code).is_ok_and(|normalized| {
+        matches!(bytes, [_, _, _, _, b'-', _, _, _, _])
+            && bytes[..4] == normalized[..4]
+            && bytes[5..] == normalized[4..]
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Invite {
@@ -253,6 +263,20 @@ fn require_success(stream: &mut PairStream, kind: &str) -> Result<(), PairingErr
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
+
+    #[test]
+    fn scan_accepts_only_the_displayed_invitation_shape() {
+        assert!(valid_scan_code("2345-ABCD"));
+        for other in [
+            "2345ABCD",
+            "2345-abcd",
+            "2345-ABCO",
+            "2345-ABCD\n",
+            "tls+v3://127.0.0.1:7202/2345-ABCD",
+        ] {
+            assert!(!valid_scan_code(other));
+        }
+    }
 
     #[test]
     fn legacy_invitation_reports_rio_update_required() {

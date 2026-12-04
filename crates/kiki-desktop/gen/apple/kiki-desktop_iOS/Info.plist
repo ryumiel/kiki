@@ -40,6 +40,8 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Kiki uses the camera when you scan a Rio invitation QR code.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Kiki captures your voice only while an admitted push-to-talk utterance is held.</string>
 	<key>NSLocalNetworkUsageDescription</key>

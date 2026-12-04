@@ -32,6 +32,7 @@ extern "C" {
     fn kiki_rio_pairing_prompt(
         context: *mut c_void,
         respond: extern "C" fn(*mut c_void, *const u8, usize),
+        validate_scan: extern "C" fn(*const u8, usize) -> bool,
     );
 }
 
@@ -165,8 +166,23 @@ pub(super) async fn prompt() -> Option<Zeroizing<String>> {
     let (send, receive) = tokio::sync::oneshot::channel();
     // SAFETY: the bridge invokes the callback once with this exact context,
     // including on cancellation and when UIKit cannot present the prompt.
-    unsafe { kiki_rio_pairing_prompt(Box::into_raw(Box::new(send)).cast(), prompt_reply) };
+    unsafe {
+        kiki_rio_pairing_prompt(
+            Box::into_raw(Box::new(send)).cast(),
+            prompt_reply,
+            validate_scan,
+        )
+    };
     receive.await.ok().flatten()
+}
+
+extern "C" fn validate_scan(bytes: *const u8, length: usize) -> bool {
+    if bytes.is_null() || length != 9 {
+        return false;
+    }
+    // SAFETY: the Swift scanner lends the bytes for this synchronous check.
+    std::str::from_utf8(unsafe { std::slice::from_raw_parts(bytes, length) })
+        .is_ok_and(protected_rio::short_enrollment::valid_scan_code)
 }
 
 extern "C" fn prompt_reply(context: *mut c_void, bytes: *const u8, length: usize) {
