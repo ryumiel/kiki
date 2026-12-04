@@ -35,39 +35,6 @@ func rioKeychainWrite(_ account: UnsafePointer<UInt8>, _ bytes: UnsafePointer<UI
     return SecItemAdd(item.merging(fields) { _, updated in updated } as CFDictionary, nil) == errSecSuccess
 }
 
-typealias RioPairingReply = @convention(c) (UnsafeMutableRawPointer, UnsafePointer<UInt8>?, Int) -> Void
-
-@_cdecl("kiki_rio_pairing_prompt")
-func rioPairingPrompt(_ context: UnsafeMutableRawPointer, _ reply: @escaping RioPairingReply) {
-    let handle = UInt(bitPattern: context)
-    DispatchQueue.main.async {
-        guard let context = UnsafeMutableRawPointer(bitPattern: handle) else { return }
-        let window = UIApplication.shared.connectedScenes.compactMap { scene in
-            guard scene.activationState == .foregroundActive else { return nil as UIWindow? }
-            return (scene as? UIWindowScene)?.keyWindow
-        }.first
-        guard let presenter = window?.rootViewController, presenter.presentedViewController == nil else {
-            reply(context, nil, 0)
-            return
-        }
-        let alert = UIAlertController(title: "Pair with Rio", message: "Enter the one-time code shown on the Rio host.", preferredStyle: .alert)
-        alert.addTextField { field in
-            field.isSecureTextEntry = true
-            field.autocapitalizationType = .none
-            field.autocorrectionType = .no
-            field.accessibilityLabel = "Rio pairing code"
-        }
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in reply(context, nil, 0) })
-        alert.addAction(UIAlertAction(title: "Pair", style: .default) { [weak alert] _ in
-            var bytes = Array((alert?.textFields?.first?.text ?? "").utf8)
-            alert?.textFields?.first?.text = nil
-            bytes.withUnsafeBufferPointer { reply(context, $0.baseAddress, $0.count) }
-            bytes.withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) }
-        })
-        presenter.present(alert, animated: true)
-    }
-}
-
 @_cdecl("kiki_rio_observe_activity")
 func rioObserveActivity(_ notify: @escaping @convention(c) (Bool) -> Void) {
     let inactive: [Notification.Name] = [

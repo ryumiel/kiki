@@ -33,6 +33,14 @@ another device. Enter the address and code in the new app. The code accepts
 either letter case and the hyphen is optional. The host operator can also issue
 a code through the same-user [Rio CLI](../ipc/rio-local-lifecycle.md#issue-a-pairing-code).
 
+The host also shows the same invitation as a QR code. On iPhone, enter or
+select the Rio address, open **Pair with Rio**, then select **Scan QR code**.
+The QR contains only the displayed code. It goes through the same pairing
+exchange as a typed code. An unrelated QR stays in the scanner and triggers
+no connection. The app requests camera access when the user selects Scan,
+releases the camera when scanning ends or the app leaves the foreground, and
+offers typed entry after refusal or cancellation.
+
 Rio holds one open invitation for five minutes. A new code replaces it and a
 Rio restart clears it. The host allows five proof attempts in total across
 clients and its local and LAN listeners. An attempt counts once Rio starts

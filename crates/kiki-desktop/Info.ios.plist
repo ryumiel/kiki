@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+<key>NSCameraUsageDescription</key><string>Kiki uses the camera when you scan a Rio invitation QR code.</string>
 <key>NSMicrophoneUsageDescription</key><string>Kiki captures your voice only while an admitted push-to-talk utterance is held.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Kiki finds available Rio Hosts on your local network and connects to the host you choose.</string>
 <key>NSBonjourServices</key><array><string>_kiki-rio._tcp</string></array>

@@ -19,6 +19,7 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
         println!("cargo:rerun-if-changed=ios/DeviceMedia.swift");
         println!("cargo:rerun-if-changed=ios/ProtectedRio.swift");
+        println!("cargo:rerun-if-changed=ios/RioPairingInput.swift");
         println!("cargo:rerun-if-changed=Info.ios.plist");
         println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
         let target = env::var("TARGET").unwrap();
@@ -56,6 +57,7 @@ fn main() {
                 &sdk,
                 "ios/DeviceMedia.swift",
                 "ios/ProtectedRio.swift",
+                "ios/RioPairingInput.swift",
                 "-o",
             ])
             .arg(&library)

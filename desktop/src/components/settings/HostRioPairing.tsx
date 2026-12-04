@@ -1,3 +1,4 @@
+import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useRef, useState } from "react";
 import { discoverRioHosts } from "../../core/deploymentApi";
 import { invokeCommand } from "../../core/invoke";
@@ -101,6 +102,13 @@ export function HostRioPairing({
               <code>{invitation.code}</code>
             </dd>
           </dl>
+          <QRCodeSVG
+            value={invitation.code}
+            size={174}
+            level="M"
+            marginSize={4}
+            title="Rio invitation QR code"
+          />
           <button type="button" onClick={() => setInvitation(null)}>
             Hide code
           </button>

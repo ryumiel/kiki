@@ -1096,10 +1096,14 @@ pub async fn client_pair_protected_rio(
         .path()
         .app_config_dir()
         .map_err(|_| denied("Cannot resolve app configuration"))?;
-    let Some(foreground) = crate::ios_rio_profile::ForegroundActivity::current() else {
+    if crate::ios_rio_profile::ForegroundActivity::current().is_none() {
+        return Ok(None);
+    }
+    let Some(code) = crate::ios_rio_profile::prompt().await else {
         return Ok(None);
     };
-    let Some(code) = crate::ios_rio_profile::prompt().await else {
+    // The system permission prompt can transiently deactivate the app.
+    let Some(foreground) = crate::ios_rio_profile::ForegroundActivity::current() else {
         return Ok(None);
     };
     tauri::async_runtime::spawn_blocking(move || {

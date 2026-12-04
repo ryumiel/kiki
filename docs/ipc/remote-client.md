@@ -58,6 +58,13 @@ iPhone route for General. The native media owner handles capture, playback and
 foreground retirement. Capture begins after acknowledged PTT. The app requests
 no background audio entitlement. [Native media owner](../../crates/kiki-desktop/ios/DeviceMedia.swift)
 
+Rio invitation scanning is separate from voice capture. The native pairing
+prompt requests camera access only on **Scan QR code** and accepts the
+[code-only invitation](../specs/shared-rio-conversation.md) for the address
+the client already selected. Frames stay in memory and scanning requests
+neither photo library nor microphone access. Camera denial and cancelling
+the scan return to the typed code field.
+
 The [qualification summary](#physical-ios-qualification-summary) records the
 observed device configuration and remaining limits. Build, signing and
 installation are prerequisites, not evidence of working voice input/output.
