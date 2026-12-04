@@ -5,39 +5,55 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
-const children: {
+type LauncherFixture = {
   child: ChildProcess;
   exited: Promise<number | null>;
   frontendStop: string;
   stderrPath: string;
-}[] = [];
+};
+
+const retirements: Array<() => Promise<void>> = [];
 const directories: string[] = [];
 afterEach(async () => {
-  for (const { child, exited, frontendStop, stderrPath } of children.splice(
-    0,
-  )) {
-    await writeFile(frontendStop, "");
-    if (child.pid && child.exitCode === null && child.signalCode === null)
-      child.kill();
-    await exited;
-    await vi.waitUntil(() => {
-      const state = frontendProcessState(readFileSync(stderrPath, "utf8"));
-      return state === "exited" || state === "start unobserved";
-    });
+  try {
+    for (const retire of retirements.splice(0)) await retire();
+  } finally {
+    await Promise.all(
+      directories.splice(0).map((path) =>
+        rm(path, {
+          recursive: true,
+          force: true,
+          maxRetries: 30,
+          retryDelay: 100,
+        }),
+      ),
+    );
   }
-  await Promise.all(
-    directories.splice(0).map((path) =>
-      rm(path, {
-        recursive: true,
-        force: true,
-        maxRetries: 30,
-        retryDelay: 100,
-      }),
-    ),
-  );
 });
 
 const frontendReadinessMs = 1000;
+
+async function retireLauncher({
+  child,
+  exited,
+  frontendStop,
+  stderrPath,
+}: LauncherFixture) {
+  await writeFile(frontendStop, "");
+  const didExit = () => child.exitCode !== null || child.signalCode !== null;
+  if (child.pid && !didExit()) {
+    // Let the launcher join a Frontend that may not have reached its first
+    // diagnostic write. Preserve the stop signal until that wait settles.
+    await vi.waitUntil(didExit).catch(() => {
+      if (!didExit()) child.kill();
+    });
+  }
+  await exited;
+  await vi.waitUntil(() => {
+    const state = frontendProcessState(readFileSync(stderrPath, "utf8"));
+    return state === "exited" || state === "start unobserved";
+  });
+}
 
 function frontendProcessState(stderr: string) {
   const pid = /Fake Frontend started \(pid=(\d+)\)/.exec(stderr)?.[1];
@@ -66,6 +82,7 @@ async function controller(
     frontendExitBeforeMarker?: number;
     holdFrontendMarker?: boolean;
     failFrontendMarkerWrite?: boolean;
+    holdFrontendStartupLog?: boolean;
   } = {},
 ) {
   const directory = await mkdtemp(
@@ -80,6 +97,7 @@ async function controller(
   const frontend = join(directory, "fake-vite.cjs");
   const frontendMarker = join(directory, "frontend.started");
   const frontendStop = join(directory, "frontend.stop");
+  const frontendEntered = join(directory, "frontend.entered");
   const stderrPath = join(directory, "launcher.stderr");
   const initializerScript = join(directory, "initializer.cjs");
   const initializerMarker = join(directory, "initializer.json");
@@ -93,11 +111,24 @@ async function controller(
     frontend,
     `
 const fs = require("node:fs");
-console.error("Fake Frontend started (pid=%d)", process.pid);
+const announce = () => console.error("Fake Frontend started (pid=%d)", process.pid);
+const stopped = () => fs.existsSync(process.env.FRONTEND_STOP) || !fs.existsSync(__filename);
 process.on("exit", (code) => console.error("Fake Frontend exited (code=%d)", code));
+if (${JSON.stringify(options.holdFrontendStartupLog ?? false)}) {
+  fs.writeFileSync(process.env.FRONTEND_ENTERED, "");
+  setInterval(() => {
+    if (stopped()) {
+      announce();
+      process.exit(0);
+    }
+  }, 10);
+  setTimeout(() => process.exit(1), 2000);
+  return;
+}
+announce();
 const earlyExit = ${JSON.stringify(options.frontendExitBeforeMarker ?? null)};
 if (earlyExit !== null) process.exit(earlyExit);
-if (fs.existsSync(process.env.FRONTEND_STOP)) process.exit(0);
+if (stopped()) process.exit(0);
 if (${JSON.stringify(options.holdFrontendMarker ?? false)}) {
   console.error("Fake Frontend marker write held by fixture");
 } else {
@@ -111,7 +142,7 @@ if (${JSON.stringify(options.holdFrontendMarker ?? false)}) {
   console.error("Fake Frontend marker write completed (at=%d)", Date.now());
 }
 setInterval(() => {
-  if (fs.existsSync(process.env.FRONTEND_STOP) || fs.existsSync(process.env.GATE_MARKER)) process.exit(0);
+  if (stopped() || fs.existsSync(process.env.GATE_MARKER)) process.exit(0);
 }, 10);
 setTimeout(() => process.exit(1), 2000);
 `,
@@ -151,6 +182,7 @@ setTimeout(() => process.exit(1), 2000);
           GATE_MARKER: marker,
           FRONTEND_MARKER: frontendMarker,
           FRONTEND_STOP: frontendStop,
+          FRONTEND_ENTERED: frontendEntered,
           KIKI_E2E_FRONTEND_PORT: "32123",
         },
         windowsHide: true,
@@ -168,7 +200,15 @@ setTimeout(() => process.exit(1), 2000);
       if (child.pid === undefined) resolve(null);
     });
   });
-  children.push({ child, exited, frontendStop, stderrPath });
+  let retirement: Promise<void> | undefined;
+  const retire = () =>
+    (retirement ??= retireLauncher({
+      child,
+      exited,
+      frontendStop,
+      stderrPath,
+    }));
+  retirements.push(retire);
   // The enclosing test bounds launcher startup. The shorter deadline
   // applies only after the launcher receives the start-frontend request.
   const launcherReady = await Promise.race([
@@ -227,12 +267,14 @@ setTimeout(() => process.exit(1), 2000);
       "launcher IPC ready message",
       "stopped waiting early",
     );
-  async function waitForFrontend(observeMarker = true) {
-    const deadline = Date.now() + frontendReadinessMs;
+  async function waitForFrontend(observeMarker = true, now = Date.now) {
+    const deadline = now() + frontendReadinessMs;
     const result = await vi
       .waitUntil(
         () => {
-          if (observeMarker && markerPresent(frontendMarker)) return "ready";
+          const marker = observeMarker && markerPresent(frontendMarker);
+          if (now() >= deadline) return "deadline";
+          if (marker) return "ready";
           if (
             childError ||
             child.exitCode !== null ||
@@ -262,9 +304,11 @@ setTimeout(() => process.exit(1), 2000);
     marker,
     config,
     frontendMarker,
+    frontendEntered,
     initializerMarker,
     dataRoot,
     stderrPath,
+    retire,
     waitForFrontend,
     async startFrontend() {
       child.send({ type: "start-frontend" });
@@ -407,6 +451,37 @@ it("reports a completed marker missed by the observer", async () => {
   );
 
   await stopFrontend();
+  expect(await exited).toBe(1);
+  expect(readFileSync(stderrPath, "utf8")).toContain(
+    "Fake Frontend exited (code=0)",
+  );
+});
+
+it("rejects a valid marker when the observation finishes after the cutoff", async () => {
+  const { child, frontendMarker, waitForFrontend } = await controller();
+  child.send({ type: "start-frontend" });
+  await vi.waitUntil(() => markerPresent(frontendMarker));
+  const started = Date.now();
+  const now = vi
+    .fn(() => started + frontendReadinessMs + 1)
+    .mockReturnValueOnce(started);
+
+  await expect(waitForFrontend(true, now)).rejects.toThrow(
+    /readiness deadline expired[\s\S]*valid contents/,
+  );
+});
+
+it("lets a spawned fake Frontend retire before its first startup log", async () => {
+  const { child, exited, frontendEntered, stderrPath, retire } =
+    await controller({ holdFrontendStartupLog: true });
+  child.send({ type: "start-frontend" });
+  await vi.waitUntil(() => existsSync(frontendEntered));
+  expect(readFileSync(stderrPath, "utf8")).not.toContain(
+    "Fake Frontend started",
+  );
+
+  await retire();
+
   expect(await exited).toBe(1);
   expect(readFileSync(stderrPath, "utf8")).toContain(
     "Fake Frontend exited (code=0)",
