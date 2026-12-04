@@ -21,9 +21,6 @@ FILES=(
   Append.Core.common.lua
   Append.Core.gameMessages.lua
   Append.Core.speech.lua
-  Orig.Core.gameMessages.lua
-  Orig.Terrain.Siani.radio.lua
-  Orig.Terrain.Kola.radio.lua
   EULA.txt
 )
 

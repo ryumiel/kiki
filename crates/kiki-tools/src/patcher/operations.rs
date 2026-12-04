@@ -1992,6 +1992,7 @@ mod tests {
             crate::patcher::lua_files::render_file_replace_content(
                 file,
                 config.vaicom_files_path().as_deref(),
+                None,
             )
             .unwrap(),
         )
@@ -2083,6 +2084,7 @@ mod tests {
         let expected_game_messages = crate::patcher::lua_files::render_file_replace_content(
             game_messages.definition,
             config.vaicom_files_path().as_deref(),
+            None,
         )
         .unwrap();
         assert!(!game_messages_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
@@ -2096,6 +2098,7 @@ mod tests {
         let expected_kiki_export = crate::patcher::lua_files::render_file_replace_content(
             kiki_export.definition,
             config.vaicom_files_path().as_deref(),
+            None,
         )
         .unwrap();
         assert_eq!(

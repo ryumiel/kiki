@@ -626,13 +626,15 @@ pub(crate) fn expected_patched_bytes(
             Ok(out)
         }
         super::lua_files::LuaFileType::Replace => {
-            render_file_replace_content(file.definition, override_dir).map_err(|source| {
-                BackupStoreError::io(
-                    "failed to render replace-mode managed content",
-                    &file.target_path,
-                    source,
-                )
-            })
+            render_file_replace_content(file.definition, override_dir, target_before).map_err(
+                |source| {
+                    BackupStoreError::io(
+                        "failed to render replace-mode managed content",
+                        &file.target_path,
+                        source,
+                    )
+                },
+            )
         }
     }
 }
@@ -999,13 +1001,20 @@ mod tests {
     }
 
     fn sample_config(root: &Path, saved_games: &Path) -> PatcherConfig {
+        let resources = root.join("VAICOM/Resources/Files");
+        fs::create_dir_all(&resources).unwrap();
+        fs::write(
+            resources.join("Orig.Core.gameMessages.lua"),
+            b"synthetic baseline",
+        )
+        .unwrap();
         PatcherConfig {
             dcs: DcsInstallation {
                 root: root.to_path_buf(),
                 saved_games: saved_games.to_path_buf(),
                 version: DcsVersion::OpenBeta,
             },
-            vaicom_source: None,
+            vaicom_source: Some(root.to_path_buf()),
             dry_run: false,
             verbose: false,
         }
@@ -1030,7 +1039,7 @@ mod tests {
 
     fn render_patched_text(file: &crate::patcher::LuaFile) -> String {
         String::from_utf8(
-            crate::patcher::lua_files::render_file_replace_content(file, None).unwrap(),
+            crate::patcher::lua_files::render_file_replace_content(file, None, None).unwrap(),
         )
         .unwrap()
     }

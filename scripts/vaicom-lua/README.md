@@ -13,9 +13,17 @@ Lua patch files extracted from [VAICOM-Community](https://github.com/Penecruz/VA
 | File | Purpose |
 |------|---------|
 | `Append.Core.*.lua` (7 files) | Patch content appended/replaced into DCS Lua scripts |
-| `Orig.Core.gameMessages.lua` | Frozen vanilla baseline for Replace-mode gameMessages |
-| `Orig.Terrain.Siani.radio.lua` | Sinai terrain radio presets (used by `terrain-preset-export`) |
-| `Orig.Terrain.Kola.radio.lua` | Kola terrain radio presets (used by `terrain-preset-export`) |
+
+The patcher reads the vanilla game messages from a supported local DCS
+installation. The [patcher CLI guide](../../docs/tools/dcs-patcher-cli.md#vaicom-lua-sources)
+describes baseline verification and the local resource override. To export
+terrain presets from separately acquired VAICOM resources, run the following
+command with a local checkout containing the two original terrain Lua files.
+Inspect the generated presets in a separate output directory.
+
+```sh
+cargo run --locked -p kiki-tools --bin terrain-preset-export -- --vaicom-path "/path/to/VAICOM-Community" --output-dir "/path/to/generated-presets"
+```
 
 ## Updating from upstream
 

@@ -230,15 +230,18 @@ files on the current machine.
 
 ### VAICOM Lua sources
 
-VAICOM Lua files are embedded into the `dcs-patcher` binary at compile time
-from `scripts/vaicom-lua/`. No external VAICOM source checkout is required
-at runtime.
+The patcher embeds the VAICOM append scripts. For the game messages
+replacement it reads `Scripts/UI/gameMessages.lua` from the selected DCS
+installation. It recognizes the vanilla file corresponding to the
+[pinned VAICOM revision](../../scripts/vaicom-lua/UPSTREAM_REV) and its
+previously patched form. A SHA-256 check validates the baseline. An
+unrecognized installation needs a separately acquired baseline before apply.
 
-The `--vaicom-source` option is an optional developer override. When provided,
-it points at a local VAICOM-Community repo root containing
-`VAICOM/Resources/Files` and causes the patcher to read Lua sources from disk
-instead of the embedded copies. This is useful for iterating on Lua patch
-content without rebuilding the binary.
+`--vaicom-source` selects a trusted local resource root. Place
+`Orig.Core.gameMessages.lua` from your authorized copy in its
+`VAICOM/Resources/Files` directory to provide the baseline. Other VAICOM
+Lua files present there override their embedded counterparts. Supply only
+the baseline to keep Kiki's bundled patch revisions.
 
 For the full transaction, backup, recovery, and status model, see the owning
 architecture note:
