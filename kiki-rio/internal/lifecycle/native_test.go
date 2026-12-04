@@ -45,6 +45,9 @@ func runServiceFixture(t *testing.T, contained bool) {
 	}
 	config := Config{Listen: listen, Provider: "deterministic", PairingProfile: os.Getenv(childPairingProfile)}
 	if contained {
+		if err := config.normalizeListen(); err != nil {
+			t.Fatal(err)
+		}
 		err = serve(ctx, n, config, func(string) {})
 	} else {
 		err = run(ctx, n, config, false, true, nil, func(string) {})

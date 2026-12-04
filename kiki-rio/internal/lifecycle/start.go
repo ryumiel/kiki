@@ -89,10 +89,7 @@ func (n native) holdVerificationStart() error {
 	return errors.New("verification Start hold elapsed")
 }
 
-func run(ctx context.Context, n native, config Config, detached, child bool, spawn func(Config) (<-chan error, error), onReady func(string)) (result error) {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+func (config *Config) normalizeListen() error {
 	// Use one representation for equivalent endpoints, readiness and child arguments.
 	address, err := net.ResolveTCPAddr("tcp", config.Listen)
 	if err != nil {
@@ -101,6 +98,16 @@ func run(ctx context.Context, n native, config Config, detached, child bool, spa
 	config.Listen = address.String()
 	if !validTextLength(config.Listen, maxAddressLength) {
 		return errors.New("managed Rio listen address cannot be reported in status")
+	}
+	return nil
+}
+
+func run(ctx context.Context, n native, config Config, detached, child bool, spawn func(Config) (<-chan error, error), onReady func(string)) (result error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := config.normalizeListen(); err != nil {
+		return err
 	}
 	if child {
 		if err := requireDetached(); err != nil {

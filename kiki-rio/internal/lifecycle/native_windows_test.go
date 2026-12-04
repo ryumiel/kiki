@@ -70,6 +70,7 @@ func TestDetachedChildRefusesEnclosingJobs(t *testing.T) {
 			t.Fatalf("expected independent creation to be denied: %v", err)
 		}
 		t.Setenv(childNamespace, n.name)
+		t.Setenv(childListen, "127.0.0.1:00")
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 		defer cancel()
 		if err := run(ctx, n, Config{Listen: "127.0.0.1:0", Provider: "deterministic"}, true, false,
@@ -81,6 +82,9 @@ func TestDetachedChildRefusesEnclosingJobs(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertStops(t, ctx, n, status.Instance)
+		if status.Listen != "127.0.0.1:0" {
+			t.Fatalf("contained service published noncanonical listen address %q", status.Listen)
+		}
 		return
 	}
 	t.Setenv(child, "1")
