@@ -240,9 +240,30 @@ jobs:
         run: cargo clippy --timings --locked --workspace --all-targets -- -D warnings
 
       - name: Cargo test
+        id: workspace_tests
         env:
           CARGO_TARGET_DIR: target/shared
         run: cargo test --timings --locked --workspace --exclude kiki-api --exclude kiki-dcs --exclude kiki-test-util --exclude kiki-core --verbose
+
+      - name: Diagnose Windows Runtime fixture failure on draft 986
+        if: ${{ failure() && github.event.pull_request.number == 986 && steps.workspace_tests.outcome == 'failure' }}
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $binaries = @(Get-ChildItem target/shared/debug/deps/kiki_runtime-*.exe)
+          if ($binaries.Count -ne 1) { throw 'Expected one Runtime test executable' }
+          $env:PATH = "$($binaries[0].DirectoryName);$env:VOSK_LIB_DIR;$env:PATH"
+          $env:RUST_BACKTRACE = '1'
+          foreach ($test in 'guarded_integration_completes_after_last_estimated_device_frame',
+                            'guarded_integration_discards_playback_busy_fallback_even_if_authority_waits',
+                            'failed_observations_report_distinct_wait_sites_and_retire') {
+            & $binaries[0].FullName "application::integration::voice_lifecycle_tests::$test" --exact --nocapture
+            Write-Host "Focused result $test exit=$LASTEXITCODE"
+          }
+          Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000;StartTime=(Get-Date).AddMinutes(-15)} -ErrorAction SilentlyContinue |
+            Where-Object { $_.Properties[0].Value -like 'kiki_runtime-*.exe' } |
+            ForEach-Object { Write-Host "Fault module=$($_.Properties[3].Value) exception=$($_.Properties[6].Value) offset=$($_.Properties[7].Value)" }
+          exit 0
 
       - name: Cargo test full core
         env:
