@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 const syntheticPrivateSource = `{"tokens":{"access_token":"example.synthetic+/=","refresh_token":"ignore-synthetic-refresh"}}`
@@ -61,6 +63,42 @@ func TestPersonalSourceSeparatesConfirmedAuthFromTransientFailure(t *testing.T) 
 	if _, err := occupied.load(cancelled, ""); !errors.Is(err, errPersonalSource) {
 		t.Fatalf("cancelled source was classified as a credential error: %v", err)
 	}
+}
+
+func TestCredentialPreflightBoundsStalledReadAcrossRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		reads := 0
+		source := personalSource{
+			slot: make(chan struct{}, 1),
+			read: func(context.Context, string) (string, error) {
+				reads++
+				<-release // Model a native read that ignores context cancellation.
+				return syntheticPersonalToken, nil
+			},
+		}
+		start := time.Now()
+		err := source.checkCredential(t.Context(), "synthetic")
+		synctest.Wait()
+		if !errors.Is(err, errPersonalSource) || time.Since(start) != 8*time.Second || reads != 1 {
+			t.Errorf("stalled preflight: error=%v elapsed=%v reads=%d", err, time.Since(start), reads)
+		}
+		start = time.Now()
+		for range 10 {
+			if err := source.checkCredential(t.Context(), "synthetic"); !errors.Is(err, errPersonalSource) {
+				t.Errorf("retry while read is blocked: %v", err)
+			}
+		}
+		synctest.Wait()
+		if time.Since(start) != 0 || reads != 1 {
+			t.Errorf("blocked retries: elapsed=%v reads=%d", time.Since(start), reads)
+		}
+		close(release)
+		synctest.Wait()
+		if err := source.checkCredential(t.Context(), "synthetic"); err != nil || reads != 2 {
+			t.Fatalf("fresh preflight after late completion: error=%v reads=%d", err, reads)
+		}
+	})
 }
 
 func invalidNativeSourceFixtures() []struct{ name, data string } {

@@ -1126,6 +1126,21 @@ impl RuntimeWiring {
         let context = Self::build_stage_context(&rt, &bootstrap.world_model);
 
         // ── Stage SERVICES — Independent Device and Process Services ─
+        #[cfg(feature = "audio-hardware")]
+        let acquire_mixer = Self::acquire_startup_mixer;
+        #[cfg(all(test, windows, feature = "audio-hardware"))]
+        let acquire_mixer = if resources
+            .direct_inputs
+            .as_ref()
+            .is_some_and(|inputs| inputs.controls.is_some())
+        {
+            // Direct voice fixtures own their playback observations and have no hardware endpoint.
+            |_: Option<&kiki_desktop_contracts::settings::AudioDeviceSelection>,
+             _: Option<&AudioAdmission>,
+             _: &mut bool| Ok(AudioMixer::new_test(48_000))
+        } else {
+            acquire_mixer
+        };
         let services = Self::build_stage_services(
             &context.workspace_path,
             bootstrap.network,
@@ -1135,7 +1150,7 @@ impl RuntimeWiring {
             #[cfg(all(windows, feature = "audio-hardware"))]
             settings.as_ref().map(|settings| &settings.audio),
             #[cfg(feature = "audio-hardware")]
-            Self::acquire_startup_mixer,
+            acquire_mixer,
         )?;
         if let Some(token) = bootstrap.ipc_token.clone() {
             services.process_manager.set_core_ipc_token(token);

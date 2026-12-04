@@ -2127,12 +2127,17 @@ fn conversation_prompts_survive_reopen_without_changing_frontend_preferences() {
     };
 
     let frontend = storage_test_directory();
+    let frontend_root = frontend.path().join("frontend");
+    #[cfg(windows)]
+    crate::application::integration::windows_tests::fixture::dir(&frontend_root);
     let integration = storage_test_directory();
     #[cfg(windows)]
     let paths = {
         use crate::application::identity::{run_stopped_identity_action, IdentityAction};
 
-        let paths = windows_paths(integration.path().to_owned());
+        let paths = windows_paths(integration.path().join("Kiki"));
+        crate::application::integration::windows_tests::fixture::dir(&paths.root);
+        crate::application::integration::windows_tests::fixture::dir(&paths.config);
         run_stopped_identity_action(&paths, IdentityAction::InitializeLegacy).unwrap();
         paths
     };
@@ -2168,7 +2173,7 @@ fn conversation_prompts_survive_reopen_without_changing_frontend_preferences() {
         .conversation_prompts
         .general
         .user_profile = "Frontend example".into();
-    ExclusiveConfigurationRoot::frontend_preferences(frontend.path())
+    ExclusiveConfigurationRoot::frontend_preferences(&frontend_root)
         .unwrap()
         .replace(&serde_json::to_vec(&frontend_preferences).unwrap())
         .unwrap();
@@ -2185,7 +2190,7 @@ fn conversation_prompts_survive_reopen_without_changing_frontend_preferences() {
     let prompts = owner.conversation_prompts(None).unwrap();
     assert_eq!(prompts.general.user_profile, "Integration example");
     assert_eq!(prompts.dcs.ai_persona, "Synthetic DCS preference");
-    let bytes = ExclusiveConfigurationRoot::read_frontend_preferences(frontend.path()).unwrap();
+    let bytes = ExclusiveConfigurationRoot::read_frontend_preferences(&frontend_root).unwrap();
     let preferences = decode(bytes.as_deref()).unwrap();
     assert_eq!(
         preferences.conversation_prompts.general.user_profile,
