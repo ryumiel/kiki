@@ -722,8 +722,8 @@ mod tests {
     fn unique_name() -> String {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let id = COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
-        let tid = std::thread::current().id();
-        format!("Local\\KikiVROverlayTest_{id}_{tid:?}")
+        let pid = std::process::id();
+        format!("Local\\KikiVROverlayTest_{pid}_{id}")
     }
 
     fn sample_header(width: u32, height: u32) -> AtlasHeader {
