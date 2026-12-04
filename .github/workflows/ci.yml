@@ -254,20 +254,25 @@ jobs:
           if ($binaries.Count -ne 1) { throw 'Expected one Runtime test executable' }
           $env:PATH = "$($binaries[0].DirectoryName);$env:VOSK_LIB_DIR;$env:PATH"
           $env:RUST_BACKTRACE = '1'
-          foreach ($test in 'guarded_integration_completes_after_last_estimated_device_frame',
-                            'guarded_integration_discards_playback_busy_fallback_even_if_authority_waits',
-                            'failed_observations_report_distinct_wait_sites_and_retire') {
-            & $binaries[0].FullName "application::integration::voice_lifecycle_tests::$test" --exact --nocapture
-            Write-Host "Focused result $test exit=$LASTEXITCODE"
+          $exact = @(
+            'application::integration::voice_lifecycle_tests::guarded_integration_interruption_cannot_follow_another_operation',
+            'configuration::tests::conversation_prompts_survive_reopen_without_changing_frontend_preferences'
+          )
+          $wiring = & $binaries[0].FullName --list wiring::tests:: | ForEach-Object {
+            if ($_ -match '^(wiring::tests::\w+): test$') { $matches[1] }
           }
-          Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000;StartTime=(Get-Date).AddMinutes(-15)} -ErrorAction SilentlyContinue |
-            Where-Object { $_.Properties[0].Value -like 'kiki_runtime-*.exe' } |
-            ForEach-Object { Write-Host "Fault module=$($_.Properties[3].Value) exception=$($_.Properties[6].Value) offset=$($_.Properties[7].Value)" }
-          $lldb = Get-Command lldb.exe -ErrorAction SilentlyContinue
-          if ($lldb) {
-            & $lldb.Source --batch -o run -k 'thread backtrace -c 16' -- $binaries[0].FullName 2>&1 |
-              Select-String 'stop reason =|frame #|exited with status|error:'
+          foreach ($test in ($exact + $wiring)) {
+            $result = & $binaries[0].FullName $test --exact --nocapture 2>&1
+            $code = $LASTEXITCODE
+            Write-Host "Isolated test $test exit=$code"
+            if ($code -ne 0) {
+              $result | Select-String 'panicked at|assertion .+ failed|called .+unwrap|NoDefaultOutputDevice|Integration observation|Integration Ready failed|^  (left|right):'
+            }
           }
+          $serial = & $binaries[0].FullName --test-threads=1 2>&1
+          Write-Host "Serial Runtime suite exit=$LASTEXITCODE"
+          $serial | Select-String ' \.\.\. FAILED' | Select-Object -First 25
+          $serial | Select-Object -Last 4
           exit 0
 
       - name: Cargo test full core
