@@ -53,14 +53,21 @@ func ServeDCSOpenAI(ctx context.Context, ln net.Listener, authPath string, route
 	return serveOpenAI(ctx, ln, authPath, route, nil, credentialDiagnostics)
 }
 
+// Share the slot across managed starts. A native read may outlive its caller.
+var preflightSource = personalSource{read: readPlatformPersonalSource, slot: make(chan struct{}, 1)}
+
 // CheckOpenAICredential checks the private source locally without contacting OpenAI.
 func CheckOpenAICredential(ctx context.Context, authPath string) error {
+	return preflightSource.checkCredential(ctx, authPath)
+}
+
+func (source personalSource) checkCredential(ctx context.Context, authPath string) error {
 	if authPath == "" {
 		return errPersonalSource
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	_, err := readPlatformPersonalSource(ctx, authPath)
+	_, err := source.load(ctx, authPath)
 	return err
 }
 
