@@ -70,8 +70,10 @@ below retain their respective rights holders and terms.
   The pinned [b96 model card](https://huggingface.co/msgflux/Kokoro-82M-streaming-onnx/blob/31b41705192e128512e27276ee0dc1bb197a2cc1/README.md)
   and [tokenizer repository](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/blob/1939ad2a8e416c0acfeecc08a694d14ef25f2231/README.md)
   each declare Apache-2.0.
-- Desktop preview recordings, sound effects and speech fixtures are audio
-  assets. The [speech fixture generator](../test-data/speech-fixtures/generate_phrases.ps1)
+- Kiki's seven feedback sounds are original synthesized tones. The
+  [generation script](../scripts/generate-feedback-cues.py) defines each cue
+  and encodes it without sampled audio. The desktop voice previews were
+  generated with xAI voices. The [speech fixture generator](../test-data/speech-fixtures/generate_phrases.ps1)
   uses a locally installed Windows voice. Kiki's software license does not
   grant rights to third-party recordings or voice assets.
 
