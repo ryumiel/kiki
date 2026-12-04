@@ -90,7 +90,8 @@ Check these Kiki-specific impact areas:
   Mechanical checks are not claimed for reviewer judgment or secret handling.
 - **Contribution policy:** review the contribution policies affected by this
   change, using [CONTRIBUTING.md](../../CONTRIBUTING.md) as the source of truth
-  (AFDS §7.7).
+  (AFDS §7.7). For external material, check the submission authority, source,
+  applicable license and notices. Apply the same verification to AI-assisted work.
 - **Harness-boundary:** every glob declared in
   `docs/harness/external-harness-boundary.md` is covered by the repository
   `.gitignore` policy and `git ls-files -- <glob>` prints nothing; review

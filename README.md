@@ -1,52 +1,37 @@
 # Kiki
 
-## KIKI Is a Keyed Interaction Kernel
+Kiki is a personally maintained reference implementation and technology demonstrator
+for AI interaction architecture. It explores how an assistant can use events from
+a running application to interpret a spoken request and give feedback while the
+user's hands and eyes are occupied. DCS World and Windows OpenXR are its current
+simulation and VR environments.
 
-Kiki is a voice-first VR companion for real-time gameplay assistance, coaching, and contextual tool execution.
+## What runs today
 
-It is being built to integrate deeply with the game you are playing, starting with DCS World, so it can understand the current situation, respond naturally over voice, assist with actions, and stay useful when your hands and eyes are already occupied.
+The Rust runtime ingests DCS-BIOS cockpit telemetry and maintains state for the
+F-14 simulation. The desktop Frontend presents conversations, DCS Integration owns
+flight-runtime configuration, and the Go Rio service handles voice sessions.
+A headless host can run the Core without the desktop interface. The Windows VR
+overlay consumes updates from the local runtime.
 
-## What Kiki Is
+For a first run on Windows or macOS, use [isolated deterministic Rio](kiki-rio/README.md#isolated-deterministic-rio).
+It binds to loopback and returns fixed audio for completed conversation input.
+This exercises the service without DCS, a headset, a microphone or a cloud account.
+Live simulator, headset and provider behavior require their own verification.
+See [getting started](docs/getting-started.md) for build dependencies, platform
+coverage and device-specific setup.
 
-Kiki is designed to feel less like a command parser and more like a capable companion system: part wingmate, part RIO, part coach, and part tool router.
-
-The core idea is simple: use live game context to power fast local actions, realistic radio interaction, richer conversational assistance, and VR-friendly support features.
-
-## How It Works
-
-Kiki is built around three layers:
-
-- **Context In**: live telemetry, cockpit state, radio state, mission context, and surrounding system state.
-- **Interaction Kernel**: routes speech and requests into the right lane for the moment.
-- **Actions Out**: in-game commands, radio actions, coaching feedback, tool execution, and overlay updates.
-
-The interaction model uses two complementary paths:
-
-- **Fast Lane** handles time-critical, high-confidence actions with bounded local recognition and execution.
-- **Smart Lane** handles richer reasoning such as coaching, explanation, phrase generation, and non-urgent tool use.
-
-## Why It Exists
-
-VR is immersive, but it is also demanding. In the middle of flying or operating under pressure, your hands, eyes, and attention are already busy. Kiki exists to reduce friction in those moments and make the experience feel more supported, responsive, and present.
-
-## Current Scope
-
-DCS World is the first target. The current repository already contains working foundations for DCS telemetry ingestion, voice and audio runtime wiring, comm automation, checklist support, desktop surfaces, and VR overlay integration while the broader companion platform continues to evolve.
-
-## Start Here
-
-- [docs/getting-started.md](docs/getting-started.md) for setup, run modes, and verification.
-- [docs/specs/README.md](docs/specs/README.md) for product and domain specs, including interaction model, radio realism, persona boundaries, comms, and system actions.
-- [docs/arch/overview.md](docs/arch/overview.md) for the current cross-module architecture.
-- [docs/ipc/README.md](docs/ipc/README.md) for IPC flows and contract entry points.
-- [docs/README.md](docs/README.md) for the documentation hub.
-- [MAP.md](MAP.md) for the canonical "where is X?" index.
-- [AGENTS.md](AGENTS.md) for contributor and agent workflow guidance.
+Kiki is experimental. The longer-term research direction is a perception-driven,
+event-driven and context-aware assistant. Cameras, wearables and AI glasses are
+future research topics. Interfaces and platform coverage can change during development.
 
 ## Development
 
-See [AGENTS.md](AGENTS.md) for the repo entry point, commands, and documentation rules, and [CONTRIBUTING.md](CONTRIBUTING.md) for contribution policy.
+- [Architecture overview](docs/arch/overview.md) explains how Core, Rio and the clients communicate.
+- [Documentation hub](docs/README.md) and [repository map](MAP.md) locate specifications, contracts and module guides.
+- [Contributing](CONTRIBUTING.md) covers maintainer decisions, contribution terms and review. [Workflow](WORKFLOW.md) explains how to work from an issue through merge.
 
 ## License
 
-Private project - All rights reserved.
+Kiki's own work is currently all rights reserved. External components retain
+their respective licenses and notices.

@@ -1,7 +1,7 @@
 # AGENTS
 
 ## What this repo is
-Kiki is a Naval Aviation Voice Companion for DCS World (F-14 Tomcat). The workspace combines a Rust core/runtime, a Tauri desktop app, a headless runtime, a Go Rio service, and VR overlay components. Root docs stay navigational, with two exceptions that own their subject: `CONTRIBUTING.md` owns repository rules and declarations, and `WORKFLOW.md` owns the contribution flow. Other durable truth lives in `contracts/` and the canonical buckets under `docs/`.
+Kiki explores context-aware voice interaction using DCS World (F-14 Tomcat) and Windows OpenXR as its current test environments. The workspace combines a Rust core/runtime, a Tauri desktop app, a headless runtime, a Go Rio service, and VR overlay components. Root docs stay navigational, with two exceptions that own their subject: `CONTRIBUTING.md` owns repository rules and declarations, and `WORKFLOW.md` owns the contribution flow. Other durable truth lives in `contracts/` and the canonical buckets under `docs/`.
 
 ## Read for your task
 Load the guidance relevant to the work you are doing; these links are not a mandatory reading sequence.
@@ -30,7 +30,6 @@ Load the guidance relevant to the work you are doing; these links are not a mand
 - For documentation work, run `npm run validate:docs`.
 - For portable qualification controller checks, run `npm run test:qualification`. For routine cache policy changes, run `npm run test:compiler-cache`.
 - For explicitly requested heavy platform/RC qualification, follow the [CI activation procedure](docs/ci/pipeline-architecture.md#apple-qualification-workload).
-- For collection-only Linux preparation, follow the [manual collection guide](docs/ci/pipeline-architecture.md#portable-linux-preparation-tools).
 - For communication command verification policy, see [CONTRIBUTING.md](CONTRIBUTING.md#communication-command-verification).
 - For collection-only Linux preparation, follow the [manual collection guide](docs/ci/pipeline-architecture.md#portable-linux-preparation-tools).
 - For full local validation before pushing, run `npm run validate:local`; for offline macOS preparation, use `npm run validate:macos-preparation` as described in [the macOS guide](docs/getting-started.md#offline-macos-preparation).
