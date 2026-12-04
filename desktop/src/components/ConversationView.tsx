@@ -16,8 +16,10 @@ import "@ionic/react/css/core.css";
 import "./ClientView.css";
 import type { ReactNode } from "react";
 import type { ClientSnapshot } from "../contracts/ClientSnapshot";
+import type { RioHost } from "../core/deploymentApi";
 import { ClientTranscript } from "./ClientTranscript";
 import type { ConversationDisplay } from "./conversationDisplay";
+import { RioHostDiscovery } from "./RioHostDiscovery";
 
 setupIonicReact();
 
@@ -39,6 +41,7 @@ export type ConversationViewProps = ConversationDisplay & {
   iosProtectedRio?: boolean;
   pairing?: boolean;
   onPair?: () => void;
+  discoverHosts?: () => Promise<RioHost[]>;
   onEnableAudio?: () => void;
   onEndpointChange: (endpoint: string) => void;
   onConnect: () => void;
@@ -72,6 +75,7 @@ export function ConversationView({
   iosProtectedRio,
   pairing,
   onPair,
+  discoverHosts,
   onEnableAudio,
   onEndpointChange,
   onConnect,
@@ -157,6 +161,16 @@ export function ConversationView({
               >
                 {pairing ? "Pairing…" : "Pair with Rio"}
               </IonButton>
+            )}
+            {discoverHosts && (
+              <RioHostDiscovery
+                apple
+                browse={discoverHosts}
+                disabled={
+                  !eligible || connecting || pairing || !!restartRequired
+                }
+                onSelect={onEndpointChange}
+              />
             )}
             <small id="rio-endpoint-help">
               Enter the address of the host running Rio.

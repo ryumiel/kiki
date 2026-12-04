@@ -143,8 +143,9 @@ installations** shows each device and app with its current enrollment handle. Co
 **Revoke** to remove the selected installation from that Rio. These controls
 operate on the same computer as the Rio host.
 
-To pair a desktop app, enter the host address and code under **Pair this
-installation**. Each app installation keeps its own credential in Windows
+To pair a desktop app, choose a host using **Find Rio Hosts** or enter its
+address manually under **Pair this installation**. Enter the invitation code
+to complete pairing. Each app installation keeps its own credential in Windows
 DPAPI or the macOS login Keychain. Desktop apps under the same OS account
 share one routing device ID. If Rio asks for re-enrollment after an upgrade,
 use a fresh code for each affected installation. Existing settings and prompts

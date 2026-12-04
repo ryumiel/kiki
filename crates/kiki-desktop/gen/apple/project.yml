@@ -41,6 +41,8 @@ targets:
       path: kiki-desktop_iOS/Info.plist
       properties:
         LSRequiresIPhoneOS: true
+        NSLocalNetworkUsageDescription: Kiki finds available Rio Hosts on your local network and connects to the host you choose.
+        NSBonjourServices: [_kiki-rio._tcp]
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UILaunchStoryboardName: LaunchScreen

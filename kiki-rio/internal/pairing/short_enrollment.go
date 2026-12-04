@@ -123,25 +123,36 @@ func (h *Host) issueShortCode() (string, error) {
 		w0.Zero()
 		return "", ErrUnavailable
 	}
-	h.clearShortInvitation()
 	invite := &shortInvitation{id: id, w0: w0, record: record, expires: h.store.now().Add(codeLifetime), remaining: shortAttempts}
-	invite.timer = time.AfterFunc(codeLifetime, func() {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if h.shortInvite == invite {
-			h.clearShortInvitation()
-		}
-	})
-	h.shortInvite = invite
+	invite.timer = time.AfterFunc(codeLifetime, func() { h.expireShortInvitation(invite) })
+	h.setShortInvitation(invite)
 	return string(code[:4]) + "-" + string(code[4:]), nil
 }
 
-func (h *Host) clearShortInvitation() {
-	if invite := h.shortInvite; invite != nil {
-		invite.timer.Stop()
-		invite.w0.Zero()
-		h.shortInvite = nil
+func (h *Host) expireShortInvitation(invite *shortInvitation) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.shortInvite == invite {
+		h.setShortInvitation(nil)
 	}
+}
+
+func (h *Host) setShortInvitation(next *shortInvitation) {
+	previous := h.shortInvite
+	if previous == next {
+		return
+	}
+	if previous != nil {
+		previous.timer.Stop()
+		previous.w0.Zero()
+	}
+	h.shortInvite = next
+	h.invalidateEnrollmentWatch()
+}
+
+func (h *Host) shortEnrollmentOpen() bool {
+	invite := h.shortInvite
+	return invite != nil && invite.remaining > 0 && h.store.now().Before(invite.expires)
 }
 
 func (l *protectedListener) startShortEnrollment(raw net.Conn, conn *tls.Conn) bool {
@@ -193,7 +204,7 @@ func (l *protectedListener) acceptShortProof(conn *tls.Conn) (*shortInvitation, 
 	var invite *shortInvitation
 	status := l.withShortHost(func(h *Host) string {
 		invite = h.shortInvite
-		if invite == nil || invite.remaining == 0 || !h.store.now().Before(invite.expires) {
+		if !h.shortEnrollmentOpen() {
 			return "rejected"
 		}
 		return "ok"
@@ -221,10 +232,13 @@ func (l *protectedListener) acceptShortProof(conn *tls.Conn) (*shortInvitation, 
 	var shareV spake2p.ShareV
 	var confirmV spake2p.ConfirmV
 	status = l.withShortHost(func(h *Host) string {
-		if h.shortInvite != invite || invite.remaining == 0 || !h.store.now().Before(invite.expires) {
+		if h.shortInvite != invite || !h.shortEnrollmentOpen() {
 			return "rejected"
 		}
 		invite.remaining--
+		if invite.remaining == 0 {
+			h.invalidateEnrollmentWatch()
+		}
 		state, shareV, confirmV, err = spake2p.RespondVerifier(binding, shortProver, shortVerifier, invite.w0, invite.record, spake2p.ShareP(point))
 		if err != nil {
 			return "rejected"
@@ -323,7 +337,7 @@ func (h *Host) commitShortEnrollment(invite *shortInvitation, req request) strin
 		return nil
 	})
 	if err == nil || errors.Is(err, errCommitUnknown) {
-		h.clearShortInvitation()
+		h.setShortInvitation(nil)
 	}
 	if errors.Is(err, errRejected) {
 		return "rejected"

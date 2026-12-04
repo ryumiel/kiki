@@ -48,6 +48,8 @@ mod native_client;
 mod native_media;
 #[cfg(any(windows, target_os = "macos"))]
 mod protected_rio;
+#[cfg(any(windows, target_os = "macos"))]
+mod rio_discovery;
 #[cfg(not(any(windows, target_os = "macos", test)))]
 mod native_media {
     pub(crate) fn available_devices(_: bool) -> Vec<String> {
@@ -687,6 +689,7 @@ fn run_product_with_runtime(
                 host_rio_pairing::host_rio_pair_list,
                 host_rio_pairing::host_rio_pair_revoke,
                 desktop_rio_profile::desktop_pair_protected_rio,
+                rio_discovery::discover_rio_hosts,
                 desktop_rio_profile::desktop_reconnect_protected_rio,
             ];
             move |invoke: tauri::ipc::Invoke| {
@@ -704,6 +707,7 @@ fn run_product_with_runtime(
                         | "host_rio_pair_list"
                         | "host_rio_pair_revoke"
                         | "desktop_pair_protected_rio"
+                        | "discover_rio_hosts"
                         | "desktop_reconnect_protected_rio"
                 ) {
                     if mode == Some(role.mode())

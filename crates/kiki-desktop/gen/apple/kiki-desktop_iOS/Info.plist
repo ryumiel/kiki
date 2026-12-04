@@ -43,7 +43,11 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Kiki captures your voice only while an admitted push-to-talk utterance is held.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Kiki connects to your configured Rio Host on your trusted local network.</string>
+	<string>Kiki finds available Rio Hosts on your local network and connects to the host you choose.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_kiki-rio._tcp</string>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array/>
 	<key>UIApplicationSceneManifest</key>

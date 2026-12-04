@@ -5,8 +5,11 @@ package pairing
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 	"time"
+
+	"github.com/9Reg/spake2p/go"
 )
 
 func TestShortCodePolicyBudgetAcrossListeners(t *testing.T) {
@@ -20,15 +23,30 @@ func TestShortCodePolicyBudgetAcrossListeners(t *testing.T) {
 	requireError(t, err, nil)
 	defer clear(code)
 	old := shortInstalledCount(t, host)
+	open := expectEnrollmentAvailability(t, host, true)
 
 	for _, address := range []string{first, other, first, other} {
 		conn, reader, id := shortCandidateConnection(t, ctx, address)
 		shortStopBeforeConfirmation(t, conn, reader, host.pin, id, code)
 	}
 
+	// With one reservation left, a malformed point keeps discovery open
+	// and leaves that reservation available to the next valid proof.
+	invalid, reader, _ := shortCandidateConnection(t, ctx, other)
+	var share [spake2p.PointSize]byte
+	share[0] = 4 // Uncompressed encoding of coordinates outside P-256.
+	requireError(t, writePairFrame(invalid, shortMessage{Type: "prove", Share: base64url.EncodeToString(share[:])}), nil)
+	_, err = reader.ReadByte()
+	requireError(t, err, io.EOF)
+	_ = invalid.Close()
+	expectEnrollmentInvalidation(t, open, false)
+	expectEnrollmentAvailability(t, host, true)
+
 	last, _, err := proveShortHost(ctx, first, code)
 	requireError(t, err, nil)
 	defer last.Close()
+	expectEnrollmentInvalidation(t, open, true)
+	expectEnrollmentAvailability(t, host, false)
 	excess, _, err := proveShortHost(ctx, other, code)
 	if excess != nil {
 		_ = excess.Close()

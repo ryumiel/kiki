@@ -40,6 +40,7 @@ type Host struct {
 	confirmationWriteUnknown bool
 	confirmationClaim        commandConfirmationClaim
 	shortInvite              *shortInvitation
+	enrollmentChanged        chan struct{}
 }
 
 func OpenHost(profile Profile) (*Host, error) {
@@ -168,6 +169,12 @@ func (h *Host) available() bool {
 	if h.store.pending == nil && !h.lanWriteUnknown && !h.confirmationWriteUnknown {
 		return true
 	}
+	defer func() {
+		if h.db == nil {
+			h.setShortInvitation(nil)
+			h.invalidateEnrollmentWatch()
+		}
+	}()
 	if err := h.db.Close(); err != nil {
 		h.db = nil
 		return false
@@ -201,16 +208,17 @@ func (h *Host) available() bool {
 func (h *Host) Close() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.clearShortInvitation()
+	db := h.db
+	h.db = nil
+	h.setShortInvitation(nil)
+	h.invalidateEnrollmentWatch()
 	for id := range h.connections {
 		h.disconnect(id)
 	}
-	if h.db == nil {
+	if db == nil {
 		return nil
 	}
-	err := h.db.Close()
-	h.db = nil
-	return err
+	return db.Close()
 }
 
 func (h *Host) admit(req request, conn *installationConn) string {

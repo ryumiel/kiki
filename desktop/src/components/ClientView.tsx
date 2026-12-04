@@ -18,6 +18,7 @@ import {
   beginOwnedEffect,
   changeClientActivity,
   cleanupOwnedEffect,
+  discoverRioHosts,
   enableClientAudio,
   endClient,
   pairProtectedRio,
@@ -557,6 +558,7 @@ export function ClientView({
       dismissing={dismissing}
       preservePttOnConnect={attachedV3.current && pressIntent.current !== null}
       iosProtectedRio={ios}
+      discoverHosts={ios ? discoverRioHosts : undefined}
       pairing={pairing}
       onPair={
         ios

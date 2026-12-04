@@ -330,11 +330,16 @@ Connect / Recover and quitting the app detach the v3 Frontend. See the
 
 ## iPhone v3 on a paired Rio host
 
-Use a Rio host that supports protected LAN pairing and voice. In **Rio Host**,
-enter the protected LAN address and port reported by `kiki-rio lan-status`
-or `kiki-rio lan-enable`, such as `192.168.1.20:7202`. Choose **Pair with Rio**
-and enter the one-time code from `kiki-rio pair-code` in the native prompt.
+Use a Rio host that supports protected LAN pairing and voice. When the host
+operator has an invitation open, choose **Find Rio Hosts** and select the host
+to fill in **Rio Host**. You can also type the protected address and port from
+`kiki-rio lan-status` or `kiki-rio lan-enable`, such as `192.168.1.20:7202`.
+Choose **Pair with Rio** and enter the one-time code in the native prompt.
 The client uses the [protected v3 entry](rio-voice-v3.md#protected-entry).
+
+If multicast is unavailable, enter the address manually. If iOS has denied
+local network access, allow Kiki under **Settings → Privacy & Security →
+Local Network** before browsing or connecting to a local host.
 
 If an updated Rio reports that the iPhone pairing needs a fresh code, choose
 **Pair with Rio** and enter a new code for this installation. The app retains its
