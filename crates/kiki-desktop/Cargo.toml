@@ -1,8 +1,8 @@
 [package]
+license.workspace = true
 name = "kiki-desktop"
 version.workspace = true
-description = "A Tauri App"
-authors = ["you"]
+description = "Desktop host for the Kiki voice companion"
 edition = "2021"
 default-run = "kiki-desktop"
 

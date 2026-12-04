@@ -4,6 +4,7 @@
   "description": "Naval Aviation Voice Companion for DCS World",
   "type": "module",
   "private": true,
+  "license": "Apache-2.0",
   "scripts": {
     "format": "cargo fmt --all && npm run format:web",
     "format:check": "cargo fmt --all --check && npm run format:web:check",
