@@ -73,7 +73,7 @@
         "address": { "type": "string", "minLength": 1, "maxLength": 255 },
         "code": {
           "type": "string",
-          "pattern": "^kiki1\\.[A-Za-z0-9_-]{74}[AEIMQUYcgkosw048]$"
+          "pattern": "^[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$"
         }
       }
     },

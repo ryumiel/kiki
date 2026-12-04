@@ -13,6 +13,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
 func recoveryProfile(t *testing.T, name string) Profile {
@@ -32,8 +34,10 @@ func TestRejectedPendingReconnectReleasesProfile(t *testing.T) {
 	}
 	profile := recoveryProfile(t, "fixture-recovery-"+hex.EncodeToString(nonce[:]))
 	t.Cleanup(func() {
-		if err := profile.remove("client"); err != nil && !errors.Is(err, errSecretAbsent) && !errors.Is(err, os.ErrNotExist) {
-			t.Error("fixture credential cleanup failed")
+		for _, slot := range []string{clientSlot, deviceSlot} {
+			if err := profile.remove(slot); err != nil && !errors.Is(err, errSecretAbsent) && !errors.Is(err, os.ErrNotExist) {
+				t.Error("fixture credential cleanup failed")
+			}
 		}
 	})
 
@@ -41,14 +45,13 @@ func TestRejectedPendingReconnectReleasesProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal("fixture identity could not be created")
 	}
-	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		MinVersion:   tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
-		NextProtos: []string{pairProtocol}, SessionTicketsDisabled: true,
-	})
-	if err != nil {
-		t.Fatal("fixture peer could not listen")
-	}
+	host, _, _ := managementFixture(t)
+	host.pin = pin
+	proofPeer := &protectedListener{host: host, ready: func(run func() string) string { return run() }}
+	first, err := host.IssueCode()
+	requireError(t, err, nil)
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", hostTLSConfig(cert))
+	requireError(t, err, nil)
 	defer listener.Close()
 
 	peer := make(chan error, 1)
@@ -67,8 +70,20 @@ func TestRejectedPendingReconnectReleasesProfile(t *testing.T) {
 				if err := conn.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
 					return err
 				}
+				reader := bufio.NewReaderSize(conn, frameLimit)
+				if step.Type == "enroll" {
+					protected := conn.(*tls.Conn)
+					if protected.Handshake() != nil || protected.ConnectionState().NegotiatedProtocol != shortEnrollmentProtocol {
+						return errors.New("expected the dedicated enrollment transport")
+					}
+					invite, proofReader := proofPeer.acceptShortProof(protected)
+					if invite == nil {
+						return errors.New("expected confirmed enrollment proof")
+					}
+					reader = proofReader
+				}
 				var req request
-				if _, err := readPairFrame(bufio.NewReaderSize(conn, frameLimit), &req); err != nil || req.Type != step.Type || req.DeviceID != nil {
+				if _, err := readPairFrame(reader, &req); err != nil || req.Type != step.Type || req.DeviceID == nil {
 					return errors.New("unexpected fixture exchange")
 				}
 				if step.Status == "" {
@@ -87,7 +102,6 @@ func TestRejectedPendingReconnectReleasesProfile(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*handshakeTimeout)
 	defer cancel()
 	address := listener.Addr().String()
-	first := invitation{pin: pin, sequence: 1, secret: [16]byte{1}}.encode()
 	if err := profile.Enroll(ctx, address, first, "Fixture device", "Fixture client"); !errors.Is(err, ErrUnavailable) {
 		t.Fatal("missing reply did not return the expected status")
 	}
@@ -103,7 +117,8 @@ func TestRejectedPendingReconnectReleasesProfile(t *testing.T) {
 	if _, err := profile.loadClient(); !errors.Is(err, errSecretAbsent) {
 		t.Fatal("definitively rejected staged credential still prevents a fresh enrollment")
 	}
-	fresh := invitation{pin: pin, sequence: 2, secret: [16]byte{2}}.encode()
+	fresh, err := host.IssueCode()
+	requireError(t, err, nil)
 	if err := profile.Enroll(ctx, address, fresh, "Fixture device", "Fixture client"); err != nil {
 		t.Fatal("profile could not enroll again with a fresh code")
 	}
@@ -127,79 +142,47 @@ func TestDeviceAwareReplacementRecoversWithoutRedeemingAnotherCode(t *testing.T)
 	})
 	cert, pin, err := hostCertificate(make([]byte, ed25519.SeedSize))
 	requireError(t, err, nil)
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", hostTLSConfig(cert))
-	requireError(t, err, nil)
-	defer ln.Close()
-	address := ln.Addr().String()
-	active := clientRecord{Pin: pin, Installation: [16]byte{1}, Credential: [32]byte{2}, Address: address}
-	requireError(t, profile.saveClient(clientSlot, active, false), nil)
-
-	peer := make(chan error, 1)
-	go func() {
-		var device, replacementID, replacementCredential string
-		for attempt, step := range []result{
-			{Type: "reconnect", Status: "reenrollment_required"},
-			{Type: "enroll"}, // Commit is assumed but its reply is lost.
-			{Type: "reconnect", Status: "ok"},
-		} {
-			err := func() error {
-				conn, err := ln.Accept()
-				if err != nil {
-					return err
-				}
-				defer conn.Close()
-				if err := conn.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
-					return err
-				}
-				var req request
-				if _, err := readPairFrame(bufio.NewReaderSize(conn, frameLimit), &req); err != nil ||
-					req.Type != step.Type || req.DeviceID == nil {
-					return errors.New("unexpected device-aware exchange")
-				}
-				switch attempt {
-				case 0:
-					device = *req.DeviceID
-					if req.ID != active.request("reconnect").ID {
-						return errors.New("did not check the legacy enrollment")
-					}
-				case 1:
-					replacementID, replacementCredential = req.ID, req.Credential
-					if req.ID == active.request("reconnect").ID || *req.DeviceID != device {
-						return errors.New("replacement used the wrong credential or device")
-					}
-				case 2:
-					if req.ID != replacementID || req.Credential != replacementCredential || *req.DeviceID != device {
-						return errors.New("lost acknowledgement did not recover the staged enrollment")
-					}
-				}
-				if step.Status == "" {
-					return nil
-				}
-				return writePairFrame(conn, step)
-			}()
-			if err != nil {
-				peer <- err
-				return
-			}
-		}
-		peer <- nil
-	}()
-
+	host, _, _ := managementFixture(t)
+	host.pin, host.tls = pin, hostTLSConfig(cert)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*handshakeTimeout)
 	defer cancel()
-	code := invitation{pin: pin, sequence: 1, secret: [16]byte{3}}.encode()
-	requireError(t, profile.Enroll(ctx, address, code, "Fixture device", "Fixture client"), ErrUnavailable)
-	saved, err := profile.loadClient()
+	listeners, _ := serveConversationFixture(t, ctx, host, voice.Lifecycle{})
+	address := listeners.local.Addr().String()
+	active := clientRecord{Pin: pin, Installation: [16]byte{31}, Credential: [32]byte{32}, Address: address}
+	replacement := clientRecord{Pin: pin, Installation: [16]byte{33}, Credential: [32]byte{34}, Address: address, Pending: true}
+	requireError(t, profile.saveClient(clientSlot, active, false), nil)
+	requireError(t, profile.saveClient(replacementSlot, replacement, false), nil)
+
+	// The host committed a replacement whose acknowledgement the client missed.
+	device, err := profile.clientDeviceID()
 	requireError(t, err, nil)
-	if saved != active {
-		t.Fatal("the old profile was changed before the new enrollment was confirmed")
+	deviceBytes, ok := decodeSized(device, 16)
+	if !ok {
+		t.Fatal("invalid stored device ID")
 	}
-	replacement, err := profile.loadClientSlot(replacementSlot)
+	enroll := replacement.request("enroll")
+	enroll.Device, enroll.App, enroll.DeviceID = "Fixture device", "Fixture client", &device
+	_, err = host.IssueCode()
 	requireError(t, err, nil)
-	code = invitation{pin: pin, sequence: 2, secret: [16]byte{4}}.encode()
+	host.mu.Lock()
+	status := host.commitShortEnrollment(host.shortInvite, enroll)
+	host.mu.Unlock()
+	if status != "ok" {
+		t.Fatal("fixture replacement was not committed")
+	}
+	code, err := host.IssueCode()
+	requireError(t, err, nil)
 	requireError(t, profile.Enroll(ctx, address, code, "Fixture device", "Fixture client"), nil)
-	requireError(t, <-peer, nil)
-	saved, err = profile.loadClient()
+
+	// Recovery did not consume this invitation or register another installation.
+	host.mu.Lock()
+	hasInvite := host.shortInvite != nil
+	stored := host.store.state.Installations[enroll.ID]
+	host.mu.Unlock()
+	if !hasInvite || !stored.RoutingDevice.Present || stored.RoutingDevice.Value != [16]byte(deviceBytes) {
+		t.Fatal("staged recovery did not preserve the new invitation and device registration")
+	}
+	saved, err := profile.loadClient()
 	requireError(t, err, nil)
 	replacement.Pending = false
 	if saved != replacement {

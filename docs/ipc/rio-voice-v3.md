@@ -17,33 +17,61 @@ for its offline verification scope.
 
 ## Protected entry
 
-The opt-in protected General service accepts TLS 1.3 with ALPN
-`kiki-rio-pair/2`. Provider access begins on an explicit v3 Start after pairing
-and reconnect have admitted the client.
-Every connection performs a full handshake and proves possession of the pinned
-host key. The client checks the SHA-256 hash of the certificate's DER
-SubjectPublicKeyInfo before it sends a pairing message. The pin comes from the
-manually entered host code or the saved installation profile. If the host key
-changes at the saved address, the client reports an identity change before
-transmitting credentials, settings or voice, and keeps the saved pin.
+Protected General runs enrollment and reconnect on separate TLS 1.3
+connections. Both use full handshakes with session resumption disabled. Provider
+access begins on an explicit v3 Start after an authenticated reconnect.
 
-The host code is `kiki1.` followed by unpadded base64url encoding of an 8-byte
-big-endian sequence, a 32-byte SPKI hash and a 16-byte independent random secret.
-The code expires five minutes after issue. Issuing a replacement invalidates
-the current code. The first successful enrollment consumes the code and
-records the installation in one write.
+### Initial enrollment
 
-After TLS, exchange one UTF-8 JSON object per LF-terminated frame, up to 4,096
-bytes including LF. Use unique lowercase keys and the
-[protected pairing schema](../../contracts/rio-protected-pairing.schema.json).
-Installation IDs, credentials and code secrets use unpadded base64url. In
-pairing version 2, enrollment and reconnect supply `deviceid`, a canonical
-unpadded base64url encoding of the client's 16-byte routing device identity.
-Rio records it with the successful enrollment. A reconnect must present the
-recorded value.
-Rio closes an enrollment stream after its result. A successful reconnect
-continues on the same TLS stream with the regular v3 `hello`. A rejected or
-unavailable reconnect ends the stream.
+Use only ALPN `kiki-rio-enroll/1` for initial enrollment. TLS proves possession
+of the presented leaf key. Treat its SHA-256 DER SubjectPublicKeyInfo hash as a
+provisional pin until both peers complete the code proof. Clients send and
+stage installation credentials only after mutual confirmation succeeds.
+
+Use RFC 9383 SPAKE2+ with P-256, SHA-256, HKDF-SHA256 and HMAC-SHA256. The
+password is the eight uppercase ASCII code characters with the display hyphen
+removed. PBKDF2-HMAC-SHA256 uses the RFC 9383 password and role input encoding,
+the raw invitation ID as salt, 100,000 iterations and 80 output bytes. Use
+those bytes for RFC 9383 scalar derivation.
+
+For the SPAKE2+ context, concatenate the following fields in order. Prefix each
+with its byte length as an unsigned 16-bit big-endian integer.
+
+1. ASCII `kiki-rio first enrollment v1`.
+2. ASCII `kiki-rio-enroll/1`.
+3. ASCII `SPAKE2+-P256-SHA256-HKDF-HMAC`.
+4. ASCII `enrolling-client` and then ASCII `rio-host`, each as its own field and
+   also used as the RFC 9383 participant identities.
+5. The 16-byte invitation ID.
+6. The 32-byte RFC 9266 TLS exporter using label `EXPORTER-Channel-Binding` and
+   an empty context on this connection.
+7. The 32-byte SHA-256 hash of the leaf's DER SubjectPublicKeyInfo.
+
+Rio sends `invitation`, the client sends its `prove` share, and Rio responds
+with its `verify` share and confirmation. The client checks Rio's confirmation
+before sending `confirm`. Rio checks the client's confirmation and replies
+with `confirm` status `ok` while the invitation can still be used. The client
+can then send `enroll` on that connection. Rio rechecks the invitation and
+consumes it with the first durable installation write. Rio closes the
+enrollment stream after the result. Proof failures can close it without a
+result. The attempt policy is in the
+[shared conversation specification](../specs/shared-rio-conversation.md).
+
+Use one UTF-8 JSON object per LF-terminated frame, up to 4,096 bytes including
+LF, with unique lowercase keys. The
+[protected pairing schema](../../contracts/rio-protected-pairing.schema.json)
+defines the fields. Binary values use canonical unpadded base64url. Shares are
+65-byte uncompressed SEC1 points and confirmations are 32-byte tags. An
+enrollment carries the installation ID, credential, device and app labels and
+the 16-byte routing identity `deviceid`.
+
+### Saved reconnect
+
+On every reconnect, check the saved pin before sending credentials. An identity
+change leaves the saved pin in place. Use ALPN `kiki-rio-pair/2` or its
+conversation variant and supply the saved routing identity. A successful
+reconnect continues on the same TLS stream with the regular v3 `hello`. A
+rejected or unavailable reconnect ends the stream.
 
 When a saved credential is valid and its enrollment predates device IDs, a
 version 2 reconnect gets `reenrollment_required`. Update old clients and use

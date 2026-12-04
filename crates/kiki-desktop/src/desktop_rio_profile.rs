@@ -1,6 +1,6 @@
 use crate::{
     bootstrap::{BootstrapState, DeploymentMode},
-    protected_rio::{self, AuthenticatedStream, Invitation, PairingError, SavedPairings},
+    protected_rio::{self, AuthenticatedStream, PairingError, SavedPairings},
 };
 use kiki_runtime::protected_rio_transport::ProtectedRioConnectAdmission;
 use sha2::{Digest, Sha256};
@@ -337,14 +337,13 @@ fn enroll_profile(
     device: &str,
 ) -> Result<(), PairingError> {
     let _access = PROFILE_ACCESS.lock();
-    let invitation = Invitation::decode(code)?;
     let profile = Profile::open(folder, role, true)?;
     let old = profile.load()?;
     let mut replace = old.is_some();
     let mut saved = old.unwrap_or_default();
-    saved.pair_for_app(
+    saved.pair_from_code(
         address,
-        &invitation,
+        code,
         device,
         profile.app.label(),
         device_identity::load_or_create,

@@ -118,13 +118,13 @@ fn valid_text(label: &str) -> bool {
     (1..=128).contains(&label.len())
 }
 
-fn valid_code(code: &str) -> bool {
-    code.strip_prefix("kiki1.").is_some_and(|value| {
-        value.len() == 75
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    })
+fn validate_code(code: &str) -> io::Result<()> {
+    use crate::protected_rio::{short_enrollment::normalize_code, PairingError};
+    match normalize_code(code) {
+        Ok(_) => Ok(()),
+        Err(error @ PairingError::RioUpdateRequired) => Err(io::Error::other(error)),
+        Err(_) => Err(invalid()),
+    }
 }
 
 fn valid_lan(address: SocketAddr) -> bool {
@@ -215,10 +215,10 @@ pub(super) async fn host_rio_pair_code() -> Result<Invitation, String> {
                 let reply: InvitationReply = managed_wire::read_frame(stream).await?;
                 if !response(&reply.kind, reply.version, &reply.instance, request)
                     || ready.address.parse::<SocketAddr>().ok() != Some(reply.address)
-                    || !valid_code(&reply.code)
                 {
                     return Err(invalid());
                 }
+                validate_code(&reply.code)?;
                 Ok(Invitation {
                     address: lan.unwrap_or(reply.address),
                     code: reply.code,
@@ -286,6 +286,24 @@ pub(super) async fn host_rio_pair_revoke(instance: String, id: String) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn add_client_surfaces_the_legacy_host_update_diagnostic() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+        let mut legacy = [0u8; 56];
+        legacy[7] = 1;
+        let code = format!("kiki1.{}", URL_SAFE_NO_PAD.encode(legacy));
+        assert_eq!(
+            bounded(async { validate_code(&code) }).await.unwrap_err(),
+            "Update the Rio host, then request a new eight-character pairing code."
+        );
+        assert!(validate_code("2345-ABCD").is_ok());
+        assert_eq!(
+            validate_code("invalid").unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     const INSTANCE: &str = "1234567890abcdef1234567890abcdef";

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"strconv"
 	"testing"
 	"time"
 )
@@ -231,22 +230,18 @@ func TestLegacyEnrollmentNeedsFreshCodeAndCanonicalDeviceID(t *testing.T) {
 	if got := host.admit(wrong, conn); got != "rejected" {
 		t.Fatalf("invalid credential got %s", got)
 	}
-	freshCode, err := host.IssueCode()
-	requireError(t, err, nil)
-	invite, err := decodeCode(freshCode)
+	_, err = host.IssueCode()
 	requireError(t, err, nil)
 	replacement := clientRecord{Installation: [16]byte{9}, Credential: [32]byte{10}}
 	enroll := replacement.request("enroll")
-	enroll.Sequence = strconv.FormatUint(invite.sequence, 10)
-	enroll.Secret = base64url.EncodeToString(invite.secret[:])
 	enroll.Device, enroll.App = "fixture", "updated app"
 	malformed := device + "="
 	enroll.DeviceID = &malformed
-	if got := host.admit(enroll, conn); got != "rejected" {
+	if got := host.commitShortEnrollment(host.shortInvite, enroll); got != "rejected" {
 		t.Fatalf("malformed ID got %s", got)
 	}
 	enroll.DeviceID = &device
-	if got := host.admit(enroll, conn); got != "ok" {
+	if got := host.commitShortEnrollment(host.shortInvite, enroll); got != "ok" {
 		t.Fatalf("valid enrollment after malformed request got %s", got)
 	}
 	requireError(t, conn.Close(), nil)

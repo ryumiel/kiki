@@ -113,7 +113,7 @@ function validateRioLocalLifecycleContract(ajv) {
   const invitation = {
     ...issue,
     address: preview.address,
-    code: `kiki1.${Buffer.alloc(56, 1).toString("base64url")}`,
+    code: "2345-ABCD",
   };
   assert.ok(client(issue) && service(invitation));
   assert.ok(!client(invitation) && !service(issue));
@@ -187,30 +187,36 @@ function validateRioLocalLifecycleContract(ajv) {
     installation: Buffer.alloc(16, 1).toString("base64url"),
     credential: Buffer.alloc(32, 2).toString("base64url"),
   };
+  const deviceid = Buffer.alloc(16, 4).toString("base64url");
   const enroll = {
     ...reconnect,
     type: "enroll",
-    sequence: "1",
-    secret: Buffer.alloc(16, 3).toString("base64url"),
     app: "Example app",
     device: "Example device",
+    deviceid,
   };
+  const confirmation = Buffer.alloc(32, 3).toString("base64url");
+  const shareBytes = Buffer.alloc(65, 1);
+  shareBytes[0] = 4;
+  const share = shareBytes.toString("base64url");
   assert.ok(request(enroll) && request(reconnect));
+  assert.ok(request({ type: "prove", share }));
+  assert.ok(!request({ type: "prove", share: `${share}=` }));
+  assert.ok(request({ type: "confirm", confirmation }));
+  assert.ok(result({ type: "invitation", invitation: deviceid }));
+  assert.ok(result({ type: "verify", share, confirmation }));
+  assert.ok(result({ type: "confirm", status: "ok" }));
   assert.ok(result({ type: "reconnect", status: "ok" }));
-  assert.ok(!request({ ...reconnect, secret: enroll.secret }));
+  assert.ok(!request({ ...reconnect, secret: deviceid }));
 
-  const deviceid = Buffer.alloc(16, 4).toString("base64url");
-  const deviceEnroll = ajv.getSchema(`${pairing.$id}#/$defs/device-enroll`);
   const deviceReconnect = ajv.getSchema(
     `${pairing.$id}#/$defs/device-reconnect`,
   );
-  for (const [legacy, validateDevice] of [
-    [enroll, deviceEnroll],
-    [reconnect, deviceReconnect],
-  ]) {
-    const deviceAware = { ...legacy, deviceid };
-    assert.ok(request(deviceAware) && validateDevice(deviceAware));
-    assert.ok(!validateDevice(legacy));
+  assert.ok(!deviceReconnect(reconnect));
+  assert.ok(!request({ ...enroll, deviceid: undefined }));
+  assert.ok(!request({ ...enroll, secret: deviceid, sequence: "1" }));
+  for (const deviceAware of [enroll, { ...reconnect, deviceid }]) {
+    assert.ok(request(deviceAware));
     assert.ok(!request({ ...deviceAware, deviceid: `${deviceid}=` }));
     assert.ok(
       !request({ ...deviceAware, deviceid: `${deviceid.slice(0, -1)}B` }),
@@ -218,6 +224,7 @@ function validateRioLocalLifecycleContract(ajv) {
   }
   assert.ok(result({ type: "reconnect", status: "reenrollment_required" }));
   assert.ok(!result({ type: "enroll", status: "reenrollment_required" }));
+  assert.ok(!result({ type: "confirm", status: "reenrollment_required" }));
 }
 
 module.exports = { validateRioLocalLifecycleContract };

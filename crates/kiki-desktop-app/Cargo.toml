@@ -43,7 +43,9 @@ kiki-vr = { path = "../kiki-vr" }
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 getrandom = "0.3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+ring = "0.17"
 sha2 = "0.10"
+spake2p = { git = "https://github.com/9Reg/spake2p.git", rev = "4644823db62469380d1bdc6876e99fcd66cb32a1" }
 zeroize = { version = "1.8", features = ["alloc"] }
 
 [target.'cfg(windows)'.dependencies]

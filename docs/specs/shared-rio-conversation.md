@@ -27,11 +27,21 @@ Before stopping, they show which clients are connected and explain that stopping
 ends the shared conversation for everyone. Remote clients can connect and disconnect.
 
 Rio supports same-machine and same-LAN connections. On the Rio host, select
-**Add client** to display the connection address and a one-time code. Use the
-host's enabled LAN address when pairing from another device. Enter the address
-and code in the new app to pair without another host confirmation. The
-host operator can also issue the first code through the same-user
-[Rio CLI](../ipc/rio-local-lifecycle.md#issue-a-pairing-code).
+**Add client** to display the numeric address with its port and an eight-character
+code in `XXXX-XXXX` form. Use the host's enabled LAN address when pairing from
+another device. Enter the address and code in the new app. The code accepts
+either letter case and the hyphen is optional. The host operator can also issue
+a code through the same-user [Rio CLI](../ipc/rio-local-lifecycle.md#issue-a-pairing-code).
+
+Rio holds one open invitation for five minutes. A new code replaces it and a
+Rio restart clears it. The host allows five proof attempts in total across
+clients and its local and LAN listeners. An attempt counts once Rio starts
+checking a well-formed client share, even if the client disconnects. The fifth
+attempt can complete. The first successful registration consumes the
+invitation. Reconnect with a saved pairing continues while an invitation is
+open. New enrollment requires current Rio and client versions supporting
+the short code. Existing installations retain their saved pairing across the
+upgrade.
 
 Each installation remembers the address after a successful authenticated
 connection. If the address changes, enter the new address and reconnect with
@@ -265,7 +275,7 @@ exercise routing independently of the local saved-command executor.
 1. **Local and remote VR.** With Frontend closed, activate DCS and hold a cockpit conversation with Rio on the DCS PC, then repeat with Rio elsewhere on the LAN. Join from Mac Frontend and end the DCS activity. Both UIs should show General Conversation. The simulator and cockpit PTT should continue.
 2. **Multiple devices and one command.** Run Rio on a Mac, carry voice on an iPhone, and invoke the flight logger provided by Windows Integration. Verify one execution on Windows and a result on the iPhone. Join from another Frontend after the result arrives and verify it appears once. Disconnect that Frontend during a second exchange, then reconnect after the result arrives and verify it appears once. Catch-up must never replay speech or execute the command again.
 3. **Capability withdrawal and recovery.** Withdraw one saved command and verify that the other capabilities remain available. Withdraw Core's entire set and verify that Integration's own commands and voice remain available. Disconnect the whole attachment and verify that all capabilities carried solely by it are withdrawn while providers on other connections remain available. Reconnect and verify that capabilities return only after fresh publications.
-4. **Pairing and upgrades.** Change Rio settings from both paired apps. Revoke one installation and verify that it loses read and write access while the other app on the same device remains paired. Check both upgrade directions, the update and re-enrollment guidance, and preservation of local settings and prompts. Reconnect a directly paired module using its saved credential and verify that revoking it leaves Integration paired.
+4. **Pairing and upgrades.** Pair by numeric address and eight-character code, then reconnect with stored credentials. Check wrong code, proof bound to another TLS connection, disconnect before mutual confirmation, expiry, shared attempt limits and single use. Change Rio settings from both paired apps. Revoke one installation and verify that it loses read and write access while the other app on the same device remains paired. Check both upgrade directions, the update and re-enrollment guidance, and preservation of local settings and prompts. Reconnect a directly paired module using its saved credential and verify that revoking it leaves Integration paired.
 5. **Activity selection before first PTT.** Give Mac Frontend and cockpit Integration distinguishable DCS profiles and personas. In a fresh conversation, enable DCS from the Mac. Select cockpit voice and use cockpit PTT for the first request addressed to Rio. Verify that DCS is active and Rio uses Integration’s DCS profile and persona. Hand voice to the Mac and verify that the same prompts still apply. Edit the Mac’s General Conversation prompts and restart the conversation from Integration. Verify that history is fresh, neither activity is selected, and the Mac still carries voice. Address Rio from the Mac and check that the reply uses the edited General Conversation prompts.
 6. **Simulator and device routing.** With two eligible Windows Cores, start DCS from Frontend on the same device as one of them and verify that Rio selects that Core. Transfer voice to an iPhone. Check that an altitude query uses the selected simulator, “Where am I?” uses the iPhone, and a saved shortcut runs on its registering app. If both PCs register the same shortcut and the iPhone has no match, verify that Rio asks for a destination even with confirmation off. Deny iPhone location permission and verify that its location becomes unavailable. From the iPhone in General Conversation, check automatic selection with one remote Core, a choice with two, and no selection when an explicitly named Core is unavailable.
 7. **Mission and activity transitions.** Start DCS with an eligible Core reporting no mission. Verify Rio reports DCS selected and mission-dependent operations unavailable. Enter a mission and check that those operations become available without another Start. Compare implicit and explicit time and status questions in and out of a live mission. Try to start Flight Training while DCS is selected, then end DCS and start the Fallon drill. Check that Flight Training stays selected for review after completion.
