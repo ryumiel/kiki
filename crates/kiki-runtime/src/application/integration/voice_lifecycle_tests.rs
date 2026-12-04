@@ -1436,6 +1436,10 @@ async fn guarded_integration_interruption_cannot_follow_another_operation() {
             .await;
 
         let wiring = fixture.app.wiring().unwrap();
+        let _capture = wiring
+            .audio_capture
+            .start_with_direct_test_callback()
+            .unwrap();
         let handler = &wiring.ptt_handler;
         let tx4 = bind_direct_tx4(handler);
         handler.on_joystick_button_down(&tx4).unwrap();

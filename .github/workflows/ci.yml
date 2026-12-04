@@ -247,13 +247,14 @@ jobs:
 
       - name: Diagnose Windows Runtime fixture failure on draft 986
         if: ${{ failure() && github.event.pull_request.number == 986 && steps.workspace_tests.outcome == 'failure' }}
-        timeout-minutes: 4
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $binaries = @(Get-ChildItem target/shared/debug/deps/kiki_runtime-*.exe)
           if ($binaries.Count -ne 1) { throw 'Expected one Runtime test executable' }
           $env:PATH = "$($binaries[0].DirectoryName);$env:VOSK_LIB_DIR;$env:PATH"
           $env:RUST_BACKTRACE = '1'
+          Set-Location crates/kiki-runtime
           $exact = @(
             'application::integration::voice_lifecycle_tests::guarded_integration_interruption_cannot_follow_another_operation',
             'configuration::tests::conversation_prompts_survive_reopen_without_changing_frontend_preferences'
@@ -269,10 +270,16 @@ jobs:
               $result | Select-String 'panicked at|assertion .+ failed|called .+unwrap|NoDefaultOutputDevice|Integration observation|Integration Ready failed|^  (left|right):'
             }
           }
-          $serial = & $binaries[0].FullName --test-threads=1 2>&1
-          Write-Host "Serial Runtime suite exit=$LASTEXITCODE"
-          $serial | Select-String ' \.\.\. FAILED' | Select-Object -First 25
-          $serial | Select-Object -Last 4
+          $debug = Join-Path $env:RUNNER_TEMP 'runtime-debug'
+          New-Item -ItemType Directory $debug | Out-Null
+          $archive = Join-Path $debug 'debug.msixbundle'
+          curl.exe -fsSL --max-time 180 https://windbg.download.prss.microsoft.com/dbazure/prod/1-2612-1001-0/windbg.msixbundle -o $archive
+          if ((Get-FileHash $archive).Hash -ne '79E3F24D34D2858A06DA383E99C8EF79B13D1C869FBBFD5812821BD7962CF63B') { throw 'Unexpected debugger bundle' }
+          tar -xf $archive -C $debug windbg_win-x64.msix
+          tar -xf "$debug/windbg_win-x64.msix" -C $debug amd64
+          $trace = & "$debug/amd64/cdb.exe" -G -lines -y $binaries[0].DirectoryName -c 'sxd -c2 ".echo KIKI_NATIVE_FAULT; kn 20; q" av; g' $binaries[0].FullName --test-threads=1 2>&1
+          $trace | Select-String '^KIKI_NATIVE_FAULT' -Context 0,21
+          $trace | Select-Object -Last 3
           exit 0
 
       - name: Cargo test full core
