@@ -722,6 +722,7 @@ mod tests {
     fn unique_name() -> String {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let id = COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
+        // The PID separates concurrent test processes. The counter separates mappings within each process.
         let pid = std::process::id();
         format!("Local\\KikiVROverlayTest_{pid}_{id}")
     }
