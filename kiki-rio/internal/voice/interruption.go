@@ -2,6 +2,7 @@ package voice
 
 import (
 	"errors"
+	"io"
 	"net"
 	"slices"
 	"time"
@@ -647,7 +648,7 @@ func (s *voiceService) finishHealthProbe(dispatch *providerDispatch, err error) 
 	switch {
 	case w != nil && state.waiting == w && err == nil && dispatch.started():
 		state.needsHealth = false
-	case errors.Is(err, net.ErrClosed):
+	case errors.Is(err, net.ErrClosed), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		s.lose()
 	case w != nil && state.waiting == w:
 		state.waiting = nil
