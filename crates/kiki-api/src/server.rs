@@ -1097,6 +1097,8 @@ async fn debug_metrics_handler(State(state): State<HttpServerState>) -> Json<Val
     Json(json!({
         "uptime_seconds": uptime_seconds,
         "world_model_revision": wm.revision,
+        "observations": wm.observations,
+        "bios_observed_ranges": wm.bios_observed_ranges(),
         "sources": wm.sources.keys().collect::<Vec<_>>(),
         "rio_connected": rio_connected,
         "stream_clients": stream_clients,

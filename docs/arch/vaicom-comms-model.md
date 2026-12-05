@@ -105,10 +105,8 @@ Port `44111` emits JSON messages. The relay logic lives in `RadioCommandDialogsP
 
 We parse these into `RadioEvent` (`crates/kiki-dcs/src/vaicom/protocol.rs`).
 
-### Payload Types
-
-- **onMsgStart (Full)**: Emitted when a radio message begins. Contains all fields including `text`, `sender`, and `receiver`.
-- **onMsgFinish (Sparse)**: Emitted when a message ends. Only includes `domsg: false` and `fsm` state. Used to track completion or state transitions.
+The panel sends the radio text, sender and receiver on message start. Message
+completion is handled locally by the panel.
 
 ### Enriched Fields
 

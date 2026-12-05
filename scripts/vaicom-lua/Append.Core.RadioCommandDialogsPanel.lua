@@ -19,6 +19,18 @@ base.pcall(function()
 	local marker = base.io.open(base.lfs.writedir() .. 'Scripts/KikiProducerTrace.enabled', 'r')
 	if marker then marker:close(); traceEnabled = true end
 end)
+local function readSeconds(getter)
+	local ok, seconds = base.pcall(getter)
+	if ok and base.type(seconds) == 'number' and seconds >= 0 and seconds < base.math.huge then return seconds end
+end
+
+local function captureGameTime()
+	local api = base.Export
+	local elapsed = api and readSeconds(api.LoGetModelTime)
+	local start = api and readSeconds(api.LoGetMissionStartTime)
+	return elapsed and {elapsed_s = elapsed, mission_start_s = start}, start
+end
+
 local function producerTrace(event, generation)
 	if not traceEnabled or traceState.sequence >= 2000 then return end
 	traceState.sequence = traceState.sequence + 1
@@ -908,7 +920,7 @@ local function radioMessageStart(generation, pMessage, pRecepient, text)
 		base.pcall(function() socket.try(base.vaicom.relay:send(JSON:encode(sendtbl))) end)
 	end
 end
-local function radioMessageFinish(generation, pMessage, pRecepient, text)
+local function radioMessageFinish(pMessage, pRecepient, text)
 	if not data.initialized then
 		return
 	end
@@ -922,12 +934,6 @@ local function radioMessageFinish(generation, pMessage, pRecepient, text)
 	end	
 	if pMsgReceiver == data.pComm or pMsgSender == data.pComm then
 		commandDialogsPanel.onMsgFinish(self, pMsgSender:tonumber(), pMsgReceiver and pMsgReceiver:tonumber(), text)
-	end
-	sendtbl = {}
-	sendtbl.domsg			= false
-	sendtbl.fsm				= base.tostring(base.fsm.state)
-	if not generation.revoked and base.vaicom.relay then
-		base.pcall(function() socket.try(base.vaicom.relay:send(JSON:encode(sendtbl))) end)
 	end
 end
 
@@ -945,7 +951,7 @@ local function installRadioCallbacks()
 	onMsgFinish = function(...)
 		observePlayerSeat('radio_finish')
 		producerTrace(generation.revoked and 'radio_finish_revoked' or 'radio_finish', generation.id)
-		return radioMessageFinish(generation, ...)
+		return radioMessageFinish(...)
 	end
 	producerTrace('callback_installed', generation.id)
 end
@@ -1052,7 +1058,7 @@ local function referenceJson(payload)
 		.. ',"references":[' .. base.table.concat(rows, ',') .. '],"omitted_count":'
 		.. base.string.format('%.0f', payload.omitted_count) .. ',"limitations":' .. JSON:encode(payload.limitations) .. '}'
 end
-local function envelope(channel, registration, sequence, kind, frameId, payload)
+local function envelope(channel, registration, sequence, kind, frameId, payload, gameTime)
 	if not registration or not registration.alive or channel.registration ~= registration then return false end
 	channel.stage = 'encode_capture'
 	local function value(v) return v and JSON:encode(v) or 'null' end
@@ -1065,6 +1071,7 @@ local function envelope(channel, registration, sequence, kind, frameId, payload)
 		.. ',"registration_id":' .. value(registration.id) .. ',"epoch":' .. value(registration.epoch)
 		.. ',"stream_id":' .. value(registration.stream) .. ',"sequence":' .. base.string.format('%.0f', sequence)
 		.. ',"player_epoch":' .. value(registration.player) .. ',"frame_id":' .. value(frameId)
+		.. (gameTime and ',"game_time":' .. JSON:encode(gameTime) or '')
 		.. ',"kind":' .. value(kind) .. ',"payload":' .. payloadJson .. '}\n'
 	if replaced > 0 then
 		bridgeTrace(channel, 'state_utf8_replaced replaced_bytes=' .. replaced, 'invalid_native_utf8', payload.cid, #frame)
@@ -1075,6 +1082,7 @@ captureRadio = function(generation, message, _, text)
 	local registration = generation.registration
 	if generation.revoked or not registration or not registration.alive then return end
 	if registration.sequence >= 9007199254740991 then closeBridge(bridges.radio); return end
+	local gameTime = captureGameTime()
 	registration.sequence = registration.sequence + 1
 	producerTrace('radio_capture registration=' .. registration.id .. ' sequence=' .. base.string.format('%.0f', registration.sequence), generation.id)
 	local sender, receiver = message:getSender(), message:getReceiver()
@@ -1084,20 +1092,20 @@ captureRadio = function(generation, message, _, text)
 	end
 	envelope(bridges.radio, registration, registration.sequence, 'radio', nil,
 		{domsg = true, eventid = message.getEvent and message:getEvent() or 0,
-		text = text or '', pMsgSender = identity(sender), pMsgReceiver = identity(receiver)})
+		text = text or '', pMsgSender = identity(sender), pMsgReceiver = identity(receiver)}, gameTime)
 end
-beginStateFrame = function()
+beginStateFrame = function(gameTime)
 	local registration = bridges.state.registration
 	if not registration or not registration.alive or not registration.player then return nil end
 	if registration.sequence > 9007199254740991 - 11 then closeStateBridge(); return nil end
 	local first = registration.sequence + 1
 	if registration.sequence == 0 then producerTrace('state_stream_first_capture registration=' .. registration.id) end
 	registration.sequence = registration.sequence + 11
-	return {registration = registration, first = first,
+	return {registration = registration, first = first, gameTime = gameTime,
 		id = registration.stream .. ':f:' .. base.string.format('%.0f', first)}
 end
 sendStateChunk = function(frame, cid, payload)
-	if frame then envelope(bridges.state, frame.registration, frame.first + cid - 1, 'state', frame.id, payload) end
+	if frame then envelope(bridges.state, frame.registration, frame.first + cid - 1, 'state', frame.id, payload, frame.gameTime) end
 end
 local function sendLegacyState(cid, bytes)
 	bridges.state.stage = 'legacy_send'
@@ -1267,6 +1275,7 @@ local function publishNavigationSources()
 	local now = socket.gettime()
 	if navigationPublicationRegistration == registration and now - navigationPublicationTime < 2 then return end
 	navigationPublicationRegistration, navigationPublicationTime = registration, now
+	local gameTime = captureGameTime()
 	local function finite(v) return base.type(v) == 'number' and v == v and v ~= base.math.huge and v ~= -base.math.huge end
 	local function position(lat, lon)
 		if finite(lat) and finite(lon) and lat >= -90 and lat <= 90 and lon >= -180 and lon <= 180 then
@@ -1343,7 +1352,7 @@ local function publishNavigationSources()
 		end
 		if registration.sequence >= 9007199254740991 then closeStateBridge(); return end
 		registration.sequence = registration.sequence + 1
-		envelope(bridges.state, registration, registration.sequence, 'references', nil, payload)
+		envelope(bridges.state, registration, registration.sequence, 'references', nil, payload, gameTime)
 	end
 end
 
@@ -1420,10 +1429,10 @@ local function processVaicomFrame()
 		lifecycle.lastSeatRevision = nil
 		return
 	end
-	local now = base.Export.LoGetModelTime and base.Export.LoGetModelTime() or 0
+	local now = base.Export and readSeconds(base.Export.LoGetModelTime)
 	local previousModelTime = lifecycle.lastModelTime
 	local _, seatRevision = observePlayerSeat('frame')
-	if lifecycle.lastModelTime and now < lifecycle.lastModelTime then
+	if now and previousModelTime and now < previousModelTime then
 		cancelPendingCommands(); closeSockets(); lifecycle.nextRetry = nil
 	elseif (lifecycle.lastUnit and lifecycle.lastUnit ~= data.pUnit)
 		or (lifecycle.lastSeatRevision ~= nil and lifecycle.lastSeatRevision ~= seatRevision) then
@@ -1432,13 +1441,14 @@ local function processVaicomFrame()
 		closeCockpitSockets()
 		lifecycle.nextRetry = nil
 	end
-	lifecycle.lastModelTime = now
+	-- Keep the rewind boundary across a failed observation.
+	if now then lifecycle.lastModelTime = now end
 	lifecycle.lastUnit = data.pUnit
 	lifecycle.lastSeatRevision = seatRevision
 	if not lifecycle.ready then
 		-- Panel initialization precedes Export.lua autostarts. Wait for actual
 		-- simulation progress so child processes cannot inherit these sockets.
-		if not previousModelTime or now <= previousModelTime then return end
+		if not now or not previousModelTime or now <= previousModelTime then return end
 		if not openSockets() then return end
 	end
 	pumpBridges(hadRadio)
@@ -2186,9 +2196,10 @@ base.vaicom.state = {
 			all = function()
 				collectedSeatRevision = nil
 				local _, seatRevision = observePlayerSeat('collection_begin')
-				collectedFrame = beginStateFrame()
-				base.vaicom.state.timer								= data.initialized and base.Export.LoGetModelTime()
-				base.vaicom.state.tod								= data.initialized and base.Export.LoGetMissionStartTime()
+				local gameTime, start = captureGameTime()
+				collectedFrame = beginStateFrame(gameTime)
+				base.vaicom.state.timer								= data.initialized and gameTime and gameTime.elapsed_s
+				base.vaicom.state.tod								= data.initialized and start
 				base.vaicom.state.playerunit 						= data.initialized and data.pUnit
 				base.vaicom.state.payload 							= data.initialized and base.Export.LoGetPayloadInfo()
 				base.vaicom.state.bpos								= data.initialized and base.Export.LoGetSelfData() and base.Export.LoGetSelfData().Position or nil

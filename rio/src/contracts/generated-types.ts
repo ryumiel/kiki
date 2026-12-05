@@ -255,6 +255,11 @@ export interface Reading {
 export interface RadioRecord {
   record_id: string;
   capture_sequence: number;
+  received_at_unix_ms?: number;
+  game_time?: {
+    elapsed_s: number;
+    mission_start_s?: number;
+  };
   captured_mono_ms: number;
   mission_id: string | null;
   association: "confirmed" | "unknown";

@@ -41,6 +41,29 @@ function localTime(value: unknown) {
       });
 }
 
+function formatGameTime(time?: {
+  elapsed_s: number;
+  mission_start_s?: number;
+}) {
+  if (!time || !Number.isFinite(time.elapsed_s) || time.elapsed_s < 0)
+    return null;
+  const elapsed = ` · Mission elapsed: ${time.elapsed_s} s`;
+  const start = time.mission_start_s;
+  if (start === undefined || !Number.isFinite(start) || start < 0)
+    return elapsed;
+  const second = Math.floor(
+    ((start % 86400) + (time.elapsed_s % 86400)) % 86400,
+  );
+  const clock = [
+    Math.floor(second / 3600),
+    Math.floor(second / 60) % 60,
+    second % 60,
+  ]
+    .map((n) => String(n).padStart(2, "0"))
+    .join(":");
+  return `${elapsed} · Game clock: ${clock}`;
+}
+
 function activityTime(entry: Activity, recovered: boolean) {
   if (recovered) return `Local log time: ${localTime(entry.timestamp_ms)}`;
   const value = entry.observed_at;
@@ -137,10 +160,15 @@ export function DcsObservationScreen({
   const needsTarget =
     status === "unavailable" && recovery === "select-local-integration";
   const { rio, ...dcsSources } = state?.status ?? {};
-  const sources = Object.entries(dcsSources).map(([name, source]) => ({
-    name,
-    state: sourceState(source),
-  }));
+  const sources = Object.entries(dcsSources).map(([name, source]) => {
+    const observation = state?.observations?.[name];
+    let health = sourceState(source);
+    if (observation?.interrupted_at_ms != null) health = "Interrupted";
+    else if (observation && name === "vaicom_events") health = "Connected";
+    else if (observation && !Object.keys(observation.last).length)
+      health = "Waiting";
+    return { name, state: health, observation };
+  });
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
   const actionIds = new Set((state?.actions ?? []).map(actionId));
@@ -237,10 +265,59 @@ export function DcsObservationScreen({
             <dd>{state.flight?.phase ?? "Unavailable"}</dd>
             <dt>Push-to-talk</dt>
             <dd>{state.ptt?.active_channel ?? "Idle"}</dd>
-            {sources.map(({ name, state }) => (
+            {sources.map(({ name, state, observation }) => (
               <div key={name}>
                 <dt>{sourceLabels[name] ?? name}</dt>
-                <dd>{state}</dd>
+                <dd>
+                  {state}
+                  {observation && (
+                    <>
+                      {observation.interrupted_at_ms != null && (
+                        <div>
+                          Interrupted at{" "}
+                          {localTime(observation.interrupted_at_ms)}
+                        </div>
+                      )}
+                      {Object.entries(observation.last).map(
+                        ([kind, receipt]) => (
+                          <div key={kind}>
+                            Last {kind.replace(/_/g, " ")} received at{" "}
+                            {localTime(receipt.received_at_ms)}
+                            {formatGameTime(receipt.game_time)}
+                          </div>
+                        ),
+                      )}
+                      {observation.interrupted_at_ms == null &&
+                        name === "vaicom_events" &&
+                        !observation.last.radio && (
+                          <div>Waiting for first radio call</div>
+                        )}
+                      {observation.interrupted_at_ms == null &&
+                        name !== "vaicom_events" &&
+                        !Object.keys(observation.last).length && (
+                          <div>Waiting for first receipt</div>
+                        )}
+                      {observation.pending_missing_sequences > 0 && (
+                        <div>
+                          Awaiting late sequences:{" "}
+                          {observation.pending_missing_sequences}
+                        </div>
+                      )}
+                      {observation.confirmed_missing_sequences > 0 && (
+                        <div>
+                          Confirmed missing sequences:{" "}
+                          {observation.confirmed_missing_sequences}
+                        </div>
+                      )}
+                      {observation.incomplete_frames > 0 && (
+                        <div>
+                          Incomplete frames: {observation.incomplete_frames} ·
+                          Missing chunks: {observation.missing_chunks}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </dd>
               </div>
             ))}
           </dl>
@@ -338,6 +415,9 @@ export function DcsObservationScreen({
                     entry.data.capture_sequence >= 0
                       ? entry.data.capture_sequence
                       : "unavailable"}
+                    {entry.data.received_at_unix_ms !== undefined &&
+                      ` · Core received: ${localTime(entry.data.received_at_unix_ms)}`}
+                    {formatGameTime(entry.data.game_time)}
                   </li>
                 ))}
               </ul>

@@ -143,8 +143,17 @@ mod radio_delivery_tests {
             }
             let mut e = envelope(sequence);
             e.player_epoch = None;
+            e.game_time = Some(kiki_core::world_model_types::GameTime {
+                elapsed_s: 2.0,
+                mission_start_s: Some(86399.0),
+            });
             let event = session.accept(e.clone()).unwrap().unwrap();
             assert!(session.accept(e).unwrap().is_none());
+            // A newer telemetry sample can reach Core while this radio event is in flight.
+            world
+                .write()
+                .await
+                .observe_mission_clock(Some(0.0), Some(90.0));
             handle_producer_event(event, &world, &stream, &tx).await;
             let record = loop {
                 let frame = frames.recv().await.unwrap();
@@ -155,6 +164,8 @@ mod radio_delivery_tests {
                 }
             };
             assert_eq!(record["capture_sequence"], sequence);
+            assert_eq!(record["game_time"]["elapsed_s"], 2.0);
+            assert!(record["received_at_unix_ms"].is_u64());
             assert_eq!(
                 record["mission_id"],
                 serde_json::to_value(&binding.mission_id).unwrap()
@@ -182,6 +193,24 @@ mod radio_delivery_tests {
             .history(&current, query.clone(), true, 1)
             .unwrap();
         assert_eq!(read.page.records.len(), 2);
+        assert!(read
+            .page
+            .records
+            .iter()
+            .all(|r| r.game_time.unwrap().elapsed_s == 2.0));
+        let resume = kiki_core::transcript::radio::RadioResume {
+            core_instance_id: current.core_instance_id.clone(),
+            capture_sequence: read.page.records[1].capture_sequence,
+        };
+        let resumed = model
+            .radio_history
+            .replay(&current, Some(resume), None, true, 1)
+            .unwrap();
+        assert_eq!(resumed.page.records.len(), 1);
+        assert_eq!(
+            resumed.page.records[0].record_id,
+            read.page.records[0].record_id
+        );
         assert_ne!(
             read.page.records[0].record_id,
             read.page.records[1].record_id

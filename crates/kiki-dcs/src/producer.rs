@@ -269,7 +269,7 @@ impl PeerWelcome {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "WireEnvelope")]
 pub struct ProducerEnvelope {
     #[serde(deserialize_with = "protocol_integer")]
@@ -286,6 +286,8 @@ pub struct ProducerEnvelope {
     pub frame_id: Option<String>,
     pub kind: ProducerKind,
     pub payload: Map<String, Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_time: Option<kiki_core::world_model_types::GameTime>,
     #[serde(
         default,
         deserialize_with = "present_string",
@@ -313,8 +315,16 @@ struct WireEnvelope {
     frame_id: Option<String>,
     kind: ProducerKind,
     payload: Box<serde_json::value::RawValue>,
+    #[serde(default, deserialize_with = "present_game_time")]
+    game_time: Option<kiki_core::world_model_types::GameTime>,
     #[serde(default, deserialize_with = "present_string")]
     registration_id: Option<String>,
+}
+
+fn present_game_time<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<kiki_core::world_model_types::GameTime>, D::Error> {
+    Deserialize::deserialize(d).map(Some)
 }
 
 // Validate this newly introduced payload counter before generic JSON decoding
@@ -349,6 +359,7 @@ impl TryFrom<WireEnvelope> for ProducerEnvelope {
             sequence: wire.sequence,
             player_epoch: wire.player_epoch,
             frame_id: wire.frame_id,
+            game_time: wire.game_time,
             kind: wire.kind,
             payload,
             registration_id: wire.registration_id,
@@ -461,7 +472,7 @@ impl OwnerUpdate {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum BridgeMessage {
     Hello(PeerHello),

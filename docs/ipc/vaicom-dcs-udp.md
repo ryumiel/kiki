@@ -252,9 +252,8 @@ Normalization rules that callers should expect:
 
 ### Radio Events (Port 44111)
 
-Radio message events emitted by `RadioCommandDialogsPanel.lua`. There are two payload types:
+The panel sends a UDP event on `onMsgStart`. It handles `onMsgFinish` locally.
 
-**Full Payload (`onMsgStart`):**
 ```json
 {
   "domsg": true,
@@ -266,14 +265,6 @@ Radio message events emitted by `RadioCommandDialogsPanel.lua`. There are two pa
   "parameters": { "speed": 250, "altitude": 2000 },
   "speech": { "id": "V_ATC_BATUMI" },
   "fsm": "Tuned"
-}
-```
-
-**Sparse Payload (`onMsgFinish`):**
-```json
-{
-  "domsg": false,
-  "fsm": "idle"
 }
 ```
 
@@ -300,12 +291,20 @@ reserve a frame identity before collection. Radio uses null player association
 and survives seat-only cockpit invalidation. Actual producer teardown/socket
 loss revokes that source; recovery uses a fresh registration in the same session.
 
+The optional envelope field `game_time` carries `elapsed_s` from the DCS model
+clock and, when sampled successfully in the same capture, `mission_start_s`.
+Both values accept finite nonnegative seconds including zero. Export samples
+time during telemetry collection, the panel shares one sample across all 11
+state chunks, and the radio callback samples when the transmission starts.
+Reference collections sample their own time. A failed elapsed-time read or an
+older producer leaves the field absent. DCS-BIOS has no game-time source.
+
 Versioned captures travel panel → Export → Core on the existing TCP bridge.
 Export queues issuance/revocation before their data on the same Core connection,
 so UDP/control arrival races cannot create authority. Only exact issued session,
 registration, producer, stream and player tuples are admitted. Raw legacy UDP
-and the legacy telemetry view remain available for compatibility, with no new
-association inferred. Protocol-marked UDP is rejected by those legacy parsers.
+remains unassociated. Export sends the legacy telemetry view only when sending
+without a producer registration. Protocol-marked UDP is rejected by those legacy parsers.
 
 The associated state producer preserves valid UTF-8 text byte-for-byte. DCS's
 native JSON codec can pass malformed string bytes through unchanged; each such

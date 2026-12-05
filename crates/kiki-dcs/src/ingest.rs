@@ -8,6 +8,7 @@ use crate::dcs_bios::{ControlDef, ControlValue, DcsBiosParser, OutputDef};
 
 pub struct IngestCoordinator {
     parser: DcsBiosParser,
+    received_ranges: kiki_core::bios_receipts::BiosReceipts,
     controls: HashMap<String, ControlDef>,
     reconstruction: Option<crate::dcs_bios::reconstruction::GaugeReconstructor>,
     reconstruction_error: String,
@@ -21,6 +22,7 @@ impl IngestCoordinator {
         let diagnostic = crate::dcs_bios::reconstruction::GaugeReconstructor::diagnostic(&controls);
         Self {
             diagnostic,
+            received_ranges: Default::default(),
             aircraft_identity: None,
             source_paths: None,
             parser: DcsBiosParser::with_receipt_timeout(std::time::Duration::from_secs(
@@ -68,8 +70,9 @@ impl IngestCoordinator {
         }
     }
 
-    pub fn process_dcs_bios_packet(&mut self, data: &[u8]) {
+    pub fn process_dcs_bios_packet(&mut self, data: &[u8]) -> usize {
         let updates = self.parser.parse_packet(data);
+        let mut first = 0;
         if let Some(ControlValue::Str(identity)) = self.observed_control_value("_ACFT_NAME") {
             if self
                 .aircraft_identity
@@ -97,14 +100,42 @@ impl IngestCoordinator {
                             && usize::from(update.address) + update.data.len() > low
                     })
                 });
-                self.parser
-                    .retain_completed_updates(&updates[start.unwrap_or(updates.len())..]);
+                first = start.unwrap_or(updates.len());
+                self.parser.retain_completed_updates(&updates[first..]);
+                self.received_ranges = Default::default();
             }
             self.aircraft_identity = Some(identity);
         }
+        let mut completed = 0;
+        for update in updates[first..]
+            .iter()
+            .filter(|update| update.valid_receipt)
+        {
+            // The parser only emits nonempty records wholly inside the 16-bit image.
+            let last_address = (usize::from(update.address) + update.data.len() - 1) as u16;
+            self.received_ranges.record(update.address, last_address);
+            completed += 1;
+        }
+        completed
+    }
+
+    pub fn bios_receipts(&self) -> kiki_core::bios_receipts::BiosReceipts {
+        self.received_ranges.clone()
+    }
+
+    /// Start a fresh local UDP stream. Bytes from the previous socket cannot
+    /// supply a sync marker, header or prefix on the replacement receiver.
+    pub fn restart_receiver(&mut self) {
+        self.parser.restart_receiver();
+        self.invalidate_receipts();
     }
 
     pub fn invalidate_receipts(&mut self) {
+        self.received_ranges = Default::default();
+        self.expire_projection();
+    }
+
+    pub fn expire_projection(&mut self) {
         self.parser.invalidate_receipts();
         // A simulator/export restart may also replace sources. Never carry cached
         // match flags across reconnect without rereading the pinned sources.

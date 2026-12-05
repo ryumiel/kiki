@@ -339,6 +339,10 @@ async fn handle_legacy_radio(
         let _ = reached.send(());
         let _ = resume.await;
     }
+    let received_at_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
     let transmission = kiki_core::comms::TransmissionEvent {
         sender_id: event.sender.id,
         receiver_id: event.receiver.id,
@@ -359,6 +363,8 @@ async fn handle_legacy_radio(
         .capture(
             &instance,
             kiki_core::transcript::radio::RadioCapture {
+                received_at_unix_ms: Some(received_at_unix_ms),
+                game_time: None,
                 mission_id: None,
                 player_revision: None,
                 sender: kiki_core::transcript::radio::Communicator::vaicom(event.sender.id),
@@ -372,16 +378,12 @@ async fn handle_legacy_radio(
 
     if let Some(comms) = &mut model.comms {
         use kiki_core::transcript::{TranscriptCategory, TranscriptEntry};
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
         comms.transcripts.push_radio(
             TranscriptEntry {
                 text: event.text.clone(),
                 speaker: Some(event.sender.id.to_string()),
                 category: TranscriptCategory::InGame,
-                timestamp: ts,
+                timestamp: received_at_unix_ms,
                 is_final: Some(true),
                 confidence: None,
                 recipient_class: None,

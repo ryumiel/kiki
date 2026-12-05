@@ -285,6 +285,28 @@ when it exceeds the observation budget. It assembles live transcript deltas by
 speaker before retaining whole entries. An empty final keeps the accumulated
 text. Oversize messages retain a bounded prefix with an ellipsis.
 
+The optional `observations` map identifies the current or most recently
+interrupted collection session for each DCS source. A ready session starts
+with an empty `last` map. Its keys distinguish `sample`, `reference`, `chunk`,
+`frame`, `radio` and `memory_record`. Each receipt has a Core Unix time in
+milliseconds and optional producer `game_time`. A frame receipt requires all
+eleven chunks. The last chunk retains its own capture time. The assembled
+frame reports only the time components on which all its chunks agree.
+Changes to receipts, path readiness and gaps refresh the desktop observation
+even during an otherwise idle interval. The radio path can be ready throughout
+a silent interval.
+Local receiver closure or owner/registration loss sets `interrupted_at_ms`.
+DCS-BIOS address omissions in delta packets do not establish loss.
+
+The authenticated Core `GET /v1/debug/metrics` includes the session histories
+in `observations` and current BIOS byte coverage in `bios_observed_ranges`.
+Session history keeps the last 16 replaced sessions per source and the last
+128 sequence-gap changes per session, with omission counters. Gap ranges are
+inclusive and belong to a single registration. Core wall time timestamps
+observations and the monotonic clock measures interruption duration through
+recovery. Missing traffic after the highest observed sequence and during an
+interruption has unknown cardinality. Histories start empty after Core restart.
+
 The `history` operation accepts `radio`, `transcript` and `actions` as source
 selectors. Radio returns the latest retained page for the current mission
 with the existing Core instance and radio record IDs as the entry identity.

@@ -8,14 +8,14 @@ import {
 import { DcsObservationScreen } from "../components/DcsObservationScreen";
 
 afterEach(cleanup);
-function mount(id: DcsScenarioId = "current") {
+function mount(id: DcsScenarioId = "current", observation = dcsScenario(id)) {
   const onCopy = vi.fn();
   const onRetry = vi.fn();
   const onChooseSource = vi.fn();
   const onClearCopy = vi.fn();
   render(
     <DcsObservationScreen
-      observation={dcsScenario(id)}
+      observation={observation}
       copyFeedback={null}
       onCopy={onCopy}
       onRetry={onRetry}
@@ -69,6 +69,43 @@ it.each([
   if (id === "rio-only")
     expect(screen.getByText("Rio service: Connected.")).toBeTruthy();
 });
+it("distinguishes a silent radio path from an interrupted panel", () => {
+  const projection = dcsScenario("current");
+  if (!projection.state) throw new Error("missing current projection");
+  const session = {
+    interrupted_at_ms: null,
+    last: {},
+    pending_missing_sequences: 0,
+    confirmed_missing_sequences: 0,
+    incomplete_frames: 0,
+    missing_chunks: 0,
+  };
+  mount("current", {
+    ...projection,
+    state: {
+      ...projection.state,
+      status: {
+        vaicom_events: { connected: false, stale: true },
+        vaicom_state: { connected: true, stale: false },
+      },
+      observations: {
+        vaicom_events: session,
+        vaicom_state: {
+          ...session,
+          interrupted_at_ms: 5000,
+          incomplete_frames: 1,
+          missing_chunks: 1,
+          confirmed_missing_sequences: 1,
+        },
+      },
+    },
+  });
+  expect(screen.getByText("Waiting for first radio call")).toBeTruthy();
+  expect(screen.getByText(/Interrupted at/)).toBeTruthy();
+  expect(screen.getByText(/Incomplete frames: 1/)).toBeTruthy();
+  expect(screen.getByText("Confirmed missing sequences: 1")).toBeTruthy();
+});
+
 it("offers Settings only for the exact no-selection recovery", () => {
   const { onChooseSource, onRetry } = mount("no-target");
   expect(
@@ -225,8 +262,18 @@ it("labels repeated records with their own clocks and retains event order", () =
   const observation = dcsScenario("current");
   const first = observation.radio[0];
   observation.radio = [
-    first,
-    { ...first, id: "second", data: { ...first.data, capture_sequence: 2 } },
+    {
+      ...first,
+      data: {
+        ...first.data,
+        game_time: { elapsed_s: 2, mission_start_s: 86399 },
+      },
+    },
+    {
+      ...first,
+      id: "second",
+      data: { ...first.data, capture_sequence: 2, game_time: { elapsed_s: 0 } },
+    },
     {
       ...first,
       id: "other",
@@ -283,7 +330,14 @@ it("labels repeated records with their own clocks and retains event order", () =
   expect(radio[0].textContent).toContain(
     "Core core · Elapsed since ledger started: 100 ms · Capture sequence: 1",
   );
-  expect(radio[1].textContent).toContain("Capture sequence: 2");
+  expect(radio[0].textContent).toContain(
+    "Mission elapsed: 2 s · Game clock: 00:00:01",
+  );
+  expect(radio[1].textContent).toContain(
+    "Capture sequence: 2 · Mission elapsed: 0 s",
+  );
+  expect(radio[1].textContent).not.toContain("Game clock");
+  expect(radio[2].textContent).not.toContain("Mission elapsed");
   expect(radio[2].textContent).toContain(
     "Core other-core · Elapsed since ledger started: time unavailable",
   );

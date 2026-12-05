@@ -1,5 +1,6 @@
 pub mod aircraft;
 pub mod audio_health;
+pub mod bios_receipts;
 pub mod bootstrap;
 pub mod checklists;
 pub mod cockpit_metadata;
@@ -27,6 +28,7 @@ pub mod overlay;
 pub mod paths;
 pub mod routing;
 pub mod rules;
+pub mod sequence_gaps;
 pub mod session_log;
 pub mod transcript;
 pub mod world_model_types;

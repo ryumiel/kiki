@@ -200,6 +200,8 @@ mod tests {
             .capture(
                 "core",
                 radio::RadioCapture {
+                    received_at_unix_ms: None,
+                    game_time: None,
                     mission_id: mission.map(str::to_owned),
                     player_revision: None,
                     sender: radio::Communicator::vaicom(12),

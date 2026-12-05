@@ -1,8 +1,84 @@
 //! Consume admitted #493 observations under the same WorldModel publication lock.
 
-use kiki_api::world_model::WorldModel;
+use kiki_api::world_model::{
+    observations::ObservationTime, WorldModel, SOURCE_DCS_LUA, SOURCE_VAICOM_EVENTS,
+    SOURCE_VAICOM_STATE,
+};
 use kiki_core::mission_context::{LifecycleReason, LifecycleStatus};
+use kiki_dcs::producer::Registration;
 use kiki_dcs::producer::{CapturePayload, OwnerChange, OwnerPhase, ProducerEvent};
+
+const OWNER_SOURCES: [&str; 3] = [SOURCE_DCS_LUA, SOURCE_VAICOM_STATE, SOURCE_VAICOM_EVENTS];
+
+fn source_for(producer: &str) -> Option<&'static str> {
+    match producer {
+        "kiki_export" => Some(SOURCE_DCS_LUA),
+        "kiki_panel_state" => Some(SOURCE_VAICOM_STATE),
+        "kiki_panel_radio" => Some(SOURCE_VAICOM_EVENTS),
+        _ => None,
+    }
+}
+
+fn ready(model: &mut WorldModel, registration: &Registration, at: ObservationTime) {
+    if let Some(source) = source_for(&registration.producer_id) {
+        model.observations.ready(
+            source,
+            &registration.registration_id,
+            model.context.lifecycle.mission_id.as_deref(),
+            at,
+        );
+    }
+}
+
+fn record_receipt(
+    model: &mut WorldModel,
+    envelope: &kiki_dcs::producer::ProducerEnvelope,
+    payload: &CapturePayload,
+    at: ObservationTime,
+) {
+    let (Some(source), Some(registration)) = (
+        source_for(&envelope.producer_id),
+        envelope.registration_id.as_deref(),
+    ) else {
+        return;
+    };
+    model
+        .observations
+        .sequence(source, registration, envelope.sequence, at);
+    let kind = match payload {
+        CapturePayload::Telemetry(_) => Some("sample"),
+        CapturePayload::References(_) => Some("reference"),
+        CapturePayload::Radio(_) => Some("radio"),
+        CapturePayload::State { .. } | CapturePayload::StateChunk => {
+            let complete = matches!(payload, CapturePayload::State { .. });
+            if let Some(first) = envelope
+                .payload
+                .get("cid")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|cid| envelope.sequence.checked_sub(cid.checked_sub(1)?))
+            {
+                model
+                    .observations
+                    .chunk(source, registration, first, complete);
+            }
+            model
+                .observations
+                .receive(source, registration, "chunk", envelope.game_time, at);
+            if let CapturePayload::State { game_time, .. } = payload {
+                model
+                    .observations
+                    .receive(source, registration, "frame", *game_time, at);
+            }
+            None
+        }
+        CapturePayload::SequenceOnly => None,
+    };
+    if let Some(kind) = kind {
+        model
+            .observations
+            .receive(source, registration, kind, envelope.game_time, at);
+    }
+}
 
 /// Returns publication change and any radio accepted by the mission reducer.
 /// Adapter events are already challenged,
@@ -11,18 +87,33 @@ pub(super) fn apply_producer_event(
     model: &mut WorldModel,
     event: ProducerEvent,
 ) -> (bool, Option<Box<kiki_dcs::vaicom::protocol::RadioEvent>>) {
+    reduce_at(model, event, ObservationTime::now())
+}
+
+fn reduce_at(
+    model: &mut WorldModel,
+    event: ProducerEvent,
+    at: ObservationTime,
+) -> (bool, Option<Box<kiki_dcs::vaicom::protocol::RadioEvent>>) {
     let previous = model.context.lifecycle.binding();
     let mut withdraw = false;
     let mut published = false;
     let mut accepted_radio = None;
     let mut registrations = None;
     match event {
+        ProducerEvent::Timed {
+            wall,
+            instant,
+            event,
+        } => {
+            return reduce_at(model, *event, ObservationTime { wall, instant });
+        }
         ProducerEvent::Observed { revision, event } => {
             if revision < model.context.observation_revision {
                 return (false, None);
             }
             model.context.observation_revision = revision;
-            let changed = apply_producer_event(model, *event);
+            let changed = reduce_at(model, *event, at);
             // A queued older observation must not reopen an authority already
             // withdrawn for a newer adapter-side player/loss transition.
             model.context.refresh_dispatch();
@@ -53,6 +144,21 @@ pub(super) fn apply_producer_event(
                 }
                 _ => withdraw = model.context.unknown(LifecycleReason::SourceLost),
             }
+            let rows = welcome
+                .owner_snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.registrations.as_slice())
+                .unwrap_or_default();
+            for source in OWNER_SOURCES {
+                if let Some(row) = rows.iter().find(|row| {
+                    source_for(&row.producer_id) == Some(source)
+                        && welcome.phase == OwnerPhase::Active
+                }) {
+                    ready(model, row, at);
+                } else {
+                    model.observations.close(source, at);
+                }
+            }
             withdraw |= first_association;
             published = true;
         }
@@ -63,16 +169,31 @@ pub(super) fn apply_producer_event(
             } => {
                 if model.context.lifecycle.producer_epoch.as_ref() == Some(&epoch) {
                     withdraw = model.context.player_changed(player_epoch.as_deref());
+                    if withdraw {
+                        model.observations.abandon_frame(SOURCE_VAICOM_STATE);
+                    }
                 }
             }
             // Revocation fences both mission projections and registered navigation.
             // Recollection decides reference continuity after a player update.
             OwnerChange::RegistrationRevoked { registration } => {
-                published = model.mark_radio_incomplete();
+                if let Some(source) = source_for(&registration.producer_id) {
+                    if model.observations.registration(source)
+                        == Some(registration.registration_id.as_str())
+                    {
+                        model.observations.close(source, at);
+                    }
+                }
+                // Older producer identities have no source-specific routing information.
+                published = matches!(
+                    source_for(&registration.producer_id),
+                    Some(SOURCE_VAICOM_EVENTS) | None
+                ) && model.mark_radio_incomplete();
                 published |= model.revoke_navigation_registration(&registration.registration_id);
                 withdraw = true;
             }
             OwnerChange::RegistrationIssued { registration } => {
+                ready(model, &registration, at);
                 model.issue_navigation_registration(registration.registration_id);
             }
         },
@@ -84,13 +205,29 @@ pub(super) fn apply_producer_event(
                     .and_then(serde_json::Value::as_str)
                     == Some("ended")
                 {
+                    if let Some(registration) = envelope.registration_id.as_deref() {
+                        model.observations.sequence(
+                            SOURCE_DCS_LUA,
+                            registration,
+                            envelope.sequence,
+                            at,
+                        );
+                    }
                     withdraw = model.context.end(epoch);
+                    if withdraw {
+                        for source in OWNER_SOURCES {
+                            model.observations.close(source, at);
+                        }
+                    }
                 }
                 // Active sessions are established by challenged welcomes, never
                 // promoted from data. Duplicate active notifications are harmless.
             }
         }
         ProducerEvent::Lost => {
+            for source in OWNER_SOURCES {
+                model.observations.close(source, at);
+            }
             published = model.mark_radio_incomplete();
             // The export owner closes the stream after a confirmed end.
             // A bare disconnect only invalidates an unconfirmed mission state.
@@ -102,6 +239,9 @@ pub(super) fn apply_producer_event(
             let current_mission = model.context.lifecycle.status == LifecycleStatus::Active
                 && envelope.epoch.is_some()
                 && envelope.epoch == model.context.lifecycle.producer_epoch;
+            if current_mission {
+                record_receipt(model, &envelope, &payload, at);
+            }
             match payload {
                 CapturePayload::Telemetry(telemetry)
                     if current_mission
@@ -118,7 +258,7 @@ pub(super) fn apply_producer_event(
                     }
                     published = true;
                 }
-                CapturePayload::State(state)
+                CapturePayload::State { state, .. }
                     if model.context.accepts_capture(
                         envelope.epoch.as_deref(),
                         envelope.player_epoch.as_deref(),
@@ -159,6 +299,8 @@ pub(super) fn apply_producer_event(
                         .capture(
                             &instance,
                             kiki_core::transcript::radio::RadioCapture {
+                                received_at_unix_ms: Some(at.unix_ms()),
+                                game_time: envelope.game_time,
                                 mission_id,
                                 player_revision,
                                 sender: kiki_core::transcript::radio::Communicator::from_producer(
@@ -187,10 +329,7 @@ pub(super) fn apply_producer_event(
                                 text: radio.text.clone(),
                                 speaker: Some(radio.sender.id.to_string()),
                                 category: kiki_core::transcript::TranscriptCategory::InGame,
-                                timestamp: std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .unwrap_or_default()
-                                    .as_millis() as u64,
+                                timestamp: at.unix_ms(),
                                 is_final: Some(true),
                                 confidence: None,
                                 recipient_class: None,
@@ -232,6 +371,67 @@ mod tests {
         Registration,
     };
     use serde_json::json;
+
+    #[test]
+    fn admitted_panel_frames_keep_their_own_time_across_later_lua_samples() {
+        let mut model = WorldModel::default();
+        let mut handshake = OwnerHandshake::new();
+        let mut peer = welcome(&handshake, "M", "pilot");
+        let rows = &mut peer.owner_snapshot.as_mut().unwrap().registrations;
+        rows.push(Registration {
+            producer_id: "kiki_panel_state".into(),
+            registration_id: "panel".into(),
+            stream_id: "panel-stream".into(),
+            ..rows[0].clone()
+        });
+        let mut session = ProducerSession::new(handshake.accept(&peer).unwrap());
+        apply_producer_event(&mut model, ProducerEvent::Connected(peer));
+        let panel = |first: u64, cid: u64| {
+            serde_json::from_value(json!({
+            "protocol":1,"producer_id":"kiki_panel_state","epoch":"M","stream_id":"panel-stream",
+            "sequence":first+cid-1,"player_epoch":"pilot","frame_id":format!("frame-{first}"),
+            "kind":"state","registration_id":"panel","payload":{"cid":cid},
+            "game_time":{"elapsed_s":first}
+        })).unwrap()
+        };
+        for (first, count) in [(1, 10), (12, 11)] {
+            for cid in 1..=count {
+                let capture = session.accept(panel(first, cid)).unwrap().unwrap();
+                apply_producer_event(&mut model, capture);
+            }
+        }
+        let sample = serde_json::from_value(json!({
+            "protocol":1,"producer_id":"kiki_export","epoch":"M","stream_id":"M:export",
+            "sequence":1,"player_epoch":"pilot","frame_id":"sample-1","kind":"state",
+            "registration_id":"export-registration","payload":{"model_time_s":50},
+            "game_time":{"elapsed_s":50}
+        }))
+        .unwrap();
+        let capture = session.accept(sample).unwrap().unwrap();
+        apply_producer_event(&mut model, capture);
+        let current = model.observations.current();
+        let state = &current[SOURCE_VAICOM_STATE];
+        assert_eq!(state["last"]["frame"]["game_time"]["elapsed_s"], 12.0);
+        assert_eq!(state["last"]["chunk"]["game_time"]["elapsed_s"], 12.0);
+        assert_eq!(state["incomplete_frames"], 1);
+        assert_eq!(state["missing_chunks"], 1);
+        assert_eq!(
+            current[SOURCE_DCS_LUA]["last"]["sample"]["game_time"]["elapsed_s"],
+            50.0
+        );
+        for cid in 1..=11 {
+            let mut chunk: ProducerEnvelope = panel(23, cid);
+            if cid == 4 {
+                chunk.game_time = None;
+            }
+            let event = session.accept(chunk).unwrap().unwrap();
+            apply_producer_event(&mut model, event);
+        }
+        let current = model.observations.current();
+        let last = &current[SOURCE_VAICOM_STATE]["last"];
+        assert_eq!(last["chunk"]["game_time"]["elapsed_s"], 23.0);
+        assert!(last["frame"].get("game_time").is_none());
+    }
 
     #[test]
     fn confirmed_end_survives_the_loss_of_its_producer_stream() {
@@ -579,20 +779,23 @@ mod tests {
         .unwrap();
         ProducerEvent::Capture {
             envelope: Box::new(envelope),
-            payload: CapturePayload::State(Box::new(VaicomState {
-                chunk2: Some(Chunk2Payload {
-                    id: Some("F-14B".into()),
-                    playerunitid: Some(unit),
-                    playercoalition: Some(coalition.into()),
+            payload: CapturePayload::State {
+                game_time: None,
+                state: Box::new(VaicomState {
+                    chunk2: Some(Chunk2Payload {
+                        id: Some("F-14B".into()),
+                        playerunitid: Some(unit),
+                        playercoalition: Some(coalition.into()),
+                        ..Default::default()
+                    }),
+                    chunk3: Some(Chunk3Payload {
+                        missiontitle: Some("Same title".into()),
+                        missionbriefing: Some(text.into()),
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 }),
-                chunk3: Some(Chunk3Payload {
-                    missiontitle: Some("Same title".into()),
-                    missionbriefing: Some(text.into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            })),
+            },
         }
     }
 

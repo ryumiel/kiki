@@ -182,6 +182,23 @@ test('panel model-time reset and release discard pending work', function()
     h:queue(); h.env.release(); eq(#h.callbacks, 0); h:closed()
     eq(#h.env.vaicom.devicecontrol.queue, 0)
 end)
+test('panel detects rewind after a transient clock failure', function()
+    local h = harness(); loadPanel(h); startPanel(h)
+    local oldReceiver = assert(h.env.vaicom.receiver)
+    h:queue()
+    local reads = 0
+    h.env.Export.LoGetModelTime = function()
+        reads = reads + 1
+        if reads == 1 then error('clock unavailable') end
+        return h.model
+    end
+    h:tick()
+    h.model = 0; h:tick()
+    assert(oldReceiver.closed)
+    eq(#h.env.vaicom.devicecontrol.queue, 0)
+    h.model = 100; h:tick()
+    eq(h.calls, 0)
+end)
 test('panel bind retry is throttled', function()
     local h = harness(); loadPanel(h); h.failName = 'setsockname'; startPanel(h)
     local count = #h.sockets; for _ = 1, 10 do h.model = h.model + 0.01; h:tick() end; eq(#h.sockets, count)
@@ -322,20 +339,38 @@ test('KikiExport replacement fences old wrappers beneath another exporter', func
     h.env.LuaExportStop(); h:closed()
 end)
 
+local function capturedMessage()
+    local meta = {__index = {tonumber = function(entity) return entity.id_ end}, __eq = function(a, b) return a.id_ == b.id_ end}
+    local sender = setmetatable({id_ = 1}, meta)
+    local receiver = setmetatable({id_ = 2}, meta)
+    return {getSender = function() return sender end, getReceiver = function() return receiver end,
+        getEvent = function() return 42 end, getTable = function() return {} end}
+end
+
 local function prepareRadio(h)
     h.env.data.pComm = {}
     h.env.fsm = {state = 'idle'}
-    return {getSender = function() end, getReceiver = function() end}
+    h.env.commById = {}
+    h.env.getMessageColor = function() end
+    h.env.vaicom.helper.messagekey = function() return 'test' end
+    return capturedMessage()
 end
 
 test('retained prior radio callbacks cannot use replacement relay sockets', function()
     local h = harness(); loadPanel(h); startPanel(h)
     local message = prepareRadio(h)
-    local oldFinish = h.env.onMsgFinish
-    oldFinish(message); eq(h.sends, 1)
+    local oldStart = h.env.onMsgStart
+    oldStart(message, h.env.data.pComm); eq(h.sends, 1)
+    eq(DcsJSON:decode(h.env.vaicom.relay.last).domsg, true)
+    local finished = 0
+    h.env.commandDialogsPanel = {onMsgFinish = function() finished = finished + 1 end}
+    h.env.data.pComm = message:getReceiver()
+    h.env.onMsgFinish(message, h.env.data.pComm)
+    eq(finished, 1); eq(h.sends, 1)
+    h.env.data.pComm = {}
     startPanel(h)
-    oldFinish(message); eq(h.sends, 1, 'revoked callback emitted through new relay')
-    h.env.onMsgFinish(message); eq(h.sends, 2)
+    oldStart(message, h.env.data.pComm); eq(h.sends, 1, 'revoked callback emitted through new relay')
+    h.env.onMsgStart(message, h.env.data.pComm); eq(h.sends, 2)
     h.env.vaicom.init.stop(); h:closed()
 end)
 
@@ -343,13 +378,13 @@ test('native setUnit cancels cockpit work and preserves mission radio', function
     local h = harness(); local changes = 0
     h.env.setUnit = function() changes = changes + 1 end
     loadPanel(h); startPanel(h); h:queue()
-    local message = prepareRadio(h); local oldFinish = h.env.onMsgFinish
+    local message = prepareRadio(h); local oldStart = h.env.onMsgStart
     local receiver, relay = h.env.vaicom.receiver, h.env.vaicom.relay
     h.env.setUnit({}); eq(changes, 1); assert(receiver.closed); assert(not relay.closed)
     eq(#h.env.vaicom.devicecontrol.queue, 0)
     h.wall = h.wall + 2; h.model = h.model + 1; h:tick()
-    oldFinish(message); eq(h.sends, 1)
-    h.env.onMsgFinish(message); eq(h.sends, 2)
+    oldStart(message, h.env.data.pComm); eq(h.sends, 1)
+    h.env.onMsgStart(message, h.env.data.pComm); eq(h.sends, 2)
     h.env.vaicom.init.stop(); h:closed()
 end)
 
@@ -357,31 +392,31 @@ test('authoritative seat changes invalidate cockpit work and retain radio callba
     local h = harness(); h.seat = 0
     h.env.get_param_handle = function() return {get = function() return 99 end} end
     loadPanel(h); startPanel(h)
-    local message = prepareRadio(h); local oldFinish = h.env.onMsgFinish
+    local message = prepareRadio(h); local oldStart = h.env.onMsgStart
     h:queue(); h.seat = 1; h.model = h.model + 1; h:tick()
     eq(#h.env.vaicom.devicecontrol.queue, 0)
-    oldFinish(message); eq(h.sends, 1)
-    h.env.onMsgFinish(message); eq(h.sends, 2)
+    oldStart(message, h.env.data.pComm); eq(h.sends, 1)
+    h.env.onMsgStart(message, h.env.data.pComm); eq(h.sends, 2)
     h.env.vaicom.init.stop(); h:closed()
 end)
 
 test('radio capture observes seat change before a GUI tick', function()
     local h = harness(); loadPanel(h); startPanel(h)
-    local message = prepareRadio(h); local oldFinish = h.env.onMsgFinish
-    h:queue(); h.seat = 1; oldFinish(message); eq(h.sends, 1)
+    local message = prepareRadio(h); local oldStart = h.env.onMsgStart
+    h:queue(); h.seat = 1; oldStart(message, h.env.data.pComm); eq(h.sends, 1)
     eq(#h.env.vaicom.devicecontrol.queue, 0)
     h.model = h.model + 1; h:tick()
-    h.env.onMsgFinish(message); eq(h.sends, 2)
-    oldFinish(message); eq(h.sends, 3)
+    h.env.onMsgStart(message, h.env.data.pComm); eq(h.sends, 2)
+    oldStart(message, h.env.data.pComm); eq(h.sends, 3)
     h.env.vaicom.init.stop(); h:closed()
 end)
 
 test('seat export denial invalidates cockpit work without discarding mission radio', function()
     local h = harness(); loadPanel(h); startPanel(h)
-    local message = prepareRadio(h); local oldFinish = h.env.onMsgFinish
+    local message = prepareRadio(h); local oldStart = h.env.onMsgStart
     h.env.Export.LoIsOwnshipExportAllowed = function() return false end
     h.env.Export.LoGetPlayerSeat = function() error('restricted accessor called') end
-    h:queue(); oldFinish(message); eq(h.sends, 1)
+    h:queue(); oldStart(message, h.env.data.pComm); eq(h.sends, 1)
     eq(#h.env.vaicom.devicecontrol.queue, 0)
     h.env.vaicom.init.stop(); h:closed()
 end)
@@ -391,7 +426,7 @@ test('unsupported seat APIs keep legacy traffic unassociated without SEAT fallba
     h.env.Export.LoGetPlayerSeat = nil
     h.env.get_param_handle = function() error('aircraft-specific fallback called') end
     loadPanel(h); startPanel(h)
-    h.env.onMsgFinish(prepareRadio(h)); eq(h.sends, 1)
+    h.env.onMsgStart(prepareRadio(h), h.env.data.pComm); eq(h.sends, 1)
     assert(table.concat(h.logs, '\n'):find('status=unsupported', 1, true))
     h.env.vaicom.init.stop(); h:closed()
 end)
@@ -401,12 +436,12 @@ test('invalid seat reads withhold cockpit facts and preserve unattributed radio'
         local h = harness(); loadPanel(h); startPanel(h)
         local message = prepareRadio(h)
         h.env.Export.LoGetPlayerSeat = function() return value end
-        h.env.onMsgFinish(message); eq(h.sends, 1)
+        h.env.onMsgStart(message, h.env.data.pComm); eq(h.sends, 1)
         h.env.vaicom.init.stop(); h:closed()
     end
     local h = harness(); loadPanel(h); startPanel(h)
     h.env.Export.LoGetPlayerSeat = function() error('unavailable') end
-    h.env.onMsgFinish(prepareRadio(h)); eq(h.sends, 1)
+    h.env.onMsgStart(prepareRadio(h), h.env.data.pComm); eq(h.sends, 1)
     h.env.vaicom.init.stop(); h:closed()
 end)
 
@@ -601,7 +636,8 @@ test('export bridge survives an incompatible shared JSON module cache', function
         local wire = table.concat(core.writes)
         eq(h.jsonFileLoads, 1)
         assert(wire:find('"phase":"active"', 1, true))
-        assert(wire:find('"type":"telemetry"', 1, true))
+        assert(wire:find('"kind":"state"', 1, true))
+        assert(not wire:find('"type":"telemetry"', 1, true))
         assert(not core.closed)
         h.env.LuaExportStop(); h:closed()
     end
@@ -830,22 +866,22 @@ local function panelBridgeHarness(trace)
     return h
 end
 
-local function capturedMessage()
-    local meta = {__eq = function(a, b) return a.id_ == b.id_ end}
-    local sender = setmetatable({id_ = 1, tonumber = function() return 1 end}, meta)
-    local receiver = setmetatable({id_ = 2, tonumber = function() return 2 end}, meta)
-    return {getSender = function() return sender end, getReceiver = function() return receiver end,
-        getEvent = function() return 42 end}
-end
 
 test('panel bridge captures radio across seats with the same mission registration', function()
     local h = panelBridgeHarness(); loadPanel(h); startPanel(h)
     h.wall = h.wall + 2; h:tick(); h:tick()
     local radio, state = assert(h.bridgeSockets.kiki_panel_radio), assert(h.bridgeSockets.kiki_panel_state)
     h.env.data.pComm = {}; local message = capturedMessage()
+    h.model = 0
+    h.env.Export.LoGetMissionStartTime = function() error('unavailable') end
     h.env.onMsgStart(message, {}, 'Before seat change')
     h:queue(); h.seat = 1
+    h.model = 7
     h.env.onMsgStart(message, {}, 'After seat change')
+    h.env.Export.LoGetModelTime = function() error('clock unavailable') end
+    h.env.onMsgStart(message, {}, 'Clock unavailable')
+    h.env.Export.LoGetModelTime = function() return h.model end
+    h.model = 55
     eq(#h.env.vaicom.devicecontrol.queue, 0)
     assert(state.closed); assert(not radio.closed)
     h:tick()
@@ -854,12 +890,19 @@ test('panel bridge captures radio across seats with the same mission registratio
     for line in wire:gmatch('[^\n]+') do
         if line:find('"kind":"radio"', 1, true) then
             count = count + 1
+            local clock = DcsJSON:decode(line).game_time
+            if count <= 2 then
+                eq(clock.elapsed_s, count == 1 and 0 or 7)
+                eq(clock.mission_start_s, nil)
+            else
+                eq(clock, nil); eq(DcsJSON:decode(line).payload.text, 'Clock unavailable')
+            end
             assert(line:find('"registration_id":"' .. radio.registration .. '"', 1, true))
             assert(line:find('"epoch":"observed-session"', 1, true))
             assert(line:find('"player_epoch":null', 1, true))
         end
     end
-    eq(count, 2, wire .. ' inputs=' .. #radio.inputs .. ' closed=' .. tostring(radio.closed) .. table.concat(h.bridgeErrors, '\n'))
+    eq(count, 3, wire .. ' inputs=' .. #radio.inputs .. ' closed=' .. tostring(radio.closed) .. table.concat(h.bridgeErrors, '\n'))
     h.env.vaicom.init.stop(); h:closed()
 end)
 
@@ -867,13 +910,18 @@ test('panel bridge stamps an entire state frame before collecting chunks', funct
     local h = panelBridgeHarness(); loadPanel(h); prepareState(h); startPanel(h)
     h.wall = h.wall + 2; h:tick(); h:tick()
     local state = assert(h.bridgeSockets.kiki_panel_state)
-    h.env.vaicom.state.update.all(); h.env.vaicom.state.sendupdateall(); h:tick()
+    h.env.Export.LoGetMissionStartTime = function() return 86399 end
+    local captured = h.model + 2
+    h.model = captured; h.env.vaicom.state.update.all()
+    h.model = captured + 5; h.env.vaicom.state.sendupdateall(); h:tick()
     local count, frame = 0, nil
     for line in table.concat(state.writes):gmatch('[^\n]+') do
         if line:find('"kind":"state"', 1, true) then
             count = count + 1
             local identity = assert(line:match('"frame_id":"([^"]+)"'))
             frame = frame or identity; eq(identity, frame)
+            local clock = DcsJSON:decode(line).game_time
+            eq(clock.elapsed_s, captured); eq(clock.mission_start_s, 86399)
             assert(line:find('"registration_id":"' .. state.registration .. '"', 1, true))
             assert(line:find('"player_epoch":"current-player"', 1, true))
         end
@@ -917,7 +965,7 @@ test('panel diagnostics identify frame and queue bounds without payload text', f
         collectState(h, string.rep('x', 60000)); h.env.vaicom.state.sendupdateall()
     end
     assert(state.closed)
-    assert(table.concat(h.logs, '\n'):find('reason=queue_bound cid=3 wire_bytes=', 1, true))
+    assert(table.concat(h.logs, '\n'):match('reason=queue_bound cid=%d+ wire_bytes=%d+'))
     h.env.vaicom.init.stop(); h:closed()
 end)
 
@@ -1201,6 +1249,32 @@ local function referenceMessages(peer)
     end
     return messages
 end
+
+test('export clock failures preserve telemetry and references use their own observations', function()
+    local h = exportBridge()
+    local elapsed = 0
+    h.env.LoGetModelTime = function() local at = elapsed; elapsed = elapsed + 1; return at end
+    h.env.LoGetMissionStartTime = function() return 86399 end
+    local core = h:peer(activeCoreHello); h:frame(); h:frame()
+    local sample, reference
+    for line in table.concat(core.writes):gmatch('[^\n]+') do
+        local frame = DcsJSON:decode(line)
+        if frame.kind == 'state' and not sample then sample = frame end
+        if frame.kind == 'references' then reference = frame end
+    end
+    eq(sample.game_time.elapsed_s, sample.payload.model_time_s)
+    eq(sample.game_time.mission_start_s, 86399)
+    assert(reference.game_time.elapsed_s > sample.game_time.elapsed_s)
+    h.env.LoGetModelTime = function() error('unavailable') end
+    core.writes = {}; h:frame(); h:frame()
+    local observed
+    for line in table.concat(core.writes):gmatch('[^\n]+') do
+        local frame = DcsJSON:decode(line)
+        if frame.kind == 'state' and frame.game_time == nil then observed = frame end
+    end
+    eq(observed.payload.indicated_airspeed_kt, 0); eq(observed.payload.mission_start_s, 86399)
+    h.env.LuaExportStop(); h:closed()
+end)
 
 test('route publication is explicitly unavailable even when raw candidates exist', function()
     local h = exportBridge()

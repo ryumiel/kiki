@@ -1,7 +1,9 @@
 mod bios_mapping;
+mod bios_observation;
 mod committed_radio;
 mod mission_reference;
 mod navigation;
+pub mod observations;
 mod recipients;
 mod types;
 
@@ -27,6 +29,7 @@ pub use kiki_core::world_model_types::{
 #[derive(Debug, Clone)]
 pub struct WorldModel {
     pub context: kiki_core::mission_context::MissionContextReducer,
+    pub observations: observations::ObservationLedger,
     pub radio_history: kiki_core::transcript::radio::RadioLedger,
     /// Once the observed bridge is present, compatibility packets cannot restore
     /// current projections after a player/mission fence.
@@ -78,6 +81,7 @@ impl Default for WorldModel {
 
         Self {
             context: Default::default(),
+            observations: Default::default(),
             radio_history: Default::default(),
             producer_context_enabled: false,
             comms_mission_id: None,
@@ -179,9 +183,19 @@ impl WorldModel {
         bios_map: &HashMap<String, ControlValue>,
         gauges: kiki_core::gauges::GaugeSnapshot,
     ) {
+        self.touch_source(SOURCE_DCS_BIOS);
+        self.project_bios_memory(bios_map, gauges);
+    }
+
+    /// Recompute a projection after the parser changes its memory image. A
+    /// partial overwrite can withdraw evidence without establishing a receipt.
+    pub fn project_bios_memory(
+        &mut self,
+        bios_map: &HashMap<String, ControlValue>,
+        gauges: kiki_core::gauges::GaugeSnapshot,
+    ) {
         self.snapshot_v2.gauges = gauges;
         self.update_bios_sections(bios_map);
-        self.touch_source(SOURCE_DCS_BIOS);
         self.bump_revision();
     }
 
@@ -268,14 +282,13 @@ impl WorldModel {
         {
             self.relay_scope_revision += 1;
             self.relay_aircraft = aircraft.map(str::to_owned);
-            // A partial capture from the new aircraft cannot reuse the old
-            // aircraft's readings when producing a flight-status result.
-            let current = &mut self.snapshot_v2.lua;
-            current.altitude_ft = None;
-            current.ias_kts = None;
-            current.fuel_internal_kg = None;
-            current.fuel_external_kg = None;
         }
+        // The flight-status tool reads these fields as one sample.
+        let current = &mut self.snapshot_v2.lua;
+        current.altitude_ft = None;
+        current.ias_kts = None;
+        current.fuel_internal_kg = None;
+        current.fuel_external_kg = None;
         self.apply_lua(lua, true);
     }
 
@@ -705,6 +718,8 @@ mod tests {
                 .capture(
                     "core",
                     RadioCapture {
+                        received_at_unix_ms: None,
+                        game_time: None,
                         mission_id: Some(mission),
                         player_revision: None,
                         sender: Communicator::vaicom(12),
@@ -766,6 +781,8 @@ mod tests {
                 .capture(
                     &instance,
                     RadioCapture {
+                        received_at_unix_ms: None,
+                        game_time: None,
                         mission_id: Some(mission.clone()),
                         player_revision: None,
                         sender: Communicator::vaicom(12),
