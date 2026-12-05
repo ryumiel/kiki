@@ -182,6 +182,23 @@ test('panel model-time reset and release discard pending work', function()
     h:queue(); h.env.release(); eq(#h.callbacks, 0); h:closed()
     eq(#h.env.vaicom.devicecontrol.queue, 0)
 end)
+test('panel detects rewind after a transient clock failure', function()
+    local h = harness(); loadPanel(h); startPanel(h)
+    local oldReceiver = assert(h.env.vaicom.receiver)
+    h:queue()
+    local reads = 0
+    h.env.Export.LoGetModelTime = function()
+        reads = reads + 1
+        if reads == 1 then error('clock unavailable') end
+        return h.model
+    end
+    h:tick()
+    h.model = 0; h:tick()
+    assert(oldReceiver.closed)
+    eq(#h.env.vaicom.devicecontrol.queue, 0)
+    h.model = 100; h:tick()
+    eq(h.calls, 0)
+end)
 test('panel bind retry is throttled', function()
     local h = harness(); loadPanel(h); h.failName = 'setsockname'; startPanel(h)
     local count = #h.sockets; for _ = 1, 10 do h.model = h.model + 0.01; h:tick() end; eq(#h.sockets, count)

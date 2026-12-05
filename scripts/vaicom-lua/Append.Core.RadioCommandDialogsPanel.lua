@@ -1438,7 +1438,7 @@ local function processVaicomFrame()
 	local now = base.Export and readSeconds(base.Export.LoGetModelTime)
 	local previousModelTime = lifecycle.lastModelTime
 	local _, seatRevision = observePlayerSeat('frame')
-	if now and lifecycle.lastModelTime and now < lifecycle.lastModelTime then
+	if now and previousModelTime and now < previousModelTime then
 		cancelPendingCommands(); closeSockets(); lifecycle.nextRetry = nil
 	elseif (lifecycle.lastUnit and lifecycle.lastUnit ~= data.pUnit)
 		or (lifecycle.lastSeatRevision ~= nil and lifecycle.lastSeatRevision ~= seatRevision) then
@@ -1447,7 +1447,8 @@ local function processVaicomFrame()
 		closeCockpitSockets()
 		lifecycle.nextRetry = nil
 	end
-	lifecycle.lastModelTime = now
+	-- Keep the rewind boundary across a failed observation.
+	if now then lifecycle.lastModelTime = now end
 	lifecycle.lastUnit = data.pUnit
 	lifecycle.lastSeatRevision = seatRevision
 	if not lifecycle.ready then
