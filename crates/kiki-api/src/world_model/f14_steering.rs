@@ -778,6 +778,34 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_display_or_withdrawn_export_drops_prior_readings() {
+        let (mut world, now) = setup();
+        let base = ObservationTime {
+            wall: now.wall - Duration::from_secs(1),
+            instant: now.instant - Duration::from_secs(1),
+        };
+        bios(&mut world, base, 2, 0);
+        world.observe_f14_nav_displays(&displays("022."), "export", at(base, 600));
+        bios(&mut world, at(base, 750), 2, 0);
+        assert_eq!(
+            world.f14_steering_status_at(at(base, 800))["distance"]["value"],
+            22.0
+        );
+        let mut failed = displays("022.");
+        failed.hsd.available = false;
+        failed.ecmd.available = false;
+        world.observe_f14_nav_displays(&failed, "export", at(base, 810));
+        let status = world.f14_steering_status_at(at(base, 850));
+        assert!(status["distance"].is_null());
+        assert!(status["tas"].is_null());
+        world.observe_f14_nav_displays(&displays("022."), "export", at(base, 900));
+        world.observations.close(SOURCE_DCS_LUA, at(base, 950));
+        let status = world.f14_steering_status_at(at(base, 1000));
+        assert!(status["distance"].is_null());
+        assert!(status["gs"].is_null());
+    }
+
+    #[test]
     fn dest_selector_uses_native_poses_without_inferring_manual_point() {
         let (mut world, now) = setup();
         for (position, label) in [
