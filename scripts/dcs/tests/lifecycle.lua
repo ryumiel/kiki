@@ -339,20 +339,38 @@ test('KikiExport replacement fences old wrappers beneath another exporter', func
     h.env.LuaExportStop(); h:closed()
 end)
 
+local function capturedMessage()
+    local meta = {__index = {tonumber = function(entity) return entity.id_ end}, __eq = function(a, b) return a.id_ == b.id_ end}
+    local sender = setmetatable({id_ = 1}, meta)
+    local receiver = setmetatable({id_ = 2}, meta)
+    return {getSender = function() return sender end, getReceiver = function() return receiver end,
+        getEvent = function() return 42 end, getTable = function() return {} end}
+end
+
 local function prepareRadio(h)
     h.env.data.pComm = {}
     h.env.fsm = {state = 'idle'}
-    return {getSender = function() end, getReceiver = function() end}
+    h.env.commById = {}
+    h.env.getMessageColor = function() end
+    h.env.vaicom.helper.messagekey = function() return 'test' end
+    return capturedMessage()
 end
 
 test('retained prior radio callbacks cannot use replacement relay sockets', function()
     local h = harness(); loadPanel(h); startPanel(h)
     local message = prepareRadio(h)
-    local oldFinish = h.env.onMsgFinish
-    oldFinish(message); eq(h.sends, 1)
+    local oldStart = h.env.onMsgStart
+    oldStart(message, h.env.data.pComm); eq(h.sends, 1)
+    eq(DcsJSON:decode(h.env.vaicom.relay.last).domsg, true)
+    local finished = 0
+    h.env.commandDialogsPanel = {onMsgFinish = function() finished = finished + 1 end}
+    h.env.data.pComm = message:getReceiver()
+    h.env.onMsgFinish(message, h.env.data.pComm)
+    eq(finished, 1); eq(h.sends, 1)
+    h.env.data.pComm = {}
     startPanel(h)
-    oldFinish(message); eq(h.sends, 1, 'revoked callback emitted through new relay')
-    h.env.onMsgFinish(message); eq(h.sends, 2)
+    oldStart(message, h.env.data.pComm); eq(h.sends, 1, 'revoked callback emitted through new relay')
+    h.env.onMsgStart(message, h.env.data.pComm); eq(h.sends, 2)
     h.env.vaicom.init.stop(); h:closed()
 end)
 
@@ -360,13 +378,13 @@ test('native setUnit cancels cockpit work and preserves mission radio', function
     local h = harness(); local changes = 0
     h.env.setUnit = function() changes = changes + 1 end
     loadPanel(h); startPanel(h); h:queue()
-    local message = prepareRadio(h); local oldFinish = h.env.onMsgFinish
+    local message = prepareRadio(h); local oldStart = h.env.onMsgStart
     local receiver, relay = h.env.vaicom.receiver, h.env.vaicom.relay
     h.env.setUnit({}); eq(changes, 1); assert(receiver.closed); assert(not relay.closed)
     eq(#h.env.vaicom.devicecontrol.queue, 0)
     h.wall = h.wall + 2; h.model = h.model + 1; h:tick()
-    oldFinish(message); eq(h.sends, 1)
-    h.env.onMsgFinish(message); eq(h.sends, 2)
+    oldStart(message, h.env.data.pComm); eq(h.sends, 1)
+    h.env.onMsgStart(message, h.env.data.pComm); eq(h.sends, 2)
     h.env.vaicom.init.stop(); h:closed()
 end)
 
@@ -374,31 +392,31 @@ test('authoritative seat changes invalidate cockpit work and retain radio callba
     local h = harness(); h.seat = 0
     h.env.get_param_handle = function() return {get = function() return 99 end} end
     loadPanel(h); startPanel(h)
-    local message = prepareRadio(h); local oldFinish = h.env.onMsgFinish
+    local message = prepareRadio(h); local oldStart = h.env.onMsgStart
     h:queue(); h.seat = 1; h.model = h.model + 1; h:tick()
     eq(#h.env.vaicom.devicecontrol.queue, 0)
-    oldFinish(message); eq(h.sends, 1)
-    h.env.onMsgFinish(message); eq(h.sends, 2)
+    oldStart(message, h.env.data.pComm); eq(h.sends, 1)
+    h.env.onMsgStart(message, h.env.data.pComm); eq(h.sends, 2)
     h.env.vaicom.init.stop(); h:closed()
 end)
 
 test('radio capture observes seat change before a GUI tick', function()
     local h = harness(); loadPanel(h); startPanel(h)
-    local message = prepareRadio(h); local oldFinish = h.env.onMsgFinish
-    h:queue(); h.seat = 1; oldFinish(message); eq(h.sends, 1)
+    local message = prepareRadio(h); local oldStart = h.env.onMsgStart
+    h:queue(); h.seat = 1; oldStart(message, h.env.data.pComm); eq(h.sends, 1)
     eq(#h.env.vaicom.devicecontrol.queue, 0)
     h.model = h.model + 1; h:tick()
-    h.env.onMsgFinish(message); eq(h.sends, 2)
-    oldFinish(message); eq(h.sends, 3)
+    h.env.onMsgStart(message, h.env.data.pComm); eq(h.sends, 2)
+    oldStart(message, h.env.data.pComm); eq(h.sends, 3)
     h.env.vaicom.init.stop(); h:closed()
 end)
 
 test('seat export denial invalidates cockpit work without discarding mission radio', function()
     local h = harness(); loadPanel(h); startPanel(h)
-    local message = prepareRadio(h); local oldFinish = h.env.onMsgFinish
+    local message = prepareRadio(h); local oldStart = h.env.onMsgStart
     h.env.Export.LoIsOwnshipExportAllowed = function() return false end
     h.env.Export.LoGetPlayerSeat = function() error('restricted accessor called') end
-    h:queue(); oldFinish(message); eq(h.sends, 1)
+    h:queue(); oldStart(message, h.env.data.pComm); eq(h.sends, 1)
     eq(#h.env.vaicom.devicecontrol.queue, 0)
     h.env.vaicom.init.stop(); h:closed()
 end)
@@ -408,7 +426,7 @@ test('unsupported seat APIs keep legacy traffic unassociated without SEAT fallba
     h.env.Export.LoGetPlayerSeat = nil
     h.env.get_param_handle = function() error('aircraft-specific fallback called') end
     loadPanel(h); startPanel(h)
-    h.env.onMsgFinish(prepareRadio(h)); eq(h.sends, 1)
+    h.env.onMsgStart(prepareRadio(h), h.env.data.pComm); eq(h.sends, 1)
     assert(table.concat(h.logs, '\n'):find('status=unsupported', 1, true))
     h.env.vaicom.init.stop(); h:closed()
 end)
@@ -418,12 +436,12 @@ test('invalid seat reads withhold cockpit facts and preserve unattributed radio'
         local h = harness(); loadPanel(h); startPanel(h)
         local message = prepareRadio(h)
         h.env.Export.LoGetPlayerSeat = function() return value end
-        h.env.onMsgFinish(message); eq(h.sends, 1)
+        h.env.onMsgStart(message, h.env.data.pComm); eq(h.sends, 1)
         h.env.vaicom.init.stop(); h:closed()
     end
     local h = harness(); loadPanel(h); startPanel(h)
     h.env.Export.LoGetPlayerSeat = function() error('unavailable') end
-    h.env.onMsgFinish(prepareRadio(h)); eq(h.sends, 1)
+    h.env.onMsgStart(prepareRadio(h), h.env.data.pComm); eq(h.sends, 1)
     h.env.vaicom.init.stop(); h:closed()
 end)
 
@@ -618,7 +636,8 @@ test('export bridge survives an incompatible shared JSON module cache', function
         local wire = table.concat(core.writes)
         eq(h.jsonFileLoads, 1)
         assert(wire:find('"phase":"active"', 1, true))
-        assert(wire:find('"type":"telemetry"', 1, true))
+        assert(wire:find('"kind":"state"', 1, true))
+        assert(not wire:find('"type":"telemetry"', 1, true))
         assert(not core.closed)
         h.env.LuaExportStop(); h:closed()
     end
@@ -847,13 +866,6 @@ local function panelBridgeHarness(trace)
     return h
 end
 
-local function capturedMessage()
-    local meta = {__eq = function(a, b) return a.id_ == b.id_ end}
-    local sender = setmetatable({id_ = 1, tonumber = function() return 1 end}, meta)
-    local receiver = setmetatable({id_ = 2, tonumber = function() return 2 end}, meta)
-    return {getSender = function() return sender end, getReceiver = function() return receiver end,
-        getEvent = function() return 42 end}
-end
 
 test('panel bridge captures radio across seats with the same mission registration', function()
     local h = panelBridgeHarness(); loadPanel(h); startPanel(h)

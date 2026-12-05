@@ -920,7 +920,7 @@ local function radioMessageStart(generation, pMessage, pRecepient, text)
 		base.pcall(function() socket.try(base.vaicom.relay:send(JSON:encode(sendtbl))) end)
 	end
 end
-local function radioMessageFinish(generation, pMessage, pRecepient, text)
+local function radioMessageFinish(pMessage, pRecepient, text)
 	if not data.initialized then
 		return
 	end
@@ -934,12 +934,6 @@ local function radioMessageFinish(generation, pMessage, pRecepient, text)
 	end	
 	if pMsgReceiver == data.pComm or pMsgSender == data.pComm then
 		commandDialogsPanel.onMsgFinish(self, pMsgSender:tonumber(), pMsgReceiver and pMsgReceiver:tonumber(), text)
-	end
-	sendtbl = {}
-	sendtbl.domsg			= false
-	sendtbl.fsm				= base.tostring(base.fsm.state)
-	if not generation.revoked and base.vaicom.relay then
-		base.pcall(function() socket.try(base.vaicom.relay:send(JSON:encode(sendtbl))) end)
 	end
 end
 
@@ -957,7 +951,7 @@ local function installRadioCallbacks()
 	onMsgFinish = function(...)
 		observePlayerSeat('radio_finish')
 		producerTrace(generation.revoked and 'radio_finish_revoked' or 'radio_finish', generation.id)
-		return radioMessageFinish(generation, ...)
+		return radioMessageFinish(...)
 	end
 	producerTrace('callback_installed', generation.id)
 end

@@ -252,9 +252,8 @@ Normalization rules that callers should expect:
 
 ### Radio Events (Port 44111)
 
-Radio message events emitted by `RadioCommandDialogsPanel.lua`. There are two payload types:
+The panel sends a UDP event on `onMsgStart`. It handles `onMsgFinish` locally.
 
-**Full Payload (`onMsgStart`):**
 ```json
 {
   "domsg": true,
@@ -266,14 +265,6 @@ Radio message events emitted by `RadioCommandDialogsPanel.lua`. There are two pa
   "parameters": { "speed": 250, "altitude": 2000 },
   "speech": { "id": "V_ATC_BATUMI" },
   "fsm": "Tuned"
-}
-```
-
-**Sparse Payload (`onMsgFinish`):**
-```json
-{
-  "domsg": false,
-  "fsm": "idle"
 }
 ```
 
@@ -312,8 +303,8 @@ Versioned captures travel panel → Export → Core on the existing TCP bridge.
 Export queues issuance/revocation before their data on the same Core connection,
 so UDP/control arrival races cannot create authority. Only exact issued session,
 registration, producer, stream and player tuples are admitted. Raw legacy UDP
-and the legacy telemetry view remain available for compatibility, with no new
-association inferred. Protocol-marked UDP is rejected by those legacy parsers.
+remains unassociated. Export sends the legacy telemetry view only when sending
+without a producer registration. Protocol-marked UDP is rejected by those legacy parsers.
 
 The associated state producer preserves valid UTF-8 text byte-for-byte. DCS's
 native JSON codec can pass malformed string bytes through unchanged; each such

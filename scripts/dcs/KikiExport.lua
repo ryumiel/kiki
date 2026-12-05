@@ -855,9 +855,7 @@ function kiki.sendTelemetry()
             player_epoch = registration.player_epoch, frame_id = frameId, kind = 'state', game_time = gameTime, payload = payload})
         if not ok then return false, err end
         publishRouteAvailability(registration)
-        -- Explicit compatibility view for existing Core telemetry consumers.
-        -- The tagged capture above remains separate for the mission reducer.
-        return kiki.send({type = 'telemetry', payload = payload})
+        return true
     end
     return kiki.send({ type = "telemetry", payload = payload })
 end
