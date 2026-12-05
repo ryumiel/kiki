@@ -290,7 +290,11 @@ interrupted collection session for each DCS source. A ready session starts
 with an empty `last` map. Its keys distinguish `sample`, `reference`, `chunk`,
 `frame`, `radio` and `memory_record`. Each receipt has a Core Unix time in
 milliseconds and optional producer `game_time`. A frame receipt requires all
-eleven chunks. The radio path can be ready throughout a silent interval.
+eleven chunks. The last chunk retains its own capture time. The assembled
+frame reports only the time components on which all its chunks agree.
+Changes to receipts, path readiness and gaps refresh the desktop observation
+even during an otherwise idle interval. The radio path can be ready throughout
+a silent interval.
 Local receiver closure or owner/registration loss sets `interrupted_at_ms`.
 DCS-BIOS address omissions in delta packets do not establish loss.
 

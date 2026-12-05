@@ -227,6 +227,7 @@ pub(crate) async fn forward(
     let mut lifecycle = tokio::time::interval(Duration::from_millis(250));
     lifecycle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut previous = Value::Null;
+    let mut receipt_revision = None;
     loop {
         tokio::select! {
             biased;
@@ -235,6 +236,10 @@ pub(crate) async fn forward(
         }
         let wiring = application.wiring();
         let current = wiring.as_ref().map(|wiring| &wiring.runtime_instance_id);
+        let current_receipts = match wiring.as_ref() {
+            Some(wiring) => Some(wiring.world_model.read().await.observations.revision()),
+            None => None,
+        };
         if runtime.as_ref() != current {
             runtime = current.cloned();
             updates = wiring
@@ -244,12 +249,14 @@ pub(crate) async fn forward(
             if wiring.is_none() {
                 publish_unavailable(&owner)?;
             }
-        } else if !updates
-            .as_ref()
-            .is_some_and(|watch| watch.has_changed().unwrap_or(false))
+        } else if receipt_revision == current_receipts
+            && !updates
+                .as_ref()
+                .is_some_and(|watch| watch.has_changed().unwrap_or(false))
         {
             continue;
         }
+        receipt_revision = current_receipts;
         if let Some(wiring) = wiring {
             if let Some(updates) = &mut updates {
                 updates.borrow_and_update();

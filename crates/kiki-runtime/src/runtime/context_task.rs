@@ -49,8 +49,8 @@ fn record_receipt(
         CapturePayload::Telemetry(_) => Some("sample"),
         CapturePayload::References(_) => Some("reference"),
         CapturePayload::Radio(_) => Some("radio"),
-        CapturePayload::State(_) | CapturePayload::StateChunk => {
-            let complete = matches!(payload, CapturePayload::State(_));
+        CapturePayload::State { .. } | CapturePayload::StateChunk => {
+            let complete = matches!(payload, CapturePayload::State { .. });
             if let Some(first) = envelope
                 .payload
                 .get("cid")
@@ -64,7 +64,12 @@ fn record_receipt(
             model
                 .observations
                 .receive(source, registration, "chunk", envelope.game_time, at);
-            complete.then_some("frame")
+            if let CapturePayload::State { game_time, .. } = payload {
+                model
+                    .observations
+                    .receive(source, registration, "frame", *game_time, at);
+            }
+            None
         }
         CapturePayload::SequenceOnly => None,
     };
@@ -253,7 +258,7 @@ fn reduce_at(
                     }
                     published = true;
                 }
-                CapturePayload::State(state)
+                CapturePayload::State { state, .. }
                     if model.context.accepts_capture(
                         envelope.epoch.as_deref(),
                         envelope.player_epoch.as_deref(),
@@ -414,6 +419,18 @@ mod tests {
             current[SOURCE_DCS_LUA]["last"]["sample"]["game_time"]["elapsed_s"],
             50.0
         );
+        for cid in 1..=11 {
+            let mut chunk: ProducerEnvelope = panel(23, cid);
+            if cid == 4 {
+                chunk.game_time = None;
+            }
+            let event = session.accept(chunk).unwrap().unwrap();
+            apply_producer_event(&mut model, event);
+        }
+        let current = model.observations.current();
+        let last = &current[SOURCE_VAICOM_STATE]["last"];
+        assert_eq!(last["chunk"]["game_time"]["elapsed_s"], 23.0);
+        assert!(last["frame"].get("game_time").is_none());
     }
 
     #[test]
@@ -762,20 +779,23 @@ mod tests {
         .unwrap();
         ProducerEvent::Capture {
             envelope: Box::new(envelope),
-            payload: CapturePayload::State(Box::new(VaicomState {
-                chunk2: Some(Chunk2Payload {
-                    id: Some("F-14B".into()),
-                    playerunitid: Some(unit),
-                    playercoalition: Some(coalition.into()),
+            payload: CapturePayload::State {
+                game_time: None,
+                state: Box::new(VaicomState {
+                    chunk2: Some(Chunk2Payload {
+                        id: Some("F-14B".into()),
+                        playerunitid: Some(unit),
+                        playercoalition: Some(coalition.into()),
+                        ..Default::default()
+                    }),
+                    chunk3: Some(Chunk3Payload {
+                        missiontitle: Some("Same title".into()),
+                        missionbriefing: Some(text.into()),
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 }),
-                chunk3: Some(Chunk3Payload {
-                    missiontitle: Some("Same title".into()),
-                    missionbriefing: Some(text.into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            })),
+            },
         }
     }
 

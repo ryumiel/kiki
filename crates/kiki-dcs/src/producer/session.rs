@@ -18,7 +18,10 @@ use crate::DcsError;
 pub enum CapturePayload {
     Telemetry(Box<TelemetryPayload>),
     Radio(Box<RadioEvent>),
-    State(Box<VaicomState>),
+    State {
+        state: Box<VaicomState>,
+        game_time: Option<kiki_core::world_model_types::GameTime>,
+    },
     /// An admitted piece of the current frame. Only State replaces the projection.
     StateChunk,
     /// An admitted sequence whose sample or frame has already been superseded.
@@ -124,7 +127,7 @@ impl Stream {
 
     fn accept_chunk(
         &mut self,
-        envelope: &mut ProducerEnvelope,
+        envelope: &ProducerEnvelope,
         chunk: StateChunk,
     ) -> Result<Option<CapturePayload>, DcsError> {
         validate_chunk(&chunk)?;
@@ -175,10 +178,13 @@ impl Stream {
         }
         frame.chunks.add_chunk(chunk);
         if frame.chunks.is_complete() {
-            envelope.game_time = frame.game_time;
+            let game_time = frame.game_time;
             let state = frame.chunks.extract_state();
             self.frame = None;
-            Ok(Some(CapturePayload::State(Box::new(state))))
+            Ok(Some(CapturePayload::State {
+                state: Box::new(state),
+                game_time,
+            }))
         } else {
             Ok(Some(CapturePayload::StateChunk))
         }
@@ -261,7 +267,7 @@ impl ProducerSession {
 
     pub fn accept(
         &mut self,
-        mut envelope: ProducerEnvelope,
+        envelope: ProducerEnvelope,
     ) -> Result<Option<ProducerEvent>, DcsError> {
         if envelope.kind == ProducerKind::Lifecycle {
             if self.authority.observe_lifecycle(&envelope)? {
@@ -325,7 +331,7 @@ impl ProducerSession {
             }
             ProducerKind::State => {
                 let chunk = serde_json::from_value(payload)?;
-                let Some(capture) = stream.accept_chunk(&mut envelope, chunk)? else {
+                let Some(capture) = stream.accept_chunk(&envelope, chunk)? else {
                     return Ok(None);
                 };
                 capture

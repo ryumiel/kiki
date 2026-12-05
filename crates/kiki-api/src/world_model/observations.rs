@@ -114,11 +114,20 @@ struct Path {
 
 #[derive(Clone, Default, Debug, Serialize)]
 #[serde(transparent)]
-pub struct ObservationLedger(BTreeMap<String, Path>);
+pub struct ObservationLedger {
+    paths: BTreeMap<String, Path>,
+    #[serde(skip)]
+    revision: u64,
+}
 
 impl ObservationLedger {
+    /// Changes published by the desktop DCS observation projection.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn registration(&self, source: &str) -> Option<&str> {
-        self.0
+        self.paths
             .get(source)?
             .current
             .as_ref()
@@ -132,7 +141,7 @@ impl ObservationLedger {
         registration: &str,
         mission: Option<&str>,
     ) -> bool {
-        self.0
+        self.paths
             .get(source)
             .and_then(|path| path.current.as_ref())
             .is_some_and(|s| {
@@ -149,7 +158,7 @@ impl ObservationLedger {
     }
 
     pub(super) fn bios_ranges(&self, mission: Option<&str>) -> &[AddressRange] {
-        self.0
+        self.paths
             .get(super::SOURCE_DCS_BIOS)
             .and_then(|path| path.current.as_ref())
             .filter(|s| s.stopped.is_none() && s.mission.as_deref() == mission)
@@ -167,7 +176,8 @@ impl ObservationLedger {
         if self.matches_session(source, registration, mission) {
             return;
         }
-        let path = self.0.entry(source.into()).or_default();
+        self.revision += 1;
+        let path = self.paths.entry(source.into()).or_default();
         if let Some(mut prior) = path.current.take() {
             if let Some(stopped) = prior.stopped {
                 prior.recovered_at_ms = Some(at.unix_ms());
@@ -204,7 +214,7 @@ impl ObservationLedger {
 
     pub fn close(&mut self, source: &str, at: ObservationTime) {
         if let Some(session) = self
-            .0
+            .paths
             .get_mut(source)
             .and_then(|p| p.current.as_mut())
             .filter(|s| s.stopped.is_none())
@@ -212,11 +222,12 @@ impl ObservationLedger {
             session.finish(at);
             session.interrupted_at_ms = Some(at.unix_ms());
             session.stopped = Some(at.instant);
+            self.revision += 1;
         }
     }
 
     fn active(&mut self, source: &str, registration: &str) -> Option<&mut Session> {
-        self.0
+        self.paths
             .get_mut(source)?
             .current
             .as_mut()
@@ -224,8 +235,11 @@ impl ObservationLedger {
     }
 
     pub fn abandon_frame(&mut self, source: &str) {
-        if let Some(s) = self.0.get_mut(source).and_then(|p| p.current.as_mut()) {
-            s.abandon_frame();
+        if let Some(s) = self.paths.get_mut(source).and_then(|p| p.current.as_mut()) {
+            if s.frame.is_some() {
+                s.abandon_frame();
+                self.revision += 1;
+            }
         }
     }
 
@@ -238,7 +252,10 @@ impl ObservationLedger {
     ) {
         if let Some(s) = self.active(source, registration) {
             let changes = s.sequences.observe(sequence);
-            s.record_gaps(changes, at);
+            if !changes.is_empty() {
+                s.record_gaps(changes, at);
+                self.revision += 1;
+            }
         }
     }
 
@@ -258,6 +275,7 @@ impl ObservationLedger {
                     game_time,
                 },
             );
+            self.revision += 1;
         }
     }
 
@@ -280,7 +298,7 @@ impl ObservationLedger {
 
     /// Keep the frequently published dashboard independent of retained history size.
     pub fn current(&self) -> serde_json::Value {
-        self.0
+        self.paths
             .iter()
             .filter_map(|(source, path)| {
                 let s = path.current.as_ref()?;
@@ -305,6 +323,30 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn projection_revision_tracks_receipts_readiness_and_gap_only_changes() {
+        let mut ledger = ObservationLedger::default();
+        let at = ObservationTime::now();
+        ledger.ready("panel", "r", Some("m"), at);
+        let ready = ledger.revision();
+        assert!(ready > 0);
+        ledger.ready("panel", "r", Some("m"), at);
+        ledger.receive("panel", "obsolete", "chunk", None, at);
+        assert_eq!(ledger.revision(), ready);
+        ledger.sequence("panel", "r", 1, at);
+        ledger.receive("panel", "r", "chunk", None, at);
+        let chunk = ledger.revision();
+        assert!(chunk > ready);
+        ledger.sequence("panel", "r", 3, at);
+        let gap = ledger.revision();
+        assert!(gap > chunk);
+        ledger.sequence("panel", "r", 2, at);
+        let resolved = ledger.revision();
+        assert!(resolved > gap);
+        ledger.close("panel", at);
+        assert!(ledger.revision() > resolved);
+    }
 
     #[test]
     fn session_replay_keeps_independent_receipts_and_measures_recovery_on_core_clock() {

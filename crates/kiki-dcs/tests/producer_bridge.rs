@@ -428,7 +428,7 @@ fn chunk_assembly_never_joins_old_and_new_or_conflicting_frames() {
         ));
     }
     let Some(ProducerEvent::Capture {
-        payload: CapturePayload::State(state),
+        payload: CapturePayload::State { state, .. },
         ..
     }) = session.accept(chunk_capture(12, 11, "new")).unwrap()
     else {
@@ -491,7 +491,7 @@ fn normalized_recipient_text_completes_repeated_state_without_relaxing_utf8() {
                 );
             } else {
                 let Some(ProducerEvent::Capture {
-                    payload: CapturePayload::State(state),
+                    payload: CapturePayload::State { state, .. },
                     ..
                 }) = event
                 else {
@@ -537,14 +537,15 @@ fn inconsistent_chunk_clock_does_not_change_frame_content_or_invent_time() {
             let event = session.accept(chunk).unwrap().unwrap();
             if cid == 11 {
                 let ProducerEvent::Capture {
-                    payload: CapturePayload::State(state),
+                    payload: CapturePayload::State { state, game_time },
                     envelope,
                 } = event
                 else {
                     panic!("missing complete frame");
                 };
                 assert_eq!(state.theatre(), Some("A"));
-                assert_eq!(envelope.game_time, expected);
+                assert_eq!(envelope.game_time, Some(captured));
+                assert_eq!(game_time, expected);
             }
         }
     }
@@ -700,7 +701,7 @@ async fn live_observed_producer_smoke() {
                                     }));
                                 }
                             },
-                            CapturePayload::State(_) => state += 1,
+                            CapturePayload::State { .. } => state += 1,
                             CapturePayload::References(_) | CapturePayload::SequenceOnly | CapturePayload::StateChunk => {},
                             CapturePayload::Radio(_) => {
                                 radio += 1;
