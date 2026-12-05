@@ -1,0 +1,25 @@
+{"t": 365.54, "category": 3, "buttons": [1], "source": 16383, "stable": true, "state": "editing", "buffer": "LN 00@04'3", "left": "", "right": ""}
+{"t": 370.158, "category": 3, "buttons": [1], "source": 16383, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 43@23.4'", "right": "LE 0@00.0'"}
+{"t": 372.463, "category": 3, "buttons": [1], "source": 16383, "stable": true, "state": "editing", "buffer": "LE 000@04'0", "left": "LN 43@23.4'", "right": "LE 0@00.0'"}
+{"t": 377.125, "category": 3, "buttons": [1], "source": 16383, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 43@23.4'", "right": "LE 40@00.5'"}
+{"t": 400.24, "category": 3, "buttons": [4], "source": 32767, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 43@09.0'", "right": "LE 40@20.5'"}
+{"t": 425.643, "category": 3, "buttons": [5], "source": 40959, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 42@08.9'", "right": "LE 34@56.1'"}
+{"t": 451.062, "category": 3, "buttons": [9], "source": 24575, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 42@07.6'", "right": "LE 34@56.1'"}
+{"t": 474.135, "category": 3, "buttons": [6], "source": 49151, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 41@26.7'", "right": "LE 40@31.5'"}
+{"t": 499.584, "category": 3, "buttons": [7], "source": 0, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 42@06.2'", "right": "LE 34@56.0'"}
+{"t": 522.677, "category": 3, "buttons": [8], "source": 0, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 42@04.7'", "right": "LE 34@56.0'"}
+{"t": 527.298, "category": 3, "buttons": [8], "source": 0, "stable": true, "state": "editing", "buffer": "AL+0", "left": "AL -0", "right": ""}
+{"t": 531.922, "category": 2, "buttons": [1], "source": 28229, "stable": false, "state": "coordinate_pair", "buffer": "", "left": "LN 41@29.0'", "right": "LE 40@28.0'"}
+{"t": 534.227, "category": 2, "buttons": [1], "source": 57343, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 41@29.0'", "right": "LE 40@28.0'"}
+{"t": 536.532, "category": 2, "buttons": [1], "source": 57343, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 41@29.1'", "right": "LE 40@28.0'"}
+{"t": 538.87, "category": 2, "buttons": [1], "source": 57343, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 41@29.1'", "right": "LE 40@28.0'"}
+{"t": 541.176, "category": 2, "buttons": [1], "source": 57343, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 41@29.1'", "right": "LE 40@28.0'"}
+{"t": 543.481, "category": 2, "buttons": [1], "source": 57343, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 41@29.1'", "right": "LE 40@27.9'"}
+{"t": 545.79, "category": 2, "buttons": [1], "source": 57343, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 41@29.1'", "right": "LE 40@27.9'"}
+{"t": 548.097, "category": 2, "buttons": [1], "source": 57343, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 41@29.1'", "right": "LE 40@27.9'"}
+{"t": 550.405, "category": 2, "buttons": [1], "source": 57343, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 41@29.1'", "right": "LE 40@27.9'"}
+{"t": 552.747, "category": 2, "buttons": [1], "source": 57343, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 41@29.1'", "right": "LE 40@27.9'"}
+{"t": 555.051, "category": 2, "buttons": [1], "source": 57343, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 41@29.1'", "right": "LE 40@27.9'"}
+{"t": 557.364, "category": 2, "buttons": [1], "source": 57343, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 41@29.1'", "right": "LE 40@27.9'"}
+{"t": 559.674, "category": 2, "buttons": [1], "source": 57343, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 41@29.2'", "right": "LE 40@27.8'"}
+{"t": 562.029, "category": 2, "buttons": [1], "source": 57343, "stable": true, "state": "coordinate_pair", "buffer": "", "left": "LN 41@29.2'", "right": "LE 40@27.8'"}
