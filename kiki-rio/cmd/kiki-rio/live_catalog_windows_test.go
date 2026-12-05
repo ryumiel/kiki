@@ -287,9 +287,10 @@ func TestLiveProductCatalog(t *testing.T) {
 					if kind == "capability" {
 						answered = strings.Contains(spoken, "23") || strings.Contains(spoken, "twenty three")
 					} else {
-						// Core's structured display is checked at the executor below.
-						// Either provider may vocalize the clock using words or digits.
-						answered = strings.TrimSpace(spoken) != ""
+						answered = strings.Contains(spoken, "00:00:01") ||
+							strings.Contains(spoken, "zero zero zero zero zero one") ||
+							strings.Contains(spoken, "one second past midnight") ||
+							strings.Contains(spoken, "one second after midnight")
 					}
 					t.Logf("turn=%d final answer=%q", n, spoken)
 				}
