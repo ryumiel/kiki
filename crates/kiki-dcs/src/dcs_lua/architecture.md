@@ -9,7 +9,8 @@ For an associated legacy F-14A/B state capture, Export also attempts the TID
 main readout via `list_indication(4)`. The optional `f14_tid` block uses the
 enclosing capture time. `available: false` means the indicator or its expected
 five-child layout could not be read. A successful recognized navigation
-layout includes `input`, `left`, `right`, `extra_left`, and `extra_right` as
+layout, including the `GS`/`MC` and `GS`/`MD` speed readouts, includes
+`input`, `left`, `right`, `extra_left`, and `extra_right` as
 strings, including empty strings. The `track_br` and `track_aspect` booleans
 record the presence of those labels without their values. A successful but
 unrecognized or track layout omits the five strings. The raw TID tree and

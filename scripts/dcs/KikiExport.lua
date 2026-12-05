@@ -709,8 +709,10 @@ local function captureF14Tid()
         or input:match('^L[EW] [%d@\']+$') or input:match('^AL[+%-]%d+$')
     local validCoordinates = coordinate(left, true) and coordinate(right, false)
     local validAltitude = left:match('^AL [+-]?%d+$') and right == ''
+    local validSpeed = input == '' and left:match('^GS %d+$')
+        and (right:match('^MD %d+$') or right:match('^MC %d+$'))
     if not result.track_br and not result.track_aspect and validInput
-        and (validCoordinates or validAltitude) and extraLeft == '' and extraRight == '' then
+        and (validCoordinates or validAltitude or validSpeed) and extraLeft == '' and extraRight == '' then
         result.input, result.left, result.right = input, left, right
         result.extra_left, result.extra_right = extraLeft, extraRight
     end
@@ -891,7 +893,8 @@ function kiki.sendTelemetry()
     end
 
     if registration then
-        if payload.aircraft_type == 'F-14B' or payload.aircraft_type == 'F-14A-135-GR' then
+        local aircraft = type(payload.aircraft_type) == 'string' and payload.aircraft_type:lower()
+        if aircraft == 'f-14b' or aircraft == 'f-14a-135-gr' or aircraft == 'f-14a-135-gr-early' then
             payload.f14_tid = captureF14Tid()
         end
         if session.registrations[registration.registration_id] ~= registration then return false, 'Capture revoked' end

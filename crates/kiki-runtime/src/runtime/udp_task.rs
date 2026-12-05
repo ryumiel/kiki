@@ -79,6 +79,7 @@ pub async fn run_udp_listener(
                         let completed = rt.ingest_telemetry_records(&buf[..len]);
                         let receipts = rt.ingest.bios_receipts();
                         let bios_map = rt.ingest.extract_bios_map();
+                        let (f14_values, updated_controls) = f14_bios_packet(&rt.ingest);
                         let gauges = rt.ingest.reconstructed_gauges();
                         let should_eval = completed > 0 && rt.should_evaluate_rules();
                         drop(rt);
@@ -90,6 +91,9 @@ pub async fn run_udp_listener(
                             continue;
                         }
                         model.project_bios_memory(&bios_map, gauges);
+                        if completed > 0 {
+                            model.observe_f14_bios(&f14_values, &updated_controls, received_at);
+                        }
                         // The subscription parser also consumes partial records.
                         stream_broadcaster.ingest_dcs_bios_packet(&buf[..len], &model);
                         stream_broadcaster.emit_telemetry(&model);
@@ -143,4 +147,94 @@ pub async fn run_udp_listener(
     let mut rt = runtime.write().await;
     rt.ingest.invalidate_receipts();
     rt.last_telemetry_at = None;
+}
+
+fn f14_bios_packet(
+    ingest: &kiki_dcs::ingest::IngestCoordinator,
+) -> (
+    std::collections::HashMap<String, kiki_core::context_v2::ControlValue>,
+    Vec<String>,
+) {
+    (
+        ingest.last_updated_f14_values(),
+        ingest.last_updated_controls(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiki_core::f14_display::TidSample;
+    use kiki_dcs::ingest::IngestCoordinator;
+    use std::time::Duration;
+
+    #[test]
+    fn packed_f14_bios_packet_qualifies_stable_waypoint_readout() {
+        let json_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../third_party/dcs-bios/Scripts/DCS-BIOS/doc/json");
+        let mut ingest = IngestCoordinator::for_aircraft("F-14B", &json_dir, None, None).unwrap();
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        world.producer_context_enabled = true;
+        world.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
+            aircraft_type: Some("F-14B".into()),
+            ..Default::default()
+        });
+        let now = ObservationTime::now();
+        let at = |age: Duration| ObservationTime {
+            wall: now.wall - age,
+            instant: now.instant - age,
+        };
+        let binding = world.context.lifecycle.binding();
+        world.observations.ready(
+            kiki_api::world_model::SOURCE_DCS_LUA,
+            "export-registration",
+            Some("mission"),
+            now,
+        );
+        world.bios_receiver_ready("receiver", at(Duration::from_secs(1)));
+
+        // The vendored F-14 definitions pack TAC DATA at 0x12c2 bits 3..5,
+        // CAP BTN 2 at 0x12f2 bit 8, and the roller at 0x1464.
+        let packet = [
+            0x55, 0x55, 0x55, 0x55, 0xc2, 0x12, 0x02, 0x00, 0x18, 0x00, 0xf2, 0x12, 0x04, 0x00,
+            0x00, 0x01, 0x00, 0x00, 0x64, 0x14, 0x02, 0x00, 0xff, 0x3f,
+        ];
+        let record = |ingest: &mut IngestCoordinator, world: &mut WorldModel, at| {
+            let completed = ingest.process_dcs_bios_packet(&packet);
+            assert_eq!(completed, 3);
+            let (values, updated) = f14_bios_packet(ingest);
+            assert_eq!(
+                values.get("RIO_TID_SRC_ROLLER"),
+                Some(&kiki_core::context_v2::ControlValue::Integer(16383))
+            );
+            world.observe_bios_records("receiver", &binding, ingest.bios_receipts(), completed, at);
+            world.observe_f14_bios(&values, &updated, at);
+        };
+        record(&mut ingest, &mut world, at(Duration::from_secs(1)));
+        let sample = TidSample {
+            available: true,
+            input: Some(String::new()),
+            left: Some("LN 31@35.9'".into()),
+            right: Some("LE 34@30.4'".into()),
+            extra_left: Some(String::new()),
+            extra_right: Some(String::new()),
+            track_br: false,
+            track_aspect: false,
+        };
+        world.observe_f14_tid(
+            &sample,
+            1,
+            "export",
+            Some("export-registration"),
+            None,
+            at(Duration::from_millis(300)),
+        );
+        record(&mut ingest, &mut world, now);
+
+        let result = serde_json::to_value(world.f14_display_status()).unwrap();
+        assert_eq!(result["tid"]["context"], "navigation_slot");
+        assert_eq!(result["tid"]["slot"], "WAY PT 2");
+        assert_eq!(result["tid"]["left"], "LN 31@35.9'");
+    }
 }

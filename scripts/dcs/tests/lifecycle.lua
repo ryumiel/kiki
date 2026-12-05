@@ -566,7 +566,8 @@ test('F-14 TID capture distinguishes readout, blank, redacted and unavailable', 
         for i, value in ipairs(values) do result = result .. separator .. '{AB-' .. i .. '}\n' .. value .. '\n' end
         return result .. '}\n'
     end
-    h.env.list_indication = function(index) eq(index, 4); return indication() end
+    local recorded
+    h.env.list_indication = function(index) eq(index, 4); return recorded or indication() end
     local peer = h:peer(coreHello:gsub('core%-nonce', '0123456789abcdef0123456789abcdef'))
     local function capture()
         peer.writes = {}; h:frame(); h:frame()
@@ -586,10 +587,56 @@ test('F-14 TID capture distinguishes readout, blank, redacted and unavailable', 
     tid = capture().f14_tid; eq(tid.input, "LN 04@32'3"); eq(tid.right, "LE 0@00.0'")
     values = {'', 'AL -0', '', '', ''}
     tid = capture().f14_tid; eq(tid.left, 'AL -0')
+    values = {'', 'GS 27', 'MD 135', '', ''}
+    tid = capture().f14_tid; eq(tid.left, 'GS 27'); eq(tid.right, 'MD 135')
+    values = {'', 'GS 303', 'MC 33', '', ''}
+    tid = capture().f14_tid; eq(tid.left, 'GS 303'); eq(tid.right, 'MC 33')
+    values = {'', 'GS 303', 'BR 33', '', ''}
+    tid = capture().f14_tid; assert(tid.track_br); eq(tid.left, nil)
     values = {'', 'AL +6000', 'BR 102', 'LT 25', ''}
     tid = capture().f14_tid; assert(tid.available and tid.track_br and tid.track_aspect); eq(tid.left, nil)
     values = {'', 'unexpected', '', '', ''}
     tid = capture().f14_tid; assert(tid.available); eq(tid.left, nil)
+    local root = os.getenv('KIKI_TID_REPLAY_ROOT')
+    if root then
+        local cases = {
+            {'741-slot-raw-1796391320/WPT2.raw', "LN 31@35.9'", "LE 34@30.4'"},
+            {'741-caucasus-093102/wpt1-alt.raw', 'AL -0', ''},
+            {'741-air-091216/wind-confirm-4.raw', 'GS 27', 'MD 135'},
+            {'741-air-091216/gs-confirm-4.raw', 'GS 303', 'MC 33'},
+        }
+        for _, case in ipairs(cases) do
+            local f = assert(io.open(root .. '/' .. case[1], 'rb'))
+            recorded = f:read('*a'); f:close()
+            tid = capture().f14_tid
+            assert(tid.available, case[1]); eq(tid.left, case[2], case[1]); eq(tid.right, case[3], case[1])
+        end
+        local function sample(path, wanted)
+            local journal = assert(io.open(path, 'rb'))
+            local found
+            while true do
+                local header = journal:read('*l')
+                if not header then break end
+                local timestamp, indicator, size = header:match('^(%S+) (%S+) %S+ (%d+)$')
+                assert(size, header)
+                local frame = journal:read(tonumber(size)); assert(journal:read(1) == '\n')
+                if timestamp == wanted and indicator == '4' then found = frame; break end
+            end
+            journal:close()
+            return assert(found, 'recorded TID sample missing at ' .. wanted)
+        end
+        recorded = sample(assert(os.getenv('KIKI_TID_OWN_JOURNAL')), '534.227')
+        tid = capture().f14_tid; eq(tid.left, "LN 41@29.0'"); eq(tid.right, "LE 40@28.0'")
+        recorded = sample(assert(os.getenv('KIKI_TID_TRACK_JOURNAL')), '1301.245')
+        tid = capture().f14_tid
+        assert(tid.available and tid.track_br and tid.track_aspect)
+        eq(tid.left, nil); eq(tid.right, nil); eq(tid.extra_right, nil)
+    end
+    recorded = nil
+    for _, variant in ipairs({'F-14B', 'F-14A-135-GR', 'F-14A-135-GR-Early', 'f-14b'}) do
+        h.env.LoGetSelfData = function() return {Name = variant} end
+        assert(capture().f14_tid, variant)
+    end
     h.env.list_indication = function() error('unavailable') end
     tid = capture().f14_tid; eq(tid.available, false)
     h.env.LoGetSelfData = function() return {Name = 'F-16C_50'} end

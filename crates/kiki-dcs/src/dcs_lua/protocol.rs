@@ -147,8 +147,17 @@ pub struct WeaponStationPayload {
     pub name: Option<String>,
 }
 
+// An omitted block carries no sample. A present block must be an observation.
+fn read_tid_block<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<kiki_core::f14_display::TidSample>, D::Error> {
+    kiki_core::f14_display::TidSample::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct TelemetryPayload {
+    #[serde(default, deserialize_with = "read_tid_block")]
+    pub f14_tid: Option<kiki_core::f14_display::TidSample>,
     #[serde(default)]
     pub indicated_airspeed_kt: Option<f64>,
     #[serde(default)]
@@ -229,6 +238,28 @@ impl IncomingMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registered_tid_observations_follow_the_producer_shape() {
+        use serde_json::json;
+        let decode = |v| serde_json::from_value::<TelemetryPayload>(v);
+        assert!(decode(json!({})).unwrap().f14_tid.is_none());
+        let sample = decode(json!({"f14_tid":{"available":true,"left":""}}))
+            .unwrap()
+            .f14_tid
+            .unwrap();
+        assert_eq!(sample.left.as_deref(), Some(""));
+        assert!(sample.right.is_none());
+        for block in [
+            json!(null),
+            json!({}),
+            json!({"available":false,"extra":0}),
+            json!({"available":true,"left":null}),
+            json!({"available":true,"left":"1".repeat(33)}),
+        ] {
+            assert!(decode(json!({"f14_tid":block})).is_err());
+        }
+    }
 
     #[test]
     fn serialize_device_action() {
