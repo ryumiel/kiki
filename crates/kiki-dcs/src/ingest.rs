@@ -10,7 +10,7 @@ pub struct IngestCoordinator {
     parser: DcsBiosParser,
     received_ranges: kiki_core::bios_receipts::BiosReceipts,
     updated_controls: Vec<String>,
-    f14_observed_controls: Vec<(u16, String)>,
+    f14_observed_controls: Vec<(u16, usize, String)>,
     controls: HashMap<String, ControlDef>,
     reconstruction: Option<crate::dcs_bios::reconstruction::GaugeReconstructor>,
     reconstruction_error: String,
@@ -25,6 +25,24 @@ impl IngestCoordinator {
         let names = [
             "RIO_CAP_CATRGORY",
             "RIO_TID_SRC_ROLLER",
+            "RIO_TID_MODE_NAV",
+            "RIO_TID_MODE_DEST",
+            "RIO_TID_READY_LIGHT_1",
+            "RIO_TID_STBY_LIGHT_1",
+            "PLT_STEER_MODE",
+            "PLT_HUD_MODE",
+            "PLT_TACAN_COMAND_PLT",
+            "PLT_TACAN_COMAND_NFO",
+            "PLT_TACAN_MODE",
+            "PLT_TACAN_DIAL_TENS",
+            "PLT_TACAN_DIAL_ONES",
+            "PLT_TACAN_CHANNEL",
+            "PLT_TACAN_GO",
+            "RIO_TACAN_MODE",
+            "RIO_TACAN_DIAL_TENS",
+            "RIO_TACAN_DIAL_ONES",
+            "RIO_TACAN_CHANNEL",
+            "RIO_TACAN_GO",
             "RIO_DDD_LIGHT_RWS_2",
             "RIO_DDD_LIGHT_TWS_AUTO_2",
             "RIO_DDD_LIGHT_TWS_MAN_2",
@@ -38,8 +56,11 @@ impl IngestCoordinator {
             .map(str::to_owned)
             .chain((1..=10).map(|index| format!("RIO_CAP_LIGHT_BTN{index}")))
             .filter_map(|name| match controls.get(&name)?.outputs.first()? {
-                OutputDef::Integer { address, .. } => Some((*address, name)),
-                _ => None,
+                OutputDef::Integer { address, .. } => Some((*address, 2, name)),
+                OutputDef::Str {
+                    address,
+                    max_length,
+                } => Some((*address, usize::from(*max_length), name)),
             })
             .collect();
         f14_observed_controls.sort_unstable();
@@ -140,9 +161,10 @@ impl IngestCoordinator {
             // The parser only emits nonempty records wholly inside the 16-bit image.
             let last_address = (usize::from(update.address) + update.data.len() - 1) as u16;
             self.received_ranges.record(update.address, last_address);
-            for (address, name) in &self.f14_observed_controls {
+            for (address, length, name) in &self.f14_observed_controls {
                 if *address >= update.address
-                    && usize::from(*address) + 2 <= usize::from(update.address) + update.data.len()
+                    && usize::from(*address) + length
+                        <= usize::from(update.address) + update.data.len()
                 {
                     self.updated_controls.push(name.clone());
                 }
@@ -167,6 +189,14 @@ impl IngestCoordinator {
         self.updated_controls
             .iter()
             .filter_map(|name| {
+                if matches!(
+                    self.controls.get(name)?.outputs.first()?,
+                    OutputDef::Str { .. }
+                ) {
+                    return self
+                        .observed_control_value(name)
+                        .map(|value| (name.clone(), value));
+                }
                 let OutputDef::Integer {
                     address,
                     mask,
@@ -349,6 +379,31 @@ mod tests {
         assert!(!ingest.extract_bios_map().contains_key("RIO_TID_SRC_ROLLER"));
         ingest.process_dcs_bios_packet(&packet(0x100, &[0, 0]));
         assert!(ingest.last_updated_f14_values().is_empty());
+    }
+
+    #[test]
+    fn navigation_receipts_include_string_steering_and_raw_ins_selectors() {
+        let controls = test_controls();
+        let OutputDef::Str { address: steer, .. } = controls["PLT_STEER_MODE"].outputs[0] else {
+            panic!("steering indication must be a string")
+        };
+        let OutputDef::Integer { address: ins, .. } = controls["RIO_TID_MODE_NAV"].outputs[0]
+        else {
+            panic!("INS selector must be an integer")
+        };
+        let mut ingest = IngestCoordinator::new(controls);
+        ingest.process_dcs_bios_packet(&packet(steer, b"2\0"));
+        assert_eq!(
+            ingest.last_updated_f14_values().get("PLT_STEER_MODE"),
+            Some(&ControlValue::Str("2".into()))
+        );
+        ingest.process_dcs_bios_packet(&packet(ins, &[0, 0]));
+        assert!(ingest
+            .last_updated_f14_values()
+            .contains_key("RIO_TID_MODE_NAV"));
+        assert!(!ingest
+            .last_updated_f14_values()
+            .contains_key("PLT_STEER_MODE"));
     }
 
     #[test]

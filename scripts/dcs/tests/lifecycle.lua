@@ -566,8 +566,11 @@ test('F-14 TID capture distinguishes readout, blank, redacted and unavailable', 
         for i, value in ipairs(values) do result = result .. separator .. '{AB-' .. i .. '}\n' .. value .. '\n' end
         return result .. '}\n'
     end
-    local recorded
-    h.env.list_indication = function(index) eq(index, 4); return recorded or indication() end
+    local recorded, displays
+    h.env.list_indication = function(index)
+        if index == 4 then return recorded or indication() end
+        return displays and displays[index] or ''
+    end
     local peer = h:peer(coreHello:gsub('core%-nonce', '0123456789abcdef0123456789abcdef'))
     local function capture()
         peer.writes = {}; h:frame(); h:frame()
@@ -597,6 +600,26 @@ test('F-14 TID capture distinguishes readout, blank, redacted and unavailable', 
     tid = capture().f14_tid; assert(tid.available and tid.track_br and tid.track_aspect); eq(tid.left, nil)
     values = {'', 'unexpected', '', '', ''}
     tid = capture().f14_tid; assert(tid.available); eq(tid.left, nil)
+    local function node(name, value, children)
+        local out = string.rep('-', 41) .. '\n' .. name .. '\n' .. (value or '') .. '\n'
+        if children then out = out .. 'children are {\n' .. table.concat(children) .. '}\n' end
+        return out
+    end
+    local function anonymous(value, children) return node('{AB-CD}', value, children) end
+    local nav = anonymous('', {
+        anonymous(''), anonymous(''), anonymous('132'), anonymous('027'), anonymous(''), anonymous(''),
+        node('tas_string', '0297'), anonymous('0302'),
+    })
+    local dest = anonymous('', {anonymous('', {anonymous('')}), anonymous(''), anonymous(''), anonymous('022. ')})
+    displays = {[6] = node('HSD_base', '') .. dest .. nav, [7] = node('HSD_base', '') .. dest .. nav}
+    recorded = node('tactical_symbols', '', {anonymous('IN')})
+    local synthetic = capture().f14_nav_displays
+    eq(synthetic.tid.mode, 'IN'); eq(synthetic.tid.alignment_visible, false)
+    eq(synthetic.hsd.distance, '022. '); eq(synthetic.ecmd.wind_direction, '132')
+    eq(synthetic.hsd.tas, '0297'); eq(synthetic.ecmd.gs, '0302')
+    displays[6] = 'invalid indicator'; synthetic = capture().f14_nav_displays
+    eq(synthetic.hsd.available, false); assert(synthetic.ecmd.available)
+    recorded, displays = nil, nil
     local root = os.getenv('KIKI_TID_REPLAY_ROOT')
     if root then
         local cases = {
@@ -626,19 +649,50 @@ test('F-14 TID capture distinguishes readout, blank, redacted and unavailable', 
             return assert(found, 'recorded TID sample missing at ' .. wanted)
         end
         recorded = sample(assert(os.getenv('KIKI_TID_OWN_JOURNAL')), '534.227')
-        tid = capture().f14_tid; eq(tid.left, "LN 41@29.0'"); eq(tid.right, "LE 40@28.0'")
+        local observed = capture()
+        tid = observed.f14_tid; eq(tid.left, "LN 41@29.0'"); eq(tid.right, "LE 40@28.0'")
+        assert(observed.f14_nav_displays.tid.available)
+        eq(observed.f14_nav_displays.tid.mode, 'MV')
+        eq(observed.f14_nav_displays.tid.alignment_visible, false)
         recorded = sample(assert(os.getenv('KIKI_TID_TRACK_JOURNAL')), '1301.245')
         tid = capture().f14_tid
         assert(tid.available and tid.track_br and tid.track_aspect)
         eq(tid.left, nil); eq(tid.right, nil); eq(tid.extra_right, nil)
+        local function raw(path)
+            local file = assert(io.open(root .. '/' .. path, 'rb'))
+            local value = file:read('*a'); file:close(); return value
+        end
+        displays = { [6] = raw('741-air-091216/before-6.raw'), [7] = raw('741-air-091216/before-7.raw') }
+        observed = capture().f14_nav_displays
+        assert(observed.hsd.available and observed.ecmd.available)
+        eq(observed.hsd.wind_direction, '132'); eq(observed.hsd.wind_speed, '027')
+        eq(observed.hsd.tas, '0297'); eq(observed.hsd.gs, '0302')
+        eq(observed.ecmd.wind_direction, '135'); eq(observed.ecmd.gs, '0302')
+        displays = { [6] = raw('741-marianas-modes-1796425675/wp1-6.raw'), [7] = raw('741-marianas-modes-1796425675/wp1-7.raw') }
+        observed = capture().f14_nav_displays
+        eq(observed.hsd.distance, '022. '); eq(observed.ecmd.distance, '022. ')
+        displays = { [6] = raw('741-marianas-modes-1796425675/wp3-6.raw'), [7] = raw('741-marianas-modes-1796425675/wp3-7.raw') }
+        observed = capture().f14_nav_displays
+        eq(observed.hsd.distance, '026. '); eq(observed.ecmd.distance, '026. ')
+        displays = { [6] = raw('741-marianas-modes-1796425675/tacan-6.raw'), [7] = raw('741-marianas-modes-1796425675/tacan-7.raw') }
+        observed = capture().f14_nav_displays
+        eq(observed.hsd.distance, '000.1'); eq(observed.ecmd.distance, '000.1')
+        eq(observed.hsd.tas, nil); eq(observed.ecmd.gs, nil)
     end
     recorded = nil
     for _, variant in ipairs({'F-14B', 'F-14A-135-GR', 'F-14A-135-GR-Early', 'f-14b'}) do
         h.env.LoGetSelfData = function() return {Name = variant} end
         assert(capture().f14_tid, variant)
     end
-    h.env.list_indication = function() error('unavailable') end
-    tid = capture().f14_tid; eq(tid.available, false)
+    local calls = 0
+    h.env.list_indication = function(index)
+        if index == 4 then calls = calls + 1 end
+        error('unavailable')
+    end
+    local failed = capture(); tid = failed.f14_tid; eq(tid.available, false)
+    eq(failed.f14_nav_displays.tid.available, false)
+    eq(failed.f14_nav_displays.hsd.available, false); eq(failed.f14_nav_displays.ecmd.available, false)
+    eq(calls, 2, 'one TID read per state frame')
     h.env.LoGetSelfData = function() return {Name = 'F-16C_50'} end
     eq(capture().f14_tid, nil)
     h.env.LuaExportStop(); h:closed()
@@ -1536,6 +1590,22 @@ test('panel publishes only the player F-14 group mission plan with explicit unce
         for i = 1, 3 do eq(observed['WAY PT ' .. i].provenance.index, i + 1) end
     end
     group.route.points[3], group.route.points[4] = nil, nil
+    local requireWithoutStations = h.env.require
+    h.env.require = function(name)
+        if name == 'terrain' then return {getBeacons = function() return {
+            {type = 4, callsign = 'UAM', channel = 54, positionGeo = {latitude = 13.591233, longitude = 144.946600},
+                position = {11615.371094, 179.119533, 16240.750977}},
+            {type = 5, callsign = 'ABC', channel = 54, modeChannel = 'Y', positionGeo = {latitude = 1, longitude = 2}},
+            {type = 8, callsign = 'SN', channel = 1},
+        } end} end
+        return requireWithoutStations(name)
+    end
+    local stations = assert(plan().fixed_beacons)
+    eq(#stations, 2)
+    local byBand = {}; for _, v in ipairs(stations) do byBand[v.band] = v end
+    eq(byBand.X.identifier, 'UAM'); eq(byBand.X.antenna_elevation_m, 179.119533)
+    eq(byBand.Y.identifier, 'ABC'); eq(byBand.Y.antenna_elevation_m, nil)
+    h.env.require = requireWithoutStations
     group.route.points[1].type = 'Turning Point'
     payload = plan(); assert(payload.available); eq(#payload.slots, 5); eq(#payload.unknown_slots, 4)
     group.route.points[1].type = 'TakeOffParking'

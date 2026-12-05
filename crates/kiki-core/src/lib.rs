@@ -16,6 +16,7 @@ pub mod conversation_prompts;
 pub mod dotenv;
 pub mod error;
 pub mod f14_display;
+pub mod f14_nav_display;
 pub mod f14_navigation;
 pub mod frequency;
 pub mod frontend_preferences;

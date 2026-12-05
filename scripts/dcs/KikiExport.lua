@@ -676,8 +676,7 @@ end
 
 -- Only the five main readout strings are considered here. The surrounding TID
 -- tree can include tactical information and is never sent as raw text.
-local function captureF14Tid()
-    local ok, raw = pcall(list_indication, 4)
+local function captureF14Tid(ok, raw)
     if not ok or type(raw) ~= 'string' or #raw > 131072 then return {available = false} end
     raw = raw:gsub('\r\n', '\n')
     local divider = string.rep('-', 41)
@@ -716,6 +715,120 @@ local function captureF14Tid()
         result.input, result.left, result.right = input, left, right
         result.extra_left, result.extra_right = extraLeft, extraRight
     end
+    return result
+end
+
+-- Parse only the bounded indicator tree structure; unnamed display nodes are
+-- identified by their parent and ordered siblings, never their session GUID.
+local function indicatorTree(raw)
+    if type(raw) ~= 'string' or #raw > 131072 then return nil end
+    raw = raw:gsub('\r\n', '\n')
+    local lines = {}
+    for line in (raw .. '\n'):gmatch('(.-)\n') do lines[#lines + 1] = line end
+    local root, stack, last, count = {}, {}, nil, 0
+    local current, i = root, 1
+    local divider = string.rep('-', 41)
+    while i <= #lines do
+        local line = lines[i]
+        if line == divider then
+            if not lines[i + 1] or not lines[i + 2] then return nil end
+            count = count + 1
+            if count > 2048 then return nil end
+            last = {name = lines[i + 1], value = lines[i + 2]}
+            current[#current + 1] = last
+            i = i + 3
+        elseif line == 'children are {' then
+            if not last or last.children or #stack >= 24 then return nil end
+            last.children = {}
+            stack[#stack + 1] = current
+            current, last = last.children, nil
+            i = i + 1
+        elseif line == '}' then
+            if #stack == 0 then return nil end
+            current = stack[#stack]
+            stack[#stack], last = nil, nil
+            i = i + 1
+        elseif line == '' then i = i + 1
+        else return nil end
+    end
+    if #stack ~= 0 or #root == 0 then return nil end
+    return root
+end
+
+local function sampleIndicator(index)
+    local ok, raw = pcall(list_indication, index)
+    local tree = ok and indicatorTree(raw) or nil
+    return tree, readSeconds(LoGetModelTime)
+end
+
+local function captureF14NavigationDisplays(tidOk, tidRaw, tidTime)
+    local result = {}
+    local tree = tidOk and indicatorTree(tidRaw) or nil
+    local tid = {available = tree ~= nil, sample_elapsed_s = tidTime}
+    result.tid = tid
+    if tree then
+        local tactical, align = nil, false
+        local function visit(nodes)
+            for _, node in ipairs(nodes) do
+                if node.name == 'tactical_symbols' then tactical = node.children end
+                if node.name == 'align_symbols' then align = true end
+                if node.children then visit(node.children) end
+            end
+        end
+        visit(tree)
+        if tactical or align then tid.alignment_visible = align end
+        if tactical then
+            for _, node in ipairs(tactical) do
+                if node.name:match('^%b{}$') and (node.value == 'IN' or node.value == 'AH'
+                    or node.value == 'IM' or node.value == 'MV') then
+                    if tid.mode then tid.mode = nil; break end
+                    tid.mode = node.value
+                end
+            end
+        end
+    end
+    local function display(index)
+        local nodes, sampled = sampleIndicator(index)
+        local out = {available = nodes ~= nil and nodes[1].name == 'HSD_base', sample_elapsed_s = sampled}
+        if not out.available then return out end
+        local nav, navCount, distance, distanceCount = nil, 0, nil, 0
+        local function guid(node) return node and node.name:match('^%b{}$') end
+        local function visit(items)
+            for _, node in ipairs(items) do
+                local c = node.children
+                if c then
+                    if #c == 8 and c[7].name == 'tas_string' then
+                        nav, navCount = c, navCount + 1
+                    end
+                    if #c == 4 and guid(c[1]) and c[1].children and #c[1].children == 1
+                        and guid(c[2]) and guid(c[3]) and guid(c[4])
+                        and c[2].value == '' and c[3].value == ''
+                        and c[4].value:match('^%d%d%d%. $') then
+                        distance, distanceCount = c[4].value, distanceCount + 1
+                    elseif #c == 7 and guid(c[2]) and c[2].children and #c[2].children == 1
+                        and guid(c[3]) and c[3].children and #c[3].children == 1
+                        and guid(c[6]) and c[6].value:match('^%d%d%d%.%d$')
+                        and guid(c[7]) and c[7].value:match('^%d%d%d$') then
+                        distance, distanceCount = c[6].value, distanceCount + 1
+                    end
+                    visit(c)
+                end
+            end
+        end
+        visit(nodes)
+        if distanceCount == 1 then out.distance = distance end
+        if navCount == 1 then
+            local allGuid = true
+            for _, j in ipairs({1, 2, 3, 4, 5, 6, 8}) do allGuid = allGuid and guid(nav[j]) end
+            if allGuid and nav[3].value:match('^%d%d%d$') and nav[4].value:match('^%d%d%d$')
+                and nav[7].value:match('^%d%d%d%d$') and nav[8].value:match('^%d%d%d%d$') then
+                out.wind_direction, out.wind_speed = nav[3].value, nav[4].value
+                out.tas, out.gs = nav[7].value, nav[8].value
+            end
+        end
+        return out
+    end
+    result.hsd, result.ecmd = display(6), display(7)
     return result
 end
 
@@ -895,7 +1008,10 @@ function kiki.sendTelemetry()
     if registration then
         local aircraft = type(payload.aircraft_type) == 'string' and payload.aircraft_type:lower()
         if aircraft == 'f-14b' or aircraft == 'f-14a-135-gr' or aircraft == 'f-14a-135-gr-early' then
-            payload.f14_tid = captureF14Tid()
+            local okTid, tidRaw = pcall(list_indication, 4)
+            local tidTime = readSeconds(LoGetModelTime)
+            payload.f14_tid = captureF14Tid(okTid, tidRaw)
+            payload.f14_nav_displays = captureF14NavigationDisplays(okTid, tidRaw, tidTime)
         end
         if session.registrations[registration.registration_id] ~= registration then return false, 'Capture revoked' end
         local ok, err = kiki.send({protocol = 1, producer_id = registration.producer_id,

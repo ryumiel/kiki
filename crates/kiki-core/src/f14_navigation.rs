@@ -11,6 +11,20 @@ pub struct F14MissionPlan {
     pub available: bool,
     pub slots: Vec<F14PlanSlot>,
     pub unknown_slots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed_beacons: Vec<F14FixedBeacon>,
+}
+
+/// Fixed stations from the current terrain's TACAN/VORTAC catalog.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct F14FixedBeacon {
+    pub channel: u16,
+    pub band: String,
+    pub identifier: String,
+    pub latitude_deg: f64,
+    pub longitude_deg: f64,
+    pub antenna_elevation_m: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,12 +70,36 @@ impl F14MissionPlan {
                 *index = (number as u64).into();
             }
         }
+        if let Some(beacons) = value.get_mut("fixed_beacons") {
+            for station in beacons.as_array_mut()? {
+                let channel = station.get_mut("channel")?;
+                let n = channel.as_f64()?;
+                if !(1.0..=126.0).contains(&n) || n.fract() != 0.0 {
+                    return None;
+                }
+                *channel = (n as u64).into();
+            }
+        }
         let plan: Self = serde_json::from_value(value).ok()?;
         plan.valid().then_some(plan)
     }
 
     pub fn valid(&self) -> bool {
         if self.source != "f14_mission_plan"
+            || self.fixed_beacons.len() > 128
+            || !self.fixed_beacons.iter().all(|station| {
+                (1..=126).contains(&station.channel)
+                    && matches!(station.band.as_str(), "X" | "Y")
+                    && (1..=12).contains(&station.identifier.len())
+                    && station
+                        .identifier
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric())
+                    && (-90.0..=90.0).contains(&station.latitude_deg)
+                    && (-180.0..=180.0).contains(&station.longitude_deg)
+                    && station.antenna_elevation_m.is_none_or(f64::is_finite)
+            })
+            || (!self.available && !self.fixed_beacons.is_empty())
             || self.slots.len() > 9
             || self.unknown_slots.len() > 9
             || (!self.available && (!self.slots.is_empty() || !self.unknown_slots.is_empty()))

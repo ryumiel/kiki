@@ -148,6 +148,18 @@ pub struct WeaponStationPayload {
 }
 
 // An omitted block carries no sample. A present block must be an observation.
+fn read_nav_displays<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<kiki_core::f14_nav_display::F14NavDisplays>, D::Error> {
+    let sample = kiki_core::f14_nav_display::F14NavDisplays::deserialize(deserializer)?;
+    if !sample.validate() {
+        return Err(serde::de::Error::custom(
+            "invalid F-14 navigation display observation",
+        ));
+    }
+    Ok(Some(sample))
+}
+
 fn read_tid_block<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<kiki_core::f14_display::TidSample>, D::Error> {
@@ -156,6 +168,8 @@ fn read_tid_block<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct TelemetryPayload {
+    #[serde(default, deserialize_with = "read_nav_displays")]
+    pub f14_nav_displays: Option<kiki_core::f14_nav_display::F14NavDisplays>,
     #[serde(default, deserialize_with = "read_tid_block")]
     pub f14_tid: Option<kiki_core::f14_display::TidSample>,
     #[serde(default)]
@@ -259,6 +273,26 @@ mod tests {
         ] {
             assert!(decode(json!({"f14_tid":block})).is_err());
         }
+    }
+
+    #[test]
+    fn navigation_display_samples_require_valid_shapes_and_values() {
+        use serde_json::json;
+        let decode = |v| serde_json::from_value::<TelemetryPayload>(json!({"f14_nav_displays": v}));
+        let valid = json!({"tid":{"available":true,"mode":"IN","alignment_visible":false,"sample_elapsed_s":100.0},
+            "hsd":{"available":true,"distance":"022. ","tas":"0297","gs":"0302"},
+            "ecmd":{"available":false}});
+        assert!(decode(valid.clone()).is_ok());
+        let mut invalid = valid.clone();
+        invalid["hsd"]["distance"] = json!("999999999");
+        assert!(decode(invalid).is_err());
+        let mut invalid = valid.clone();
+        invalid["tid"]["mode"] = json!("TRACK");
+        assert!(decode(invalid).is_err());
+        let mut invalid = valid;
+        invalid["ecmd"]["gs"] = json!("0302");
+        assert!(decode(invalid).is_err());
+        assert!(decode(json!(null)).is_err());
     }
 
     #[test]
