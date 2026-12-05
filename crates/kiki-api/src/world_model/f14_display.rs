@@ -1,0 +1,634 @@
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
+
+use kiki_core::context_v2::ControlValue;
+use kiki_core::f14_display::{
+    classify_tid, classify_wcs, Availability, TidClassification, TidContext, Timed, WcsIndication,
+};
+use kiki_core::mission_context::Binding;
+use serde::Serialize;
+
+use super::observations::ObservationTime;
+use super::{WorldModel, SOURCE_DCS_BIOS, SOURCE_DCS_LUA};
+
+const MAX_FIELD_AGE: Duration = Duration::from_secs(15);
+const MAX_STREAM_GAP: Duration = Duration::from_secs(2);
+const STABLE_FOR: Duration = Duration::from_millis(500);
+const SETTLE_AFTER: Duration = Duration::from_millis(100);
+const MAX_PENDING: usize = 64;
+const WCS_LAMPS: [&str; 7] = [
+    "RIO_DDD_LIGHT_RWS_2",
+    "RIO_DDD_LIGHT_TWS_AUTO_2",
+    "RIO_DDD_LIGHT_TWS_MAN_2",
+    "RIO_DDD_LIGHT_PSEARCH_2",
+    "RIO_DDD_LIGHT_PDSEARCH_2",
+    "RIO_DDD_LIGHT_PSTT_2",
+    "RIO_DDD_LIGHT_PDSTT_2",
+];
+
+#[derive(Debug, Clone)]
+struct BiosField {
+    value: u16,
+    at: ObservationTime,
+    changed: Instant,
+}
+
+#[derive(Debug, Clone)]
+struct TidObservation {
+    classification: TidClassification,
+    at: ObservationTime,
+    capture_sequence: u64,
+    capture_stream: String,
+    registration: String,
+    game_time: Option<kiki_core::world_model_types::GameTime>,
+    bios_observed_at_ms: Option<u64>,
+    sample: kiki_core::f14_display::TidSample,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct F14DisplayState {
+    binding: Option<Binding>,
+    last_bios_receipt: Option<Instant>,
+    bios: HashMap<String, BiosField>,
+    tid: Option<TidObservation>,
+    pending: VecDeque<TidObservation>,
+    settled: VecDeque<TidObservation>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DisplayStatus {
+    pub wcs: WcsIndication,
+    pub tid: TidStatus,
+}
+
+/// A settled per-capture observation for Core consumers. The bounded history
+/// is scoped to the current player binding and must be consumed by capture ID.
+#[derive(Debug, Clone, Serialize)]
+pub struct SettledTidObservation {
+    pub classification: TidClassification,
+    pub available: bool,
+    pub capture_stream: String,
+    pub registration: String,
+    pub capture_sequence: u64,
+    pub observed_at_ms: u64,
+    pub game_time: Option<kiki_core::world_model_types::GameTime>,
+    pub bios_observed_at_ms: Option<u64>,
+    pub sample: Option<kiki_core::f14_display::TidSample>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TidStatus {
+    pub source: &'static str,
+    pub bios_source: &'static str,
+    pub availability: Availability,
+    pub context: TidContext,
+    pub slot: Option<&'static str>,
+    pub category: Option<u16>,
+    pub function: Option<&'static str>,
+    pub observed_at_ms: Option<u64>,
+    pub capture_sequence: Option<u64>,
+    pub capture_stream: Option<String>,
+    pub game_time: Option<kiki_core::world_model_types::GameTime>,
+    pub bios_observed_at_ms: Option<u64>,
+    pub input: Option<String>,
+    pub left: Option<String>,
+    pub right: Option<String>,
+    pub extra_left: Option<String>,
+    pub extra_right: Option<String>,
+}
+
+fn number(value: &ControlValue) -> Option<u16> {
+    match value {
+        ControlValue::Bool(value) => Some(u16::from(*value)),
+        ControlValue::Integer(value) => Some(*value),
+        ControlValue::Float(value)
+            if *value >= 0.0 && *value <= u16::MAX as f32 && value.fract() == 0.0 =>
+        {
+            Some(*value as u16)
+        }
+        _ => None,
+    }
+}
+
+impl WorldModel {
+    pub fn f14_tid_settled_observations(&self) -> Vec<SettledTidObservation> {
+        if !self.context.player_available()
+            || self.f14_display.binding.as_ref() != Some(&self.context.lifecycle.binding())
+        {
+            return Vec::new();
+        }
+        self.f14_display
+            .settled
+            .iter()
+            .map(|entry| SettledTidObservation {
+                classification: entry.classification.clone(),
+                available: entry.sample.available,
+                capture_stream: entry.capture_stream.clone(),
+                registration: entry.registration.clone(),
+                capture_sequence: entry.capture_sequence,
+                observed_at_ms: entry.at.unix_ms(),
+                game_time: entry.game_time,
+                bios_observed_at_ms: entry.bios_observed_at_ms,
+                sample: matches!(
+                    entry.classification.context,
+                    TidContext::OwnAircraft | TidContext::NavigationSlot
+                )
+                .then(|| entry.sample.clone()),
+            })
+            .collect()
+    }
+
+    pub(super) fn withdraw_f14_bios(&mut self) {
+        self.f14_display.bios.clear();
+        self.f14_display.last_bios_receipt = None;
+        self.f14_display.pending.clear();
+    }
+
+    fn settle_f14_tid(&mut self, watermark: Instant) {
+        while self.f14_display.pending.front().is_some_and(|observation| {
+            watermark
+                .checked_duration_since(observation.at.instant)
+                .is_some_and(|age| age >= SETTLE_AFTER)
+        }) {
+            let mut observation = self.f14_display.pending.pop_front().unwrap();
+            if self.observations.registration(SOURCE_DCS_LUA)
+                != Some(observation.registration.as_str())
+            {
+                continue;
+            }
+            let controls = std::iter::once("RIO_CAP_CATRGORY".to_string())
+                .chain(std::iter::once("RIO_TID_SRC_ROLLER".to_string()))
+                .chain((1..=10).map(|index| format!("RIO_CAP_LIGHT_BTN{index}")));
+            if observation.classification.context != TidContext::SelectedTrack
+                && !controls.into_iter().all(|name| {
+                    self.f14_display.bios.get(&name).is_some_and(|field| {
+                        field.changed <= observation.at.instant
+                            && watermark.saturating_duration_since(field.at.instant)
+                                <= MAX_FIELD_AGE
+                    })
+                })
+            {
+                observation.classification.context = TidContext::Unknown;
+                observation.classification.slot = None;
+            }
+            if self.f14_display.settled.len() == MAX_PENDING {
+                self.f14_display.settled.pop_front();
+            }
+            self.f14_display.settled.push_back(observation.clone());
+            self.f14_display.tid = Some(observation);
+        }
+    }
+
+    /// Record only controls whose complete BIOS output arrived in this packet.
+    pub fn observe_f14_bios(
+        &mut self,
+        values: &HashMap<String, ControlValue>,
+        updated_controls: &[String],
+        at: ObservationTime,
+    ) {
+        let binding = self.context.lifecycle.binding();
+        if !self.context.player_available() {
+            return;
+        }
+        if self.f14_display.binding.as_ref() != Some(&binding) {
+            self.f14_display = F14DisplayState {
+                binding: Some(binding),
+                ..Default::default()
+            };
+        }
+        if self
+            .f14_display
+            .last_bios_receipt
+            .is_some_and(|last| at.instant.saturating_duration_since(last) > MAX_STREAM_GAP)
+        {
+            self.f14_display.bios.clear();
+        }
+        self.f14_display.last_bios_receipt = Some(at.instant);
+        for name in updated_controls {
+            if let Some(value) = values.get(name).and_then(number) {
+                let changed = self
+                    .f14_display
+                    .bios
+                    .get(name)
+                    .filter(|field| field.value == value)
+                    .map_or(at.instant, |field| field.changed);
+                self.f14_display
+                    .bios
+                    .insert(name.clone(), BiosField { value, at, changed });
+            } else {
+                self.f14_display.bios.remove(name);
+            }
+        }
+        self.settle_f14_tid(at.instant);
+    }
+
+    pub fn observe_f14_tid(
+        &mut self,
+        sample: &kiki_core::f14_display::TidSample,
+        capture_sequence: u64,
+        capture_stream: &str,
+        registration: Option<&str>,
+        game_time: Option<kiki_core::world_model_types::GameTime>,
+        at: ObservationTime,
+    ) {
+        if !self.context.player_available()
+            || registration.is_none()
+            || self.observations.registration(SOURCE_DCS_LUA) != registration
+        {
+            return;
+        }
+        self.f14_display
+            .pending
+            .retain(|observation| Some(observation.registration.as_str()) == registration);
+        let binding = self.context.lifecycle.binding();
+        if self.f14_display.binding.as_ref() != Some(&binding) {
+            self.f14_display = F14DisplayState {
+                binding: Some(binding),
+                ..Default::default()
+            };
+        }
+        let field = |name: &str| {
+            self.f14_display.bios.get(name).filter(|field| {
+                at.instant
+                    .checked_duration_since(field.at.instant)
+                    .is_some_and(|age| age <= MAX_FIELD_AGE)
+                    && at
+                        .instant
+                        .checked_duration_since(field.changed)
+                        .is_some_and(|age| age >= STABLE_FOR)
+            })
+        };
+        let category = field("RIO_CAP_CATRGORY");
+        let roller = field("RIO_TID_SRC_ROLLER");
+        let mut buttons = [false; 10];
+        let mut complete = category.is_some() && roller.is_some();
+        for (index, button) in buttons.iter_mut().enumerate() {
+            let name = format!("RIO_CAP_LIGHT_BTN{}", index + 1);
+            match field(&name) {
+                Some(value) if value.value <= 1 => *button = value.value == 1,
+                _ => complete = false,
+            }
+        }
+        let classification = classify_tid(
+            sample,
+            category.map(|v| v.value),
+            roller.map(|v| v.value),
+            &buttons,
+            complete,
+            at.unix_ms(),
+        );
+        let bios_observed_at_ms = if complete {
+            std::iter::once("RIO_CAP_CATRGORY".to_string())
+                .chain(std::iter::once("RIO_TID_SRC_ROLLER".to_string()))
+                .chain((1..=10).map(|index| format!("RIO_CAP_LIGHT_BTN{index}")))
+                .filter_map(|name| field(&name).map(|value| value.at.unix_ms()))
+                .min()
+        } else {
+            None
+        };
+        let observation = TidObservation {
+            classification,
+            at,
+            capture_sequence,
+            capture_stream: capture_stream.to_owned(),
+            registration: registration.unwrap().to_owned(),
+            game_time,
+            bios_observed_at_ms,
+            sample: sample.clone(),
+        };
+        if !sample.available {
+            self.f14_display.pending.clear();
+            if self.f14_display.settled.len() == MAX_PENDING {
+                self.f14_display.settled.pop_front();
+            }
+            self.f14_display.settled.push_back(observation.clone());
+            self.f14_display.tid = Some(observation);
+            return;
+        }
+        if observation.classification.context == TidContext::SelectedTrack {
+            self.f14_display.tid = Some(observation);
+            return;
+        }
+        if self.f14_display.pending.len() == MAX_PENDING {
+            self.f14_display.pending.pop_front();
+        }
+        self.f14_display.pending.push_back(observation);
+        if let Some(watermark) = self.f14_display.last_bios_receipt {
+            self.settle_f14_tid(watermark);
+        }
+    }
+
+    pub fn f14_display_status(&self) -> DisplayStatus {
+        let now = ObservationTime::now();
+        let current = self.context.player_available()
+            && self.f14_display.binding.as_ref() == Some(&self.context.lifecycle.binding());
+        let bios_live = current
+            && self
+                .sources
+                .get(SOURCE_DCS_BIOS)
+                .is_some_and(|source| source.connected && !source.realtime_stale());
+        let lamps = WCS_LAMPS.map(|name| {
+            self.f14_display
+                .bios
+                .get(name)
+                .filter(|field| {
+                    bios_live
+                        && now.instant.saturating_duration_since(field.at.instant) <= MAX_FIELD_AGE
+                        && field.value <= 1
+                })
+                .map(|field| Timed {
+                    value: field.value == 1,
+                    observed_at_ms: field.at.unix_ms(),
+                })
+        });
+        let wcs = classify_wcs(&lamps, now.unix_ms(), MAX_FIELD_AGE.as_millis() as u64);
+        let pending = self.f14_display.pending.back().filter(|pending| {
+            if self.observations.registration(SOURCE_DCS_LUA) != Some(pending.registration.as_str())
+            {
+                return false;
+            }
+            self.f14_display
+                .tid
+                .as_ref()
+                .is_none_or(|settled| pending.sample != settled.sample)
+        });
+        let sample = pending.or(self.f14_display.tid.as_ref()).filter(|tid| {
+            current
+                && self.observations.registration(SOURCE_DCS_LUA) == Some(tid.registration.as_str())
+                && now.instant.saturating_duration_since(tid.at.instant) <= MAX_STREAM_GAP
+                && self
+                    .sources
+                    .get(SOURCE_DCS_LUA)
+                    .is_some_and(|source| source.connected && !source.realtime_stale())
+        });
+        let tid = match sample {
+            Some(tid) if tid.sample.available => {
+                let controls = std::iter::once("RIO_CAP_CATRGORY".to_string())
+                    .chain(std::iter::once("RIO_TID_SRC_ROLLER".to_string()))
+                    .chain((1..=10).map(|index| format!("RIO_CAP_LIGHT_BTN{index}")));
+                let usable = pending.is_none()
+                    && ((bios_live
+                        && controls.into_iter().all(|name| {
+                            self.f14_display.bios.get(&name).is_some_and(|field| {
+                                field.changed <= tid.at.instant
+                                    && now.instant.saturating_duration_since(field.at.instant)
+                                        <= MAX_FIELD_AGE
+                            })
+                        }))
+                        || tid.classification.context == TidContext::SelectedTrack);
+                let expose_fields = usable
+                    && matches!(
+                        tid.classification.context,
+                        TidContext::OwnAircraft | TidContext::NavigationSlot
+                    );
+                TidStatus {
+                    source: "kiki_export",
+                    bios_source: "dcs_bios",
+                    availability: Availability::Available,
+                    context: if usable {
+                        tid.classification.context
+                    } else {
+                        TidContext::Unknown
+                    },
+                    slot: if usable {
+                        tid.classification.slot
+                    } else {
+                        None
+                    },
+                    category: if usable {
+                        tid.classification.category
+                    } else {
+                        None
+                    },
+                    function: if usable {
+                        tid.classification.function
+                    } else {
+                        None
+                    },
+                    observed_at_ms: Some(tid.at.unix_ms()),
+                    capture_sequence: Some(tid.capture_sequence),
+                    capture_stream: Some(tid.capture_stream.clone()),
+                    game_time: tid.game_time,
+                    bios_observed_at_ms: tid.bios_observed_at_ms,
+                    input: expose_fields.then(|| tid.sample.input.clone()).flatten(),
+                    left: expose_fields.then(|| tid.sample.left.clone()).flatten(),
+                    right: expose_fields.then(|| tid.sample.right.clone()).flatten(),
+                    extra_left: expose_fields
+                        .then(|| tid.sample.extra_left.clone())
+                        .flatten(),
+                    extra_right: expose_fields
+                        .then(|| tid.sample.extra_right.clone())
+                        .flatten(),
+                }
+            }
+            _ => TidStatus {
+                source: "kiki_export",
+                bios_source: "dcs_bios",
+                availability: Availability::Unavailable,
+                context: TidContext::Unknown,
+                slot: None,
+                category: None,
+                function: None,
+                observed_at_ms: sample.map(|s| s.at.unix_ms()),
+                capture_sequence: sample.map(|s| s.capture_sequence),
+                capture_stream: sample.map(|s| s.capture_stream.clone()),
+                game_time: sample.and_then(|s| s.game_time),
+                bios_observed_at_ms: sample.and_then(|s| s.bios_observed_at_ms),
+                input: None,
+                left: None,
+                right: None,
+                extra_left: None,
+                extra_right: None,
+            },
+        };
+        DisplayStatus { wcs, tid }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiki_core::f14_display::{TidSample, WcsMode};
+
+    #[test]
+    fn receiver_restart_invalidates_old_lamps_and_unrelated_records_do_not_restore_them() {
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        world.observations.ready(
+            SOURCE_DCS_LUA,
+            "export",
+            world.context.lifecycle.mission_id.as_deref(),
+            ObservationTime::now(),
+        );
+        let now = ObservationTime::now();
+        world.bios_receiver_ready("first", now);
+        let lamps = WCS_LAMPS
+            .iter()
+            .map(|name| (name.to_string(), ControlValue::Bool(*name == WCS_LAMPS[0])))
+            .collect::<HashMap<_, _>>();
+        let names = lamps.keys().cloned().collect::<Vec<_>>();
+        world.observe_f14_bios(&lamps, &names, now);
+        world.sources.get_mut(SOURCE_DCS_BIOS).unwrap().last_seen_at = Some(now.instant);
+        assert_eq!(world.f14_display_status().wcs.mode, Some(WcsMode::Rws));
+        world.bios_receiver_stopped("different", now);
+        assert_eq!(world.f14_display_status().wcs.mode, Some(WcsMode::Rws));
+        world.bios_receiver_stopped("first", now);
+        world.bios_receiver_ready("second", now);
+        world.sources.get_mut(SOURCE_DCS_BIOS).unwrap().last_seen_at = Some(now.instant);
+        world.observe_f14_bios(&HashMap::new(), &[], now);
+        assert_eq!(
+            world.f14_display_status().wcs.availability,
+            Availability::Unavailable
+        );
+    }
+
+    #[test]
+    fn observations_keep_blank_and_failed_samples_distinct_and_fence_old_bindings() {
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        world.observations.ready(
+            SOURCE_DCS_LUA,
+            "export",
+            world.context.lifecycle.mission_id.as_deref(),
+            ObservationTime::now(),
+        );
+        let start = ObservationTime {
+            wall: std::time::SystemTime::now() - Duration::from_secs(1),
+            instant: Instant::now() - Duration::from_secs(1),
+        };
+        let later = ObservationTime {
+            wall: start.wall + Duration::from_millis(600),
+            instant: start.instant + Duration::from_millis(600),
+        };
+        for source in [SOURCE_DCS_BIOS, SOURCE_DCS_LUA] {
+            let status = world.sources.get_mut(source).unwrap();
+            status.connected = true;
+            status.last_seen_at = Some(later.instant);
+        }
+        let mut values = HashMap::new();
+        values.insert("RIO_CAP_CATRGORY".into(), ControlValue::Integer(3));
+        values.insert("RIO_TID_SRC_ROLLER".into(), ControlValue::Integer(16383));
+        for i in 1..=10 {
+            values.insert(format!("RIO_CAP_LIGHT_BTN{i}"), ControlValue::Bool(i == 2));
+        }
+        for name in WCS_LAMPS {
+            values.insert(name.into(), ControlValue::Bool(name == WCS_LAMPS[0]));
+        }
+        let names = values.keys().cloned().collect::<Vec<_>>();
+        world.observe_f14_bios(&values, &names, start);
+        world.observe_f14_bios(&values, &names, later);
+        let blank = TidSample {
+            available: true,
+            input: Some(String::new()),
+            left: Some(String::new()),
+            right: Some(String::new()),
+            extra_left: Some(String::new()),
+            extra_right: Some(String::new()),
+            track_br: false,
+            track_aspect: false,
+        };
+        world.observe_f14_tid(&blank, 7, "stream", Some("export"), None, later);
+        world.observe_f14_bios(
+            &values,
+            &[],
+            ObservationTime {
+                wall: later.wall + Duration::from_millis(101),
+                instant: later.instant + Duration::from_millis(101),
+            },
+        );
+        let status = world.f14_display_status();
+        assert_eq!(status.wcs.mode, Some(WcsMode::Rws));
+        assert_eq!(status.tid.context, TidContext::NavigationSlot);
+        assert_eq!(status.tid.slot, Some("WAY PT 2"));
+        assert_eq!(status.tid.left.as_deref(), Some(""));
+        assert_eq!(status.tid.capture_sequence, Some(7));
+
+        let failed = TidSample {
+            available: false,
+            ..blank
+        };
+        world.observe_f14_tid(&failed, 8, "stream", Some("export"), None, later);
+        let status = world.f14_display_status();
+        assert_eq!(status.tid.availability, Availability::Unavailable);
+        assert_eq!(status.tid.capture_sequence, Some(8));
+        assert_eq!(status.tid.left, None);
+        world.context.player_changed(Some("other"));
+        assert_eq!(
+            world.f14_display_status().wcs.availability,
+            Availability::Unavailable
+        );
+        assert_eq!(world.f14_display_status().tid.context, TidContext::Unknown);
+    }
+
+    #[test]
+    fn same_roller_slot_change_during_settlement_stays_unknown() {
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        world.observations.ready(
+            SOURCE_DCS_LUA,
+            "export",
+            world.context.lifecycle.mission_id.as_deref(),
+            ObservationTime::now(),
+        );
+        let start = ObservationTime {
+            wall: std::time::SystemTime::now() - Duration::from_secs(1),
+            instant: Instant::now() - Duration::from_secs(1),
+        };
+        let at = |ms| ObservationTime {
+            wall: start.wall + Duration::from_millis(ms),
+            instant: start.instant + Duration::from_millis(ms),
+        };
+        for source in [SOURCE_DCS_BIOS, SOURCE_DCS_LUA] {
+            let status = world.sources.get_mut(source).unwrap();
+            status.connected = true;
+            status.last_seen_at = Some(at(800).instant);
+        }
+        let mut values = HashMap::new();
+        values.insert("RIO_CAP_CATRGORY".into(), ControlValue::Integer(3));
+        values.insert("RIO_TID_SRC_ROLLER".into(), ControlValue::Integer(16383));
+        for i in 1..=10 {
+            values.insert(format!("RIO_CAP_LIGHT_BTN{i}"), ControlValue::Bool(i == 1));
+        }
+        let names = values.keys().cloned().collect::<Vec<_>>();
+        world.observe_f14_bios(&values, &names, at(0));
+        let sample = TidSample {
+            available: true,
+            input: Some(String::new()),
+            left: Some("LN 41@27.6'".into()),
+            right: Some("LE 40@30.1'".into()),
+            extra_left: Some(String::new()),
+            extra_right: Some(String::new()),
+            track_br: false,
+            track_aspect: false,
+        };
+        world.observe_f14_tid(&sample, 1, "stream", Some("export"), None, at(600));
+        assert_eq!(world.f14_display_status().tid.context, TidContext::Unknown);
+        values.insert("RIO_CAP_LIGHT_BTN1".into(), ControlValue::Bool(false));
+        values.insert("RIO_CAP_LIGHT_BTN2".into(), ControlValue::Bool(true));
+        world.observe_f14_bios(
+            &values,
+            &["RIO_CAP_LIGHT_BTN1".into(), "RIO_CAP_LIGHT_BTN2".into()],
+            at(650),
+        );
+        world.observe_f14_bios(&values, &[], at(701));
+        assert_eq!(world.f14_display_status().tid.context, TidContext::Unknown);
+        // A delayed capture timestamped before the already observed change is also unknown.
+        world.observe_f14_tid(&sample, 2, "stream", Some("export"), None, at(600));
+        assert_eq!(world.f14_display_status().tid.context, TidContext::Unknown);
+
+        world.observe_f14_tid(&sample, 3, "stream", Some("export"), None, at(800));
+        world.observations.close(SOURCE_DCS_LUA, at(810));
+        world.observations.ready(
+            SOURCE_DCS_LUA,
+            "replacement",
+            world.context.lifecycle.mission_id.as_deref(),
+            at(820),
+        );
+        world.observe_f14_bios(&values, &[], at(950));
+        assert_eq!(world.f14_display_status().tid.context, TidContext::Unknown);
+        assert!(world
+            .f14_tid_settled_observations()
+            .iter()
+            .all(|row| row.capture_sequence != 3));
+    }
+}

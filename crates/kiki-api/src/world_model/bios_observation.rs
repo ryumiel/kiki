@@ -5,17 +5,18 @@ use kiki_core::mission_context::Binding;
 
 impl WorldModel {
     pub fn bios_receiver_ready(&mut self, receiver: &str, at: ObservationTime) {
-        let mission = self.context.lifecycle.mission_id.as_deref();
+        let mission = self.context.lifecycle.mission_id.clone();
         if !self
             .observations
-            .matches_session(SOURCE_DCS_BIOS, receiver, mission)
+            .matches_session(SOURCE_DCS_BIOS, receiver, mission.as_deref())
         {
+            self.withdraw_f14_bios();
             let status = self.sources.entry(SOURCE_DCS_BIOS.into()).or_default();
             status.connected = true;
             status.stale = true;
             status.last_seen_at = None;
             self.observations
-                .ready(SOURCE_DCS_BIOS, receiver, mission, at);
+                .ready(SOURCE_DCS_BIOS, receiver, mission.as_deref(), at);
         }
     }
 
@@ -23,6 +24,7 @@ impl WorldModel {
         if self.observations.registration(SOURCE_DCS_BIOS) != Some(receiver) {
             return;
         }
+        self.withdraw_f14_bios();
         self.observations.close(SOURCE_DCS_BIOS, at);
         let status = self.sources.entry(SOURCE_DCS_BIOS.into()).or_default();
         status.connected = false;
