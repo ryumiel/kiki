@@ -669,7 +669,7 @@ struct Line {
     sent: usize,
     media: bool,
     end: bool,
-    capability_result: bool,
+    device_reply: bool,
     request_id: Option<i32>,
     media_utterance: Option<i32>,
 }
@@ -692,6 +692,7 @@ impl Pending {
         self.restart.is_some()
             || self.kind == voice_handoff::SELECT
             || self.kind == "activity_request"
+            || self.kind == "capability_publish_v2"
             || confirmation_request(self.kind)
     }
 }
@@ -788,6 +789,9 @@ struct Worker {
     voice_selection: Option<(i32, String, u64)>,
     confirmation_available: bool,
     device_capabilities: DeviceCapabilities,
+    clock_source: fn() -> Option<chrono::DateTime<chrono::FixedOffset>>,
+    clock_offset: Option<Option<i32>>,
+    catalog_refresh: Option<(i32, String)>,
     activities: ActivityClient,
     activity_exchange: Option<ActivityExchange>,
     #[cfg(windows)]
@@ -915,6 +919,9 @@ impl Worker {
             voice_selection: None,
             confirmation_available: false,
             device_capabilities: DeviceCapabilities::default(),
+            clock_source: || Some(chrono::Local::now().fixed_offset()),
+            clock_offset: None,
+            catalog_refresh: None,
             activities: ActivityClient::default(),
             activity_exchange: None,
             #[cfg(windows)]
@@ -981,6 +988,7 @@ impl Worker {
             self.check_deadlines();
             self.process_owned_cleanup();
             self.poll_media();
+            self.refresh_device_clock();
             #[cfg(windows)]
             {
                 self.poll_saved_program();
@@ -1265,6 +1273,13 @@ impl Worker {
                 device_capabilities::SAVED_PROGRAMS,
                 device_capabilities::SAVED_SHORTCUTS
             ]);
+        }
+        #[cfg(windows)]
+        if let Some(features) = fields
+            .get_mut("optional_features")
+            .and_then(Value::as_array_mut)
+        {
+            features.push(json!(device_capabilities::SAVED_CATALOG_REFRESH));
         }
         if self.issue("hello", fields, None).is_err() {
             self.disconnect("cannot send hello");
@@ -2025,10 +2040,18 @@ impl Worker {
     }
     fn queue(&mut self, value: Value, media: bool) -> Result<(), ()> {
         let end = value["type"] == "end";
-        let capability_result = value["type"] == "capability_result";
+        let device_reply = matches!(
+            value["type"].as_str(),
+            Some("capability_result" | "saved_catalog_refresh_reply")
+        );
         let request_id = value["request_id"]
             .as_i64()
             .and_then(|id| id.try_into().ok());
+        let request_id = if value["type"] == "saved_catalog_refresh_reply" {
+            None
+        } else {
+            request_id
+        };
         let media_utterance = media
             .then(|| {
                 value["utterance_id"]
@@ -2063,7 +2086,7 @@ impl Worker {
             sent: 0,
             media,
             end,
-            capability_result,
+            device_reply,
             request_id,
             media_utterance,
         });
@@ -2767,9 +2790,7 @@ impl Worker {
                     self.load_shortcut_catalog();
                 }
             }
-            if !self.device_capabilities.publication_pending()
-                && !self.publish_device_capabilities()
-            {
+            if !self.publish_device_capabilities() {
                 return;
             }
         }
@@ -2781,8 +2802,24 @@ impl Worker {
         }
     }
 
+    fn refresh_device_clock(&mut self) {
+        if self.device_capabilities.negotiated() && self.shared_cursor.ready().is_some() {
+            let offset = (self.clock_source)().map(|s| s.offset().local_minus_utc());
+            if self.clock_offset != Some(offset) {
+                self.publish_catalog_with_offset(offset);
+            }
+        }
+    }
+
     fn publish_device_capabilities(&mut self) -> bool {
-        let publication = device_capabilities::clock_publication();
+        self.publish_catalog_with_offset(
+            (self.clock_source)().map(|s| s.offset().local_minus_utc()),
+        )
+    }
+
+    fn publish_catalog_with_offset(&mut self, offset: Option<i32>) -> bool {
+        self.clock_offset = Some(offset);
+        let publication = device_capabilities::clock_catalog(offset);
         #[cfg(windows)]
         let publication = {
             let mut publication = publication;
@@ -2796,6 +2833,10 @@ impl Worker {
             }
             publication
         };
+        self.device_capabilities.set_local_catalog(&publication);
+        if !self.device_capabilities.needs_publication() {
+            return true;
+        }
         let Ok(id) = self.issue("capability_publish_v2", publication, None) else {
             self.disconnect("Could not publish the Rio device capabilities");
             return false;
@@ -2832,7 +2873,6 @@ impl Worker {
     fn poll_shortcut_catalog(&mut self) {
         if self.saved_outcome.is_some()
             || self.shortcut_outcome.is_some()
-            || self.device_capabilities.publication_pending()
             || self.shared_cursor.ready().is_none()
         {
             return;
@@ -2849,10 +2889,9 @@ impl Worker {
         }
         self.shortcut_catalog_load = None;
         if let Ok(Some(catalog)) = result {
-            if !catalog.descriptions().is_empty() {
-                self.shortcut_catalog = Some(Arc::new(catalog));
-                self.publish_device_capabilities();
-            }
+            self.shortcut_catalog = Some(Arc::new(catalog));
+            self.device_capabilities.invalidate_local_catalog();
+            self.publish_device_capabilities();
         }
     }
 
@@ -2872,6 +2911,14 @@ impl Worker {
                 self.retired_requests.remove(&id);
             }
         }
+        let clock = (self.clock_source)();
+        let offset = clock.as_ref().map(|s| s.offset().local_minus_utc());
+        if self.shared_cursor.ready().is_some()
+            && self.clock_offset != Some(offset)
+            && !self.publish_catalog_with_offset(offset)
+        {
+            return;
+        }
         let conversation = self.shared_cursor.ready().map(|(id, _)| id);
         #[cfg(windows)]
         if let Some(call) =
@@ -2890,11 +2937,68 @@ impl Worker {
             return;
         }
         if let Some(result) = self.device_capabilities.receive(frame, conversation, || {
-            chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            clock.map(|s| s.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
         }) {
             if self.queue(result, false).is_err() {
                 self.disconnect("Could not send the Rio device capability result");
             }
+        }
+        if frame["type"] == "capability_publish_reply" {
+            if self.device_capabilities.needs_publication() && self.shared_cursor.ready().is_some()
+            {
+                self.publish_device_capabilities();
+            }
+            self.finish_catalog_refresh();
+        }
+    }
+
+    fn receive_catalog_refresh(&mut self, frame: &Value) {
+        if !cfg!(windows) || !self.device_capabilities.saved_catalog_refresh() {
+            self.disconnect("Rio sent an unnegotiated saved catalog refresh");
+            return;
+        }
+        let Some(request) = frame["request_id"]
+            .as_i64()
+            .and_then(|id| i32::try_from(id).ok())
+        else {
+            return;
+        };
+        let conversation = frame["conversation_id"].as_str().unwrap_or_default();
+        if self.catalog_refresh.is_some()
+            || self.shared_cursor.ready().map(|(id, _)| id) != Some(conversation)
+        {
+            self.reply_catalog_refresh(request, None);
+            return;
+        }
+        self.catalog_refresh = Some((request, conversation.to_owned()));
+        self.publish_device_capabilities();
+        self.finish_catalog_refresh();
+    }
+
+    fn finish_catalog_refresh(&mut self) {
+        if self.device_capabilities.publication_pending() {
+            return;
+        }
+        if let Some((request, conversation)) = self.catalog_refresh.take() {
+            let current =
+                self.shared_cursor.ready().map(|(id, _)| id) == Some(conversation.as_str());
+            let revision = self
+                .device_capabilities
+                .accepted_revision()
+                .filter(|_| current)
+                .map(str::to_owned);
+            self.reply_catalog_refresh(request, revision);
+        }
+    }
+
+    fn reply_catalog_refresh(&mut self, request: i32, revision: Option<String>) {
+        let mut reply = json!({"type":"saved_catalog_refresh_reply","request_id":request,"result":"unavailable"});
+        if let Some(revision) = revision {
+            reply["result"] = json!("current");
+            reply["publication_id"] = json!(revision);
+        }
+        if self.queue(reply, false).is_err() {
+            self.disconnect("Could not send saved catalog refresh result");
         }
     }
 
@@ -3032,18 +3136,21 @@ impl Worker {
         let Some((conversation, _)) = self.shared_cursor.ready() else {
             return;
         };
-        if !self
-            .device_capabilities
-            .shortcut_call_current(&call, conversation)
-            || !self
-                .shortcut_catalog
-                .as_ref()
-                .is_some_and(|catalog| catalog.contains(&call.id))
-        {
+        if call.reply["conversation_id"] != conversation {
             return;
         }
+        let current = self
+            .device_capabilities
+            .shortcut_call_current(&call, conversation)
+            && self
+                .shortcut_catalog
+                .as_ref()
+                .is_some_and(|catalog| catalog.contains(&call.id));
         let reply = match ready {
-            Ok(prepared) => saved_shortcut_catalog::settle(call.reply, prepared.dispatch()),
+            Ok(prepared) if current => {
+                saved_shortcut_catalog::settle(call.reply, prepared.dispatch())
+            }
+            Ok(_) => saved_program_catalog::settle(call.reply, Err(ProgramError::Unavailable)),
             Err(error) => saved_program_catalog::settle(call.reply, Err(error)),
         };
         if self.queue(reply, false).is_err() {
@@ -3170,6 +3277,7 @@ impl Worker {
             }
             "heartbeat" => {}
             "command_confirmation_default_reply" => self.confirmation_reply(value),
+            "saved_catalog_refresh" => self.receive_catalog_refresh(&value),
             kind if DeviceCapabilities::is_frame(kind) => self.receive_device_capability(&value),
             "activity_state" | "activity_reply" => self.receive_activity(&value),
             voice_handoff::STATE if self.voice_handoff_negotiated => {
@@ -5031,7 +5139,7 @@ impl Worker {
         self.writer.retain(|line| {
             line.sent > 0
                 || line.end
-                || line.capability_result
+                || line.device_reply
                 || line
                     .request_id
                     .and_then(|id| self.pending.get(&id))
@@ -5189,6 +5297,8 @@ impl Worker {
         self.voice_selection = None;
         self.confirmation_available = false;
         self.device_capabilities = DeviceCapabilities::default();
+        self.catalog_refresh = None;
+        self.clock_offset = None;
         self.activities = ActivityClient::default();
         self.finish_activity(Err(unavailable(reason)));
         #[cfg(windows)]
@@ -5777,6 +5887,71 @@ mod managed_windows_tests {
             "event": {"type": "state", "state": {"operation_id": null, "activity": null}}
         }));
         assert_eq!(worker.shared_cursor.ready(), Some((SHARED_CONVERSATION, 1)));
+    }
+
+    #[test]
+    fn device_catalog_edits_and_refresh_share_the_live_attachment() {
+        const PROVIDER: &str = "22222222222222222222222222222222";
+        const FIRST: &str = "33333333333333333333333333333333";
+        const SECOND: &str = "44444444444444444444444444444444";
+        const FINAL: &str = "55555555555555555555555555555555";
+        let mut w = shared_settings_fixture(None);
+        let hello = json!({"optional_features":[device_capabilities::FEATURE,device_capabilities::SAVED_PROGRAMS,device_capabilities::SAVED_CATALOG_REFRESH]});
+        w.device_capabilities.negotiate(true, &hello);
+        w.device_capabilities.negotiate_saved_commands(true, &hello);
+        w.clock_source = || Some(chrono::Utc::now().fixed_offset());
+        w.receive(json!({"type":"conversation_snapshot","conversation_id":SHARED_CONVERSATION,"seq":"0","state":{"operation_id":null,"activity":null},"history_truncated":false}));
+        w.receive(
+            json!({"type":"conversation_ready","conversation_id":SHARED_CONVERSATION,"seq":"0"}),
+        );
+        let published = |w: &Worker| frames(w, "capability_publish_v2").last().unwrap().clone();
+        let accept = |w: &mut Worker, p: &Value, rev: &str| {
+            w.receive(json!({"type":"capability_publish_reply","request_id":p["request_id"],"result":"ok","provider_id":PROVIDER,"publication_id":rev}));
+            let providers = if p["capabilities"].as_array().unwrap().is_empty() {
+                json!([])
+            } else {
+                json!([{"provider_id":PROVIDER,"capabilities":p["capabilities"]}])
+            };
+            w.receive(json!({"type":"capability_availability","conversation_id":SHARED_CONVERSATION,"providers":providers}));
+        };
+        let invoke = |w: &mut Worker, id: &str, rev: &str| {
+            w.receive(json!({"type":"capability_invoke","conversation_id":SHARED_CONVERSATION,"provider_id":PROVIDER,"publication_id":rev,"capability_id":"read_device_clock","arguments":{},"call_id":id,"read_only":true}));
+            frames(w, "capability_result").last().unwrap()["result"].clone()
+        };
+        let first = published(&w);
+        accept(&mut w, &first, FIRST);
+        assert_eq!(invoke(&mut w, "1", FIRST), "executed");
+        w.clock_source = || {
+            Some(chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(3600).unwrap()))
+        };
+        w.refresh_device_clock();
+        let edit = published(&w);
+        assert_ne!(edit["context"], first["context"]);
+        w.clock_source = || None;
+        w.refresh_device_clock();
+        assert_eq!(published(&w), edit);
+        assert_eq!(invoke(&mut w, "2", FIRST), "rejected");
+        w.receive(json!({"type":"capability_publish_reply","request_id":edit["request_id"],"result":"invalid"}));
+        let empty = published(&w);
+        assert_eq!(empty["capabilities"], json!([]));
+        #[cfg(windows)]
+        {
+            w.receive(json!({"type":"saved_catalog_refresh","conversation_id":SHARED_CONVERSATION,"request_id":73}));
+            assert!(frames(&w, "saved_catalog_refresh_reply").is_empty());
+        }
+        accept(&mut w, &empty, SECOND);
+        #[cfg(windows)]
+        assert_eq!(
+            frames(&w, "saved_catalog_refresh_reply").last().unwrap()["publication_id"],
+            SECOND
+        );
+        assert_eq!(invoke(&mut w, "3", FIRST), "rejected");
+        w.clock_source = || Some(chrono::Utc::now().fixed_offset());
+        w.refresh_device_clock();
+        let restore = published(&w);
+        accept(&mut w, &restore, FINAL);
+        assert_eq!(invoke(&mut w, "4", FINAL), "executed");
+        assert_eq!(w.shared_cursor.ready(), Some((SHARED_CONVERSATION, 0)));
     }
 
     #[test]

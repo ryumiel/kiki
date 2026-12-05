@@ -36,6 +36,11 @@ pub enum ProtectedRioConnectError {
 pub trait ProtectedRioIo: Send {
     fn alpn(&self) -> ProtectedRioAlpn;
 
+    /// Observe the installation's local clock availability independently of Core.
+    fn device_clock(&self) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+        Some(chrono::Local::now().fixed_offset())
+    }
+
     /// Supply a relay only when the protected connection has an explicit
     /// grant and the local Integration owner vouches for the runtime source.
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
