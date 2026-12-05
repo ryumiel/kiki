@@ -1043,6 +1043,14 @@ local function stateJsonUtf8(text)
 	return base.table.concat(pieces), replaced
 end
 local function referenceJson(payload)
+	if payload.source == 'f14_mission_plan' then
+		local rows, unknown = {}, {}
+		for _, row in base.ipairs(payload.slots) do rows[#rows + 1] = JSON:encode(row) end
+		for _, slot in base.ipairs(payload.unknown_slots) do unknown[#unknown + 1] = JSON:encode(slot) end
+		return '{"source":"f14_mission_plan","available":' .. JSON:encode(payload.available)
+			.. ',"slots":[' .. base.table.concat(rows, ',') .. '],"unknown_slots":['
+			.. base.table.concat(unknown, ',') .. ']}'
+	end
 	-- The native codec omits nil object members. Write the required nullable
 	-- altitude explicitly instead of inventing a height for a 2D reference.
 	local rows = {}
@@ -1268,6 +1276,114 @@ local function openSockets()
 	return true
 end
 
+local function captureF14MissionPlan()
+	local unavailable = {source = 'f14_mission_plan', available = false, slots = {}, unknown_slots = {}}
+	local function readPlan()
+		local api = base.Export or {}
+		if api.LoIsOwnshipExportAllowed() ~= true then return unavailable end
+		local unit = data.pUnit
+		local name, aircraft, coalition = unit:getName(), unit:getTypeName(), unit:getCoalition()
+		local variant = base.type(aircraft) == 'string' and aircraft:lower()
+		if variant ~= 'f-14b' and variant ~= 'f-14a-135-gr' and variant ~= 'f-14a-135-gr-early' then return unavailable end
+		local liveGroup = unit:getGroup()
+		local groupName = liveGroup:getName()
+		local groupId = base.type(liveGroup.getID) == 'function' and liveGroup:getID()
+		local unitId = base.type(unit.getID) == 'function' and unit:getID()
+		local side = ({[0] = 'neutrals', [1] = 'red', [2] = 'blue'})[coalition]
+		local mission = base.env.mission
+		local country = mission.coalition[side].country
+		if base.type(country) ~= 'table' then return unavailable end
+		local selected, matches, scanned = nil, 0, 0
+		for _, entry in base.pairs(country) do
+			for _, group in base.pairs((entry.plane or {}).group or {}) do
+				scanned = scanned + 1
+				if scanned > 4096 then return unavailable end
+				if group.name == groupName and (groupId == nil or group.groupId == nil or groupId == group.groupId) then
+					for _, candidate in base.pairs(group.units or {}) do
+						scanned = scanned + 1
+						if scanned > 4096 then return unavailable end
+						if candidate.name == name and candidate.type == aircraft
+							and (unitId == nil or candidate.unitId == nil or unitId == candidate.unitId) then
+							selected, matches = group, matches + 1
+						end
+					end
+				end
+			end
+		end
+		if matches ~= 1 or base.type(selected.route) ~= 'table' or base.type(selected.route.points) ~= 'table' then return unavailable end
+		local points, keys = selected.route.points, {}
+		for key in base.pairs(points) do
+			if base.type(key) ~= 'number' or key < 1 or key > 9007199254740991 or key % 1 ~= 0 or #keys >= 128 then return unavailable end
+			keys[#keys + 1] = key
+		end
+		base.table.sort(keys)
+		local result = {source = 'f14_mission_plan', available = true, slots = {}, unknown_slots = {}}
+		local converter = api.LoLoCoordinatesToGeoCoordinates or api.LoCoordinatesToGeoCoordinates
+		local function add(slot, point, provenance)
+			if base.type(point) ~= 'table' or base.type(point.x) ~= 'number' or base.type(point.y) ~= 'number'
+				or point.x ~= point.x or point.y ~= point.y then return false end
+			local converted, geo = base.pcall(converter, point.x, point.y)
+			if not converted or base.type(geo) ~= 'table' or base.type(geo.latitude) ~= 'number' or base.type(geo.longitude) ~= 'number'
+				or geo.latitude ~= geo.latitude or geo.longitude ~= geo.longitude or geo.latitude < -90 or geo.latitude > 90
+				or geo.longitude < -180 or geo.longitude > 180 then return false end
+			local row = {slot = slot, latitude_deg = geo.latitude, longitude_deg = geo.longitude, provenance = provenance}
+			if provenance.kind ~= 'named' and base.type(point.alt) == 'number' and point.alt == point.alt
+				and point.alt > -base.math.huge and point.alt < base.math.huge
+				and (point.alt_type == 'BARO' or point.alt_type == 'RADIO') then
+				row.planned_altitude_m, provenance.alt_type = point.alt, point.alt_type
+			end
+			result.slots[#result.slots + 1] = row
+			return true
+		end
+		local first = keys[1] and points[keys[1]]
+		local departure = base.type(first) == 'table' and (first.type == 'TakeOffParking' or first.type == 'TakeOff')
+		if departure then
+			local count = 0
+			for _, key in base.ipairs(keys) do
+				local point = points[key]
+				if base.type(point) ~= 'table' then return unavailable end
+				if point.type == 'Turning Point' and count < 3 then
+					count = count + 1
+					local slot = 'WAY PT ' .. count
+					if not add(slot, point, {kind = 'route', index = key, point_type = point.type}) then
+						result.unknown_slots[#result.unknown_slots + 1] = slot
+					end
+				end
+			end
+		else
+			for i = 1, 3 do result.unknown_slots[#result.unknown_slots + 1] = 'WAY PT ' .. i end
+		end
+		local hasLanding = false
+		for _, key in base.ipairs(keys) do
+			if base.type(points[key]) == 'table' and points[key].type == 'Land' then hasLanding = true end
+		end
+		if departure and first.linkUnit and not hasLanding then
+			if not add('HB', first, {kind = 'route_candidate', index = keys[1], point_type = first.type}) then
+				result.unknown_slots[#result.unknown_slots + 1] = 'HB'
+			end
+		else result.unknown_slots[#result.unknown_slots + 1] = 'HB' end
+		local named = selected.NavTargetPoints
+		if named ~= nil and base.type(named) ~= 'table' then return unavailable end
+		local wanted, seen, scannedTargets = {FP = true, IP = true, DP = true, HA = true, ST = true}, {}, 0
+		for _, point in base.pairs(named or {}) do
+			scannedTargets = scannedTargets + 1
+			if scannedTargets > 128 or base.type(point) ~= 'table' then return unavailable end
+			local slot = point.text_comment
+			if wanted[slot] then
+				if seen[slot] then return unavailable end
+				if not add(slot, point, {kind = 'named', text_comment = slot}) then
+					result.unknown_slots[#result.unknown_slots + 1] = slot
+				end
+				seen[slot] = true
+			end
+		end
+		if data.pUnit ~= unit or base.env.mission ~= mission or api.LoIsOwnshipExportAllowed() ~= true then return unavailable end
+		return result
+	end
+	local ok, plan = base.pcall(readPlan)
+	return ok and plan or unavailable
+end
+
 local navigationPublicationTime, navigationPublicationRegistration = -base.math.huge, nil
 local function publishNavigationSources()
 	local registration = bridges.state.registration
@@ -1354,6 +1470,12 @@ local function publishNavigationSources()
 		registration.sequence = registration.sequence + 1
 		envelope(bridges.state, registration, registration.sequence, 'references', nil, payload, gameTime)
 	end
+	local plan = captureF14MissionPlan()
+	observePlayerSeat('mission_plan_capture')
+	if not registration.alive or bridges.state.registration ~= registration then return end
+	if registration.sequence >= 9007199254740991 then closeStateBridge(); return end
+	registration.sequence = registration.sequence + 1
+	envelope(bridges.state, registration, registration.sequence, 'references', nil, plan, gameTime)
 end
 
 local navigationProbeTime = -base.math.huge
