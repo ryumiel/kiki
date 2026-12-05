@@ -181,6 +181,25 @@ impl WorldModel {
         }
     }
 
+    /// A newer immediate observation makes preceding unsettled readouts
+    /// ambiguous. Publish those first so consumers see capture order.
+    fn settle_pending_unknown(&mut self) {
+        while let Some(mut observation) = self.f14_display.pending.pop_front() {
+            if self.observations.registration(SOURCE_DCS_LUA)
+                != Some(observation.registration.as_str())
+            {
+                continue;
+            }
+            observation.classification.context = TidContext::Unknown;
+            observation.classification.slot = None;
+            observation.classification.function = None;
+            if self.f14_display.settled.len() == MAX_PENDING {
+                self.f14_display.settled.pop_front();
+            }
+            self.f14_display.settled.push_back(observation);
+        }
+    }
+
     /// Record only controls whose complete BIOS output arrived in this packet.
     pub fn observe_f14_bios(
         &mut self,
@@ -298,16 +317,12 @@ impl WorldModel {
             bios_observed_at_ms,
             sample: sample.clone(),
         };
-        if !sample.available {
-            self.f14_display.pending.clear();
+        if !sample.available || observation.classification.context == TidContext::SelectedTrack {
+            self.settle_pending_unknown();
             if self.f14_display.settled.len() == MAX_PENDING {
                 self.f14_display.settled.pop_front();
             }
             self.f14_display.settled.push_back(observation.clone());
-            self.f14_display.tid = Some(observation);
-            return;
-        }
-        if observation.classification.context == TidContext::SelectedTrack {
             self.f14_display.tid = Some(observation);
             return;
         }
@@ -451,6 +466,74 @@ impl WorldModel {
 mod tests {
     use super::*;
     use kiki_core::f14_display::{TidSample, WcsMode};
+
+    #[test]
+    fn immediate_track_or_failed_read_fences_older_pending_capture_in_order() {
+        for track in [true, false] {
+            let mut world = WorldModel::default();
+            world.context.active("mission", Some("pilot"));
+            let start = ObservationTime {
+                wall: std::time::SystemTime::now() - Duration::from_secs(1),
+                instant: Instant::now() - Duration::from_secs(1),
+            };
+            let at = |ms| ObservationTime {
+                wall: start.wall + Duration::from_millis(ms),
+                instant: start.instant + Duration::from_millis(ms),
+            };
+            world.observations.ready(
+                SOURCE_DCS_LUA,
+                "export",
+                world.context.lifecycle.mission_id.as_deref(),
+                start,
+            );
+            let source = world.sources.get_mut(SOURCE_DCS_LUA).unwrap();
+            source.connected = true;
+            source.last_seen_at = Some(at(720).instant);
+            let pending = TidSample {
+                available: true,
+                input: Some(String::new()),
+                left: Some("LN 41@27.6'".into()),
+                right: Some("LE 40@30.1'".into()),
+                extra_left: Some(String::new()),
+                extra_right: Some(String::new()),
+                track_br: false,
+                track_aspect: false,
+            };
+            world.observe_f14_tid(&pending, 1, "stream", Some("export"), None, at(600));
+            let immediate = TidSample {
+                available: track,
+                input: None,
+                left: None,
+                right: None,
+                extra_left: None,
+                extra_right: None,
+                track_br: track,
+                track_aspect: track,
+            };
+            world.observe_f14_tid(&immediate, 2, "stream", Some("export"), None, at(650));
+            world.observe_f14_bios(&HashMap::new(), &[], at(720));
+            let status = world.f14_display_status();
+            assert_eq!(status.tid.capture_sequence, Some(2));
+            assert_eq!(
+                status.tid.context,
+                if track {
+                    TidContext::SelectedTrack
+                } else {
+                    TidContext::Unknown
+                }
+            );
+            let settled = world.f14_tid_settled_observations();
+            assert_eq!(
+                settled
+                    .iter()
+                    .map(|row| row.capture_sequence)
+                    .collect::<Vec<_>>(),
+                vec![1, 2]
+            );
+            assert_eq!(settled[0].classification.context, TidContext::Unknown);
+            assert_eq!(settled[1].available, track);
+        }
+    }
 
     #[test]
     fn receiver_restart_invalidates_old_lamps_and_unrelated_records_do_not_restore_them() {
