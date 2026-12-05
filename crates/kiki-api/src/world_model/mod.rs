@@ -2,7 +2,9 @@ mod bios_mapping;
 mod bios_observation;
 mod committed_radio;
 mod f14_display;
+mod f14_ins_entry;
 mod f14_navigation;
+mod f14_steering;
 mod mission_reference;
 mod navigation;
 pub mod observations;
@@ -44,6 +46,8 @@ pub struct WorldModel {
     navigation: navigation::NavigationState,
     f14_display: f14_display::F14DisplayState,
     f14_navigation: f14_navigation::F14NavigationState,
+    f14_ins_entry: f14_ins_entry::F14InsEntryState,
+    f14_steering: f14_steering::F14SteeringState,
     relay_aircraft: Option<String>,
     relay_scope_revision: u64,
     mission_clock: Option<(u32, Instant)>,
@@ -96,6 +100,8 @@ impl Default for WorldModel {
             navigation: Default::default(),
             f14_display: Default::default(),
             f14_navigation: Default::default(),
+            f14_ins_entry: Default::default(),
+            f14_steering: Default::default(),
             relay_aircraft: None,
             relay_scope_revision: 0,
             mission_clock: None,
@@ -115,6 +121,15 @@ impl Default for WorldModel {
 }
 
 impl WorldModel {
+    pub fn f14_navigation_status(&self) -> serde_json::Value {
+        let status = self.f14_ins_entry_status();
+        serde_json::json!({
+            "ins": status.ins,
+            "jester_entry": status.jester_entry,
+            "steering": self.f14_steering_status(),
+        })
+    }
+
     pub fn mark_radio_incomplete(&mut self) -> bool {
         let changed = self.radio_history.mark_incomplete();
         if changed {
@@ -530,6 +545,8 @@ impl WorldModel {
     pub fn withdraw_context(&mut self, mission_changed: bool) {
         self.withdraw_f14_navigation(mission_changed);
         self.f14_display = Default::default();
+        self.f14_ins_entry = Default::default();
+        self.f14_steering = Default::default();
         self.relay_scope_revision += 1;
         self.relay_aircraft = None;
         self.mission_clock = None;

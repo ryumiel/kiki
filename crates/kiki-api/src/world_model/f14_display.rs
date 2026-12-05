@@ -29,6 +29,7 @@ const WCS_LAMPS: [&str; 7] = [
 #[derive(Debug, Clone)]
 struct BiosField {
     value: u16,
+    raw: ControlValue,
     at: ObservationTime,
     changed: Instant,
 }
@@ -111,6 +112,46 @@ fn number(value: &ControlValue) -> Option<u16> {
 }
 
 impl WorldModel {
+    pub(super) fn f14_bios_watermark(&self) -> Option<Instant> {
+        if !self.context.player_available()
+            || self.f14_display.binding.as_ref() != Some(&self.context.lifecycle.binding())
+            || !self
+                .sources
+                .get(SOURCE_DCS_BIOS)
+                .is_some_and(|source| source.connected && !source.realtime_stale())
+        {
+            return None;
+        }
+        self.f14_display.last_bios_receipt
+    }
+
+    pub(super) fn f14_bios_control(
+        &self,
+        name: &str,
+    ) -> Option<(ControlValue, ObservationTime, Instant)> {
+        self.f14_bios_control_at(name, ObservationTime::now())
+    }
+
+    pub(super) fn f14_bios_control_at(
+        &self,
+        name: &str,
+        at: ObservationTime,
+    ) -> Option<(ControlValue, ObservationTime, Instant)> {
+        if !self.context.player_available()
+            || self.f14_display.binding.as_ref() != Some(&self.context.lifecycle.binding())
+            || !self
+                .sources
+                .get(SOURCE_DCS_BIOS)
+                .is_some_and(|source| source.connected && !source.realtime_stale())
+        {
+            return None;
+        }
+        let field = self.f14_display.bios.get(name)?;
+        if at.instant.checked_duration_since(field.at.instant)? > MAX_FIELD_AGE {
+            return None;
+        }
+        Some((field.raw.clone(), field.at, field.changed))
+    }
     pub fn f14_tid_settled_observations(&self) -> Vec<SettledTidObservation> {
         if !self.context.player_available()
             || self.f14_display.binding.as_ref() != Some(&self.context.lifecycle.binding())
@@ -132,7 +173,7 @@ impl WorldModel {
                 sample: (matches!(
                     entry.classification.context,
                     TidContext::OwnAircraft | TidContext::NavigationSlot
-                ) || (entry.classification.category == Some(5)
+                ) || (entry.classification.category == Some(2)
                     && entry.classification.function == Some("wind")))
                 .then(|| entry.sample.clone()),
             })
@@ -143,6 +184,7 @@ impl WorldModel {
         self.f14_display.bios.clear();
         self.f14_display.last_bios_receipt = None;
         self.f14_display.pending.clear();
+        self.interrupt_f14_bios();
     }
 
     fn settle_f14_tid(&mut self, watermark: Instant) {
@@ -181,6 +223,13 @@ impl WorldModel {
                 &observation.sample,
                 observation.at.unix_ms(),
             );
+            self.observe_f14_entry_readout(
+                &observation.classification,
+                &observation.sample,
+                observation.at,
+                observation.game_time,
+                &observation.registration,
+            );
             self.f14_display.settled.push_back(observation.clone());
             self.f14_display.tid = Some(observation);
         }
@@ -198,6 +247,13 @@ impl WorldModel {
             observation.classification.context = TidContext::Unknown;
             observation.classification.slot = None;
             observation.classification.function = None;
+            self.observe_f14_entry_readout(
+                &observation.classification,
+                &observation.sample,
+                observation.at,
+                observation.game_time,
+                &observation.registration,
+            );
             if self.f14_display.settled.len() == MAX_PENDING {
                 self.f14_display.settled.pop_front();
             }
@@ -228,23 +284,35 @@ impl WorldModel {
             .is_some_and(|last| at.instant.saturating_duration_since(last) > MAX_STREAM_GAP)
         {
             self.f14_display.bios.clear();
+            self.interrupt_f14_bios();
         }
         self.f14_display.last_bios_receipt = Some(at.instant);
         for name in updated_controls {
-            if let Some(value) = values.get(name).and_then(number) {
+            if let Some((raw, value)) = values.get(name).and_then(|raw| {
+                number(raw)
+                    .map(|value| (raw, value))
+                    .or_else(|| matches!(raw, ControlValue::Str(_)).then_some((raw, 0)))
+            }) {
                 let changed = self
                     .f14_display
                     .bios
                     .get(name)
-                    .filter(|field| field.value == value)
+                    .filter(|field| field.raw == *raw)
                     .map_or(at.instant, |field| field.changed);
-                self.f14_display
-                    .bios
-                    .insert(name.clone(), BiosField { value, at, changed });
+                self.f14_display.bios.insert(
+                    name.clone(),
+                    BiosField {
+                        value,
+                        raw: raw.clone(),
+                        at,
+                        changed,
+                    },
+                );
             } else {
                 self.f14_display.bios.remove(name);
             }
         }
+        self.observe_f14_ins_bios(at);
         self.settle_f14_tid(at.instant);
     }
 
@@ -324,6 +392,13 @@ impl WorldModel {
         };
         if !sample.available || observation.classification.context == TidContext::SelectedTrack {
             self.settle_pending_unknown();
+            self.observe_f14_entry_readout(
+                &observation.classification,
+                &observation.sample,
+                observation.at,
+                observation.game_time,
+                &observation.registration,
+            );
             if self.f14_display.settled.len() == MAX_PENDING {
                 self.f14_display.settled.pop_front();
             }

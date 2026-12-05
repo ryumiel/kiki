@@ -1044,12 +1044,14 @@ local function stateJsonUtf8(text)
 end
 local function referenceJson(payload)
 	if payload.source == 'f14_mission_plan' then
-		local rows, unknown = {}, {}
+		local rows, unknown, stations = {}, {}, {}
 		for _, row in base.ipairs(payload.slots) do rows[#rows + 1] = JSON:encode(row) end
+		for _, row in base.ipairs(payload.fixed_beacons or {}) do stations[#stations + 1] = JSON:encode(row) end
 		for _, slot in base.ipairs(payload.unknown_slots) do unknown[#unknown + 1] = JSON:encode(slot) end
 		return '{"source":"f14_mission_plan","available":' .. JSON:encode(payload.available)
 			.. ',"slots":[' .. base.table.concat(rows, ',') .. '],"unknown_slots":['
-			.. base.table.concat(unknown, ',') .. ']}'
+			.. base.table.concat(unknown, ',') .. ']'
+			.. (#stations > 0 and ',"fixed_beacons":[' .. base.table.concat(stations, ',') .. ']' or '') .. '}'
 	end
 	-- The native codec omits nil object members. Write the required nullable
 	-- altitude explicitly instead of inventing a height for a 2D reference.
@@ -1276,6 +1278,37 @@ local function openSockets()
 	return true
 end
 
+-- Static terrain station positions include antenna elevation in metres MSL.
+-- The catalog alone does not establish reception on the selected channel.
+local function captureFixedTacanStations()
+	local terrain = base.require('terrain')
+	local entries = terrain.getBeacons()
+	local stations, scanned = {}, 0
+	for _, beacon in base.pairs(entries) do
+		scanned = scanned + 1
+		if scanned > 4096 then return nil end
+		if base.type(beacon) == 'table' and (beacon.type == 4 or beacon.type == 5) then
+			local geo = beacon.positionGeo or {}
+			local position = beacon.position or {}
+			local band = beacon.modeChannel or 'X'
+			local ident = beacon.callsign
+			local channel = beacon.channel
+			if base.type(geo.latitude) == 'number' and base.math.abs(geo.latitude) <= 90
+				and base.type(geo.longitude) == 'number' and base.math.abs(geo.longitude) <= 180
+				and base.type(channel) == 'number' and channel >= 1 and channel <= 126 and channel % 1 == 0
+				and (band == 'X' or band == 'Y') and base.type(ident) == 'string'
+				and #ident <= 12 and ident:match('^[A-Za-z0-9]+$') then
+				if #stations >= 128 then return nil end
+				local height = position[2] or position.y
+				if base.type(height) ~= 'number' or height ~= height or base.math.abs(height) == base.math.huge then height = nil end
+				stations[#stations + 1] = {channel = channel, band = band, identifier = ident,
+					latitude_deg = geo.latitude, longitude_deg = geo.longitude, antenna_elevation_m = height}
+			end
+		end
+	end
+	return stations
+end
+
 local function captureF14MissionPlan()
 	local unavailable = {source = 'f14_mission_plan', available = false, slots = {}, unknown_slots = {}}
 	local function readPlan()
@@ -1321,6 +1354,8 @@ local function captureF14MissionPlan()
 		end
 		base.table.sort(keys)
 		local result = {source = 'f14_mission_plan', available = true, slots = {}, unknown_slots = {}}
+		local gotStations, stations = base.pcall(captureFixedTacanStations)
+		if gotStations then result.fixed_beacons = stations end
 		local converter = api.LoLoCoordinatesToGeoCoordinates or api.LoCoordinatesToGeoCoordinates
 		local function add(slot, point, provenance)
 			if base.type(point) ~= 'table' or base.type(point.x) ~= 'number' or base.type(point.y) ~= 'number'

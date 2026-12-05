@@ -285,7 +285,16 @@ pub fn classify_tid(
         Some("coordinates")
     } else if left.starts_with("GS ") && right.starts_with("MC ") {
         Some("groundspeed")
-    } else if left.starts_with("GS ") && right.starts_with("MD ") {
+    } else if left.starts_with("GS ")
+        && right.starts_with("MD ")
+        && category == Some(2)
+        && roller == Some(8191)
+        && buttons[3]
+        && buttons
+            .iter()
+            .enumerate()
+            .all(|(i, value)| i == 3 || !value)
+    {
         Some("wind")
     } else if left.starts_with("AS ") && right.starts_with("TH ") {
         Some("airspeed")
@@ -466,10 +475,16 @@ mod tests {
             track_br: false,
             track_aspect: false,
         };
-        let result = classify_tid(&sample, Some(5), Some(57343), &[false; 10], true, 100);
+        let mut buttons = [false; 10];
+        buttons[3] = true;
+        let result = classify_tid(&sample, Some(2), Some(8191), &buttons, true, 100);
         assert_eq!(result.context, TidContext::Unknown);
-        assert_eq!(result.category, Some(5));
+        assert_eq!(result.category, Some(2));
         assert_eq!(result.function, Some("wind"));
+        assert_eq!(
+            classify_tid(&sample, Some(5), Some(57343), &[false; 10], true, 100).function,
+            None
+        );
     }
 
     #[test]

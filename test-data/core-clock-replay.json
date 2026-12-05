@@ -79,6 +79,21 @@
         }
       },
       {
+        "id": "query_f14_navigation_status",
+        "readOnly": true,
+        "tool": {
+          "description": "Read F-14 INS and navigation entry status, steering, speed, wind and estimated arrival.",
+          "name": "query_f14_navigation_status",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {},
+            "required": [],
+            "type": "object"
+          },
+          "type": "function"
+        }
+      },
+      {
         "id": "execute_checklist",
         "readOnly": false,
         "tool": {

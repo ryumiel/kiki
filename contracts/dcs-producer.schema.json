@@ -344,6 +344,29 @@
               "payload": {
                 "type": "object",
                 "properties": {
+                  "f14_nav_displays": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["tid", "hsd", "ecmd"],
+                    "properties": {
+                      "tid": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["available"],
+                        "properties": {
+                          "available": { "type": "boolean" },
+                          "sample_elapsed_s": {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "mode": { "enum": ["IN", "AH", "IM", "MV"] },
+                          "alignment_visible": { "type": "boolean" }
+                        }
+                      },
+                      "hsd": { "$ref": "#/definitions/f14_nav_display" },
+                      "ecmd": { "$ref": "#/definitions/f14_nav_display" }
+                    }
+                  },
                   "f14_tid": {
                     "type": "object",
                     "additionalProperties": false,
@@ -515,6 +538,40 @@
       "properties": {
         "source": { "const": "f14_mission_plan" },
         "available": { "type": "boolean" },
+        "fixed_beacons": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "channel",
+              "band",
+              "identifier",
+              "latitude_deg",
+              "longitude_deg"
+            ],
+            "properties": {
+              "channel": { "type": "integer", "minimum": 1, "maximum": 126 },
+              "band": { "enum": ["X", "Y"] },
+              "identifier": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9]{1,12}$"
+              },
+              "latitude_deg": {
+                "type": "number",
+                "minimum": -90,
+                "maximum": 90
+              },
+              "longitude_deg": {
+                "type": "number",
+                "minimum": -180,
+                "maximum": 180
+              },
+              "antenna_elevation_m": { "type": ["number", "null"] }
+            }
+          }
+        },
         "unknown_slots": {
           "type": "array",
           "maxItems": 9,
@@ -613,6 +670,25 @@
           }
         }
       ]
+    },
+    "f14_nav_display": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["available"],
+      "dependencies": {
+        "distance": ["distance_source"],
+        "distance_source": ["distance"]
+      },
+      "properties": {
+        "available": { "type": "boolean" },
+        "sample_elapsed_s": { "type": "number", "minimum": 0 },
+        "distance": { "type": "string", "maxLength": 8 },
+        "distance_source": { "enum": ["dest", "tacan"] },
+        "wind_direction": { "type": "string", "maxLength": 3 },
+        "wind_speed": { "type": "string", "maxLength": 3 },
+        "tas": { "type": "string", "maxLength": 4 },
+        "gs": { "type": "string", "maxLength": 4 }
+      }
     },
     "reference_publication": {
       "type": "object",

@@ -256,6 +256,13 @@ fn reduce_at(
                             &kiki_dcs::dcs_lua::lua_payload_to_snapshot(&telemetry),
                         );
                         if envelope.producer_id == "kiki_export" {
+                            if let (Some(displays), Some(registration)) = (
+                                &telemetry.f14_nav_displays,
+                                envelope.registration_id.as_deref(),
+                            ) {
+                                model.observe_f14_nav_displays(displays, registration, at);
+                                model.observe_f14_ins_tid(&displays.tid, registration, at);
+                            }
                             if let Some(tid) = &telemetry.f14_tid {
                                 model.observe_f14_tid(
                                     tid,
@@ -701,6 +708,15 @@ mod tests {
             .unwrap();
             let telemetry = kiki_dcs::dcs_lua::TelemetryPayload {
                 aircraft_type: Some("F-14B".into()),
+                f14_nav_displays: Some(kiki_core::f14_nav_display::F14NavDisplays {
+                    tid: kiki_core::f14_nav_display::F14TidNav {
+                        available,
+                        mode: available.then(|| "IN".into()),
+                        sample_elapsed_s: Some(42.0),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
                 f14_tid: Some(kiki_core::f14_display::TidSample {
                     available,
                     input: Some(String::new()),
@@ -728,6 +744,9 @@ mod tests {
         apply_producer_event(&mut model, capture(4, "other-player", false));
         let status = serde_json::to_value(model.f14_display_status()).unwrap();
         assert_eq!(status["tid"]["capture_sequence"], 3);
+        let nav = model.f14_navigation_status();
+        assert_eq!(nav["ins"]["tid_mode"], "IN");
+        assert_eq!(nav["ins"]["tid_mode_observed_at"]["model_time_s"], 42.0);
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
@@ -914,7 +933,7 @@ mod tests {
         let first = relay.refresh("replay", || Some(1)).unwrap().unwrap();
         assert_eq!(first["context"], json!({"aircraft":"F-14B"}));
         let capabilities = first["capabilities"].as_array().unwrap();
-        assert_eq!(capabilities.len(), 5);
+        assert_eq!(capabilities.len(), 6);
         assert!(capabilities
             .iter()
             .any(|tool| tool["id"] == "list_f14_navigation_points" && tool["readOnly"] == true));

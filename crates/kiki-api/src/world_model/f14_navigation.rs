@@ -267,6 +267,26 @@ impl WorldModel {
         }
     }
 
+    pub(super) fn f14_fixed_beacons<'a>(
+        &'a self,
+        channel: u16,
+        band: &'a str,
+    ) -> impl Iterator<Item = &'a kiki_core::f14_navigation::F14FixedBeacon> {
+        self.f14_navigation
+            .plan
+            .iter()
+            .filter(|plan| {
+                self.context.player_available()
+                    && self.f14_navigation.binding.as_ref()
+                        == Some(&self.context.lifecycle.binding())
+                    && self.observations.registration(SOURCE_VAICOM_STATE)
+                        == Some(plan.registration.as_str())
+                    && plan.plan.available
+            })
+            .flat_map(|plan| &plan.plan.fixed_beacons)
+            .filter(move |station| station.channel == channel && station.band == band)
+    }
+
     pub fn f14_navigation_points(&self) -> NavigationPoints {
         let current = self.context.player_available()
             && self.f14_navigation.binding.as_ref() == Some(&self.context.lifecycle.binding());
@@ -345,11 +365,10 @@ impl WorldModel {
             .slots
             .into_iter()
             .find(|entry| entry.slot == slot)?;
-        if let Some(coordinate) = entry.cockpit.coordinate {
-            return Some(coordinate);
-        }
-        if entry.cockpit.state != ReadoutState::Unobserved {
-            return None;
+        match entry.cockpit.state {
+            ReadoutState::Confirmed => return entry.cockpit.coordinate,
+            ReadoutState::Incomplete | ReadoutState::Blank => return None,
+            ReadoutState::Unobserved => {}
         }
         let plan = entry.mission.value?;
         if matches!(
@@ -511,6 +530,7 @@ mod tests {
             })
             .collect();
         let plan = F14MissionPlan {
+            fixed_beacons: Vec::new(),
             source: "f14_mission_plan".into(),
             available: true,
             slots,
@@ -541,6 +561,7 @@ mod tests {
             F14PlanProvenance::RouteCandidate { .. }
         ));
         let unknown = F14MissionPlan {
+            fixed_beacons: Vec::new(),
             source: "f14_mission_plan".into(),
             available: true,
             slots: Vec::new(),
@@ -718,6 +739,7 @@ mod tests {
         for rows in [&cap[..], &jester[..]] {
             let mut world = model();
             let plan = F14MissionPlan {
+                fixed_beacons: Vec::new(),
                 source: "f14_mission_plan".into(),
                 available: true,
                 slots: vec![F14PlanSlot {
