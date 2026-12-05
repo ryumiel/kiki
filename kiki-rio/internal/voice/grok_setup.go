@@ -23,6 +23,9 @@ const (
 	grokVoice        = "Sal"
 	grokURL          = "wss://api.x.ai/v1/realtime"
 	grokPreludeLimit = 8
+	// Live responses can carry several seconds of base64-encoded PCM.
+	// App-facing output_audio frames are still split at maxFrame samples.
+	grokStreamReadLimit = 256 * 1024
 )
 
 var errGrokSetup = errors.New("grok realtime setup failed")

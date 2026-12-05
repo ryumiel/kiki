@@ -262,6 +262,45 @@ func TestGrokV3InterruptionAndLateReceipt(t *testing.T) {
 	t.Run("late delete receipt", func(t *testing.T) { testGrokV3Interruption(t, true) })
 }
 
+func TestGrokStreamMessageLimits(t *testing.T) {
+	t.Run("large audio reaches bounded app frames", func(t *testing.T) {
+		f := newGrokFixture(t, nil, nil)
+		p := realPeer(t, f.ln)
+		op := beginOperation(p)
+		f.watch(f.peers)
+		input := testPCM(17, 3)
+		sendTurn(p, op, 4, 1, input)
+		grokRequest(f, input, "pilot")
+		f.provider(object{"type": "response.created", "response": object{"id": "reading"}})
+		p.reply(5)
+		pcm := testPCM(36000, 23)
+		f.provider(object{"type": "response.audio.delta", "response_id": "reading", "item_id": "assistant-reading", "content_index": 0, "delta": base64.StdEncoding.EncodeToString(pcm)})
+		p.status(op, false, true)
+		for offset := 0; offset < len(pcm); offset += maxFrame * 2 {
+			frame := p.read("output_audio")
+			end := min(offset+maxFrame*2, len(pcm))
+			if frame["start_sample"] != float64(offset/2) || frame["pcm_base64"] != base64.StdEncoding.EncodeToString(pcm[offset:end]) {
+				t.Fatalf("incorrect output frame at sample %d", offset/2)
+			}
+		}
+		f.provider(object{"type": "response.audio.done", "response_id": "reading"})
+		grokTerminal(f, "reading", "completed")
+		if done := p.read("output_done"); done["final_samples"] != float64(len(pcm)/2) {
+			t.Fatal(done)
+		}
+	})
+	t.Run("over limit ends operation", func(t *testing.T) {
+		f := newGrokFixture(t, nil, nil)
+		p := realPeer(t, f.ln)
+		beginOperation(p)
+		f.watch(f.peers)
+		f.provider(object{"type": "notice", "padding": strings.Repeat("a", grokStreamReadLimit)})
+		if status := p.read("status"); status["operation_id"] != nil || status["reason"] != "provider_lost" {
+			t.Fatal(status)
+		}
+	})
+}
+
 func testGrokV3Interruption(t *testing.T, lateDelete bool) {
 	clock := newInterruptionClock()
 	observations := make(chan correctionObservation, 32)
