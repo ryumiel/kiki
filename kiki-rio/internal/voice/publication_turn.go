@@ -142,11 +142,9 @@ func (s *voiceService) deviceReadDestination(g *generation, publication *capabil
 	if pilot == nil || pilot.origin != g.origin || pilot.epoch != g.epoch || !pilot.published {
 		return false
 	}
-	text, ok := savedProgramUnquotedText(pilot.text)
-	if !ok {
-		return false
-	}
-	words := strings.Fields(savedProgramWords(text))
+	words := strings.Fields(savedProgramWords(pilot.text))
+	// Keep one last accepted name per enrolled device so disconnecting a
+	// named provider cannot silently redirect a request to the capture device.
 	var target [16]byte
 	explicit := false
 	for i := 0; i < len(words); i++ {
@@ -154,39 +152,31 @@ func (s *voiceService) deviceReadDestination(g *generation, publication *capabil
 		if before >= 0 && words[before] == "the" {
 			before--
 		}
-		directed := before >= 0 && slices.Contains([]string{"on", "from", "using", "my", "our"}, words[before])
-		if before >= 0 && slices.Contains([]string{"called", "named", "label"}, words[before]) {
-			continue
-		}
+		literal := before >= 0 && slices.Contains([]string{"called", "named", "label"}, words[before])
 		var longest int
 		var matched [16]byte
 		ambiguous := false
-		for peer := range s.peers {
-			if !peer.capabilityAccess() || peer.publication == nil {
-				continue
-			}
-			label, _ := peer.publication.context["device"].(string)
-			name := strings.Fields(savedProgramWords(label))
+		for device, label := range s.deviceLabels {
+			name := strings.Fields(label)
 			end := i + len(name)
 			if len(name) == 0 || end > len(words) || len(name) < longest || !slices.Equal(words[i:end], name) {
 				continue
 			}
-			qualified := end < len(words) && slices.Contains([]string{"s", "status", "location", "clock"}, words[end])
-			if !directed && !qualified {
-				continue
-			}
-			device := peer.capabilityEnrollment.device
 			if len(name) > longest {
 				matched, longest, ambiguous = device, len(name), false
 			} else if matched != device {
 				ambiguous = true
 			}
 		}
+		if literal {
+			if longest > 0 {
+				i += longest - 1
+			}
+			continue
+		}
 		if longest == 0 {
 			deviceNoun := slices.Contains([]string{"pc", "phone", "laptop", "desktop", "tablet", "workstation", "computer", "device"}, words[i])
-			qualified := i+1 < len(words) && slices.Contains([]string{"s", "status", "location", "clock"}, words[i+1])
-			afterMarker := i >= 2 && slices.Contains([]string{"on", "from", "using", "my", "our"}, words[i-2])
-			if deviceNoun && (directed || qualified || afterMarker) {
+			if deviceNoun {
 				return false
 			}
 			continue

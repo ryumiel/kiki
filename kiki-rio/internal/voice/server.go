@@ -716,6 +716,7 @@ type voiceService struct {
 	shared             sharedConversation
 	voiceRevision      uint64
 	voicePaused        bool
+	deviceLabels       map[[16]byte]string
 	capabilityCalls    map[string]*capabilityCall
 	nextCapabilityCall uint64
 	refreshID          int

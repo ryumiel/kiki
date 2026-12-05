@@ -164,6 +164,7 @@ func TestDeviceReadTargetsAndRefreshDestination(t *testing.T) {
 	}
 	capture, local, remote := device(1, "Phone"), device(1, "Phone"), device(2, "Hangar PC")
 	s := &voiceService{peers: map[*voiceAttachment]struct{}{capture: {}, local: {}, remote: {}}}
+	s.deviceLabels = map[[16]byte]string{local.capabilityEnrollment.device: "phone", remote.capabilityEnrollment.device: "hangar pc", {3}: "hangar"}
 	capture.savedCatalogRefresh = false
 	g := &generation{origin: capture, epoch: &deliveryEpoch{}}
 	s.pilot = &pilotTurn{origin: capture, epoch: g.epoch, published: true}
@@ -173,7 +174,9 @@ func TestDeviceReadTargetsAndRefreshDestination(t *testing.T) {
 	}{
 		{"Read my location", local}, {"Read the data on Hangar PC", remote}, {"Where is my Hangar PC?", remote},
 		{"Read it from retired PC", nil}, {"Read it using Phone and from Hangar PC", nil},
-		{"Report the label called Hangar PC", local}, {"Find notes on runway markings", local},
+		{"Report the label called Hangar PC", local}, {"Read the log from Hangar", nil},
+		{"Where is the Hangar PC?", remote}, {"Read the status of the Hangar PC", remote},
+		{"Where is the retired PC?", nil}, {`Read the log from "Hangar PC"`, remote}, {"Find notes on runway markings", local},
 		{"Read status from yesterday", local}, {"Show Hangar PC's status", remote},
 		{"Report retired PC status", nil}, {"What's my location on the Hangar PC?", remote},
 	} {
