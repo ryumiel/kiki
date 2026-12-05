@@ -1071,7 +1071,7 @@ async fn run_selected(
             }
             _ = tick.tick() => {
                 if let Some(peer) = peer.as_mut().filter(|peer| !peer.closed) {
-                    if let Err(error) = peer.refresh_core_relay(&input.admission) {
+                    if let Err(error) = peer.refresh_device_clock().and_then(|()| peer.refresh_core_relay(&input.admission)) {
                         if error.kind() != io::ErrorKind::Interrupted || input.admission.publish(|| ()).is_some() {
                             peer.close();
                         }
@@ -2332,6 +2332,25 @@ impl Peer {
         }
     }
 
+    fn refresh_device_clock(&mut self) -> io::Result<()> {
+        let Some(socket) = self.socket.protected() else {
+            return Ok(());
+        };
+        if socket.needs_clock_publication() {
+            let request = self
+                .attachment
+                .reserve_capability_request()
+                .ok_or_else(|| io::Error::other("Rio request identifiers exhausted"))?;
+            if !self
+                .attachment
+                .queue_device_frame(socket.publish_device_clock(request))
+            {
+                return Err(io::Error::other("Rio device publication queue is full"));
+            }
+        }
+        Ok(())
+    }
+
     fn refresh_core_relay(&mut self, admission: &DesktopAdmission) -> io::Result<()> {
         let Some(socket) = self
             .socket
@@ -2405,6 +2424,7 @@ impl Peer {
     }
 
     async fn wait_for_runtime(mut self, mut claim: oneshot::Receiver<oneshot::Sender<Peer>>) {
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
         loop {
             tokio::select! {
                 biased;
@@ -2415,6 +2435,9 @@ impl Peer {
                         }
                     }
                     return;
+                }
+                _ = tick.tick() => {
+                    if self.refresh_device_clock().is_err() || !tokio::time::timeout(Duration::from_secs(2), self.flush_parked_control()).await.is_ok_and(|r|r.is_ok()) { return; }
                 }
                 message = self.socket.read() => {
                     if message.and_then(|message| self.apply_parked_control(&message)).is_err()
@@ -2619,7 +2642,7 @@ impl Peer {
             )
         })?;
         if let Some(result) = socket.receive_device_capability(message)? {
-            if !self.attachment.queue_capability_result(result) {
+            if !self.attachment.queue_device_frame(result) {
                 return Err(io::Error::other("Rio capability result queue is full"));
             }
         }

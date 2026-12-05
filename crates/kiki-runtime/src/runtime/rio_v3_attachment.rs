@@ -180,6 +180,8 @@ fn keep_during_operation_reset(message: &Value) -> bool {
         message["type"].as_str(),
         Some(
             "conversation_restart"
+                | "capability_publish_v2"
+                | "capability_result"
                 | "core_relay_publish_v2"
                 | "core_relay_withdraw"
                 | "core_relay_result"
@@ -729,6 +731,7 @@ impl Attachment {
                 Some(
                     "conversation_restart"
                         | "conversation_voice_select"
+                        | "capability_publish_v2"
                         | "capability_result"
                         | "core_relay_publish_v2"
                         | "core_relay_withdraw"
@@ -746,11 +749,16 @@ impl Attachment {
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-    pub(crate) fn queue_capability_result(&mut self, result: Value) -> bool {
+    pub(crate) fn queue_device_frame(&mut self, result: Value) -> bool {
         if self
             .outgoing
             .iter()
-            .filter(|message| message["type"] == "capability_result")
+            .filter(|message| {
+                matches!(
+                    message["type"].as_str(),
+                    Some("capability_publish_v2" | "capability_result")
+                )
+            })
             .count()
             >= 16
         {

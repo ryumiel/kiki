@@ -253,6 +253,20 @@ The correlated `capability_publish_reply` returns `ok` with a Rio-assigned
 `provider_id` and `publication_id`, or `invalid` for a rejected publication.
 A superseded attachment gets `unavailable` if it tries to publish.
 
+Desktop and Integration replace their complete device catalogs on the current
+shared attachment. Each publisher waits for the reply to its outstanding
+snapshot and then sends the latest local revision if it changed. A rejected
+snapshot leaves Rio's prior catalog intact. The executor checks the local
+revision before using an accepted publication. Withdrawing and restoring the
+same definition requires a fresh acceptance. A new connection negotiates
+features and publishes its initial catalog again.
+
+The local clock's UTC offset is display context. An unavailable clock is
+omitted, and a changed offset triggers a replacement. Integration keeps its
+device and verified Core publications independently authorized and queued
+through voice operation resets. Windows Desktop can answer a negotiated
+saved-catalog refresh with the accepted revision of its local catalog.
+
 The authenticated enrollment owns the provider. An independently connected
 module uses its own pairing. A device ID groups installations for routing.
 It grants no execution permissions. The provider ID identifies the current

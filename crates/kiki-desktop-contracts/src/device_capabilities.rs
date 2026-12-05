@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 pub const FEATURE: &str = "device-capabilities/2";
 pub const SAVED_PROGRAMS: &str = "saved-programs/1";
 pub const SAVED_SHORTCUTS: &str = "saved-shortcuts/1";
+pub const SAVED_CATALOG_REFRESH: &str = "saved-catalog-refresh/1";
 const CLOCK: &str = "read_device_clock";
 
 #[derive(Default)]
@@ -12,12 +13,17 @@ pub struct DeviceCapabilities {
     negotiated: bool,
     programs: bool,
     shortcuts: bool,
+    refresh: bool,
+    local: Option<Value>,
+    local_revision: u64,
+    attempted_revision: Option<u64>,
     pending: Option<u32>,
     publication: Option<Publication>,
     last_call: u64,
 }
 
 struct Publication {
+    local_revision: u64,
     provider: String,
     revision: String,
     visible_in: Option<String>,
@@ -46,8 +52,20 @@ pub fn clock_publication() -> Value {
     }]})
 }
 
+/// An absent offset withdraws the local clock. An offset change replaces its
+/// display context on the same attachment.
+pub fn clock_catalog(offset_seconds: Option<i32>) -> Value {
+    let Some(offset) = offset_seconds else {
+        return json!({"context":{},"capabilities":[]});
+    };
+    let mut catalog = clock_publication();
+    catalog["context"] = json!({"utc_offset_seconds":offset.to_string()});
+    catalog
+}
+
 impl DeviceCapabilities {
     pub fn negotiate(&mut self, offered: bool, hello_reply: &Value) {
+        *self = Self::default();
         self.negotiated = offered
             && hello_reply["optional_features"]
                 .as_array()
@@ -66,6 +84,7 @@ impl DeviceCapabilities {
         };
         self.programs = self.negotiated && offered && accepted(SAVED_PROGRAMS);
         self.shortcuts = self.programs && accepted(SAVED_SHORTCUTS);
+        self.refresh = self.programs && accepted(SAVED_CATALOG_REFRESH);
     }
 
     pub fn saved_programs(&self) -> bool {
@@ -76,7 +95,38 @@ impl DeviceCapabilities {
         self.shortcuts
     }
 
+    pub fn saved_catalog_refresh(&self) -> bool {
+        self.refresh
+    }
+
+    /// Advance even for an edit to an executor that keeps the same public schema.
+    pub fn invalidate_local_catalog(&mut self) {
+        self.local_revision += 1;
+    }
+
+    pub fn set_local_catalog(&mut self, catalog: &Value) {
+        if self.local.as_ref() != Some(catalog) {
+            self.invalidate_local_catalog();
+            self.local = Some(catalog.clone());
+        }
+    }
+
+    pub fn needs_publication(&self) -> bool {
+        self.negotiated
+            && self.local.is_some()
+            && self.pending.is_none()
+            && self.attempted_revision != Some(self.local_revision)
+    }
+
+    pub fn accepted_revision(&self) -> Option<&str> {
+        self.publication
+            .as_ref()
+            .filter(|p| p.local_revision == self.local_revision)
+            .map(|p| p.revision.as_str())
+    }
+
     pub fn expect_publication(&mut self, request: u32) {
+        self.attempted_revision = Some(self.local_revision);
         self.pending = Some(request);
     }
 
@@ -92,7 +142,8 @@ impl DeviceCapabilities {
         self.shortcuts
             && !self.publication_pending()
             && self.publication.as_ref().is_some_and(|publication| {
-                publication.visible_in.as_deref() == Some(conversation)
+                publication.local_revision == self.local_revision
+                    && publication.visible_in.as_deref() == Some(conversation)
                     && call.reply["conversation_id"] == conversation
                     && call.reply["provider_id"] == publication.provider
                     && call.reply["publication_id"] == publication.revision
@@ -113,7 +164,7 @@ impl DeviceCapabilities {
         &mut self,
         frame: &Value,
         conversation: Option<&str>,
-        read_clock: impl FnOnce() -> String,
+        read_clock: impl FnOnce() -> Option<String>,
     ) -> Option<Value> {
         if !self.negotiated {
             return None;
@@ -122,10 +173,12 @@ impl DeviceCapabilities {
             Some("capability_publish_reply") if self.expects_publication_reply(frame) => {
                 self.pending = None;
                 if frame["result"] == "ok" {
+                    let local_revision = self.attempted_revision?;
                     self.publication = frame["provider_id"]
                         .as_str()
                         .zip(frame["publication_id"].as_str())
                         .map(|(provider, revision)| Publication {
+                            local_revision,
                             provider: provider.to_owned(),
                             revision: revision.to_owned(),
                             visible_in: None,
@@ -182,17 +235,36 @@ impl DeviceCapabilities {
         &mut self,
         frame: &Value,
         conversation: &str,
-        read_clock: impl FnOnce() -> String,
+        read_clock: impl FnOnce() -> Option<String>,
     ) -> Option<Value> {
+        if let Some(publication) = &self.publication {
+            let call = frame["call_id"].as_str()?.parse::<u64>().ok()?;
+            if self.local.is_some()
+                && frame["conversation_id"] == conversation
+                && frame["provider_id"] == publication.provider
+                && call > self.last_call
+                && (publication.local_revision != self.local_revision
+                    || frame["publication_id"] != publication.revision)
+            {
+                self.last_call = call;
+                return Some(
+                    json!({"type":"capability_result","conversation_id":conversation,"call_id":frame["call_id"],
+                    "provider_id":frame["provider_id"],"publication_id":frame["publication_id"],"result":"rejected"}),
+                );
+            }
+        }
         let mut result = self.claim(frame, conversation, false)?;
-        if frame["capability_id"] == CLOCK
+        if self.accepted_revision().is_some()
+            && frame["capability_id"] == CLOCK
             && frame["read_only"] == true
             && frame["arguments"]
                 .as_object()
                 .is_some_and(|args| args.is_empty())
         {
-            result["result"] = json!("executed");
-            result["output"] = json!({"local_time": read_clock()});
+            if let Some(time) = read_clock() {
+                result["result"] = json!("executed");
+                result["output"] = json!({"local_time":time});
+            }
         }
         Some(result)
     }
@@ -202,7 +274,11 @@ impl DeviceCapabilities {
         frame: &Value,
         conversation: &str,
     ) -> Option<SavedProgramCall> {
-        if !self.programs || frame["type"] != "capability_invoke" || frame["read_only"] != false {
+        if self.accepted_revision().is_none()
+            || !self.programs
+            || frame["type"] != "capability_invoke"
+            || frame["read_only"] != false
+        {
             return None;
         }
         let id = frame["capability_id"].as_str()?.to_owned();
@@ -219,6 +295,15 @@ impl DeviceCapabilities {
         let publication = self.publication.as_ref()?;
         let call = frame["call_id"].as_str()?.parse::<u64>().ok()?;
         let visible = publication.visible_in.as_deref() == Some(conversation);
+        if self.local.as_ref().is_some_and(|catalog| {
+            !catalog["capabilities"].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item["id"] == frame["capability_id"] && item["readOnly"] == !saved)
+            })
+        }) {
+            return None;
+        }
         if !visible
             || frame["conversation_id"] != conversation
             || frame["provider_id"] != publication.provider
@@ -344,7 +429,7 @@ mod tests {
         peer.negotiate(true, &hello);
         peer.negotiate_saved_commands(true, &hello);
         peer.expect_publication(3);
-        let clock = || "2026-12-03T10:00:00+09:00".to_owned();
+        let clock = || Some("2026-12-03T10:00:00+09:00".to_owned());
         peer.receive(
             &json!({
                 "type": "capability_publish_reply", "request_id": 3, "result": "ok",
@@ -422,7 +507,9 @@ mod tests {
         call["publication_id"] = json!("p");
         assert!(peer.receive(&call, Some("other"), never).is_none());
         let result = peer
-            .receive(&call, Some("c"), || "2026-12-02T14:12:08+09:00".into())
+            .receive(&call, Some("c"), || {
+                Some("2026-12-02T14:12:08+09:00".into())
+            })
             .unwrap();
         assert_eq!(result["call_id"], "1");
         assert_eq!(result["publication_id"], "p");

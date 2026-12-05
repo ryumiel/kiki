@@ -188,6 +188,7 @@ pub(super) struct ProtectedFramed {
     incoming: Vec<u8>,
     shared: Option<SharedCatchup>,
     device_capabilities: DeviceCapabilities,
+    clock_offset: Option<Option<i32>>,
     core_relay: Option<crate::protected_rio_transport::VerifiedCoreRelay>,
     observes_only: bool,
     connection: Arc<()>,
@@ -251,6 +252,7 @@ impl ProtectedFramed {
             incoming: Vec::new(),
             shared,
             device_capabilities: DeviceCapabilities::default(),
+            clock_offset: None,
             core_relay,
             observes_only: false,
             connection: Arc::new(()),
@@ -578,9 +580,32 @@ impl ProtectedFramed {
         self.voice_negotiated
     }
 
+    pub(super) fn needs_clock_publication(&mut self) -> bool {
+        if !self.has_device_capabilities() {
+            return false;
+        }
+        let offset = self
+            .reader
+            .get_ref()
+            .0
+            .device_clock()
+            .map(|sample| sample.offset().local_minus_utc());
+        self.observe_clock_offset(offset);
+        self.device_capabilities.needs_publication()
+    }
+
+    fn observe_clock_offset(&mut self, offset: Option<i32>) {
+        if self.clock_offset != Some(offset) {
+            self.clock_offset = Some(offset);
+            self.device_capabilities
+                .set_local_catalog(&device_capabilities::clock_catalog(offset));
+        }
+    }
+
     pub(super) fn publish_device_clock(&mut self, request: u32) -> Value {
+        self.needs_clock_publication();
         self.device_capabilities.expect_publication(request);
-        let mut message = device_capabilities::clock_publication();
+        let mut message = device_capabilities::clock_catalog(self.clock_offset.flatten());
         message["type"] = serde_json::json!("capability_publish_v2");
         message["request_id"] = serde_json::json!(request);
         message
@@ -600,13 +625,15 @@ impl ProtectedFramed {
             .get_ref()
             .0
             .validate_shared_server_frame(message)?;
+        let sample = self.reader.get_ref().0.device_clock();
+        self.observe_clock_offset(sample.as_ref().map(|s| s.offset().local_minus_utc()));
         let conversation = self
             .shared
             .as_ref()
             .and_then(|shared| shared.cursor.ready())
             .map(|(id, _)| id);
         Ok(self.device_capabilities.receive(message, conversation, || {
-            chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            sample.map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
         }))
     }
 

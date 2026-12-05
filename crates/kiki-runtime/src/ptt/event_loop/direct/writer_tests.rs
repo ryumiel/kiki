@@ -453,6 +453,8 @@ use tokio::io::ReadBuf;
 
 #[derive(Default)]
 struct IoState {
+    clock_unavailable: bool,
+    clock_offset: i32,
     received: io::Cursor<Vec<u8>>,
     pending: Vec<u8>,
     submitted: Vec<u8>,
@@ -468,6 +470,14 @@ struct TlsFixture {
     alpn: ProtectedRioAlpn,
 }
 impl ProtectedRioIo for TlsFixture {
+    fn device_clock(&self) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+        let state = self.state.lock();
+        (!state.clock_unavailable).then(|| {
+            chrono::Utc::now()
+                .with_timezone(&chrono::FixedOffset::east_opt(state.clock_offset).unwrap())
+        })
+    }
+
     fn alpn(&self) -> ProtectedRioAlpn {
         self.alpn
     }
@@ -727,6 +737,132 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
             assert_eq!(sent.len(), 1);
         }
     }
+}
+
+#[tokio::test]
+async fn device_clock_and_verified_core_replace_independently_on_one_peer() {
+    use crate::protected_rio_transport::verified_core_relay::{relay_fixture, FEATURE};
+    let fixture = WriterFixture::connect().await;
+    let mut peer = fixture.peer;
+    let io = Arc::new(parking_lot::Mutex::new(IoState::default()));
+    peer.socket = PeerSocket::new_protected(Box::new(TlsFixture {
+        state: io.clone(),
+        max_queue: usize::MAX,
+        alpn: ProtectedRioAlpn::SharedConversation,
+    }));
+    let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let socket = peer.socket.protected().unwrap();
+    socket.bind_local_core(Arc::new(move || relay_fixture("core", writes.clone())));
+    let hello = json!({"optional_features":[FEATURE,device_capabilities::FEATURE]});
+    socket.negotiate_capabilities(&hello);
+    socket.confirm_core_relay(&hello).unwrap();
+    socket.accept_shared(&json!({"type":"status"})).unwrap();
+    for kind in ["conversation_snapshot", "conversation_ready"] {
+        socket
+            .accept_shared(&json!({"type":kind,"conversation_id":OPERATION,"seq":"0"}))
+            .unwrap();
+    }
+    let read = |peer: &mut Peer, frame: Value| {
+        peer.apply(
+            &fixture.handler,
+            &fixture.admission,
+            SocketStep::Read(Ok(frame)),
+        )
+        .unwrap();
+    };
+    let pop = |peer: &mut Peer| {
+        for _ in 0..4 {
+            peer.write_one(&fixture.handler, &fixture.admission)
+                .unwrap();
+            if peer.attachment.outgoing_front().is_none() {
+                break;
+            }
+        }
+        let sent = std::mem::take(&mut io.lock().submitted);
+        serde_json::from_slice::<Value>(&sent).unwrap()
+    };
+    peer.refresh_core_relay(&fixture.admission).unwrap();
+    let core = pop(&mut peer);
+    read(
+        &mut peer,
+        json!({"type":"core_relay_publish_reply","request_id":core["request_id"],"result":"ok","provider_id":"core","publication_id":"p1"}),
+    );
+    let accept = |peer: &mut Peer, publication: &Value, revision: &str| {
+        read(
+            peer,
+            json!({"type":"capability_publish_reply","request_id":publication["request_id"],"result":"ok","provider_id":"device","publication_id":revision}),
+        );
+        let providers = if publication["capabilities"].as_array().unwrap().is_empty() {
+            json!([])
+        } else {
+            json!([{"provider_id":"device","capabilities":publication["capabilities"]}])
+        };
+        read(
+            peer,
+            json!({"type":"capability_availability","conversation_id":OPERATION,"providers":providers}),
+        );
+    };
+    let call = |revision: &str, id: &str| json!({"type":"capability_invoke","conversation_id":OPERATION,"provider_id":"device","publication_id":revision,"call_id":id,"read_only":true,"capability_id":"read_device_clock","arguments":{}});
+    peer.refresh_device_clock().unwrap();
+    let first = pop(&mut peer);
+    accept(&mut peer, &first, "d1");
+    read(&mut peer, call("d1", "1"));
+    assert_eq!(pop(&mut peer)["result"], "executed");
+    io.lock().clock_offset = 3600;
+    peer.refresh_device_clock().unwrap();
+    let edit = pop(&mut peer);
+    assert_ne!(edit["context"], first["context"]);
+    io.lock().clock_unavailable = true;
+    read(&mut peer, call("d1", "2"));
+    assert_eq!(pop(&mut peer)["result"], "rejected");
+    accept(&mut peer, &edit, "d2");
+    peer.refresh_device_clock().unwrap();
+    let empty = pop(&mut peer);
+    assert_eq!(empty["capabilities"], json!([]));
+    accept(&mut peer, &empty, "d3");
+    let core_call = json!({"type":"core_relay_invoke","conversation_id":OPERATION,"provider_id":"core","publication_id":"p1","call_id":"1","read_only":true,"capability_id":"flight_state","arguments":{}});
+    read(&mut peer, core_call);
+    assert_eq!(pop(&mut peer)["result"], "executed");
+    io.lock().clock_unavailable = false;
+    peer.refresh_device_clock().unwrap();
+    let restored = pop(&mut peer);
+    accept(&mut peer, &restored, "d4");
+    peer.socket.protected().unwrap().retire_runtime();
+    peer.refresh_core_relay(&fixture.admission).unwrap();
+    assert_eq!(pop(&mut peer)["type"], "core_relay_withdraw");
+    read(&mut peer, call("d4", "3"));
+    let result = pop(&mut peer);
+    assert_eq!(result["result"], "executed");
+    assert!(result["output"]["local_time"]
+        .as_str()
+        .unwrap()
+        .ends_with("+01:00"));
+}
+
+#[tokio::test]
+async fn device_frames_survive_media_reset_and_drain_with_bounded_queue() {
+    let mut fixture = WriterFixture::connect().await;
+    let attachment = &mut fixture.peer.attachment;
+    let publish =
+        json!({"type":"capability_publish_v2","request_id":5,"capabilities":[],"context":{}});
+    let result = json!({"type":"capability_result","result":"rejected"});
+    for _ in 0..8 {
+        assert!(attachment.queue_device_frame(publish.clone()));
+        assert!(attachment.queue_device_frame(result.clone()));
+    }
+    assert!(!attachment.queue_device_frame(result.clone()));
+    attachment.status(Some(OPERATION.into()), None);
+    attachment.demote_shared_voice(fixture.peer.sink.as_ref());
+    attachment.retire_runtime_media(fixture.peer.sink.as_ref());
+    for _ in 0..8 {
+        for expected in [&publish, &result] {
+            assert_eq!(attachment.outgoing_front(), Some(expected));
+            attachment.acknowledge_write();
+        }
+    }
+    assert!(attachment.outgoing_front().is_none());
+    let oversized = json!({"type":"capability_publish_v2","context":{"device":"x".repeat(65536)},"capabilities":[]});
+    assert!(Framed::encode_line(&oversized).is_err());
 }
 
 #[tokio::test]
