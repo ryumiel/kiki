@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"strconv"
@@ -8,12 +9,23 @@ import (
 )
 
 func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
-	for _, adapter := range []string{"OpenAI", "Grok"} {
+	for _, adapter := range []string{"OpenAI", "Grok", "OpenAI end"} {
 		t.Run(adapter, func(t *testing.T) {
 			wrap := func(l net.Listener) net.Listener { return &capabilityFixtureListener{Listener: l} }
 			var f *realtimeFixture
 			if adapter == "Grok" {
 				f = newGrokFixtureWithListener(t, generalInstructions, nil, nil, wrap, nil)
+			} else if adapter == "OpenAI end" {
+				f = newRealtimeFixtureWithConfig(t, wrap, nil, func(cfg *serviceConfig) {
+					setup := cfg.setup
+					cfg.setup = func(ctx context.Context, prompts object) (streamingProvider, error) {
+						p, err := setup(ctx, prompts)
+						if err == nil {
+							p.(*realtimeProvider).generalEndTool = true
+						}
+						return p, err
+					}
+				})
 			} else {
 				f = newRealtimeFixture(t, wrap)
 			}
@@ -43,10 +55,22 @@ func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
 			}
 			f.wsCommand("input_audio_buffer.commit")
 			f.provider(f.committed("fixture-input"))
-			if adapter == "OpenAI" {
+			if adapter != "Grok" {
 				offered = f.wsCommand("response.create")["response"].(object)
 			}
 			list := offered["tools"].([]any)
+			if adapter == "OpenAI end" {
+				if len(list) != 2 || list[0].(object)["name"] != "read_fixture" || list[1].(object)["name"] != endConversationToolName {
+					t.Fatal(offered)
+				}
+				f.provider(responseCreated("end", offered["metadata"].(object)["turn"].(string)))
+				p.reply(7)
+				f.provider(endConversationResponse("end"))
+				if status := hostedRead(p, "status", nil); status["operation_id"] != nil || status["reason"] != "operation_ended" {
+					t.Fatal(status)
+				}
+				return
+			}
 			if len(list) != 1 || list[0].(object)["name"] != "read_fixture" {
 				t.Fatal(offered)
 			}

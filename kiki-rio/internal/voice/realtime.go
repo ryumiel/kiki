@@ -269,6 +269,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				tools = []object{}
 				response["instructions"] = a.dcs.instructions() + "\nUse the supplied clock result and identify it as the capturing device's real-world clock."
 			}
+			if create.dcsFirst && p.generalEndTool && a.dcs.catalog != nil && a.dcs.catalog.generalActivity {
+				create.endTool = true
+				tools = slices.Concat(tools, []object{endConversationTool})
+			}
 			if create.dcsFirst && a.clockTool != nil {
 				create.clockTool = true
 				tools = slices.Concat(tools, []object{a.clockTool})

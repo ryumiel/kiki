@@ -15,13 +15,14 @@ import (
 // writers only consult this immutable snapshot, including for Grok's automatic
 // response to a commit.
 type publicationTurn struct {
-	mission      bool
-	revision     uint64
-	core         *attachedCoreRelay
-	publication  uint64
-	byName       map[string]*publishedTool
-	tools        []object
-	instructions string
+	generalActivity bool
+	mission         bool
+	revision        uint64
+	core            *attachedCoreRelay
+	publication     uint64
+	byName          map[string]*publishedTool
+	tools           []object
+	instructions    string
 }
 
 type publishedTool struct {
@@ -33,7 +34,7 @@ func (s *voiceService) publicationTurn(p *voiceAttachment) *dcsTurn {
 	if !p.shared || s.operation.hostedTraining != nil || s.operationMode() != "general" {
 		return nil
 	}
-	catalog := &publicationTurn{revision: s.activities.selectionRevision, byName: make(map[string]*publishedTool), tools: []object{}}
+	catalog := &publicationTurn{generalActivity: s.activities.selection.kind != activityDCS, revision: s.activities.selectionRevision, byName: make(map[string]*publishedTool), tools: []object{}}
 	used := map[string]bool{endConversationToolName: true, savedProgramToolName: true, deviceClockCapability: true}
 	for _, tool := range rioConversationTools {
 		used[tool["name"].(string)] = true
