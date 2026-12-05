@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"reflect"
 	"slices"
 	"strings"
@@ -33,6 +34,44 @@ func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testi
 // The Core ingress test verifies these same frames at the publication boundary.
 func TestObservedCoreClockReplay(t *testing.T) {
 	testSelectedActivityTool(t, "current_mission_clock", "observed_core")
+}
+
+// An explicitly selected, already-built Rust test executable runs the real
+// Core and Integration relay against this Rio service on a loopback connection.
+func openCoreReplay(t *testing.T, binary string) peer {
+	t.Helper()
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if err := ln.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, binary, "--exact", "runtime::context_task::tests::replay_observed_aircraft_catalog_and_midnight_clock")
+	cmd.Env = append(os.Environ(), "KIKI_TEST_REPLAY_LISTENER="+ln.Addr().String())
+	var log bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &log, &log
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("Core replay: %v: %s", err, log.String())
+		}
+	})
+	conn, err := ln.Accept()
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	return peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
 }
 
 func TestCoreRelayReadSpeechRetiresWithPublication(t *testing.T) {
@@ -135,7 +174,13 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	publish := object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 2, "core_instance_id": binding["core_instance_id"], "capabilities": capabilities, "mission_state": object{"status": "current", "binding": binding}}
 	var replay struct{ Publication, Clock, Ended object }
 	observed := stage == "observed_core"
-	if observed {
+	var core peer
+	live := observed && os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY") != ""
+	if live {
+		core = openCoreReplay(t, os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY"))
+		core.send(object{"conversation_id": initial["conversation_id"]})
+		publish = core.read(coreRelayPublish)
+	} else if observed {
 		data, err := os.ReadFile("../../../test-data/core-clock-replay.json")
 		if err != nil {
 			t.Fatal(err)
@@ -150,6 +195,9 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	publication := p.read("core_relay_publish_reply")
 	if publication["result"] != "ok" {
 		t.Fatal(publication)
+	}
+	if live {
+		core.send(publication)
 	}
 	p.read("activity_state")
 	p.send(object{"type": activityRequest, "request_id": 3, "conversation_id": initial["conversation_id"],
@@ -292,7 +340,12 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 				output["status"] = "stale"
 				delete(output, "display")
 			}
-			p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": output})
+			if live {
+				core.send(call)
+				p.send(core.read(coreRelayResult))
+			} else {
+				p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": output})
+			}
 		}
 		if tool == "end_rio_activity" {
 			if state := p.read("activity_state"); state["selection"] != nil || state["activity_revision"] != "2" {
@@ -325,14 +378,20 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			hostedPlayback(p, op)
 			end := object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 22, "previous_publication_id": publication["publication_id"],
 				"core_instance_id": "local-runtime", "capabilities": []object{}, "mission_state": object{"status": "no_mission"}}
-			if observed {
+			if live {
+				end = core.read(coreRelayPublish)
+			} else if observed {
 				end = replay.Ended
 				end["request_id"] = 22
 				end["previous_publication_id"] = publication["publication_id"]
 			}
 			p.send(end)
-			if reply := hostedRead(p, "core_relay_publish_reply", nil); reply["result"] != "ok" {
+			reply := hostedRead(p, "core_relay_publish_reply", nil)
+			if reply["result"] != "ok" {
 				t.Fatal(reply)
+			}
+			if live {
+				core.send(reply)
 			}
 			endRelayReadActivity(t, p, initial["conversation_id"])
 			verifyVoiceAfterRetiredRelayRead(t, f, p, op, 2, id)

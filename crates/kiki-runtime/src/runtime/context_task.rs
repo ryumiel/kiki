@@ -326,9 +326,16 @@ mod tests {
         let core = Arc::new(RwLock::new(core));
         let mut relay = VerifiedCoreRelay::from_local_runtime(instance, &world, &core);
         let capture = |sequence: u64, aircraft: Option<&str>| {
+            let player = world
+                .try_read()
+                .unwrap()
+                .context
+                .player_epoch()
+                .unwrap()
+                .to_owned();
             let envelope = serde_json::from_value(
                 json!({"protocol":1,"producer_id":"kiki_export","epoch":"E1",
-                "stream_id":"E1:export","sequence":sequence,"player_epoch":"pilot","frame_id":null,
+                "stream_id":"E1:export","sequence":sequence,"player_epoch":player,"frame_id":null,
                 "kind":"state","registration_id":"export-registration","payload":{}}),
             )
             .unwrap();
@@ -354,7 +361,47 @@ mod tests {
             json!({"type":"core_relay_invoke","provider_id":"fixture",
             "conversation_id":"replay","call_id":call,"publication_id":publication,"capability_id":"query_mission_time","read_only":true,"arguments":{}})
         };
+        let end_mission = || {
+            let end = serde_json::from_value(json!({"protocol":1,"producer_id":"kiki_export","epoch":"E1",
+            "stream_id":"E1:export","sequence":6,"player_epoch":"pilot","frame_id":null,"kind":"lifecycle",
+            "registration_id":"export-registration","payload":{"phase":"ended","lifecycle_sequence":2}})).unwrap();
+            apply_producer_event(
+                &mut world.try_write().unwrap(),
+                ProducerEvent::Lifecycle(end),
+            );
+        };
         capture(1, Some("F-14B"));
+        if let Ok(address) = std::env::var("KIKI_TEST_REPLAY_LISTENER") {
+            use std::io::{BufRead, Write};
+            use std::net::{SocketAddr, TcpStream};
+            use std::time::Duration;
+            let address: SocketAddr = address.parse().unwrap();
+            assert!(address.ip().is_loopback());
+            let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut read = || {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                serde_json::from_str::<serde_json::Value>(&line).unwrap()
+            };
+            let conversation = read()["conversation_id"].as_str().unwrap().to_owned();
+            let first = relay.refresh(&conversation, || Some(20)).unwrap().unwrap();
+            writeln!(stream, "{first}").unwrap();
+            relay.receive(&conversation, &read()).unwrap();
+            let result = relay.receive(&conversation, &read()).unwrap().unwrap();
+            writeln!(stream, "{result}").unwrap();
+            end_mission();
+            let ended = relay.refresh(&conversation, || Some(22)).unwrap().unwrap();
+            writeln!(stream, "{ended}").unwrap();
+            relay.receive(&conversation, &read()).unwrap();
+            return;
+        }
         let first = relay.refresh("replay", || Some(1)).unwrap().unwrap();
         assert_eq!(first["context"], json!({"aircraft":"F-14B"}));
         assert_eq!(first["capabilities"].as_array().unwrap().len(), 3);
@@ -383,24 +430,38 @@ mod tests {
         assert_eq!(restored["capabilities"], first["capabilities"]);
         assert_eq!(restored["context"], first["context"]);
         relay.receive("replay", &ack(3, "p3")).unwrap();
-        capture(4, Some("F-14A-135-GR"));
+        apply_producer_event(
+            &mut world.try_write().unwrap(),
+            ProducerEvent::Updated(OwnerUpdate {
+                protocol: 1,
+                owner_control_sequence: 1,
+                update: OwnerChange::PlayerBindingChanged {
+                    epoch: "E1".into(),
+                    player_epoch: Some("second-seat".into()),
+                },
+            }),
+        );
+        capture(4, Some("F-14B"));
+        let seat = relay.refresh("replay", || Some(7)).unwrap().unwrap();
+        assert_eq!(seat["context"], restored["context"]);
+        assert_eq!(seat["capabilities"], restored["capabilities"]);
+        assert_ne!(
+            seat["mission_state"]["binding"]["player_revision"],
+            restored["mission_state"]["binding"]["player_revision"]
+        );
+        relay.receive("replay", &ack(7, "seat")).unwrap();
+        capture(5, Some("F-14A-135-GR"));
         let variant = relay.refresh("replay", || Some(4)).unwrap().unwrap();
         assert_ne!(variant["context"], first["context"]);
         assert_eq!(variant["capabilities"], first["capabilities"]);
         relay.receive("replay", &ack(4, "p4")).unwrap();
-        capture(5, None);
+        capture(6, None);
         let anonymous = relay.refresh("replay", || Some(5)).unwrap().unwrap();
         assert_eq!(anonymous["context"], json!({}));
         assert_eq!(anonymous["capabilities"].as_array().unwrap().len(), 1);
         assert_eq!(anonymous["capabilities"][0]["purpose"], "mission_time");
         relay.receive("replay", &ack(5, "p5")).unwrap();
-        let end = serde_json::from_value(json!({"protocol":1,"producer_id":"kiki_export","epoch":"E1",
-            "stream_id":"E1:export","sequence":6,"player_epoch":"pilot","frame_id":null,"kind":"lifecycle",
-            "registration_id":"export-registration","payload":{"phase":"ended","lifecycle_sequence":2}})).unwrap();
-        apply_producer_event(
-            &mut world.try_write().unwrap(),
-            ProducerEvent::Lifecycle(end),
-        );
+        end_mission();
         let ended = relay.refresh("replay", || Some(6)).unwrap().unwrap();
         assert_eq!(ended["mission_state"], json!({"status":"no_mission"}));
         assert_eq!(ended["capabilities"], json!([]));
