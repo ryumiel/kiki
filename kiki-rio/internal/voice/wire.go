@@ -232,7 +232,7 @@ func decodeShared(line []byte, shared bool) (command, error) {
 	case confirmationSet:
 		required = "request_id value"
 		_, valid = m["value"].(bool)
-	case "capability_publish", "core_relay_publish":
+	case capabilityPublish, coreRelayPublish, "capability_publish", "core_relay_publish":
 		return decodeCapabilityPublication(line, shared)
 	case "saved_catalog_refresh_reply":
 		required = "request_id result"
