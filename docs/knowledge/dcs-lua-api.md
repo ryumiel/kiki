@@ -908,6 +908,17 @@ timestamped cockpit observation separately. Legacy A/B share the proposed
 handling; live measurements cover F-14B. [Slot and edit evidence](https://github.com/ryumiel/kiki/issues/741)
 and [synchronized Elvis54 readouts](https://github.com/ryumiel/kiki/issues/741#issuecomment-7437576969).
 
+The radio panel can resolve the current player through `data.pUnit` and find
+the matching aircraft group in `base.env.mission.coalition`. In the Elvis54
+F-14B recording the group was Elvis5. Its two route records and five named
+points matched the loaded mission archive at the logged map-coordinate
+precision. The departure coordinate matched the cockpit HB in this scenario.
+For the seven populated slots, converting the plan to geographic coordinates
+permitted comparison with the TID at its displayed precision of 0.1 arcminute.
+The panel supplies the initial plan. Only a qualified TID slot readback can
+establish the cockpit value after a CAP or Jester edit.
+See the [panel and cockpit comparison](https://github.com/ryumiel/kiki/issues/1010).
+
 The [bounded recording procedure](../tools/vaicom-live-test.md#fixed-navigation-source-recording)
 separates raw candidates and actual source availability from verified cockpit labels.
 An unavailable API or unmatched special point stays unavailable. Terrain reference

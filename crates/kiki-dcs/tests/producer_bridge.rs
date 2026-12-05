@@ -103,6 +103,73 @@ fn reference_capture(sequence: u64) -> ProducerEnvelope {
 }
 
 #[test]
+fn f14_mission_plan_requires_registered_panel_and_replaces_only_with_newer_valid_capture() {
+    let native = include_str!("../../../contracts/fixtures/f14-elvis54-panel-plan.json");
+    assert!(native.len() < MAX_FRAME_BYTES);
+    let native_value: Value = serde_json::from_str(native).unwrap();
+    assert!(schema().is_valid(&native_value));
+    assert!(matches!(
+        parse_message(native.as_bytes()).unwrap(),
+        BridgeMessage::Envelope(_)
+    ));
+    let mut issued = registration();
+    issued.producer_id = "kiki_panel_state".into();
+    let mut session = session_for(issued.clone());
+    let mut capture = envelope();
+    capture.producer_id = issued.producer_id.clone();
+    capture.kind = ProducerKind::References;
+    capture.sequence = 4;
+    capture.payload = json!({"source":"f14_mission_plan","available":true,
+        "unknown_slots":["HB"],"slots":[{"slot":"FP","latitude_deg":41.0,"longitude_deg":40.0,
+        "provenance":{"kind":"named","text_comment":"FP"}}]})
+    .as_object()
+    .unwrap()
+    .clone();
+    let wire = serde_json::to_value(&capture).unwrap();
+    assert!(schema().is_valid(&wire), "schema rejected {wire}");
+    assert!(matches!(
+        parse_message(&serde_json::to_vec(&capture).unwrap()).unwrap(),
+        BridgeMessage::Envelope(_)
+    ));
+    assert!(matches!(
+        session.accept(capture.clone()).unwrap(),
+        Some(ProducerEvent::Capture {
+            payload: CapturePayload::F14MissionPlan(_),
+            ..
+        })
+    ));
+    let mut older = capture.clone();
+    older.sequence = 3;
+    assert!(matches!(
+        session.accept(older).unwrap(),
+        Some(ProducerEvent::Capture {
+            payload: CapturePayload::SequenceOnly,
+            ..
+        })
+    ));
+    let mut wrong = capture.clone();
+    wrong.sequence = 5;
+    wrong.producer_id = "kiki_export".into();
+    assert!(wrong.validate().is_err());
+    let mut invalid = capture.clone();
+    invalid.sequence = 5;
+    invalid.payload["slots"][0]["latitude_deg"] = json!(91);
+    assert!(session.accept(invalid).is_err());
+    let mut unavailable = capture;
+    unavailable.sequence = 5;
+    unavailable.payload = json!({"source":"f14_mission_plan","available":false,
+        "slots":[],"unknown_slots":[]})
+    .as_object()
+    .unwrap()
+    .clone();
+    assert!(
+        matches!(session.accept(unavailable).unwrap(), Some(ProducerEvent::Capture {
+        payload: CapturePayload::F14MissionPlan(plan), ..
+    }) if !plan.available)
+    );
+}
+
+#[test]
 fn native_json_reference_publications_pass_strict_wire_and_authority_admission() {
     // Produced by lifecycle.lua's real Export/panel serializers with DCS JSON.lua.
     // Synthetic coordinates; this is codec interoperability, not native mapping proof.
@@ -702,7 +769,7 @@ async fn live_observed_producer_smoke() {
                                 }
                             },
                             CapturePayload::State { .. } => state += 1,
-                            CapturePayload::References(_) | CapturePayload::SequenceOnly | CapturePayload::StateChunk => {},
+                            CapturePayload::References(_) | CapturePayload::F14MissionPlan(_) | CapturePayload::SequenceOnly | CapturePayload::StateChunk => {},
                             CapturePayload::Radio(_) => {
                                 radio += 1;
                                 if radio == 1 {

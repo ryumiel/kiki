@@ -2,6 +2,7 @@ mod bios_mapping;
 mod bios_observation;
 mod committed_radio;
 mod f14_display;
+mod f14_navigation;
 mod mission_reference;
 mod navigation;
 pub mod observations;
@@ -42,6 +43,7 @@ pub struct WorldModel {
     current_aircraft_id: Option<String>,
     navigation: navigation::NavigationState,
     f14_display: f14_display::F14DisplayState,
+    f14_navigation: f14_navigation::F14NavigationState,
     relay_aircraft: Option<String>,
     relay_scope_revision: u64,
     mission_clock: Option<(u32, Instant)>,
@@ -93,6 +95,7 @@ impl Default for WorldModel {
             current_aircraft_id: None,
             navigation: Default::default(),
             f14_display: Default::default(),
+            f14_navigation: Default::default(),
             relay_aircraft: None,
             relay_scope_revision: 0,
             mission_clock: None,
@@ -525,6 +528,7 @@ impl WorldModel {
     /// Called in the same write critical section as the reducer transition.
     /// Retain discussion/radio transcripts across player-only invalidation.
     pub fn withdraw_context(&mut self, mission_changed: bool) {
+        self.withdraw_f14_navigation(mission_changed);
         self.f14_display = Default::default();
         self.relay_scope_revision += 1;
         self.relay_aircraft = None;

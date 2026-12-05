@@ -1406,7 +1406,7 @@ test('panel references use actual own-coalition and terrain coordinates with str
         return previousRequire(name)
     end
     h.wall = h.wall + 3; h:tick(); h:tick()
-    local rows = referenceMessages(state); eq(#rows, 2)
+    local rows = referenceMessages(state); eq(#rows, 3)
     local bull, fields = rows[1].frame.payload, rows[2].frame.payload
     eq(bull.source, 'own_coalition_bullseye'); eq(bull.available, true)
     eq(bull.references[1].id, 'bullseye:2'); eq(bull.references[1].position.latitude_deg, 36.2)
@@ -1415,7 +1415,7 @@ test('panel references use actual own-coalition and terrain coordinates with str
     eq(fields.references[1].id, 'airfield:12'); eq(fields.references[1].label, 'Field "A"')
     eq(fields.references[1].position.longitude_deg, -115.13)
     eq(fields.references[2].label, string.char(239, 191, 189))
-    for _, row in ipairs(rows) do
+    for _, row in ipairs({rows[1], rows[2]}) do
         assert(row.wire:find('"altitude_m":null', 1, true)); assert(row.wire:find('"frame_id":null', 1, true))
         navigationWire[#navigationWire + 1] = row.wire
     end
@@ -1439,12 +1439,129 @@ test('airfield publications bound scan and escaped wire bytes without inventing 
         return previousRequire(name)
     end
     h.wall = h.wall + 3; h:tick(); h:tick()
-    local rows = referenceMessages(state); eq(#rows, 2)
+    local rows = referenceMessages(state); eq(#rows, 3)
     local payload = rows[2].frame.payload
     assert(payload.available); assert(calls <= 128); assert(#payload.references <= 128)
     assert(payload.omitted_count > 1, 'escaped byte cap should omit additional complete rows')
     assert(#rows[2].wire < 49000)
     assert(payload.limitations[2]:find('lower bound', 1, true))
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+test('panel publishes only the player F-14 group mission plan with explicit uncertain slots', function()
+    local h, state = registeredPanel(false)
+    local group = {name = 'Elvis5', groupId = 409, units = {{name = 'Elvis54', type = 'F-14B', unitId = 1028}},
+        route = {points = {
+            [1] = {type = 'TakeOffParking', linkUnit = 71, x = -382463.2727335, y = 529320.44802316},
+            [2] = {type = 'Turning Point', x = -170064.02875838, y = 468115.52089111, alt = 5000, alt_type = 'BARO'},
+        }}, NavTargetPoints = {
+            {text_comment = 'FP', x = -194405.342899, y = 497536.99276183},
+            {text_comment = 'IP', x = -330026.18280698, y = 60423.351963669},
+            {text_comment = 'ST', x = -332400.00617041, y = 60476.103593967},
+            {text_comment = 'DP', x = -335037.58768533, y = 60370.60033337},
+            {text_comment = 'HA', x = -337809.33264336, y = 60365.341889107},
+        }}
+    local player = h.env.data.pUnit
+    player.getName = function() return 'Elvis54' end
+    player.getTypeName = function() return 'F-14B' end
+    player.getCoalition = function() return 2 end
+    player.getID = function() return 1028 end
+    player.getGroup = function() return {getName = function() return 'Elvis5' end, getID = function() return 409 end} end
+    h.env.env = {mission = {coalition = {blue = {country = {{plane = {group = {group}}}}}}}}
+    -- The coordinate lookup reproduces the independently converted Elvis54
+    -- mission inputs recorded in the native investigation.
+    local geographic = {
+        [-382463.2727335] = {529320.44802316, 41.44567185859097, 40.52538563938025},
+        [-170064.02875838] = {468115.52089111, 43.39016186268995, 40.00763500450561},
+        [-194405.342899] = {497536.99276183, 43.15001575699043, 40.34166748637277},
+        [-330026.18280698] = {60423.351963669, 42.14860089788805, 34.935708737907596},
+        [-332400.00617041] = {60476.103593967, 42.12722263317511, 34.935695733164046},
+        [-335037.58768533] = {60370.60033337, 42.10350237470956, 34.933697865198546},
+        [-337809.33264336] = {60365.341889107, 42.07855389592842, 34.93287640539043},
+    }
+    local function convert(x, y)
+        local geo = assert(geographic[x]); eq(geo[1], y)
+        return {latitude = geo[2], longitude = geo[3]}
+    end
+    h.env.Export.LoLoCoordinatesToGeoCoordinates = convert
+    local function plan()
+        state.writes = {}; h.wall = h.wall + 3; h:tick(); h:tick()
+        local rows = referenceMessages(state)
+        for i = #rows, 1, -1 do
+            local item = rows[i]
+            if item.frame.payload.source == 'f14_mission_plan' then
+                assert(item.frame.player_epoch); return item.frame.payload, item.wire
+            end
+        end
+        error('mission plan publication missing')
+    end
+    local payload, wire = plan()
+    assert(payload.available, table.concat(h.bridgeErrors, '\n')); eq(#payload.slots, 7); eq(#payload.unknown_slots, 0)
+    local fixturePath = os.getenv('KIKI_F14_PLAN_FIXTURE')
+    if fixturePath then
+        local file = assert(io.open(fixturePath, 'wb')); file:write(wire, '\n'); file:close()
+    end
+    local bySlot = {}; for _, row in ipairs(payload.slots) do bySlot[row.slot] = row end
+    local fixture = assert(io.open('contracts/fixtures/f14-elvis54-panel-plan.json', 'rb'))
+    local fixtureFrame = DcsJSON:decode(fixture:read('*a')); fixture:close()
+    eq(fixtureFrame.payload.source, payload.source); eq(#fixtureFrame.payload.slots, #payload.slots)
+    eq(#fixtureFrame.payload.unknown_slots, #payload.unknown_slots)
+    for _, row in ipairs(fixtureFrame.payload.slots) do
+        local actual = assert(bySlot[row.slot], row.slot)
+        eq(actual.latitude_deg, row.latitude_deg); eq(actual.longitude_deg, row.longitude_deg)
+        eq(actual.planned_altitude_m, row.planned_altitude_m)
+        eq(actual.provenance.kind, row.provenance.kind); eq(actual.provenance.index, row.provenance.index)
+        eq(actual.provenance.point_type, row.provenance.point_type)
+        eq(actual.provenance.text_comment, row.provenance.text_comment)
+        eq(actual.provenance.alt_type, row.provenance.alt_type)
+    end
+    eq(bySlot['WAY PT 1'].provenance.index, 2)
+    eq(bySlot['WAY PT 1'].provenance.point_type, 'Turning Point')
+    eq(bySlot['WAY PT 1'].planned_altitude_m, 5000); eq(bySlot['WAY PT 1'].provenance.alt_type, 'BARO')
+    assert(math.abs(bySlot['WAY PT 1'].latitude_deg - geographic[-170064.02875838][2]) < 1e-10)
+    eq(bySlot.HB.provenance.kind, 'route_candidate'); eq(bySlot.HB.provenance.index, 1)
+    for _, slot in ipairs({'FP', 'IP', 'DP', 'HA', 'ST'}) do
+        eq(bySlot[slot].provenance.text_comment, slot)
+        local found; for _, point in ipairs(group.NavTargetPoints) do if point.text_comment == slot then found = point end end
+        assert(math.abs(bySlot[slot].latitude_deg - geographic[found.x][2]) < 1e-10)
+        assert(math.abs(bySlot[slot].longitude_deg - geographic[found.x][3]) < 1e-10)
+    end
+    -- Nevada ground starts have three turning points following the departure.
+    local turning = group.route.points[2]
+    group.route.points[3], group.route.points[4] = turning, turning
+    for _, departure in ipairs({'TakeOffGroundHot', 'TakeOffGround', 'TakeOffParkingHot', 'TakeOff'}) do
+        group.route.points[1].type = departure
+        local observed = {}
+        for _, row in ipairs(plan().slots) do observed[row.slot] = row end
+        for i = 1, 3 do eq(observed['WAY PT ' .. i].provenance.index, i + 1) end
+    end
+    group.route.points[3], group.route.points[4] = nil, nil
+    group.route.points[1].type = 'Turning Point'
+    payload = plan(); assert(payload.available); eq(#payload.slots, 5); eq(#payload.unknown_slots, 4)
+    group.route.points[1].type = 'TakeOffParking'
+    group.NavTargetPoints[6] = group.NavTargetPoints[1]
+    payload = plan(); eq(payload.available, false); eq(#payload.slots, 0); eq(#payload.unknown_slots, 0)
+    group.NavTargetPoints[6] = nil
+    h.env.Export.LoLoCoordinatesToGeoCoordinates = function(x, y)
+        if x == -194405.342899 then error('FP conversion failure') end
+        return convert(x, y)
+    end
+    payload = plan(); assert(payload.available); eq(#payload.slots, 6); eq(#payload.unknown_slots, 1)
+    eq(payload.unknown_slots[1], 'FP')
+    group.route.points = {}
+    payload = plan(); assert(payload.available); eq(#payload.slots, 4); eq(#payload.unknown_slots, 5)
+    group.groupId = 410
+    payload = plan(); eq(payload.available, false)
+    group.groupId = 409; group.units[1].unitId = 1029
+    payload = plan(); eq(payload.available, false)
+    group.units[1].unitId = 1028
+    player.getID = function() return '1028' end
+    payload = plan(); assert(payload.available)
+    player.getID = nil
+    player.getGroup = function() return {getName = function() return 'Elvis5' end} end
+    payload = plan(); assert(payload.available)
+    player.getName = function() return 'Other' end
+    payload = plan(); eq(payload.available, false)
     h.env.vaicom.init.stop(); h:closed()
 end)
 
