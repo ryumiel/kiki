@@ -3,6 +3,7 @@ package voice
 import (
 	"encoding/json"
 	"net"
+	"strings"
 	"testing"
 )
 
@@ -108,9 +109,34 @@ func TestSavedRefreshUsesOneExplicitRequest(t *testing.T) {
 					}
 				}
 				if trial == "stale" {
-					if r := f.wsCommand("response.create")["response"].(object); r["tool_choice"] != "none" {
+					r := f.wsCommand("response.create")["response"].(object)
+					phrase := "Command: flight log. Device: Desk. No inputs. Should I run it? Say confirm command or cancel command."
+					if r["tool_choice"] != "none" || !strings.Contains(r["instructions"].(string), phrase) {
 						t.Fatal(r)
 					}
+					executor.send(object{"type": "heartbeat"})
+					if next()["type"] != "heartbeat" {
+						t.Fatal("executed before approval")
+					}
+					f.provider(responseCreated("fresh-readback", r["metadata"].(object)["turn"].(string)))
+					f.provider(responsePCM("fresh-readback", pcm))
+					audio := hostedRead(origin, "output_audio", nil)
+					f.provider(responsePartDone("fresh-readback"))
+					f.provider(assistantTerminalText("fresh-readback", phrase))
+					hostedRead(origin, "output_done", nil)
+					origin.send(object{"type": "playback", "operation_id": op, "output_id": audio["output_id"], "played_samples": len(pcm) / 2, "state": "complete"})
+					hostedRead(origin, "status", func(m object) bool { return m["output_active"] == false })
+					sendTurn(origin, op, 20, 2, pcm)
+					f.commit(pcm)
+					f.provider(f.committed("approval"))
+					origin.reply(21)
+					f.provider(savedProgramFinal("approval", "Confirm command.", -0.1))
+					retry := next()
+					if retry["type"] != "capability_invoke" || retry["publication_id"] != pub["publication_id"] || retry["call_id"] == invoked["call_id"] {
+						t.Fatal(retry)
+					}
+					executor.send(object{"type": capabilityResult, "provider_id": retry["provider_id"], "publication_id": retry["publication_id"], "conversation_id": retry["conversation_id"], "call_id": retry["call_id"], "result": "rejected", "reason": "definition_changed_before_execution"})
+
 				}
 			}
 			executor.send(object{"type": "heartbeat"})

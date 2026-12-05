@@ -1088,7 +1088,7 @@ func (s *voiceService) proposeSavedProgram(g *generation, proposal *savedProgram
 	r.catalog = g.programChoices
 	r.requireApproval = g.programReplaced
 	r.semantic = savedProgramSemanticSource(pilot.text, proposal.request) && savedProgramSemanticDevice(pilot.text, proposal, choices)
-	if reason == "unavailable" && startsSpokenProgram(pilot.text) && savedProgramSemanticSource(pilot.text, proposal.request) && (proposal.device == "" || strings.Contains(" "+savedProgramWords(pilot.text)+" ", " "+savedProgramWords(proposal.device)+" ")) && s.requestSavedRefresh(r, g.refreshProviders) {
+	if reason == "unavailable" && proposal.provider == "" && startsSpokenProgram(pilot.text) && savedProgramSemanticSource(pilot.text, proposal.request) && savedProgramSemanticDevice(pilot.text, proposal, choices) && s.requestSavedRefresh(r, g.refreshProviders) {
 		return
 	}
 	if r.semantic && !sameSavedProgramCatalog(r.catalog, choices) {

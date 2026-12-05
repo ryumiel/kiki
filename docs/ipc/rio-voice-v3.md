@@ -362,8 +362,9 @@ committing the voice input. OpenAI receives the captured function schemas on
 the response. Grok receives a session update before its automatic response,
 including an empty tool list when the last provider withdraws. Aliases are
 unique within the offered set and resolve to the original publication for
-that response. The Core supplies the formatted mission clock and flight
-status purposes. Missing purposes leave their respective readings unavailable.
+that response. The DCS producer cutover must publish the mission clock and flight
+status purposes and supply the formatted clock. Deploy that producer with this
+consumer to enable the in-mission defaults. Missing purposes leave their respective readings unavailable.
 Provider context is attributed display data. Generic device reads default to
 the capture device; a remote read requires a uniquely named device.
 

@@ -653,6 +653,8 @@ func (op *voiceOperation) discardTrainingDraft() {
 type generation struct {
 	coreRelaySpeech        coreRelayReadSpeech
 	publishedActionSettled bool
+	deviceRead             *dcsToolCall
+	deviceReadTimer        *time.Timer
 	activityBound          bool
 	activityRevision       uint64
 	activityCore           *attachedCoreRelay
@@ -882,6 +884,10 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				return e.error
 			case readCommand:
 				s.handleReadCommand(e)
+			case deviceReadExpired:
+				if g := s.generation; g != nil && g == e.generation && g.deviceRead == e.call {
+					s.resumeDeviceRead(g)
+				}
 			case *savedCatalogRefresh:
 				s.finishSavedRefresh(e, false)
 			case capabilityExpired:
@@ -2784,6 +2790,7 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 		g.stop()
 		g.deadline, g.stop = s.deadline(generationTimeout)
 		tool, choices := s.programTool()
+		g.refreshProviders = s.refreshProviders()
 		g.programChoices = choices
 		s.operation.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
@@ -2797,6 +2804,10 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	}
 	s.publishSharedRecord(m)
 	if s.current != pilot.origin {
+		return
+	}
+	if g := s.generation; g != nil && g.deviceRead != nil {
+		s.resumeDeviceRead(g)
 		return
 	}
 	if g := s.generation; g != nil && g.programProposal != nil {
@@ -2952,6 +2963,9 @@ func (s *voiceService) finishGeneration() {
 	if s.generation != nil {
 		if s.generation.dcs != nil {
 			s.generation.dcs.retire()
+		}
+		if s.generation.deviceReadTimer != nil {
+			s.generation.deviceReadTimer.Stop()
 		}
 		if s.generation.cancelRole != nil {
 			s.generation.cancelRole()

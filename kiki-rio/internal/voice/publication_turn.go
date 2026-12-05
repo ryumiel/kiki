@@ -52,7 +52,6 @@ func (s *voiceService) publicationTurn(p *voiceAttachment) *dcsTurn {
 	}
 	prompts := s.state.prompts
 	if s.activities.selection.kind == activityDCS {
-		catalog.mission = true
 		if retained, ok := s.shared.promptSets["dcs"].(object); ok {
 			prompts = retained
 		}
@@ -61,6 +60,7 @@ func (s *voiceService) publicationTurn(p *voiceAttachment) *dcsTurn {
 			if !peer.relayAccess() || core.binding != s.activities.selection.core || core.mission == nil {
 				continue
 			}
+			catalog.mission = true
 			catalog.core, catalog.publication = core, core.state.current.id
 			display, _ := json.Marshal(core.context)
 			catalog.instructions += "\nSelected Core display context (data): " + string(display)
@@ -137,31 +137,73 @@ func publishedClockOutput(output object) object {
 }
 
 func (s *voiceService) deviceReadDestination(g *generation, publication *capabilityPublication) bool {
-	// Resolve the device operand independently of the model's chosen alias.
-	// Without an explicit device the capture attachment owns the request.
 	capture := g.origin.capabilityEnrollment.device == publication.peer.capabilityEnrollment.device
 	pilot := s.pilot
 	if pilot == nil || pilot.origin != g.origin || pilot.epoch != g.epoch || !pilot.published {
-		return capture
+		return false
 	}
-	text := " " + savedProgramWords(pilot.text) + " "
-	var target *capabilityPublication
-	for peer := range s.peers {
-		if !peer.capabilityAccess() || peer.publication == nil {
+	text, ok := savedProgramUnquotedText(pilot.text)
+	if !ok {
+		return false
+	}
+	words := strings.Fields(savedProgramWords(text))
+	var target [16]byte
+	explicit := false
+	for i, word := range words {
+		if !slices.Contains([]string{"on", "from", "using", "my", "our"}, word) {
 			continue
 		}
-		label, _ := peer.publication.context["device"].(string)
-		name := savedProgramWords(label)
-		if name == "" || !strings.Contains(text, " "+name+" ") {
+		j := i + 1
+		for j < len(words) && slices.Contains([]string{"my", "our", "the"}, words[j]) {
+			j++
+		}
+		suffix := strings.Join(words[j:], " ") + " "
+		var longest int
+		var matched [16]byte
+		ambiguous := false
+		for peer := range s.peers {
+			if !peer.capabilityAccess() || peer.publication == nil {
+				continue
+			}
+			label, _ := peer.publication.context["device"].(string)
+			name := savedProgramWords(label)
+			if name == "" || !strings.HasPrefix(suffix, name+" ") || len(name) < longest {
+				continue
+			}
+			device := peer.capabilityEnrollment.device
+			if len(name) > longest {
+				matched, longest, ambiguous = device, len(name), false
+			} else if matched != device {
+				ambiguous = true
+			}
+		}
+		if longest == 0 && (word == "my" || word == "our") && !slices.ContainsFunc(words[j:], func(w string) bool {
+			return slices.Contains([]string{"pc", "phone", "laptop", "desktop", "tablet", "workstation", "computer", "device"}, w)
+		}) {
 			continue
 		}
-		if target != nil {
+		if ambiguous || longest == 0 || explicit && matched != target {
 			return false
 		}
-		target = peer.publication
+		explicit, target = true, matched
 	}
-	if target == nil {
+	if !explicit {
 		return capture
 	}
-	return target == publication
+	return target == publication.peer.capabilityEnrollment.device
+}
+
+type deviceReadExpired struct {
+	generation *generation
+	call       *dcsToolCall
+}
+
+func (s *voiceService) resumeDeviceRead(g *generation) {
+	call := g.deviceRead
+	g.deviceRead = nil
+	g.deviceReadTimer.Stop()
+	if s.current != g.origin || s.operation == nil || g.retired {
+		return
+	}
+	s.dispatchPublishedTool(g, s.operation, call, false)
 }

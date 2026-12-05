@@ -409,7 +409,12 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 		return
 	}
 	if registered.device != nil {
-		if !g.origin.capabilityAccess() || !s.deviceReadDestination(g, registered.device) || !s.invokeCapability(capabilitySelection{registered.device, registered.descriptor}, s.shared.id, s.state.id, args, finish) {
+		if registered.descriptor["id"] != deviceClockCapability && (s.pilot == nil || !s.pilot.published) && g.deviceReadTimer == nil {
+			g.deviceRead = call
+			g.deviceReadTimer = time.AfterFunc(time.Second, func() { s.post(s.ctx, deviceReadExpired{g, call}) })
+			return
+		}
+		if !g.origin.capabilityAccess() || (registered.descriptor["id"] != deviceClockCapability && !s.deviceReadDestination(g, registered.device)) || !s.invokeCapability(capabilitySelection{registered.device, registered.descriptor}, s.shared.id, s.state.id, args, finish) {
 			finish("rejected", nil)
 		}
 		return

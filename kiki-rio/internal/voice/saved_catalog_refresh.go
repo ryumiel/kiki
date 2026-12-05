@@ -29,18 +29,27 @@ func (s *voiceService) refreshDestination(r *savedProgramRequest) *voiceAttachme
 	if r.selection.publication != nil {
 		return r.selection.publication.peer
 	}
-	if r.proposal.device == "" && r.origin.savedCatalogRefresh && r.origin.programAccess() {
-		return r.origin
-	}
-	var target *voiceAttachment
+	var target, local *voiceAttachment
+	total, locals := 0, 0
 	for p, pub := range s.refreshProviders() {
 		if r.proposal.device != "" && !publicationNamesDevice(pub, r.proposal.device) {
 			continue
 		}
-		if target != nil {
-			return nil
-		}
+		total++
 		target = p
+		if p.capabilityEnrollment.device == r.origin.capabilityEnrollment.device {
+			locals++
+			local = p
+		}
+	}
+	if r.proposal.device == "" && locals > 0 {
+		if locals == 1 {
+			return local
+		}
+		return nil
+	}
+	if total != 1 {
+		return nil
 	}
 	return target
 }

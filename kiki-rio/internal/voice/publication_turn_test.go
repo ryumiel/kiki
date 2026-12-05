@@ -62,7 +62,8 @@ func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
 				p.reply(7)
 				f.provider(object{"type": "response.done", "response": object{"id": response, "status": "completed", "output": []object{{"id": "fixture-item", "type": "function_call", "status": "completed", "call_id": callID, "name": "read_fixture", "arguments": args}}}})
 			}
-			call := p.read("capability_invoke")
+			f.provider(savedProgramFinal("fixture-input", "Read the fixture.", -0.1))
+			call := hostedRead(p, "capability_invoke", nil)
 			if call["publication_id"] != publication["publication_id"] || call["capability_id"] != "fixture-reading" || call["read_only"] != true || call["arguments"].(object)["scaled"] != true {
 				t.Fatal(call)
 			}
@@ -150,5 +151,47 @@ func TestPublicationReplacementUpdatesProviderToolSets(t *testing.T) {
 				previous = response
 			}
 		})
+	}
+}
+
+func TestDeviceReadTargetsAndRefreshDestination(t *testing.T) {
+	device := func(id byte, label string) *voiceAttachment {
+		p := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{device: [16]byte{id}, revoked: make(chan struct{})}, capabilityNegotiated: true}
+		p.attachment = &attachment{hello: true, shared: true, savedCatalogRefresh: true}
+		p.programAuthority.Store(true)
+		p.publication = &capabilityPublication{peer: p, context: object{"device": label}}
+		return p
+	}
+	capture, local, remote := device(1, "Phone"), device(1, "Phone"), device(2, "Hangar PC")
+	s := &voiceService{peers: map[*voiceAttachment]struct{}{capture: {}, local: {}, remote: {}}}
+	capture.savedCatalogRefresh = false
+	g := &generation{origin: capture, epoch: &deliveryEpoch{}}
+	s.pilot = &pilotTurn{origin: capture, epoch: g.epoch, published: true}
+	for _, test := range []struct {
+		utterance string
+		want      *voiceAttachment
+	}{
+		{"Read my location", local}, {"Read the data on Hangar PC", remote}, {"Where is my Hangar PC?", remote},
+		{"Read it from retired PC", nil}, {"Read it using Phone and from Hangar PC", nil},
+		{"Report the label called Hangar PC", local},
+	} {
+		s.pilot.text = test.utterance
+		for _, candidate := range []*voiceAttachment{local, remote} {
+			if s.deviceReadDestination(g, candidate.publication) != (test.want == candidate) {
+				t.Fatalf("%s resolved incorrectly for %v", test.utterance, candidate.publication.context)
+			}
+		}
+	}
+	r := &savedProgramRequest{origin: capture}
+	if got := s.refreshDestination(r); got != local {
+		t.Fatal("did not prefer the capture device registration")
+	}
+	r.proposal.device = "Hangar PC"
+	if got := s.refreshDestination(r); got != remote {
+		t.Fatal("missed named executor")
+	}
+	r.proposal.device = "Other PC"
+	if got := s.refreshDestination(r); got != nil {
+		t.Fatal("redirected missing destination")
 	}
 }

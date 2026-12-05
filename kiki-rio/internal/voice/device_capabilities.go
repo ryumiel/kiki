@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"maps"
+	"net"
 	"regexp"
 	"slices"
 	"strconv"
@@ -395,6 +396,9 @@ func (s *voiceService) publishCapabilities(p *voiceAttachment, cmd command) erro
 	p.publication = next
 	if previous != nil {
 		s.retirePublishedReadSpeech(coreRelayReadSpeech{device: previous})
+		if _, attached := s.peers[p]; !attached {
+			return net.ErrClosed
+		}
 	}
 	reply["result"], reply["provider_id"], reply["publication_id"] = "ok", p.capabilityProvider, next.revision
 	if err := p.send(reply); err != nil {
