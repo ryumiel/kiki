@@ -888,11 +888,25 @@ admission, with two gap/loss observations. The route probe repeatedly reported
 the expected route table unavailable while the API existed; no fixed-point
 candidates or coordinate edit were obtained. Diagnostics reached their finite
 2,000-event cap, so later coverage is incomplete. This does not establish the
-exact route failure cause or behavior of every variant/mission. WAY PT/FIX PT/IP/HB
-and CAP/Jester synchronization remain unqualified; production marks that source
-unavailable. Native codec/association fixtures validate normalized bullseye and
+exact route failure cause or behavior of every variant/mission. Production marks
+the unavailable route source explicitly. Native codec/association fixtures validate normalized bullseye and
 airfield publications independently, without turning partial native source access
 into a claim that every output coordinate/label was compared in the cockpit.
+
+On legacy F-14B, Export diagnostics read the selected CAP slot's coordinates
+from the TID via `list_indication(4)`. DCS-BIOS CAP category and selection lights
+identify the readout slot independently of the steering destination. A Sinai
+WAY PT 2 latitude edit and restore appeared in TID readback through both CAP and
+Jester. In the cockpit checks on routes that began with a departure point,
+the following `Turning Point` entries populated WAY PT slots in order, starting
+with WAY PT 1. For routes that begin with a `Turning Point`, the cockpit mapping
+of that first entry remains unverified. Named FP, IP, DP, HA and ST slots
+corresponded to the player group's `NavTargetPoints[].text_comment`.
+HB is an independent stored slot whose
+initial source varies by mission. Preserve the mission initial value and each
+timestamped cockpit observation separately. Legacy A/B share the proposed
+handling; live measurements cover F-14B. [Slot and edit evidence](https://github.com/ryumiel/kiki/issues/741)
+and [synchronized Elvis54 readouts](https://github.com/ryumiel/kiki/issues/741#issuecomment-7437576969).
 
 The [bounded recording procedure](../tools/vaicom-live-test.md#fixed-navigation-source-recording)
 separates raw candidates and actual source availability from verified cockpit labels.
