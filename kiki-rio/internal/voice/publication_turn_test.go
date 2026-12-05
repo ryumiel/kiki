@@ -173,7 +173,9 @@ func TestDeviceReadTargetsAndRefreshDestination(t *testing.T) {
 	}{
 		{"Read my location", local}, {"Read the data on Hangar PC", remote}, {"Where is my Hangar PC?", remote},
 		{"Read it from retired PC", nil}, {"Read it using Phone and from Hangar PC", nil},
-		{"Report the label called Hangar PC", local},
+		{"Report the label called Hangar PC", local}, {"Find notes on runway markings", local},
+		{"Read status from yesterday", local}, {"Show Hangar PC's status", remote},
+		{"Report retired PC status", nil}, {"What's my location on the Hangar PC?", remote},
 	} {
 		s.pilot.text = test.utterance
 		for _, candidate := range []*voiceAttachment{local, remote} {

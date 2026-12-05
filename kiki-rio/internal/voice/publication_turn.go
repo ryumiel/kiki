@@ -149,15 +149,15 @@ func (s *voiceService) deviceReadDestination(g *generation, publication *capabil
 	words := strings.Fields(savedProgramWords(text))
 	var target [16]byte
 	explicit := false
-	for i, word := range words {
-		if !slices.Contains([]string{"on", "from", "using", "my", "our"}, word) {
+	for i := 0; i < len(words); i++ {
+		before := i - 1
+		if before >= 0 && words[before] == "the" {
+			before--
+		}
+		directed := before >= 0 && slices.Contains([]string{"on", "from", "using", "my", "our"}, words[before])
+		if before >= 0 && slices.Contains([]string{"called", "named", "label"}, words[before]) {
 			continue
 		}
-		j := i + 1
-		for j < len(words) && slices.Contains([]string{"my", "our", "the"}, words[j]) {
-			j++
-		}
-		suffix := strings.Join(words[j:], " ") + " "
 		var longest int
 		var matched [16]byte
 		ambiguous := false
@@ -166,8 +166,13 @@ func (s *voiceService) deviceReadDestination(g *generation, publication *capabil
 				continue
 			}
 			label, _ := peer.publication.context["device"].(string)
-			name := savedProgramWords(label)
-			if name == "" || !strings.HasPrefix(suffix, name+" ") || len(name) < longest {
+			name := strings.Fields(savedProgramWords(label))
+			end := i + len(name)
+			if len(name) == 0 || end > len(words) || len(name) < longest || !slices.Equal(words[i:end], name) {
+				continue
+			}
+			qualified := end < len(words) && slices.Contains([]string{"s", "status", "location", "clock"}, words[end])
+			if !directed && !qualified {
 				continue
 			}
 			device := peer.capabilityEnrollment.device
@@ -177,15 +182,20 @@ func (s *voiceService) deviceReadDestination(g *generation, publication *capabil
 				ambiguous = true
 			}
 		}
-		if longest == 0 && (word == "my" || word == "our") && !slices.ContainsFunc(words[j:], func(w string) bool {
-			return slices.Contains([]string{"pc", "phone", "laptop", "desktop", "tablet", "workstation", "computer", "device"}, w)
-		}) {
+		if longest == 0 {
+			deviceNoun := slices.Contains([]string{"pc", "phone", "laptop", "desktop", "tablet", "workstation", "computer", "device"}, words[i])
+			qualified := i+1 < len(words) && slices.Contains([]string{"s", "status", "location", "clock"}, words[i+1])
+			afterMarker := i >= 2 && slices.Contains([]string{"on", "from", "using", "my", "our"}, words[i-2])
+			if deviceNoun && (directed || qualified || afterMarker) {
+				return false
+			}
 			continue
 		}
-		if ambiguous || longest == 0 || explicit && matched != target {
+		if ambiguous || explicit && matched != target {
 			return false
 		}
 		explicit, target = true, matched
+		i += longest - 1
 	}
 	if !explicit {
 		return capture
