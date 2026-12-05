@@ -62,6 +62,9 @@ func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, 
 				return nil, errRealtime
 			}
 			provider := newRealtimeProvider(conn)
+			if grok {
+				conn.SetReadLimit(grokStreamReadLimit)
+			}
 			provider.grok = grok
 			provider.generalEndTool = generalEndTool
 			return provider, nil
