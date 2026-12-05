@@ -424,3 +424,46 @@ that all executed model nodes belong to CUDA, with zero CPU or unlabelled
 model nodes. The [Sonic sources and license](internal/trainingcuda/sonic/README.md)
 apply only to the slow repeat. Playback interruption and Training status
 use the v3 Training provider and the client's normal PTT input path.
+### Qualifying publication replacement with a fixed Windows executable
+
+Run the opt-in live test on one Windows PC with an English speech voice, an
+available managed Rio slot and credentials for both providers. It sends synthetic
+speech to the selected provider. The Core replay supplies its own observations
+and clock on loopback. No DCS installation or microphone is required.
+
+1. Build the normal Rio executable once. Set `KIKI_TEST_RIO_PRODUCT` to its
+   absolute path. From the repository root run `cargo test -p kiki-runtime
+   --lib --no-run` and set `KIKI_TEST_CORE_REPLAY_BINARY` to the resulting
+   Rust test executable.
+2. Set `KIKI_TEST_CATALOG_PCM` to an empty working directory. Run Windows
+   PowerShell with `-File kiki-rio/testdata/catalog-speech.ps1 -OutputDirectory`
+   followed by that directory. The script writes three 24 kHz mono PCM files.
+3. From `kiki-rio`, set `KIKI_TEST_LIVE_ADAPTER=openai` and
+   `RIO_CODEX_AUTH_PATH` to the private Codex auth file. Run
+   `go test ./cmd/kiki-rio -run '^TestLiveProductCatalog$' -v -count=1`.
+   Repeat with `KIKI_TEST_LIVE_ADAPTER=grok` and the configured `XAI_API_KEY`.
+   Retain each run's executable hash, runtime identities, calls, results and
+   exit status. A provider disconnect makes that run incomplete.
+4. With the same executable run `go test ./cmd/kiki-rio -run
+   '^TestProtectedPairingThroughCLI$' -v -count=1` to exercise the grant and
+   feature negotiation across reconnects.
+
+The shared conversation retains its base protocol. The two publication
+features are `device-capabilities/2` and `dcs-core-relay/2`. Integration's
+protected reader and Desktop's device publisher (also shared by the iOS
+frontend) gate publication on the selected features. Rio's hello selection,
+receiver dispatch and saved-action prerequisites are exercised by the pairing
+test. The shared conversation schema and its fixture corpus admit the v2
+envelopes. Old publication frames have explicit rejection coverage. See the
+[wire reference](../docs/ipc/rio-voice-v3.md) for production messages.
+
+The live run covers provider-selected calls. The adapter tests
+`TestPublicationReplacementUpdatesProviderToolSets`,
+`TestCoreRelayReadSpeechRetiresWithPublication` and
+`TestCoreRelayWithdrawSettlesEveryRevision` control late model events, playback
+and settlement ordering. The Desktop and Integration tests
+`device_catalog_edits_and_refresh_share_the_live_attachment` and
+`device_clock_and_verified_core_replace_independently_on_one_peer` exercise the
+actual app publishers. `TestSavedRefreshUsesOneExplicitRequest` covers the
+local and remote save race. Shared-codec results on Windows do not establish
+live iOS or macOS UI behavior.
