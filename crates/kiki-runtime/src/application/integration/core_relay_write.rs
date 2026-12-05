@@ -19,6 +19,9 @@ pub(crate) struct MissionRef {
     pub(crate) mission: String,
     pub(crate) generation: u64,
     pub(crate) player_revision: u64,
+    // Local-only identity, never populated from wire identifiers.
+    pub(crate) catalog_revision: u64,
+    pub(crate) aircraft: Option<String>,
 }
 
 pub(crate) struct Invocation<'a> {
@@ -251,6 +254,8 @@ mod tests {
             mission: "fixture".into(),
             generation: 1,
             player_revision: revision,
+            catalog_revision: 0,
+            aircraft: None,
         }
     }
 

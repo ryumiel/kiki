@@ -145,15 +145,12 @@ impl VerifiedCoreRelay {
                 && request["read_only"] == true
                 && args.is_some_and(|args| args.is_empty())
             {
-                let mut output = json!({"source":"mission_clock","binding":binding});
-                match world.mission_clock_seconds() {
+                return Ok(match world.mission_clock_seconds() {
                     Ok(seconds) => {
-                        output["status"] = json!("current");
-                        output["seconds_since_midnight"] = json!(seconds);
+                        json!({"status":"current","display":format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)})
                     }
-                    Err(status) => output["status"] = json!(status),
-                }
-                return Ok(output);
+                    Err(status) => json!({"status":status}),
+                });
             }
             if !world.context.player_available() {
                 return Ok(Value::Null);
@@ -189,7 +186,7 @@ impl VerifiedCoreRelay {
                         return Ok(Value::Null);
                     }
                     let validation = world.validation_context();
-                    drop(world);
+                    // Keep the observed catalog pinned through the synchronous local action.
                     let response = runtime.process_tool_request(&validation, tool);
                     if response.executed {
                         Ok(serde_json::to_value(response)?)
@@ -200,16 +197,6 @@ impl VerifiedCoreRelay {
                 _ => Ok(Value::Null),
             }
         })));
-        let capabilities = json!([
-            {"id":"query_mission_time","readOnly":true,"tool":{"type":"function","name":"query_mission_time",
-                "description":"Read the current simulator clock.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}},
-            {"id":"query_flight_state","readOnly":true,"tool":{"type":"function","name":"query_flight_state",
-                "description":"Read current qualified ownship state.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}},
-            {"id":"execute_checklist","readOnly":false,"tool":{"type":"function","name":"execute_checklist",
-                "description":"On an explicit pilot request, start, advance, or abort CHK.STARTUP, CHK.TAKEOFF, CHK.LANDING, or CHK.REFUEL.",
-                "parameters":{"type":"object","properties":{"intent":{"type":"string"},"action":{"type":"string"}},
-                    "required":["intent","action"],"additionalProperties":false}}}
-        ]);
         let last_mission = parking_lot::Mutex::new(None);
         Self {
             local: Box::new(move || {
@@ -234,7 +221,7 @@ impl VerifiedCoreRelay {
                 Some(VerifiedLocalCore {
                     instance: instance.clone(),
                     mission: mission.clone()?,
-                    capabilities: capabilities.clone(),
+                    capabilities: relay_capabilities(mission.as_ref()?.binding()),
                     writer: writer.clone(),
                 })
             }),
@@ -321,7 +308,7 @@ impl VerifiedCoreRelay {
             local.capabilities.clone()
         };
         let mut frame = json!({"type":"core_relay_publish_v2","request_id":request,"core_instance_id":local.instance,
-            "context":{}, "capabilities":capabilities,"mission_state":state});
+            "context":local.mission.binding().and_then(|m| m.aircraft.as_ref()).map_or_else(|| json!({}), |aircraft| json!({"aircraft":aircraft})), "capabilities":capabilities,"mission_state":state});
         if let Some(previous) = &previous {
             frame["previous_publication_id"] = json!(previous.publication);
         }
@@ -452,6 +439,30 @@ impl VerifiedCoreRelay {
     }
 }
 
+fn relay_capabilities(mission: Option<&MissionRef>) -> Value {
+    let Some(mission) = mission else {
+        return json!([]);
+    };
+    let mut capabilities = vec![
+        json!({"id":"query_mission_time","readOnly":true,"purpose":"mission_time","tool":{"type":"function","name":"query_mission_time",
+                "description":"Read the current simulator clock.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}),
+    ];
+    if let Some(aircraft) = &mission.aircraft {
+        capabilities.push(json!({"id":"query_flight_state","readOnly":true,"purpose":"flight_status","tool":{"type":"function","name":"query_flight_state",
+                "description":"Read current qualified ownship state.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
+        if kiki_core::aircraft::AircraftDefinition::available()
+            .iter()
+            .any(|profile| profile.id == "F-14" && profile.matches_variant(aircraft))
+        {
+            capabilities.push(json!({"id":"execute_checklist","readOnly":false,"tool":{"type":"function","name":"execute_checklist",
+                "description":"On an explicit pilot request, start, advance, or abort CHK.STARTUP, CHK.TAKEOFF, CHK.LANDING, or CHK.REFUEL.",
+                "parameters":{"type":"object","properties":{"intent":{"type":"string"},"action":{"type":"string"}},
+                    "required":["intent","action"],"additionalProperties":false}}}));
+        }
+    }
+    Value::Array(capabilities)
+}
+
 fn mission_ref(world: &kiki_api::world_model::WorldModel, instance: &str) -> Option<MissionRef> {
     let lifecycle = &world.context.lifecycle;
     if lifecycle.core_instance_id != instance
@@ -460,7 +471,10 @@ fn mission_ref(world: &kiki_api::world_model::WorldModel, instance: &str) -> Opt
     {
         return None;
     }
+    let (catalog_revision, aircraft) = world.relay_aircraft_scope();
     Some(MissionRef {
+        catalog_revision,
+        aircraft: aircraft.map(str::to_owned),
         mission: lifecycle.mission_id.clone()?,
         generation: lifecycle.generation,
         player_revision: lifecycle.player_revision,
@@ -516,7 +530,7 @@ fn allows_invocation(local: &VerifiedLocalCore, message: &Value) -> bool {
     local.capabilities.as_array().is_some_and(|capabilities| {
         capabilities.iter().any(|definition| {
             definition["id"] == message["capability_id"]
-                && (message["read_only"] == false || definition["readOnly"] == true)
+                && message["read_only"] == definition["readOnly"]
         })
     })
 }
@@ -569,6 +583,8 @@ fn fixture_runtime(
             mission: "fixture-mission".into(),
             generation: 1,
             player_revision: 0,
+            catalog_revision: 0,
+            aircraft: None,
         }),
         capabilities: json!([{"id":"flight_state","readOnly":true,"tool":{"type":"function","name":"query_flight_state",
             "description":"Fixture state","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}]),
@@ -623,6 +639,14 @@ mod tests {
             .unwrap()
             .context
             .active("mission-source", Some("player-one"));
+        {
+            let mut model = world.try_write().unwrap();
+            model.producer_context_enabled = true;
+            model.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
+                aircraft_type: Some("F-14B".into()),
+                ..Default::default()
+            });
+        }
         let published = relay.refresh(conversation, || Some(1)).unwrap().unwrap();
         assert_eq!(published["core_instance_id"], instance);
         assert_eq!(published["mission_state"]["status"], "current");
@@ -653,6 +677,33 @@ mod tests {
             "rejected"
         );
 
+        // Split admission from actual local submission. A -> B -> A between
+        // these steps keeps the wire mission binding and identical final tools.
+        let Phase::Active {
+            local: admitted, ..
+        } = &relay.phase
+        else {
+            panic!("missing publication")
+        };
+        for aircraft in ["Trainer", "F-14B"] {
+            world.try_write().unwrap().update_from_associated_lua(
+                &kiki_core::context_v2::LuaSnapshot {
+                    aircraft_type: Some(aircraft.into()),
+                    ..Default::default()
+                },
+            );
+        }
+        let prior = admitted.mission.binding().unwrap();
+        let result = admitted
+            .writer
+            .try_submit(
+                &instance,
+                prior,
+                &serde_json::to_vec(&request("2", "advance")).unwrap(),
+            )
+            .unwrap();
+        assert!(result.is_null());
+        assert!(feedback.try_recv().is_err());
         world
             .try_write()
             .unwrap()
@@ -692,6 +743,14 @@ mod tests {
                 .unwrap()["result"],
             "rejected"
         );
+        {
+            let mut model = world.try_write().unwrap();
+            model.producer_context_enabled = true;
+            model.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
+                aircraft_type: Some("F-14B".into()),
+                ..Default::default()
+            });
+        }
         let republish = relay.refresh(conversation, || Some(3)).unwrap().unwrap();
         assert_eq!(republish["previous_publication_id"], "p2");
         assert_eq!(republish["core_instance_id"], instance);

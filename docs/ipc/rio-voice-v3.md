@@ -362,9 +362,15 @@ committing the voice input. OpenAI receives the captured function schemas on
 the response. Grok receives a session update before its automatic response,
 including an empty tool list when the last provider withdraws. Aliases are
 unique within the offered set and resolve to the original publication for
-that response. The DCS producer cutover must publish the mission clock and flight
-status purposes and supply the formatted clock. Deploy that producer with this
-consumer to enable the in-mission defaults. Missing purposes leave their respective readings unavailable.
+that response.
+Integration derives the aircraft label from associated Lua observations for the
+current player. The mission clock remains available for an active mission with
+unknown aircraft. A qualified aircraft adds flight status, and a variant
+supported by the F-14 checklist profile adds checklist actions. Fresh panel
+state that conflicts with the observed type suppresses aircraft-specific tools.
+A slot or aircraft transition retires the local catalog revision. Integration
+checks that revision again under the world read lock at local submission,
+including when the final aircraft has the same label as a prior publication.
 Provider context is attributed display data. Generic device reads default to
 the capture device; a remote read requires a uniquely named device.
 
