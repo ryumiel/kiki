@@ -897,9 +897,12 @@ On legacy F-14B, Export diagnostics read the selected CAP slot's coordinates
 from the TID via `list_indication(4)`. DCS-BIOS CAP category and selection lights
 identify the readout slot independently of the steering destination. A Sinai
 WAY PT 2 latitude edit and restore appeared in TID readback through both CAP and
-Jester. In the tested missions, WAY PT 1–3 followed the route points after the
-initial point. Named FP, IP, DP, HA and ST slots corresponded to the player
-group's `NavTargetPoints[].text_comment`. HB is an independent stored slot whose
+Jester. In the cockpit checks on routes that began with a departure point,
+the following `Turning Point` entries populated WAY PT slots in order, starting
+with WAY PT 1. For routes that begin with a `Turning Point`, the cockpit mapping
+of that first entry remains unverified. Named FP, IP, DP, HA and ST slots
+corresponded to the player group's `NavTargetPoints[].text_comment`.
+HB is an independent stored slot whose
 initial source varies by mission. Preserve the mission initial value and each
 timestamped cockpit observation separately. Legacy A/B share the proposed
 handling; live measurements cover F-14B. [Slot and edit evidence](https://github.com/ryumiel/kiki/issues/741)
