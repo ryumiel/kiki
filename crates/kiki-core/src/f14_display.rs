@@ -171,7 +171,7 @@ pub struct TidClassification {
 fn numeric_field(value: &str, prefixes: &[&str]) -> bool {
     prefixes.iter().any(|prefix| {
         value.strip_prefix(prefix).is_some_and(|tail| {
-            !tail.is_empty()
+            tail.bytes().any(|b| b.is_ascii_digit())
                 && tail.bytes().all(|b| {
                     b.is_ascii_digit() || matches!(b, b' ' | b'@' | b'.' | b'\'' | b'+' | b'-')
                 })
@@ -194,7 +194,7 @@ fn recognised_navigation(sample: &TidSample) -> bool {
     }
     let input_ok = input.is_empty() || numeric_field(input, &["LN", "LS", "LE", "LW", "AL"]);
     let blank = left.is_empty() && right.is_empty();
-    let coordinates = numeric_field(left, &["LN ", "LS "]) && numeric_field(right, &["LE ", "LW "]);
+    let coordinates = coordinate_pair(sample);
     let altitude = numeric_field(left, &["AL "]) && right.is_empty();
     let speed = (numeric_field(left, &["GS "]) && numeric_field(right, &["MC ", "MD "]))
         || (numeric_field(left, &["AS "]) && numeric_field(right, &["TH "]));
@@ -202,14 +202,46 @@ fn recognised_navigation(sample: &TidSample) -> bool {
 }
 
 fn coordinate_pair(sample: &TidSample) -> bool {
-    sample
-        .left
-        .as_deref()
-        .is_some_and(|s| numeric_field(s, &["LN ", "LS "]))
-        && sample
-            .right
-            .as_deref()
-            .is_some_and(|s| numeric_field(s, &["LE ", "LW "]))
+    fn coordinate(value: Option<&str>, prefixes: &[&str], max_degrees: u16) -> bool {
+        let Some(value) = value else {
+            return false;
+        };
+        let Some(tail) = prefixes
+            .iter()
+            .find_map(|prefix| value.strip_prefix(prefix))
+        else {
+            return false;
+        };
+        let Some((degrees, minutes)) = tail.split_once('@') else {
+            return false;
+        };
+        let Some(minutes) = minutes.strip_suffix('\'') else {
+            return false;
+        };
+        let Some((whole, decimal)) = minutes.split_once('.') else {
+            return false;
+        };
+        if degrees.is_empty()
+            || !degrees.bytes().all(|b| b.is_ascii_digit())
+            || whole.len() != 2
+            || !whole.bytes().all(|b| b.is_ascii_digit())
+            || decimal.len() != 1
+            || !decimal.bytes().all(|b| b.is_ascii_digit())
+        {
+            return false;
+        }
+        let Ok(degrees) = degrees.parse::<u16>() else {
+            return false;
+        };
+        let Ok(whole) = whole.parse::<u8>() else {
+            return false;
+        };
+        degrees <= max_degrees
+            && whole < 60
+            && (degrees < max_degrees || (whole == 0 && decimal == "0"))
+    }
+    coordinate(sample.left.as_deref(), &["LN ", "LS "], 90)
+        && coordinate(sample.right.as_deref(), &["LE ", "LW "], 180)
 }
 
 /// Values represent one complete CAP/roller observation. The caller must
@@ -418,6 +450,44 @@ mod tests {
         };
         assert_eq!(
             classify_tid(&blank, Some(2), Some(57343), &buttons, true, 210426).context,
+            TidContext::Unknown
+        );
+    }
+
+    #[test]
+    fn wind_function_retains_category_for_internal_navigation_consumer() {
+        let sample = TidSample {
+            available: true,
+            input: Some(String::new()),
+            left: Some("GS 27".into()),
+            right: Some("MD 135".into()),
+            extra_left: Some(String::new()),
+            extra_right: Some(String::new()),
+            track_br: false,
+            track_aspect: false,
+        };
+        let result = classify_tid(&sample, Some(5), Some(57343), &[false; 10], true, 100);
+        assert_eq!(result.context, TidContext::Unknown);
+        assert_eq!(result.category, Some(5));
+        assert_eq!(result.function, Some("wind"));
+    }
+
+    #[test]
+    fn malformed_coordinate_pair_stays_unknown() {
+        let sample = TidSample {
+            available: true,
+            input: Some(String::new()),
+            left: Some("LN 999@00.0'".into()),
+            right: Some("LE 40@30.1'".into()),
+            extra_left: Some(String::new()),
+            extra_right: Some(String::new()),
+            track_br: false,
+            track_aspect: false,
+        };
+        let mut buttons = [false; 10];
+        buttons[0] = true;
+        assert_eq!(
+            classify_tid(&sample, Some(3), Some(16383), &buttons, true, 100).context,
             TidContext::Unknown
         );
     }

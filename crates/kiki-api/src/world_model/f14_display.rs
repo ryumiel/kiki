@@ -129,10 +129,11 @@ impl WorldModel {
                 observed_at_ms: entry.at.unix_ms(),
                 game_time: entry.game_time,
                 bios_observed_at_ms: entry.bios_observed_at_ms,
-                sample: matches!(
+                sample: (matches!(
                     entry.classification.context,
                     TidContext::OwnAircraft | TidContext::NavigationSlot
-                )
+                ) || (entry.classification.category == Some(5)
+                    && entry.classification.function == Some("wind")))
                 .then(|| entry.sample.clone()),
             })
             .collect()
@@ -170,6 +171,7 @@ impl WorldModel {
             {
                 observation.classification.context = TidContext::Unknown;
                 observation.classification.slot = None;
+                observation.classification.function = None;
             }
             if self.f14_display.settled.len() == MAX_PENDING {
                 self.f14_display.settled.pop_front();
