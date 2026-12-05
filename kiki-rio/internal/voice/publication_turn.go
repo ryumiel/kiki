@@ -176,7 +176,14 @@ func (s *voiceService) deviceReadDestination(g *generation, publication *capabil
 		}
 		if longest == 0 {
 			deviceNoun := slices.Contains([]string{"pc", "phone", "laptop", "desktop", "tablet", "workstation", "computer", "device"}, words[i])
-			if deviceNoun {
+			qualifier := i+1 < len(words) && slices.Contains([]string{"s", "status", "location", "clock"}, words[i+1])
+			destination := false
+			for j := max(0, i-3); j < i; j++ {
+				if slices.Contains([]string{"on", "from", "using", "of", "my", "our", "is"}, words[j]) {
+					destination = true
+				}
+			}
+			if deviceNoun && (destination || qualifier) {
 				return false
 			}
 			continue

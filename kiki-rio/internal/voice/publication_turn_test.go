@@ -157,7 +157,7 @@ func TestPublicationReplacementUpdatesProviderToolSets(t *testing.T) {
 func TestDeviceReadTargetsAndRefreshDestination(t *testing.T) {
 	device := func(id byte, label string) *voiceAttachment {
 		p := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{device: [16]byte{id}, revoked: make(chan struct{})}, capabilityNegotiated: true}
-		p.attachment = &attachment{hello: true, shared: true, savedCatalogRefresh: true}
+		p.attachment = &attachment{hello: true, shared: true, savedCatalogRefresh: true, send: func(object) error { return nil }}
 		p.programAuthority.Store(true)
 		p.publication = &capabilityPublication{peer: p, context: object{"device": label}}
 		return p
@@ -165,6 +165,15 @@ func TestDeviceReadTargetsAndRefreshDestination(t *testing.T) {
 	capture, local, remote := device(1, "Phone"), device(1, "Phone"), device(2, "Hangar PC")
 	s := &voiceService{peers: map[*voiceAttachment]struct{}{capture: {}, local: {}, remote: {}}}
 	s.deviceLabels = map[[16]byte]string{local.capabilityEnrollment.device: "phone", remote.capabilityEnrollment.device: "hangar pc", {3}: "hangar"}
+	// Another app on the same enrolled device can publish without a device label.
+	sibling := device(2, "")
+	sibling.publication = nil
+	sibling.capabilityProvider = "sibling"
+	s.peers[sibling] = struct{}{}
+	if err := s.publishCapabilities(sibling, command{data: object{"request_id": 1, "context": object{}, "capabilities": []any{}}}); err != nil {
+		t.Fatal(err)
+	}
+	delete(s.peers, sibling)
 	capture.savedCatalogRefresh = false
 	g := &generation{origin: capture, epoch: &deliveryEpoch{}}
 	s.pilot = &pilotTurn{origin: capture, epoch: g.epoch, published: true}
@@ -177,7 +186,7 @@ func TestDeviceReadTargetsAndRefreshDestination(t *testing.T) {
 		{"Report the label called Hangar PC", local}, {"Read the log from Hangar", nil},
 		{"Where is the Hangar PC?", remote}, {"Read the status of the Hangar PC", remote},
 		{"Where is the retired PC?", nil}, {`Read the log from "Hangar PC"`, remote}, {"Find notes on runway markings", local},
-		{"Read status from yesterday", local}, {"Show Hangar PC's status", remote},
+		{"Find notes about laptop batteries", local}, {"Read status from yesterday", local}, {"Show Hangar PC's status", remote},
 		{"Report retired PC status", nil}, {"What's my location on the Hangar PC?", remote},
 	} {
 		s.pilot.text = test.utterance

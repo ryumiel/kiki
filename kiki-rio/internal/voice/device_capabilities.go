@@ -394,11 +394,13 @@ func (s *voiceService) publishCapabilities(p *voiceAttachment, cmd command) erro
 	}
 	previous := p.publication
 	p.publication = next
-	if s.deviceLabels == nil {
-		s.deviceLabels = make(map[[16]byte]string)
-	}
 	label, _ := next.context["device"].(string)
-	s.deviceLabels[p.capabilityEnrollment.device] = savedProgramWords(label)
+	if name := savedProgramWords(label); name != "" {
+		if s.deviceLabels == nil {
+			s.deviceLabels = make(map[[16]byte]string)
+		}
+		s.deviceLabels[p.capabilityEnrollment.device] = name
+	}
 	if previous != nil {
 		s.retirePublishedReadSpeech(coreRelayReadSpeech{device: previous})
 		if _, attached := s.peers[p]; !attached {
