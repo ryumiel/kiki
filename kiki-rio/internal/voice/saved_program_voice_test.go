@@ -578,7 +578,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 			case "semantic_project_never", "semantic_ambiguous_exports", "semantic_explicit_alternatives", "semantic_conditional_echo", "semantic_overridden_project", "semantic_overridden_mixed_fields", "semantic_omitted_device", "semantic_named_device", "semantic_unavailable_device", "semantic_device_in_title":
 				policy = "never"
 			}
-			publication := object{"type": capabilityPublish, "request_id": 2, "capabilities": []object{{
+			publication := object{"type": capabilityPublish, "context": map[string]any{}, "request_id": 2, "capabilities": []object{{
 				"id": "flight_log", "readOnly": false,
 				"saved_program": object{"device": "Office PC", "confirmation": policy, "success": "completed", "feedback": "quiet"},
 				"tool":          dcsTool("flight_log", "Write a flight label.", object{"title": object{"type": "string"}}),
@@ -635,7 +635,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				if trial != "semantic_shared_device_alias" {
 					remotePolicy["device"] = "Hangar PC"
 				}
-				executor2.send(object{"type": capabilityPublish, "request_id": 2, "capabilities": []object{{
+				executor2.send(object{"type": capabilityPublish, "context": map[string]any{}, "request_id": 2, "capabilities": []object{{
 					"id": proposedCommand, "readOnly": false, "tool": remoteTool, "saved_program": remotePolicy,
 				}}})
 				competingRegistration = executor2.read("capability_publish_reply")
@@ -687,7 +687,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 					other = append(other, object{"id": id, "readOnly": false, "tool": dcsTool(id, strings.Repeat("a", 500), object{}),
 						"saved_program": object{"device": "Hangar PC", "confirmation": "never", "feedback": "quiet", "success": "completed"}})
 				}
-				second.send(object{"type": capabilityPublish, "request_id": 2, "capabilities": other})
+				second.send(object{"type": capabilityPublish, "context": map[string]any{}, "request_id": 2, "capabilities": other})
 				if registered := second.read("capability_publish_reply"); registered["result"] != "ok" {
 					t.Fatal(registered)
 				}
@@ -810,7 +810,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				}
 				executor2, _ := savedProgramPeer(t, f.ln, true)
 				t.Cleanup(func() { executor2.c.Close() })
-				executor2.send(object{"type": capabilityPublish, "request_id": 2, "capabilities": []object{alternative}})
+				executor2.send(object{"type": capabilityPublish, "context": map[string]any{}, "request_id": 2, "capabilities": []object{alternative}})
 				competingRegistration = executor2.read("capability_publish_reply")
 				if competingRegistration["result"] != "ok" {
 					t.Fatal("failed to publish competing command")
@@ -821,7 +821,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				competitor = &executor2
 				if trial == "cross_provider_same_device" {
 					duplicate, _ := savedProgramPeer(t, f.ln, true)
-					duplicate.send(object{"type": capabilityPublish, "request_id": 2, "capabilities": []object{{
+					duplicate.send(object{"type": capabilityPublish, "context": map[string]any{}, "request_id": 2, "capabilities": []object{{
 						"id": proposedCommand, "readOnly": false, "tool": descriptor["tool"], "saved_program": alternative["saved_program"],
 					}}})
 					sameNameRegistration = duplicate.read("capability_publish_reply")
@@ -1128,7 +1128,7 @@ func TestSavedProgramProtectedVoiceConfirmation(t *testing.T) {
 				}
 			}
 			if trial == "competitor_withdrawn_during_nomination" || trial == "clarify_device_competitor_withdrawn" {
-				competitor.send(object{"type": capabilityPublish, "request_id": 3, "capabilities": []object{}})
+				competitor.send(object{"type": capabilityPublish, "context": map[string]any{}, "request_id": 3, "capabilities": []object{}})
 				if expectSavedProgramFrame(t, *competitor, "capability_publish_reply", "")["result"] != "ok" {
 					t.Fatal("failed to withdraw competing command")
 				}
@@ -2156,12 +2156,12 @@ func TestSavedShortcutNegotiationSeparatesLegacyAndCurrentPublications(t *testin
 		return object{"id": id, "readOnly": false, "tool": dcsTool(id, id, object{}),
 			"saved_program": object{"device": "Office PC", "confirmation": "always", "success": proof, "feedback": "quiet"}}
 	}
-	legacy.send(object{"type": capabilityPublish, "request_id": 2,
+	legacy.send(object{"type": capabilityPublish, "context": map[string]any{}, "request_id": 2,
 		"capabilities": []object{descriptor("shortcut", "dispatched")}})
 	if reply := legacy.read("capability_publish_reply"); reply["result"] != "invalid" {
 		t.Fatal(reply)
 	}
-	current.send(object{"type": capabilityPublish, "request_id": 2,
+	current.send(object{"type": capabilityPublish, "context": map[string]any{}, "request_id": 2,
 		"capabilities": []object{descriptor("program", "completed"), descriptor("shortcut", "dispatched")}})
 	if reply := current.read("capability_publish_reply"); reply["result"] != "ok" {
 		t.Fatal(reply)
@@ -2195,7 +2195,7 @@ func TestSavedProgramLegacyHandoffWithholdsToolWithoutASR(t *testing.T) {
 	origin.read(voiceStateType)
 	successor, initial := savedProgramPeer(t, f.ln, true, voiceHandoffFeature)
 	state := successor.read(voiceStateType)
-	successor.send(object{"type": capabilityPublish, "request_id": 2, "capabilities": []object{
+	successor.send(object{"type": capabilityPublish, "context": map[string]any{}, "request_id": 2, "capabilities": []object{
 		{"id": deviceClockCapability, "readOnly": true, "tool": deviceClockTool},
 		{"id": "flight_log", "readOnly": false,
 			"saved_program": object{"device": "Office PC", "confirmation": "always", "success": "completed", "feedback": "quiet"},

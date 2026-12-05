@@ -863,15 +863,35 @@ describe("Integration AI provider settings", () => {
     expect(f.apply).not.toHaveBeenCalled();
   });
 
-  it("previews both drafts, saves selected fields independently and reopens saved settings", async () => {
+  it("previews both drafts, saves selected fields independently and reopens saved settings", async ({
+    onTestFinished,
+  }) => {
     const f = host();
     const view = render(f.section("Audio & speech"));
     const shared = await screen.findByLabelText(
       "Speech session timeout (seconds)",
     );
     fireEvent.change(shared, { target: { value: "35" } });
+    const focusListener = new AbortController();
+    onTestFinished(() => focusListener.abort());
+    const providerFocused = new Promise<HTMLSelectElement>((resolve) => {
+      document.addEventListener(
+        "focus",
+        (event) => {
+          const target = event.target;
+          if (
+            target instanceof HTMLSelectElement &&
+            target === screen.queryByLabelText("AI provider")
+          ) {
+            focusListener.abort();
+            resolve(target);
+          }
+        },
+        { capture: true, signal: focusListener.signal },
+      );
+    });
     view.rerender(f.section("AI provider"));
-    const selector = await screen.findByLabelText("AI provider");
+    const selector = await providerFocused;
     expect(selector).toHaveFocus();
     fireEvent.change(screen.getByLabelText("Grok voice"), {
       target: { value: "Ara" },

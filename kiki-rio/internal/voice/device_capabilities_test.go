@@ -80,7 +80,7 @@ func TestDeviceClockCancelledTerminalDoesNotYieldInvocation(t *testing.T) {
 }
 
 func publishClock(p peer, request int, readOnly any) object {
-	p.send(object{"type": capabilityPublish, "request_id": request, "capabilities": []object{
+	p.send(object{"type": capabilityPublish, "context": map[string]any{}, "request_id": request, "capabilities": []object{
 		{"id": deviceClockCapability, "readOnly": readOnly, "tool": deviceClockTool},
 	}})
 	return p.read("capability_publish_reply")
@@ -89,7 +89,7 @@ func publishClock(p peer, request int, readOnly any) object {
 func TestCapabilityPublicationCorrelatesOnlyExactRequestIDs(t *testing.T) {
 	test := func(id, body string, want uint64) {
 		t.Helper()
-		line := []byte(`{"type":"capability_publish","request_id":` + id + `,"capabilities":` + body + `}`)
+		line := []byte(`{"type":"capability_publish_v2","context":{},"request_id":` + id + `,"capabilities":` + body + `}`)
 		command, err := decodeShared(line, true)
 		if want == 0 {
 			if err == nil {
@@ -176,17 +176,17 @@ func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T)
 			if got := publishClock(capture, 3, "true"); got["result"] != "invalid" {
 				t.Fatal(got)
 			}
-			capture.send(object{"type": capabilityPublish, "request_id": 20, "capabilities": object{}})
+			capture.send(object{"type": capabilityPublish, "context": map[string]any{}, "request_id": 20, "capabilities": object{}})
 			if got := capture.read("capability_publish_reply"); got["result"] != "invalid" || got["request_id"] != float64(20) {
 				t.Fatal(got)
 			}
-			if _, err := io.WriteString(capture.c, "{\"type\":\"capability_publish\",\"request_id\":21,\"capabilities\":[],\"capabilities\":[]}\n"); err != nil {
+			if _, err := io.WriteString(capture.c, "{\"type\":\"capability_publish_v2\",\"request_id\":21,\"capabilities\":[],\"capabilities\":[]}\n"); err != nil {
 				t.Fatal(err)
 			}
 			if got := capture.read("capability_publish_reply"); got["result"] != "invalid" || got["request_id"] != float64(21) {
 				t.Fatal(got)
 			}
-			if _, err := io.WriteString(capture.c, "{\"type\":\"capability_publish\",\"request_id\":22,\"capabilities\":[1e999]}\n"); err != nil {
+			if _, err := io.WriteString(capture.c, "{\"type\":\"capability_publish_v2\",\"request_id\":22,\"capabilities\":[1e999]}\n"); err != nil {
 				t.Fatal(err)
 			}
 			if got := capture.read("capability_publish_reply"); got["result"] != "invalid" || got["request_id"] != float64(22) {
@@ -357,5 +357,46 @@ func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T)
 			capture.status(op, false, false)
 			heartbeat(observer)
 		})
+	}
+}
+
+// Retirement is scoped to a protocol family. A well-addressed old frame
+// cannot tear down a different family on the same established connection.
+func TestRetiredPublicationPreservesLiveDeviceRegistration(t *testing.T) {
+	f := newRealtimeFixture(t, func(l net.Listener) net.Listener { return &capabilityFixtureListener{Listener: l} })
+	p, initial := capabilityPeer(t, f.ln)
+	expectSharedFrame(p, "conversation_ready", initial, "0")
+	p.read("capability_availability")
+	registered := publishClock(p, 2, true)
+	if registered["result"] != "ok" {
+		t.Fatal(registered)
+	}
+	p.read("capability_availability")
+	for i, kind := range []string{"capability_publish", "core_relay_publish"} {
+		p.send(object{"type": kind, "request_id": 3 + i, "capabilities": []any{}})
+		reply := p.read(kind + "_reply")
+		if reply["result"] != "invalid" || reply["request_id"] != float64(3+i) {
+			t.Fatal(reply)
+		}
+	}
+	p.send(object{"type": "heartbeat"})
+	p.read("heartbeat")
+}
+
+func TestPublicationFamiliesRequireUniqueNamesAndPurposes(t *testing.T) {
+	definition := func(id, name, purpose string) object {
+		d := object{"id": id, "readOnly": true, "tool": dcsTool(name, "Fixture query", object{})}
+		if purpose != "" {
+			d["purpose"] = purpose
+		}
+		return d
+	}
+	for _, defs := range [][]any{
+		{definition("one", "repeated", ""), definition("two", "repeated", "")},
+		{definition("one", "first", "mission_time"), definition("two", "second", "mission_time")},
+	} {
+		if _, ok := publicationDescriptors(defs, true); ok {
+			t.Fatal("accepted ambiguous definitions", defs)
+		}
 	}
 }

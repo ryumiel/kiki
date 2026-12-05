@@ -7,7 +7,8 @@
     "client": {
       "oneOf": [
         { "$ref": "#/definitions/activity_request" },
-        { "$ref": "#/definitions/core_relay_publish" },
+        { "$ref": "#/definitions/core_relay_publish_v2" },
+        { "$ref": "#/definitions/saved_catalog_refresh_reply" },
         { "$ref": "#/definitions/core_relay_withdraw" },
         { "$ref": "#/definitions/core_relay_result" },
         { "$ref": "#/definitions/voice_select" },
@@ -84,7 +85,7 @@
           "required": ["type", "request_id", "value"],
           "additionalProperties": false
         },
-        { "$ref": "#/definitions/capability_publish" },
+        { "$ref": "#/definitions/capability_publish_v2" },
         { "$ref": "#/definitions/capability_result" }
       ]
     },
@@ -93,6 +94,7 @@
         { "$ref": "#/definitions/activity_reply" },
         { "$ref": "#/definitions/activity_state" },
         { "$ref": "#/definitions/core_relay_publish_reply" },
+        { "$ref": "#/definitions/saved_catalog_refresh" },
         { "$ref": "#/definitions/core_relay_withdraw_reply" },
         { "$ref": "#/definitions/core_relay_invoke" },
         { "$ref": "#/definitions/voice_select_reply" },
@@ -646,11 +648,11 @@
       "type": "string",
       "pattern": "^0{16}(?!0{16}$)[0-9a-f]{16}$"
     },
-    "core_relay_publish": {
+    "core_relay_publish_v2": {
       "type": "object",
       "properties": {
         "type": {
-          "const": "core_relay_publish"
+          "const": "core_relay_publish_v2"
         },
         "request_id": {
           "type": "integer",
@@ -667,7 +669,7 @@
           "type": "array",
           "maxItems": 16,
           "items": {
-            "$ref": "#/definitions/capability_descriptor"
+            "$ref": "#/definitions/core_descriptor"
           }
         },
         "mission_state": {
@@ -730,6 +732,9 @@
         },
         "previous_publication_id": {
           "$ref": "#/definitions/core_relay_publication_id"
+        },
+        "context": {
+          "$ref": "#/definitions/publication_context"
         }
       },
       "required": [
@@ -737,24 +742,60 @@
         "request_id",
         "core_instance_id",
         "capabilities",
-        "mission_state"
+        "mission_state",
+        "context"
       ],
       "if": {
         "properties": {
           "mission_state": {
             "type": "object",
-            "properties": { "status": { "const": "unavailable" } }
+            "properties": {
+              "status": {
+                "const": "unavailable"
+              }
+            }
           }
         }
       },
       "then": {
         "properties": {
           "previous_publication_id": true,
-          "capabilities": { "type": "array", "maxItems": 0 }
+          "capabilities": {
+            "type": "array",
+            "maxItems": 0
+          }
         },
         "required": ["previous_publication_id"]
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mission_state": {
+                "properties": {
+                  "status": {
+                    "enum": ["unavailable", "no_mission"]
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "context": {
+                "maxProperties": 0,
+                "type": "object"
+              },
+              "capabilities": {
+                "maxItems": 0,
+                "type": "array"
+              }
+            }
+          }
+        }
+      ]
     },
     "core_relay_publish_reply": {
       "oneOf": [
@@ -1057,6 +1098,169 @@
       "required": ["device", "confirmation", "success", "feedback"],
       "additionalProperties": false
     },
+    "saved_catalog_refresh": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "saved_catalog_refresh"
+        },
+        "request_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "conversation_id": {
+          "$ref": "#/definitions/conversation_id"
+        }
+      },
+      "required": ["type", "request_id", "conversation_id"],
+      "additionalProperties": false
+    },
+    "saved_catalog_refresh_reply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "saved_catalog_refresh_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "const": "current"
+            },
+            "publication_id": {
+              "$ref": "#/definitions/conversation_id"
+            }
+          },
+          "required": ["type", "request_id", "result", "publication_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "saved_catalog_refresh_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "const": "unavailable"
+            }
+          },
+          "required": ["type", "request_id", "result"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "publication_context": {
+      "type": "object",
+      "maxProperties": 8,
+      "propertyNames": {
+        "$ref": "#/definitions/capability_identifier"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+      }
+    },
+    "publication_tool": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "function"
+        },
+        "name": {
+          "$ref": "#/definitions/capability_identifier"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "object"
+            },
+            "properties": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "enum": ["string", "boolean", "number", "integer"]
+                  }
+                },
+                "required": ["type"],
+                "additionalProperties": false
+              },
+              "maxProperties": 16,
+              "propertyNames": {
+                "$ref": "#/definitions/capability_identifier"
+              }
+            },
+            "required": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/capability_identifier"
+              },
+              "maxItems": 16,
+              "uniqueItems": true
+            },
+            "additionalProperties": {
+              "const": false
+            }
+          },
+          "required": [
+            "type",
+            "properties",
+            "required",
+            "additionalProperties"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": ["type", "name", "description", "parameters"],
+      "additionalProperties": false
+    },
+    "core_descriptor": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/capability_identifier"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "tool": { "$ref": "#/definitions/publication_tool" },
+        "purpose": {
+          "enum": ["mission_time", "flight_status"]
+        }
+      },
+      "required": ["id", "readOnly", "tool"],
+      "additionalProperties": false,
+      "if": {
+        "properties": { "purpose": {} },
+        "required": ["purpose"]
+      },
+      "then": {
+        "properties": {
+          "readOnly": {
+            "const": true
+          }
+        }
+      }
+    },
     "capability_descriptor": {
       "type": "object",
       "properties": {
@@ -1067,63 +1271,7 @@
           "type": "boolean"
         },
         "saved_program": { "$ref": "#/definitions/saved_program_policy" },
-        "tool": {
-          "type": "object",
-          "properties": {
-            "type": {
-              "const": "function"
-            },
-            "name": {
-              "$ref": "#/definitions/capability_identifier"
-            },
-            "description": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 512
-            },
-            "parameters": {
-              "type": "object",
-              "properties": {
-                "type": {
-                  "const": "object"
-                },
-                "properties": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "object",
-                    "properties": {
-                      "type": {
-                        "enum": ["string", "boolean", "number", "integer"]
-                      }
-                    },
-                    "required": ["type"],
-                    "additionalProperties": false
-                  }
-                },
-                "required": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/definitions/capability_identifier"
-                  },
-                  "maxItems": 16,
-                  "uniqueItems": true
-                },
-                "additionalProperties": {
-                  "const": false
-                }
-              },
-              "required": [
-                "type",
-                "properties",
-                "required",
-                "additionalProperties"
-              ],
-              "additionalProperties": false
-            }
-          },
-          "required": ["type", "name", "description", "parameters"],
-          "additionalProperties": false
-        }
+        "tool": { "$ref": "#/definitions/publication_tool" }
       },
       "required": ["id", "readOnly", "tool"],
       "if": {
@@ -1163,11 +1311,11 @@
       },
       "additionalProperties": false
     },
-    "capability_publish": {
+    "capability_publish_v2": {
       "type": "object",
       "properties": {
         "type": {
-          "const": "capability_publish"
+          "const": "capability_publish_v2"
         },
         "request_id": {
           "type": "integer",
@@ -1180,9 +1328,12 @@
             "$ref": "#/definitions/capability_descriptor"
           },
           "maxItems": 16
+        },
+        "context": {
+          "$ref": "#/definitions/publication_context"
         }
       },
-      "required": ["type", "request_id", "capabilities"],
+      "required": ["type", "request_id", "capabilities", "context"],
       "additionalProperties": false
     },
     "capability_result": {
@@ -1248,6 +1399,7 @@
               "enum": [
                 "unavailable",
                 "invalid_inputs",
+                "definition_changed_before_execution",
                 "target_changed",
                 "deadline_elapsed",
                 "start_failed",
@@ -1285,6 +1437,7 @@
                 "enum": [
                   "unavailable",
                   "invalid_inputs",
+                  "definition_changed_before_execution",
                   "target_changed",
                   "deadline_elapsed",
                   "start_failed",

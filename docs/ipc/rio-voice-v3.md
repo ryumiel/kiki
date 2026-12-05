@@ -220,12 +220,26 @@ current value after a write whose outcome could not be confirmed.
 
 ### Device capabilities
 
-The optional `device-capabilities/1` feature uses the existing shared
+The optional `device-capabilities/2` feature uses the existing shared
 conversation ALPN. Rio advertises it in response to a device-aware, authenticated
 peer that offers it. A peer without the negotiated feature continues to use the
 base conversation and any independently negotiated features.
 
-After hello, an eligible installation can send `capability_publish` with a
+The device and Core publication families select v2 independently. A peer offering
+only a retired publication feature keeps its base conversation but cannot use
+that family. A retired publication with a unique valid request address receives
+an invalid reply without changing the active set. ACKs, calls, results and the
+shared conversation protocol retain their existing message names.
+
+Each v2 publication requires a `context` object alongside the entire catalog.
+It has at most eight capability-identifier keys. Values are nonempty display
+strings of up to 128 Unicode code points, without control characters. The
+accepted publication ID covers both context and tools. Treat context as
+provider-attributed data; context conveys no authority and is omitted from
+peer availability broadcasts. Duplicate IDs or function names within one set
+invalidate the entire replacement.
+
+After hello, an eligible installation can send `capability_publish_v2` with a
 `request_id` and the entire `capabilities` array. Each descriptor has a
 provider-scoped stable `id`, boolean `readOnly`, and one complete Rio function
 `tool` with a name, description, and parameters. This version supports closed
@@ -319,7 +333,7 @@ for selection and simulator readiness rules.
 
 ### DCS Core relay
 
-`dcs-core-relay/1` is negotiated independently of activity selection. Rio
+`dcs-core-relay/2` is negotiated independently of activity selection. Rio
 requires a trusted grant bound to the active Integration enrollment before
 advertising it. Ordinary pairing and general device capability publication
 do not grant Core authority. Builds without a configured grant source do not
@@ -328,7 +342,7 @@ authenticated Integration attachment owns its independent provider.
 
 Integration verifies the local Core it runs and publishes its complete
 capability set and current mission binding, or an explicit no-mission state,
-with `core_relay_publish`. A rejected body with a valid request address returns
+with `core_relay_publish_v2`. A rejected body with a valid request address returns
 `invalid` and preserves the last accepted publication. An invocation uses the publication and the same
 attachment. Integration checks the original runtime and mission binding at
 the actual local write. Core remains responsible for executing and validating
@@ -336,7 +350,14 @@ its requests. Rio holds no alternate Core route or credential on behalf of
 this registration. Result acceptance matches the conversation, provider,
 publication and call, and applies only to its pending invocation.
 
-Rio's `get_mission_time` reads the selected publication's read-only
+Only a current verified Core read may publish a `purpose` of `mission_time` or
+`flight_status`; each can occur once per catalog. The mission-time purpose
+defines output `status` (current, stale or unavailable). Only a current result
+carries a 24-hour `display` string in HH:MM:SS. A v2 read belongs to its turn;
+expire it before the next input and retire pending speech when the original
+scope is superseded. Settle already-sent actions against their original call.
+
+During the implementation cutover, Rio's `get_mission_time` reads the selected publication's read-only
 `query_mission_time` capability with empty arguments. Core returns the mission
 binding, `source: "mission_clock"`, and a status of `current`, `stale`, or
 `unavailable`. Only a current result includes `seconds_since_midnight`.
@@ -389,7 +410,7 @@ General use.
 ### Saved programs
 
 Protected General peers may also negotiate `saved-programs/1` with
-`device-capabilities/1`. A provider publishes a saved program using the
+`device-capabilities/2`. A provider publishes a saved program using the
 existing descriptor and a `saved_program` policy. The policy supplies the
 local device's spoken label, confirmation preference, success criterion and
 feedback mode. A saved program is writable and Rio sends its invocation
@@ -400,6 +421,18 @@ alone. The `saved-shortcuts/1` feature requires `saved-programs/1`. Only
 attachments that negotiate both features can publish, see, or invoke shortcut
 descriptors. Rio applies the same filter during recovery. Optional messages
 retain the existing recovery order and use no shared sequence number.
+
+The v2 envelope is implemented by the desktop, iOS and Integration publishers. Their tools require a v2 Rio peer (managed or standalone). Basic conversation remains available with an older peer. Integration currently sends an empty aircraft context. Dynamic voice routing and saved-catalog refresh negotiation follow in subsequent changes.
+
+The optional `saved-catalog-refresh/1` contract requires saved programs on the
+v2 device family. Normal turns use the accepted catalog without a refresh.
+After an explicit request misses, or the executor rejects it with
+`definition_changed_before_execution` and certifies zero execution, permit one
+refresh and fresh resolution. A pending request uses `saved_catalog_refresh`
+with request and conversation IDs. Its reply carries the same request ID and
+either `current` with the accepted publication ID or `unavailable`. Bind the
+reply to the original attachment, conversation and outstanding request.
+Re-resolve permissions and confirmation. Unknown action outcomes never replay.
 
 The Windows Desktop provider reads the current account's
 `%LOCALAPPDATA%\Kiki\SavedPrograms\commands.json` when its protected

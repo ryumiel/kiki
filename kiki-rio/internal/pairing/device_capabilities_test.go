@@ -27,14 +27,14 @@ func TestDeviceCapabilitiesRequireDevicePairingAndFollowEnrollment(t *testing.T)
 		requireError(t, p.conn.SetDeadline(time.Now().Add(4*time.Second)), nil)
 		message := map[string]any{"type": "hello", "request_id": 1, "version": 3}
 		if offer {
-			message["optional_features"] = []string{"device-capabilities/1"}
+			message["optional_features"] = []string{"device-capabilities/2"}
 		}
 		p.send(message)
 		hello := p.read("hello_reply")
 		hasDevice := false
 		if list, ok := hello["optional_features"].([]any); ok {
 			for _, id := range list {
-				hasDevice = hasDevice || id == "device-capabilities/1"
+				hasDevice = hasDevice || id == "device-capabilities/2"
 			}
 		}
 		if hasDevice != offer {
@@ -54,7 +54,7 @@ func TestDeviceCapabilitiesRequireDevicePairingAndFollowEnrollment(t *testing.T)
 	}
 	publish := func(p protectedConversationPeer, readOnly any, want string) {
 		t.Helper()
-		p.send(map[string]any{"type": "capability_publish", "request_id": 2,
+		p.send(map[string]any{"type": "capability_publish_v2", "context": map[string]any{}, "request_id": 2,
 			"capabilities": []map[string]any{{"id": "clock", "readOnly": readOnly,
 				"tool": map[string]any{"type": "function", "name": "clock", "description": "Read clock",
 					"parameters": map[string]any{"type": "object", "properties": map[string]any{},

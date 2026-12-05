@@ -102,7 +102,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	var executor peer
 	if tool == savedProgramToolName {
 		executor, _ = savedProgramPeer(t, f.ln, true)
-		executor.send(object{"type": capabilityPublish, "request_id": 2, "capabilities": []object{{
+		executor.send(object{"type": capabilityPublish, "context": map[string]any{}, "request_id": 2, "capabilities": []object{{
 			"id": "flight_log", "readOnly": false, "tool": dcsTool("flight_log", "Save a pilot log.", object{}),
 			"saved_program": object{"device": "Office PC", "confirmation": "never", "success": "completed", "feedback": "quiet"},
 		}}})
@@ -126,7 +126,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	if clockRead {
 		capabilities = append(capabilities, object{"id": "query_mission_time", "readOnly": true, "tool": dcsTool("query_mission_time", "Read the current simulator clock.", object{})})
 	}
-	p.send(object{"type": coreRelayPublish, "request_id": 2, "core_instance_id": binding["core_instance_id"], "capabilities": capabilities, "mission_state": object{"status": "current", "binding": binding}})
+	p.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 2, "core_instance_id": binding["core_instance_id"], "capabilities": capabilities, "mission_state": object{"status": "current", "binding": binding}})
 	publication := p.read("core_relay_publish_reply")
 	if publication["result"] != "ok" {
 		t.Fatal(publication)
@@ -266,8 +266,8 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			f.provider(responsePartDone("clock-speech"))
 			f.provider(assistantTerminalText("clock-speech", "The mission time is 01:01:01."))
 			hostedPlayback(p, op)
-			p.send(object{"type": coreRelayPublish, "request_id": 22, "previous_publication_id": publication["publication_id"],
-				"core_instance_id": "local-runtime", "capabilities": capabilities, "mission_state": object{"status": "no_mission"}})
+			p.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 22, "previous_publication_id": publication["publication_id"],
+				"core_instance_id": "local-runtime", "capabilities": []object{}, "mission_state": object{"status": "no_mission"}})
 			if reply := hostedRead(p, "core_relay_publish_reply", nil); reply["result"] != "ok" {
 				t.Fatal(reply)
 			}
@@ -390,12 +390,12 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 	case "outage_before_audio":
 		mission, capabilities = object{"status": "unavailable"}, []object{}
 	case "mission_end_with_queued_audio":
-		mission = object{"status": "no_mission"}
+		mission, capabilities = object{"status": "no_mission"}, []object{}
 	default:
 		mission = object{"status": "current", "binding": object{
 			"core_instance_id": "local-runtime", "mission_id": "new-mission", "generation": 2, "player_revision": 1}}
 	}
-	p.send(object{"type": coreRelayPublish, "request_id": 22, "previous_publication_id": publication["publication_id"],
+	p.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 22, "previous_publication_id": publication["publication_id"],
 		"core_instance_id": "local-runtime", "capabilities": capabilities, "mission_state": mission})
 	waitSignal(t, f.ctx, retired)
 	releaseWriter()
@@ -420,7 +420,7 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 		case "output_abort":
 			sawAbort = m["reason"] == "context_changed" && m["operation_id"] == op &&
 				(output == nil || m["output_id"] == output["output_id"])
-		case coreRelayPublish + "_reply":
+		case "core_relay_publish_reply":
 			if m["result"] != "ok" || sawAbort != (output != nil) {
 				t.Fatal(m, sawAbort)
 			}
@@ -508,7 +508,7 @@ func verifyConfirmedRelayWrite(t *testing.T, f *realtimeFixture, p peer, op any,
 	followup := f.wsCommand("response.create")["response"].(object)
 	const answer = "confirmed-checklist"
 	f.provider(object{"type": "response.created", "response": object{"id": answer, "metadata": followup["metadata"]}})
-	p.send(object{"type": coreRelayPublish, "request_id": 22, "previous_publication_id": publication["publication_id"],
+	p.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 22, "previous_publication_id": publication["publication_id"],
 		"core_instance_id": "local-runtime", "capabilities": []object{}, "mission_state": object{"status": "unavailable"}})
 	if reply := hostedRead(p, "core_relay_publish_reply", nil); reply["result"] != "ok" {
 		t.Fatal(reply)
@@ -614,10 +614,13 @@ func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 		t.Fatal(state)
 	}
 	legacy, _ := join([]string{coreRelayFeature}, nil)
+	old, _ := join([]string{"dcs-core-relay/1", "device-capabilities/1", savedProgramsFeature, savedShortcutsFeature}, nil)
+	old.send(object{"type": "heartbeat"})
+	old.read("heartbeat")
 	legacy.send(object{"type": "heartbeat"})
 	legacy.read("heartbeat")
 
-	core.send(object{"type": coreRelayPublish, "request_id": 2, "core_instance_id": "core-one", "capabilities": []object{}, "mission_state": object{"status": "no_mission"}})
+	core.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 2, "core_instance_id": "core-one", "capabilities": []object{}, "mission_state": object{"status": "no_mission"}})
 	publication := core.read("core_relay_publish_reply")
 	if publication["result"] != "ok" {
 		t.Fatal(publication)
@@ -626,7 +629,7 @@ func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 	if state["activity_revision"] != "0" || len(state["cores"].([]any)) != 1 {
 		t.Fatal(state)
 	}
-	core.send(object{"type": coreRelayPublish, "request_id": 15, "core_instance_id": "core-one",
+	core.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 15, "core_instance_id": "core-one",
 		"previous_publication_id": publication["publication_id"], "capabilities": []object{},
 		"mission_state": object{"status": "current", "binding": object{"core_instance_id": "wrong-instance"}}})
 	if reply := core.read("core_relay_publish_reply"); reply["result"] != "invalid" || reply["request_id"] != float64(15) {
@@ -648,7 +651,7 @@ func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 	if reply := app.read("activity_reply"); reply["activity_revision"] != "1" || reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
-	core.send(object{"type": coreRelayPublish, "request_id": 19, "core_instance_id": "core-one",
+	core.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 19, "core_instance_id": "core-one",
 		"previous_publication_id": publication["publication_id"], "mission_state": object{"status": "unavailable"},
 		"capabilities": []object{{"id": "query_flight_state", "readOnly": true, "tool": object{
 			"type": "function", "name": "query_flight_state", "description": "Fixture state",
@@ -660,7 +663,7 @@ func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 	for i, step := range []struct{ mission, availability string }{
 		{"unavailable", "offline"}, {"no_mission", "ready_no_mission"},
 	} {
-		core.send(object{"type": coreRelayPublish, "request_id": 16 + i, "core_instance_id": "core-one",
+		core.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 16 + i, "core_instance_id": "core-one",
 			"previous_publication_id": publication["publication_id"], "capabilities": []object{},
 			"mission_state": object{"status": step.mission}})
 		reply := core.read("core_relay_publish_reply")
@@ -690,7 +693,7 @@ func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 	if reply := app.read("activity_reply"); reply["activity_revision"] != "2" || reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
-	core.send(object{"type": coreRelayPublish, "request_id": 4, "core_instance_id": "core-two", "capabilities": []object{},
+	core.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 4, "core_instance_id": "core-two", "capabilities": []object{},
 		"previous_publication_id": publication["publication_id"], "mission_state": object{"status": "no_mission"}})
 	if reply := core.read("core_relay_publish_reply"); reply["result"] != "ok" || reply["publication_id"] == publication["publication_id"] {
 		t.Fatal(reply)
@@ -731,7 +734,7 @@ func TestActivityRelayReceiptSettlesOlderWritingRevision(t *testing.T) {
 		if previous != "" {
 			generation++
 		}
-		m := object{"type": coreRelayPublish, "request_id": 1, "core_instance_id": instance, "capabilities": tools,
+		m := object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 1, "core_instance_id": instance, "capabilities": tools,
 			"mission_state": object{"status": "current", "binding": object{"core_instance_id": instance, "mission_id": "fixture-mission", "generation": generation, "player_revision": float64(0)}}}
 		if previous != "" {
 			m["previous_publication_id"] = previous

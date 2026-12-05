@@ -311,6 +311,8 @@ const KEYWORDS: &[&str] = &[
     "properties",
     "required",
     "additionalProperties",
+    "maxProperties",
+    "propertyNames",
     "const",
     "enum",
     "minimum",
@@ -537,6 +539,7 @@ fn check_schema(rule: &Value, root: &Value) -> Result<(), CodecError> {
                             | "^[A-Za-z0-9_-]{1,64}$"
                             | "^[1-9][0-9]{0,18}$"
                             | "^[^\\u0000]+$"
+                            | r"^[^\u0000-\u001f\u007f-\u009f]+$"
                             | "^0{16}(?!0{16}$)[0-9a-f]{16}$"
                     )
                 ) =>
@@ -572,7 +575,9 @@ fn check_schema(rule: &Value, root: &Value) -> Result<(), CodecError> {
                     check_schema(child, root)?;
                 }
             }
-            "if" | "then" | "else" | "items" | "not" => check_schema(value, root)?,
+            "if" | "then" | "else" | "items" | "not" | "propertyNames" | "additionalProperties" => {
+                check_schema(value, root)?
+            }
             _ => {}
         }
     }
@@ -631,6 +636,9 @@ fn pattern_valid(pattern: &str, text: &str) -> bool {
             (1..=19).contains(&text.len())
                 && !text.starts_with('0')
                 && text.bytes().all(|b| b.is_ascii_digit())
+        }
+        r"^[^\u0000-\u001f\u007f-\u009f]+$" => {
+            !text.is_empty() && !text.chars().any(char::is_control)
         }
         "^[^\\u0000]+$" => !text.is_empty() && !text.contains('\0'),
         "^0{16}(?!0{16}$)[0-9a-f]{16}$" => {
@@ -695,6 +703,7 @@ fn valid(rule: &Value, value: &Value, contract: &Contract) -> bool {
             "string" => value.is_string(),
             "null" => value.is_null(),
             "boolean" => value.is_boolean(),
+            "number" => value.is_number(),
             "integer" => value
                 .as_f64()
                 .is_some_and(|n| n.is_finite() && n.fract() == 0.0),
@@ -783,7 +792,9 @@ fn valid(rule: &Value, value: &Value, contract: &Contract) -> bool {
     }
     if !rule["properties"].is_null()
         || !rule["required"].is_null()
-        || rule["additionalProperties"] == false
+        || !rule["additionalProperties"].is_null()
+        || !rule["propertyNames"].is_null()
+        || !rule["maxProperties"].is_null()
     {
         let Some(object) = value.as_object() else {
             return false;
@@ -796,20 +807,26 @@ fn valid(rule: &Value, value: &Value, contract: &Contract) -> bool {
                 return false;
             }
         }
-        let Some(properties) = rule["properties"].as_object() else {
-            return false;
-        };
-        if rule["additionalProperties"] == false
-            && object.keys().any(|key| !properties.contains_key(key))
+        if rule["maxProperties"]
+            .as_u64()
+            .is_some_and(|limit| object.len() > limit as usize)
         {
             return false;
         }
-        if object.iter().any(|(key, val)| {
-            properties
+        for (key, val) in object {
+            if let Some(names) = rule.get("propertyNames") {
+                if !valid(names, &Value::String(key.clone()), contract) {
+                    return false;
+                }
+            }
+            if let Some(child) = rule["properties"]
                 .get(key)
-                .is_some_and(|child| !valid(child, val, contract))
-        }) {
-            return false;
+                .or_else(|| rule.get("additionalProperties"))
+            {
+                if !valid(child, val, contract) {
+                    return false;
+                }
+            }
         }
     }
     true

@@ -2796,7 +2796,7 @@ impl Worker {
             }
             publication
         };
-        let Ok(id) = self.issue("capability_publish", publication, None) else {
+        let Ok(id) = self.issue("capability_publish_v2", publication, None) else {
             self.disconnect("Could not publish the Rio device capabilities");
             return false;
         };
@@ -5738,11 +5738,11 @@ mod managed_windows_tests {
             "type": "conversation_snapshot", "conversation_id": SHARED_CONVERSATION, "seq": "0",
             "state": {"operation_id": null, "activity": null}, "history_truncated": false
         }));
-        assert!(frames(&worker, "capability_publish").is_empty());
+        assert!(frames(&worker, "capability_publish_v2").is_empty());
         worker.receive(json!({
             "type": "conversation_ready", "conversation_id": SHARED_CONVERSATION, "seq": "0"
         }));
-        let publication = frames(&worker, "capability_publish");
+        let publication = frames(&worker, "capability_publish_v2");
         assert_eq!(publication.len(), 1);
         assert_eq!(publication[0]["capabilities"][0]["id"], "read_device_clock");
         worker.receive(json!({

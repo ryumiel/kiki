@@ -581,7 +581,7 @@ impl ProtectedFramed {
     pub(super) fn publish_device_clock(&mut self, request: u32) -> Value {
         self.device_capabilities.expect_publication(request);
         let mut message = device_capabilities::clock_publication();
-        message["type"] = serde_json::json!("capability_publish");
+        message["type"] = serde_json::json!("capability_publish_v2");
         message["request_id"] = serde_json::json!(request);
         message
     }

@@ -717,7 +717,7 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
         if accepted {
             assert_eq!(sent[1]["type"], "media_ready");
             if negotiated {
-                assert_eq!(sent[2]["type"], "capability_publish");
+                assert_eq!(sent[2]["type"], "capability_publish_v2");
                 assert_eq!(sent[2]["request_id"], 3);
                 assert_eq!(sent[2]["capabilities"][0]["readOnly"], true);
             } else {

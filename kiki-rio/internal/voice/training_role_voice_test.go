@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -460,6 +461,7 @@ func TestTrainingRoleDrainDeadline(t *testing.T) {
 			clock := newInterruptionClock()
 			cues := make(chan roleCue)
 			drained := make(chan *deliveryState, 1)
+			writerFinal := make(chan struct{}, 1)
 			role := &closingTrainingRole{closed: make(chan struct{})}
 			f := newTrainingRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) {
 				cfg.mode = "training"
@@ -468,6 +470,7 @@ func TestTrainingRoleDrainDeadline(t *testing.T) {
 				cfg.roleNow = clock.now
 				cfg.roleTimer = func(time.Duration) (<-chan time.Time, func()) { return clock.tick, func() {} }
 				cfg.roleDrained = func(d *deliveryState) { drained <- d }
+				cfg.afterWriterFinal = func(*deliveryState) { writerFinal <- struct{}{} }
 			})
 			p := realPeer(t, f.ln)
 			readyPeer(p, nil)
@@ -480,6 +483,14 @@ func TestTrainingRoleDrainDeadline(t *testing.T) {
 			frame := p.read("output_audio")
 			p.read("transcript")
 			p.read("output_done")
+			// The socket write precedes owner-side finalization. Process that
+			// event at the original time before testing a late drain or tick.
+			select {
+			case <-writerFinal:
+			case <-f.ctx.Done():
+				t.Fatal("writer finalization was not observed")
+			}
+			heartbeat(p)
 			clock.nanos.Add(int64(60 * time.Second))
 			if late {
 				p.send(object{"type": "playback", "operation_id": op, "output_id": frame["output_id"], "played_samples": 1, "state": "complete"})
@@ -923,18 +934,20 @@ func TestTrainingRetiredClaimedPlaybackReport(t *testing.T) {
 				}
 				p.c.SetReadDeadline(time.Now().Add(4 * time.Second))
 			}
+			if mode == "unknown_id_control" {
+				// The command observer runs before detach. Keep the writer held
+				// until the peer observes rejection of the unknown output.
+				if b, err := p.r.ReadByte(); err != io.EOF {
+					t.Fatalf("expected disconnect before writer release, got byte %x, error %v", b, err)
+				}
+				allowSettle()
+				await(role.closed, "role closes after disconnect")
+				return
+			}
 			allowSettle()
 			line, err := readLine(p.r)
 			if err != nil {
-				await(role.closed, "role closes after disconnect")
-				if mode == "unknown_id_control" {
-					t.Logf("unknown output rejected: peer disconnected (%v); no abort or grant", err)
-					return
-				}
 				t.Fatalf("received first PCM, then peer disconnected (%v) before any abort or grant", err)
-			}
-			if mode == "unknown_id_control" {
-				t.Fatalf("unknown output should disconnect; got %s", line)
 			}
 			var abort object
 			if err := json.Unmarshal(line, &abort); err != nil || abort["type"] != "output_abort" ||

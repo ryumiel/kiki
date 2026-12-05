@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-pub const FEATURE: &str = "device-capabilities/1";
+pub const FEATURE: &str = "device-capabilities/2";
 pub const SAVED_PROGRAMS: &str = "saved-programs/1";
 pub const SAVED_SHORTCUTS: &str = "saved-shortcuts/1";
 const CLOCK: &str = "read_device_clock";
@@ -32,7 +32,7 @@ pub struct SavedProgramCall {
 }
 
 pub fn clock_publication() -> Value {
-    json!({"capabilities": [{
+    json!({"context": {}, "capabilities": [{
         "id": CLOCK,
         "readOnly": true,
         "tool": {

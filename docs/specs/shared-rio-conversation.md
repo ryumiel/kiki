@@ -224,7 +224,13 @@ Rio reports it for that device. For example, “Where am I?” on an iPhone uses
 iPhone's location. “Where is my PC?” asks the PC. Denying the iPhone's location
 permission leaves its location unavailable even when the PC can supply its own.
 
-Each provider can publish and withdraw capabilities independently. On a shared
+Each provider replaces its complete tool set and context together on its
+existing connection. A turn starting after Rio accepts a replacement uses
+that publication or a newer one. A late invocation cannot execute a retired
+definition, and an old read cannot speak for a new context. A provider
+rechecks local state at execution even while its replacement is pending.
+One provider can change its registration while another continues to serve
+calls under its original publication. On a shared
 Integration connection, Core can go offline while cockpit voice and Integration's
 saved commands remain available. Losing the whole connection withdraws every capability
 carried solely by that connection. A module can supply commands alongside the
