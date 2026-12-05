@@ -22,6 +22,10 @@ type grokFunctionArguments struct {
 	Arguments string `json:"arguments"`
 }
 
+func (a grokFunctionArguments) toolCall() dcsToolCall {
+	return dcsToolCall{ItemID: a.ItemID, Name: a.Name, CallID: a.CallID, Arguments: a.Arguments}
+}
+
 type grokToolEvents struct {
 	arguments *grokFunctionArguments
 	scoped    bool
@@ -78,7 +82,7 @@ func (g *grokToolEvents) terminalCall(raw []byte, media *realtimeEnvelope) (*dcs
 	}
 	if media.Response.Status == "cancelled" {
 		if call == nil && g.arguments != nil && g.scoped && g.arguments.ItemID != "" {
-			cancelled := dcsToolCall(*g.arguments)
+			cancelled := g.arguments.toolCall()
 			call = &cancelled
 		}
 		return call, nil
@@ -97,7 +101,7 @@ func (g *grokToolEvents) terminalCall(raw []byte, media *realtimeEnvelope) (*dcs
 		if event.Response.Output != nil || pending.ItemID == "" {
 			return nil, errRealtime
 		}
-		call := dcsToolCall(*pending)
+		call := pending.toolCall()
 		return &call, nil
 	}
 	if !validRealtimeID(call.ItemID) || call.CallID != pending.CallID ||

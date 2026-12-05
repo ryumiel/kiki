@@ -159,10 +159,11 @@ func route(v any) bool {
 }
 
 type command struct {
-	kind                  string
-	data                  object
-	pcm                   []byte
-	invalidCapabilityBody bool
+	kind                     string
+	data                     object
+	pcm                      []byte
+	invalidCapabilityBody    bool
+	rejectedPublicationReply string
 }
 
 func uniqueVoiceFields(line []byte, only ...string) bool {
@@ -205,6 +206,9 @@ func decodeShared(line []byte, shared bool) (command, error) {
 		return decodeCapabilityPublication(line, shared)
 	}
 	kind, _ := m["type"].(string)
+	if retiredPublicationReply(kind) != "" {
+		return decodeCapabilityPublication(line, shared)
+	}
 	if isActivityCommand(kind) {
 		return decodeActivityCommand(line, m, kind, shared)
 	}
@@ -232,7 +236,7 @@ func decodeShared(line []byte, shared bool) (command, error) {
 	case confirmationSet:
 		required = "request_id value"
 		_, valid = m["value"].(bool)
-	case capabilityPublish, coreRelayPublish, "capability_publish", "core_relay_publish":
+	case capabilityPublish, coreRelayPublish:
 		return decodeCapabilityPublication(line, shared)
 	case "saved_catalog_refresh_reply":
 		required = "request_id result"
@@ -347,6 +351,16 @@ func decodeShared(line []byte, shared bool) (command, error) {
 
 // A uniquely addressed publication can reject an invalid body without
 // detaching its provider. Validate the address before converting the body.
+func retiredPublicationReply(kind string) string {
+	for _, v2 := range []string{coreRelayPublish, capabilityPublish} {
+		family := strings.TrimSuffix(v2, "_v2")
+		if kind == family {
+			return family + "_reply"
+		}
+	}
+	return ""
+}
+
 func decodeCapabilityPublication(line []byte, shared bool) (command, error) {
 	var envelope map[string]json.RawMessage
 	var kind string
@@ -360,13 +374,12 @@ func decodeCapabilityPublication(line []byte, shared bool) (command, error) {
 		return command{}, errWire
 	}
 	c := command{kind: kind, data: object{"request_id": requestID}}
-	switch kind {
-	case "core_relay_publish", "capability_publish":
-		// Retired publications are addressable for rejection only.
+	if reply := retiredPublicationReply(kind); reply != "" {
+		c.rejectedPublicationReply = reply
 		c.invalidCapabilityBody = true
 		return c, nil
-	case coreRelayPublish, capabilityPublish:
-	default:
+	}
+	if kind != coreRelayPublish && kind != capabilityPublish {
 		return command{}, errWire
 	}
 	if kind == coreRelayPublish {

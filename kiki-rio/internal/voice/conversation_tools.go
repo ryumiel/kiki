@@ -2,8 +2,6 @@ package voice
 
 import (
 	"encoding/json"
-	"fmt"
-	"reflect"
 )
 
 var rioConversationTools = []object{
@@ -16,10 +14,9 @@ var rioConversationTools = []object{
 		"activity": enum("dcs", "flight_training"),
 	}, "activity"),
 	dcsTool("get_kiki_status", "Report Kiki connection, voice operation and Rio activity status. Do not use this for aircraft readings.", object{}),
-	dcsTool("get_mission_time", "Check whether Rio has an authoritative mission clock. Do not use the real-world clock for an explicitly requested mission time.", object{}),
 }
 
-const rioConversationRouting = "\nUse get_kiki_status for explicit Kiki status, or for an unspecified status without a current DCS mission. Use the selected Core's query_flight_state for flight status in a current DCS mission. If flight readings are unavailable, say so. Use get_mission_time for mission time and for an unspecified time when a DCS mission is current. Use only the capturing device's clock for explicit real-world time or unspecified time without a current mission. Report unavailable sources. For the tools that change activities, call only after an explicit request. Send a single tool call before speaking."
+const rioConversationRouting = "\nUse get_kiki_status for explicit Kiki status or an unspecified status without a current mission. Use the capturing device clock for real-world time or unspecified time without a mission. When a requested source is missing, report it unavailable. Change activities only on an explicit request. Send a single tool call before speaking."
 
 func decodeRioConversationTool(raw []byte, fact *providerFact) bool {
 	if !endConversationIdentityIsUnambiguous(raw, fact.response) {
@@ -31,7 +28,7 @@ func decodeRioConversationTool(raw []byte, fact *providerFact) bool {
 		return false
 	}
 	switch call.Name {
-	case "list_rio_activities", "start_rio_activity", "start_fallon_drill", "end_rio_activity", "get_kiki_status", "get_mission_time":
+	case "list_rio_activities", "start_rio_activity", "start_fallon_drill", "end_rio_activity", "get_kiki_status":
 		candidate.tool = call
 		candidate.kind = factRioConversationTool
 		*fact = candidate
@@ -52,11 +49,6 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 	if p.capabilityEnrollment.active() && uniqueVoiceFields(arguments) &&
 		json.Unmarshal(arguments, &args) == nil && args != nil {
 		switch call.Name {
-		case "get_mission_time":
-			if len(args) == 0 {
-				s.readMissionClock(g, call)
-				return
-			}
 		case "get_kiki_status":
 			if len(args) == 0 {
 				result = object{"result": "ok", "rio_connected": true, "voice_ready": p.ready,
@@ -95,41 +87,6 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 	s.replyRioConversationTool(g, call, result)
 }
 
-func (s *voiceService) readMissionClock(g *generation, call *dcsToolCall) {
-	op, peer := s.operation, g.origin
-	finish := func(outcome string, output object) {
-		if s.generation != g || g.retired || s.operation != op || s.current != peer || peer.epoch != g.epoch {
-			return
-		}
-		result := object{"result": "unavailable", "source": "mission_clock"}
-		relay := g.activityCore
-		if outcome == "executed" && peer.capabilityEnrollment.active() && relay != nil &&
-			g.activityRevision == s.activities.selectionRevision && relay.state.current.id == g.activityPublication &&
-			output["source"] == "mission_clock" && reflect.DeepEqual(output["binding"], relay.mission) {
-			if clock, ok := missionClockTime(output); ok {
-				result["result"], result["mission_time"] = "ok", clock
-				g.coreRelaySpeech = coreRelayReadSpeech{relay: relay, publication: g.activityPublication}
-			} else if output["status"] == "stale" {
-				result["status"] = "stale"
-			}
-		}
-		s.replyRioConversationTool(g, call, result)
-	}
-	if g.activityRevision != s.activities.selectionRevision ||
-		!s.invokeSelectedCore(g.activityCore, g.activityPublication, "query_mission_time", object{}, true, finish) {
-		finish("unavailable", nil)
-	}
-}
-
-func missionClockTime(output object) (string, bool) {
-	seconds, ok := output["seconds_since_midnight"].(float64)
-	if output["status"] != "current" || !ok || seconds < 0 || seconds >= 86400 || seconds != float64(int(seconds)) {
-		return "", false
-	}
-	n := int(seconds)
-	return fmt.Sprintf("%02d:%02d:%02d", n/3600, n/60%60, n%60), true
-}
-
 func (s *voiceService) replyRioConversationTool(g *generation, call *dcsToolCall, result object) {
 	op := s.operation
 	g.response = ""
@@ -138,9 +95,6 @@ func (s *voiceService) replyRioConversationTool(g *generation, call *dcsToolCall
 		providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 		dispatch:         g.createDispatch,
 		rioResult:        &realtimeToolReply{callID: call.CallID, output: result},
-	}
-	if call.Name == "get_mission_time" && result["result"] == "ok" {
-		reply.rioResult.turnLocalID = dcsResultItemID(g.token)
 	}
 	// After End DCS the follow-up uses the normal General instructions.
 	if s.activities.selection.kind == activityDCS {

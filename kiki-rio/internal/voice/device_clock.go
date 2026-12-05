@@ -126,13 +126,18 @@ func (s *voiceService) dispatchDeviceClock(g *generation, callID string) {
 			return
 		}
 		response := object{"result": result}
+		if result == "executed" && (g.clock.publication != p.publication || !p.capabilityAccess()) {
+			s.finishGeneration()
+			return
+		}
 		if result == "executed" {
+			g.coreRelaySpeech = coreRelayReadSpeech{device: g.clock.publication}
 			response["local_time"] = output["local_time"]
 		}
 		s.operation.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 			dispatch:         g.createDispatch,
-			clockResult:      &realtimeToolReply{callID: callID, output: response},
+			clockResult:      &realtimeToolReply{callID: callID, output: response, turnLocalID: dcsResultItemID(g.token)},
 			dcs:              g.dcs,
 		}
 	}
