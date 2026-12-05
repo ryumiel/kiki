@@ -674,6 +674,49 @@ local function captureGameTime()
     return observation, start
 end
 
+-- Only the five main readout strings are considered here. The surrounding TID
+-- tree can include tactical information and is never sent as raw text.
+local function captureF14Tid()
+    local ok, raw = pcall(list_indication, 4)
+    if not ok or type(raw) ~= 'string' or #raw > 131072 then return {available = false} end
+    raw = raw:gsub('\r\n', '\n')
+    local divider = string.rep('-', 41)
+    local header = divider .. '\nreadout_symbols\n\nchildren are {\n'
+    local startAt, endAt = raw:find(header, 1, true)
+    if not startAt then return {available = false} end
+    local closeAt = raw:find('\n}\n', endAt + 1, true)
+    if not closeAt then return {available = false} end
+    local body = raw:sub(endAt + 1, closeAt)
+    local fields = {}
+    local pattern = divider:gsub('%-', '%%-') .. '\n{%x[%x%-]*}\n([^\n]*)\n'
+    local remainder = body:gsub(pattern, function(value)
+        fields[#fields + 1] = value
+        return ''
+    end)
+    if #fields ~= 5 or remainder ~= '' then return {available = false} end
+    local result = {available = true, track_br = false, track_aspect = false}
+    for _, value in ipairs(fields) do
+        if #value > 32 then return {available = false} end
+        if value:match('^BR%s') then result.track_br = true end
+        if value:match('^LT%s') or value:match('^RT%s') then result.track_aspect = true end
+    end
+    local input, left, right, extraLeft, extraRight = unpack(fields)
+    local function coordinate(value, latitude)
+        local direction = latitude and '[NS]' or '[EW]'
+        return value == '' or value:match('^L' .. direction .. " %d+@%d%d%.%d'$") ~= nil
+    end
+    local validInput = input == '' or input:match('^L[NS] [%d@\']+$')
+        or input:match('^L[EW] [%d@\']+$') or input:match('^AL[+%-]%d+$')
+    local validCoordinates = coordinate(left, true) and coordinate(right, false)
+    local validAltitude = left:match('^AL [+-]?%d+$') and right == ''
+    if not result.track_br and not result.track_aspect and validInput
+        and (validCoordinates or validAltitude) and extraLeft == '' and extraRight == '' then
+        result.input, result.left, result.right = input, left, right
+        result.extra_left, result.extra_right = extraLeft, extraRight
+    end
+    return result
+end
+
 local navigationPublicationTime, navigationPublicationRegistration = -math.huge, nil
 local function publishRouteAvailability(registration)
     if type(registration.player_epoch) ~= 'string' then return end
@@ -848,6 +891,9 @@ function kiki.sendTelemetry()
     end
 
     if registration then
+        if payload.aircraft_type == 'F-14B' or payload.aircraft_type == 'F-14A-135-GR' then
+            payload.f14_tid = captureF14Tid()
+        end
         if session.registrations[registration.registration_id] ~= registration then return false, 'Capture revoked' end
         local ok, err = kiki.send({protocol = 1, producer_id = registration.producer_id,
             registration_id = registration.registration_id, epoch = registration.epoch,

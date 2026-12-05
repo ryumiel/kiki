@@ -555,6 +555,48 @@ end
 local coreHello = '{"protocol":1,"role":"core","challenge":"core-nonce","producer_id":null,"stream_id":null}\n'
 local panelHello = '{"protocol":1,"role":"radio_panel","challenge":"panel-nonce","producer_id":"panel","stream_id":"stream"}\n'
 
+test('F-14 TID capture distinguishes readout, blank, redacted and unavailable', function()
+    local h = exportBridge()
+    h.env.LoIsOwnshipExportAllowed = function() return true end
+    h.env.LoGetSelfData = function() return {Name = 'F-14B'} end
+    local values = {'', "LN 31@35.9'", "LE 34@30.4'", '', ''}
+    local function indication()
+        local separator = string.rep('-', 41) .. '\n'
+        local result = separator .. 'readout_symbols\n\nchildren are {\n'
+        for i, value in ipairs(values) do result = result .. separator .. '{AB-' .. i .. '}\n' .. value .. '\n' end
+        return result .. '}\n'
+    end
+    h.env.list_indication = function(index) eq(index, 4); return indication() end
+    local peer = h:peer(coreHello:gsub('core%-nonce', '0123456789abcdef0123456789abcdef'))
+    local function capture()
+        peer.writes = {}; h:frame(); h:frame()
+        local latest
+        for line in table.concat(peer.writes):gmatch('[^\n]+') do
+            local frame = DcsJSON:decode(line)
+            if frame.kind == 'state' then latest = frame.payload end
+        end
+        return assert(latest)
+    end
+    local tid = capture().f14_tid
+    assert(tid and tid.available); eq(tid.input, ''); eq(tid.left, "LN 31@35.9'")
+    eq(tid.right, "LE 34@30.4'"); eq(tid.track_br, false)
+    values = {'', '', '', '', ''}
+    tid = capture().f14_tid; assert(tid.available); eq(tid.left, ''); eq(tid.right, '')
+    values = {"LN 04@32'3", "LN 43@23.4'", "LE 0@00.0'", '', ''}
+    tid = capture().f14_tid; eq(tid.input, "LN 04@32'3"); eq(tid.right, "LE 0@00.0'")
+    values = {'', 'AL -0', '', '', ''}
+    tid = capture().f14_tid; eq(tid.left, 'AL -0')
+    values = {'', 'AL +6000', 'BR 102', 'LT 25', ''}
+    tid = capture().f14_tid; assert(tid.available and tid.track_br and tid.track_aspect); eq(tid.left, nil)
+    values = {'', 'unexpected', '', '', ''}
+    tid = capture().f14_tid; assert(tid.available); eq(tid.left, nil)
+    h.env.list_indication = function() error('unavailable') end
+    tid = capture().f14_tid; eq(tid.available, false)
+    h.env.LoGetSelfData = function() return {Name = 'F-16C_50'} end
+    eq(capture().f14_tid, nil)
+    h.env.LuaExportStop(); h:closed()
+end)
+
 test('navigation route diagnostics are opt-in, permission-gated and do not invent cockpit labels', function()
     for _, tracing in ipairs({false, true}) do
         local h = exportBridge(nil, tracing)

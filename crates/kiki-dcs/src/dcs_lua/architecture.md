@@ -4,6 +4,17 @@
 The Core connects as a client to a DCS-hosted TCP server (default: `127.0.0.1:44100`). The DCS `KikiExport.lua` export script (`scripts/dcs/KikiExport.lua`) streams JSON-encoded payloads containing cockpit state.
 
 1. **DCS**: `KikiExport.lua` collects data using `LoGet*` functions.
+
+For an associated legacy F-14A/B state capture, Export also attempts the TID
+main readout via `list_indication(4)`. The optional `f14_tid` block uses the
+enclosing capture time. `available: false` means the indicator or its expected
+five-child layout could not be read. A successful recognized navigation
+layout includes `input`, `left`, `right`, `extra_left`, and `extra_right` as
+strings, including empty strings. The `track_br` and `track_aspect` booleans
+record the presence of those labels without their values. A successful but
+unrecognized or track layout omits the five strings. The raw TID tree and
+track values are not transmitted. Core must establish the readout context
+from compatible cockpit observations before interpreting these fields.
 2. **TCP**: Data sent as newline-delimited JSON.
 3. **Core**: `DcsLuaClient` receives, `TelemetryPayload` parses.
 4. **WorldModel**: `update_from_lua()` merges data into the global state.
