@@ -88,6 +88,26 @@ the TID's 0.1-arcminute display precision when both sources have a position.
 Listing does not change CAP selection. Changing player or mission starts a
 new set of slot observations.
 
+`query_f14_navigation_status` accepts empty arguments on the same aircraft
+binding. Its `ins` result separates selector position, ready and standby lamps,
+alignment history and the current TID mode. An air start can show INS use
+with an unknown alignment completion time. `jester_entry` times the first
+observed CAP entry and subsequent evidence. A sustained return to OWN A/C
+after input supports an inferred procedure end. The actor remains unknown
+when the producer cannot establish who operated CAP. Slot contents are
+available through `list_f14_navigation_points`.
+
+The `steering` result identifies the active steering source, destination or
+TACAN tuning, and the available cockpit distance, speed and wind observations.
+The selected DEST slot drives coordinate-based calculations even when CAP
+displays a different slot. HSD and ECMD retain their respective samples.
+Time remaining assumes direct flight at the observed groundspeed. Adding the
+remaining time to the current mission clock gives the estimated arrival time.
+A TACAN estimate can use altitude-corrected horizontal range for a resolved
+fixed station or a rounded approximation based on DME. Arrival takes precedence
+over ETA when the observations place the aircraft overhead. A rounded zero
+distance alone supports a proximity report.
+
 `query_cockpit` uses the authenticated HTTP query endpoint, separately from action
 dispatch. Its selector comes from the [context contract](../../contracts/context.schema.json);
 Rio supplies the captured turn's aircraft/profile and Binding. Search returns

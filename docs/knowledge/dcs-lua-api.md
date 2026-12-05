@@ -919,6 +919,16 @@ The panel supplies the initial plan. Only a qualified TID slot readback can
 establish the cockpit value after a CAP or Jester edit.
 See the [panel and cockpit comparison](https://github.com/ryumiel/kiki/issues/1010).
 
+The DCS terrain module exposes fixed TACAN and VORTAC records through
+`terrain.getBeacons()`. Kiki's radio panel includes bounded station records
+with the registered F-14 mission plan when the terrain supplies them. The
+fields describe channel, band, catalog callsign, geographic position and
+antenna elevation in metres when provided. A tuned channel and catalog
+callsign alone cannot establish which station the cockpit is receiving.
+The Marianas recording established the CRUISE distance transition when
+switching between DEST and TACAN. Its received identifier remains unknown.
+[Marianas replay evidence](https://github.com/ryumiel/kiki/issues/1009)
+
 The [bounded recording procedure](../tools/vaicom-live-test.md#fixed-navigation-source-recording)
 separates raw candidates and actual source availability from verified cockpit labels.
 An unavailable API or unmatched special point stays unavailable. Terrain reference

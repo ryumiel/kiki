@@ -280,9 +280,12 @@ mod tests {
         use serde_json::json;
         let decode = |v| serde_json::from_value::<TelemetryPayload>(json!({"f14_nav_displays": v}));
         let valid = json!({"tid":{"available":true,"mode":"IN","alignment_visible":false,"sample_elapsed_s":100.0},
-            "hsd":{"available":true,"distance":"022. ","tas":"0297","gs":"0302"},
+            "hsd":{"available":true,"distance":"022. ","distance_source":"dest","tas":"0297","gs":"0302"},
             "ecmd":{"available":false}});
         assert!(decode(valid.clone()).is_ok());
+        let mut invalid = valid.clone();
+        invalid["hsd"]["distance_source"] = json!("tacan");
+        assert!(decode(invalid).is_err());
         let mut invalid = valid.clone();
         invalid["hsd"]["distance"] = json!("999999999");
         assert!(decode(invalid).is_err());

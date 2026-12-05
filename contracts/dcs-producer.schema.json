@@ -675,10 +675,15 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["available"],
+      "dependencies": {
+        "distance": ["distance_source"],
+        "distance_source": ["distance"]
+      },
       "properties": {
         "available": { "type": "boolean" },
         "sample_elapsed_s": { "type": "number", "minimum": 0 },
         "distance": { "type": "string", "maxLength": 8 },
+        "distance_source": { "enum": ["dest", "tacan"] },
         "wind_direction": { "type": "string", "maxLength": 3 },
         "wind_speed": { "type": "string", "maxLength": 3 },
         "tas": { "type": "string", "maxLength": 4 },

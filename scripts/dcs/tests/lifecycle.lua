@@ -670,13 +670,13 @@ test('F-14 TID capture distinguishes readout, blank, redacted and unavailable', 
         eq(observed.ecmd.wind_direction, '135'); eq(observed.ecmd.gs, '0302')
         displays = { [6] = raw('741-marianas-modes-1796425675/wp1-6.raw'), [7] = raw('741-marianas-modes-1796425675/wp1-7.raw') }
         observed = capture().f14_nav_displays
-        eq(observed.hsd.distance, '022. '); eq(observed.ecmd.distance, '022. ')
+        eq(observed.hsd.distance, '022. '); eq(observed.ecmd.distance, '022. '); eq(observed.hsd.distance_source, 'dest')
         displays = { [6] = raw('741-marianas-modes-1796425675/wp3-6.raw'), [7] = raw('741-marianas-modes-1796425675/wp3-7.raw') }
         observed = capture().f14_nav_displays
         eq(observed.hsd.distance, '026. '); eq(observed.ecmd.distance, '026. ')
         displays = { [6] = raw('741-marianas-modes-1796425675/tacan-6.raw'), [7] = raw('741-marianas-modes-1796425675/tacan-7.raw') }
         observed = capture().f14_nav_displays
-        eq(observed.hsd.distance, '000.1'); eq(observed.ecmd.distance, '000.1')
+        eq(observed.hsd.distance, '000.1'); eq(observed.ecmd.distance, '000.1'); eq(observed.ecmd.distance_source, 'tacan')
         eq(observed.hsd.tas, nil); eq(observed.ecmd.gs, nil)
     end
     recorded = nil

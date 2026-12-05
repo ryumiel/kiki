@@ -31,6 +31,8 @@ pub struct F14NavDisplay {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distance: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wind_direction: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wind_speed: Option<String>,
@@ -58,12 +60,17 @@ impl F14NavDisplays {
                         && v.wind_speed.is_none()
                         && v.tas.is_none()
                         && v.gs.is_none()))
+                && v.distance.is_some() == v.distance_source.is_some()
                 && v.distance.as_ref().is_none_or(|s| {
                     let b = s.as_bytes();
                     b.len() == 5
                         && b[..3].iter().all(u8::is_ascii_digit)
                         && b[3] == b'.'
-                        && (b[4] == b' ' || b[4].is_ascii_digit())
+                        && match v.distance_source.as_deref() {
+                            Some("dest") => b[4] == b' ',
+                            Some("tacan") => b[4].is_ascii_digit(),
+                            _ => false,
+                        }
                 })
                 && digits(&v.wind_direction, 3)
                 && digits(&v.wind_speed, 3)

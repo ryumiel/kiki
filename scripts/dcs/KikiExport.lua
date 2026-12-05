@@ -791,7 +791,7 @@ local function captureF14NavigationDisplays(tidOk, tidRaw, tidTime)
         local nodes, sampled = sampleIndicator(index)
         local out = {available = nodes ~= nil and nodes[1].name == 'HSD_base', sample_elapsed_s = sampled}
         if not out.available then return out end
-        local nav, navCount, distance, distanceCount = nil, 0, nil, 0
+        local nav, navCount, distance, distanceCount, distanceSource = nil, 0, nil, 0, nil
         local function guid(node) return node and node.name:match('^%b{}$') end
         local function visit(items)
             for _, node in ipairs(items) do
@@ -804,19 +804,19 @@ local function captureF14NavigationDisplays(tidOk, tidRaw, tidTime)
                         and guid(c[2]) and guid(c[3]) and guid(c[4])
                         and c[2].value == '' and c[3].value == ''
                         and c[4].value:match('^%d%d%d%. $') then
-                        distance, distanceCount = c[4].value, distanceCount + 1
+                        distance, distanceCount, distanceSource = c[4].value, distanceCount + 1, 'dest'
                     elseif #c == 7 and guid(c[2]) and c[2].children and #c[2].children == 1
                         and guid(c[3]) and c[3].children and #c[3].children == 1
                         and guid(c[6]) and c[6].value:match('^%d%d%d%.%d$')
                         and guid(c[7]) and c[7].value:match('^%d%d%d$') then
-                        distance, distanceCount = c[6].value, distanceCount + 1
+                        distance, distanceCount, distanceSource = c[6].value, distanceCount + 1, 'tacan'
                     end
                     visit(c)
                 end
             end
         end
         visit(nodes)
-        if distanceCount == 1 then out.distance = distance end
+        if distanceCount == 1 then out.distance, out.distance_source = distance, distanceSource end
         if navCount == 1 then
             local allGuid = true
             for _, j in ipairs({1, 2, 3, 4, 5, 6, 8}) do allGuid = allGuid and guid(nav[j]) end
