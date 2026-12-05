@@ -357,16 +357,23 @@ carries a 24-hour `display` string in HH:MM:SS. A v2 read belongs to its turn;
 expire it before the next input and retire pending speech when the original
 scope is superseded. Settle already-sent actions against their original call.
 
-During the implementation cutover, Rio's `get_mission_time` reads the selected publication's read-only
-`query_mission_time` capability with empty arguments. Core returns the mission
-binding, `source: "mission_clock"`, and a status of `current`, `stale`, or
-`unavailable`. Only a current result includes `seconds_since_midnight`.
-Core adds the DCS mission start and elapsed model time from the same admitted
-export capture, wraps at midnight, and reports whole seconds. The sample expires
-at the Lua source freshness threshold. Rio checks the returned binding before
-formatting the time as `HH:MM:SS`. The successful tool output belongs to that
-turn. Rio deletes it from provider history before committing the next input,
-including when the conversation returns to General.
+Rio captures the selected Core publication and eligible device reads before
+committing the voice input. OpenAI receives the captured function schemas on
+the response. Grok receives a session update before its automatic response,
+including an empty tool list when the last provider withdraws. Aliases are
+unique within the offered set and resolve to the original publication for
+that response. The DCS producer cutover must publish the mission clock and flight
+status purposes and supply the formatted clock. Deploy that producer with this
+consumer to enable the in-mission defaults. Missing purposes leave their respective readings unavailable.
+Provider context is attributed display data. Generic device reads default to
+the capture device; a remote read requires a uniquely named device.
+
+Separately configured direct DCS transport and Integration-owned direct voice
+attachments use their existing observation and action permissions. A shared
+conversation never obtains direct DCS tools when a publication is empty or
+its feature was not negotiated. Each write uses its original settlement
+identity. Read results retire with their publication and expire from model
+history before the next input.
 
 When the verified local Core is still running and DCS observation becomes
 unavailable, Integration publishes `mission_state: {"status":"unavailable"}`
@@ -421,8 +428,6 @@ alone. The `saved-shortcuts/1` feature requires `saved-programs/1`. Only
 attachments that negotiate both features can publish, see, or invoke shortcut
 descriptors. Rio applies the same filter during recovery. Optional messages
 retain the existing recovery order and use no shared sequence number.
-
-The v2 envelope is implemented by the desktop, iOS and Integration publishers. Their tools require a v2 Rio peer (managed or standalone). Basic conversation remains available with an older peer. Integration currently sends an empty aircraft context. Dynamic voice routing and saved-catalog refresh negotiation follow in subsequent changes.
 
 The optional `saved-catalog-refresh/1` contract requires saved programs on the
 v2 device family. Normal turns use the accepted catalog without a refresh.

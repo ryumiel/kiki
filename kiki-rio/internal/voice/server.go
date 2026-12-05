@@ -651,29 +651,33 @@ func (op *voiceOperation) discardTrainingDraft() {
 }
 
 type generation struct {
-	coreRelaySpeech     coreRelayReadSpeech
-	activityBound       bool
-	activityRevision    uint64
-	activityCore        *attachedCoreRelay
-	activityPublication uint64
-	clock               capabilitySelection
-	clockUsed           bool
-	clockPendingCall    string
-	dcs                 *dcsTurn
-	dcsToolUsed         bool
-	dcsToolCount        uint8
-	dcsPendingCall      *dcsToolCall
-	dcsActionItem       string
-	dcsInputItem        string
-	dcsUnanswered       bool
-	dcsRetirement       *dcsOutputRetirement
-	dcsTerminalItems    []string
-	programChoices      []capabilitySelection
-	programReadBack     *savedProgramRequest
-	programReply        *savedProgramRequest
-	programAnswer       *pilotTurn
-	programProposal     *savedProgramProposal
-	programReplaced     bool
+	coreRelaySpeech        coreRelayReadSpeech
+	publishedActionSettled bool
+	deviceRead             *dcsToolCall
+	deviceReadTimer        *time.Timer
+	activityBound          bool
+	activityRevision       uint64
+	activityCore           *attachedCoreRelay
+	activityPublication    uint64
+	clock                  capabilitySelection
+	clockUsed              bool
+	clockPendingCall       string
+	dcs                    *dcsTurn
+	dcsToolUsed            bool
+	dcsToolCount           uint8
+	dcsPendingCall         *dcsToolCall
+	dcsActionItem          string
+	dcsInputItem           string
+	dcsUnanswered          bool
+	dcsRetirement          *dcsOutputRetirement
+	dcsTerminalItems       []string
+	programChoices         []capabilitySelection
+	programReadBack        *savedProgramRequest
+	programReply           *savedProgramRequest
+	programAnswer          *pilotTurn
+	refreshProviders       map[*voiceAttachment]*capabilityPublication
+	programProposal        *savedProgramProposal
+	programReplaced        bool
 
 	instructor                   bool
 	trainingScene                *trainingScene
@@ -712,8 +716,11 @@ type voiceService struct {
 	shared             sharedConversation
 	voiceRevision      uint64
 	voicePaused        bool
+	deviceLabels       map[[16]byte]string
 	capabilityCalls    map[string]*capabilityCall
 	nextCapabilityCall uint64
+	refreshID          int
+	refresh            *savedCatalogRefresh
 	activities         sharedActivities
 	operation          *voiceOperation
 	generation         *generation
@@ -878,6 +885,12 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				return e.error
 			case readCommand:
 				s.handleReadCommand(e)
+			case deviceReadExpired:
+				if g := s.generation; g != nil && g == e.generation && g.deviceRead == e.call {
+					s.resumeDeviceRead(g)
+				}
+			case *savedCatalogRefresh:
+				s.finishSavedRefresh(e, false)
 			case capabilityExpired:
 				if call := s.capabilityCalls[e.id]; call != nil {
 					s.retireCapability(call, true)
@@ -1035,9 +1048,20 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 			s.negotiateActivities(p, cmd)
 		}
 	}
-	if p.hello && (cmd.kind == "core_relay_publish" || cmd.kind == "capability_publish") {
-		if p.send(object{"type": cmd.kind + "_reply", "request_id": cmd.data["request_id"], "result": "invalid"}) != nil {
+	if p.hello && cmd.rejectedPublicationReply != "" {
+		if p.send(object{"type": cmd.rejectedPublicationReply, "request_id": cmd.data["request_id"], "result": "invalid"}) != nil {
 			s.detach(p)
+		}
+		return
+	}
+	if cmd.kind == "saved_catalog_refresh_reply" {
+		f := s.refresh
+		if p.savedCatalogRefresh && f != nil && f.provider == p && cmd.num("request_id") == f.id {
+			if cmd.data["result"] == "unavailable" {
+				s.finishSavedRefresh(f, false)
+			} else if p.publication != nil && cmd.data["publication_id"] == p.publication.revision {
+				s.finishSavedRefresh(f, true)
+			}
 		}
 		return
 	}
@@ -2142,6 +2166,7 @@ func (s *voiceService) reserveGeneration(token uint64, p *voiceAttachment) *gene
 }
 
 func (s *voiceService) admitInput(p *voiceAttachment, c command) {
+	s.dropSavedRefresh()
 	s.retirePilot()
 	s.nextToken++
 	routing, _ := c.data["context"].(map[string]any)
@@ -2194,7 +2219,10 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	in.deadline, in.stop = s.deadline(time.Until(in.cutoff.at))
 	id := providerActionID{kind: kind, turn: in.token}
 	var dcs *dcsTurn
-	if kind == providerCommit && s.config.dcs != nil && s.operation.hostedTraining == nil {
+	if kind == providerCommit && in.origin.shared {
+		dcs = s.publicationTurn(in.origin)
+		in.dcs = dcs
+	} else if kind == providerCommit && s.config.dcs != nil && s.operation.hostedTraining == nil {
 		ctx, cancel := context.WithCancel(s.operation.ctx)
 		attachment, _ := in.origin.conn.(*integrationDCSConn)
 		dcs = &dcsTurn{route: s.config.dcs, ctx: ctx, cancelCtx: cancel, routing: in.routing, prompts: s.state.prompts, actions: s.operation.dcsActions && in.origin.dcsActions, attachment: attachment}
@@ -2514,24 +2542,9 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	if g == nil {
 		g = s.reserveGeneration(in.token, p)
 	}
-	if g.activityBound && s.activities.selection.kind == activityDCS {
-		if dcs != nil {
-			dcs.retire()
-		}
-		ctx, cancel := context.WithCancel(s.operation.ctx)
-		prompts := s.state.prompts
-		if retained, ok := s.shared.promptSets["dcs"].(object); ok {
-			prompts = retained
-		}
-		dcs = &dcsTurn{ctx: ctx, cancelCtx: cancel, prompts: prompts, relayTools: []object{}}
-		if g.activityCore != nil && g.activityCore.mission != nil {
-			for _, descriptor := range g.activityCore.capabilities {
-				tool := descriptor["tool"].(object)
-				if tool["name"] != "query_mission_time" {
-					dcs.relayTools = append(dcs.relayTools, tool)
-				}
-			}
-		}
+	if dcs != nil && dcs.catalog != nil {
+		g.activityBound = true
+		g.activityRevision, g.activityCore, g.activityPublication = dcs.catalog.revision, dcs.catalog.core, dcs.catalog.publication
 	}
 	g.dcs = dcs
 	g.programReply = in.programReply
@@ -2567,6 +2580,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 				}
 			}
 			if p.programAccess() {
+				g.refreshProviders = s.refreshProviders()
 				action.programTool, g.programChoices = s.programTool()
 			}
 		}
@@ -2591,7 +2605,7 @@ func (s *voiceService) rememberRetiredDCSItem(item string) {
 
 func (g *generation) outputHistory(op *voiceOperation, items []string) *dcsOutputHistory {
 	owner := dcsOutputOwner{operation: op, peer: g.origin, epoch: g.epoch}
-	actionSent := g.dcs.dispatch.started()
+	actionSent := g.dcs.dispatch.started() || g.dcs.catalog != nil && g.publishedActionSettled
 	if !actionSent && g.dcsActionItem != "" && g.dcs.resultDispatch.started() {
 		// A rejected action may have a written provider result without any
 		// Core send. Retire that pair if the follow-up is abandoned.
@@ -2686,7 +2700,7 @@ func (s *voiceService) correctRetiredDCSHistory(r *dcsOutputRetirement) {
 			s.correctRetiredDCSCorrection(r)
 			return
 		}
-		if r.delivery.complete.Load() && r.delivery.coreRelaySpeech.relay == nil {
+		if r.delivery.complete.Load() && r.delivery.coreRelaySpeech == (coreRelayReadSpeech{}) {
 			return
 		}
 		r.delivery.frames.Lock()
@@ -2777,6 +2791,7 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 		g.stop()
 		g.deadline, g.stop = s.deadline(generationTimeout)
 		tool, choices := s.programTool()
+		g.refreshProviders = s.refreshProviders()
 		g.programChoices = choices
 		s.operation.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
@@ -2790,6 +2805,10 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	}
 	s.publishSharedRecord(m)
 	if s.current != pilot.origin {
+		return
+	}
+	if g := s.generation; g != nil && g.deviceRead != nil {
+		s.resumeDeviceRead(g)
 		return
 	}
 	if g := s.generation; g != nil && g.programProposal != nil {
@@ -2945,6 +2964,9 @@ func (s *voiceService) finishGeneration() {
 	if s.generation != nil {
 		if s.generation.dcs != nil {
 			s.generation.dcs.retire()
+		}
+		if s.generation.deviceReadTimer != nil {
+			s.generation.deviceReadTimer.Stop()
 		}
 		if s.generation.cancelRole != nil {
 			s.generation.cancelRole()
@@ -3250,7 +3272,7 @@ func (s *voiceService) onProvider(f providerFact) {
 	}
 	switch f.kind {
 	case factSavedProgram:
-		if !g.terminal && g.part.item == "" && f.part.item == "" && f.program != nil && len(g.programChoices) != 0 {
+		if !g.terminal && g.part.item == "" && f.part.item == "" && f.program != nil && (len(g.programChoices) != 0 || len(g.refreshProviders) != 0) {
 			if s.pilot != nil && s.pilot.published {
 				s.proposeSavedProgram(g, f.program)
 			} else {
@@ -3429,6 +3451,9 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
 	g.createDispatch = &providerDispatch{}
 	op := s.operation
 	reserved := call.Name == "execute_comm" || call.Name == "execute_checklist" || call.Name == "execute_jester"
+	if call.publicationTool != nil {
+		reserved = !call.readOnly()
+	}
 	s.expireOutcomes(time.Now())
 	if reserved && s.pendingOutcomes+len(s.outcomes) >= maxDCSOutcomes {
 		s.operation.writes <- providerAction{
@@ -3441,7 +3466,7 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
 		s.pendingOutcomes++
 	}
 	if g.activityBound {
-		s.dispatchActivityCoreTool(g, op, call, reserved)
+		s.dispatchPublishedTool(g, op, call, reserved)
 		return
 	}
 	s.launch(func() {
@@ -3508,7 +3533,7 @@ func (s *voiceService) withdrawDCSOutput(p *voiceAttachment) {
 	p.epoch.revoked.Store(true)
 	if p.output != 0 && p.delivery != nil {
 		abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": "context_changed"}
-		if p.enqueue(deliveryItem{message: abort, abort: p.delivery, abortAfterDone: p.delivery.coreRelaySpeech.relay != nil}) != nil {
+		if p.enqueue(deliveryItem{message: abort, abort: p.delivery, abortAfterDone: p.delivery.coreRelaySpeech != (coreRelayReadSpeech{})}) != nil {
 			s.detach(p)
 			return
 		}

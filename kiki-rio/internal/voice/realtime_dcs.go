@@ -12,6 +12,9 @@ func (p *realtimeProvider) acceptDCSTool(create realtimeCreate, settlement *real
 		return false
 	}
 	seenCalls[call.CallID] = struct{}{}
+	if call.publicationTool != nil && call.readOnly() {
+		p.relayReadHistoryPending.Store(true)
+	}
 	settlement.terminal = true
 	if settlement.audioPart.item != "" && fact.part != settlement.donePart {
 		settlement.lateAudio = fact.part

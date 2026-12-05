@@ -873,6 +873,17 @@ func (s *voiceService) programTool() (object, []capabilitySelection) {
 		return nil, nil
 	}
 	choices := s.savedProgramChoices()
+	if len(s.refreshProviders()) > 0 {
+		tool := savedProgramToolWithCatalog(savedProgramNominationGuide+" For an explicit request to run an unlisted saved command, supply its spoken command identifier and the exact request.", choices)
+		if len(choices) > 0 {
+			p := tool["parameters"].(object)
+			props := p["properties"].(object)
+			delete(props["command"].(object), "enum")
+			delete(props["device"].(object), "enum")
+			p["anyOf"] = append(p["anyOf"].([]object), object{"required": []string{"request"}, "not": object{"required": []string{"provider"}}})
+		}
+		return tool, choices
+	}
 	if len(choices) == 0 {
 		return nil, nil
 	}
@@ -985,6 +996,7 @@ func selectSavedProgram(choices []capabilitySelection, origin *voiceAttachment, 
 }
 
 type savedProgramRequest struct {
+	refreshUsed     bool
 	operation       *voiceOperation
 	origin          *voiceAttachment
 	epoch           *deliveryEpoch
@@ -1076,6 +1088,9 @@ func (s *voiceService) proposeSavedProgram(g *generation, proposal *savedProgram
 	r.catalog = g.programChoices
 	r.requireApproval = g.programReplaced
 	r.semantic = savedProgramSemanticSource(pilot.text, proposal.request) && savedProgramSemanticDevice(pilot.text, proposal, choices)
+	if reason == "unavailable" && proposal.provider == "" && startsSpokenProgram(pilot.text) && savedProgramSemanticSource(pilot.text, proposal.request) && savedProgramSemanticDevice(pilot.text, proposal, choices) && s.requestSavedRefresh(r, g.refreshProviders) {
+		return
+	}
 	if r.semantic && !sameSavedProgramCatalog(r.catalog, choices) {
 		if !sameSemanticSavedProgramCatalog(r.catalog, choices) {
 			s.programFailure(p, proposal.command, "definition_changed")
@@ -2743,6 +2758,8 @@ func (s *voiceService) refreshSavedProgram(r *savedProgramRequest) {
 		return
 	}
 	next := *r
+	next.armed = false
+	next.readBack = ""
 	next.selection = selected
 	next.catalog = choices
 	next.requireApproval = true
@@ -2812,7 +2829,10 @@ func (s *voiceService) invokeSavedProgram(r *savedProgramRequest) {
 		s.finishGeneration()
 		// Only a call retired before its writer claimed it may prompt again.
 		// A possible launch settles once as unknown and never enters this path.
-		if result == "rejected" && reason == "capability_unavailable" && r.originCurrent(s) && !r.current(s) {
+		if result == "rejected" && reason == "saved_program_definition_changed_before_execution" && s.requestSavedRefresh(r, nil) {
+			return
+		}
+		if result == "rejected" && reason == "capability_unavailable" && !r.refreshUsed && r.originCurrent(s) && !r.current(s) {
 			s.refreshSavedProgram(r)
 			return
 		}

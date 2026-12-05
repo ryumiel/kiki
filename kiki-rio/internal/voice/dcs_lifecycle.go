@@ -311,8 +311,12 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 		return
 	}
 	if s.generation == g && !g.retired && s.current == g.origin && g.origin.epoch == g.epoch && g.origin.ready {
-		if g.activityCore != nil && event.call.readOnly() && event.result["data"] != nil {
-			g.coreRelaySpeech = coreRelayReadSpeech{relay: g.activityCore, publication: g.activityPublication}
+		if entry := event.call.publicationTool; entry != nil && event.call.readOnly() && event.result["data"] != nil {
+			if entry.device != nil {
+				g.coreRelaySpeech = coreRelayReadSpeech{device: entry.device}
+			} else {
+				g.coreRelaySpeech = coreRelayReadSpeech{relay: g.activityCore, publication: g.activityPublication}
+			}
 			if provider, ok := op.provider.(*realtimeProvider); ok {
 				provider.relayReadHistoryPending.Store(true)
 			}

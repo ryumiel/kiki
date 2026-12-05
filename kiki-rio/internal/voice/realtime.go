@@ -269,6 +269,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				tools = []object{}
 				response["instructions"] = a.dcs.instructions() + "\nUse the supplied clock result and identify it as the capturing device's real-world clock."
 			}
+			if create.dcsFirst && p.generalEndTool && a.dcs.catalog != nil && a.dcs.catalog.generalActivity {
+				create.endTool = true
+				tools = slices.Concat(tools, []object{endConversationTool})
+			}
 			if create.dcsFirst && a.clockTool != nil {
 				create.clockTool = true
 				tools = slices.Concat(tools, []object{a.clockTool})
@@ -358,8 +362,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			if p.grok {
 				updateErr = p.configureGrokDCSTurn(ctx, eventID, a.dcs.instructions(), a.dcs.availableTools(false, false))
 			} else {
-				updateErr = writeJSONMessage(ctx, p.conn, object{"type": "session.update", "event_id": eventID,
-					"session": object{"type": "realtime", "instructions": a.dcs.instructions()}})
+				if a.dcs.catalog == nil {
+					updateErr = writeJSONMessage(ctx, p.conn, object{"type": "session.update", "event_id": eventID,
+						"session": object{"type": "realtime", "instructions": a.dcs.instructions()}})
+				}
 			}
 			if updateErr != nil {
 				p.close()
@@ -454,7 +460,7 @@ func (p *realtimeProvider) settleDCSResultHistory(ctx context.Context, tool dcsT
 	defer p.dcsHistoryMu.Unlock()
 	// Retirement cancels the turn before it queues exact edits. Keep that
 	// decision and this update atomic so those edits cannot be forgotten.
-	if tool.readOnly() || !actionSent && ctx.Err() != nil {
+	if tool.readOnly() || tool.publicationTool == nil && !actionSent && ctx.Err() != nil {
 		p.rememberDCSHistoryLocked(historyEdit{kind: providerDelete, part: assistantPart{item: outputID}})
 		return
 	}
@@ -1172,7 +1178,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				if dcs && h.Type == "response.done" && !settlement.terminal {
 					if grokReply.finishDCS(raw, grokItems, inputHistory.items, &fact) != nil ||
 						!rememberGrokDCSTerminal(dcsItems, inputHistory.items, &fact) ||
-						(fact.kind == factDCSTool && !p.acceptDCSTool(create, &settlement, seenCalls, &fact)) {
+						(fact.kind == factDCSTool && (!create.dcs.catalog.bind(fact.tool) || !p.acceptDCSTool(create, &settlement, seenCalls, &fact))) {
 						fact.kind = factInvalid
 					}
 					settlement.terminal = true
@@ -1258,7 +1264,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				break
 			}
 			if dcsTerminal && (create.dcsFirst || create.readFollowup) && terminalStatus != "cancelled" {
-				call, err := dcsResponseCall(raw, &fact)
+				call, err := publishedResponseCall(raw, &fact, create.dcs.catalog)
 				if err != nil {
 					fact.kind = factInvalid
 					break
@@ -1421,6 +1427,9 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 
 // A completed tool can stand alone or accompany one assistant audio item for a read.
 func dcsResponseCall(raw []byte, fact *providerFact) (*dcsToolCall, error) {
+	return publishedResponseCall(raw, fact, nil)
+}
+func publishedResponseCall(raw []byte, fact *providerFact, catalog *publicationTurn) (*dcsToolCall, error) {
 	var event struct {
 		Response struct {
 			Status string `json:"status"`
@@ -1440,6 +1449,9 @@ func dcsResponseCall(raw []byte, fact *providerFact) (*dcsToolCall, error) {
 		}
 		if event.Response.Status != "completed" || item.Status != "completed" ||
 			!validRealtimeID(item.ItemID) || !validRealtimeID(item.CallID) || !validRealtimeID(item.Name) || len(item.Arguments) > 2048 {
+			return nil, errRealtime
+		}
+		if !catalog.bind(&item.dcsToolCall) {
 			return nil, errRealtime
 		}
 		switch len(event.Response.Output) {

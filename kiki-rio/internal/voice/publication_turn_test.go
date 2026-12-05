@@ -1,0 +1,235 @@
+package voice
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"strconv"
+	"testing"
+)
+
+func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
+	for _, adapter := range []string{"OpenAI", "Grok", "OpenAI end"} {
+		t.Run(adapter, func(t *testing.T) {
+			wrap := func(l net.Listener) net.Listener { return &capabilityFixtureListener{Listener: l} }
+			var f *realtimeFixture
+			if adapter == "Grok" {
+				f = newGrokFixtureWithListener(t, generalInstructions, nil, nil, wrap, nil)
+			} else if adapter == "OpenAI end" {
+				f = newRealtimeFixtureWithConfig(t, wrap, nil, func(cfg *serviceConfig) {
+					setup := cfg.setup
+					cfg.setup = func(ctx context.Context, prompts object) (streamingProvider, error) {
+						p, err := setup(ctx, prompts)
+						if err == nil {
+							p.(*realtimeProvider).generalEndTool = true
+						}
+						return p, err
+					}
+				})
+			} else {
+				f = newRealtimeFixture(t, wrap)
+			}
+			p, initial := capabilityPeer(t, f.ln)
+			expectSharedFrame(p, "conversation_ready", initial, "0")
+			p.read("capability_availability")
+			definition := object{"id": "fixture-reading", "readOnly": true, "tool": dcsTool("read_fixture", "Return a fixture reading.", object{"zone": object{"type": "string"}, "scaled": object{"type": "boolean"}}, "zone")}
+			p.send(object{"type": capabilityPublish, "request_id": 2, "context": object{"device": "Desk"}, "capabilities": []object{definition}})
+			publication := p.read("capability_publish_reply")
+			if publication["result"] != "ok" {
+				t.Fatal(publication)
+			}
+			p.read("capability_availability")
+			p.send(object{"type": "media_ready", "request_id": 4, "ready": true})
+			p.reply(4)
+			p.status(nil, false, false)
+			p.send(object{"type": "start", "request_id": 5})
+			op := p.reply(5)["operation_id"]
+			p.status(op, false, false)
+			expectSharedEvent(p, "conversation_event", initial, "1", "state")
+			f.watch(f.peers)
+			sendTurn(p, op, 6, 1, testPCM(12, 9))
+			f.wsCommand("input_audio_buffer.append")
+			var offered object
+			if adapter == "Grok" {
+				offered = f.wsCommand("session.update")["session"].(object)
+			}
+			f.wsCommand("input_audio_buffer.commit")
+			f.provider(f.committed("fixture-input"))
+			if adapter != "Grok" {
+				offered = f.wsCommand("response.create")["response"].(object)
+			}
+			list := offered["tools"].([]any)
+			if adapter == "OpenAI end" {
+				if len(list) != 2 || list[0].(object)["name"] != "read_fixture" || list[1].(object)["name"] != endConversationToolName {
+					t.Fatal(offered)
+				}
+				f.provider(responseCreated("end", offered["metadata"].(object)["turn"].(string)))
+				p.reply(7)
+				f.provider(endConversationResponse("end"))
+				if status := hostedRead(p, "status", nil); status["operation_id"] != nil || status["reason"] != "operation_ended" {
+					t.Fatal(status)
+				}
+				return
+			}
+			if len(list) != 1 || list[0].(object)["name"] != "read_fixture" {
+				t.Fatal(offered)
+			}
+			response, callID := "fixture-response", "fixture-call"
+			args := "{\"zone\":\"UTC\",\"scaled\":true}"
+			if adapter == "Grok" {
+				p.reply(7)
+				f.provider(object{"type": "response.created", "response": object{"id": response}})
+				f.provider(object{"type": "response.function_call_arguments.done", "response_id": response, "name": "read_fixture", "call_id": callID, "arguments": args})
+				f.provider(object{"type": "response.done", "response_id": response, "response": object{"status": "completed", "output": []object{{"id": "fixture-item", "type": "function_call", "call_id": callID}}}})
+			} else {
+				f.provider(responseCreated(response, offered["metadata"].(object)["turn"].(string)))
+				p.reply(7)
+				f.provider(object{"type": "response.done", "response": object{"id": response, "status": "completed", "output": []object{{"id": "fixture-item", "type": "function_call", "status": "completed", "call_id": callID, "name": "read_fixture", "arguments": args}}}})
+			}
+			f.provider(savedProgramFinal("fixture-input", "Read the fixture.", -0.1))
+			call := hostedRead(p, "capability_invoke", nil)
+			if call["publication_id"] != publication["publication_id"] || call["capability_id"] != "fixture-reading" || call["read_only"] != true || call["arguments"].(object)["scaled"] != true {
+				t.Fatal(call)
+			}
+			p.send(object{"type": capabilityResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{"value": 9}})
+			if adapter == "Grok" {
+				update := f.wsCommand("session.update")["session"].(object)
+				if len(update["tools"].([]any)) != 0 {
+					t.Fatal(update)
+				}
+			}
+			item := f.wsCommand("conversation.item.create")["item"].(object)
+			var result object
+			if json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result["data"].(object)["value"] != float64(9) || item["call_id"] != callID {
+				t.Fatal(item)
+			}
+		})
+	}
+}
+
+func TestPublicationReplacementUpdatesProviderToolSets(t *testing.T) {
+	for _, adapter := range []string{"OpenAI", "Grok"} {
+		t.Run(adapter, func(t *testing.T) {
+			wrap := func(l net.Listener) net.Listener { return &capabilityFixtureListener{Listener: l} }
+			var f *realtimeFixture
+			if adapter == "Grok" {
+				f = newGrokFixtureWithListener(t, generalInstructions, nil, nil, wrap, nil)
+			} else {
+				f = newRealtimeFixture(t, wrap)
+			}
+			p, initial := capabilityPeer(t, f.ln)
+			expectSharedFrame(p, "conversation_ready", initial, "0")
+			p.read("capability_availability")
+			p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+			p.reply(2)
+			p.status(nil, false, false)
+			p.send(object{"type": "start", "request_id": 3})
+			op := p.reply(3)["operation_id"]
+			p.status(op, false, false)
+			expectSharedEvent(p, "conversation_event", initial, "1", "state")
+			f.watch(f.peers)
+			var previous string
+			for i, name := range []string{"new_read", "new_read", "second_read", ""} {
+				id := strconv.Itoa(i)
+				var defs = []object{}
+				if name != "" {
+					defs = append(defs, object{"id": "registration-" + id, "readOnly": true, "tool": dcsTool(name, "Current definition "+id, object{})})
+				}
+				p.send(object{"type": capabilityPublish, "request_id": 10 + i, "context": object{}, "capabilities": defs})
+				if ack := p.read("capability_publish_reply"); ack["result"] != "ok" {
+					t.Fatal(ack)
+				}
+				p.read("capability_availability")
+				req := 100 + 2*i
+				sendTurn(p, op, req, i+1, testPCM(12, 9))
+				f.wsCommand("input_audio_buffer.append")
+				var offer object
+				if adapter == "Grok" {
+					offer = f.wsCommand("session.update")["session"].(object)
+				}
+				f.wsCommand("input_audio_buffer.commit")
+				f.provider(f.committed("pilot-" + id))
+				if adapter == "OpenAI" {
+					offer = f.wsCommand("response.create")["response"].(object)
+				}
+				tools, _ := offer["tools"].([]any)
+				if len(tools) != len(defs) || name != "" && (tools[0].(object)["name"] != name || tools[0].(object)["description"] != "Current definition "+id) {
+					t.Fatal(offer)
+				}
+				response := "reply-" + id
+				if adapter == "OpenAI" {
+					f.provider(responseCreated(response, offer["metadata"].(object)["turn"].(string)))
+				} else {
+					f.provider(object{"type": "response.created", "response": object{"id": response}})
+				}
+				p.reply(req + 1)
+				if previous != "" {
+					f.provider(object{"type": "response.done", "response_id": previous, "response": object{"id": previous, "status": "completed", "output": []object{{"type": "function_call", "status": "completed", "id": "retired-item-" + id, "call_id": "retired-call-" + id, "name": "new_read", "arguments": "{}"}}}})
+				}
+				if adapter == "OpenAI" {
+					f.provider(object{"type": "response.done", "response": object{"id": response, "status": "completed", "output": []object{}}})
+				} else {
+					f.provider(object{"type": "response.done", "response_id": response, "response": object{"status": "completed", "output": []object{}}})
+				}
+				p.status(op, false, false)
+				previous = response
+			}
+		})
+	}
+}
+
+func TestDeviceReadTargetsAndRefreshDestination(t *testing.T) {
+	device := func(id byte, label string) *voiceAttachment {
+		p := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{device: [16]byte{id}, revoked: make(chan struct{})}, capabilityNegotiated: true}
+		p.attachment = &attachment{hello: true, shared: true, savedCatalogRefresh: true, send: func(object) error { return nil }}
+		p.programAuthority.Store(true)
+		p.publication = &capabilityPublication{peer: p, context: object{"device": label}}
+		return p
+	}
+	capture, local, remote := device(1, "Phone"), device(1, "Phone"), device(2, "Hangar PC")
+	s := &voiceService{peers: map[*voiceAttachment]struct{}{capture: {}, local: {}, remote: {}}}
+	s.deviceLabels = map[[16]byte]string{local.capabilityEnrollment.device: "phone", remote.capabilityEnrollment.device: "hangar pc", {3}: "hangar"}
+	// Another app on the same enrolled device can publish without a device label.
+	sibling := device(2, "")
+	sibling.publication = nil
+	sibling.capabilityProvider = "sibling"
+	s.peers[sibling] = struct{}{}
+	if err := s.publishCapabilities(sibling, command{data: object{"request_id": 1, "context": object{}, "capabilities": []any{}}}); err != nil {
+		t.Fatal(err)
+	}
+	delete(s.peers, sibling)
+	capture.savedCatalogRefresh = false
+	g := &generation{origin: capture, epoch: &deliveryEpoch{}}
+	s.pilot = &pilotTurn{origin: capture, epoch: g.epoch, published: true}
+	for _, test := range []struct {
+		utterance string
+		want      *voiceAttachment
+	}{
+		{"Read my location", local}, {"Read the data on Hangar PC", remote}, {"Where is my Hangar PC?", remote},
+		{"Read it from retired PC", nil}, {"Read it using Phone and from Hangar PC", nil},
+		{"Report the label called Hangar PC", local}, {"Read the log from Hangar", nil},
+		{"Where is the Hangar PC?", remote}, {"Read the status of the Hangar PC", remote},
+		{"Where is the retired PC?", nil}, {`Read the log from "Hangar PC"`, remote}, {"Find notes on runway markings", local},
+		{"Find notes about laptop batteries", local}, {"Read status from yesterday", local}, {"Show Hangar PC's status", remote},
+		{"Report retired PC status", nil}, {"What's my location on the Hangar PC?", remote},
+	} {
+		s.pilot.text = test.utterance
+		for _, candidate := range []*voiceAttachment{local, remote} {
+			if s.deviceReadDestination(g, candidate.publication) != (test.want == candidate) {
+				t.Fatalf("%s resolved incorrectly for %v", test.utterance, candidate.publication.context)
+			}
+		}
+	}
+	r := &savedProgramRequest{origin: capture}
+	if got := s.refreshDestination(r); got != local {
+		t.Fatal("did not prefer the capture device registration")
+	}
+	r.proposal.device = "Hangar PC"
+	if got := s.refreshDestination(r); got != remote {
+		t.Fatal("missed named executor")
+	}
+	r.proposal.device = "Other PC"
+	if got := s.refreshDestination(r); got != nil {
+		t.Fatal("redirected missing destination")
+	}
+}

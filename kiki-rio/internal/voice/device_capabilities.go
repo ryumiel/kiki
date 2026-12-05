@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"maps"
+	"net"
 	"regexp"
 	"slices"
 	"strconv"
@@ -108,6 +109,7 @@ func (s *voiceService) negotiateCapabilities(p *voiceAttachment, c command) {
 	p.capabilityNegotiated = true
 	p.capabilitiesAdvertised = true
 	p.savedPrograms = s.config.mode == "general" && slices.Contains(features, any(savedProgramsFeature))
+	p.savedCatalogRefresh = p.savedPrograms && slices.Contains(features, any(savedCatalogRefreshFeature))
 	p.savedShortcuts = p.savedPrograms && slices.Contains(features, any(savedShortcutsFeature))
 	p.programAuthority.Store(p.savedPrograms)
 	p.capabilityProvider = newConversationID()
@@ -390,7 +392,21 @@ func (s *voiceService) publishCapabilities(p *voiceAttachment, cmd command) erro
 			unsent = append(unsent, call)
 		}
 	}
+	previous := p.publication
 	p.publication = next
+	label, _ := next.context["device"].(string)
+	if name := savedProgramWords(label); name != "" {
+		if s.deviceLabels == nil {
+			s.deviceLabels = make(map[[16]byte]string)
+		}
+		s.deviceLabels[p.capabilityEnrollment.device] = name
+	}
+	if previous != nil {
+		s.retirePublishedReadSpeech(coreRelayReadSpeech{device: previous})
+		if _, attached := s.peers[p]; !attached {
+			return net.ErrClosed
+		}
+	}
 	reply["result"], reply["provider_id"], reply["publication_id"] = "ok", p.capabilityProvider, next.revision
 	if err := p.send(reply); err != nil {
 		return err
@@ -593,7 +609,11 @@ func (s *voiceService) finishCapability(call *capabilityCall, result, reason str
 
 func (s *voiceService) detachCapabilities(p *voiceAttachment) {
 	wasPublished := p.publication != nil && len(p.publication.descriptors) != 0
+	previous := p.publication
 	p.publication = nil
+	if previous != nil {
+		s.retirePublishedReadSpeech(coreRelayReadSpeech{device: previous})
+	}
 	for _, call := range s.capabilityCalls {
 		if call.selection.publication.peer == p {
 			s.retireCapability(call, true)

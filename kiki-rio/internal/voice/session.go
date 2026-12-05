@@ -58,6 +58,7 @@ type attachment struct {
 	capabilitiesAdvertised        bool
 	savedPrograms                 bool
 	savedShortcuts                bool
+	savedCatalogRefresh           bool
 	voiceHandoff                  bool
 	activityFeatures              []string
 	input                         int
@@ -144,6 +145,9 @@ func (a *attachment) handle(c command) error {
 		}
 		if a.savedPrograms {
 			supported = append(supported, savedProgramsFeature)
+		}
+		if a.savedCatalogRefresh {
+			supported = append(supported, savedCatalogRefreshFeature)
 		}
 		if a.savedShortcuts {
 			supported = append(supported, savedShortcutsFeature)
