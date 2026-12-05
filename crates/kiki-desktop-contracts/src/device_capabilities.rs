@@ -138,6 +138,20 @@ impl DeviceCapabilities {
         self.pending.is_some()
     }
 
+    pub fn saved_call_definition_changed(
+        &self,
+        call: &SavedProgramCall,
+        conversation: &str,
+    ) -> bool {
+        self.shortcuts
+            && call.reply["conversation_id"] == conversation
+            && self.publication.as_ref().is_some_and(|p| {
+                call.reply["provider_id"] == p.provider
+                    && (p.local_revision != self.local_revision
+                        || call.reply["publication_id"] != p.revision)
+            })
+    }
+
     pub fn shortcut_call_current(&self, call: &SavedProgramCall, conversation: &str) -> bool {
         self.shortcuts
             && !self.publication_pending()

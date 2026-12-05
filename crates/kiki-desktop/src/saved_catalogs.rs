@@ -12,6 +12,7 @@ use std::{
 
 #[derive(Default, Clone)]
 pub(super) struct SavedCatalogs {
+    last_device: Option<String>,
     pub(super) programs: Option<Arc<ProgramCatalog>>,
     pub(super) shortcuts: Option<Arc<ShortcutCatalog>>,
 }
@@ -22,6 +23,7 @@ impl SavedCatalogs {
             .as_ref()
             .map(|c| c.device.as_str())
             .or_else(|| self.shortcuts.as_ref().map(|c| c.device.as_str()))
+            .or(self.last_device.as_deref())
     }
 
     pub(super) fn revisions(&self) -> (Option<[u8; 32]>, Option<[u8; 32]>) {
@@ -65,6 +67,7 @@ impl SavedCatalogs {
                 return (self, false);
             }
         }
+        self.last_device = self.device().map(str::to_owned);
         let valid = programs.is_ok() && keys.is_ok();
         if let Ok(programs) = programs {
             self.programs = programs;

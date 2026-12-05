@@ -253,6 +253,18 @@ fn provider_manifest_publishes_only_opted_in_commands_and_fences_edits() {
         json!({"result":"executed","output":{"status":"completed"}})
     );
     assert_eq!(fixture.receipt().split('\0').next_back(), Some("two words"));
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert_eq!(
+            catalog.launch("probe", &args, deadline()).err(),
+            Some(ProgramError::Unavailable)
+        );
+    }
     document["programs"][1]["allow_paired_invocation"] = json!(false);
     fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
     assert_eq!(

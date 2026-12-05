@@ -233,15 +233,29 @@ impl ProgramCatalog {
         arguments: &Map<String, Value>,
         deadline: Instant,
     ) -> Result<ProgramInvocation, ProgramError> {
-        let (_source, bytes) =
-            read_catalog(&self.source).map_err(|_| ProgramError::DefinitionChanged)?;
-        if self.digest != <[u8; 32]>::from(Sha256::digest(bytes)) {
-            return Err(ProgramError::DefinitionChanged);
-        }
+        let _source = verify_source(&self.source, self.digest)?;
         // Keep the original local configuration pinned through the spawn call.
         self.programs
             .launch(self.programs.prepare(id, arguments)?, deadline)
     }
+}
+
+/// Keep the verified definition pinned until the OS action has been submitted.
+pub(super) fn verify_source(
+    path: &std::path::Path,
+    digest: [u8; 32],
+) -> Result<File, ProgramError> {
+    let (file, bytes) = read_catalog(path).map_err(|err| {
+        if err.kind() == io::ErrorKind::NotFound {
+            ProgramError::DefinitionChanged
+        } else {
+            ProgramError::Unavailable
+        }
+    })?;
+    if digest != <[u8; 32]>::from(Sha256::digest(bytes)) {
+        return Err(ProgramError::DefinitionChanged);
+    }
+    Ok(file)
 }
 
 pub(super) fn read_catalog(path: &std::path::Path) -> io::Result<(File, Vec<u8>)> {

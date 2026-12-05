@@ -3178,9 +3178,14 @@ impl Worker {
             Ok(prepared) if current => {
                 saved_shortcut_catalog::settle(call.reply, prepared.dispatch())
             }
-            Ok(_) => {
+            Ok(_)
+                if self
+                    .device_capabilities
+                    .saved_call_definition_changed(&call, conversation) =>
+            {
                 saved_program_catalog::settle(call.reply, Err(ProgramError::DefinitionChanged))
             }
+            Ok(_) => saved_program_catalog::settle(call.reply, Err(ProgramError::Unavailable)),
             Err(error) => saved_program_catalog::settle(call.reply, Err(error)),
         };
         if self.queue(reply, false).is_err() {
@@ -5921,14 +5926,11 @@ mod managed_windows_tests {
     }
 
     #[cfg(windows)]
-    #[test]
-    fn saved_files_replace_on_one_attachment_and_fence_private_argument_changes() {
-        use std::fs;
-        let root = tempfile::tempdir().unwrap();
+    fn compile_saved_probe(root: &tempfile::TempDir) -> (PathBuf, PathBuf) {
         let exe = root.path().join("probe.exe");
         let source = root.path().join("probe.rs");
         let receipt = root.path().join("receipt.txt");
-        fs::write(
+        std::fs::write(
             &source,
             include_bytes!("../../kiki-desktop-app/tests/fixtures/saved_program_probe.rs"),
         )
@@ -5943,6 +5945,89 @@ mod managed_windows_tests {
         .status()
         .unwrap()
         .success());
+        (exe, receipt)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replay_saved_file_on_live_rio() {
+        use std::io::{BufRead, Write};
+        let Ok(address) = std::env::var("KIKI_TEST_REPLAY_LISTENER") else {
+            return;
+        };
+        let address: std::net::SocketAddr = address.parse().unwrap();
+        assert!(address.ip().is_loopback());
+        let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+        let mut read = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+        let snapshot = read();
+        let root = tempfile::tempdir().unwrap();
+        let (exe, receipt) = compile_saved_probe(&root);
+        let mut w = shared_settings_fixture(None);
+        w.catalog_root = Some(root.path().to_owned());
+        let hello = json!({"optional_features":[device_capabilities::FEATURE,device_capabilities::SAVED_PROGRAMS,device_capabilities::SAVED_CATALOG_REFRESH]});
+        w.device_capabilities.negotiate(true, &hello);
+        w.device_capabilities.negotiate_saved_commands(true, &hello);
+        let ready = json!({"type":"conversation_ready","conversation_id":snapshot["conversation_id"],"seq":snapshot["seq"]});
+        w.receive(snapshot);
+        w.receive(ready);
+        for i in 0..2 {
+            let packet = frames(&w, "capability_publish_v2").pop().unwrap();
+            writeln!(stream, "{packet}").unwrap();
+            w.receive(read());
+            w.receive(read());
+            if i == 0 {
+                finish_file_reads(&mut w);
+                let fixed = |value| json!({"type":"fixed","value":value});
+                let doc = json!({"device":"Desk","programs":[{"id":"flight_log","description":"Record test receipt","confirmation":"never","success":"completed",
+                    "allow_paired_invocation":true,"executable":exe,"arguments":[fixed(receipt.to_str().unwrap()),fixed(""),fixed("0"),fixed("live edit")]}]});
+                std::fs::write(
+                    root.path().join("commands.json"),
+                    serde_json::to_vec(&doc).unwrap(),
+                )
+                .unwrap();
+                let count = frames(&w, "capability_publish_v2").len();
+                let limit = Instant::now() + Duration::from_secs(4);
+                while frames(&w, "capability_publish_v2").len() == count {
+                    assert!(Instant::now() < limit);
+                    w.poll_catalogs();
+                    thread::sleep(TICK);
+                }
+            }
+        }
+        let invocation = read();
+        assert_eq!(invocation["type"], "capability_invoke");
+        w.receive(invocation);
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while w.saved_outcome.is_some() {
+            assert!(Instant::now() < deadline);
+            w.poll_saved_program();
+            thread::yield_now();
+        }
+        let result = frames(&w, "capability_result").pop().unwrap();
+        assert_eq!(result["result"], "executed");
+        assert_eq!(
+            std::fs::read_to_string(receipt)
+                .unwrap()
+                .split(char::from(0))
+                .next_back(),
+            Some("live edit")
+        );
+        writeln!(stream, "{result}").unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saved_files_replace_on_one_attachment_and_fence_private_argument_changes() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let (exe, receipt) = compile_saved_probe(&root);
         let commands = root.path().join("commands.json");
         let shortcuts = root.path().join("shortcuts.json");
         let save = |argument: &str| {
@@ -6042,6 +6127,9 @@ mod managed_windows_tests {
         assert_eq!(publish(&w)["capabilities"].as_array().unwrap().len(), 2);
         accept(&mut w, "55555555555555555555555555555555");
         fs::remove_file(&commands).unwrap();
+        scan(&mut w);
+        accept(&mut w, "66666666666666666666666666666666");
+        fs::remove_file(&shortcuts).unwrap();
         scan(&mut w);
         let empty = publish(&w);
         assert_eq!(empty["capabilities"].as_array().unwrap().len(), 1);

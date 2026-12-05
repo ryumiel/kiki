@@ -1,7 +1,7 @@
 //! Windows shortcut registration and preparation for protected Desktop attachments.
 
 use super::{
-    saved_program_catalog::{read_catalog, Confirmation, Feedback},
+    saved_program_catalog::{read_catalog, verify_source, Confirmation, Feedback},
     saved_programs::{valid_identifier, ProgramError},
     saved_shortcuts::{self, DispatchError, PreparedShortcut, ShortcutTarget},
 };
@@ -55,11 +55,10 @@ pub(super) struct ShortcutInvocation {
 
 impl ShortcutInvocation {
     pub(super) fn dispatch(self) -> Result<(), DispatchError> {
-        let (_guard, bytes) =
-            read_catalog(&self.source).map_err(|_| DispatchError::DefinitionChanged)?;
-        if self.digest != <[u8; 32]>::from(Sha256::digest(bytes)) {
-            return Err(DispatchError::DefinitionChanged);
-        }
+        let _guard = verify_source(&self.source, self.digest).map_err(|err| match err {
+            ProgramError::DefinitionChanged => DispatchError::DefinitionChanged,
+            _ => DispatchError::Unavailable,
+        })?;
         self.prepared.dispatch()
     }
 }
@@ -150,11 +149,7 @@ impl ShortcutCatalog {
         if !arguments.is_empty() {
             return Err(ProgramError::InvalidInputs);
         }
-        let (_source, bytes) =
-            read_catalog(&self.source).map_err(|_| ProgramError::DefinitionChanged)?;
-        if self.digest != <[u8; 32]>::from(Sha256::digest(bytes)) {
-            return Err(ProgramError::DefinitionChanged);
-        }
+        let _source = verify_source(&self.source, self.digest)?;
         let prepared = saved_shortcuts::prepare(&shortcut.keys, shortcut.target.as_ref(), deadline)
             .map_err(|error| match error {
                 DispatchError::TargetChanged => ProgramError::TargetChanged,

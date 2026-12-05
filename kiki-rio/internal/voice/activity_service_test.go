@@ -38,7 +38,7 @@ func TestObservedCoreClockReplay(t *testing.T) {
 
 // An explicitly selected, already-built Rust test executable runs the real
 // Core and Integration relay against this Rio service on a loopback connection.
-func openCoreReplay(t *testing.T, binary string) peer {
+func openRustReplay(t *testing.T, binary, testName string) peer {
 	t.Helper()
 	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -50,7 +50,7 @@ func openCoreReplay(t *testing.T, binary string) peer {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
-	cmd := exec.CommandContext(ctx, binary, "--exact", "runtime::context_task::tests::replay_observed_aircraft_catalog_and_midnight_clock")
+	cmd := exec.CommandContext(ctx, binary, "--exact", testName)
 	cmd.Env = append(os.Environ(), "KIKI_TEST_REPLAY_LISTENER="+ln.Addr().String())
 	var log bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &log, &log
@@ -59,7 +59,7 @@ func openCoreReplay(t *testing.T, binary string) peer {
 	}
 	t.Cleanup(func() {
 		if err := cmd.Wait(); err != nil {
-			t.Errorf("Core replay: %v: %s", err, log.String())
+			t.Errorf("Rust replay: %v: %s", err, log.String())
 		}
 	})
 	conn, err := ln.Accept()
@@ -177,7 +177,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	var core peer
 	live := observed && os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY") != ""
 	if live {
-		core = openCoreReplay(t, os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY"))
+		core = openRustReplay(t, os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY"), "runtime::context_task::tests::replay_observed_aircraft_catalog_and_midnight_clock")
 		core.send(object{"conversation_id": initial["conversation_id"]})
 		publish = core.read(coreRelayPublish)
 	} else if observed {
