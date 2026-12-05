@@ -535,6 +535,8 @@ impl WorldModel {
             obs.map_or(Value::Null, |obs| {
             json!({"source":name,"observed_at_ms":obs.at.unix_ms(),"sample_elapsed_s":obs.display.sample_elapsed_s,
                 "distance_nm":distance.map(|(value,_)|value),
+                "distance_observed_at_ms":distance.map(|(_,sample)|sample.at.unix_ms()),
+                "distance_sample_elapsed_s":distance.and_then(|(_,sample)|sample.display.sample_elapsed_s),
                 "tas_kts":number(obs.display.tas.as_deref()),"gs_kts":number(obs.display.gs.as_deref()),
                 "wind_speed_kts":number(obs.display.wind_speed.as_deref()),
                 "wind_direction_deg":number(obs.display.wind_direction.as_deref()).filter(|value| *value<=360.0)})
@@ -731,6 +733,76 @@ mod tests {
     }
 
     #[test]
+    fn air_start_recorded_waypoint_one_three_one_distances() {
+        use kiki_core::f14_display::{TidClassification, TidContext, TidSample};
+        let (mut world, now) = setup();
+        let base = ObservationTime {
+            wall: now.wall - Duration::from_secs(3),
+            instant: now.instant - Duration::from_secs(3),
+        };
+        // checks345.jsonl: dest1, dest3 and return1. CAP continued to read
+        // WAY PT 2 while the recorded DEST selector and displays changed.
+        let cap = TidClassification {
+            context: TidContext::NavigationSlot,
+            slot: Some("WAY PT 2"),
+            category: Some(3),
+            function: Some("coordinates"),
+            observed_at_ms: now.unix_ms(),
+        };
+        let point = TidSample {
+            available: true,
+            input: Some(String::new()),
+            left: Some("LN 14@12.1'".into()),
+            right: Some("LE 145@17.0'".into()),
+            extra_left: Some(String::new()),
+            extra_right: Some(String::new()),
+            track_br: false,
+            track_aspect: false,
+        };
+        world.apply_f14_navigation_readout(&cap, &point, now.unix_ms());
+        for (step, selection, raw, hsd_time, ecmd_time) in [
+            (0, 0, "035.", 638.224, 293.594),
+            (1, 2, "147.", 642.865, 642.876),
+            (2, 0, "035.", 647.501, 647.511),
+        ] {
+            let start = at(base, step * 1000);
+            bios(&mut world, start, 2, selection);
+            let mut display = displays(raw);
+            display.hsd.sample_elapsed_s = Some(hsd_time);
+            display.hsd.wind_direction = Some("132".into());
+            display.hsd.wind_speed = Some("027".into());
+            display.hsd.tas = Some("0295".into());
+            display.hsd.gs = Some("0302".into());
+            display.ecmd.sample_elapsed_s = Some(ecmd_time);
+            display.ecmd.wind_direction = Some("135".into());
+            if step == 0 {
+                display.ecmd.available = false;
+            }
+            world.observe_f14_nav_displays(&display, "export", at(start, 600));
+            bios(&mut world, at(start, 800), 2, selection);
+            let result = world.f14_steering_status_at(at(start, 900));
+            assert_eq!(
+                result["destination"],
+                if selection == 0 {
+                    "WAY PT 1"
+                } else {
+                    "WAY PT 3"
+                }
+            );
+            assert_eq!(
+                result["distance"]["value"],
+                raw.trim_end_matches('.').parse::<f64>().unwrap()
+            );
+            assert_eq!(
+                result["displays"]["hsd"]["distance_sample_elapsed_s"],
+                hsd_time
+            );
+            let stored = world.f14_navigation_coordinate("WAY PT 2").unwrap();
+            assert!((stored.value.latitude_deg - (14.0 + 12.1 / 60.0)).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn delayed_bios_change_never_assigns_old_distance_to_new_destination() {
         let (mut world, now) = setup();
         let base = ObservationTime {
@@ -769,9 +841,25 @@ mod tests {
         bios(&mut world, base, 2, 0);
         world.observe_f14_nav_displays(&displays("022."), "export", at(base, 600));
         bios(&mut world, at(base, 700), 2, 0);
-        world.observe_f14_nav_displays(&displays("021."), "export", at(base, 700));
+        let mut newer = displays("021.");
+        newer.hsd.sample_elapsed_s = Some(101.0);
+        newer.ecmd.sample_elapsed_s = Some(101.0);
+        world.observe_f14_nav_displays(&newer, "export", at(base, 700));
         let result = world.f14_steering_status_at(at(base, 750));
         assert_eq!(result["distance"]["value"], 22.0);
+        assert_eq!(
+            result["displays"]["hsd"]["observed_at_ms"],
+            at(base, 700).unix_ms()
+        );
+        assert_eq!(
+            result["displays"]["hsd"]["distance_observed_at_ms"],
+            at(base, 600).unix_ms()
+        );
+        assert_eq!(
+            result["displays"]["hsd"]["distance_sample_elapsed_s"],
+            100.0
+        );
+        assert_eq!(result["displays"]["hsd"]["sample_elapsed_s"], 101.0);
         bios(&mut world, at(base, 800), 2, 0);
         let result = world.f14_steering_status_at(at(base, 850));
         assert_eq!(result["distance"]["value"], 21.0);

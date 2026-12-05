@@ -668,6 +668,14 @@ test('F-14 TID capture distinguishes readout, blank, redacted and unavailable', 
         eq(observed.hsd.wind_direction, '132'); eq(observed.hsd.wind_speed, '027')
         eq(observed.hsd.tas, '0297'); eq(observed.hsd.gs, '0302')
         eq(observed.ecmd.wind_direction, '135'); eq(observed.ecmd.gs, '0302')
+        for _, step in ipairs({{'dest1','035. '}, {'dest3','147. '}, {'return1','035. '}}) do
+            local prefix = '741-air-091216/' .. step[1]
+            displays = {[6] = raw(prefix .. '-6.raw'), [7] = raw(prefix .. '-7.raw')}
+            observed = capture().f14_nav_displays
+            for _, display in ipairs({observed.hsd, observed.ecmd}) do
+                eq(display.distance_source, 'dest'); eq(display.distance, step[2])
+            end
+        end
         displays = { [6] = raw('741-marianas-modes-1796425675/wp1-6.raw'), [7] = raw('741-marianas-modes-1796425675/wp1-7.raw') }
         observed = capture().f14_nav_displays
         eq(observed.hsd.distance, '022. '); eq(observed.ecmd.distance, '022. '); eq(observed.hsd.distance_source, 'dest')

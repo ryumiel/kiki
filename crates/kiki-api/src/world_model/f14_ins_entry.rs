@@ -263,9 +263,13 @@ impl F14InsEntryState {
                 && matches!((own.start.model_time_s, time.model_time_s), (Some(first), Some(last)) if last - first >= OWN_SUSTAINED_SECONDS)
             {
                 self.finished = true;
-            }
-            if self.finished {
-                self.completed_own = Some(own.clone());
+                if self
+                    .completed_own
+                    .as_ref()
+                    .is_none_or(|previous| previous.start.model_time_s == own.start.model_time_s)
+                {
+                    self.completed_own = Some(own.clone());
+                }
             }
         }
     }
@@ -641,6 +645,17 @@ mod tests {
         );
         assert!(state.finished);
         assert!(state.own.is_none());
+        let own_sample = make(Some(""), Some("LN 41@29.2'"), Some("LE 40@27.8'"));
+        let own_context = classify_tid(&own_sample, Some(2), Some(57343), &buttons, true, 0);
+        for time in [566.0, 568.0] {
+            state.observe_tid(
+                &own_context,
+                &own_sample,
+                observation(start, time - 513.451),
+                game(time),
+            );
+        }
+        assert_eq!(state.own.as_ref().unwrap().samples, 2);
         let confirmed = state.completed_own.as_ref().unwrap();
         assert_eq!(confirmed.start.model_time_s, Some(534.227));
         assert_eq!(confirmed.latest.model_time_s, Some(562.029));
