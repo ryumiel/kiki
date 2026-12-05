@@ -180,7 +180,7 @@ fn keep_during_operation_reset(message: &Value) -> bool {
         message["type"].as_str(),
         Some(
             "conversation_restart"
-                | "core_relay_publish"
+                | "core_relay_publish_v2"
                 | "core_relay_withdraw"
                 | "core_relay_result"
         )
@@ -638,10 +638,10 @@ impl Attachment {
             matches!(
                 message["type"].as_str(),
                 Some(
-                    "core_relay_publish"
+                    "core_relay_publish_v2"
                         | "core_relay_result"
                         | "core_relay_withdraw"
-                        | "capability_publish"
+                        | "capability_publish_v2"
                         | "capability_result"
                 )
             )
@@ -730,7 +730,7 @@ impl Attachment {
                     "conversation_restart"
                         | "conversation_voice_select"
                         | "capability_result"
-                        | "core_relay_publish"
+                        | "core_relay_publish_v2"
                         | "core_relay_withdraw"
                         | "core_relay_result"
                 )
@@ -768,7 +768,7 @@ impl Attachment {
             .filter(|message| {
                 matches!(
                     message["type"].as_str(),
-                    Some("core_relay_publish" | "core_relay_withdraw" | "core_relay_result")
+                    Some("core_relay_publish_v2" | "core_relay_withdraw" | "core_relay_result")
                 )
             })
             .count()

@@ -8,9 +8,9 @@ import (
 
 const (
 	activityFeature   = "activity-selection/1"
-	coreRelayFeature  = "dcs-core-relay/1"
+	coreRelayFeature  = "dcs-core-relay/2"
 	activityRequest   = "activity_request"
-	coreRelayPublish  = "core_relay_publish"
+	coreRelayPublish  = "core_relay_publish_v2"
 	coreRelayWithdraw = "core_relay_withdraw"
 	coreRelayResult   = "core_relay_result"
 )
@@ -81,7 +81,7 @@ func activityText(v any) bool {
 }
 
 func validCoreRelayPublication(m object) bool {
-	if !fields(m, "type request_id core_instance_id capabilities mission_state", "previous_publication_id") || !activityText(m["core_instance_id"]) {
+	if !fields(m, "type request_id core_instance_id capabilities mission_state context", "previous_publication_id") || !activityText(m["core_instance_id"]) {
 		return false
 	}
 	if ref, present := m["previous_publication_id"]; present && relayPublicationID(ref) == 0 {
@@ -91,7 +91,7 @@ func validCoreRelayPublication(m object) bool {
 	if !ok {
 		return false
 	}
-	if _, ok := capabilityDescriptors(items); !ok {
+	if _, ok := publicationDescriptors(items, true); !ok || !validPublicationContext(m["context"]) {
 		return false
 	}
 	state, ok := m["mission_state"].(object)
@@ -99,10 +99,10 @@ func validCoreRelayPublication(m object) bool {
 		return false
 	}
 	if state["status"] == "no_mission" {
-		return fields(state, "status", "")
+		return len(items) == 0 && len(m["context"].(object)) == 0 && fields(state, "status", "")
 	}
 	if state["status"] == "unavailable" {
-		return len(items) == 0 && fields(state, "status", "") && relayPublicationID(m["previous_publication_id"]) != 0
+		return len(items) == 0 && len(m["context"].(object)) == 0 && fields(state, "status", "") && relayPublicationID(m["previous_publication_id"]) != 0
 	}
 	binding, ok := state["binding"].(object)
 	return state["status"] == "current" && fields(state, "status binding", "") && ok &&

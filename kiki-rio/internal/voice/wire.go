@@ -232,8 +232,25 @@ func decodeShared(line []byte, shared bool) (command, error) {
 	case confirmationSet:
 		required = "request_id value"
 		_, valid = m["value"].(bool)
-	case capabilityPublish:
+	case "capability_publish", "core_relay_publish":
 		return decodeCapabilityPublication(line, shared)
+	case "saved_catalog_refresh_reply":
+		required = "request_id result"
+		var envelope map[string]json.RawMessage
+		if !shared || !uniqueCapabilityFields(line) || json.Unmarshal(line, &envelope) != nil {
+			return command{}, errWire
+		}
+		if _, ok := publicationRequestID(envelope["request_id"]); !ok {
+			return command{}, errWire
+		}
+		switch m["result"] {
+		case "current":
+			required += " publication_id"
+			valid = valid && operation(m["publication_id"])
+		case "unavailable":
+		default:
+			valid = false
+		}
 	case capabilityResult:
 		required = "conversation_id call_id provider_id publication_id result"
 		if m["result"] == "executed" {
@@ -248,7 +265,7 @@ func decodeShared(line []byte, shared bool) (command, error) {
 			optional = "reason"
 			if reason, supplied := m["reason"]; supplied {
 				switch reason {
-				case "unavailable", "invalid_inputs", "target_changed", "deadline_elapsed", "start_failed", "nonzero_exit":
+				case "unavailable", "invalid_inputs", "definition_changed_before_execution", "target_changed", "deadline_elapsed", "start_failed", "nonzero_exit":
 				default:
 					valid = false
 				}
@@ -334,7 +351,7 @@ func decodeCapabilityPublication(line []byte, shared bool) (command, error) {
 	var envelope map[string]json.RawMessage
 	var kind string
 	if !shared || json.Unmarshal(line, &envelope) != nil ||
-		json.Unmarshal(envelope["type"], &kind) != nil || (kind != capabilityPublish && kind != coreRelayPublish) ||
+		json.Unmarshal(envelope["type"], &kind) != nil ||
 		!uniqueVoiceFields(line, "type", "request_id") {
 		return command{}, errWire
 	}
@@ -343,6 +360,15 @@ func decodeCapabilityPublication(line []byte, shared bool) (command, error) {
 		return command{}, errWire
 	}
 	c := command{kind: kind, data: object{"request_id": requestID}}
+	switch kind {
+	case "core_relay_publish", "capability_publish":
+		// Retired publications are addressable for rejection only.
+		c.invalidCapabilityBody = true
+		return c, nil
+	case coreRelayPublish, capabilityPublish:
+	default:
+		return command{}, errWire
+	}
 	if kind == coreRelayPublish {
 		var body object
 		c.invalidCapabilityBody = !uniqueCapabilityFields(line) || json.Unmarshal(line, &body) != nil ||
@@ -354,9 +380,11 @@ func decodeCapabilityPublication(line []byte, shared bool) (command, error) {
 		return c, nil
 	}
 	var items []any
-	c.invalidCapabilityBody = len(envelope) != 3 || !uniqueCapabilityFields(line) ||
+	var ctx object
+	c.invalidCapabilityBody = len(envelope) != 4 || json.Unmarshal(envelope["context"], &ctx) != nil || !validPublicationContext(ctx) || !uniqueCapabilityFields(line) ||
 		json.Unmarshal(envelope["capabilities"], &items) != nil || items == nil
 	if !c.invalidCapabilityBody {
+		c.data["context"] = ctx
 		c.data["capabilities"] = items
 	}
 	return c, nil

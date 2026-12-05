@@ -459,7 +459,7 @@ mod tests {
         assert!(client.snapshot().unwrap().selection.is_some());
         assert!(client.start(1, Activity::FlightTraining, None).is_none());
         let mut legacy =
-            ActivityClient::from_hello(true, &json!({"optional_features":["dcs-core-relay/1"]}));
+            ActivityClient::from_hello(true, &json!({"optional_features":["dcs-core-relay/2"]}));
         legacy.sync_conversation(&cursor);
         assert!(legacy.list(1).is_none());
         assert_eq!(legacy.receive_state(&state), SnapshotEffect::Ignored);

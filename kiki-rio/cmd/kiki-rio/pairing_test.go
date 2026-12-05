@@ -257,9 +257,9 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	}
 	negotiateCore := func(w *json.Encoder, r *json.Decoder, want bool) {
 		t.Helper()
-		send(w, map[string]any{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{"activity-selection/1", "dcs-core-relay/1"}})
+		send(w, map[string]any{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{"activity-selection/1", "dcs-core-relay/2"}})
 		features, _ := readFrame(r, "hello_reply")["optional_features"].([]any)
-		if !slices.Contains(features, "activity-selection/1") || slices.Contains(features, "dcs-core-relay/1") != want {
+		if !slices.Contains(features, "activity-selection/1") || slices.Contains(features, "dcs-core-relay/2") != want {
 			t.Fatalf("unexpected Core feature negotiation: %v", features)
 		}
 	}
@@ -300,7 +300,7 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	_ = beforeGrant.Close()
 	granted, grantWrite, grantRead := connectCore(appProfile)
 	negotiateCore(grantWrite, grantRead, true)
-	publish := map[string]any{"type": "core_relay_publish", "request_id": 2, "core_instance_id": "isolated-core",
+	publish := map[string]any{"type": "core_relay_publish_v2", "context": map[string]any{}, "request_id": 2, "core_instance_id": "isolated-core",
 		"capabilities": []any{}, "mission_state": map[string]any{"status": "current", "binding": map[string]any{
 			"core_instance_id": "isolated-core", "mission_id": "fixture-mission", "generation": 1, "player_revision": 1,
 		}}}

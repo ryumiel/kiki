@@ -22,6 +22,7 @@ type attachedCoreRelay struct {
 	state              *coreRelayState
 	mission            object
 	missionUnavailable bool
+	context            object
 	capabilities       []object
 	calls              map[coreRelayCallRef]relayCompletion
 	receipt            *coreRelayReceipt
@@ -210,7 +211,8 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		reply := object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": relayChangeStatus(status)}
 		if status == coreRelayAccepted {
 			relay.receipt = nil
-			relay.capabilities, _ = capabilityDescriptors(m["capabilities"].([]any))
+			relay.context, _ = m["context"].(object)
+			relay.capabilities, _ = publicationDescriptors(m["capabilities"].([]any), true)
 			relay.mission, _ = missionState["binding"].(object)
 			relay.missionUnavailable = missionUnavailable
 			s.retireCoreRelayReadSpeech(relay, previous)
@@ -233,7 +235,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		result := relayChangeStatus(status)
 		if status == coreRelayAccepted {
 			result = "settled"
-			relay.mission, relay.capabilities = nil, nil
+			relay.mission, relay.capabilities, relay.context = nil, nil, nil
 			s.retireCoreRelayReadSpeech(relay, publication)
 			s.broadcastActivity()
 		}

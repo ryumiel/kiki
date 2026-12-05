@@ -1035,6 +1035,12 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 			s.negotiateActivities(p, cmd)
 		}
 	}
+	if p.hello && (cmd.kind == "core_relay_publish" || cmd.kind == "capability_publish") {
+		if p.send(object{"type": cmd.kind + "_reply", "request_id": cmd.data["request_id"], "result": "invalid"}) != nil {
+			s.detach(p)
+		}
+		return
+	}
 	if isActivityCommand(cmd.kind) {
 		if err := s.handleActivityCommand(p, cmd); err != nil {
 			s.detach(p)

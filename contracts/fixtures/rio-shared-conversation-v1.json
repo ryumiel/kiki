@@ -2,6 +2,407 @@
   "alpn": "kiki-rio-pair/1+conversation/1",
   "wire_cases": [
     {
+      "id": "device_mixed_inputs",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "capability_publish_v2",
+        "context": {},
+        "request_id": 20,
+        "capabilities": [
+          {
+            "id": "lookup",
+            "readOnly": true,
+            "tool": {
+              "type": "function",
+              "name": "lookup",
+              "description": "Look up a local entry",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "rate": {
+                    "type": "number"
+                  },
+                  "max": {
+                    "type": "integer"
+                  },
+                  "active": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "label"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "clock_current_result",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_result",
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "publication_id": "00000000000000000000000000000001",
+        "call_id": "2",
+        "result": "executed",
+        "output": {
+          "status": "current",
+          "display": "17:33:54"
+        }
+      }
+    },
+    {
+      "id": "clock_stale_result",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_result",
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "publication_id": "00000000000000000000000000000001",
+        "call_id": "2",
+        "result": "executed",
+        "output": {
+          "status": "stale"
+        }
+      }
+    },
+    {
+      "id": "rejected_definition_changed",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "capability_result",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "call_id": "7",
+        "provider_id": "33333333333333333333333333333333",
+        "publication_id": "44444444444444444444444444444444",
+        "result": "rejected",
+        "reason": "definition_changed_before_execution"
+      }
+    },
+    {
+      "id": "unknown_cannot_prove_no_execution",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_result",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "call_id": "7",
+        "provider_id": "33333333333333333333333333333333",
+        "publication_id": "44444444444444444444444444444444",
+        "result": "unknown",
+        "reason": "definition_changed_before_execution"
+      }
+    },
+    {
+      "id": "mixed_scalar_arguments",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "capability_invoke",
+        "conversation_id": "00000000000000000000000000000001",
+        "call_id": "81",
+        "provider_id": "00000000000000000000000000000002",
+        "publication_id": "00000000000000000000000000000003",
+        "capability_id": "flight_log",
+        "arguments": {
+          "min": -2147483647,
+          "max": 2147483647,
+          "rate": 1.75,
+          "active": true,
+          "label": "demo"
+        },
+        "read_only": false
+      }
+    },
+    {
+      "id": "invalid_nested_argument",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "capability_invoke",
+        "conversation_id": "00000000000000000000000000000001",
+        "call_id": "81",
+        "provider_id": "00000000000000000000000000000002",
+        "publication_id": "00000000000000000000000000000003",
+        "capability_id": "flight_log",
+        "arguments": {
+          "input": {}
+        },
+        "read_only": false
+      }
+    },
+    {
+      "id": "invalid_null_argument",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "capability_invoke",
+        "conversation_id": "00000000000000000000000000000001",
+        "call_id": "81",
+        "provider_id": "00000000000000000000000000000002",
+        "publication_id": "00000000000000000000000000000003",
+        "capability_id": "flight_log",
+        "arguments": {
+          "input": null
+        },
+        "read_only": false
+      }
+    },
+    {
+      "id": "device_context_unicode",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "capability_publish_v2",
+        "request_id": 4,
+        "context": {
+          "office": "서울 🕑"
+        },
+        "capabilities": []
+      }
+    },
+    {
+      "id": "missing_context",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_publish_v2",
+        "request_id": 4,
+        "capabilities": []
+      }
+    },
+    {
+      "id": "context_invalid_key",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_publish_v2",
+        "request_id": 4,
+        "context": {
+          "space key": "abc"
+        },
+        "capabilities": []
+      }
+    },
+    {
+      "id": "context_oversized",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_publish_v2",
+        "request_id": 4,
+        "context": {
+          "0": "x",
+          "1": "x",
+          "2": "x",
+          "3": "x",
+          "4": "x",
+          "5": "x",
+          "6": "x",
+          "7": "x",
+          "8": "x"
+        },
+        "capabilities": []
+      }
+    },
+    {
+      "id": "context_control",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_publish_v2",
+        "request_id": 4,
+        "context": {
+          "aircraft": "x"
+        },
+        "capabilities": []
+      }
+    },
+    {
+      "id": "context_unicode_limit",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_publish_v2",
+        "request_id": 4,
+        "context": {
+          "room": "한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한한"
+        },
+        "capabilities": []
+      }
+    },
+    {
+      "id": "retired_publication",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_publish",
+        "request_id": 4,
+        "capabilities": []
+      }
+    },
+    {
+      "id": "core_current_with_purpose",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "context": {
+          "aircraft": "F-14B"
+        },
+        "request_id": 21,
+        "core_instance_id": "local-core-1",
+        "capabilities": [
+          {
+            "id": "clock",
+            "readOnly": true,
+            "purpose": "mission_time",
+            "tool": {
+              "type": "function",
+              "name": "sim_time",
+              "description": "Read the simulator clock",
+              "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false
+              }
+            }
+          }
+        ],
+        "previous_publication_id": "00000000000000000000000000000001",
+        "mission_state": {
+          "status": "current",
+          "binding": {
+            "core_instance_id": "local-core-1",
+            "mission_id": "mission-1",
+            "generation": 2,
+            "player_revision": 3
+          }
+        }
+      }
+    },
+    {
+      "id": "purpose_on_action",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "context": {},
+        "request_id": 21,
+        "core_instance_id": "local-core-1",
+        "capabilities": [
+          {
+            "id": "clock",
+            "readOnly": false,
+            "purpose": "mission_time",
+            "tool": {
+              "type": "function",
+              "name": "sim_time",
+              "description": "Read the simulator clock",
+              "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false
+              }
+            }
+          }
+        ],
+        "previous_publication_id": "00000000000000000000000000000001",
+        "mission_state": {
+          "status": "current",
+          "binding": {
+            "core_instance_id": "local-core-1",
+            "mission_id": "mission-1",
+            "generation": 2,
+            "player_revision": 3
+          }
+        }
+      }
+    },
+    {
+      "id": "purpose_on_device",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "capability_publish_v2",
+        "request_id": 4,
+        "context": {},
+        "capabilities": [
+          {
+            "id": "clock",
+            "readOnly": true,
+            "purpose": "mission_time",
+            "tool": {
+              "type": "function",
+              "name": "sim_time",
+              "description": "Read the simulator clock",
+              "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "refresh_requested",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "saved_catalog_refresh",
+        "request_id": 7,
+        "conversation_id": "00000000000000000000000000000001"
+      }
+    },
+    {
+      "id": "refresh_current",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "saved_catalog_refresh_reply",
+        "request_id": 7,
+        "publication_id": "00000000000000000000000000000002",
+        "result": "current"
+      }
+    },
+    {
+      "id": "refresh_unavailable",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "saved_catalog_refresh_reply",
+        "request_id": 7,
+        "result": "unavailable"
+      }
+    },
+    {
+      "id": "refresh_unavailable_with_id",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "saved_catalog_refresh_reply",
+        "request_id": 7,
+        "publication_id": "00000000000000000000000000000002",
+        "result": "unavailable"
+      }
+    },
+    {
       "id": "activity_list",
       "direction": "client",
       "valid": true,
@@ -88,7 +489,8 @@
       "direction": "client",
       "valid": true,
       "message": {
-        "type": "core_relay_publish",
+        "type": "core_relay_publish_v2",
+        "context": {},
         "request_id": 21,
         "core_instance_id": "local-core-1",
         "capabilities": [],
@@ -102,7 +504,8 @@
       "direction": "client",
       "valid": true,
       "message": {
-        "type": "core_relay_publish",
+        "type": "core_relay_publish_v2",
+        "context": {},
         "request_id": 22,
         "core_instance_id": "local-core-1",
         "capabilities": [],
@@ -115,7 +518,8 @@
       "direction": "client",
       "valid": false,
       "message": {
-        "type": "core_relay_publish",
+        "type": "core_relay_publish_v2",
+        "context": {},
         "request_id": 22,
         "core_instance_id": "local-core-1",
         "capabilities": [{
@@ -137,7 +541,8 @@
       "direction": "client",
       "valid": false,
       "message": {
-        "type": "core_relay_publish",
+        "type": "core_relay_publish_v2",
+        "context": {},
         "request_id": 22,
         "core_instance_id": "local-core-1",
         "capabilities": [],
@@ -149,7 +554,8 @@
       "direction": "client",
       "valid": false,
       "message": {
-        "type": "core_relay_publish",
+        "type": "core_relay_publish_v2",
+        "context": {},
         "request_id": 21,
         "core_instance_id": "local-core-1",
         "capabilities": [],
@@ -163,7 +569,8 @@
       "direction": "client",
       "valid": true,
       "message": {
-        "type": "core_relay_publish",
+        "type": "core_relay_publish_v2",
+        "context": {},
         "request_id": 21,
         "core_instance_id": "local-core-1",
         "capabilities": [],
@@ -260,7 +667,8 @@
       "direction": "client",
       "valid": true,
       "message": {
-        "type": "capability_publish",
+        "type": "capability_publish_v2",
+        "context": {},
         "request_id": 20,
         "capabilities": [
           {
@@ -292,7 +700,8 @@
       "direction": "client",
       "valid": false,
       "message": {
-        "type": "capability_publish",
+        "type": "capability_publish_v2",
+        "context": {},
         "request_id": 20,
         "capabilities": [
           {
@@ -372,7 +781,8 @@
       "direction": "client",
       "valid": true,
       "message": {
-        "type": "capability_publish",
+        "type": "capability_publish_v2",
+        "context": {},
         "request_id": 91,
         "capabilities": [
           {
@@ -410,7 +820,8 @@
       "direction": "client",
       "valid": false,
       "message": {
-        "type": "capability_publish",
+        "type": "capability_publish_v2",
+        "context": {},
         "request_id": 92,
         "capabilities": [
           {
@@ -645,11 +1056,12 @@
       }
     },
     {
-      "id": "capability_publish",
+      "id": "capability_publish_v2",
       "direction": "client",
       "valid": true,
       "message": {
-        "type": "capability_publish",
+        "type": "capability_publish_v2",
+        "context": {},
         "request_id": 1,
         "capabilities": [
           {
@@ -675,7 +1087,8 @@
       "direction": "client",
       "valid": false,
       "message": {
-        "type": "capability_publish",
+        "type": "capability_publish_v2",
+        "context": {},
         "request_id": 1,
         "capabilities": [
           {
@@ -701,7 +1114,8 @@
       "direction": "client",
       "valid": true,
       "message": {
-        "type": "capability_publish",
+        "type": "capability_publish_v2",
+        "context": {},
         "request_id": 2,
         "capabilities": []
       }
@@ -766,7 +1180,8 @@
       "direction": "client",
       "valid": false,
       "message": {
-        "type": "capability_publish",
+        "type": "capability_publish_v2",
+        "context": {},
         "request_id": 2,
         "capabilities": [],
         "device_id": "33333333333333333333333333333333"
@@ -777,7 +1192,8 @@
       "direction": "client",
       "valid": false,
       "message": {
-        "type": "capability_publish",
+        "type": "capability_publish_v2",
+        "context": {},
         "request_id": 1,
         "capabilities": [
           {
@@ -803,7 +1219,8 @@
       "direction": "client",
       "valid": false,
       "message": {
-        "type": "capability_publish",
+        "type": "capability_publish_v2",
+        "context": {},
         "request_id": 1,
         "capabilities": {}
       }

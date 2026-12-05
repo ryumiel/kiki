@@ -13,7 +13,7 @@ use crate::application::integration::core_relay_write::{
     VerifiedPublication, Withdrawal,
 };
 
-pub(crate) const FEATURE: &str = "dcs-core-relay/1";
+pub(crate) const FEATURE: &str = "dcs-core-relay/2";
 
 type Write = dyn Fn(&str, &MissionRef, &[u8]) -> io::Result<Value> + Send + Sync;
 struct PinnedWriter(Box<Write>);
@@ -315,13 +315,13 @@ impl VerifiedCoreRelay {
                 "generation":mission.generation,"player_revision":mission.player_revision}})
             }
         };
-        let capabilities = if local.mission == MissionObservation::Unavailable {
+        let capabilities = if !matches!(local.mission, MissionObservation::Current(_)) {
             json!([])
         } else {
             local.capabilities.clone()
         };
-        let mut frame = json!({"type":"core_relay_publish","request_id":request,"core_instance_id":local.instance,
-            "capabilities":capabilities,"mission_state":state});
+        let mut frame = json!({"type":"core_relay_publish_v2","request_id":request,"core_instance_id":local.instance,
+            "context":{}, "capabilities":capabilities,"mission_state":state});
         if let Some(previous) = &previous {
             frame["previous_publication_id"] = json!(previous.publication);
         }
@@ -666,7 +666,7 @@ mod tests {
             "rejected"
         );
         let outage = relay.refresh(conversation, || Some(2)).unwrap().unwrap();
-        assert_eq!(outage["type"], "core_relay_publish");
+        assert_eq!(outage["type"], "core_relay_publish_v2");
         assert_eq!(outage["core_instance_id"], instance);
         assert_eq!(outage["mission_state"], json!({"status":"unavailable"}));
         assert_eq!(outage["capabilities"], json!([]));

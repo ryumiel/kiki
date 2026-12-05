@@ -4,17 +4,20 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
 const (
-	capabilityFeature      = "device-capabilities/1"
-	capabilityPublish      = "capability_publish"
+	capabilityFeature      = "device-capabilities/2"
+	capabilityPublish      = "capability_publish_v2"
 	capabilityResult       = "capability_result"
 	maxCapabilities        = 16
 	maxCapabilityArguments = 16
@@ -121,6 +124,7 @@ type capabilityPublication struct {
 	peer        *voiceAttachment
 	revision    string
 	descriptors []object
+	context     object
 }
 
 type capabilitySelection struct {
@@ -298,23 +302,64 @@ func validCapabilityArguments(definition, args object) bool {
 	return true
 }
 
+func validPublicationContext(v any) bool {
+	ctx, ok := v.(object)
+	if !ok || ctx == nil || len(ctx) > 8 {
+		return false
+	}
+	for key, value := range ctx {
+		s, ok := value.(string)
+		if !isCapabilityID(key) || !ok || s == "" || utf8.RuneCountInString(s) > 128 || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func capabilityDescriptors(raw []any) ([]object, bool) {
+	return publicationDescriptors(raw, false)
+}
+
+func publicationDescriptors(raw []any, core bool) ([]object, bool) {
 	if len(raw) > maxCapabilities {
 		return nil, false
 	}
 	items := make([]object, 0, len(raw))
 	seen := make(map[string]bool, len(raw))
 	for _, value := range raw {
-		descriptor, ok := capabilityDescriptor(value)
+		definition, ok := value.(object)
+		if !ok {
+			return nil, false
+		}
+		if core {
+			if _, exists := definition["saved_program"]; exists {
+				return nil, false
+			}
+			if purpose, exists := definition["purpose"]; exists {
+				if (purpose != "mission_time" && purpose != "flight_status") || definition["readOnly"] != true {
+					return nil, false
+				}
+				marker := "purpose:" + purpose.(string)
+				if seen[marker] {
+					return nil, false
+				}
+				seen[marker] = true
+				definition = maps.Clone(definition)
+				delete(definition, "purpose")
+			}
+		}
+		descriptor, ok := capabilityDescriptor(definition)
 		if !ok {
 			return nil, false
 		}
 		id := descriptor["id"].(string)
-		if seen[id] {
+		name := "tool:" + descriptor["tool"].(object)["name"].(string)
+		if seen[id] || seen[name] {
 			return nil, false
 		}
 		seen[id] = true
-		items = append(items, descriptor)
+		seen[name] = true
+		items = append(items, value.(object))
 	}
 	return items, true
 }
@@ -334,7 +379,7 @@ func (s *voiceService) publishCapabilities(p *voiceAttachment, cmd command) erro
 	}) {
 		return p.send(reply)
 	}
-	next := &capabilityPublication{p, newConversationID(), items}
+	next := &capabilityPublication{peer: p, revision: newConversationID(), descriptors: items, context: cmd.data["context"].(object)}
 	encoded, err := json.Marshal(s.capabilityAvailability(p, next, true, true))
 	if err != nil || len(encoded)+1 > maxLine {
 		return p.send(reply)
