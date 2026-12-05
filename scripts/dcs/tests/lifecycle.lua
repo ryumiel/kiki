@@ -1526,6 +1526,16 @@ test('panel publishes only the player F-14 group mission plan with explicit unce
         assert(math.abs(bySlot[slot].latitude_deg - geographic[found.x][2]) < 1e-10)
         assert(math.abs(bySlot[slot].longitude_deg - geographic[found.x][3]) < 1e-10)
     end
+    -- Nevada ground starts have three turning points following the departure.
+    local turning = group.route.points[2]
+    group.route.points[3], group.route.points[4] = turning, turning
+    for _, departure in ipairs({'TakeOffGroundHot', 'TakeOffGround', 'TakeOffParkingHot', 'TakeOff'}) do
+        group.route.points[1].type = departure
+        local observed = {}
+        for _, row in ipairs(plan().slots) do observed[row.slot] = row end
+        for i = 1, 3 do eq(observed['WAY PT ' .. i].provenance.index, i + 1) end
+    end
+    group.route.points[3], group.route.points[4] = nil, nil
     group.route.points[1].type = 'Turning Point'
     payload = plan(); assert(payload.available); eq(#payload.slots, 5); eq(#payload.unknown_slots, 4)
     group.route.points[1].type = 'TakeOffParking'
@@ -1545,6 +1555,11 @@ test('panel publishes only the player F-14 group mission plan with explicit unce
     group.groupId = 409; group.units[1].unitId = 1029
     payload = plan(); eq(payload.available, false)
     group.units[1].unitId = 1028
+    player.getID = function() return '1028' end
+    payload = plan(); assert(payload.available)
+    player.getID = nil
+    player.getGroup = function() return {getName = function() return 'Elvis5' end} end
+    payload = plan(); assert(payload.available)
     player.getName = function() return 'Other' end
     payload = plan(); eq(payload.available, false)
     h.env.vaicom.init.stop(); h:closed()

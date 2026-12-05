@@ -64,6 +64,21 @@
         }
       },
       {
+        "id": "list_f14_navigation_points",
+        "readOnly": true,
+        "tool": {
+          "description": "List F-14 navigation slots with mission initial values and last confirmed cockpit readings.",
+          "name": "list_f14_navigation_points",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {},
+            "required": [],
+            "type": "object"
+          },
+          "type": "function"
+        }
+      },
+      {
         "id": "execute_checklist",
         "readOnly": false,
         "tool": {

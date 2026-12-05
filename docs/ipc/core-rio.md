@@ -78,6 +78,16 @@ available. A selected CAP slot and the steering destination are independent.
 
 ### Detailed cockpit reads
 
+The legacy F-14 profile publishes the read-only `list_f14_navigation_points`
+tool with empty arguments. It returns WAY PT 1–3, FP, IP, DP, HA, ST and HB.
+Each slot pairs the current player's mission plan and its provenance with
+the last confirmed cockpit reading and its observation time. A partial entry
+preserves the previous confirmed coordinate. A qualified CAP altitude
+readback updates the altitude independently. Coordinates can be compared at
+the TID's 0.1-arcminute display precision when both sources have a position.
+Listing does not change CAP selection. Changing player or mission starts a
+new set of slot observations.
+
 `query_cockpit` uses the authenticated HTTP query endpoint, separately from action
 dispatch. Its selector comes from the [context contract](../../contracts/context.schema.json);
 Rio supplies the captured turn's aircraft/profile and Binding. Search returns

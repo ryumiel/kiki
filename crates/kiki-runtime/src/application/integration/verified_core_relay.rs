@@ -164,6 +164,11 @@ impl VerifiedCoreRelay {
                 {
                     Ok(serde_json::to_value(world.f14_display_status())?)
                 }
+                Some("list_f14_navigation_points")
+                    if request["read_only"] == true && args.is_some_and(|args| args.is_empty()) =>
+                {
+                    Ok(serde_json::to_value(world.f14_navigation_points())?)
+                }
                 Some("execute_checklist") if request["read_only"] == false => {
                     let Some(args) = args.filter(|args| args.len() == 2) else {
                         return Ok(Value::Null);
@@ -461,6 +466,9 @@ fn relay_capabilities(mission: Option<&MissionRef>) -> Value {
         {
             capabilities.push(json!({"id":"query_f14_display_status","readOnly":true,"tool":{"type":"function","name":"query_f14_display_status",
                 "description":"Read the indicated F-14 WCS mode and current TID readout context.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
+            capabilities.push(json!({"id":"list_f14_navigation_points","readOnly":true,"tool":{"type":"function","name":"list_f14_navigation_points",
+                "description":"List F-14 navigation slots with mission initial values and last confirmed cockpit readings.",
+                "parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
             capabilities.push(json!({"id":"execute_checklist","readOnly":false,"tool":{"type":"function","name":"execute_checklist",
                 "description":"On an explicit pilot request, start, advance, or abort CHK.STARTUP, CHK.TAKEOFF, CHK.LANDING, or CHK.REFUEL.",
                 "parameters":{"type":"object","properties":{"intent":{"type":"string"},"action":{"type":"string"}},
@@ -661,9 +669,9 @@ mod tests {
         let relay = VerifiedCoreRelay::from_local_runtime(instance.clone(), &world, &runtime);
         let local = (relay.local)().unwrap();
         let mission = local.mission.binding().unwrap();
-        let request = |read_only, arguments| {
+        let request = |capability, read_only, arguments| {
             json!({
-                "capability_id":"query_f14_display_status",
+                "capability_id":capability,
                 "read_only":read_only,
                 "arguments":arguments
             })
@@ -675,15 +683,20 @@ mod tests {
                 .unwrap()
         };
 
-        assert!(submit(request(true, json!({}))).is_object());
-        assert!(submit(request(false, json!({}))).is_null());
-        assert!(submit(request(true, json!({"unexpected":true}))).is_null());
+        let capabilities = ["query_f14_display_status", "list_f14_navigation_points"];
+        for capability in capabilities {
+            assert!(submit(request(capability, true, json!({}))).is_object());
+            assert!(submit(request(capability, false, json!({}))).is_null());
+            assert!(submit(request(capability, true, json!({"unexpected":true}))).is_null());
+        }
         world
             .try_write()
             .unwrap()
             .context
             .player_changed(Some("player-two"));
-        assert!(submit(request(true, json!({}))).is_null());
+        for capability in capabilities {
+            assert!(submit(request(capability, true, json!({}))).is_null());
+        }
     }
 
     #[test]

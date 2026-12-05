@@ -1287,8 +1287,11 @@ local function captureF14MissionPlan()
 		if variant ~= 'f-14b' and variant ~= 'f-14a-135-gr' and variant ~= 'f-14a-135-gr-early' then return unavailable end
 		local liveGroup = unit:getGroup()
 		local groupName = liveGroup:getName()
-		local groupId = base.type(liveGroup.getID) == 'function' and liveGroup:getID()
-		local unitId = base.type(unit.getID) == 'function' and unit:getID()
+		local groupId = base.type(liveGroup.getID) == 'function' and liveGroup:getID() or nil
+		local unitId = base.type(unit.getID) == 'function' and unit:getID() or nil
+		local function compatibleId(live, planned)
+			return live == nil or planned == nil or base.tostring(live) == base.tostring(planned)
+		end
 		local side = ({[0] = 'neutrals', [1] = 'red', [2] = 'blue'})[coalition]
 		local mission = base.env.mission
 		local country = mission.coalition[side].country
@@ -1298,12 +1301,12 @@ local function captureF14MissionPlan()
 			for _, group in base.pairs((entry.plane or {}).group or {}) do
 				scanned = scanned + 1
 				if scanned > 4096 then return unavailable end
-				if group.name == groupName and (groupId == nil or group.groupId == nil or groupId == group.groupId) then
+				if group.name == groupName and compatibleId(groupId, group.groupId) then
 					for _, candidate in base.pairs(group.units or {}) do
 						scanned = scanned + 1
 						if scanned > 4096 then return unavailable end
 						if candidate.name == name and candidate.type == aircraft
-							and (unitId == nil or candidate.unitId == nil or unitId == candidate.unitId) then
+							and compatibleId(unitId, candidate.unitId) then
 							selected, matches = group, matches + 1
 						end
 					end
@@ -1313,7 +1316,7 @@ local function captureF14MissionPlan()
 		if matches ~= 1 or base.type(selected.route) ~= 'table' or base.type(selected.route.points) ~= 'table' then return unavailable end
 		local points, keys = selected.route.points, {}
 		for key in base.pairs(points) do
-			if base.type(key) ~= 'number' or key < 1 or key > 9007199254740991 or key % 1 ~= 0 or #keys >= 128 then return unavailable end
+			if base.type(key) ~= 'number' or key < 1 or key > 4294967295 or key % 1 ~= 0 or #keys >= 128 then return unavailable end
 			keys[#keys + 1] = key
 		end
 		base.table.sort(keys)
@@ -1336,7 +1339,8 @@ local function captureF14MissionPlan()
 			return true
 		end
 		local first = keys[1] and points[keys[1]]
-		local departure = base.type(first) == 'table' and (first.type == 'TakeOffParking' or first.type == 'TakeOff')
+		local departureTypes = {TakeOff = true, TakeOffParking = true, TakeOffParkingHot = true, TakeOffGround = true, TakeOffGroundHot = true}
+		local departure = base.type(first) == 'table' and departureTypes[first.type]
 		if departure then
 			local count = 0
 			for _, key in base.ipairs(keys) do

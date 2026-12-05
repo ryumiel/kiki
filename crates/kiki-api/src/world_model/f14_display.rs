@@ -176,6 +176,11 @@ impl WorldModel {
             if self.f14_display.settled.len() == MAX_PENDING {
                 self.f14_display.settled.pop_front();
             }
+            self.apply_f14_navigation_readout(
+                &observation.classification,
+                &observation.sample,
+                observation.at.unix_ms(),
+            );
             self.f14_display.settled.push_back(observation.clone());
             self.f14_display.tid = Some(observation);
         }
