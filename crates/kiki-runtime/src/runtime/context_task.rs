@@ -379,7 +379,7 @@ mod tests {
             assert!(address.ip().is_loopback());
             let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3)).unwrap();
             stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
+                .set_read_timeout(Some(Duration::from_secs(120)))
                 .unwrap();
             stream
                 .set_write_timeout(Some(Duration::from_secs(5)))
@@ -390,7 +390,91 @@ mod tests {
                 reader.read_line(&mut line).unwrap();
                 serde_json::from_str::<serde_json::Value>(&line).unwrap()
             };
-            let conversation = read()["conversation_id"].as_str().unwrap().to_owned();
+            let start = read();
+            let conversation = start["conversation_id"].as_str().unwrap().to_owned();
+            if start["qualification"] == "catalog" {
+                // Drive the actual observation reducer and verified writer from the product test.
+                // Only a synthetic mission-clock read can execute in this fixture.
+                let mut sequence = 1;
+                let mut executions = 0;
+                let mut observed_aircraft = String::new();
+                // Keep replay telemetry live while the remote adapter processes speech.
+                // Reintroducing a sample only at invocation is an outage and starts
+                // a new catalog generation even when the aircraft name is identical.
+                let (frames, incoming) = std::sync::mpsc::sync_channel(1);
+                std::thread::spawn(move || {
+                    for line in reader.lines() {
+                        let frame =
+                            serde_json::from_str::<serde_json::Value>(&line.unwrap()).unwrap();
+                        if frames.send(frame).is_err() {
+                            break;
+                        }
+                    }
+                });
+                let cadence = Duration::from_millis(100);
+                let mut next_sample = std::time::Instant::now() + cadence;
+                loop {
+                    if std::time::Instant::now() >= next_sample {
+                        if !observed_aircraft.is_empty() {
+                            sequence += 1;
+                            capture(sequence, Some(&observed_aircraft));
+                        }
+                        next_sample = std::time::Instant::now() + cadence;
+                    }
+                    let frame = match incoming.recv_timeout(
+                        next_sample.saturating_duration_since(std::time::Instant::now()),
+                    ) {
+                        Ok(frame) => frame,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            panic!("qualification driver disconnected")
+                        }
+                    };
+                    match frame["type"].as_str().unwrap() {
+                        "observe" => {
+                            sequence += 1;
+                            if frame["new_seat"] == true {
+                                apply_producer_event(
+                                    &mut world.try_write().unwrap(),
+                                    ProducerEvent::Updated(OwnerUpdate {
+                                        protocol: 1,
+                                        owner_control_sequence: 1,
+                                        update: OwnerChange::PlayerBindingChanged {
+                                            epoch: "E1".into(),
+                                            player_epoch: Some("fixture-seat".into()),
+                                        },
+                                    }),
+                                );
+                            }
+                            observed_aircraft = frame["aircraft"].as_str().unwrap().to_owned();
+                            capture(sequence, Some(&observed_aircraft));
+                            let packet = relay
+                                .refresh(&conversation, || Some(sequence as u32 + 100))
+                                .unwrap()
+                                .unwrap();
+                            writeln!(stream, "{packet}").unwrap();
+                        }
+                        "core_relay_publish_reply" => {
+                            relay.receive(&conversation, &frame).unwrap();
+                        }
+                        "core_relay_invoke" => {
+                            assert_eq!(frame["capability_id"], "query_mission_time");
+                            let result = relay.receive(&conversation, &frame).unwrap().unwrap();
+                            if result["result"] == "executed" {
+                                executions += 1;
+                            }
+                            writeln!(
+                                stream,
+                                "{}",
+                                json!({"result_frame":result,"executions":executions})
+                            )
+                            .unwrap();
+                        }
+                        "finish" => return,
+                        _ => panic!("unexpected qualification frame"),
+                    }
+                }
+            }
             let first = relay.refresh(&conversation, || Some(20)).unwrap().unwrap();
             writeln!(stream, "{first}").unwrap();
             relay.receive(&conversation, &read()).unwrap();

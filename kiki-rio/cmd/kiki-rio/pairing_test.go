@@ -298,6 +298,30 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	coreGrant("pair-core-grant", firstID, "granted")
 	negotiateCore(beforeWrite, beforeRead, false)
 	_ = beforeGrant.Close()
+	// Each reconnect negotiates its publication families and saved-action prerequisites afresh.
+	for _, offer := range []struct{ core, device bool }{{true, true}, {false, false}, {true, false}, {false, true}, {true, true}} {
+		conn, w, r := connectCore(appProfile)
+		offered := []string{"dcs-core-relay/1", "device-capabilities/1", "activity-selection/1", "saved-programs/1", "saved-shortcuts/1", "saved-catalog-refresh/1"}
+		if offer.core {
+			offered = append(offered, "dcs-core-relay/2")
+		}
+		if offer.device {
+			offered = append(offered, "device-capabilities/2")
+		}
+		send(w, map[string]any{"type": "hello", "version": 3, "request_id": 1, "optional_features": offered})
+		selected, _ := readFrame(r, "hello_reply")["optional_features"].([]any)
+		for _, feature := range offered {
+			want := feature == "activity-selection/1" || (feature == "dcs-core-relay/2" && offer.core) ||
+				(offer.device && (feature == "device-capabilities/2" || strings.HasPrefix(feature, "saved-")))
+			if slices.Contains(selected, any(feature)) != want {
+				t.Fatalf("hello selected %v for offer %v", selected, offered)
+			}
+		}
+		readFrame(r, "conversation_ready")
+		send(w, map[string]any{"type": "heartbeat"})
+		readFrame(r, "heartbeat")
+		conn.Close()
+	}
 	granted, grantWrite, grantRead := connectCore(appProfile)
 	negotiateCore(grantWrite, grantRead, true)
 	publish := map[string]any{"type": "core_relay_publish_v2", "context": map[string]any{}, "request_id": 2, "core_instance_id": "isolated-core",

@@ -243,6 +243,18 @@
       }
     },
     {
+      "id": "retired_core_publication",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "core_relay_publish",
+        "request_id": 21,
+        "core_instance_id": "local-core-1",
+        "capabilities": [],
+        "mission_state": { "status": "no_mission" }
+      }
+    },
+    {
       "id": "retired_publication",
       "direction": "client",
       "valid": false,

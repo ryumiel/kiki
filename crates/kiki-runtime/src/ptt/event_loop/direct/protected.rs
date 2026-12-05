@@ -888,6 +888,30 @@ mod tests {
     }
 
     #[test]
+    fn old_only_rio_keeps_shared_conversation_without_publication() {
+        use crate::protected_rio_transport::verified_core_relay::relay_fixture;
+        let mut peer = ProtectedFramed::new(Box::new(EnvelopeFixture(Some(relay_fixture(
+            "core",
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        )))));
+        assert!(peer.offers_core_relay());
+        // An old server selects only the intersection with this publisher's offer.
+        let selected = json!({"optional_features":["activity-selection/1"]});
+        peer.confirm_core_relay(&selected).unwrap();
+        peer.negotiate_capabilities(&selected);
+        peer.accept_shared(&json!({"type":"status"})).unwrap();
+        for kind in ["conversation_snapshot", "conversation_ready"] {
+            assert!(peer.accept_shared(&json!({"type":kind,"conversation_id":"0123456789abcdef0123456789abcdef","seq":"0"})).unwrap());
+        }
+        assert!(peer.activity_negotiated);
+        assert!(!peer.needs_clock_publication());
+        assert!(peer
+            .refresh_core_relay(|| panic!("unexpected publication"))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
     fn shared_core_relay_requires_grant_and_submits_only_after_publish_reply() {
         use crate::protected_rio_transport::verified_core_relay::{relay_fixture, FEATURE};
         use std::sync::atomic::{AtomicUsize, Ordering};
