@@ -850,6 +850,16 @@ cargo test --locked --workspace --verbose
 npm run validate:local
 ```
 
+To check that concurrent Windows test processes use separate VR shared-memory
+mappings, install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/)
+and run the compositor's shared-memory unit and producer/consumer integration
+tests from the repository root. This optional check runs each test in its own
+process, so fixtures with colliding mapping names can interfere with each other.
+
+```powershell
+cargo nextest run --locked -p kiki-vr-compositor -E 'test(shmem::tests::) | test(producer_consumer_roundtrip::)' --no-fail-fast
+```
+
 For an intermittent Rust fixture failure, use
 `cargo test --locked -p <package> --lib --no-run` to locate the test executable.
 Run that same executable from the package directory with and without the test

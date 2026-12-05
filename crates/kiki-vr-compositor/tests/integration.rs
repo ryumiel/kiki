@@ -16,6 +16,7 @@ mod producer_consumer_roundtrip {
     fn unique_shm_name() -> String {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        // The PID separates concurrent test processes. The counter separates mappings within each process.
         let pid = std::process::id();
         format!("Local\\KikiIntegTest_{pid}_{id}")
     }
