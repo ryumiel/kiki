@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -923,18 +924,20 @@ func TestTrainingRetiredClaimedPlaybackReport(t *testing.T) {
 				}
 				p.c.SetReadDeadline(time.Now().Add(4 * time.Second))
 			}
+			if mode == "unknown_id_control" {
+				// The command observer runs before detach. Keep the writer held
+				// until the peer observes rejection of the unknown output.
+				if b, err := p.r.ReadByte(); err != io.EOF {
+					t.Fatalf("expected disconnect before writer release, got byte %x, error %v", b, err)
+				}
+				allowSettle()
+				await(role.closed, "role closes after disconnect")
+				return
+			}
 			allowSettle()
 			line, err := readLine(p.r)
 			if err != nil {
-				await(role.closed, "role closes after disconnect")
-				if mode == "unknown_id_control" {
-					t.Logf("unknown output rejected: peer disconnected (%v); no abort or grant", err)
-					return
-				}
 				t.Fatalf("received first PCM, then peer disconnected (%v) before any abort or grant", err)
-			}
-			if mode == "unknown_id_control" {
-				t.Fatalf("unknown output should disconnect; got %s", line)
 			}
 			var abort object
 			if err := json.Unmarshal(line, &abort); err != nil || abort["type"] != "output_abort" ||

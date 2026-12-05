@@ -872,7 +872,7 @@ describe("Integration AI provider settings", () => {
     fireEvent.change(shared, { target: { value: "35" } });
     view.rerender(f.section("AI provider"));
     const selector = await screen.findByLabelText("AI provider");
-    expect(selector).toHaveFocus();
+    await waitFor(() => expect(selector).toHaveFocus());
     fireEvent.change(screen.getByLabelText("Grok voice"), {
       target: { value: "Ara" },
     });
