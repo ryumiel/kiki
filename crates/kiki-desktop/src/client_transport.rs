@@ -24,6 +24,10 @@ mod saved_shortcut_catalog;
 mod saved_shortcuts;
 
 #[cfg(windows)]
+#[path = "saved_catalogs.rs"]
+mod saved_catalogs;
+
+#[cfg(windows)]
 struct PendingShortcut {
     call: device_capabilities::SavedProgramCall,
     result: mpsc::Receiver<
@@ -43,7 +47,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 #[cfg(unix)]
 use std::path::Path;
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -795,11 +799,15 @@ struct Worker {
     activities: ActivityClient,
     activity_exchange: Option<ActivityExchange>,
     #[cfg(windows)]
-    saved_catalog: Option<saved_program_catalog::ProgramCatalog>,
+    catalogs: saved_catalogs::SavedCatalogs,
     #[cfg(windows)]
-    shortcut_catalog: Option<Arc<saved_shortcut_catalog::ShortcutCatalog>>,
+    catalog_root: Option<PathBuf>,
     #[cfg(windows)]
-    shortcut_catalog_load: Option<mpsc::Receiver<Option<saved_shortcut_catalog::ShortcutCatalog>>>,
+    catalog_load: Option<mpsc::Receiver<(saved_catalogs::SavedCatalogs, bool)>>,
+    #[cfg(windows)]
+    next_catalog_scan: Instant,
+    #[cfg(windows)]
+    refresh_needs_read: bool,
     #[cfg(windows)]
     shortcut_outcome: Option<PendingShortcut>,
     #[cfg(windows)]
@@ -925,11 +933,18 @@ impl Worker {
             activities: ActivityClient::default(),
             activity_exchange: None,
             #[cfg(windows)]
-            saved_catalog: None,
+            catalogs: Default::default(),
             #[cfg(windows)]
-            shortcut_catalog: None,
+            catalog_root: std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join("Kiki").join("SavedPrograms")),
             #[cfg(windows)]
-            shortcut_catalog_load: None,
+            catalog_load: None,
+            #[cfg(windows)]
+            next_catalog_scan: Instant::now(),
+            #[cfg(windows)]
+            refresh_needs_read: false,
             #[cfg(windows)]
             shortcut_outcome: None,
             #[cfg(windows)]
@@ -993,7 +1008,7 @@ impl Worker {
             {
                 self.poll_saved_program();
                 self.poll_saved_shortcut();
-                self.poll_shortcut_catalog();
+                self.poll_catalogs();
             }
             if self.endpoint.is_v3() {
                 self.pump_v3_playback();
@@ -2777,19 +2792,7 @@ impl Worker {
         });
         if self.device_capabilities.negotiated() {
             #[cfg(windows)]
-            {
-                // Keep the definitions backing a live publication across
-                // recovery. A new attachment can load edited local files.
-                if self.device_capabilities.saved_programs() && self.saved_catalog.is_none() {
-                    self.saved_catalog = saved_program_catalog::ProgramCatalog::load();
-                }
-                if self.device_capabilities.saved_shortcuts()
-                    && self.shortcut_catalog.is_none()
-                    && self.shortcut_catalog_load.is_none()
-                {
-                    self.load_shortcut_catalog();
-                }
-            }
+            self.poll_catalogs();
             if !self.publish_device_capabilities() {
                 return;
             }
@@ -2823,11 +2826,14 @@ impl Worker {
         #[cfg(windows)]
         let publication = {
             let mut publication = publication;
+            if let Some(device) = self.catalogs.device() {
+                publication["context"]["device"] = json!(device);
+            }
             if let Some(items) = publication["capabilities"].as_array_mut() {
-                if let Some(catalog) = &self.saved_catalog {
+                if let Some(catalog) = &self.catalogs.programs {
                     items.extend_from_slice(catalog.descriptions());
                 }
-                if let Some(catalog) = &self.shortcut_catalog {
+                if let Some(catalog) = &self.catalogs.shortcuts {
                     items.extend_from_slice(catalog.descriptions());
                 }
             }
@@ -2846,52 +2852,64 @@ impl Worker {
     }
 
     #[cfg(windows)]
-    fn load_shortcut_catalog(&mut self) {
-        // Bound file lookups across reconnects and expired preparations.
+    fn poll_catalogs(&mut self) {
+        if !self.device_capabilities.saved_programs() || self.shared_cursor.ready().is_none() {
+            return;
+        }
+        if let Some(receiver) = &self.catalog_load {
+            let result = match receiver.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return,
+                other => other,
+            };
+            self.catalog_load = None;
+            if let Ok((next, valid)) = result {
+                if self.catalogs.revisions() != next.revisions() {
+                    self.catalogs = next;
+                    self.device_capabilities.invalidate_local_catalog();
+                    if !self.publish_device_capabilities() {
+                        return;
+                    }
+                }
+                if !self.refresh_needs_read {
+                    if valid {
+                        self.finish_catalog_refresh();
+                    } else if let Some((id, _)) = self.catalog_refresh.take() {
+                        self.reply_catalog_refresh(id, None);
+                    }
+                }
+            } else if let Some((id, _)) = self.catalog_refresh.take() {
+                self.reply_catalog_refresh(id, None);
+            }
+        }
+        if !self.refresh_needs_read && Instant::now() < self.next_catalog_scan {
+            return;
+        }
+        let Some(root) = self.catalog_root.clone() else {
+            self.refresh_needs_read = false;
+            if let Some((id, _)) = self.catalog_refresh.take() {
+                self.reply_catalog_refresh(id, None);
+            }
+            return;
+        };
         let Ok(work) = self.shortcut_workers.clone().try_acquire_owned() else {
             return;
         };
-        let programs = self
-            .saved_catalog
-            .as_ref()
-            .map(|catalog| catalog.descriptions().to_vec())
-            .unwrap_or_default();
+        let catalogs = self.catalogs.clone();
+        let shortcuts = self.device_capabilities.saved_shortcuts();
         let (send, receive) = mpsc::sync_channel(1);
+        self.next_catalog_scan = Instant::now() + Duration::from_secs(1);
+        self.refresh_needs_read = false;
         if thread::Builder::new()
-            .name("kiki-shortcut-catalog".into())
+            .name("kiki-saved-catalogs".into())
             .spawn(move || {
                 let _work = work;
-                let _ = send.send(saved_shortcut_catalog::ShortcutCatalog::load(&programs));
+                let _ = send.send(catalogs.reload(&root, shortcuts));
             })
             .is_ok()
         {
-            self.shortcut_catalog_load = Some(receive);
-        }
-    }
-
-    #[cfg(windows)]
-    fn poll_shortcut_catalog(&mut self) {
-        if self.saved_outcome.is_some()
-            || self.shortcut_outcome.is_some()
-            || self.shared_cursor.ready().is_none()
-        {
-            return;
-        }
-        let Some(result) = self
-            .shortcut_catalog_load
-            .as_ref()
-            .map(|load| load.try_recv())
-        else {
-            return;
-        };
-        if matches!(result, Err(mpsc::TryRecvError::Empty)) {
-            return;
-        }
-        self.shortcut_catalog_load = None;
-        if let Ok(Some(catalog)) = result {
-            self.shortcut_catalog = Some(Arc::new(catalog));
-            self.device_capabilities.invalidate_local_catalog();
-            self.publish_device_capabilities();
+            self.catalog_load = Some(receive);
+        } else if let Some((id, _)) = self.catalog_refresh.take() {
+            self.reply_catalog_refresh(id, None);
         }
     }
 
@@ -2925,7 +2943,8 @@ impl Worker {
             conversation.and_then(|id| self.device_capabilities.claim_saved_program(frame, id))
         {
             if let Some(catalog) = self
-                .shortcut_catalog
+                .catalogs
+                .shortcuts
                 .as_ref()
                 .filter(|catalog| catalog.contains(&call.id))
                 .cloned()
@@ -2971,11 +2990,18 @@ impl Worker {
             return;
         }
         self.catalog_refresh = Some((request, conversation.to_owned()));
-        self.publish_device_capabilities();
-        self.finish_catalog_refresh();
+        #[cfg(windows)]
+        {
+            self.refresh_needs_read = true;
+            self.poll_catalogs();
+        }
     }
 
     fn finish_catalog_refresh(&mut self) {
+        #[cfg(windows)]
+        if self.refresh_needs_read || self.catalog_load.is_some() {
+            return;
+        }
         if self.device_capabilities.publication_pending() {
             return;
         }
@@ -3008,7 +3034,8 @@ impl Worker {
         let invocation = if self.saved_outcome.is_some() {
             Err(ProgramError::Unavailable)
         } else {
-            self.saved_catalog
+            self.catalogs
+                .programs
                 .as_ref()
                 .ok_or(ProgramError::Unavailable)
                 .and_then(|catalog| {
@@ -3143,12 +3170,20 @@ impl Worker {
             .device_capabilities
             .shortcut_call_current(&call, conversation)
             && self
-                .shortcut_catalog
+                .catalogs
+                .shortcuts
                 .as_ref()
                 .is_some_and(|catalog| catalog.contains(&call.id));
         let reply = match ready {
             Ok(prepared) if current => {
                 saved_shortcut_catalog::settle(call.reply, prepared.dispatch())
+            }
+            Ok(_)
+                if self
+                    .device_capabilities
+                    .saved_call_definition_changed(&call, conversation) =>
+            {
+                saved_program_catalog::settle(call.reply, Err(ProgramError::DefinitionChanged))
             }
             Ok(_) => saved_program_catalog::settle(call.reply, Err(ProgramError::Unavailable)),
             Err(error) => saved_program_catalog::settle(call.reply, Err(error)),
@@ -5303,9 +5338,10 @@ impl Worker {
         self.finish_activity(Err(unavailable(reason)));
         #[cfg(windows)]
         {
-            self.saved_catalog = None;
-            self.shortcut_catalog = None;
-            self.shortcut_catalog_load = None;
+            self.catalogs = Default::default();
+            self.catalog_load = None;
+            self.next_catalog_scan = Instant::now();
+            self.refresh_needs_read = false;
             self.shortcut_outcome = None;
             self.saved_outcome = None;
         }
@@ -5889,6 +5925,228 @@ mod managed_windows_tests {
         assert_eq!(worker.shared_cursor.ready(), Some((SHARED_CONVERSATION, 1)));
     }
 
+    #[cfg(windows)]
+    fn compile_saved_probe(root: &tempfile::TempDir) -> (PathBuf, PathBuf) {
+        let exe = root.path().join("probe.exe");
+        let source = root.path().join("probe.rs");
+        let receipt = root.path().join("receipt.txt");
+        std::fs::write(
+            &source,
+            include_bytes!("../../kiki-desktop-app/tests/fixtures/saved_program_probe.rs"),
+        )
+        .unwrap();
+        assert!(std::process::Command::new(
+            std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into())
+        )
+        .args(["--edition", "2021", "-C", "linker=lld-link"])
+        .arg(source)
+        .arg("-o")
+        .arg(&exe)
+        .status()
+        .unwrap()
+        .success());
+        (exe, receipt)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replay_saved_file_on_live_rio() {
+        use std::io::{BufRead, Write};
+        let Ok(address) = std::env::var("KIKI_TEST_REPLAY_LISTENER") else {
+            return;
+        };
+        let address: std::net::SocketAddr = address.parse().unwrap();
+        assert!(address.ip().is_loopback());
+        let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+        let mut read = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+        let snapshot = read();
+        let root = tempfile::tempdir().unwrap();
+        let (exe, receipt) = compile_saved_probe(&root);
+        let mut w = shared_settings_fixture(None);
+        w.catalog_root = Some(root.path().to_owned());
+        let hello = json!({"optional_features":[device_capabilities::FEATURE,device_capabilities::SAVED_PROGRAMS,device_capabilities::SAVED_CATALOG_REFRESH]});
+        w.device_capabilities.negotiate(true, &hello);
+        w.device_capabilities.negotiate_saved_commands(true, &hello);
+        let ready = json!({"type":"conversation_ready","conversation_id":snapshot["conversation_id"],"seq":snapshot["seq"]});
+        w.receive(snapshot);
+        w.receive(ready);
+        for i in 0..2 {
+            let packet = frames(&w, "capability_publish_v2").pop().unwrap();
+            writeln!(stream, "{packet}").unwrap();
+            w.receive(read());
+            w.receive(read());
+            if i == 0 {
+                finish_file_reads(&mut w);
+                let fixed = |value| json!({"type":"fixed","value":value});
+                let doc = json!({"device":"Desk","programs":[{"id":"flight_log","description":"Record test receipt","confirmation":"never","success":"completed",
+                    "allow_paired_invocation":true,"executable":exe,"arguments":[fixed(receipt.to_str().unwrap()),fixed(""),fixed("0"),fixed("live edit")]}]});
+                std::fs::write(
+                    root.path().join("commands.json"),
+                    serde_json::to_vec(&doc).unwrap(),
+                )
+                .unwrap();
+                let count = frames(&w, "capability_publish_v2").len();
+                let limit = Instant::now() + Duration::from_secs(4);
+                while frames(&w, "capability_publish_v2").len() == count {
+                    assert!(Instant::now() < limit);
+                    w.poll_catalogs();
+                    thread::sleep(TICK);
+                }
+            }
+        }
+        let invocation = read();
+        assert_eq!(invocation["type"], "capability_invoke");
+        w.receive(invocation);
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while w.saved_outcome.is_some() {
+            assert!(Instant::now() < deadline);
+            w.poll_saved_program();
+            thread::yield_now();
+        }
+        let result = frames(&w, "capability_result").pop().unwrap();
+        assert_eq!(result["result"], "executed");
+        assert_eq!(
+            std::fs::read_to_string(receipt)
+                .unwrap()
+                .split(char::from(0))
+                .next_back(),
+            Some("live edit")
+        );
+        writeln!(stream, "{result}").unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saved_files_replace_on_one_attachment_and_fence_private_argument_changes() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let (exe, receipt) = compile_saved_probe(&root);
+        let commands = root.path().join("commands.json");
+        let shortcuts = root.path().join("shortcuts.json");
+        let save = |argument: &str| {
+            let slot = |value| json!({"type":"fixed","value":value});
+            let doc = json!({"device":"Desk","programs":[{"id":"probe","description":"Record one argument",
+                "executable":exe,"allow_paired_invocation":true,"confirmation":"always","success":"completed",
+                "arguments":[slot(receipt.to_str().unwrap()),slot(""),slot("0"),slot(argument)]}]});
+            let next = root.path().join("next.json");
+            fs::write(&next, serde_json::to_vec(&doc).unwrap()).unwrap();
+            fs::rename(next, &commands).unwrap();
+        };
+        save("first");
+        fs::write(&shortcuts, br#"{"device":"Desk","shortcuts":[{"id":"cue","description":"Test cue","keys":[119],"allow_paired_invocation":true}]}"#).unwrap();
+        let mut w = shared_settings_fixture(None);
+        w.catalog_root = Some(root.path().to_owned());
+        let hello = json!({"optional_features":[device_capabilities::FEATURE,device_capabilities::SAVED_PROGRAMS,
+            device_capabilities::SAVED_SHORTCUTS,device_capabilities::SAVED_CATALOG_REFRESH]});
+        w.device_capabilities.negotiate(true, &hello);
+        w.device_capabilities.negotiate_saved_commands(true, &hello);
+        w.receive(json!({"type":"conversation_snapshot","conversation_id":SHARED_CONVERSATION,"seq":"0","state":{"operation_id":null,"activity":null},"history_truncated":false}));
+        w.receive(
+            json!({"type":"conversation_ready","conversation_id":SHARED_CONVERSATION,"seq":"0"}),
+        );
+        let publish = |w: &Worker| frames(w, "capability_publish_v2").pop().unwrap();
+        let provider = "22222222222222222222222222222222";
+        let accept = |w: &mut Worker, rev: &str| {
+            let p = publish(w);
+            w.receive(json!({"type":"capability_publish_reply","request_id":p["request_id"],"result":"ok","provider_id":provider,"publication_id":rev}));
+            w.receive(
+                json!({"type":"capability_availability","conversation_id":SHARED_CONVERSATION,
+                "providers":[{"provider_id":provider,"capabilities":p["capabilities"]}]}),
+            );
+        };
+        let invoke = |w: &mut Worker, rev: &str, id: &str| {
+            w.receive(json!({"type":"capability_invoke","conversation_id":SHARED_CONVERSATION,"provider_id":provider,
+                "publication_id":rev,"capability_id":"probe","arguments":{},"call_id":id,"read_only":false}));
+        };
+        let scan = |w: &mut Worker| {
+            w.next_catalog_scan = Instant::now();
+            w.poll_catalogs();
+            finish_file_reads(w);
+        };
+        accept(&mut w, "11111111111111111111111111111111");
+        finish_file_reads(&mut w);
+        let first = publish(&w);
+        assert_eq!(first["context"]["device"], "Desk");
+        assert_eq!(first["capabilities"].as_array().unwrap().len(), 3);
+        let first_id = "33333333333333333333333333333333";
+        let second_id = "44444444444444444444444444444444";
+        accept(&mut w, first_id);
+        save("second value");
+        invoke(&mut w, first_id, "1");
+        assert_eq!(
+            frames(&w, "capability_result").last().unwrap()["reason"],
+            "definition_changed_before_execution"
+        );
+        assert!(!receipt.exists());
+        w.receive(json!({"type":"saved_catalog_refresh","conversation_id":SHARED_CONVERSATION,"request_id":73}));
+        finish_file_reads(&mut w);
+        assert!(frames(&w, "saved_catalog_refresh_reply").is_empty());
+        let second = publish(&w);
+        assert_ne!(first["request_id"], second["request_id"]);
+        assert_eq!(first["capabilities"], second["capabilities"]);
+        accept(&mut w, second_id);
+        assert_eq!(
+            frames(&w, "saved_catalog_refresh_reply").last().unwrap()["publication_id"],
+            second_id
+        );
+        fs::write(&shortcuts, b"{").unwrap();
+        w.receive(json!({"type":"saved_catalog_refresh","conversation_id":SHARED_CONVERSATION,"request_id":74}));
+        finish_file_reads(&mut w);
+        assert_eq!(
+            frames(&w, "saved_catalog_refresh_reply").last().unwrap()["result"],
+            "unavailable"
+        );
+        assert_eq!(publish(&w), second);
+        invoke(&mut w, second_id, "2");
+        let limit = Instant::now() + Duration::from_secs(5);
+        while w.saved_outcome.is_some() {
+            assert!(Instant::now() < limit);
+            w.poll_saved_program();
+            thread::yield_now();
+        }
+        assert_eq!(
+            frames(&w, "capability_result").last().unwrap()["result"],
+            "executed"
+        );
+        assert_eq!(
+            fs::read_to_string(&receipt)
+                .unwrap()
+                .split(char::from(0))
+                .next_back(),
+            Some("second value")
+        );
+        fs::write(&shortcuts, br#"{"device":"Desk","shortcuts":[]}"#).unwrap();
+        scan(&mut w);
+        assert_eq!(publish(&w)["capabilities"].as_array().unwrap().len(), 2);
+        accept(&mut w, "55555555555555555555555555555555");
+        fs::remove_file(&commands).unwrap();
+        scan(&mut w);
+        accept(&mut w, "66666666666666666666666666666666");
+        fs::remove_file(&shortcuts).unwrap();
+        scan(&mut w);
+        let empty = publish(&w);
+        assert_eq!(empty["capabilities"].as_array().unwrap().len(), 1);
+        assert_eq!(empty["context"]["device"], "Desk");
+        assert_eq!(w.shared_cursor.ready(), Some((SHARED_CONVERSATION, 0)));
+    }
+
+    #[cfg(windows)]
+    fn finish_file_reads(w: &mut Worker) {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while w.catalog_load.is_some() || w.refresh_needs_read {
+            assert!(Instant::now() < deadline, "saved file scan timed out");
+            w.poll_catalogs();
+            thread::yield_now();
+        }
+    }
+
     #[test]
     fn device_catalog_edits_and_refresh_share_the_live_attachment() {
         const PROVIDER: &str = "22222222222222222222222222222222";
@@ -5896,6 +6154,12 @@ mod managed_windows_tests {
         const SECOND: &str = "44444444444444444444444444444444";
         const FINAL: &str = "55555555555555555555555555555555";
         let mut w = shared_settings_fixture(None);
+        #[cfg(windows)]
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        {
+            w.catalog_root = Some(root.path().to_owned());
+        }
         let hello = json!({"optional_features":[device_capabilities::FEATURE,device_capabilities::SAVED_PROGRAMS,device_capabilities::SAVED_CATALOG_REFRESH]});
         w.device_capabilities.negotiate(true, &hello);
         w.device_capabilities.negotiate_saved_commands(true, &hello);
@@ -5939,6 +6203,8 @@ mod managed_windows_tests {
             w.receive(json!({"type":"saved_catalog_refresh","conversation_id":SHARED_CONVERSATION,"request_id":73}));
             assert!(frames(&w, "saved_catalog_refresh_reply").is_empty());
         }
+        #[cfg(windows)]
+        finish_file_reads(&mut w);
         accept(&mut w, &empty, SECOND);
         #[cfg(windows)]
         assert_eq!(

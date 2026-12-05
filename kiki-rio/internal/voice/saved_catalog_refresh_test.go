@@ -3,6 +3,7 @@ package voice
 import (
 	"encoding/json"
 	"net"
+	"os"
 	"strings"
 	"testing"
 )
@@ -10,13 +11,27 @@ import (
 // The executor's ordered stream proves the number of refreshes and invokes.
 // Heartbeat is a barrier after the voice owner has settled the request.
 func TestSavedRefreshUsesOneExplicitRequest(t *testing.T) {
-	for _, trial := range []string{"ordinary", "miss", "repeated_miss", "stale", "unknown"} {
+	trials := []string{"ordinary", "miss", "repeated_miss", "stale", "unknown"}
+	binary := os.Getenv("KIKI_TEST_DESKTOP_REPLAY_BINARY")
+	if binary != "" {
+		trials = append(trials, "desktop_local", "desktop_remote")
+	}
+	for _, trial := range trials {
 		t.Run(trial, func(t *testing.T) {
 			f := newRealtimeFixture(t, func(ln net.Listener) net.Listener {
 				return savedProgramSettingsListener{&capabilityFixtureListener{Listener: ln}, false}
 			})
-			origin, initial := savedProgramPeer(t, f.ln, true)
-			executor, _ := savedProgramPeer(t, f.ln, true, savedCatalogRefreshFeature)
+			var originFeatures []string
+			if trial == "desktop_local" {
+				originFeatures = []string{savedCatalogRefreshFeature}
+			}
+			origin, initial := savedProgramPeer(t, f.ln, true, originFeatures...)
+			executor := origin
+			if trial != "desktop_local" {
+				executor, _ = savedProgramPeer(t, f.ln, true, savedCatalogRefreshFeature)
+			}
+			joined := strings.HasPrefix(trial, "desktop_")
+			var desktop peer
 			def := object{"id": "flight_log", "readOnly": false, "tool": dcsTool("flight_log", "Log a fixture.", object{}), "saved_program": object{"device": "Desk", "confirmation": "never", "success": "completed", "feedback": "quiet"}}
 			publish := func(items []object) object {
 				executor.send(object{"type": capabilityPublish, "context": object{"device": "Desk"}, "request_id": 2, "capabilities": items})
@@ -32,7 +47,26 @@ func TestSavedRefreshUsesOneExplicitRequest(t *testing.T) {
 			if trial == "miss" || trial == "repeated_miss" {
 				items = []object{}
 			}
-			pub := publish(items)
+			var pub object
+			if joined {
+				desktop = openRustReplay(t, binary, "client_transport::managed_windows_tests::replay_saved_file_on_live_rio")
+				desktop.send(initial)
+				for i := 0; i < 2; i++ {
+					packet := desktop.read(capabilityPublish)
+					executor.send(packet)
+					pub = executor.read("capability_publish_reply")
+					if pub["result"] != "ok" {
+						t.Fatal(pub)
+					}
+					desktop.send(pub)
+					desktop.send(executor.read("capability_availability"))
+					if trial != "desktop_local" {
+						origin.read("capability_availability")
+					}
+				}
+			} else {
+				pub = publish(items)
+			}
 			origin.send(object{"type": "media_ready", "request_id": 2, "ready": true})
 			origin.reply(2)
 			origin.status(nil, false, false)
@@ -71,7 +105,7 @@ func TestSavedRefreshUsesOneExplicitRequest(t *testing.T) {
 				}
 			}
 			var invoked object
-			if trial == "ordinary" || trial == "stale" || trial == "unknown" {
+			if joined || trial == "ordinary" || trial == "stale" || trial == "unknown" {
 				invoked = next()
 				if invoked["type"] != "capability_invoke" {
 					t.Fatal(invoked)
@@ -87,6 +121,16 @@ func TestSavedRefreshUsesOneExplicitRequest(t *testing.T) {
 					delete(settlement, "reason")
 					settlement["result"] = "executed"
 					settlement["output"] = object{"status": "completed"}
+				}
+				if joined {
+					if invoked["publication_id"] != pub["publication_id"] {
+						t.Fatal(invoked)
+					}
+					desktop.send(invoked)
+					settlement = desktop.read(capabilityResult)
+					if settlement["result"] != "executed" || settlement["call_id"] != invoked["call_id"] {
+						t.Fatal(settlement)
+					}
 				}
 				executor.send(settlement)
 			}

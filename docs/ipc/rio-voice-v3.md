@@ -460,9 +460,13 @@ reply to the original attachment, conversation and outstanding request.
 Re-resolve permissions and confirmation. Unknown action outcomes never replay.
 
 The Windows Desktop provider reads the current account's
-`%LOCALAPPDATA%\Kiki\SavedPrograms\commands.json` when its protected
-attachment recovers. Save the file locally, then reconnect the provider to
-publish it. Each enabled record selects a local executable and binds named
+`%LOCALAPPDATA%\Kiki\SavedPrograms\commands.json` on its protected
+attachment and checks for edits while connected. A valid save or atomic
+replacement publishes the complete device catalog. Removing either file
+withdraws its tools. A malformed or unreadable file retains its last accepted
+definitions, and the executor checks the source again before each dispatch.
+A refresh request rereads both negotiated files and reports the accepted
+revision only after successful validation and publication. Each enabled record selects a local executable and binds named
 inputs to separate argument slots. For example:
 
 ```json
@@ -523,8 +527,9 @@ depends on the app accepting window keyboard messages. Apps that require
 hardware input or system modifier state may disregard those messages. Rio never
 receives the registered keys or executable path, and the shortcut takes no
 invocation inputs.
-Reconnect to publish the shortcut again if its configured path resolves to a
-different executable or the executable file was replaced.
+A shortcut binds the selected executable identity when its definition loads.
+If only the executable at that path changes, the existing registration refuses
+dispatch. Editing its configuration or reconnecting binds the target again.
 
 In OpenAI-backed General, describe the action in your own words and name a
 device if you want a specific provider. Rio follows the

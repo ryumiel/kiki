@@ -138,6 +138,20 @@ impl DeviceCapabilities {
         self.pending.is_some()
     }
 
+    pub fn saved_call_definition_changed(
+        &self,
+        call: &SavedProgramCall,
+        conversation: &str,
+    ) -> bool {
+        self.shortcuts
+            && call.reply["conversation_id"] == conversation
+            && self.publication.as_ref().is_some_and(|p| {
+                call.reply["provider_id"] == p.provider
+                    && (p.local_revision != self.local_revision
+                        || call.reply["publication_id"] != p.revision)
+            })
+    }
+
     pub fn shortcut_call_current(&self, call: &SavedProgramCall, conversation: &str) -> bool {
         self.shortcuts
             && !self.publication_pending()
@@ -247,10 +261,12 @@ impl DeviceCapabilities {
                     || frame["publication_id"] != publication.revision)
             {
                 self.last_call = call;
-                return Some(
-                    json!({"type":"capability_result","conversation_id":conversation,"call_id":frame["call_id"],
-                    "provider_id":frame["provider_id"],"publication_id":frame["publication_id"],"result":"rejected"}),
-                );
+                let mut reply = json!({"type":"capability_result","conversation_id":conversation,"call_id":frame["call_id"],
+                    "provider_id":frame["provider_id"],"publication_id":frame["publication_id"],"result":"rejected"});
+                if self.refresh && frame["read_only"] == false {
+                    reply["reason"] = json!("definition_changed_before_execution");
+                }
+                return Some(reply);
             }
         }
         let mut result = self.claim(frame, conversation, false)?;

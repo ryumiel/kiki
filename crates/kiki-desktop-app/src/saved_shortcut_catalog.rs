@@ -1,14 +1,14 @@
 //! Windows shortcut registration and preparation for protected Desktop attachments.
 
 use super::{
-    saved_program_catalog::{read_catalog, Confirmation, Feedback},
+    saved_program_catalog::{read_catalog, verify_source, Confirmation, Feedback},
     saved_programs::{valid_identifier, ProgramError},
     saved_shortcuts::{self, DispatchError, PreparedShortcut, ShortcutTarget},
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, fs::File, path::PathBuf, time::Instant};
+use std::{collections::HashMap, path::PathBuf, time::Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 
 #[derive(Deserialize)]
@@ -43,32 +43,27 @@ pub(super) struct ShortcutCatalog {
     shortcuts: HashMap<String, LocalShortcut>,
     descriptions: Vec<Value>,
     source: PathBuf,
-    digest: [u8; 32],
+    pub(super) digest: [u8; 32],
+    pub(super) device: String,
 }
 
 pub(super) struct ShortcutInvocation {
     prepared: PreparedShortcut,
-    _source: File,
+    source: PathBuf,
+    digest: [u8; 32],
 }
 
 impl ShortcutInvocation {
     pub(super) fn dispatch(self) -> Result<(), DispatchError> {
+        let _guard = verify_source(&self.source, self.digest).map_err(|err| match err {
+            ProgramError::DefinitionChanged => DispatchError::DefinitionChanged,
+            _ => DispatchError::Unavailable,
+        })?;
         self.prepared.dispatch()
     }
 }
 
 impl ShortcutCatalog {
-    pub(super) fn load(programs: &[Value]) -> Option<Self> {
-        let source = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-            .join("Kiki")
-            .join("SavedPrograms")
-            .join("shortcuts.json");
-        if !source.is_absolute() {
-            return None;
-        }
-        Self::load_file(source, programs)
-    }
-
     pub(super) fn load_file(source: PathBuf, programs: &[Value]) -> Option<Self> {
         let (_, bytes) = read_catalog(&source).ok()?;
         let document: Document = serde_json::from_slice(&bytes).ok()?;
@@ -86,6 +81,7 @@ impl ShortcutCatalog {
         let mut catalog = Self {
             shortcuts: HashMap::new(),
             descriptions: Vec::new(),
+            device: device.clone(),
             source,
             digest: Sha256::digest(bytes).into(),
         };
@@ -153,11 +149,7 @@ impl ShortcutCatalog {
         if !arguments.is_empty() {
             return Err(ProgramError::InvalidInputs);
         }
-        let (source, bytes) =
-            read_catalog(&self.source).map_err(|_| ProgramError::DefinitionChanged)?;
-        if self.digest != <[u8; 32]>::from(Sha256::digest(bytes)) {
-            return Err(ProgramError::DefinitionChanged);
-        }
+        let _source = verify_source(&self.source, self.digest)?;
         let prepared = saved_shortcuts::prepare(&shortcut.keys, shortcut.target.as_ref(), deadline)
             .map_err(|error| match error {
                 DispatchError::TargetChanged => ProgramError::TargetChanged,
@@ -167,7 +159,8 @@ impl ShortcutCatalog {
             })?;
         Ok(ShortcutInvocation {
             prepared,
-            _source: source,
+            source: self.source.clone(),
+            digest: self.digest,
         })
     }
 }
@@ -184,6 +177,7 @@ pub(super) fn settle(mut reply: Value, result: Result<(), DispatchError>) -> Val
         }
         Err(error) => {
             let reason = match error {
+                DispatchError::DefinitionChanged => "definition_changed_before_execution",
                 DispatchError::DeadlineElapsed => "deadline_elapsed",
                 DispatchError::InvalidShortcut => "invalid_inputs",
                 _ => "unavailable",

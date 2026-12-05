@@ -253,6 +253,18 @@ fn provider_manifest_publishes_only_opted_in_commands_and_fences_edits() {
         json!({"result":"executed","output":{"status":"completed"}})
     );
     assert_eq!(fixture.receipt().split('\0').next_back(), Some("two words"));
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert_eq!(
+            catalog.launch("probe", &args, deadline()).err(),
+            Some(ProgramError::Unavailable)
+        );
+    }
     document["programs"][1]["allow_paired_invocation"] = json!(false);
     fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
     assert_eq!(
@@ -324,6 +336,72 @@ fn shortcuts_keep_the_program_manifest_readable_and_accept_no_call_arguments() {
         current.prepare("cue", &Map::new(), deadline()).err(),
         Some(ProgramError::DefinitionChanged),
     );
+}
+
+#[test]
+fn changed_prepared_shortcut_posts_no_keys_and_new_registration_posts_new_keys() {
+    use windows::{
+        core::w,
+        Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, PeekMessageW, MSG, PM_REMOVE, WM_KEYDOWN, WM_KEYUP,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+        },
+    };
+    // The test owns a separate nonactivating window and reads only its key messages.
+    let window = unsafe {
+        CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!("Kiki shortcut test"),
+            WS_POPUP | WS_VISIBLE,
+            -10000,
+            -10000,
+            1,
+            1,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+    .unwrap();
+    let keys = || {
+        let mut messages = Vec::new();
+        let mut message = MSG::default();
+        // SAFETY: the window belongs to this test thread and the output is initialized.
+        while unsafe { PeekMessageW(&mut message, window, WM_KEYDOWN, WM_KEYUP, PM_REMOVE) }
+            .as_bool()
+        {
+            messages.push((message.message, message.wParam.0));
+        }
+        messages
+    };
+    let fixture = Fixture::new();
+    let path = fixture.root.join("shortcuts.json");
+    let save = |key| {
+        fs::write(&path, serde_json::to_vec(&json!({
+        "device":"Desk","shortcuts":[{"id":"cue","description":"Test key","allow_paired_invocation":true,
+        "keys":[key],"target_executable":std::env::current_exe().unwrap()}]
+    })).unwrap()).unwrap()
+    };
+    save(119);
+    let first = saved_shortcut_catalog::ShortcutCatalog::load_file(path.clone(), &[]).unwrap();
+    let prepared = first.prepare("cue", &Map::new(), deadline()).unwrap();
+    save(120);
+    assert_eq!(
+        prepared.dispatch(),
+        Err(saved_shortcuts::DispatchError::DefinitionChanged)
+    );
+    assert!(keys().is_empty());
+    let current = saved_shortcut_catalog::ShortcutCatalog::load_file(path, &[]).unwrap();
+    current
+        .prepare("cue", &Map::new(), deadline())
+        .unwrap()
+        .dispatch()
+        .unwrap();
+    assert_eq!(keys(), vec![(WM_KEYDOWN, 120), (WM_KEYUP, 120)]);
+    // SAFETY: this thread created and exclusively owns the window.
+    unsafe { DestroyWindow(window) }.unwrap();
 }
 
 #[test]
