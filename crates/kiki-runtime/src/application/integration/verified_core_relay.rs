@@ -621,6 +621,29 @@ mod tests {
     }
 
     #[test]
+    fn partial_sample_replaces_readings_without_changing_catalog() {
+        use kiki_core::context_v2::LuaSnapshot;
+        let mut world = kiki_api::world_model::WorldModel::default();
+        world.context.active("mission", Some("seat"));
+        world.producer_context_enabled = true;
+        let mut sample = LuaSnapshot {
+            aircraft_type: Some("F-14B".into()),
+            fuel_internal_kg: Some(42.0),
+            ..Default::default()
+        };
+        world.update_from_associated_lua(&sample);
+        let generation = world.relay_aircraft_scope().0;
+        sample.fuel_internal_kg = None;
+        sample.ias_kts = Some(240.0);
+        world.update_from_associated_lua(&sample);
+        assert_eq!(flight_status(&world)["readings"], json!({"ias_kts":240.0}));
+        sample.fuel_internal_kg = Some(0.0);
+        world.update_from_associated_lua(&sample);
+        assert_eq!(flight_status(&world)["readings"]["fuel_internal_kg"], 0.0);
+        assert_eq!(world.relay_aircraft_scope().0, generation);
+    }
+
+    #[test]
     fn core_relay_uses_the_owned_runtime_and_fences_a_changed_player() {
         use tokio::sync::{broadcast, mpsc, RwLock};
         let (commands, _command_rx) = mpsc::channel(4);

@@ -582,6 +582,20 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "received_at_unix_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "game_time": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "elapsed_s": { "type": "number", "minimum": 0 },
+            "mission_start_s": { "type": "number", "minimum": 0 }
+          },
+          "required": ["elapsed_s"]
+        },
         "captured_mono_ms": {
           "type": "integer",
           "minimum": 0,

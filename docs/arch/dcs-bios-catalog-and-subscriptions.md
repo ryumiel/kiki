@@ -22,6 +22,12 @@ We need:
 - **Loader**: `kiki_dcs::dcs_bios::json_loader::load_aircraft_controls()` resolves an aircraft variant via `AircraftAliases.json`, then loads all module JSONs into a flat `HashMap<String, ControlDef>`.
 - **Telemetry Extraction**: `IngestCoordinator` uses loaded definitions for the telemetry pipeline. `DcsControlCatalog` owns subscription-value decoding over the same loaded map, behind the Core catalog boundary.
 
+## Receiver and byte receipts
+
+Core marks the local DCS-BIOS path ready after binding the UDP socket and joining the multicast group. Closing the receiver opens an interruption. The next ready receiver starts a new session awaiting its first complete record. Silence can make reconstructed readings stale while the receiver retains its history of completed address ranges. Remote shutdown and the number of lost datagrams remain unknown.
+
+Only an in-bounds, nonempty memory record completed in the current stream advances the Core receipt time. The address ranges describe bytes received in complete records for the current receiver and mission, with inclusive endpoints. A delta that updates B leaves A observed while its provenance remains valid. A partial overwrite can make a current reading unavailable until the record completes. After invalidation, receiving B alone establishes evidence only for B. Archived receiver sessions retain their final observed ranges. Raw BIOS records carry no producer game time.
+
 ## Control Definitions
 
 Controls are loaded at runtime from DCS-BIOS native JSON files — no hand-maintained catalog or code generation step is required.

@@ -179,7 +179,7 @@ local function decodeObject(text)
     local fields = {}
     local allowed = {protocol = true, role = true, challenge = true, producer_id = true, stream_id = true,
         epoch = true, sequence = true, player_epoch = true, frame_id = true, kind = true,
-        payload = true, registration_id = true, type = true, id = true}
+        payload = true, registration_id = true, game_time = true, type = true, id = true}
     for index = 1, #text do
         local c = text:sub(index, index)
         if quoted then
@@ -247,6 +247,15 @@ local function parseFrame(text)
     else
         required = {protocol = true, producer_id = true, stream_id = true, epoch = true, sequence = true,
             player_epoch = true, frame_id = true, kind = true, payload = true, registration_id = true}
+        if value.game_time ~= nil then
+            required.game_time = true
+            local clock = value.game_time
+            local function seconds(v) return type(v) == 'number' and v >= 0 and v < math.huge end
+            assert(shapes.game_time == '{' and seconds(clock.elapsed_s), 'invalid game time')
+            for key, v in pairs(clock) do
+                assert((key == 'elapsed_s' or key == 'mission_start_s') and seconds(v), 'invalid game time')
+            end
+        end
         assert(value.protocol == 1 and id(value.producer_id) and id(value.stream_id)
             and id(value.epoch) and id(value.registration_id), 'invalid capture identity')
         assert(type(value.sequence) == 'number' and value.sequence >= 0
@@ -654,6 +663,17 @@ local function captureOwnship(payload)
     end
 end
 
+local function readSeconds(getter)
+    local ok, seconds = pcall(getter)
+    if ok and finite(seconds) and seconds >= 0 then return seconds end
+end
+
+local function captureGameTime()
+    local elapsed, start = readSeconds(LoGetModelTime), readSeconds(LoGetMissionStartTime)
+    local observation = elapsed and {elapsed_s = elapsed, mission_start_s = start}
+    return observation, start
+end
+
 local navigationPublicationTime, navigationPublicationRegistration = -math.huge, nil
 local function publishRouteAvailability(registration)
     if type(registration.player_epoch) ~= 'string' then return end
@@ -667,7 +687,7 @@ local function publishRouteAvailability(registration)
     kiki.send({protocol = 1, producer_id = registration.producer_id,
         registration_id = registration.registration_id, epoch = registration.epoch,
         stream_id = registration.stream_id, sequence = session.exportSequence,
-        player_epoch = registration.player_epoch, frame_id = JSON.null, kind = 'references',
+        player_epoch = registration.player_epoch, frame_id = JSON.null, kind = 'references', game_time = captureGameTime(),
         payload = {source = 'ownship_route', available = false, references = {}, omitted_count = 0,
             limitations = {'F-14 fixed-point mapping and cockpit edit synchronization are unqualified'}}})
 end
@@ -723,13 +743,14 @@ function kiki.sendTelemetry()
     local ias_ms = LoGetIndicatedAirSpeed()
     local vs_ms = LoGetVerticalVelocity()
     local mach = LoGetMachNumber()
-    local model_time = LoGetModelTime()
+    local gameTime, start = captureGameTime()
 
     local payload = {
         indicated_airspeed_kt = ias_ms and (ias_ms * 1.94384) or nil,
         vertical_speed_fpm = vs_ms and (vs_ms * 196.85) or nil,
         mach_number = mach,
-        model_time_s = model_time
+        model_time_s = gameTime and gameTime.elapsed_s,
+        mission_start_s = start
     }
 
     captureOwnship(payload)
@@ -816,10 +837,6 @@ function kiki.sendTelemetry()
     if ok and val then
         payload.pilot_name = val
     end
-    ok, val = pcall(LoGetMissionStartTime)
-    if ok and val then
-        payload.mission_start_s = val
-    end
 
     -- Altitude fallback (ALWAYS-available, outside ownship gate)
     -- LoGetAltitude() returns meters; convert to feet for consistency
@@ -835,7 +852,7 @@ function kiki.sendTelemetry()
         local ok, err = kiki.send({protocol = 1, producer_id = registration.producer_id,
             registration_id = registration.registration_id, epoch = registration.epoch,
             stream_id = registration.stream_id, sequence = captureSequence,
-            player_epoch = registration.player_epoch, frame_id = frameId, kind = 'state', payload = payload})
+            player_epoch = registration.player_epoch, frame_id = frameId, kind = 'state', game_time = gameTime, payload = payload})
         if not ok then return false, err end
         publishRouteAvailability(registration)
         -- Explicit compatibility view for existing Core telemetry consumers.

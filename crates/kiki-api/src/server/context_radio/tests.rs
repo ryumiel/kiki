@@ -56,6 +56,8 @@ fn capture(model: &mut WorldModel, text: &str) {
     model.radio_history.capture(
         &instance,
         RadioCapture {
+            received_at_unix_ms: None,
+            game_time: None,
             mission_id: model.context.lifecycle.mission_id.clone(),
             player_revision: None,
             sender: Communicator::vaicom(12),

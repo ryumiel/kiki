@@ -21,6 +21,7 @@ fn registration() -> Registration {
 
 fn envelope() -> ProducerEnvelope {
     ProducerEnvelope {
+        game_time: None,
         protocol: 1,
         producer_id: "test-panel".into(),
         epoch: Some("test-occurrence".into()),
@@ -31,6 +32,29 @@ fn envelope() -> ProducerEnvelope {
         kind: ProducerKind::Radio,
         payload: json!({"text": "test"}).as_object().unwrap().clone(),
         registration_id: Some("test-registration".into()),
+    }
+}
+
+#[test]
+fn capture_time_preserves_zero_start_and_legacy_captures() {
+    let mut value = serde_json::to_value(envelope()).unwrap();
+    let decode = |v: &Value| serde_json::from_value::<ProducerEnvelope>(v.clone());
+    assert!(decode(&value).unwrap().game_time.is_none());
+    value["game_time"] = json!({"elapsed_s": 0});
+    let time = decode(&value).unwrap().game_time.unwrap();
+    assert_eq!(time.elapsed_s, 0.0);
+    assert!(time.mission_start_s.is_none());
+    value["game_time"] = json!({"elapsed_s": 2, "mission_start_s": 86399});
+    let time = decode(&value).unwrap().game_time.unwrap();
+    assert_eq!(time.elapsed_s, 2.0);
+    assert_eq!(time.mission_start_s, Some(86399.0));
+    for bad in [
+        json!(null),
+        json!({"elapsed_s": -1}),
+        json!({"mission_start_s": 2}),
+    ] {
+        value["game_time"] = bad;
+        assert!(decode(&value).is_err());
     }
 }
 
@@ -138,7 +162,13 @@ fn references_reject_old_commits_revocation_and_invalid_source_coordinates() {
             ..
         })
     ));
-    assert!(session.accept(reference_capture(2)).unwrap().is_none());
+    assert!(matches!(
+        session.accept(reference_capture(2)).unwrap(),
+        Some(ProducerEvent::Capture {
+            payload: CapturePayload::SequenceOnly,
+            ..
+        })
+    ));
     let mut invalid = reference_capture(4);
     invalid.payload["references"][0]["position"]["latitude_deg"] = 91.into();
     assert!(session.accept(invalid).is_err());
@@ -202,6 +232,63 @@ fn chunk_capture(first: u64, cid: u32, frame: &str) -> ProducerEnvelope {
         .unwrap()
         .clone();
     value
+}
+
+#[test]
+fn rejected_frames_do_not_consume_sequences_or_create_gaps() {
+    let mut session = session_for(registration());
+    let mut radio = radio_capture();
+    radio.sequence = 41;
+    assert!(session.accept(radio.clone()).unwrap().is_some());
+
+    let mut silent = radio.clone();
+    silent.sequence = 50;
+    silent.payload.insert("domsg".into(), false.into());
+    assert!(session.accept(silent).unwrap().is_none());
+    let mut malformed = radio.clone();
+    malformed.sequence = 60;
+    malformed.payload.insert("eventid".into(), "invalid".into());
+    assert!(session.accept(malformed).is_err());
+
+    radio.sequence = 42;
+    assert!(session.accept(radio.clone()).unwrap().is_some());
+    assert!(session.accept(radio).unwrap().is_none());
+    assert!(!session.capture_incomplete());
+}
+
+#[test]
+fn delayed_export_capture_proves_a_sequence_without_replacing_the_latest_sample() {
+    let mut registration = registration();
+    registration.producer_id = "kiki_export".into();
+    let mut session = session_for(registration);
+    let mut sample = envelope();
+    sample.producer_id = "kiki_export".into();
+    sample.kind = ProducerKind::State;
+    sample.frame_id = Some("sample".into());
+    sample.payload = json!({"indicated_airspeed_kt": 130.0})
+        .as_object()
+        .unwrap()
+        .clone();
+    for sequence in [1, 3] {
+        sample.sequence = sequence;
+        assert!(matches!(
+            session.accept(sample.clone()).unwrap(),
+            Some(ProducerEvent::Capture {
+                payload: CapturePayload::Telemetry(_),
+                ..
+            })
+        ));
+    }
+    sample.sequence = 2;
+    assert!(matches!(
+        session.accept(sample.clone()).unwrap(),
+        Some(ProducerEvent::Capture {
+            payload: CapturePayload::SequenceOnly,
+            ..
+        })
+    ));
+    assert!(!session.capture_incomplete());
+    assert!(session.accept(sample).unwrap().is_none());
 }
 
 #[test]
@@ -308,25 +395,37 @@ fn mission_radio_survives_observed_player_change_with_explicit_unknown_seat() {
 #[test]
 fn chunk_assembly_never_joins_old_and_new_or_conflicting_frames() {
     let mut session = session_for(registration());
-    assert!(session
-        .accept(chunk_capture(1, 1, "old"))
-        .unwrap()
-        .is_none());
-    assert!(session
-        .accept(chunk_capture(12, 1, "new"))
-        .unwrap()
-        .is_none());
+    assert!(matches!(
+        session.accept(chunk_capture(1, 1, "old")).unwrap(),
+        Some(ProducerEvent::Capture {
+            payload: CapturePayload::StateChunk,
+            ..
+        })
+    ));
+    assert!(matches!(
+        session.accept(chunk_capture(12, 1, "new")).unwrap(),
+        Some(ProducerEvent::Capture {
+            payload: CapturePayload::StateChunk,
+            ..
+        })
+    ));
     for cid in 2..=11 {
-        assert!(session
-            .accept(chunk_capture(1, cid, "old"))
-            .unwrap()
-            .is_none());
+        assert!(matches!(
+            session.accept(chunk_capture(1, cid, "old")).unwrap(),
+            Some(ProducerEvent::Capture {
+                payload: CapturePayload::SequenceOnly,
+                ..
+            })
+        ));
     }
     for cid in 2..11 {
-        assert!(session
-            .accept(chunk_capture(12, cid, "new"))
-            .unwrap()
-            .is_none());
+        assert!(matches!(
+            session.accept(chunk_capture(12, cid, "new")).unwrap(),
+            Some(ProducerEvent::Capture {
+                payload: CapturePayload::StateChunk,
+                ..
+            })
+        ));
     }
     let Some(ProducerEvent::Capture {
         payload: CapturePayload::State(state),
@@ -380,7 +479,16 @@ fn normalized_recipient_text_completes_repeated_state_without_relaxing_utf8() {
             };
             let event = session.accept(decoded).unwrap();
             if cid < 11 {
-                assert!(event.is_none(), "incomplete frame published");
+                assert!(
+                    matches!(
+                        event,
+                        Some(ProducerEvent::Capture {
+                            payload: CapturePayload::StateChunk,
+                            ..
+                        })
+                    ),
+                    "expected partial chunk receipt"
+                );
             } else {
                 let Some(ProducerEvent::Capture {
                     payload: CapturePayload::State(state),
@@ -399,6 +507,74 @@ fn normalized_recipient_text_completes_repeated_state_without_relaxing_utf8() {
         }
     }
     assert!(!session.capture_incomplete());
+}
+
+#[test]
+fn inconsistent_chunk_clock_does_not_change_frame_content_or_invent_time() {
+    use kiki_core::world_model_types::GameTime;
+    let captured = GameTime {
+        elapsed_s: 2.0,
+        mission_start_s: Some(86_399.0),
+    };
+    let elapsed_only = GameTime {
+        mission_start_s: None,
+        ..captured
+    };
+    let different = GameTime {
+        elapsed_s: 3.0,
+        ..captured
+    };
+    for (outlier, expected) in [
+        (Some(captured), Some(captured)),
+        (Some(elapsed_only), Some(elapsed_only)),
+        (Some(different), None),
+        (None, None),
+    ] {
+        let mut session = session_for(registration());
+        for cid in 1..=11 {
+            let mut chunk = chunk_capture(1, cid, "A");
+            chunk.game_time = if cid == 5 { outlier } else { Some(captured) };
+            let event = session.accept(chunk).unwrap().unwrap();
+            if cid == 11 {
+                let ProducerEvent::Capture {
+                    payload: CapturePayload::State(state),
+                    envelope,
+                } = event
+                else {
+                    panic!("missing complete frame");
+                };
+                assert_eq!(state.theatre(), Some("A"));
+                assert_eq!(envelope.game_time, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_seat_change_discards_even_an_unbound_registrations_partial_frame() {
+    let mut registration = registration();
+    registration.player_epoch = None;
+    let mut session = session_for(registration);
+    let chunk = |cid| {
+        let mut e = chunk_capture(1, cid, "unbound");
+        e.player_epoch = None;
+        e
+    };
+    assert!(session.accept(chunk(1)).unwrap().is_some());
+    session
+        .apply(&OwnerUpdate {
+            protocol: 1,
+            owner_control_sequence: 1,
+            update: OwnerChange::PlayerBindingChanged {
+                epoch: "test-occurrence".into(),
+                player_epoch: Some("next-seat".into()),
+            },
+        })
+        .unwrap();
+    for cid in 2..=11 {
+        assert!(session.accept(chunk(cid)).unwrap().is_none());
+    }
+    assert!(session.capture_incomplete());
 }
 
 #[test]
@@ -497,6 +673,7 @@ async fn live_observed_producer_smoke() {
             event = events.recv() => {
                 let Some(event) = event else { break; };
                 if let DcsEvent::Producer(event) = event {
+                    let ProducerEvent::Timed { event, .. } = *event else { panic!("missing receipt time") };
                     match *event {
                         ProducerEvent::Connected(welcome) => {
                             if welcome.phase == OwnerPhase::Active {
@@ -524,7 +701,7 @@ async fn live_observed_producer_smoke() {
                                 }
                             },
                             CapturePayload::State(_) => state += 1,
-                            CapturePayload::References(_) => {},
+                            CapturePayload::References(_) | CapturePayload::SequenceOnly | CapturePayload::StateChunk => {},
                             CapturePayload::Radio(_) => {
                                 radio += 1;
                                 if radio == 1 {

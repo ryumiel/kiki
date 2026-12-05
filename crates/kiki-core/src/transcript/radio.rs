@@ -74,6 +74,10 @@ pub struct RadioRecord {
     pub record_id: String,
     pub capture_sequence: u64,
     pub captured_mono_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_at_unix_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_time: Option<crate::world_model_types::GameTime>,
     pub mission_id: Option<String>,
     pub association: String,
     pub sender: Communicator,
@@ -91,6 +95,8 @@ pub struct RadioRecord {
 /// Only capture-time evidence belongs here. In particular, never enrich this
 /// input with the newest cockpit or with a guessed communicator/unit mapping.
 pub struct RadioCapture {
+    pub received_at_unix_ms: Option<u64>,
+    pub game_time: Option<crate::world_model_types::GameTime>,
     pub mission_id: Option<String>,
     pub player_revision: Option<u64>,
     pub sender: Communicator,
@@ -275,6 +281,8 @@ impl RadioLedger {
             record_id: format!("{instance}:{}", self.sequence),
             capture_sequence: self.sequence,
             captured_mono_ms: self.now_ms(),
+            received_at_unix_ms: input.received_at_unix_ms,
+            game_time: input.game_time,
             association: if input.mission_id.is_some() {
                 "confirmed"
             } else {
@@ -556,6 +564,8 @@ mod tests {
         ledger.capture(
             &binding.core_instance_id,
             RadioCapture {
+                received_at_unix_ms: None,
+                game_time: None,
                 mission_id: binding.mission_id.clone(),
                 player_revision: None,
                 sender: Communicator::vaicom(12),

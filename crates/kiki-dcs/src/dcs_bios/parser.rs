@@ -6,7 +6,10 @@ const MEMORY_SIZE: usize = 0x10000; // 64KB address space
 pub struct DcsBiosParser {
     memory: Vec<u8>,
     observed: Vec<bool>,
+    reset_for_gap: bool,
     sync_state: SyncState,
+    header_byte: Option<u8>,
+    sync_matched: usize,
     frame_address: u16,
     frame_length: u16,
     frame_bytes_read: u16,
@@ -27,6 +30,7 @@ enum SyncState {
 pub struct ParsedUpdate {
     pub address: u16,
     pub data: Vec<u8>,
+    pub(crate) valid_receipt: bool,
 }
 
 impl DcsBiosParser {
@@ -34,7 +38,10 @@ impl DcsBiosParser {
         Self {
             memory: vec![0u8; MEMORY_SIZE],
             observed: vec![false; MEMORY_SIZE],
+            reset_for_gap: false,
             sync_state: SyncState::WaitingForSync,
+            header_byte: None,
+            sync_matched: 0,
             frame_address: 0,
             frame_length: 0,
             frame_bytes_read: 0,
@@ -66,21 +73,21 @@ impl DcsBiosParser {
         let Some(end) = start.checked_add(length) else {
             return false;
         };
-        if end > self.observed.len() {
-            return false;
-        }
-
-        self.observed[start..end].iter().all(|observed| *observed)
+        self.observed
+            .get(start..end)
+            .is_some_and(|bytes| bytes.iter().all(|observed| *observed))
     }
 
     /// Expire receipt provenance without changing the cockpit memory snapshot.
     /// A frame whose data began before expiry cannot establish a receipt when it
     /// completes after the next telemetry connection begins.
     pub fn invalidate_receipts(&mut self) {
-        if matches!(
-            self.sync_state,
-            SyncState::ReadingLength | SyncState::ReadingData
-        ) {
+        if self.header_byte.is_some()
+            || matches!(
+                self.sync_state,
+                SyncState::ReadingLength | SyncState::ReadingData
+            )
+        {
             self.frame_observation_valid = false;
         }
         self.observed.fill(false);
@@ -92,18 +99,15 @@ impl DcsBiosParser {
         self.invalidate_receipts();
         for update in updates {
             let start = usize::from(update.address);
-            if let Some(end) = start
-                .checked_add(update.data.len())
-                .filter(|end| *end <= self.observed.len())
-            {
-                self.observed[start..end].copy_from_slice(&received[start..end]);
-            }
+            let end = start + update.data.len();
+            self.observed[start..end].copy_from_slice(&received[start..end]);
         }
     }
 
     pub fn process_bytes(&mut self, data: &[u8]) -> Vec<ParsedUpdate> {
-        if !data.is_empty() && self.last_update.elapsed() > self.reset_gap {
+        if !data.is_empty() && !self.reset_for_gap && self.last_update.elapsed() > self.reset_gap {
             self.reset_memory();
+            self.reset_for_gap = true;
         }
 
         let mut updates = Vec::new();
@@ -112,36 +116,36 @@ impl DcsBiosParser {
         while i < data.len() {
             match self.sync_state {
                 SyncState::WaitingForSync => {
-                    if i + 4 <= data.len() && data[i..i + 4] == SYNC_BYTES {
-                        self.sync_state = SyncState::ReadingAddress;
-                        self.frame_bytes_read = 0;
-                        i += 4;
+                    if data[i] == SYNC_BYTES[0] {
+                        self.sync_matched += 1;
+                        if self.sync_matched == SYNC_BYTES.len() {
+                            self.sync_state = SyncState::ReadingAddress;
+                            self.frame_bytes_read = 0;
+                            self.sync_matched = 0;
+                        }
                     } else {
-                        i += 1;
+                        self.sync_matched = 0;
                     }
+                    i += 1;
                 }
                 SyncState::ReadingAddress => {
-                    if i + 2 <= data.len() {
-                        self.frame_address = u16::from_le_bytes([data[i], data[i + 1]]);
+                    if self.header_byte.is_none() {
                         self.frame_observation_valid = true;
+                    }
+                    if let Some(address) = self.read_header_word(data, &mut i) {
+                        self.frame_address = address;
                         self.sync_state = SyncState::ReadingLength;
-                        i += 2;
-                    } else {
-                        break;
                     }
                 }
                 SyncState::ReadingLength => {
-                    if i + 2 <= data.len() {
-                        self.frame_length = u16::from_le_bytes([data[i], data[i + 1]]);
-                        if self.frame_length == 0 {
+                    if let Some(length) = self.read_header_word(data, &mut i) {
+                        self.frame_length = length;
+                        if length == 0 {
                             self.sync_state = SyncState::WaitingForSync;
                         } else {
                             self.sync_state = SyncState::ReadingData;
                             self.frame_bytes_read = 0;
                         }
-                        i += 2;
-                    } else {
-                        break;
                     }
                 }
                 SyncState::ReadingData => {
@@ -151,10 +155,16 @@ impl DcsBiosParser {
 
                     let start_addr =
                         (self.frame_address as usize) + (self.frame_bytes_read as usize);
-                    if start_addr + to_read <= MEMORY_SIZE {
+                    if usize::from(self.frame_address) + usize::from(self.frame_length)
+                        <= MEMORY_SIZE
+                    {
                         // A frame that is still being assembled must not combine
                         // new bytes with receipt state from its prior value.
-                        self.observed[start_addr..start_addr + to_read].fill(false);
+                        if self.frame_bytes_read as usize + to_read < self.frame_length as usize
+                            || !self.frame_observation_valid
+                        {
+                            self.observed[start_addr..start_addr + to_read].fill(false);
+                        }
                         self.memory[start_addr..start_addr + to_read]
                             .copy_from_slice(&data[i..i + to_read]);
                     }
@@ -171,6 +181,7 @@ impl DcsBiosParser {
                             }
                             updates.push(ParsedUpdate {
                                 address: self.frame_address,
+                                valid_receipt: self.frame_observation_valid,
                                 data: self.memory[update_start..update_end].to_vec(),
                             });
                         }
@@ -182,16 +193,34 @@ impl DcsBiosParser {
             }
         }
 
-        if !updates.is_empty() {
+        if updates.iter().any(|update| update.valid_receipt) {
+            self.reset_for_gap = false;
             self.last_update = Instant::now();
         }
 
         updates
     }
 
+    fn read_header_word(&mut self, bytes: &[u8], index: &mut usize) -> Option<u16> {
+        let low = self.header_byte.take().unwrap_or_else(|| {
+            let byte = bytes[*index];
+            *index += 1;
+            byte
+        });
+        if *index == bytes.len() {
+            self.header_byte = Some(low);
+            return None;
+        }
+        let high = bytes[*index];
+        *index += 1;
+        Some(u16::from_le_bytes([low, high]))
+    }
+
     pub fn parse_packet(&mut self, packet: &[u8]) -> Vec<ParsedUpdate> {
         if packet.len() >= 4 && packet[..4] == SYNC_BYTES {
             self.sync_state = SyncState::WaitingForSync;
+            self.header_byte = None;
+            self.sync_matched = 0;
             self.frame_address = 0;
             self.frame_length = 0;
             self.frame_bytes_read = 0;
@@ -199,11 +228,21 @@ impl DcsBiosParser {
         self.process_bytes(packet)
     }
 
+    pub(crate) fn restart_receiver(&mut self) {
+        self.sync_state = SyncState::WaitingForSync;
+        self.header_byte = None;
+        self.sync_matched = 0;
+        self.frame_bytes_read = 0;
+        self.reset_memory();
+    }
+
     pub fn reset_memory(&mut self) {
-        if matches!(
-            self.sync_state,
-            SyncState::ReadingLength | SyncState::ReadingData
-        ) {
+        if self.header_byte.is_some()
+            || matches!(
+                self.sync_state,
+                SyncState::ReadingLength | SyncState::ReadingData
+            )
+        {
             self.frame_observation_valid = false;
         }
         self.memory.fill(0);
@@ -236,6 +275,28 @@ impl kiki_core::comms::BiosMemorySource for DcsBiosParser {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn fragmented_headers_and_data_produce_one_valid_receipt() {
+        let bytes = [0x55, 0x55, 0x55, 0x55, 0xfe, 0xff, 2, 0, 0x01, 0x02];
+        for split in 1..bytes.len() {
+            let mut parser = DcsBiosParser::new();
+            assert!(parser.parse_packet(&bytes[..split]).is_empty());
+            let updates = parser.parse_packet(&bytes[split..]);
+            assert_eq!(updates.len(), 1, "split {split}");
+            assert!(updates[0].valid_receipt);
+            assert!(parser.has_observed_bytes(0xfffe, 2));
+        }
+    }
+
+    #[test]
+    fn receiver_restart_drops_old_header_and_requires_new_sync() {
+        let mut parser = DcsBiosParser::new();
+        parser.parse_packet(&[0x55, 0x55, 0x55, 0x55, 0xfe]);
+        parser.restart_receiver();
+        assert!(parser.parse_packet(&[0xff, 2, 0, 1, 2]).is_empty());
+        assert!(!parser.has_observed_bytes(0xfffe, 2));
+    }
 
     #[test]
     fn malformed_traffic_does_not_refresh_receipt_freshness() {

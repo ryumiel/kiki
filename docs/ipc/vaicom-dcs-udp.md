@@ -300,6 +300,14 @@ reserve a frame identity before collection. Radio uses null player association
 and survives seat-only cockpit invalidation. Actual producer teardown/socket
 loss revokes that source; recovery uses a fresh registration in the same session.
 
+The optional envelope field `game_time` carries `elapsed_s` from the DCS model
+clock and, when sampled successfully in the same capture, `mission_start_s`.
+Both values accept finite nonnegative seconds including zero. Export samples
+time during telemetry collection, the panel shares one sample across all 11
+state chunks, and the radio callback samples when the transmission starts.
+Reference collections sample their own time. A failed elapsed-time read or an
+older producer leaves the field absent. DCS-BIOS has no game-time source.
+
 Versioned captures travel panel → Export → Core on the existing TCP bridge.
 Export queues issuance/revocation before their data on the same Core connection,
 so UDP/control arrival races cannot create authority. Only exact issued session,

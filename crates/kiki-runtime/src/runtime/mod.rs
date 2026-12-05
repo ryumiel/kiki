@@ -486,14 +486,21 @@ impl CoreRuntime {
     }
 
     pub fn process_telemetry(&mut self, data: &[u8]) -> HashMap<String, ControlValue> {
-        if !self.dcs_connected() {
-            self.ingest.invalidate_receipts();
+        self.ingest_telemetry_records(data);
+        self.ingest.extract_bios_map()
+    }
+
+    fn ingest_telemetry_records(&mut self, data: &[u8]) -> usize {
+        if self.last_telemetry_at.is_some() && !self.dcs_connected() {
+            self.ingest.expire_projection();
+            self.last_telemetry_at = None;
         }
-        self.ingest.process_dcs_bios_packet(data);
-        let bios_map = self.ingest.extract_bios_map();
-        self.last_telemetry_at = Some(Instant::now());
-        self.revision = self.revision.saturating_add(1);
-        bios_map
+        let count = self.ingest.process_dcs_bios_packet(data);
+        if count > 0 {
+            self.last_telemetry_at = Some(Instant::now());
+            self.revision = self.revision.saturating_add(1);
+        }
+        count
     }
 
     /// Configure source checks using the active BIOS tree (never a bundled fallback).

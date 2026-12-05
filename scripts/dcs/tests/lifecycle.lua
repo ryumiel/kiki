@@ -843,9 +843,16 @@ test('panel bridge captures radio across seats with the same mission registratio
     h.wall = h.wall + 2; h:tick(); h:tick()
     local radio, state = assert(h.bridgeSockets.kiki_panel_radio), assert(h.bridgeSockets.kiki_panel_state)
     h.env.data.pComm = {}; local message = capturedMessage()
+    h.model = 0
+    h.env.Export.LoGetMissionStartTime = function() error('unavailable') end
     h.env.onMsgStart(message, {}, 'Before seat change')
     h:queue(); h.seat = 1
+    h.model = 7
     h.env.onMsgStart(message, {}, 'After seat change')
+    h.env.Export.LoGetModelTime = function() error('clock unavailable') end
+    h.env.onMsgStart(message, {}, 'Clock unavailable')
+    h.env.Export.LoGetModelTime = function() return h.model end
+    h.model = 55
     eq(#h.env.vaicom.devicecontrol.queue, 0)
     assert(state.closed); assert(not radio.closed)
     h:tick()
@@ -854,12 +861,19 @@ test('panel bridge captures radio across seats with the same mission registratio
     for line in wire:gmatch('[^\n]+') do
         if line:find('"kind":"radio"', 1, true) then
             count = count + 1
+            local clock = DcsJSON:decode(line).game_time
+            if count <= 2 then
+                eq(clock.elapsed_s, count == 1 and 0 or 7)
+                eq(clock.mission_start_s, nil)
+            else
+                eq(clock, nil); eq(DcsJSON:decode(line).payload.text, 'Clock unavailable')
+            end
             assert(line:find('"registration_id":"' .. radio.registration .. '"', 1, true))
             assert(line:find('"epoch":"observed-session"', 1, true))
             assert(line:find('"player_epoch":null', 1, true))
         end
     end
-    eq(count, 2, wire .. ' inputs=' .. #radio.inputs .. ' closed=' .. tostring(radio.closed) .. table.concat(h.bridgeErrors, '\n'))
+    eq(count, 3, wire .. ' inputs=' .. #radio.inputs .. ' closed=' .. tostring(radio.closed) .. table.concat(h.bridgeErrors, '\n'))
     h.env.vaicom.init.stop(); h:closed()
 end)
 
@@ -867,13 +881,18 @@ test('panel bridge stamps an entire state frame before collecting chunks', funct
     local h = panelBridgeHarness(); loadPanel(h); prepareState(h); startPanel(h)
     h.wall = h.wall + 2; h:tick(); h:tick()
     local state = assert(h.bridgeSockets.kiki_panel_state)
-    h.env.vaicom.state.update.all(); h.env.vaicom.state.sendupdateall(); h:tick()
+    h.env.Export.LoGetMissionStartTime = function() return 86399 end
+    local captured = h.model + 2
+    h.model = captured; h.env.vaicom.state.update.all()
+    h.model = captured + 5; h.env.vaicom.state.sendupdateall(); h:tick()
     local count, frame = 0, nil
     for line in table.concat(state.writes):gmatch('[^\n]+') do
         if line:find('"kind":"state"', 1, true) then
             count = count + 1
             local identity = assert(line:match('"frame_id":"([^"]+)"'))
             frame = frame or identity; eq(identity, frame)
+            local clock = DcsJSON:decode(line).game_time
+            eq(clock.elapsed_s, captured); eq(clock.mission_start_s, 86399)
             assert(line:find('"registration_id":"' .. state.registration .. '"', 1, true))
             assert(line:find('"player_epoch":"current-player"', 1, true))
         end
@@ -917,7 +936,7 @@ test('panel diagnostics identify frame and queue bounds without payload text', f
         collectState(h, string.rep('x', 60000)); h.env.vaicom.state.sendupdateall()
     end
     assert(state.closed)
-    assert(table.concat(h.logs, '\n'):find('reason=queue_bound cid=3 wire_bytes=', 1, true))
+    assert(table.concat(h.logs, '\n'):match('reason=queue_bound cid=%d+ wire_bytes=%d+'))
     h.env.vaicom.init.stop(); h:closed()
 end)
 
@@ -1201,6 +1220,32 @@ local function referenceMessages(peer)
     end
     return messages
 end
+
+test('export clock failures preserve telemetry and references use their own observations', function()
+    local h = exportBridge()
+    local elapsed = 0
+    h.env.LoGetModelTime = function() local at = elapsed; elapsed = elapsed + 1; return at end
+    h.env.LoGetMissionStartTime = function() return 86399 end
+    local core = h:peer(activeCoreHello); h:frame(); h:frame()
+    local sample, reference
+    for line in table.concat(core.writes):gmatch('[^\n]+') do
+        local frame = DcsJSON:decode(line)
+        if frame.kind == 'state' and not sample then sample = frame end
+        if frame.kind == 'references' then reference = frame end
+    end
+    eq(sample.game_time.elapsed_s, sample.payload.model_time_s)
+    eq(sample.game_time.mission_start_s, 86399)
+    assert(reference.game_time.elapsed_s > sample.game_time.elapsed_s)
+    h.env.LoGetModelTime = function() error('unavailable') end
+    core.writes = {}; h:frame(); h:frame()
+    local observed
+    for line in table.concat(core.writes):gmatch('[^\n]+') do
+        local frame = DcsJSON:decode(line)
+        if frame.kind == 'state' and frame.game_time == nil then observed = frame end
+    end
+    eq(observed.payload.indicated_airspeed_kt, 0); eq(observed.payload.mission_start_s, 86399)
+    h.env.LuaExportStop(); h:closed()
+end)
 
 test('route publication is explicitly unavailable even when raw candidates exist', function()
     local h = exportBridge()

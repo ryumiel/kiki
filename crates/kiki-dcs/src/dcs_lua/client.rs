@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Instant, SystemTime};
 
 use tokio::io::AsyncReadExt;
 #[cfg(test)]
@@ -121,11 +122,13 @@ struct ConnectionGuard {
     producer_connected: bool,
     dispatch_fence: Option<DispatchFence>,
     loss_revision: Option<u64>,
+    loss_time: Option<(SystemTime, Instant)>,
 }
 
 impl ConnectionGuard {
     fn observe_loss(&mut self) {
-        if self.producer_connected && self.loss_revision.is_none() {
+        if self.producer_connected && self.loss_time.is_none() {
+            self.loss_time = Some((SystemTime::now(), Instant::now()));
             self.loss_revision = self.dispatch_fence.as_ref().map(|fence| {
                 fence
                     .lock()
@@ -149,7 +152,12 @@ impl Drop for ConnectionGuard {
                     },
                     None => ProducerEvent::Lost,
                 };
-                permit.send(DcsEvent::Producer(Box::new(event)));
+                let (wall, instant) = self.loss_time.expect("connected owner loss observed above");
+                permit.send(DcsEvent::Producer(Box::new(ProducerEvent::Timed {
+                    wall,
+                    instant,
+                    event: Box::new(event),
+                })));
             }
         }
     }
@@ -166,6 +174,7 @@ pub struct DcsLuaClient {
 
 impl DcsLuaClient {
     fn producer_observation(&self, event: ProducerEvent, invalidates: bool) -> DcsEvent {
+        let (wall, instant) = (SystemTime::now(), Instant::now());
         let event = if let Some(fence) = &self.dispatch_fence {
             let revision = {
                 let mut current = fence.lock().expect("context dispatch fence");
@@ -182,7 +191,11 @@ impl DcsLuaClient {
         } else {
             event
         };
-        DcsEvent::Producer(Box::new(event))
+        DcsEvent::Producer(Box::new(ProducerEvent::Timed {
+            wall,
+            instant,
+            event: Box::new(event),
+        }))
     }
     /// Create a client with room for normal events and reserved owner-loss reporting.
     ///
@@ -334,6 +347,7 @@ impl DcsLuaClient {
             producer_connected: false,
             dispatch_fence: self.dispatch_fence.clone(),
             loss_revision: None,
+            loss_time: None,
         };
         let mut handshake = OwnerHandshake::new();
         let mut authority: Option<ProducerSession> = None;
@@ -763,7 +777,10 @@ mod tests {
         let DcsEvent::Producer(capture) = events.recv().await.unwrap() else {
             panic!("expected associated reference observation");
         };
-        let ProducerEvent::Observed { revision, event } = *capture else {
+        let ProducerEvent::Timed { event, .. } = *capture else {
+            panic!("missing adapter clocks")
+        };
+        let ProducerEvent::Observed { revision, event } = *event else {
             panic!("expected observation fence");
         };
         assert!(matches!(*event, ProducerEvent::Capture { .. }));
@@ -897,14 +914,14 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!client.is_connected().await);
-        assert!(
-            matches!(events.try_recv().unwrap(), DcsEvent::Producer(event)
-            if matches!(*event, ProducerEvent::Connected(_)))
-        );
-        assert!(
-            matches!(events.try_recv().unwrap(), DcsEvent::Producer(event)
-            if matches!(*event, ProducerEvent::Lost))
-        );
+        assert!(matches!(
+            timed_producer(events.try_recv().unwrap()),
+            ProducerEvent::Connected(_)
+        ));
+        assert!(matches!(
+            timed_producer(events.try_recv().unwrap()),
+            ProducerEvent::Lost
+        ));
         assert!(events.try_recv().is_err());
     }
 
@@ -925,10 +942,13 @@ mod tests {
         let mut bytes = serde_json::to_vec(&unknown_welcome(&hello)).unwrap();
         bytes.push(b'\n');
         server.write_all(&bytes).await.unwrap();
-        assert!(
-            matches!(tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap(),
-            Some(DcsEvent::Producer(event)) if matches!(*event, ProducerEvent::Connected(_)))
-        );
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(2), events.recv())
+                .await
+                .unwrap()
+                .map(timed_producer),
+            Some(ProducerEvent::Connected(_))
+        ));
         // Keep the peer and shutdown sender alive with no further traffic.
         events.close();
         let (result, client) = tokio::time::timeout(Duration::from_secs(2), task)
@@ -937,10 +957,10 @@ mod tests {
             .unwrap();
         result.unwrap();
         assert!(!client.is_connected().await);
-        assert!(
-            matches!(events.recv().await, Some(DcsEvent::Producer(event))
-            if matches!(*event, ProducerEvent::Lost))
-        );
+        assert!(matches!(
+            events.recv().await.map(timed_producer),
+            Some(ProducerEvent::Lost)
+        ));
         assert!(tokio::time::timeout(Duration::from_secs(2), events.recv())
             .await
             .unwrap()
@@ -968,17 +988,20 @@ mod tests {
         let mut bytes = serde_json::to_vec(&unknown_welcome(&hello)).unwrap();
         bytes.push(b'\n');
         server.write_all(&bytes).await.unwrap();
-        assert!(
-            matches!(tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap(),
-            Some(DcsEvent::Producer(event)) if matches!(*event, ProducerEvent::Connected(_)))
-        );
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(2), events.recv())
+                .await
+                .unwrap()
+                .map(timed_producer),
+            Some(ProducerEvent::Connected(_))
+        ));
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         assert!(!client.is_connected().await);
-        assert!(
-            matches!(events.try_recv().unwrap(), DcsEvent::Producer(event)
-            if matches!(*event, ProducerEvent::Lost))
-        );
+        assert!(matches!(
+            timed_producer(events.try_recv().unwrap()),
+            ProducerEvent::Lost
+        ));
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(2), server.read_u8())
                 .await
@@ -987,6 +1010,16 @@ mod tests {
                 .kind(),
             std::io::ErrorKind::UnexpectedEof
         );
+    }
+
+    fn timed_producer(event: DcsEvent) -> ProducerEvent {
+        let DcsEvent::Producer(event) = event else {
+            panic!("expected producer event")
+        };
+        let ProducerEvent::Timed { event, .. } = *event else {
+            panic!("expected adapter timestamp")
+        };
+        *event
     }
 
     async fn owner_fixture(

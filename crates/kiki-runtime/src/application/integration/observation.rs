@@ -289,6 +289,7 @@ async fn snapshot(wiring: &RuntimeWiring) -> Result<Value, AdminError> {
         .map(|mission| world.radio_history.recent_for_mission(mission, 24))
         .unwrap_or_default();
     let recent_radio = serde_json::to_value(radio).map_err(|_| AdminError::InvalidFrame)?;
+    let observations = world.observations.current();
     let validation = world.validation_context();
     drop(world);
     let capabilities = wiring
@@ -301,6 +302,7 @@ async fn snapshot(wiring: &RuntimeWiring) -> Result<Value, AdminError> {
         "mission_id": unified.context.binding.mission_id,
         "core_instance_id": unified.context.binding.core_instance_id,
         "status": unified.status,
+        "observations": observations,
         "flight": unified.snapshot,
         "comms": unified.comms,
         "audio": unified.audio,

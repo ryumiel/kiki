@@ -6,7 +6,7 @@ use log::{debug, error, info};
 use tokio::net::UdpSocket;
 use tokio::sync::{broadcast, RwLock};
 
-use kiki_api::world_model::WorldModel;
+use kiki_api::world_model::{observations::ObservationTime, WorldModel};
 use kiki_api::StreamBroadcaster;
 
 use super::{CoreRuntime, DCS_BIOS_MULTICAST, DCS_BIOS_PORT};
@@ -38,9 +38,21 @@ pub async fn run_udp_listener(
         DCS_BIOS_MULTICAST, DCS_BIOS_PORT
     );
 
-    let mut buf = [0u8; 4096];
+    {
+        let mut rt = runtime.write().await;
+        rt.ingest.restart_receiver();
+        rt.last_telemetry_at = None;
+    }
+    let receiver = uuid::Uuid::new_v4().to_string();
+    world_model
+        .write()
+        .await
+        .bios_receiver_ready(&receiver, ObservationTime::now());
+    // One read must preserve the complete UDP payload, including records after
+    // the first 4 KiB in a large datagram.
+    let mut buf = vec![0u8; 65535];
     let mut packet_count: u64 = 0;
-    let mut bios_binding = None;
+    let mut bios_binding: Option<kiki_core::mission_context::Binding> = None;
 
     let mut freshness_tick = tokio::time::interval(std::time::Duration::from_millis(250));
     loop {
@@ -48,6 +60,7 @@ pub async fn run_udp_listener(
             result = socket.recv_from(&mut buf) => {
                 match result {
                     Ok((len, _)) => {
+                        let received_at = ObservationTime::now();
                         let (binding, bound_path) = {
                             let model = world_model.read().await;
                             (model.context.lifecycle.binding(), model.producer_context_enabled)
@@ -56,20 +69,28 @@ pub async fn run_udp_listener(
                         if bios_binding.as_ref() != Some(&binding) {
                             // Existing receipt invalidation rejects partial/cached
                             // pre-fence observations before collecting this sample.
-                            rt.ingest.invalidate_receipts();
+                            if bios_binding.as_ref().is_some_and(|prior| prior.mission_id == binding.mission_id) {
+                                rt.ingest.expire_projection();
+                            } else {
+                                rt.ingest.invalidate_receipts();
+                            }
                             bios_binding = Some(binding.clone());
                         }
-                        let (bios_map, gauges) = rt.process_telemetry_with_gauges(&buf[..len]);
-                        let should_eval = rt.should_evaluate_rules();
+                        let completed = rt.ingest_telemetry_records(&buf[..len]);
+                        let receipts = rt.ingest.bios_receipts();
+                        let bios_map = rt.ingest.extract_bios_map();
+                        let gauges = rt.ingest.reconstructed_gauges();
+                        let should_eval = completed > 0 && rt.should_evaluate_rules();
                         drop(rt);
 
                         let mut model = world_model.write().await;
-                        if bound_path {
-                            if !model.update_from_bound_reconstructed_telemetry(&binding, &bios_map, gauges) { continue; }
-                        } else if model.producer_context_enabled {
-                            // A bridge established authority during reconstruction.
+                        model.observe_bios_records(&receiver, &binding, receipts, completed, received_at);
+                        if model.context.lifecycle.binding() != binding { continue; }
+                        if (bound_path && !model.context.player_available()) || bound_path != model.producer_context_enabled {
                             continue;
-                        } else { model.update_from_reconstructed_telemetry(&bios_map, gauges); }
+                        }
+                        model.project_bios_memory(&bios_map, gauges);
+                        // The subscription parser also consumes partial records.
                         stream_broadcaster.ingest_dcs_bios_packet(&buf[..len], &model);
                         stream_broadcaster.emit_telemetry(&model);
                         stream_broadcaster.emit_status(&model);
@@ -100,6 +121,7 @@ pub async fn run_udp_listener(
             }
             _ = freshness_tick.tick() => {
                 let mut model = world_model.write().await;
+                model.bios_receiver_ready(&receiver, ObservationTime::now());
                 if model.expire_gauges() {
                     stream_broadcaster.emit_telemetry(&model);
                     stream_broadcaster.emit_status(&model);
@@ -111,4 +133,14 @@ pub async fn run_udp_listener(
             }
         }
     }
+    let stopped_at = ObservationTime::now();
+    {
+        let mut model = world_model.write().await;
+        model.bios_receiver_stopped(&receiver, stopped_at);
+        model.expire_gauges();
+        stream_broadcaster.emit_status(&model);
+    }
+    let mut rt = runtime.write().await;
+    rt.ingest.invalidate_receipts();
+    rt.last_telemetry_at = None;
 }

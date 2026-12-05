@@ -32,6 +32,23 @@ export interface DcsProjection {
   core_instance_id?: string;
   mission_id?: string | null;
   status?: Record<string, SourceStatus>;
+  observations?: Record<
+    string,
+    {
+      interrupted_at_ms: number | null;
+      last: Record<
+        string,
+        {
+          received_at_ms: number;
+          game_time?: { elapsed_s: number; mission_start_s?: number };
+        }
+      >;
+      pending_missing_sequences: number;
+      confirmed_missing_sequences: number;
+      incomplete_frames: number;
+      missing_chunks: number;
+    }
+  >;
   flight?: { phase: string; phase_confidence: number };
   comms?: CommsChangedPayload | null;
   audio?: {

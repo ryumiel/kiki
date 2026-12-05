@@ -29,6 +29,35 @@ pub const SOURCE_STALE_AFTER_SECS: u64 = 2;
 /// the status pill from oscillating between polls.  See GitHub issue #63.
 pub const VAICOM_STALE_AFTER_SECS: u64 = 5;
 
+/// DCS time sampled by a producer when it observed the data.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GameTime {
+    #[serde(deserialize_with = "nonnegative_seconds")]
+    pub elapsed_s: f64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_seconds"
+    )]
+    pub mission_start_s: Option<f64>,
+}
+
+fn nonnegative_seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    let s = <f64 as serde::Deserialize>::deserialize(d)?;
+    if s.is_finite() && s >= 0.0 {
+        Ok(s)
+    } else {
+        Err(serde::de::Error::custom(
+            "expected finite nonnegative seconds",
+        ))
+    }
+}
+
+fn optional_seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    nonnegative_seconds(d).map(Some)
+}
+
 pub type SourceStatusMap = HashMap<String, SourceStatus>;
 
 #[derive(Debug, Clone)]

@@ -490,6 +490,13 @@ barrier. Later submissions cannot consume old compact context while waiting for
 the synchronized binding; cached old state cannot release that barrier. The
 mission mirror and Core ledger remain retained across a seat-only change.
 
+A captured radio record may carry `received_at_unix_ms`, the Core receipt
+time in Unix milliseconds, and `game_time`, the producer's capture-time
+observation. Its `elapsed_s` counts seconds in the mission. Optional
+`mission_start_s` supplies the clock offset for a time of day modulo 24 hours.
+Older records may omit both fields. Paused simulation time can repeat across
+records. The capture sequence and record ID still identify each transmission.
+
 For each accepted page Rio records local monotonic request-start time T0. At T,
 selection age is `evaluated_mono_ms - captured_mono_ms + (T - T0)`, without
 comparing host clocks. This conservatively includes response transit time.
