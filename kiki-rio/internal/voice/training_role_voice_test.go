@@ -461,6 +461,7 @@ func TestTrainingRoleDrainDeadline(t *testing.T) {
 			clock := newInterruptionClock()
 			cues := make(chan roleCue)
 			drained := make(chan *deliveryState, 1)
+			writerFinal := make(chan struct{}, 1)
 			role := &closingTrainingRole{closed: make(chan struct{})}
 			f := newTrainingRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) {
 				cfg.mode = "training"
@@ -469,6 +470,7 @@ func TestTrainingRoleDrainDeadline(t *testing.T) {
 				cfg.roleNow = clock.now
 				cfg.roleTimer = func(time.Duration) (<-chan time.Time, func()) { return clock.tick, func() {} }
 				cfg.roleDrained = func(d *deliveryState) { drained <- d }
+				cfg.afterWriterFinal = func(*deliveryState) { writerFinal <- struct{}{} }
 			})
 			p := realPeer(t, f.ln)
 			readyPeer(p, nil)
@@ -481,6 +483,14 @@ func TestTrainingRoleDrainDeadline(t *testing.T) {
 			frame := p.read("output_audio")
 			p.read("transcript")
 			p.read("output_done")
+			// The socket write precedes owner-side finalization. Process that
+			// event at the original time before testing a late drain or tick.
+			select {
+			case <-writerFinal:
+			case <-f.ctx.Done():
+				t.Fatal("writer finalization was not observed")
+			}
+			heartbeat(p)
 			clock.nanos.Add(int64(60 * time.Second))
 			if late {
 				p.send(object{"type": "playback", "operation_id": op, "output_id": frame["output_id"], "played_samples": 1, "state": "complete"})
