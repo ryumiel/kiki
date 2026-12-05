@@ -247,10 +247,12 @@ impl DeviceCapabilities {
                     || frame["publication_id"] != publication.revision)
             {
                 self.last_call = call;
-                return Some(
-                    json!({"type":"capability_result","conversation_id":conversation,"call_id":frame["call_id"],
-                    "provider_id":frame["provider_id"],"publication_id":frame["publication_id"],"result":"rejected"}),
-                );
+                let mut reply = json!({"type":"capability_result","conversation_id":conversation,"call_id":frame["call_id"],
+                    "provider_id":frame["provider_id"],"publication_id":frame["publication_id"],"result":"rejected"});
+                if self.refresh && frame["read_only"] == false {
+                    reply["reason"] = json!("definition_changed_before_execution");
+                }
+                return Some(reply);
             }
         }
         let mut result = self.claim(frame, conversation, false)?;

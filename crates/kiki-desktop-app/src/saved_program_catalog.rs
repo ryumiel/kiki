@@ -118,21 +118,11 @@ pub(super) struct ProgramCatalog {
     programs: SavedPrograms,
     descriptions: Vec<Value>,
     source: PathBuf,
-    digest: [u8; 32],
+    pub(super) digest: [u8; 32],
+    pub(super) device: String,
 }
 
 impl ProgramCatalog {
-    pub(super) fn load() -> Option<Self> {
-        let source = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-            .join("Kiki")
-            .join("SavedPrograms")
-            .join("commands.json");
-        if !source.is_absolute() {
-            return None;
-        }
-        Self::load_file(source)
-    }
-
     pub(super) fn load_file(source: PathBuf) -> Option<Self> {
         let (_, bytes) = read_catalog(&source).ok()?;
         let document: Document = serde_json::from_slice(&bytes).ok()?;
@@ -147,6 +137,7 @@ impl ProgramCatalog {
         let mut catalog = Self {
             programs: SavedPrograms::default(),
             descriptions: Vec::new(),
+            device: device.clone(),
             source,
             digest: Sha256::digest(bytes).into(),
         };
@@ -299,7 +290,8 @@ pub(super) fn settle(mut reply: Value, result: Result<ProgramOutcome, ProgramErr
         }
         Ok(ProgramOutcome::FailedExit(_)) => "nonzero_exit",
         Err(ProgramError::InvalidInputs) => "invalid_inputs",
-        Err(ProgramError::DefinitionChanged | ProgramError::TargetChanged) => "target_changed",
+        Err(ProgramError::DefinitionChanged) => "definition_changed_before_execution",
+        Err(ProgramError::TargetChanged) => "target_changed",
         Err(ProgramError::DeadlineElapsed) => "deadline_elapsed",
         Err(ProgramError::StartFailed) => "start_failed",
         Err(_) => "unavailable",

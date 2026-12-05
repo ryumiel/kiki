@@ -47,6 +47,7 @@ use windows::{
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum DispatchError {
+    DefinitionChanged,
     InvalidShortcut,
     Unavailable,
     AmbiguousTarget,
