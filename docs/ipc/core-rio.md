@@ -100,6 +100,9 @@ timestamped sample. The actor remains unknown when the producer cannot
 establish who operated CAP. Slot contents are available through
 `list_f14_navigation_points`.
 
+During an incomplete coordinate edit, the slot list retains the prior readback.
+Steering calculations wait for confirmation or use a qualified display distance.
+
 The `steering` result identifies the active steering source, destination or
 TACAN tuning, and the available cockpit distance, speed and wind observations.
 The selected DEST slot drives coordinate-based calculations even when CAP

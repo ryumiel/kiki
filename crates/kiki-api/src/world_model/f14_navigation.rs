@@ -365,11 +365,10 @@ impl WorldModel {
             .slots
             .into_iter()
             .find(|entry| entry.slot == slot)?;
-        if let Some(coordinate) = entry.cockpit.coordinate {
-            return Some(coordinate);
-        }
-        if entry.cockpit.state != ReadoutState::Unobserved {
-            return None;
+        match entry.cockpit.state {
+            ReadoutState::Confirmed => return entry.cockpit.coordinate,
+            ReadoutState::Incomplete | ReadoutState::Blank => return None,
+            ReadoutState::Unobserved => {}
         }
         let plan = entry.mission.value?;
         if matches!(

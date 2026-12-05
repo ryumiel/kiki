@@ -519,16 +519,18 @@ impl WorldModel {
         }
         let horizontal = dest_horizontal
             .or_else(|| tacan_horizontal.map(|distance| (distance, "inferred_fixed_station")));
-        let arrival = if let Some((distance, _)) = horizontal {
-            if distance <= 0.05 && tacan_geometry.is_none_or(|geometry| geometry <= 0.05) {
+        // Antenna and ownship coordinates retain horizontal precision even when DME rounds.
+        let arrival_distance = dest_horizontal
+            .map(|(distance, _)| distance)
+            .or(tacan_geometry);
+        let arrival = if let Some(distance) = arrival_distance {
+            if distance <= 0.05 {
                 Some("overhead")
-            } else if distance <= 0.5 && tacan_geometry.is_none_or(|geometry| geometry <= 0.5) {
+            } else if distance <= 0.5 {
                 Some("nearby")
             } else {
                 None
             }
-        } else if tacan_geometry.is_some_and(|geometry| geometry <= 0.05) {
-            Some("overhead")
         } else if (source != Some("tacan") || tuning.as_ref().is_some_and(|t| t.mode == Some("tr")))
             && selected_distance.is_some_and(|(distance, _, _)| distance == 0.0)
         {
@@ -1075,10 +1077,25 @@ mod tests {
             ..Default::default()
         });
         let nearby = world.f14_steering_status_at(at(base, 850));
-        assert_ne!(nearby["arrival"], "overhead");
-        world.observe_f14_nav_displays(&displays("3.4"), "export", at(base, 850));
-        bios(&mut world, at(base, 1000), 1, 0);
-        let result = world.f14_steering_status_at(at(base, 1000));
+        assert_eq!(nearby["arrival"], "nearby");
+        world.update_from_associated_lua(&LuaSnapshot {
+            aircraft_type: Some("F-14B".into()),
+            ownship_position: Some(OwnshipPosition {
+                latitude_deg: 0.0,
+                longitude_deg: 0.0,
+                altitude_m: Some(3.96 * 1852.0),
+            }),
+            ..Default::default()
+        });
+        world.observe_f14_nav_displays(&displays("004.0"), "export", at(base, 840));
+        bios(&mut world, at(base, 950), 1, 0);
+        let upward = world.f14_steering_status_at(at(base, 950));
+        assert!(upward["horizontal_distance_nm"].as_f64().unwrap() > 0.5);
+        assert_eq!(upward["arrival"], "overhead");
+        assert!(upward["estimate"].is_null());
+        world.observe_f14_nav_displays(&displays("3.4"), "export", at(base, 960));
+        bios(&mut world, at(base, 1100), 1, 0);
+        let result = world.f14_steering_status_at(at(base, 1100));
         assert!(result["tacan"]["inferred_fixed_station"].is_null());
         assert!(result["horizontal_distance_nm"].is_null());
         assert_eq!(result["estimate"]["distance_basis"], "dme");
@@ -1240,6 +1257,17 @@ mod tests {
             track_br: false,
             track_aspect: false,
         };
+        world.apply_f14_navigation_readout(&classification, &read("LN 31@35.9'"), now.unix_ms());
+        let edit = TidSample {
+            input: Some("LN 31@36'0".into()),
+            ..read("LN 31@35.9'")
+        };
+        world.apply_f14_navigation_readout(&classification, &edit, now.unix_ms());
+        let pending = world.f14_steering_status_at(at(base, 850));
+        assert!(pending["coordinate_source"].is_null());
+        assert!(pending["horizontal_distance_nm"].is_null());
+        assert!(pending["arrival"].is_null());
+        assert_eq!(pending["estimate"]["distance_basis"], "display");
         world.apply_f14_navigation_readout(&classification, &read("LN 31@36.0'"), now.unix_ms());
         let changed = world.f14_steering_status_at(at(base, 850));
         assert_eq!(changed["coordinate_source"], "tid_cap");
