@@ -189,6 +189,8 @@ fn air_reading(
 struct TacanTuning {
     channel: Option<u16>,
     band: Option<&'static str>,
+    mode: Option<&'static str>,
+    mode_observed_at_ms: Option<u64>,
     authority: &'static str,
     observed_at_ms: u64,
     changed: Instant,
@@ -301,6 +303,7 @@ impl WorldModel {
                     let tens = bios(&format!("{prefix}_TACAN_DIAL_TENS"));
                     let ones = bios(&format!("{prefix}_TACAN_DIAL_ONES"));
                     let band = bios(&format!("{prefix}_TACAN_CHANNEL"));
+                    let tacan_mode = bios(&format!("{prefix}_TACAN_MODE"));
                     let channel = tens
                         .as_ref()
                         .and_then(|(value, _, _)| integer(value).filter(|v| *v <= 12))
@@ -316,12 +319,29 @@ impl WorldModel {
                             Some(1) => Some("Y"),
                             _ => None,
                         });
+                    // The installed TACAN bindings enumerate OFF, REC, T/R,
+                    // A/A and BCN at selector positions zero through four.
+                    let mode_value =
+                        tacan_mode
+                            .as_ref()
+                            .and_then(|(value, _, _)| match integer(value) {
+                                Some(0) => Some("off"),
+                                Some(1) => Some("rec"),
+                                Some(2) => Some("tr"),
+                                Some(3) => Some("aa"),
+                                Some(4) => Some("bcn"),
+                                _ => None,
+                            });
                     let mut observed_at_ms = now.unix_ms();
                     let mut changed = (*pc).max(*rc);
-                    for (_, observed, field_changed) in
-                        [tens.as_ref(), ones.as_ref(), band.as_ref()]
-                            .into_iter()
-                            .flatten()
+                    for (_, observed, field_changed) in [
+                        tens.as_ref(),
+                        ones.as_ref(),
+                        band.as_ref(),
+                        tacan_mode.as_ref(),
+                    ]
+                    .into_iter()
+                    .flatten()
                     {
                         observed_at_ms = observed_at_ms.min(observed.unix_ms());
                         changed = changed.max(*field_changed);
@@ -329,6 +349,10 @@ impl WorldModel {
                     Some(TacanTuning {
                         channel,
                         band: band_value,
+                        mode: mode_value,
+                        mode_observed_at_ms: tacan_mode
+                            .as_ref()
+                            .map(|(_, observed, _)| observed.unix_ms()),
                         authority,
                         observed_at_ms,
                         changed,
@@ -351,6 +375,9 @@ impl WorldModel {
                     let tuning = tuning.as_ref()?;
                     tuning.channel?;
                     tuning.band?;
+                    if !matches!(tuning.mode, Some("tr" | "aa")) {
+                        return None;
+                    }
                     Some(changed.max(tuning.changed))
                 } else {
                     None
@@ -468,7 +495,11 @@ impl WorldModel {
             ownship,
             selected_distance,
         ) {
-            let mut stations = self.f14_fixed_beacons(channel, band);
+            let mut stations = self.f14_fixed_beacons(channel, band).filter(|_| {
+                tuning
+                    .as_ref()
+                    .is_some_and(|tuning| tuning.mode == Some("tr"))
+            });
             if let Some(station) = stations.next().filter(|_| stations.next().is_none()) {
                 if let (Some(altitude), Some(antenna), Some(geometry)) = (
                     own.altitude_m,
@@ -498,7 +529,9 @@ impl WorldModel {
             }
         } else if tacan_geometry.is_some_and(|geometry| geometry <= 0.05) {
             Some("overhead")
-        } else if selected_distance.is_some_and(|(distance, _, _)| distance == 0.0) {
+        } else if (source != Some("tacan") || tuning.as_ref().is_some_and(|t| t.mode == Some("tr")))
+            && selected_distance.is_some_and(|(distance, _, _)| distance == 0.0)
+        {
             Some("nearby")
         } else {
             None
@@ -506,16 +539,21 @@ impl WorldModel {
         let estimate_distance = horizontal
             .map(|(value, _)| (value, "horizontal"))
             .or_else(|| {
-                selected_distance.map(|(value, _, _)| {
-                    (
-                        value,
-                        if source == Some("tacan") {
-                            "dme"
-                        } else {
-                            "display"
-                        },
-                    )
-                })
+                selected_distance
+                    .filter(|_| {
+                        source != Some("tacan")
+                            || tuning.as_ref().is_some_and(|t| t.mode == Some("tr"))
+                    })
+                    .map(|(value, _, _)| {
+                        (
+                            value,
+                            if source == Some("tacan") {
+                                "dme"
+                            } else {
+                                "display"
+                            },
+                        )
+                    })
             });
         let eta = if arrival == Some("overhead") {
             None
@@ -544,7 +582,7 @@ impl WorldModel {
         };
         json!({"source":source,"source_observed_at_ms":steer.as_ref().map(|row|row.1.unix_ms()),
             "destination":slot,"destination_selector":selection,"destination_observed_at_ms":dest.as_ref().map(|row|row.1.unix_ms()),"distance":displayed,"coordinate_source":horizontal.map(|(_,src)|src),
-            "tacan":tuning.as_ref().map(|tuning| json!({"channel":tuning.channel,"band":tuning.band,"authority":tuning.authority,"source":"dcs_bios","observed_at_ms":tuning.observed_at_ms,"received_identifier":null,"inferred_fixed_station":inferred_beacon})),
+            "tacan":tuning.as_ref().map(|tuning| json!({"channel":tuning.channel,"band":tuning.band,"mode":tuning.mode,"mode_observed_at_ms":tuning.mode_observed_at_ms,"authority":tuning.authority,"source":"dcs_bios","observed_at_ms":tuning.observed_at_ms,"received_identifier":null,"inferred_fixed_station":inferred_beacon})),
             "horizontal_distance_nm":horizontal.map(|(value,_)|value),"arrival":arrival,"estimate":eta,
             "tas":tas,"gs":gs,"wind_speed":wind_speed,"wind_direction":wind_direction,
             "displays":{"hsd":display_data(hsd,hsd_distance,"hsd"),"ecmd":display_data(ecmd,ecmd_distance,"ecmd")}})
@@ -664,6 +702,7 @@ mod tests {
             ("PLT_TACAN_DIAL_TENS".into(), ControlValue::Integer(7)),
             ("PLT_TACAN_DIAL_ONES".into(), ControlValue::Integer(4)),
             ("PLT_TACAN_CHANNEL".into(), ControlValue::Integer(0)),
+            ("PLT_TACAN_MODE".into(), ControlValue::Integer(2)),
         ]);
         let names = values.keys().cloned().collect::<Vec<_>>();
         world.observe_f14_bios(&values, &names, time);
@@ -1043,6 +1082,82 @@ mod tests {
         assert!(result["tacan"]["inferred_fixed_station"].is_null());
         assert!(result["horizontal_distance_nm"].is_null());
         assert_eq!(result["estimate"]["distance_basis"], "dme");
+    }
+
+    #[test]
+    fn tacan_mode_changes_fence_distance_and_only_tr_can_infer_ground_station() {
+        let (mut world, now) = setup();
+        assert!(world.update_f14_mission_plan(
+            F14MissionPlan {
+                source: "f14_mission_plan".into(),
+                available: true,
+                slots: vec![],
+                unknown_slots: vec![],
+                fixed_beacons: vec![F14FixedBeacon {
+                    channel: 74,
+                    band: "X".into(),
+                    identifier: "TST".into(),
+                    latitude_deg: 0.0,
+                    longitude_deg: 0.0,
+                    antenna_elevation_m: Some(0.0)
+                }]
+            },
+            "panel",
+            now.unix_ms()
+        ));
+        let base = ObservationTime {
+            wall: now.wall - Duration::from_secs(3),
+            instant: now.instant - Duration::from_secs(3),
+        };
+        bios(&mut world, base, 1, 0);
+        world.observe_f14_nav_displays(&displays("3.0"), "export", at(base, 600));
+        world.observe_f14_bios(&HashMap::new(), &[], at(base, 800));
+        let tr = world.f14_steering_status_at(at(base, 900));
+        assert_eq!(tr["tacan"]["mode"], "tr");
+        assert_eq!(tr["tacan"]["inferred_fixed_station"], "TST");
+        assert_eq!(tr["tacan"]["mode_observed_at_ms"], base.unix_ms());
+
+        let update = |world: &mut WorldModel, time, value| {
+            let values = HashMap::from([("PLT_TACAN_MODE".into(), ControlValue::Integer(value))]);
+            world.observe_f14_bios(&values, &["PLT_TACAN_MODE".into()], time);
+        };
+        update(&mut world, at(base, 1000), 3);
+        let switching = world.f14_steering_status_at(at(base, 1100));
+        assert_eq!(switching["tacan"]["channel"], 74);
+        assert_eq!(switching["tacan"]["band"], "X");
+        assert_eq!(switching["tacan"]["mode"], "aa");
+        assert!(switching["distance"].is_null());
+        assert!(switching["tacan"]["inferred_fixed_station"].is_null());
+        world.observe_f14_nav_displays(&displays("3.0"), "export", at(base, 1600));
+        world.observe_f14_bios(&HashMap::new(), &[], at(base, 1800));
+        let aa = world.f14_steering_status_at(at(base, 1900));
+        assert_eq!(aa["distance"]["value"], 3.0);
+        assert!(aa["tacan"]["inferred_fixed_station"].is_null());
+        assert!(aa["arrival"].is_null());
+        assert!(aa["estimate"].is_null());
+
+        update(&mut world, at(base, 2000), 2);
+        assert!(world.f14_steering_status_at(at(base, 2100))["distance"].is_null());
+        world.observe_f14_nav_displays(&displays("3.0"), "export", at(base, 2600));
+        world.observe_f14_bios(&HashMap::new(), &[], at(base, 2800));
+        assert_eq!(
+            world.f14_steering_status_at(at(base, 2900))["tacan"]["inferred_fixed_station"],
+            "TST"
+        );
+        world.observe_f14_bios(&HashMap::new(), &["PLT_TACAN_MODE".into()], at(base, 2950));
+        let missing = world.f14_steering_status_at(at(base, 3000));
+        assert_eq!(missing["tacan"]["channel"], 74);
+        assert_eq!(missing["tacan"]["band"], "X");
+        assert!(missing["tacan"]["mode"].is_null());
+        assert!(missing["distance"].is_null());
+        assert!(missing["tacan"]["inferred_fixed_station"].is_null());
+        for (mode, label) in [(0, "off"), (1, "rec"), (4, "bcn")] {
+            update(&mut world, at(base, 3000), mode);
+            let result = world.f14_steering_status_at(at(base, 3000));
+            assert_eq!(result["tacan"]["mode"], label);
+            assert!(result["distance"].is_null());
+            assert!(result["tacan"]["inferred_fixed_station"].is_null());
+        }
     }
 
     #[test]

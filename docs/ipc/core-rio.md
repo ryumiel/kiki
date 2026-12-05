@@ -90,23 +90,28 @@ new set of slot observations.
 
 `query_f14_navigation_status` accepts empty arguments on the same aircraft
 binding. Its `ins` result separates selector position, ready and standby lamps,
-alignment history and the current TID mode. An air start can show INS use
-with an unknown alignment completion time. `jester_entry` times the first
-observed CAP entry and subsequent evidence. A sustained return to OWN A/C
-after input supports an inferred procedure end. The actor remains unknown
-when the producer cannot establish who operated CAP. Slot contents are
-available through `list_f14_navigation_points`.
+alignment history and the current TID mode. Ground and carrier alignment each
+require a continuous sequence on the same selector position. An air start can
+show INS use with an unknown alignment completion time. `jester_entry` times
+the first observed CAP entry and subsequent evidence. A sustained return to OWN
+A/C after input supports an inferred procedure end. If model time becomes
+available partway through the return, the timed interval starts at the first
+timestamped sample. The actor remains unknown when the producer cannot
+establish who operated CAP. Slot contents are available through
+`list_f14_navigation_points`.
 
 The `steering` result identifies the active steering source, destination or
 TACAN tuning, and the available cockpit distance, speed and wind observations.
 The selected DEST slot drives coordinate-based calculations even when CAP
-displays a different slot. HSD and ECMD retain their respective samples.
-Time remaining assumes direct flight at the observed groundspeed. Adding the
+displays a different slot. HSD and ECMD retain their respective samples. Time
+remaining assumes direct flight at the observed groundspeed. Adding the
 remaining time to the current mission clock gives the estimated arrival time.
-A TACAN estimate can use altitude-corrected horizontal range for a resolved
-fixed station or a rounded approximation based on DME. Arrival takes precedence
-over ETA when the observations place the aircraft overhead. A rounded zero
-distance alone supports a proximity report.
+Fixed-station inference requires the active TACAN receiver in T/R. A receiver
+mode change requires a new distance sample. A TACAN estimate can use
+altitude-corrected horizontal range for a resolved fixed station or a rounded
+approximation based on DME. Arrival takes precedence over ETA when the
+observations place the aircraft overhead. A rounded zero distance alone
+supports a proximity report.
 
 `query_cockpit` uses the authenticated HTTP query endpoint, separately from action
 dispatch. Its selector comes from the [context contract](../../contracts/context.schema.json);

@@ -139,12 +139,12 @@ impl F14InsEntryState {
     }
 
     fn observe_bios(&mut self, selector: u16, ready: u16, stby: u16, at: ObservationTime) {
-        let changed_to_alignment = selector == 2
+        let changed_to_alignment = matches!(selector, 1 | 2)
             && self
                 .alignment_selector
-                .is_some_and(|previous| previous != 2);
+                .is_some_and(|previous| previous != selector);
         if changed_to_alignment
-            || (selector == 2
+            || (matches!(selector, 1 | 2)
                 && self.alignment_stage != 1
                 && ready == 1
                 && stby == 1
@@ -154,7 +154,7 @@ impl F14InsEntryState {
             self.alignment_stage = 0;
         }
         self.alignment_selector = Some(selector);
-        if selector != 2 {
+        if !matches!(selector, 1 | 2) {
             self.alignment_stage = 0;
             return;
         }
@@ -246,6 +246,7 @@ impl F14InsEntryState {
         }
         let reset = self.own.as_ref().is_none_or(|own| {
             at.instant.checked_duration_since(own.last_instant).is_none_or(|gap| gap > OWN_GAP)
+                || own.latest.model_time_s.is_some() != time.model_time_s.is_some()
                 || matches!((own.latest.model_time_s, time.model_time_s), (Some(previous), Some(current)) if current < previous || current - previous > OWN_GAP.as_secs_f64())
         });
         if reset {
@@ -376,14 +377,22 @@ impl WorldModel {
         let selector = direct("RIO_TID_MODE_NAV");
         let ready = direct("RIO_TID_READY_LIGHT_1");
         let stby = direct("RIO_TID_STBY_LIGHT_1");
-        let completion = self.f14_ins_entry.alignment_completion;
-        let alignment = if selector.value == Some(2)
+        let completion = if matches!(selector.value, Some(1 | 2))
+            && self.f14_ins_entry.alignment_selector != selector.value
+        {
+            None
+        } else {
+            self.f14_ins_entry.alignment_completion
+        };
+        let alignment = if matches!(selector.value, Some(1 | 2))
+            && self.f14_ins_entry.alignment_selector == selector.value
             && self.f14_ins_entry.alignment_stage == 3
             && ready.value == Some(1)
             && stby.value == Some(0)
         {
             "completion_indicated"
-        } else if selector.value == Some(2)
+        } else if matches!(selector.value, Some(1 | 2))
+            && self.f14_ins_entry.alignment_selector == selector.value
             && matches!(
                 (self.f14_ins_entry.alignment_stage, ready.value, stby.value),
                 (1, Some(1), Some(1)) | (2, Some(0), Some(1))
@@ -541,6 +550,154 @@ mod tests {
         state.observe_bios(2, 1, 1, observation(now, 400.0));
         assert_eq!(state.alignment_stage, 1);
         assert!(state.alignment_completion.is_none());
+    }
+
+    #[test]
+    fn gnd_and_cva_alignment_sequences_never_share_light_history() {
+        let mut state = F14InsEntryState::default();
+        let now = ObservationTime::now();
+        state.observe_bios(1, 1, 1, now);
+        state.observe_bios(1, 0, 1, observation(now, 1.0));
+        assert_eq!(state.alignment_stage, 2);
+        state.observe_bios(2, 1, 0, observation(now, 2.0));
+        assert_eq!(state.alignment_stage, 0);
+        assert!(state.alignment_completion.is_none());
+        state.observe_bios(2, 1, 1, observation(now, 3.0));
+        state.observe_bios(2, 0, 1, observation(now, 4.0));
+        state.observe_bios(2, 1, 0, observation(now, 5.0));
+        assert_eq!(state.alignment_stage, 3);
+        assert_eq!(
+            state.alignment_completion,
+            Some(observation(now, 5.0).unix_ms())
+        );
+        state.observe_bios(1, 1, 0, observation(now, 6.0));
+        assert_eq!(state.alignment_stage, 0);
+        assert!(state.alignment_completion.is_none());
+        state.observe_bios(1, 1, 1, observation(now, 7.0));
+        state.observe_bios(1, 0, 1, observation(now, 8.0));
+        state.observe_bios(1, 1, 0, observation(now, 9.0));
+        assert_eq!(state.alignment_stage, 3);
+        assert_eq!(
+            state.alignment_completion,
+            Some(observation(now, 9.0).unix_ms())
+        );
+    }
+
+    #[test]
+    fn own_aircraft_interval_restarts_when_model_clock_recovers() {
+        let mut state = F14InsEntryState::default();
+        let now = ObservationTime::now();
+        let input = TidSample {
+            available: true,
+            input: Some("LN 31@36'0".into()),
+            left: Some(String::new()),
+            right: Some(String::new()),
+            extra_left: Some(String::new()),
+            extra_right: Some(String::new()),
+            track_br: false,
+            track_aspect: false,
+        };
+        let mut buttons = [false; 10];
+        buttons[0] = true;
+        let input_context = classify_tid(&input, Some(3), Some(16383), &buttons, true, 0);
+        state.observe_tid(&input_context, &input, now, None);
+        let own = TidSample {
+            available: true,
+            input: Some(String::new()),
+            left: Some("LN 31@36.0'".into()),
+            right: Some("LE 34@30.4'".into()),
+            extra_left: Some(String::new()),
+            extra_right: Some(String::new()),
+            track_br: false,
+            track_aspect: false,
+        };
+        let own_context = classify_tid(&own, Some(2), Some(57343), &buttons, true, 0);
+        for index in 1..=4 {
+            state.observe_tid(
+                &own_context,
+                &own,
+                observation(now, f64::from(index) * 2.0),
+                None,
+            );
+        }
+        assert_eq!(state.own.as_ref().unwrap().start.model_time_s, None);
+        for index in 5..=18 {
+            state.observe_tid(
+                &own_context,
+                &own,
+                observation(now, f64::from(index) * 2.0),
+                game(f64::from(index) * 2.0),
+            );
+        }
+        assert_eq!(state.own.as_ref().unwrap().start.model_time_s, Some(10.0));
+        assert!(state.finished);
+        assert_eq!(
+            state.completed_own.as_ref().unwrap().latest.model_time_s,
+            Some(36.0)
+        );
+    }
+
+    #[test]
+    fn gnd_alignment_is_reported_and_selector_switch_withdraws_it() {
+        use super::super::SOURCE_DCS_BIOS;
+        use std::collections::HashMap;
+
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        let now = ObservationTime::now();
+        let start = ObservationTime {
+            wall: now.wall - Duration::from_secs(3),
+            instant: now.instant - Duration::from_secs(3),
+        };
+        world.bios_receiver_ready("bios", start);
+        world.sources.get_mut(SOURCE_DCS_BIOS).unwrap().last_seen_at = Some(now.instant);
+        let mut values = HashMap::from([
+            ("RIO_TID_MODE_NAV".to_string(), ControlValue::Integer(1)),
+            (
+                "RIO_TID_READY_LIGHT_1".to_string(),
+                ControlValue::Integer(1),
+            ),
+            ("RIO_TID_STBY_LIGHT_1".to_string(), ControlValue::Integer(1)),
+        ]);
+        let names = values.keys().cloned().collect::<Vec<_>>();
+        world.observe_f14_bios(&values, &names, start);
+        world.observe_f14_bios(&values, &[], observation(start, 0.6));
+        assert_eq!(world.f14_ins_entry_status().ins.alignment, "aligning");
+        values.insert("RIO_TID_READY_LIGHT_1".into(), ControlValue::Integer(0));
+        world.observe_f14_bios(
+            &values,
+            &["RIO_TID_READY_LIGHT_1".into()],
+            observation(start, 0.7),
+        );
+        world.observe_f14_bios(&values, &[], observation(start, 1.3));
+        values.insert("RIO_TID_READY_LIGHT_1".into(), ControlValue::Integer(1));
+        values.insert("RIO_TID_STBY_LIGHT_1".into(), ControlValue::Integer(0));
+        world.observe_f14_bios(
+            &values,
+            &[
+                "RIO_TID_READY_LIGHT_1".into(),
+                "RIO_TID_STBY_LIGHT_1".into(),
+            ],
+            observation(start, 1.4),
+        );
+        world.observe_f14_bios(&values, &[], observation(start, 2.0));
+        let gnd = world.f14_ins_entry_status().ins;
+        assert_eq!(gnd.selector.value, Some(1));
+        assert_eq!(gnd.alignment, "completion_indicated");
+        values.insert("RIO_TID_MODE_NAV".into(), ControlValue::Integer(2));
+        world.observe_f14_bios(
+            &values,
+            &["RIO_TID_MODE_NAV".into()],
+            observation(start, 2.1),
+        );
+        let transitioning = world.f14_ins_entry_status().ins;
+        assert_eq!(transitioning.alignment, "unknown");
+        assert!(transitioning.completion_observed_at_ms.is_none());
+        world.observe_f14_bios(&values, &[], observation(start, 2.7));
+        let cva = world.f14_ins_entry_status().ins;
+        assert_eq!(cva.selector.value, Some(2));
+        assert_eq!(cva.alignment, "unknown");
+        assert!(cva.completion_observed_at_ms.is_none());
     }
 
     #[test]
