@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"os/exec"
 	"reflect"
 	"slices"
 	"strings"
@@ -27,6 +29,49 @@ func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testi
 	t.Run("saved program stays on its registering peer", func(t *testing.T) { testSelectedActivityTool(t, savedProgramToolName) })
 	t.Run("cockpit voice ends DCS activity", func(t *testing.T) { testSelectedActivityTool(t, "end_rio_activity") })
 	t.Run("end with a writing call keeps General voice", func(t *testing.T) { testSelectedActivityTool(t, "end_while_writing") })
+}
+
+// The Core ingress test verifies these same frames at the publication boundary.
+func TestObservedCoreClockReplay(t *testing.T) {
+	testSelectedActivityTool(t, "current_mission_clock", "observed_core")
+}
+
+// An explicitly selected, already-built Rust test executable runs the real
+// Core and Integration relay against this Rio service on a loopback connection.
+func openCoreReplay(t *testing.T, binary string) peer {
+	t.Helper()
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if err := ln.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, binary, "--exact", "runtime::context_task::tests::replay_observed_aircraft_catalog_and_midnight_clock")
+	cmd.Env = append(os.Environ(), "KIKI_TEST_REPLAY_LISTENER="+ln.Addr().String())
+	var log bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &log, &log
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("Core replay: %v: %s", err, log.String())
+		}
+	})
+	conn, err := ln.Accept()
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	return peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
 }
 
 func TestCoreRelayReadSpeechRetiresWithPublication(t *testing.T) {
@@ -126,10 +171,33 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	if clockRead {
 		capabilities = append(capabilities, object{"id": "fixture-clock", "readOnly": true, "purpose": "mission_time", "tool": dcsTool("read_simulator_clock", "Read the current simulator clock.", object{})})
 	}
-	p.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 2, "core_instance_id": binding["core_instance_id"], "capabilities": capabilities, "mission_state": object{"status": "current", "binding": binding}})
+	publish := object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 2, "core_instance_id": binding["core_instance_id"], "capabilities": capabilities, "mission_state": object{"status": "current", "binding": binding}}
+	var replay struct{ Publication, Clock, Ended object }
+	observed := stage == "observed_core"
+	var core peer
+	live := observed && os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY") != ""
+	if live {
+		core = openCoreReplay(t, os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY"))
+		core.send(object{"conversation_id": initial["conversation_id"]})
+		publish = core.read(coreRelayPublish)
+	} else if observed {
+		data, err := os.ReadFile("../../../test-data/core-clock-replay.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = json.Unmarshal(data, &replay); err != nil {
+			t.Fatal(err)
+		}
+		publish = replay.Publication
+		publish["request_id"] = 2
+	}
+	p.send(publish)
 	publication := p.read("core_relay_publish_reply")
 	if publication["result"] != "ok" {
 		t.Fatal(publication)
+	}
+	if live {
+		core.send(publication)
 	}
 	p.read("activity_state")
 	p.send(object{"type": activityRequest, "request_id": 3, "conversation_id": initial["conversation_id"],
@@ -159,7 +227,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		verifyConfirmedRelayWrite(t, f, p, op, publication, response)
 		return
 	}
-	if stage != "" {
+	if stage != "" && !observed {
 		testCoreRelayReadSpeechRetirement(t, stage, f, p, op, publication, capabilities, response, writerEntered, releaseWriter, retired, completion, lateTerminal)
 		return
 	}
@@ -170,7 +238,13 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	if clockRead {
 		wantTools++
 	}
-	if len(tools) != wantTools || tools[0].(object)["name"] != "execute_checklist" ||
+	if observed {
+		wantTools = len(publish["capabilities"].([]any)) + 1 + len(rioConversationTools)
+		if !strings.Contains(response["instructions"].(string), "F-14B") {
+			t.Fatal(response)
+		}
+	}
+	if len(tools) != wantTools || !slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == "execute_checklist" }) ||
 		!slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == deviceClockCapability }) ||
 		!strings.Contains(response["instructions"].(string), "DCS profile") {
 		t.Fatal(response)
@@ -228,6 +302,14 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		name := tool
 		if clockRead {
 			name = "read_simulator_clock"
+			if observed {
+				for _, d := range publish["capabilities"].([]any) {
+					desc := d.(object)
+					if desc["purpose"] == "mission_time" {
+						name = desc["tool"].(object)["name"].(string)
+					}
+				}
+			}
 		}
 		args := "{}"
 		if tool == "end_rio_activity" {
@@ -239,10 +321,17 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		}}})
 		if clockRead {
 			call := p.read("core_relay_invoke")
-			if call["capability_id"] != "fixture-clock" || call["read_only"] != true || call["publication_id"] != publication["publication_id"] {
+			expectedID := "fixture-clock"
+			if observed {
+				expectedID = "query_mission_time"
+			}
+			if call["capability_id"] != expectedID || call["read_only"] != true || call["publication_id"] != publication["publication_id"] {
 				t.Fatal(call)
 			}
 			output := object{"status": "current", "display": "01:01:01"}
+			if observed {
+				output = replay.Clock
+			}
 			switch tool {
 			case "replaced_core_clock":
 				p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": "0000000000000000000000000000ffff", "call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": output})
@@ -251,7 +340,12 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 				output["status"] = "stale"
 				delete(output, "display")
 			}
-			p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": output})
+			if live {
+				core.send(call)
+				p.send(core.read(coreRelayResult))
+			} else {
+				p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": output})
+			}
 		}
 		if tool == "end_rio_activity" {
 			if state := p.read("activity_state"); state["selection"] != nil || state["activity_revision"] != "2" {
@@ -265,7 +359,11 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		}
 		switch tool {
 		case "current_mission_clock":
-			if data, ok := result["data"].(object); !ok || data["display"] != "01:01:01" || data["status"] != "current" {
+			display := "01:01:01"
+			if observed {
+				display = "00:00:01"
+			}
+			if data, ok := result["data"].(object); !ok || data["display"] != display || data["status"] != "current" {
 				t.Fatal(result)
 			}
 			id, ok := item["id"].(string)
@@ -276,12 +374,24 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			f.provider(object{"type": "response.created", "response": object{"id": "clock-speech", "metadata": followup["metadata"]}})
 			f.provider(responsePCM("clock-speech", []byte{1, 2}))
 			f.provider(responsePartDone("clock-speech"))
-			f.provider(assistantTerminalText("clock-speech", "The mission time is 01:01:01."))
+			f.provider(assistantTerminalText("clock-speech", "The mission time is "+display+"."))
 			hostedPlayback(p, op)
-			p.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 22, "previous_publication_id": publication["publication_id"],
-				"core_instance_id": "local-runtime", "capabilities": []object{}, "mission_state": object{"status": "no_mission"}})
-			if reply := hostedRead(p, "core_relay_publish_reply", nil); reply["result"] != "ok" {
+			end := object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 22, "previous_publication_id": publication["publication_id"],
+				"core_instance_id": "local-runtime", "capabilities": []object{}, "mission_state": object{"status": "no_mission"}}
+			if live {
+				end = core.read(coreRelayPublish)
+			} else if observed {
+				end = replay.Ended
+				end["request_id"] = 22
+				end["previous_publication_id"] = publication["publication_id"]
+			}
+			p.send(end)
+			reply := hostedRead(p, "core_relay_publish_reply", nil)
+			if reply["result"] != "ok" {
 				t.Fatal(reply)
+			}
+			if live {
+				core.send(reply)
 			}
 			endRelayReadActivity(t, p, initial["conversation_id"])
 			verifyVoiceAfterRetiredRelayRead(t, f, p, op, 2, id)

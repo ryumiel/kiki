@@ -1,0 +1,93 @@
+{
+  "clock": {
+    "display": "00:00:01",
+    "status": "current"
+  },
+  "ended": {
+    "capabilities": [],
+    "context": {},
+    "core_instance_id": "replayed-core",
+    "mission_state": {
+      "status": "no_mission"
+    },
+    "previous_publication_id": "p5",
+    "request_id": 6,
+    "type": "core_relay_publish_v2"
+  },
+  "publication": {
+    "capabilities": [
+      {
+        "id": "query_mission_time",
+        "purpose": "mission_time",
+        "readOnly": true,
+        "tool": {
+          "description": "Read the current simulator clock.",
+          "name": "query_mission_time",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {},
+            "required": [],
+            "type": "object"
+          },
+          "type": "function"
+        }
+      },
+      {
+        "id": "query_flight_state",
+        "purpose": "flight_status",
+        "readOnly": true,
+        "tool": {
+          "description": "Read current qualified ownship state.",
+          "name": "query_flight_state",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {},
+            "required": [],
+            "type": "object"
+          },
+          "type": "function"
+        }
+      },
+      {
+        "id": "execute_checklist",
+        "readOnly": false,
+        "tool": {
+          "description": "On an explicit pilot request, start, advance, or abort CHK.STARTUP, CHK.TAKEOFF, CHK.LANDING, or CHK.REFUEL.",
+          "name": "execute_checklist",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "intent": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "intent",
+              "action"
+            ],
+            "type": "object"
+          },
+          "type": "function"
+        }
+      }
+    ],
+    "context": {
+      "aircraft": "F-14B"
+    },
+    "core_instance_id": "replayed-core",
+    "mission_state": {
+      "binding": {
+        "core_instance_id": "replayed-core",
+        "generation": 1,
+        "mission_id": "replayed-mission",
+        "player_revision": 1
+      },
+      "status": "current"
+    },
+    "request_id": 1,
+    "type": "core_relay_publish_v2"
+  }
+}

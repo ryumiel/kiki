@@ -305,6 +305,185 @@ mod tests {
         }
     }
 
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    #[test]
+    fn replay_observed_aircraft_catalog_and_midnight_clock() {
+        use crate::protected_rio_transport::VerifiedCoreRelay;
+        use std::sync::Arc;
+        use tokio::sync::{broadcast, mpsc, RwLock};
+
+        let mut world = WorldModel::default();
+        let instance = world.context.lifecycle.core_instance_id.clone();
+        let (commands, _commands) = mpsc::channel(4);
+        let (overlay, _feedback) = broadcast::channel(4);
+        let mut core = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        core.context_fence = Some(world.context.dispatch_fence.clone());
+        apply_producer_event(
+            &mut world,
+            ProducerEvent::Connected(welcome(&OwnerHandshake::new(), "E1", "pilot")),
+        );
+        let world = Arc::new(RwLock::new(world));
+        let core = Arc::new(RwLock::new(core));
+        let mut relay = VerifiedCoreRelay::from_local_runtime(instance, &world, &core);
+        let capture = |sequence: u64, aircraft: Option<&str>| {
+            let player = world
+                .try_read()
+                .unwrap()
+                .context
+                .player_epoch()
+                .unwrap()
+                .to_owned();
+            let envelope = serde_json::from_value(
+                json!({"protocol":1,"producer_id":"kiki_export","epoch":"E1",
+                "stream_id":"E1:export","sequence":sequence,"player_epoch":player,"frame_id":null,
+                "kind":"state","registration_id":"export-registration","payload":{}}),
+            )
+            .unwrap();
+            let telemetry = kiki_dcs::dcs_lua::TelemetryPayload {
+                aircraft_type: aircraft.map(str::to_owned),
+                mission_start_s: Some(86399.0),
+                model_time_s: Some(2.0),
+                ..Default::default()
+            };
+            apply_producer_event(
+                &mut world.try_write().unwrap(),
+                ProducerEvent::Capture {
+                    envelope,
+                    payload: CapturePayload::Telemetry(Box::new(telemetry)),
+                },
+            );
+        };
+        let ack = |request, publication| {
+            json!({"type":"core_relay_publish_reply","request_id":request,
+            "provider_id":"fixture","publication_id":publication,"result":"ok"})
+        };
+        let request = |call, publication| {
+            json!({"type":"core_relay_invoke","provider_id":"fixture",
+            "conversation_id":"replay","call_id":call,"publication_id":publication,"capability_id":"query_mission_time","read_only":true,"arguments":{}})
+        };
+        let end_mission = || {
+            let end = serde_json::from_value(json!({"protocol":1,"producer_id":"kiki_export","epoch":"E1",
+            "stream_id":"E1:export","sequence":6,"player_epoch":"pilot","frame_id":null,"kind":"lifecycle",
+            "registration_id":"export-registration","payload":{"phase":"ended","lifecycle_sequence":2}})).unwrap();
+            apply_producer_event(
+                &mut world.try_write().unwrap(),
+                ProducerEvent::Lifecycle(end),
+            );
+        };
+        capture(1, Some("F-14B"));
+        if let Ok(address) = std::env::var("KIKI_TEST_REPLAY_LISTENER") {
+            use std::io::{BufRead, Write};
+            use std::net::{SocketAddr, TcpStream};
+            use std::time::Duration;
+            let address: SocketAddr = address.parse().unwrap();
+            assert!(address.ip().is_loopback());
+            let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut read = || {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                serde_json::from_str::<serde_json::Value>(&line).unwrap()
+            };
+            let conversation = read()["conversation_id"].as_str().unwrap().to_owned();
+            let first = relay.refresh(&conversation, || Some(20)).unwrap().unwrap();
+            writeln!(stream, "{first}").unwrap();
+            relay.receive(&conversation, &read()).unwrap();
+            let result = relay.receive(&conversation, &read()).unwrap().unwrap();
+            writeln!(stream, "{result}").unwrap();
+            end_mission();
+            let ended = relay.refresh(&conversation, || Some(22)).unwrap().unwrap();
+            writeln!(stream, "{ended}").unwrap();
+            relay.receive(&conversation, &read()).unwrap();
+            return;
+        }
+        let first = relay.refresh("replay", || Some(1)).unwrap().unwrap();
+        assert_eq!(first["context"], json!({"aircraft":"F-14B"}));
+        assert_eq!(first["capabilities"].as_array().unwrap().len(), 3);
+        relay.receive("replay", &ack(1, "p1")).unwrap();
+        let result = relay
+            .receive("replay", &request("1", "p1"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            result["output"],
+            json!({"status":"current","display":"00:00:01"})
+        );
+        capture(2, Some("Trainer"));
+        let other = relay.refresh("replay", || Some(2)).unwrap().unwrap();
+        assert_eq!(other["capabilities"].as_array().unwrap().len(), 2);
+        capture(3, Some("F-14B"));
+        relay.receive("replay", &ack(2, "p2")).unwrap();
+        assert_eq!(
+            relay
+                .receive("replay", &request("2", "p2"))
+                .unwrap()
+                .unwrap()["result"],
+            "rejected"
+        );
+        let restored = relay.refresh("replay", || Some(3)).unwrap().unwrap();
+        assert_eq!(restored["capabilities"], first["capabilities"]);
+        assert_eq!(restored["context"], first["context"]);
+        relay.receive("replay", &ack(3, "p3")).unwrap();
+        apply_producer_event(
+            &mut world.try_write().unwrap(),
+            ProducerEvent::Updated(OwnerUpdate {
+                protocol: 1,
+                owner_control_sequence: 1,
+                update: OwnerChange::PlayerBindingChanged {
+                    epoch: "E1".into(),
+                    player_epoch: Some("second-seat".into()),
+                },
+            }),
+        );
+        capture(4, Some("F-14B"));
+        let seat = relay.refresh("replay", || Some(7)).unwrap().unwrap();
+        assert_eq!(seat["context"], restored["context"]);
+        assert_eq!(seat["capabilities"], restored["capabilities"]);
+        assert_ne!(
+            seat["mission_state"]["binding"]["player_revision"],
+            restored["mission_state"]["binding"]["player_revision"]
+        );
+        relay.receive("replay", &ack(7, "seat")).unwrap();
+        capture(5, Some("F-14A-135-GR"));
+        let variant = relay.refresh("replay", || Some(4)).unwrap().unwrap();
+        assert_ne!(variant["context"], first["context"]);
+        assert_eq!(variant["capabilities"], first["capabilities"]);
+        relay.receive("replay", &ack(4, "p4")).unwrap();
+        capture(6, None);
+        let anonymous = relay.refresh("replay", || Some(5)).unwrap().unwrap();
+        assert_eq!(anonymous["context"], json!({}));
+        assert_eq!(anonymous["capabilities"].as_array().unwrap().len(), 1);
+        assert_eq!(anonymous["capabilities"][0]["purpose"], "mission_time");
+        relay.receive("replay", &ack(5, "p5")).unwrap();
+        end_mission();
+        let ended = relay.refresh("replay", || Some(6)).unwrap().unwrap();
+        assert_eq!(ended["mission_state"], json!({"status":"no_mission"}));
+        assert_eq!(ended["capabilities"], json!([]));
+        let mut expected: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../test-data/core-clock-replay.json"))
+                .unwrap();
+        // Keep runtime-generated identities, including all repeated references.
+        for field in [
+            "/publication/core_instance_id",
+            "/publication/mission_state/binding/core_instance_id",
+            "/ended/core_instance_id",
+        ] {
+            *expected.pointer_mut(field).unwrap() = first["core_instance_id"].clone();
+        }
+        expected["publication"]["mission_state"]["binding"]["mission_id"] =
+            first["mission_state"]["binding"]["mission_id"].clone();
+        assert_eq!(
+            json!({"publication":first,"clock":result["output"],"ended":ended}),
+            expected
+        );
+    }
+
     fn state(player: &str, unit: u64, coalition: &str, text: &str) -> ProducerEvent {
         use kiki_dcs::vaicom::chunks::{Chunk2Payload, Chunk3Payload};
         use kiki_dcs::vaicom::state::VaicomState;
@@ -331,6 +510,33 @@ mod tests {
                 ..Default::default()
             })),
         }
+    }
+
+    #[test]
+    fn panel_slot_transition_retires_previous_lua_identity_and_readings() {
+        let mut model = WorldModel::default();
+        apply_producer_event(
+            &mut model,
+            ProducerEvent::Connected(welcome(&OwnerHandshake::new(), "E1", "pilot")),
+        );
+        apply_producer_event(&mut model, state("pilot", 1, "blue", "briefing"));
+        let mut sample = kiki_core::context_v2::LuaSnapshot {
+            aircraft_type: Some("F-14B".into()),
+            altitude_ft: Some(1000.0),
+            ..Default::default()
+        };
+        model.update_from_associated_lua(&sample);
+        let revision = model.relay_aircraft_scope().0;
+        apply_producer_event(&mut model, state("pilot", 2, "blue", "briefing"));
+        assert_ne!(model.relay_aircraft_scope().0, revision);
+        assert_eq!(model.relay_aircraft_scope().1, None);
+        sample.altitude_ft = None;
+        model.update_from_associated_lua(&sample);
+        assert_eq!(model.relay_aircraft_scope().1, Some("F-14B"));
+        assert_eq!(model.snapshot_v2.lua.altitude_ft, None);
+        sample.aircraft_type = Some("Trainer".into());
+        model.update_from_associated_lua(&sample);
+        assert_eq!(model.relay_aircraft_scope().1, None);
     }
 
     #[test]

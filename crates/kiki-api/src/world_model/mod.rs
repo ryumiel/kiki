@@ -37,6 +37,8 @@ pub struct WorldModel {
     context_catalog: Option<std::sync::Arc<kiki_core::cockpit_metadata::CockpitCatalog>>,
     current_aircraft_id: Option<String>,
     navigation: navigation::NavigationState,
+    relay_aircraft: Option<String>,
+    relay_scope_revision: u64,
     mission_clock: Option<(u32, Instant)>,
     ownship_observation_id: Option<String>,
     pub snapshot_v2: ContextSnapshotV2,
@@ -84,6 +86,8 @@ impl Default for WorldModel {
             context_catalog: None,
             current_aircraft_id: None,
             navigation: Default::default(),
+            relay_aircraft: None,
+            relay_scope_revision: 0,
             mission_clock: None,
             ownship_observation_id: None,
             snapshot_v2: ContextSnapshotV2::default(),
@@ -244,6 +248,34 @@ impl WorldModel {
     }
 
     pub fn update_from_associated_lua(&mut self, lua: &LuaSnapshot) {
+        let aircraft = lua.aircraft_type.as_deref().map(str::trim).filter(|name| {
+            !name.is_empty() && name.chars().count() <= 128 && !name.chars().any(char::is_control)
+        });
+        let panel_current = self
+            .sources
+            .get(SOURCE_VAICOM_STATE)
+            .is_some_and(|s| s.connected && !s.stale && !s.realtime_stale());
+        let aircraft = aircraft.filter(|name| {
+            !panel_current
+                || self
+                    .current_aircraft_id
+                    .as_deref()
+                    .is_none_or(|panel| panel.eq_ignore_ascii_case(name))
+        });
+        // Detect an A -> B -> A sequence even between two relay refreshes.
+        if aircraft != self.relay_aircraft.as_deref()
+            || (aircraft.is_some() && !self.ownship_source_current())
+        {
+            self.relay_scope_revision += 1;
+            self.relay_aircraft = aircraft.map(str::to_owned);
+            // A partial capture from the new aircraft cannot reuse the old
+            // aircraft's readings when producing a flight-status result.
+            let current = &mut self.snapshot_v2.lua;
+            current.altitude_ft = None;
+            current.ias_kts = None;
+            current.fuel_internal_kg = None;
+            current.fuel_external_kg = None;
+        }
         self.apply_lua(lua, true);
     }
 
@@ -281,6 +313,16 @@ impl WorldModel {
                 self.context.lifecycle.core_instance_id, self.revision
             )
         });
+    }
+
+    /// Local catalog generation and aircraft from the latest associated capture.
+    pub fn relay_aircraft_scope(&self) -> (u64, Option<&str>) {
+        (
+            self.relay_scope_revision,
+            self.relay_aircraft
+                .as_deref()
+                .filter(|_| self.ownship_source_current()),
+        )
     }
 
     fn ownship_source_current(&self) -> bool {
@@ -323,6 +365,21 @@ impl WorldModel {
     }
 
     pub fn update_from_associated_vaicom(&mut self, snapshot: &VaicomSnapshot) {
+        let contradicts_lua = self
+            .relay_aircraft
+            .as_deref()
+            .zip(snapshot.aircraft_id.as_deref())
+            .is_some_and(|(lua, panel)| !lua.eq_ignore_ascii_case(panel));
+        if contradicts_lua
+            || self.comms.as_ref().is_some_and(|old| {
+                old.player.unit_id != snapshot.player.unit_id
+                    || old.player.coalition != snapshot.player.coalition
+                    || self.current_aircraft_id != snapshot.aircraft_id
+            })
+        {
+            self.relay_scope_revision += 1;
+            self.relay_aircraft = None;
+        }
         self.restore_mission_transcripts();
         self.qualify_navigation_slot(&snapshot.player);
         self.qualify_reference_mission_content(&snapshot.mission);
@@ -452,6 +509,8 @@ impl WorldModel {
     /// Called in the same write critical section as the reducer transition.
     /// Retain discussion/radio transcripts across player-only invalidation.
     pub fn withdraw_context(&mut self, mission_changed: bool) {
+        self.relay_scope_revision += 1;
+        self.relay_aircraft = None;
         self.mission_clock = None;
         self.withdraw_committed_radio();
         self.withdraw_navigation(mission_changed);
