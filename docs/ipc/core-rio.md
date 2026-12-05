@@ -42,6 +42,40 @@ and rejects stale bindings. Query families not yet implemented return `unsupport
 with null data; their tools and domain reads belong to the respective consumers.
 The catalog remains independently aircraft/profile-qualified.
 
+### F-14 display status
+
+The aircraft-qualified Core relay publishes `query_f14_display_status` for the
+legacy F-14A/B profile. It accepts an empty object and is read-only. Core returns
+the indicated WCS mode and TID readout context as independent observations,
+including their source, availability and observation time. A WCS indication
+describes the RIO mode lamps.
+The TID context identifies own aircraft, a CAP navigation slot, selected track,
+or an unknown layout. Field interpretation requires the matching CAP category
+and function, not a label alone.
+
+Core associates BIOS and Export samples with the current mission and player.
+Each source keeps its own validity and sample time. Missing or stale evidence
+can make either result unavailable without suppressing the other. An Export
+capture without the optional display block does not create a TID observation;
+an attempted unavailable read and a successful read containing an empty field
+are separate observations. Context transitions remain unknown when their
+evidence does not establish a compatible source and readout. Unchanged BIOS
+fields in the Elvis54 recording refreshed about every 11 seconds. Core allows
+15 seconds for a field while requiring a live stream. CAP classification
+requires a stable selection for 500 ms before the TID sample and a subsequent
+BIOS receipt at least 100 ms after it. A selection change across that interval
+leaves the readout unqualified.
+
+The result's `wcs` object reports `source`, `availability`, `mode` and
+`observed_at_ms`. Availability can be `available`, `unavailable`, `all_off` or
+`conflicting`; the mode is null unless exactly one lamp is qualified. The `tid`
+object reports `source`, `bios_source`, `availability`, `context`, `slot`,
+`category`, `function`, `observed_at_ms`, `bios_observed_at_ms`, `capture_stream`,
+`capture_sequence` and `game_time`, together with the observed readout fields
+when available. Millisecond times are Core receipt times in Unix time. An
+empty string is a successful empty display field; null means that field was not
+available. A selected CAP slot and the steering destination are independent.
+
 ### Detailed cockpit reads
 
 `query_cockpit` uses the authenticated HTTP query endpoint, separately from action

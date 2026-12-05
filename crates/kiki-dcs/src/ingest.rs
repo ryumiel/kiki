@@ -9,6 +9,8 @@ use crate::dcs_bios::{ControlDef, ControlValue, DcsBiosParser, OutputDef};
 pub struct IngestCoordinator {
     parser: DcsBiosParser,
     received_ranges: kiki_core::bios_receipts::BiosReceipts,
+    updated_controls: Vec<String>,
+    f14_observed_controls: Vec<(u16, String)>,
     controls: HashMap<String, ControlDef>,
     reconstruction: Option<crate::dcs_bios::reconstruction::GaugeReconstructor>,
     reconstruction_error: String,
@@ -20,9 +22,32 @@ pub struct IngestCoordinator {
 impl IngestCoordinator {
     pub fn new(controls: HashMap<String, ControlDef>) -> Self {
         let diagnostic = crate::dcs_bios::reconstruction::GaugeReconstructor::diagnostic(&controls);
+        let names = [
+            "RIO_CAP_CATRGORY",
+            "RIO_TID_SRC_ROLLER",
+            "RIO_DDD_LIGHT_RWS_2",
+            "RIO_DDD_LIGHT_TWS_AUTO_2",
+            "RIO_DDD_LIGHT_TWS_MAN_2",
+            "RIO_DDD_LIGHT_PSEARCH_2",
+            "RIO_DDD_LIGHT_PDSEARCH_2",
+            "RIO_DDD_LIGHT_PSTT_2",
+            "RIO_DDD_LIGHT_PDSTT_2",
+        ];
+        let mut f14_observed_controls: Vec<_> = names
+            .into_iter()
+            .map(str::to_owned)
+            .chain((1..=10).map(|index| format!("RIO_CAP_LIGHT_BTN{index}")))
+            .filter_map(|name| match controls.get(&name)?.outputs.first()? {
+                OutputDef::Integer { address, .. } => Some((*address, name)),
+                _ => None,
+            })
+            .collect();
+        f14_observed_controls.sort_unstable();
         Self {
             diagnostic,
             received_ranges: Default::default(),
+            updated_controls: Vec::new(),
+            f14_observed_controls,
             aircraft_identity: None,
             source_paths: None,
             parser: DcsBiosParser::with_receipt_timeout(std::time::Duration::from_secs(
@@ -71,6 +96,7 @@ impl IngestCoordinator {
     }
 
     pub fn process_dcs_bios_packet(&mut self, data: &[u8]) -> usize {
+        self.updated_controls.clear();
         let updates = self.parser.parse_packet(data);
         let mut first = 0;
         if let Some(ControlValue::Str(identity)) = self.observed_control_value("_ACFT_NAME") {
@@ -114,6 +140,13 @@ impl IngestCoordinator {
             // The parser only emits nonempty records wholly inside the 16-bit image.
             let last_address = (usize::from(update.address) + update.data.len() - 1) as u16;
             self.received_ranges.record(update.address, last_address);
+            for (address, name) in &self.f14_observed_controls {
+                if *address >= update.address
+                    && usize::from(*address) + 2 <= usize::from(update.address) + update.data.len()
+                {
+                    self.updated_controls.push(name.clone());
+                }
+            }
             completed += 1;
         }
         completed
@@ -121,6 +154,38 @@ impl IngestCoordinator {
 
     pub fn bios_receipts(&self) -> kiki_core::bios_receipts::BiosReceipts {
         self.received_ranges.clone()
+    }
+
+    /// Controls whose full integer output arrived in completed records in the last packet.
+    pub fn last_updated_controls(&self) -> Vec<String> {
+        self.updated_controls.clone()
+    }
+
+    /// Raw packed F-14 display controls are private classifier evidence, not
+    /// physical readings in the legacy gauge projection.
+    pub fn last_updated_f14_values(&self) -> HashMap<String, ControlValue> {
+        self.updated_controls
+            .iter()
+            .filter_map(|name| {
+                let OutputDef::Integer {
+                    address,
+                    mask,
+                    shift_by,
+                    max_value,
+                } = self.controls.get(name)?.outputs.first()?
+                else {
+                    return None;
+                };
+                if *shift_by >= 16 || !self.parser.has_observed_bytes(*address, 2) {
+                    return None;
+                }
+                let offset = usize::from(*address);
+                let memory = self.parser.memory();
+                let raw = u16::from_le_bytes([*memory.get(offset)?, *memory.get(offset + 1)?]);
+                let value = (raw & mask) >> shift_by;
+                (value <= *max_value).then(|| (name.clone(), ControlValue::Integer(value)))
+            })
+            .collect()
     }
 
     /// Start a fresh local UDP stream. Bytes from the previous socket cannot
@@ -264,6 +329,26 @@ mod tests {
 
     fn test_controls() -> HashMap<String, ControlDef> {
         json_loader::load_aircraft_controls("F-14B", &dcs_bios_json_dir()).unwrap()
+    }
+
+    #[test]
+    fn categorical_source_roller_uses_completed_raw_receipt_without_legacy_projection() {
+        let controls = test_controls();
+        let OutputDef::Integer { address, .. } = controls["RIO_TID_SRC_ROLLER"].outputs[0] else {
+            panic!("roller must be integer")
+        };
+        let mut ingest = IngestCoordinator::new(controls);
+        let frame = packet(address, &16383u16.to_le_bytes());
+        ingest.process_dcs_bios_packet(&frame[..frame.len() - 1]);
+        assert!(ingest.last_updated_f14_values().is_empty());
+        ingest.process_dcs_bios_packet(&frame[frame.len() - 1..]);
+        assert_eq!(
+            ingest.last_updated_f14_values().get("RIO_TID_SRC_ROLLER"),
+            Some(&ControlValue::Integer(16383))
+        );
+        assert!(!ingest.extract_bios_map().contains_key("RIO_TID_SRC_ROLLER"));
+        ingest.process_dcs_bios_packet(&packet(0x100, &[0, 0]));
+        assert!(ingest.last_updated_f14_values().is_empty());
     }
 
     #[test]

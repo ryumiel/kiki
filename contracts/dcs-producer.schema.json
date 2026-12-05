@@ -340,6 +340,26 @@
             "properties": {
               "frame_id": {
                 "$ref": "#/definitions/identifier"
+              },
+              "payload": {
+                "type": "object",
+                "properties": {
+                  "f14_tid": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "available": { "type": "boolean" },
+                      "track_br": { "type": "boolean" },
+                      "track_aspect": { "type": "boolean" },
+                      "input": { "type": "string", "maxLength": 32 },
+                      "left": { "type": "string", "maxLength": 32 },
+                      "right": { "type": "string", "maxLength": 32 },
+                      "extra_left": { "type": "string", "maxLength": 32 },
+                      "extra_right": { "type": "string", "maxLength": 32 }
+                    },
+                    "required": ["available"]
+                  }
+                }
               }
             }
           }

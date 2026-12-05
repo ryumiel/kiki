@@ -255,6 +255,18 @@ fn reduce_at(
                         model.update_from_associated_lua(
                             &kiki_dcs::dcs_lua::lua_payload_to_snapshot(&telemetry),
                         );
+                        if envelope.producer_id == "kiki_export" {
+                            if let Some(tid) = &telemetry.f14_tid {
+                                model.observe_f14_tid(
+                                    tid,
+                                    envelope.sequence,
+                                    &envelope.stream_id,
+                                    envelope.registration_id.as_deref(),
+                                    envelope.game_time,
+                                    at,
+                                );
+                            }
+                        }
                     }
                     published = true;
                 }
@@ -505,6 +517,52 @@ mod tests {
         }
     }
 
+    #[test]
+    fn accepted_f14_display_capture_retains_stream_and_sample_time() {
+        let mut model = WorldModel::default();
+        apply_producer_event(
+            &mut model,
+            ProducerEvent::Connected(welcome(&OwnerHandshake::new(), "E1", "pilot")),
+        );
+        let capture = |sequence, player: &str, available| {
+            let envelope = serde_json::from_value(json!({
+                "protocol": 1, "producer_id": "kiki_export", "epoch": "E1",
+                "stream_id": "E1:export", "sequence": sequence, "player_epoch": player,
+                "frame_id": null, "kind": "state", "registration_id": "export-registration",
+                "game_time": {"elapsed_s": 42.0, "mission_start_s": 100.0}, "payload": {}
+            }))
+            .unwrap();
+            let telemetry = kiki_dcs::dcs_lua::TelemetryPayload {
+                aircraft_type: Some("F-14B".into()),
+                f14_tid: Some(kiki_core::f14_display::TidSample {
+                    available,
+                    input: Some(String::new()),
+                    left: Some(String::new()),
+                    right: Some(String::new()),
+                    extra_left: Some(String::new()),
+                    extra_right: Some(String::new()),
+                    track_br: false,
+                    track_aspect: false,
+                }),
+                ..Default::default()
+            };
+            ProducerEvent::Capture {
+                envelope,
+                payload: CapturePayload::Telemetry(Box::new(telemetry)),
+            }
+        };
+        apply_producer_event(&mut model, capture(3, "pilot", true));
+        let status = serde_json::to_value(model.f14_display_status()).unwrap();
+        assert_eq!(status["tid"]["capture_stream"], "E1:export");
+        assert_eq!(status["tid"]["capture_sequence"], 3);
+        assert_eq!(status["tid"]["game_time"]["elapsed_s"], 42.0);
+        assert!(status["tid"]["observed_at_ms"].is_u64());
+
+        apply_producer_event(&mut model, capture(4, "other-player", false));
+        let status = serde_json::to_value(model.f14_display_status()).unwrap();
+        assert_eq!(status["tid"]["capture_sequence"], 3);
+    }
+
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     #[test]
     fn replay_observed_aircraft_catalog_and_midnight_clock() {
@@ -688,7 +746,11 @@ mod tests {
         }
         let first = relay.refresh("replay", || Some(1)).unwrap().unwrap();
         assert_eq!(first["context"], json!({"aircraft":"F-14B"}));
-        assert_eq!(first["capabilities"].as_array().unwrap().len(), 3);
+        let capabilities = first["capabilities"].as_array().unwrap();
+        assert_eq!(capabilities.len(), 4);
+        assert!(capabilities
+            .iter()
+            .any(|tool| tool["id"] == "query_f14_display_status"));
         relay.receive("replay", &ack(1, "p1")).unwrap();
         let result = relay
             .receive("replay", &request("1", "p1"))

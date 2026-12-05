@@ -159,6 +159,11 @@ impl VerifiedCoreRelay {
                 Some("query_flight_state") if args.is_some_and(|args| args.is_empty()) => {
                     Ok(flight_status(&world))
                 }
+                Some("query_f14_display_status")
+                    if request["read_only"] == true && args.is_some_and(|args| args.is_empty()) =>
+                {
+                    Ok(serde_json::to_value(world.f14_display_status())?)
+                }
                 Some("execute_checklist") if request["read_only"] == false => {
                     let Some(args) = args.filter(|args| args.len() == 2) else {
                         return Ok(Value::Null);
@@ -454,6 +459,8 @@ fn relay_capabilities(mission: Option<&MissionRef>) -> Value {
             .iter()
             .any(|profile| profile.id == "F-14" && profile.matches_variant(aircraft))
         {
+            capabilities.push(json!({"id":"query_f14_display_status","readOnly":true,"tool":{"type":"function","name":"query_f14_display_status",
+                "description":"Read the indicated F-14 WCS mode and current TID readout context.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
             capabilities.push(json!({"id":"execute_checklist","readOnly":false,"tool":{"type":"function","name":"execute_checklist",
                 "description":"On an explicit pilot request, start, advance, or abort CHK.STARTUP, CHK.TAKEOFF, CHK.LANDING, or CHK.REFUEL.",
                 "parameters":{"type":"object","properties":{"intent":{"type":"string"},"action":{"type":"string"}},
@@ -604,6 +611,80 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         Mutex,
     };
+
+    #[test]
+    fn f14_display_tool_is_only_published_for_the_f14_profile() {
+        let mut mission = MissionRef {
+            mission: "mission".into(),
+            generation: 1,
+            player_revision: 1,
+            catalog_revision: 1,
+            aircraft: None,
+        };
+        for aircraft in [None, Some("Trainer"), Some("F-14B"), Some("F-14A-135-GR")] {
+            mission.aircraft = aircraft.map(str::to_owned);
+            let tools = relay_capabilities(Some(&mission));
+            let tool = tools
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["id"] == "query_f14_display_status");
+            if aircraft.is_some_and(|aircraft| aircraft.starts_with("F-14")) {
+                let tool = tool.expect("F-14 display tool");
+                assert_eq!(tool["readOnly"], true);
+                assert_eq!(tool["tool"]["parameters"]["additionalProperties"], false);
+            } else {
+                assert!(tool.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn f14_display_query_is_read_only_and_bound_to_current_player() {
+        use tokio::sync::{broadcast, mpsc, RwLock};
+
+        let (commands, _command_rx) = mpsc::channel(4);
+        let (overlay, _) = broadcast::channel(4);
+        let mut model = kiki_api::world_model::WorldModel::default();
+        model.context.active("mission-source", Some("player-one"));
+        model.producer_context_enabled = true;
+        model.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
+            aircraft_type: Some("F-14B".into()),
+            ..Default::default()
+        });
+        let mut runtime =
+            crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        runtime.context_fence = Some(model.context.dispatch_fence.clone());
+        let instance = model.context.lifecycle.core_instance_id.clone();
+        let world = Arc::new(RwLock::new(model));
+        let runtime = Arc::new(RwLock::new(runtime));
+        let relay = VerifiedCoreRelay::from_local_runtime(instance.clone(), &world, &runtime);
+        let local = (relay.local)().unwrap();
+        let mission = local.mission.binding().unwrap();
+        let request = |read_only, arguments| {
+            json!({
+                "capability_id":"query_f14_display_status",
+                "read_only":read_only,
+                "arguments":arguments
+            })
+        };
+        let submit = |value: Value| {
+            local
+                .writer
+                .try_submit(&instance, mission, &serde_json::to_vec(&value).unwrap())
+                .unwrap()
+        };
+
+        assert!(submit(request(true, json!({}))).is_object());
+        assert!(submit(request(false, json!({}))).is_null());
+        assert!(submit(request(true, json!({"unexpected":true}))).is_null());
+        world
+            .try_write()
+            .unwrap()
+            .context
+            .player_changed(Some("player-two"));
+        assert!(submit(request(true, json!({}))).is_null());
+    }
 
     #[test]
     fn flight_status_reports_current_readings_without_inventing_missing_values() {
