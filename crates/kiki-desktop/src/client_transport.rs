@@ -1275,7 +1275,10 @@ impl Worker {
             ]);
         }
         #[cfg(windows)]
-        if let Some(features) = fields["optional_features"].as_array_mut() {
+        if let Some(features) = fields
+            .get_mut("optional_features")
+            .and_then(Value::as_array_mut)
+        {
             features.push(json!(device_capabilities::SAVED_CATALOG_REFRESH));
         }
         if self.issue("hello", fields, None).is_err() {
