@@ -27,6 +27,7 @@ pub enum CapturePayload {
     /// An admitted sequence whose sample or frame has already been superseded.
     SequenceOnly,
     References(Box<kiki_core::navigation::ReferencePublication>),
+    F14MissionPlan(Box<kiki_core::f14_navigation::F14MissionPlan>),
 }
 
 /// Internal adapter events for the downstream lifecycle reducer. They are not
@@ -118,6 +119,7 @@ struct Stream {
     latest_frame: Option<u64>,
     frame: Option<Frame>,
     latest_references: HashMap<kiki_core::navigation::ReferenceSource, u64>,
+    latest_f14_mission_plan: Option<u64>,
 }
 
 impl Stream {
@@ -293,21 +295,37 @@ impl ProducerSession {
         let payload = serde_json::Value::Object(envelope.payload.clone());
         let decoded = match envelope.kind {
             ProducerKind::References => {
-                let publication = kiki_core::navigation::ReferencePublication::decode(payload)
-                    .ok_or(DcsError::ProducerField {
-                        field: "reference publication",
-                    })?;
-                if stream
-                    .latest_references
-                    .get(&publication.source)
-                    .is_some_and(|latest| envelope.sequence <= *latest)
-                {
-                    CapturePayload::SequenceOnly
+                if payload["source"] == "f14_mission_plan" {
+                    let publication = kiki_core::f14_navigation::F14MissionPlan::decode(payload)
+                        .ok_or(DcsError::ProducerField {
+                            field: "F-14 mission plan",
+                        })?;
+                    if stream
+                        .latest_f14_mission_plan
+                        .is_some_and(|latest| envelope.sequence <= latest)
+                    {
+                        CapturePayload::SequenceOnly
+                    } else {
+                        stream.latest_f14_mission_plan = Some(envelope.sequence);
+                        CapturePayload::F14MissionPlan(Box::new(publication))
+                    }
                 } else {
-                    stream
+                    let publication = kiki_core::navigation::ReferencePublication::decode(payload)
+                        .ok_or(DcsError::ProducerField {
+                            field: "reference publication",
+                        })?;
+                    if stream
                         .latest_references
-                        .insert(publication.source, envelope.sequence);
-                    CapturePayload::References(Box::new(publication))
+                        .get(&publication.source)
+                        .is_some_and(|latest| envelope.sequence <= *latest)
+                    {
+                        CapturePayload::SequenceOnly
+                    } else {
+                        stream
+                            .latest_references
+                            .insert(publication.source, envelope.sequence);
+                        CapturePayload::References(Box::new(publication))
+                    }
                 }
             }
             ProducerKind::Radio => {

@@ -336,6 +336,29 @@ struct ReferenceCounter {
     omitted_count: u64,
 }
 
+#[derive(Deserialize)]
+struct ReferenceHeader {
+    source: String,
+}
+
+#[derive(Deserialize)]
+struct PlanIndex(#[serde(deserialize_with = "safe_integer")] u64);
+
+#[derive(Deserialize)]
+struct PlanRawProvenance {
+    index: Option<PlanIndex>,
+}
+
+#[derive(Deserialize)]
+struct PlanRawSlot {
+    provenance: PlanRawProvenance,
+}
+
+#[derive(Deserialize)]
+struct PlanRawIndices {
+    slots: Vec<PlanRawSlot>,
+}
+
 impl TryFrom<WireEnvelope> for ProducerEnvelope {
     type Error = serde_json::Error;
 
@@ -344,9 +367,21 @@ impl TryFrom<WireEnvelope> for ProducerEnvelope {
             let lifecycle: LifecyclePayload = serde_json::from_str(wire.payload.get())?;
             serde_json::from_value(serde_json::to_value(lifecycle)?)?
         } else if wire.kind == ProducerKind::References {
-            let counter: ReferenceCounter = serde_json::from_str(wire.payload.get())?;
             let mut payload: Map<String, Value> = serde_json::from_str(wire.payload.get())?;
-            payload.insert("omitted_count".into(), counter.omitted_count.into());
+            let header: ReferenceHeader = serde_json::from_str(wire.payload.get())?;
+            if header.source == "f14_mission_plan" {
+                let indices: PlanRawIndices = serde_json::from_str(wire.payload.get())?;
+                if let Some(slots) = payload.get_mut("slots").and_then(Value::as_array_mut) {
+                    for (slot, raw) in slots.iter_mut().zip(indices.slots) {
+                        if let Some(index) = raw.provenance.index {
+                            slot["provenance"]["index"] = index.0.into();
+                        }
+                    }
+                }
+            } else {
+                let counter: ReferenceCounter = serde_json::from_str(wire.payload.get())?;
+                payload.insert("omitted_count".into(), counter.omitted_count.into());
+            }
             payload
         } else {
             serde_json::from_str(wire.payload.get())?
@@ -410,6 +445,19 @@ impl ProducerEnvelope {
         }
         if self.kind == ProducerKind::References {
             use kiki_core::navigation::{ReferencePublication, ReferenceSource};
+            if self.payload.get("source").and_then(Value::as_str) == Some("f14_mission_plan") {
+                if self.frame_id.is_some()
+                    || self.player_epoch.is_none()
+                    || self.producer_id != "kiki_panel_state"
+                    || kiki_core::f14_navigation::F14MissionPlan::decode(Value::Object(
+                        self.payload.clone(),
+                    ))
+                    .is_none()
+                {
+                    return field_error("F-14 mission plan association");
+                }
+                return Ok(());
+            }
             let publication = ReferencePublication::decode(Value::Object(self.payload.clone()))
                 .ok_or(DcsError::ProducerField {
                     field: "reference publication",
