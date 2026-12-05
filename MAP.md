@@ -67,6 +67,7 @@
 - Where are tool request and response schemas? → [contracts/tool-request.schema.json](contracts/tool-request.schema.json)
 - Where are UI event schemas? → [contracts/ui-event-voice-session.schema.json](contracts/ui-event-voice-session.schema.json), [contracts/ui-event-action-outcome.schema.json](contracts/ui-event-action-outcome.schema.json), [contracts/ui-event-ux.schema.json](contracts/ui-event-ux.schema.json)
 - Where are capability stream envelope schemas? → [contracts/capability-snapshot.schema.json](contracts/capability-snapshot.schema.json), [contracts/capability-delta.schema.json](contracts/capability-delta.schema.json), [contracts/capability-request.schema.json](contracts/capability-request.schema.json)
+- How do I publish a new tool to Rio? → [Device tool publication](docs/ipc/rio-voice-v3.md#device-capabilities), [DCS Core publication](docs/ipc/rio-voice-v3.md#dcs-core-relay), and the [shared conversation wire schema](contracts/rio-shared-conversation-v1.schema.json)
 - Where is the callability entry sub-schema? → [contracts/schemas/callability-entry.schema.json](contracts/schemas/callability-entry.schema.json)
 - Where is the telemetry payload sub-schema? → [contracts/schemas/telemetry-payload.schema.json](contracts/schemas/telemetry-payload.schema.json)
 - Where is the state comms payload sub-schema? → [contracts/schemas/state-comms-payload.schema.json](contracts/schemas/state-comms-payload.schema.json)

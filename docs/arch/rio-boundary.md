@@ -258,12 +258,22 @@ interruption, and outcome ownership. Clients retain UI, capture, and playback.
 Activities select purpose and permissions; capabilities own domain state and
 validation. Connectivity alone never authorizes a tool.
 
-Rio implements the first transition with explicit process-scoped
-[General mode](../specs/general-voice-chat.md), no Core resources or action tools,
-and the existing session/native media lifecycle. Authoritative mode reporting
+The initial standalone [General mode](../specs/general-voice-chat.md) runs
+without Core resources or domain action tools and uses the existing
+session/native media lifecycle. Authoritative mode reporting
 uses the accepted native contract. Desktop behavior and joined physical
 qualification remain separately owned requirements. The normal DCS
 composition remains available; no DCS implementation relocation is required.
+
+On a protected shared connection, device and DCS Core tool publication is
+v2-only, with no v1 fallback. Once Rio and the publishing app support v2,
+the provider can implement a new tool and publish its complete catalog on the
+existing connection. Rio accepts the tools and their context together. New
+tool names and arguments within the negotiated schema require no Rio rebuild
+or redeployment. Replacing one provider's catalog leaves the others available.
+See [device publication](../ipc/rio-voice-v3.md#device-capabilities) and
+[Core publication](../ipc/rio-voice-v3.md#dcs-core-relay) for negotiation and
+execution rules.
 
 Radio Training later supplies a domain capability independent of Core; DCS uses
 an adapter around its existing authoritative backend. A minimal capability seam

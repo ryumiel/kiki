@@ -424,7 +424,7 @@ that all executed model nodes belong to CUDA, with zero CPU or unlabelled
 model nodes. The [Sonic sources and license](internal/trainingcuda/sonic/README.md)
 apply only to the slow repeat. Playback interruption and Training status
 use the v3 Training provider and the client's normal PTT input path.
-### Qualifying publication replacement with a fixed Windows executable
+## Qualifying publication replacement with a fixed Windows executable
 
 Run the opt-in live test on one Windows PC with an English speech voice, an
 available managed Rio slot and credentials for both providers. It sends synthetic
