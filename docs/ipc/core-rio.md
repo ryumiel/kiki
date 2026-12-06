@@ -26,6 +26,43 @@ or arguments rejected by the selected tool, and
 See the [CLI usage examples](../../crates/kiki-cli/README.md) for querying
 the running instance from a terminal.
 
+### Shared DCS tool contract (target)
+
+Core owns discovery, argument validation, context binding, execution and domain
+results for DCS tools. With the same mission, player, aircraft and authority,
+shared Rio, supervised Rio and kiki-cli should obtain identical tool IDs,
+argument schemas, units and domain outcomes. Rio selects a tool from speech
+and renders its answer. The CLI accepts explicit JSON and prints the result.
+Transport envelopes and trace IDs can differ.
+
+This is a migration target. The current local CLI and shared Rio use the Core
+catalog. Supervised Rio also has its own publication and result shaping.
+
+| Existing IDs | Current publication | Behavior to preserve |
+| --- | --- | --- |
+| `query_flight_state` | Both Rio paths and CLI | Qualified ownship instruments, fuel, heading and radio tuning across the current result shapes |
+| `query_mission_time` | Shared Rio and CLI | Simulator clock when the mission is known even if the aircraft is unknown |
+| `query_f14_display_status`, `list_f14_navigation_points`, `query_f14_navigation_status` | Shared Rio and CLI | Display context, slot initial values and last cockpit observations, and active steering remain distinct |
+| `query_mission`, `query_navigation`, `query_cockpit`, `query_radio_history` | Supervised Rio | Structured reads retain selection, observation identity, partial results, limits and continuation cursors where applicable |
+| `execute_checklist` | Both Rio paths and CLI | Explicit start, advance and abort of an identified procedure and the reason for a blocked or pending action |
+| `execute_comm`, `execute_jester` | Supervised Rio | Core must check the specific requested operation and the caller's authority before dispatch |
+
+The target flight summary accepts an empty object and uses the current player.
+It reports electrical power, flight phase and classification confidence, and
+airborne status. A false airborne value is a valid observation. Missing or
+expired evidence yields an unknown value. Phase confidence does not measure
+startup progress. Preserve valid zero readings, altitude in feet, IAS in
+knots, magnetic heading in degrees and radio tuning in MHz. Internal and
+external fuel quantities must carry verified source units before conversion
+or use in a calculation. Do not infer a radio recipient from tuning alone.
+
+Changing the player invalidates a pending player-bound read or unsent action.
+Clients must distinguish rejection before dispatch, acceptance, execution
+and a lost response after dispatch. A lost mutation response must not cause
+automatic retransmission. Report a changed cockpit setting only when supported
+by a subsequent observation. Looking up the active destination performs no
+action. Pausing Rio narration leaves the Core checklist and its item intact.
+
 ## Observed mission context
 
 The version-1 [context contract](../../contracts/context.schema.json) owns the
