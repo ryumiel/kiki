@@ -391,7 +391,7 @@ type voiceOperation struct {
 	role                   trainingRoleVoice
 	roleSetup              bool
 	roleWaiting            bool
-	roleLeaseSetup         bool // This operation waits for a role lease before setup.
+	pendingRoleStart       bool // Held through admission of the originating Start reply.
 	roleBusy               bool
 	pendingRole            *roleCue
 	pendingEpoch           *deliveryEpoch
@@ -404,7 +404,7 @@ type voiceOperation struct {
 }
 
 func (op *voiceOperation) pendingRoleLeaseFor(p *voiceAttachment) bool {
-	return op != nil && op.roleLeaseSetup && op.setupCtx != nil && op.origin == p
+	return op != nil && op.pendingRoleStart && op.origin == p
 }
 
 type trainingDraftState struct {
@@ -1848,7 +1848,7 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		}
 		if waitRole != nil {
 			op.roleWaiting = true
-			op.roleLeaseSetup = true
+			op.pendingRoleStart = true
 			op.setupCtx, op.stopSetup = context.WithTimeout(ctx, trainingRoleDrainTimeout)
 			drainCtx := op.setupCtx
 			s.launch(func() { s.waitForRoleDrain(op, drainCtx, waitRole, openRole) })
@@ -2146,8 +2146,15 @@ func (s *voiceService) setupStatus(op *voiceOperation, p *voiceAttachment, resul
 			return
 		}
 		err = p.status(reason)
+		if err == nil {
+			op.pendingRoleStart = false
+		}
 	} else if p == op.origin {
-		err = p.replyAndStatus(op.start, result, reason)
+		err = p.reply(op.start, result, reason)
+		if err == nil {
+			op.pendingRoleStart = false
+			err = p.status(reason)
+		}
 	} else {
 		err = p.status(reason)
 	}

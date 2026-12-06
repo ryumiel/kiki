@@ -304,7 +304,7 @@ func TestSharedTrainingOwnerDetachDuringSetup(t *testing.T) {
 					conn:       server, epoch: &deliveryEpoch{}, out: make(chan deliveryItem, 4),
 				}
 				opCtx, stop := context.WithCancel(ctx)
-				op := &voiceOperation{origin: p, ctx: opCtx, cancel: stop, roleLeaseSetup: true}
+				op := &voiceOperation{origin: p, ctx: opCtx, cancel: stop, pendingRoleStart: pending}
 				if pending {
 					op.setupCtx, op.stopSetup = context.WithCancel(opCtx)
 					op.roleSetup = true
@@ -332,6 +332,47 @@ func TestSharedTrainingOwnerDetachDuringSetup(t *testing.T) {
 				}
 				s.end()
 				s.workers.Wait()
+			})
+		})
+	}
+}
+
+func TestSharedTrainingStartReplyAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		slots int
+	}{{"reply blocked", 0}, {"reply admitted", 1}, {"reply and status admitted", 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				server, client := net.Pipe()
+				defer client.Close()
+				s := &voiceService{ctx: ctx, config: serviceConfig{mode: "training"},
+					peers: make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{})}
+				p := &voiceAttachment{attachment: &attachment{shared: true, voiceHandoff: true, hello: true, session: &s.state},
+					conn: server, epoch: &deliveryEpoch{}, out: make(chan deliveryItem, tc.slots)}
+				p.send = func(m object) error { return p.enqueue(deliveryItem{message: m}) }
+				opCtx, stop := context.WithCancel(ctx)
+				setupCtx, stopSetup := context.WithTimeout(opCtx, 9*time.Second)
+				op := &voiceOperation{origin: p, ctx: opCtx, cancel: stop, setupCtx: setupCtx, stopSetup: stopSetup,
+					pendingRoleStart: true, start: command{data: object{"request_id": 5}}, state: conversation{id: "training"}}
+				s.current, s.operation = p, op
+				s.peers[p] = struct{}{}
+				defer func() { s.detach(p); s.end(); s.workers.Wait() }()
+				s.setupFinished(setupResult{operation: op, provider: &restartProvider{&responderProvider{}}})
+				if tc.slots == 0 {
+					if s.current != nil || s.operation != nil || opCtx.Err() == nil {
+						t.Fatal("Training Start survived failure to enqueue its reply")
+					}
+					return
+				}
+				if reply := (<-p.out).message; reply["type"] != "reply" || reply["result"] != "ok" || reply["request_id"] != 5 {
+					t.Fatalf("Start reply = %v", reply)
+				}
+				if s.operation != op || opCtx.Err() != nil || s.voicePaused != (tc.slots == 1) {
+					t.Fatal("acknowledged Training operation lost its handoff state")
+				}
 			})
 		})
 	}
