@@ -190,9 +190,33 @@ impl<W: LocalCoreWriter> CoreRelayWriteGate<W> {
         }
     }
 
+    pub(crate) fn reject(&self, call: &Invocation<'_>) -> io::Result<()> {
+        let mut state = self.0.lock().map_err(|_| io::ErrorKind::NotConnected)?;
+        if call.conversation != state.conversation || call.call_id <= state.highest_call {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let Phase::Published(current) = &state.phase else {
+            return Err(io::ErrorKind::NotConnected.into());
+        };
+        if call.publication != &current.reference || current.mission.is_none() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        state.highest_call = call.call_id;
+        Ok(())
+    }
+
     /// Admit and submit under the same fence. The call ID stays consumed even
     /// if submission fails after making an attempt.
+    #[cfg(test)]
     pub(crate) fn try_write(&self, call: &Invocation<'_>) -> io::Result<io::Result<W::Output>> {
+        self.try_write_retryable(call, false)
+    }
+
+    pub(crate) fn try_write_retryable(
+        &self,
+        call: &Invocation<'_>,
+        retryable: bool,
+    ) -> io::Result<io::Result<W::Output>> {
         let mut state = self.0.lock().map_err(|_| io::ErrorKind::NotConnected)?;
         if call.conversation != state.conversation || call.call_id <= state.highest_call {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -212,10 +236,14 @@ impl<W: LocalCoreWriter> CoreRelayWriteGate<W> {
             .mission
             .as_ref()
             .ok_or(io::ErrorKind::NotConnected)?;
-        *highest_call = call.call_id;
-        Ok(current
+        let result = current
             .owned_writer
-            .try_submit(&current.instance, mission, call.request))
+            .try_submit(&current.instance, mission, call.request);
+        if !retryable || !matches!(&result, Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+        {
+            *highest_call = call.call_id;
+        }
+        Ok(result)
     }
 }
 
