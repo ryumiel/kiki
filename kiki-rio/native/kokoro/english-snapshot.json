@@ -1,0 +1,21 @@
+{
+  "revision": "9c692b92682d959d9013a9cfe6a49541997add18",
+  "files": [
+    {
+      "rfilename": "us_bart.safetensors",
+      "size": 3011692
+    },
+    {
+      "rfilename": "us_bart_config.json",
+      "size": 1257
+    },
+    {
+      "rfilename": "us_gold.json",
+      "size": 3001196
+    },
+    {
+      "rfilename": "us_silver.json",
+      "size": 3105352
+    }
+  ]
+}

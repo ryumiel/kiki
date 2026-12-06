@@ -197,15 +197,15 @@ session loss. Live xAI acceptance of the product build remains pending.
 
 ### Fallon Training
 
-On Apple Silicon macOS, start the local MLX Role Voice Provider using the
-[existing MLX setup and model preparation](../rio/README.md#mlx-role-voice-setup).
-Its loopback URL, model, and voice are selected by the
-[Go adapter](internal/voice/training_role_voice.go). Configure the
-[OpenAI personal route](#openai-personal-route), then start the standalone v3
-listener with:
+On Apple Silicon macOS, Go Rio synthesizes tower speech in-process with
+Swift MLX and the Kokoro `am_adam` voice. Configure the
+[OpenAI personal route](#openai-personal-route) for transcription, the Director
+and the Instructor. From the repository root, build the Training distribution
+and start its foreground v3 listener:
 
 ```sh
-go run ./cmd/kiki-rio -provider openai -mode training -listen 127.0.0.1:7202
+bash kiki-rio/scripts/build-macos-training.sh "$PWD/target/macos-training"
+target/macos-training/kiki-rio -provider openai -mode training -listen 127.0.0.1:7202
 ```
 
 Select Start and wait for readiness. Start is silent. Ask for the briefing to
@@ -387,6 +387,44 @@ if (-not [IO.Path]::IsPathFullyQualified($syncLibrary) -or
 }
 go test -race -count=1 ./...
 ```
+
+## Install and qualify macOS Training synthesis
+
+The [Training build script](scripts/build-macos-training.sh) builds the ordinary
+arm64 cgo Rio command and its [Swift package](native/kokoro/Package.swift).
+Use Go from [go.mod](go.mod), Xcode with Swift 6.3 or later, and the Metal
+Toolchain component (`xcodebuild -downloadComponent MetalToolchain`). The
+package pins mlx-audio-swift v0.2.1. The script verifies SHA-256 digests for
+the model, voice and English pronunciation resources. It reuses matching
+files from the destination or Hugging Face cache and downloads missing files
+from pinned revisions. The local tower synthesizer runs without a Python
+installation or a model server.
+
+Install the output directory as a unit. Rio locates the native library and
+resources next to its executable. To use a separately built Rio, including
+`go run`, set `RIO_TRAINING_SWIFT_DIR` to the absolute path of that directory.
+If Start reports `training_voice_unavailable`, check the foreground Rio
+diagnostic, restore the complete distribution, and select Start again. The
+legacy TypeScript service has its own [MLX setup](../rio/README.md#mlx-role-voice-setup).
+
+Native calls run one at a time. A canceled caller can leave immediately while
+an active GPU call finishes. Rio discards canceled audio and keeps the native
+model alive until the call returns. A new Start after End waits for the old
+model to retire before loading its own voice. Dialogue that exceeds one Kokoro
+context window is synthesized in word-bounded chunks within Rio’s existing
+60-second PCM limit.
+
+To exercise real synthesis, cancellation, concurrent callers and a fresh
+operation over TCP, run from the repository root after building the distribution:
+
+```sh
+export RIO_TRAINING_SWIFT_DIR="$PWD/target/macos-training"
+(cd kiki-rio && KIKI_TRAINING_SWIFT_QUALIFY=1 go test -race -count=1 -v ./internal/voice -run '^TestSwiftTraining')
+```
+
+The TCP fixture supplies the Training turns and a loopback cloud peer. It checks
+normal and slow clearance audio through the v3 playback boundary. Listening
+devices and the live OpenAI service are outside this check.
 
 ## Qualify Windows Training synthesis
 
