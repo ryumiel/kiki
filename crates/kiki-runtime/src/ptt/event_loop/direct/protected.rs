@@ -550,6 +550,26 @@ impl ProtectedFramed {
         relay.refresh(conversation, reserve)
     }
 
+    pub(super) fn reject_expired_core_read(
+        &mut self,
+        message: &Value,
+    ) -> io::Result<Option<Value>> {
+        self.reader
+            .get_ref()
+            .0
+            .validate_shared_server_frame(message)?;
+        let (relay, (conversation, _)) = self
+            .core_relay
+            .as_mut()
+            .zip(
+                self.shared
+                    .as_ref()
+                    .and_then(|shared| shared.cursor.ready()),
+            )
+            .ok_or(io::ErrorKind::InvalidData)?;
+        relay.reject_expired_read(conversation, message)
+    }
+
     pub(super) fn receive_core_relay(&mut self, message: &Value) -> io::Result<Option<Value>> {
         self.reader
             .get_ref()

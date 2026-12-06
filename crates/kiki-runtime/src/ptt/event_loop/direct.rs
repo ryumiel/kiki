@@ -519,11 +519,12 @@ async fn run_selected(
             {
                 if let Some(grant) = peer.held_grant.take() {
                     if peer
-                        .apply(
+                        .apply_with_retry(
                             &ctx.ptt_handler,
                             &input.admission,
                             SocketStep::Read(Ok(grant)),
                         )
+                        .await
                         .is_err()
                     {
                         peer.close();
@@ -1056,7 +1057,7 @@ async fn run_selected(
                             peer.held_grant.get_or_insert(message);
                         }
                         _ => {
-                            if let Err(error) = peer.apply(&ctx.ptt_handler, &input.admission, step) {
+                            if let Err(error) = peer.apply_with_retry(&ctx.ptt_handler, &input.admission, step).await {
                                 if error.kind() != io::ErrorKind::Interrupted || input.admission.publish(|| ()).is_some() {
                                     peer.close();
                                 }
@@ -2309,6 +2310,23 @@ impl Peer {
         }
     }
 
+    async fn apply_with_retry(
+        &mut self,
+        handler: &PttHandler,
+        admission: &DesktopAdmission,
+        step: SocketStep,
+    ) -> io::Result<()> {
+        if let SocketStep::Read(Ok(message)) = &step {
+            if VerifiedCoreRelay::is_server_frame(message) {
+                return verified_core_relay::retry_relay_read(|expired| {
+                    self.accept_core_relay_attempt(admission, message, expired)
+                })
+                .await;
+            }
+        }
+        self.apply(handler, admission, step)
+    }
+
     fn apply(
         &mut self,
         handler: &PttHandler,
@@ -2411,7 +2429,7 @@ impl Peer {
             }
 
             let message = self.socket.read().await?;
-            self.apply_parked_control(&message)?;
+            self.apply_parked_control(&message).await?;
             if message["type"] == "reply"
                 && media_receipt.is_some_and(|id| message["request_id"] == id)
             {
@@ -2440,7 +2458,11 @@ impl Peer {
                     if self.refresh_device_clock().is_err() || !tokio::time::timeout(Duration::from_secs(2), self.flush_parked_control()).await.is_ok_and(|r|r.is_ok()) { return; }
                 }
                 message = self.socket.read() => {
-                    if message.and_then(|message| self.apply_parked_control(&message)).is_err()
+                    let result = match message {
+                        Ok(message) => self.apply_parked_control(&message).await,
+                        Err(error) => Err(error),
+                    };
+                    if result.is_err()
                         || !tokio::time::timeout(Duration::from_secs(2), self.flush_parked_control())
                             .await.is_ok_and(|result| result.is_ok()) {
                         return;
@@ -2450,10 +2472,17 @@ impl Peer {
         }
     }
 
-    fn apply_parked_control(&mut self, message: &Value) -> io::Result<()> {
+    async fn apply_parked_control(&mut self, message: &Value) -> io::Result<()> {
         if VerifiedCoreRelay::is_server_frame(message) {
-            let socket = self.socket.protected().ok_or(io::ErrorKind::NotConnected)?;
-            let frame = socket.receive_core_relay(message)?;
+            let frame = verified_core_relay::retry_relay_read(|expired| {
+                let socket = self.socket.protected().ok_or(io::ErrorKind::NotConnected)?;
+                if expired {
+                    socket.reject_expired_core_read(message)
+                } else {
+                    socket.receive_core_relay(message)
+                }
+            })
+            .await?;
             self.queue_core_relay(frame)
         } else {
             self.accept_handshake_status(message)
@@ -2482,12 +2511,25 @@ impl Peer {
         admission: &DesktopAdmission,
         message: &Value,
     ) -> io::Result<()> {
+        self.accept_core_relay_attempt(admission, message, false)
+    }
+
+    fn accept_core_relay_attempt(
+        &mut self,
+        admission: &DesktopAdmission,
+        message: &Value,
+        expired: bool,
+    ) -> io::Result<()> {
         let socket = self.socket.protected().ok_or(io::ErrorKind::InvalidData)?;
-        // Replies settle the attachment's protocol even if local execution
-        // admission closed after this complete frame was read.
         let frame = if message["type"] == "core_relay_invoke" {
             admission
-                .publish(|| socket.receive_core_relay(message))
+                .publish(|| {
+                    if expired {
+                        socket.reject_expired_core_read(message)
+                    } else {
+                        socket.receive_core_relay(message)
+                    }
+                })
                 .ok_or(io::ErrorKind::Interrupted)??
         } else {
             socket.receive_core_relay(message)?

@@ -130,6 +130,39 @@ impl VerifiedCoreRelay {
             else {
                 return Ok(Value::Null);
             };
+            let request: Value = serde_json::from_slice(request)?;
+            if retryable_read(&request) {
+                let (Ok(world), Ok(runtime)) = (world.try_read(), runtime.try_read()) else {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                };
+                if !owns_world(&runtime, &world)
+                    || mission_ref(&world, instance).as_ref() != Some(mission)
+                {
+                    return Ok(Value::Null);
+                }
+                if request["capability_id"] == "query_mission_time" {
+                    return Ok(match world.mission_clock_seconds() {
+                        Ok(seconds) => {
+                            json!({"status":"current","display":format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)})
+                        }
+                        Err(status) => json!({"status":status}),
+                    });
+                }
+                if !world.context.player_available() {
+                    return Ok(Value::Null);
+                }
+                return match request["capability_id"].as_str() {
+                    Some("query_flight_state") => Ok(flight_status(&world)),
+                    Some("query_f14_display_status") => {
+                        Ok(serde_json::to_value(world.f14_display_status())?)
+                    }
+                    Some("list_f14_navigation_points") => {
+                        Ok(serde_json::to_value(world.f14_navigation_points())?)
+                    }
+                    Some("query_f14_navigation_status") => Ok(world.f14_navigation_status()),
+                    _ => unreachable!(),
+                };
+            }
             let (Ok(world), Ok(mut runtime)) = (world.try_read(), runtime.try_write()) else {
                 return Ok(Value::Null);
             };
@@ -139,41 +172,11 @@ impl VerifiedCoreRelay {
             {
                 return Ok(Value::Null);
             }
-            let request: Value = serde_json::from_slice(request)?;
             let args = request["arguments"].as_object();
-            if request["capability_id"] == "query_mission_time"
-                && request["read_only"] == true
-                && args.is_some_and(|args| args.is_empty())
-            {
-                return Ok(match world.mission_clock_seconds() {
-                    Ok(seconds) => {
-                        json!({"status":"current","display":format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)})
-                    }
-                    Err(status) => json!({"status":status}),
-                });
-            }
             if !world.context.player_available() {
                 return Ok(Value::Null);
             }
             match request["capability_id"].as_str() {
-                Some("query_flight_state") if args.is_some_and(|args| args.is_empty()) => {
-                    Ok(flight_status(&world))
-                }
-                Some("query_f14_display_status")
-                    if request["read_only"] == true && args.is_some_and(|args| args.is_empty()) =>
-                {
-                    Ok(serde_json::to_value(world.f14_display_status())?)
-                }
-                Some("list_f14_navigation_points")
-                    if request["read_only"] == true && args.is_some_and(|args| args.is_empty()) =>
-                {
-                    Ok(serde_json::to_value(world.f14_navigation_points())?)
-                }
-                Some("query_f14_navigation_status")
-                    if request["read_only"] == true && args.is_some_and(|args| args.is_empty()) =>
-                {
-                    Ok(world.f14_navigation_status())
-                }
                 Some("execute_checklist") if request["read_only"] == false => {
                     let Some(args) = args.filter(|args| args.len() == 2) else {
                         return Ok(Value::Null);
@@ -410,6 +413,37 @@ impl VerifiedCoreRelay {
         }
     }
 
+    pub(crate) fn reject_expired_read(
+        &self,
+        conversation: &str,
+        message: &Value,
+    ) -> io::Result<Option<Value>> {
+        if message["type"] != "core_relay_invoke" || !retryable_read(message) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let reference = reference(message)?;
+        let call = message["call_id"]
+            .as_str()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let invocation_conversation = message["conversation_id"]
+            .as_str()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let call_id = call.parse().map_err(|_| io::ErrorKind::InvalidData)?;
+        if invocation_conversation == conversation {
+            let _ = self.gate.reject(&Invocation {
+                conversation,
+                publication: &reference,
+                call_id,
+                request: &[],
+            });
+        }
+        Ok(Some(
+            json!({"type":"core_relay_result","provider_id":reference.provider,
+            "publication_id":reference.publication,"conversation_id":invocation_conversation,
+            "call_id":call,"result":"rejected"}),
+        ))
+    }
+
     fn invoke(&self, conversation: &str, message: &Value) -> io::Result<Value> {
         let reference = reference(message)?;
         let call = message["call_id"]
@@ -437,7 +471,10 @@ impl VerifiedCoreRelay {
             call_id: call.parse().map_err(|_| io::ErrorKind::InvalidData)?,
             request: &request,
         };
-        if let Ok(submission) = self.gate.try_write(&invocation) {
+        if let Ok(submission) = self
+            .gate
+            .try_write_retryable(&invocation, retryable_read(message))
+        {
             // An error after admission cannot prove that the Core did not act.
             // Closing the attachment lets Rio settle the write as unknown.
             let output = submission?;
@@ -546,6 +583,50 @@ fn flight_status(world: &kiki_api::world_model::WorldModel) -> Value {
 impl Drop for VerifiedCoreRelay {
     fn drop(&mut self) {
         self.gate.detach();
+    }
+}
+
+fn retryable_read(message: &Value) -> bool {
+    message["read_only"] == true
+        && message["arguments"]
+            .as_object()
+            .is_some_and(|args| args.is_empty())
+        && matches!(
+            message["capability_id"].as_str(),
+            Some(
+                "query_mission_time"
+                    | "query_flight_state"
+                    | "query_f14_display_status"
+                    | "list_f14_navigation_points"
+                    | "query_f14_navigation_status"
+            )
+        )
+}
+
+// Allows for observed Windows scheduling delays while bounding event-loop latency.
+const READ_RETRY_WINDOW: Duration = Duration::from_millis(250);
+
+/// Retry only the local read contention signalled before a call is consumed.
+/// Each attempt repeats attachment admission and the relay's binding checks.
+pub(crate) async fn retry_relay_read<T>(
+    mut attempt: impl FnMut(bool) -> io::Result<T>,
+) -> io::Result<T> {
+    let expires = tokio::time::Instant::now() + READ_RETRY_WINDOW;
+    let mut first = true;
+    loop {
+        if !first && tokio::time::Instant::now() >= expires {
+            return attempt(true);
+        }
+        first = false;
+        match attempt(false) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                tokio::time::sleep_until(
+                    (tokio::time::Instant::now() + Duration::from_millis(2)).min(expires),
+                )
+                .await;
+            }
+            result => return result,
+        }
     }
 }
 
@@ -709,6 +790,149 @@ mod tests {
         for capability in capabilities {
             assert!(submit(request(capability, true, json!({}))).is_null());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_reads_revalidate_mission_and_player() {
+        use std::task::Poll;
+        use tokio::sync::{broadcast, mpsc, RwLock};
+
+        for scenario in ["world", "runtime", "player", "mission"] {
+            let (commands, _) = mpsc::channel(4);
+            let (overlay, _) = broadcast::channel(4);
+            let mut model = kiki_api::world_model::WorldModel::default();
+            model.context.active("mission-one", Some("player-one"));
+            model.producer_context_enabled = true;
+            model.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
+                aircraft_type: Some("F-14B".into()),
+                ..Default::default()
+            });
+            let mut core =
+                crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+            core.context_fence = Some(model.context.dispatch_fence.clone());
+            let instance = model.context.lifecycle.core_instance_id.clone();
+            let world = Arc::new(RwLock::new(model));
+            let runtime = Arc::new(RwLock::new(core));
+            let mut relay = VerifiedCoreRelay::from_local_runtime(instance, &world, &runtime);
+            relay.refresh("conversation", || Some(1)).unwrap().unwrap();
+            relay
+                .receive(
+                    "conversation",
+                    &json!({"type":"core_relay_publish_reply",
+                "request_id":1,"result":"ok","provider_id":"local","publication_id":"p1"}),
+                )
+                .unwrap();
+            let message = json!({"type":"core_relay_invoke","conversation_id":"conversation",
+                "provider_id":"local","publication_id":"p1","call_id":"1",
+                "capability_id":"query_f14_display_status","read_only":true,"arguments":{}});
+            let mut world_guard = if scenario != "runtime" {
+                Some(world.write().await)
+            } else {
+                None
+            };
+            let runtime_guard = if scenario == "runtime" {
+                Some(runtime.write().await)
+            } else {
+                None
+            };
+            let result = {
+                let retry = retry_relay_read(|expired| {
+                    if expired {
+                        relay.reject_expired_read("conversation", &message)
+                    } else {
+                        relay.receive("conversation", &message)
+                    }
+                });
+                tokio::pin!(retry);
+                assert!(
+                    matches!(futures_util::poll!(retry.as_mut()), Poll::Pending),
+                    "{scenario}"
+                );
+                if scenario == "player" {
+                    world_guard
+                        .as_mut()
+                        .unwrap()
+                        .context
+                        .player_changed(Some("player-two"));
+                } else if scenario == "mission" {
+                    world_guard
+                        .as_mut()
+                        .unwrap()
+                        .context
+                        .active("mission-two", Some("player-one"));
+                }
+                drop(world_guard);
+                drop(runtime_guard);
+                retry.await.unwrap().unwrap()
+            };
+            let expected = if scenario == "player" || scenario == "mission" {
+                "rejected"
+            } else {
+                "executed"
+            };
+            assert_eq!(result["result"], expected, "{scenario}");
+            assert_eq!(
+                relay.receive("conversation", &message).unwrap().unwrap()["result"],
+                "rejected",
+                "{scenario} replay"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_busy_read_is_rejected_and_consumes_call_id() {
+        use tokio::sync::{broadcast, mpsc, RwLock};
+        let (commands, _) = mpsc::channel(4);
+        let (overlay, _) = broadcast::channel(4);
+        let mut model = kiki_api::world_model::WorldModel::default();
+        model.context.active("mission-one", Some("player-one"));
+        model.producer_context_enabled = true;
+        model.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
+            aircraft_type: Some("F-14B".into()),
+            ..Default::default()
+        });
+        let mut core = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        core.context_fence = Some(model.context.dispatch_fence.clone());
+        let instance = model.context.lifecycle.core_instance_id.clone();
+        let world = Arc::new(RwLock::new(model));
+        let runtime = Arc::new(RwLock::new(core));
+        let mut relay = VerifiedCoreRelay::from_local_runtime(instance, &world, &runtime);
+        relay.refresh("conversation", || Some(1)).unwrap().unwrap();
+        relay
+            .receive(
+                "conversation",
+                &json!({"type":"core_relay_publish_reply",
+            "request_id":1,"result":"ok","provider_id":"local","publication_id":"p1"}),
+            )
+            .unwrap();
+        let message = json!({"type":"core_relay_invoke","conversation_id":"conversation",
+            "provider_id":"local","publication_id":"p1","call_id":"1",
+            "capability_id":"query_f14_display_status","read_only":true,"arguments":{}});
+        let guard = world.write().await;
+        let started = tokio::time::Instant::now();
+        let result = retry_relay_read(|expired| {
+            if expired {
+                relay.reject_expired_read("conversation", &message)
+            } else {
+                relay.receive("conversation", &message)
+            }
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(started.elapsed() >= READ_RETRY_WINDOW);
+        assert_eq!(result["result"], "rejected");
+        drop(guard);
+        assert_eq!(
+            relay.receive("conversation", &message).unwrap().unwrap()["result"],
+            "rejected"
+        );
+        let mut next = message;
+        next["call_id"] = json!("2");
+        assert_eq!(
+            relay.receive("conversation", &next).unwrap().unwrap()["result"],
+            "executed"
+        );
     }
 
     #[test]
