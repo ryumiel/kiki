@@ -10,6 +10,7 @@ pub mod audio;
 pub mod bridge;
 pub mod capabilities;
 pub mod configuration;
+mod core_tools;
 pub mod error;
 pub mod event_bus;
 pub mod events;

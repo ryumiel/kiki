@@ -1780,6 +1780,30 @@ pub async fn run(network: NetworkConfig) -> Result<(), Box<dyn std::error::Error
 }
 
 impl ApiRuntime for CoreRuntime {
+    fn local_tool_catalog(&self, world: &WorldModel) -> serde_json::Value {
+        crate::core_tools::local_catalog(self, world)
+    }
+
+    fn call_local_read(
+        &self,
+        world: &WorldModel,
+        name: &str,
+        arguments: &serde_json::Value,
+        binding: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        crate::core_tools::local_read(self, world, name, arguments, binding)
+    }
+
+    fn call_local_tool(
+        &mut self,
+        world: &WorldModel,
+        name: &str,
+        arguments: &serde_json::Value,
+        binding: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        crate::core_tools::local_call(self, world, name, arguments, binding)
+    }
+
     fn process_tool_request(
         &mut self,
         validation_ctx: &ToolValidationContext,

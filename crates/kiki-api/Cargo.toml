@@ -22,6 +22,7 @@ jsonschema = { workspace = true, features = ["draft202012"] }
 libc = "0.2"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 kiki-dcs = { path = "../kiki-dcs" }
 tower = { version = "0.5", features = ["util"] }
 

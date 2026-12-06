@@ -1,0 +1,452 @@
+use serde_json::{json, Value};
+use std::sync::Arc;
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub(crate) struct MissionRef {
+    pub(crate) mission: String,
+    pub(crate) generation: u64,
+    pub(crate) player_revision: u64,
+    pub(crate) catalog_revision: u64,
+    pub(crate) aircraft: Option<String>,
+}
+pub(crate) fn relay_capabilities(mission: Option<&MissionRef>) -> Value {
+    let Some(mission) = mission else {
+        return json!([]);
+    };
+    let mut capabilities = vec![
+        json!({"id":"query_mission_time","readOnly":true,"purpose":"mission_time","tool":{"type":"function","name":"query_mission_time",
+                "description":"Read the current simulator clock.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}),
+    ];
+    if let Some(aircraft) = &mission.aircraft {
+        capabilities.push(json!({"id":"query_flight_state","readOnly":true,"purpose":"flight_status","tool":{"type":"function","name":"query_flight_state",
+                "description":"Read current qualified ownship state.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
+        if kiki_core::aircraft::AircraftDefinition::available()
+            .iter()
+            .any(|profile| profile.id == "F-14" && profile.matches_variant(aircraft))
+        {
+            capabilities.push(json!({"id":"query_f14_display_status","readOnly":true,"tool":{"type":"function","name":"query_f14_display_status",
+                "description":"Read the indicated F-14 WCS mode and current TID readout context.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
+            capabilities.push(json!({"id":"list_f14_navigation_points","readOnly":true,"tool":{"type":"function","name":"list_f14_navigation_points",
+                "description":"List F-14 navigation slots with mission initial values and last confirmed cockpit readings.",
+                "parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
+            capabilities.push(json!({"id":"query_f14_navigation_status","readOnly":true,"tool":{"type":"function","name":"query_f14_navigation_status",
+                "description":"Read F-14 INS and navigation entry status, steering, speed, wind and estimated arrival.",
+                "parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
+            capabilities.push(json!({"id":"execute_checklist","readOnly":false,"tool":{"type":"function","name":"execute_checklist",
+                "description":"On an explicit pilot request, start, advance, or abort CHK.STARTUP, CHK.TAKEOFF, CHK.LANDING, or CHK.REFUEL.",
+                "parameters":{"type":"object","properties":{"intent":{"type":"string"},"action":{"type":"string"}},
+                    "required":["intent","action"],"additionalProperties":false}}}));
+        }
+    }
+    Value::Array(capabilities)
+}
+
+pub(crate) fn mission_ref(
+    world: &kiki_api::world_model::WorldModel,
+    instance: &str,
+) -> Option<MissionRef> {
+    let lifecycle = &world.context.lifecycle;
+    if lifecycle.core_instance_id != instance
+        || lifecycle.status != kiki_core::mission_context::LifecycleStatus::Active
+        || !world.context.observation_is_current()
+    {
+        return None;
+    }
+    let (catalog_revision, aircraft) = world.relay_aircraft_scope();
+    Some(MissionRef {
+        catalog_revision,
+        aircraft: aircraft.map(str::to_owned),
+        mission: lifecycle.mission_id.clone()?,
+        generation: lifecycle.generation,
+        player_revision: lifecycle.player_revision,
+    })
+}
+
+pub(crate) fn owns_world(
+    runtime: &crate::runtime::CoreRuntime,
+    world: &kiki_api::world_model::WorldModel,
+) -> bool {
+    runtime
+        .context_fence
+        .as_ref()
+        .is_some_and(|fence| Arc::ptr_eq(fence, &world.context.dispatch_fence))
+}
+
+pub(crate) fn flight_status(world: &kiki_api::world_model::WorldModel) -> Value {
+    use kiki_core::world_model_types::SOURCE_DCS_LUA;
+
+    let mut readings = serde_json::Map::new();
+    if world
+        .sources
+        .get(SOURCE_DCS_LUA)
+        .is_some_and(|source| source.connected && !source.stale && !source.realtime_stale())
+    {
+        let lua = &world.get_snapshot_v2().lua;
+        for (key, reading) in [
+            ("altitude_ft", lua.altitude_ft),
+            ("ias_kts", lua.ias_kts),
+            ("fuel_internal_kg", lua.fuel_internal_kg),
+            ("fuel_external_kg", lua.fuel_external_kg),
+        ] {
+            if let Some(value) = reading.filter(|value| value.is_finite()) {
+                readings.insert(key.to_owned(), json!(value));
+            }
+        }
+    }
+    let status = if readings.is_empty() {
+        "unavailable"
+    } else {
+        "current"
+    };
+    json!({"status": status, "readings": readings})
+}
+
+pub(crate) fn run_read(
+    world: &kiki_api::world_model::WorldModel,
+    request: &Value,
+) -> std::io::Result<Value> {
+    if request["capability_id"] == "query_mission_time" {
+        return Ok(match world.mission_clock_seconds() {
+            Ok(seconds) => {
+                json!({"status":"current","display":format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)})
+            }
+            Err(status) => json!({"status":status}),
+        });
+    }
+    if !world.context.player_available() {
+        return Ok(Value::Null);
+    }
+    match request["capability_id"].as_str() {
+        Some("query_flight_state") => Ok(flight_status(world)),
+        Some("query_f14_display_status") => Ok(serde_json::to_value(world.f14_display_status())?),
+        Some("list_f14_navigation_points") => {
+            Ok(serde_json::to_value(world.f14_navigation_points())?)
+        }
+        Some("query_f14_navigation_status") => Ok(world.f14_navigation_status()),
+        _ => unreachable!(),
+    }
+}
+pub(crate) fn run_mutation(
+    world: &kiki_api::world_model::WorldModel,
+    runtime: &mut crate::runtime::CoreRuntime,
+    request: &Value,
+) -> std::io::Result<Value> {
+    let binding = world.context.lifecycle.binding();
+    let args = request["arguments"].as_object();
+    if !world.context.player_available() {
+        return Ok(Value::Null);
+    }
+    match request["capability_id"].as_str() {
+        Some("execute_checklist") if request["read_only"] == false => {
+            let Some(args) = args.filter(|args| args.len() == 2) else {
+                return Ok(Value::Null);
+            };
+            let (Some(intent), Some(action @ ("start" | "advance" | "abort"))) = (
+                args.get("intent").and_then(Value::as_str),
+                args.get("action").and_then(Value::as_str),
+            ) else {
+                return Ok(Value::Null);
+            };
+            use kiki_core::contracts::{ToolRequest, CHECKLIST_INTENTS, CONTRACT_VERSION};
+            if !CHECKLIST_INTENTS.contains(&intent) {
+                return Ok(Value::Null);
+            }
+            let tool = ToolRequest {
+                version: CONTRACT_VERSION.into(),
+                intent: intent.into(),
+                context_id: "rio-context-v1".into(),
+                expected_context: Some(binding),
+                payload: Some(json!({"action": action})),
+                trace_id: None,
+                timestamp: None,
+            };
+            if crate::runtime::dcs_attachment::rejection_reason(&tool).is_some() {
+                return Ok(Value::Null);
+            }
+            let validation = world.validation_context();
+            // Keep the observed catalog pinned through the synchronous local action.
+            let response = runtime.process_tool_request(&validation, tool);
+            if response.executed {
+                Ok(serde_json::to_value(response)?)
+            } else {
+                Ok(Value::Null)
+            }
+        }
+        _ => Ok(Value::Null),
+    }
+}
+
+pub(crate) fn local_catalog(
+    runtime: &crate::runtime::CoreRuntime,
+    world: &kiki_api::world_model::WorldModel,
+) -> Value {
+    let instance = &world.context.lifecycle.core_instance_id;
+    let mission = if owns_world(runtime, world) {
+        mission_ref(world, instance)
+    } else {
+        None
+    };
+    let binding = mission
+        .as_ref()
+        .map(|m| json!({"instance": instance, "mission": m}));
+    json!({"tools": relay_capabilities(mission.as_ref()), "binding": binding})
+}
+
+pub(crate) fn local_read(
+    runtime: &crate::runtime::CoreRuntime,
+    world: &kiki_api::world_model::WorldModel,
+    name: &str,
+    arguments: &Value,
+    binding: &Value,
+) -> Option<Value> {
+    let catalog = local_catalog(runtime, world);
+    if catalog["binding"].is_null() || &catalog["binding"] != binding {
+        return None;
+    }
+    let tool = catalog["tools"]
+        .as_array()?
+        .iter()
+        .find(|t| t["id"] == name)?;
+    if tool["readOnly"] != true || !arguments.as_object().is_some_and(|args| args.is_empty()) {
+        return None;
+    }
+    let result = run_read(
+        world,
+        &json!({"capability_id":name, "read_only":true, "arguments":arguments}),
+    )
+    .ok()?;
+    if result.is_null() {
+        None
+    } else {
+        Some(result)
+    }
+}
+
+pub(crate) fn local_call(
+    runtime: &mut crate::runtime::CoreRuntime,
+    world: &kiki_api::world_model::WorldModel,
+    name: &str,
+    arguments: &Value,
+    binding: &Value,
+) -> Option<Value> {
+    let catalog = local_catalog(runtime, world);
+    if catalog["binding"].is_null() || &catalog["binding"] != binding {
+        return None;
+    }
+    let tool = catalog["tools"]
+        .as_array()?
+        .iter()
+        .find(|t| t["id"] == name)?;
+    let readonly = tool["readOnly"].as_bool()?;
+    let request = json!({"capability_id":name, "read_only":readonly, "arguments":arguments});
+    if readonly {
+        return None;
+    }
+    let result = run_mutation(world, runtime, &request).ok()?;
+    if result.is_null() {
+        None
+    } else {
+        Some(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::{broadcast, mpsc};
+
+    #[test]
+    fn local_catalog_and_invocations_share_binding_and_aircraft_guards() {
+        let (commands, _) = mpsc::channel(4);
+        let (overlay, _) = broadcast::channel(4);
+        let mut world = kiki_api::world_model::WorldModel::default();
+        world.context.active("mission-one", Some("player-one"));
+        world.producer_context_enabled = true;
+        world.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
+            aircraft_type: Some("F-14B".into()),
+            ..Default::default()
+        });
+        let mut runtime =
+            crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        runtime.context_fence = Some(world.context.dispatch_fence.clone());
+        let catalog = local_catalog(&runtime, &world);
+        let binding = &catalog["binding"];
+        for name in [
+            "query_f14_display_status",
+            "list_f14_navigation_points",
+            "query_f14_navigation_status",
+        ] {
+            assert!(catalog["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["id"] == name));
+            assert!(local_read(&runtime, &world, name, &json!({}), binding).is_some());
+            assert!(local_read(&runtime, &world, name, &json!({"extra":1}), binding).is_none());
+        }
+        assert!(local_call(
+            &mut runtime,
+            &world,
+            "query_f14_display_status",
+            &json!({}),
+            binding
+        )
+        .is_none());
+        assert!(local_read(&runtime, &world, "execute_checklist", &json!({}), binding).is_none());
+        assert!(local_call(
+            &mut runtime,
+            &world,
+            "execute_checklist",
+            &json!({"intent":"CHK.STARTUP","action":"invalid"}),
+            binding
+        )
+        .is_none());
+        world.context.player_changed(Some("player-two"));
+        assert!(local_read(
+            &runtime,
+            &world,
+            "query_f14_display_status",
+            &json!({}),
+            binding
+        )
+        .is_none());
+        let updated = local_catalog(&runtime, &world);
+        world.context.active("mission-two", Some("player-two"));
+        assert!(local_read(
+            &runtime,
+            &world,
+            "query_f14_display_status",
+            &json!({}),
+            &updated["binding"]
+        )
+        .is_none());
+    }
+    #[tokio::test]
+    async fn http_fixture_serves_f14_tools_and_preserves_mutation_guards() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+        use tokio::sync::RwLock;
+        async fn request(
+            addr: std::net::SocketAddr,
+            method: &str,
+            path: &str,
+            payload: Value,
+        ) -> (u16, Value) {
+            let mut socket = TcpStream::connect(addr).await.unwrap();
+            let body = if method == "GET" {
+                String::new()
+            } else {
+                payload.to_string()
+            };
+            socket.write_all(format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer fixture-secret\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            let mut response = String::new();
+            socket.read_to_string(&mut response).await.unwrap();
+            let status = response[9..12].parse().unwrap();
+            let body = response.split_once("\r\n\r\n").unwrap().1;
+            (status, serde_json::from_str(body).unwrap())
+        }
+        let (commands, _) = mpsc::channel(4);
+        let (overlay, mut feedback) = broadcast::channel(16);
+        let mut model = kiki_api::world_model::WorldModel::default();
+        model.context.active("mission-one", Some("player-one"));
+        model.producer_context_enabled = true;
+        model.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
+            aircraft_type: Some("F-14B".into()),
+            ..Default::default()
+        });
+        let mut core = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        core.context_fence = Some(model.context.dispatch_fence.clone());
+        let world = Arc::new(RwLock::new(model));
+        let runtime = Arc::new(RwLock::new(core));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (shutdown, stop) = broadcast::channel(1);
+        let server = tokio::spawn(kiki_api::server::serve_http_listener(
+            listener,
+            runtime,
+            world.clone(),
+            kiki_api::StreamBroadcaster::new(
+                Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
+                "F-14B".into(),
+                Box::new(kiki_dcs::dcs_bios::DcsControlCatalog::new(
+                    Default::default(),
+                )),
+            ),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            stop,
+            Some(Arc::from("fixture-secret")),
+        ));
+        let (status, catalog) = request(addr, "GET", "/v1/tools", json!(null)).await;
+        assert_eq!(status, 200);
+        let binding = catalog["binding"].clone();
+        for name in [
+            "query_f14_display_status",
+            "list_f14_navigation_points",
+            "query_f14_navigation_status",
+        ] {
+            assert!(catalog["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["id"] == name));
+            let (status, result) = request(
+                addr,
+                "POST",
+                "/v1/tools/call",
+                json!({"name":name,"arguments":{},"binding":binding}),
+            )
+            .await;
+            assert_eq!(status, 200, "{name}: {result}");
+            assert!(result.is_object());
+        }
+        let guard = world.write().await;
+        let pending_binding = binding.clone();
+        let pending = tokio::spawn(async move {
+            request(
+                addr,
+                "POST",
+                "/v1/tools/call",
+                json!({"name":"query_f14_display_status","arguments":{},"binding":pending_binding}),
+            )
+            .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(!pending.is_finished());
+        drop(guard);
+        assert_eq!(pending.await.unwrap().0, 200);
+        let (status, result) = request(addr,"POST","/v1/tools/call",json!({"name":"execute_checklist","arguments":{"intent":"CHK.LANDING","action":"start"},"binding":binding})).await;
+        assert_eq!(status, 200, "{result}");
+        assert_eq!(result["executed"], true);
+        assert!(feedback.try_recv().is_ok());
+        let (status, _) = request(addr,"POST","/v1/tools/call",json!({"name":"execute_checklist","arguments":{"intent":"CHK.LANDING","action":"bad"},"binding":binding})).await;
+        assert_eq!(status, 409);
+        assert!(feedback.try_recv().is_err());
+        let mut guard = world.write().await;
+        let pending_binding = binding.clone();
+        let pending = tokio::spawn(async move {
+            request(addr, "POST", "/v1/tools/call", json!({"name":"execute_checklist","arguments":{"intent":"CHK.LANDING","action":"advance"},"binding":pending_binding})).await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(!pending.is_finished());
+        guard.context.player_changed(Some("player-two"));
+        drop(guard);
+        let (status, _) = pending.await.unwrap();
+        assert_eq!(status, 409);
+        assert!(feedback.try_recv().is_err());
+        let (_, catalog) = request(addr, "GET", "/v1/tools", json!(null)).await;
+        world
+            .write()
+            .await
+            .context
+            .active("mission-two", Some("player-two"));
+        let (status, _) = request(
+            addr,
+            "POST",
+            "/v1/tools/call",
+            json!({"name":"query_f14_display_status","arguments":{},"binding":catalog["binding"]}),
+        )
+        .await;
+        assert_eq!(status, 409);
+        let _ = shutdown.send(());
+        server.await.unwrap();
+    }
+}

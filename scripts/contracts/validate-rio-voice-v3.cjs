@@ -7,6 +7,8 @@ const profile = require("../../contracts/rio-voice-v3.json");
 const sharedSchema = require("../../contracts/rio-shared-conversation-v1.schema.json");
 const sharedFixture = require("../../contracts/fixtures/rio-shared-conversation-v1.json");
 
+const coreToolsSchema = require("../../contracts/core-tools-http.schema.json");
+
 function samplesFromRuns(runs) {
   return Buffer.concat(
     runs.map(({ sample, count }) => {
@@ -71,6 +73,18 @@ function validateRioVoiceV3Contract() {
   );
   ajv.addSchema(schema);
   ajv.addSchema(sharedSchema);
+  const validateHttp = ajv.compile(coreToolsSchema);
+  const { capabilities: tools } = sharedFixture.wire_cases.find(
+    (entry) => entry.id === "core_current_with_purpose",
+  ).message;
+  const binding = { instance: "fixture" };
+  assert.ok(
+    validateHttp({ tools, binding }),
+    ajv.errorsText(validateHttp.errors),
+  );
+  assert.ok(validateHttp({ tools: [], binding: null }));
+  assert.ok(validateHttp({ binding, name: tools[0].id, arguments: {} }));
+  assert.equal(validateHttp({ name: tools[0].id, arguments: {} }), false);
   const validateWire = (
     direction,
     message,

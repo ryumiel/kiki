@@ -52,3 +52,19 @@ The CLI and Core runtime reuse the
 [shared numeric encoder](../kiki-dcs/src/vaicom/jester/tuning.rs) and aircraft
 catalog. Standalone CLI commands send directly to VAICOM; normal voice requests
 retain Core eligibility and serial queue admission.
+
+## Core tools
+
+With Core already running, `kiki-cli tool list` prints the available tools,
+argument schemas and current binding as JSON. Invoke one with, for example,
+
+```text
+kiki-cli tool call query_f14_display_status
+kiki-cli tool call execute_checklist --args '{"intent":"CHK.STARTUP","action":"start"}'
+```
+
+Pass `--args` as a JSON object with the arguments listed by Core. The commands
+use the IPC token from the environment or Core's token file, and honour the
+global `--host` and `--port` options. The call fetches the current binding before
+submitting the request. If the connection fails after submission, the CLI reports
+an unknown outcome so the operator can inspect the state before taking action.
