@@ -13,6 +13,15 @@ import (
 // asynchronous Close finishes, so Start waits for the retiring GPU call and model.
 var swiftRoleLease = make(chan struct{}, 1)
 
+func waitSwiftRoleLease(ctx context.Context) (func(), error) {
+	select {
+	case swiftRoleLease <- struct{}{}:
+		return func() { <-swiftRoleLease }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 type swiftSpeechSession interface {
 	synthesize(text string, slow bool, maxBytes int) ([]byte, error)
 	close()
@@ -38,34 +47,40 @@ type swiftRoleVoice struct {
 }
 
 func newSwiftRoleVoice(ctx context.Context, open func() (swiftSpeechSession, error)) (trainingRoleVoice, error) {
-	select {
-	case swiftRoleLease <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	ownLease := ctx.Value(reservedRoleLease{}) == nil
+	if ownLease {
+		if _, err := waitSwiftRoleLease(ctx); err != nil {
+			return nil, err
+		}
+	}
+	release := func() {
+		if ownLease {
+			<-swiftRoleLease
+		}
 	}
 	if err := ctx.Err(); err != nil {
-		<-swiftRoleLease
+		release()
 		return nil, err
 	}
 	session, err := open()
 	if err != nil {
-		<-swiftRoleLease
+		release()
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		session.close()
-		<-swiftRoleLease
+		release()
 		return nil, err
 	}
 	v := &swiftRoleVoice{requests: make(chan swiftSpeechRequest), retired: make(chan struct{}), done: make(chan struct{})}
-	go v.run(session)
+	go v.run(session, release)
 	return v, nil
 }
 
-func (v *swiftRoleVoice) run(session swiftSpeechSession) {
+func (v *swiftRoleVoice) run(session swiftSpeechSession, release func()) {
 	defer func() {
 		session.close()
-		<-swiftRoleLease
+		release()
 		close(v.done)
 	}()
 	for {

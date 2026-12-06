@@ -41,6 +41,7 @@ type serviceConfig struct {
 	truncateAnyPart          bool
 	respondsOnCommit         bool
 	openRole                 func(context.Context) (trainingRoleVoice, error)
+	waitRole                 func(context.Context) (func(), error)
 	hostedTraining           *hostedTraining
 	roleCues                 <-chan roleCue
 	roleDrained              func(*deliveryState)
@@ -264,6 +265,26 @@ type roleAcquired struct {
 	role trainingRoleVoice
 	err  error
 }
+type roleDrainFinished struct {
+	op       *voiceOperation
+	err      error
+	release  func()
+	openRole func(context.Context) (trainingRoleVoice, error)
+}
+
+type reservedRoleVoice struct {
+	trainingRoleVoice
+	release func()
+	once    sync.Once
+}
+
+func (v *reservedRoleVoice) Close() {
+	v.once.Do(func() {
+		v.trainingRoleVoice.Close()
+		v.release()
+	})
+}
+
 type setupResult struct {
 	operation *voiceOperation
 	provider  streamingProvider
@@ -369,6 +390,7 @@ type voiceOperation struct {
 	provider               voiceProvider
 	role                   trainingRoleVoice
 	roleSetup              bool
+	roleWaiting            bool
 	roleBusy               bool
 	pendingRole            *roleCue
 	pendingEpoch           *deliveryEpoch
@@ -845,9 +867,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 			s.loseTrainingTimeout()
 		case <-setupExpired:
 			if s.operation.roleSetup {
-				op := s.operation
-				s.end()
-				s.setupStatus(op, s.current, "not_ready", "training_voice_unavailable")
+				s.roleSetupFailed(s.operation)
 			} else {
 				s.setupFailed(s.operation, nil)
 			}
@@ -965,6 +985,8 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				}
 			case roleAcquired:
 				s.roleAcquired(e)
+			case roleDrainFinished:
+				s.roleDrainFinished(e)
 			case roleResult:
 				s.roleFinished(e)
 			case trainingPreviewResult:
@@ -1574,7 +1596,7 @@ func (s *voiceService) detachMedia(p *voiceAttachment) {
 	p.rejectedHealthRequests = nil
 	p.retireAfterBusy = nil
 	s.retireEpoch(p.epoch)
-	if s.operation != nil && (s.operation.briefing != nil ||
+	if s.operation != nil && (s.operation.roleWaiting || s.operation.briefing != nil ||
 		!s.voicePaused && (s.operationMode() == "training" || s.config.foreground != nil)) {
 		s.end()
 	}
@@ -1802,30 +1824,92 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		p.timedOutInstructor = nil
 		return p.replyAndStatus(c, "ok", "operation_started")
 	}
-	setupCtx, stopSetup := context.WithTimeout(ctx, s.config.setupTimeout)
-	op.setupCtx, op.stopSetup = setupCtx, stopSetup
 	if s.operationMode() == "training" {
 		op.roleSetup = true
 		openRole := s.config.openRole
+		waitRole := s.config.waitRole
 		if hosted != nil {
 			openRole = hosted.openRole
+			waitRole = hosted.waitRole
 		}
-		s.launch(func() {
-			var role trainingRoleVoice
-			var err error
-			if openRole == nil {
-				err = errTrainingVoice
-			} else {
-				role, err = openRole(setupCtx)
-			}
-			if !s.post(s.ctx, roleAcquired{op, role, err}) && role != nil {
-				role.Close()
-			}
-		})
+		if waitRole != nil {
+			op.roleWaiting = true
+			op.setupCtx, op.stopSetup = context.WithTimeout(ctx, trainingRoleDrainTimeout)
+			drainCtx := op.setupCtx
+			s.launch(func() { s.waitForRoleDrain(op, drainCtx, waitRole, openRole) })
+			return nil
+		}
+		op.setupCtx, op.stopSetup = context.WithTimeout(ctx, s.config.setupTimeout)
+		s.startRoleSetup(op, op.setupCtx, openRole, nil)
 	} else {
+		op.setupCtx, op.stopSetup = context.WithTimeout(ctx, s.config.setupTimeout)
 		s.startProviderSetup(op)
 	}
 	return nil
+}
+
+func (s *voiceService) waitForRoleDrain(op *voiceOperation, drainCtx context.Context, waitRole func(context.Context) (func(), error), openRole func(context.Context) (trainingRoleVoice, error)) {
+	release, err := waitRole(drainCtx)
+	if err == nil && release == nil {
+		err = errTrainingVoice
+	}
+	if !s.post(op.ctx, roleDrainFinished{op: op, err: err, release: release, openRole: openRole}) && release != nil {
+		release()
+	}
+}
+
+func (s *voiceService) roleDrainFinished(e roleDrainFinished) {
+	op := e.op
+	if s.operation != op {
+		if e.release != nil {
+			e.release()
+		}
+		return
+	}
+	if e.err != nil || setupExpiredAt(op.setupCtx, time.Now()) {
+		s.roleSetupFailed(op)
+		if e.release != nil {
+			e.release()
+		}
+		return
+	}
+	op.roleWaiting = false
+	op.stopSetup()
+	op.setupCtx, op.stopSetup = context.WithTimeout(op.ctx, s.config.setupTimeout)
+	s.startRoleSetup(op, op.setupCtx, e.openRole, e.release)
+}
+
+func (s *voiceService) startRoleSetup(op *voiceOperation, setupCtx context.Context, openRole func(context.Context) (trainingRoleVoice, error), release func()) {
+	if release != nil {
+		setupCtx = context.WithValue(setupCtx, reservedRoleLease{}, true)
+	}
+	s.launch(func() {
+		var role trainingRoleVoice
+		var err error
+		if openRole == nil {
+			err = errTrainingVoice
+		} else {
+			role, err = openRole(setupCtx)
+		}
+		if release != nil {
+			if role == nil {
+				release()
+			} else {
+				role = &reservedRoleVoice{trainingRoleVoice: role, release: release}
+			}
+		}
+		if !s.post(s.ctx, roleAcquired{op, role, err}) && role != nil {
+			role.Close()
+		}
+	})
+}
+
+func (s *voiceService) roleSetupFailed(op *voiceOperation) {
+	if op.roleWaiting && setupExpiredAt(op.setupCtx, time.Now()) {
+		log.Print("Training role voice retirement exceeded its deadline; restart Rio if the previous synthesis remains stalled")
+	}
+	s.end()
+	s.setupStatus(op, s.current, "not_ready", "training_voice_unavailable")
 }
 
 func (s *voiceService) roleAcquired(e roleAcquired) {
@@ -1840,8 +1924,7 @@ func (s *voiceService) roleAcquired(e roleAcquired) {
 		if e.role != nil {
 			s.launch(e.role.Close)
 		}
-		s.end()
-		s.setupStatus(op, s.current, "not_ready", "training_voice_unavailable")
+		s.roleSetupFailed(op)
 		return
 	}
 	op.role = e.role
@@ -3711,7 +3794,9 @@ func ServeOpenAITraining(ctx context.Context, ln net.Listener, authPath string) 
 	transport := personalHTTPTransport()
 	defer transport.CloseIdleConnections()
 	setup := newPersonalSetup(authPath, readPlatformPersonalSource, transport, time.Now)
-	return serveVoice(ctx, ln, setup.trainingService(openTrainingRoleVoice))
+	config := setup.trainingService(openTrainingRoleVoice)
+	config.waitRole = trainingRoleDrainWait()
+	return serveVoice(ctx, ln, config)
 }
 
 func (s personalSetup) trainingService(open func(context.Context) (trainingRoleVoice, error)) serviceConfig {

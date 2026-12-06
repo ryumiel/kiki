@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"time"
 )
 
 type trainingRoleVoice interface {
@@ -12,7 +13,10 @@ type trainingRoleVoice interface {
 	Close()
 }
 
+type reservedRoleLease struct{}
+
 const maxRolePCM = 2_880_000
+const trainingRoleDrainTimeout = 30 * time.Second
 
 var errTrainingVoice = errors.New("training voice unavailable")
 
@@ -21,4 +25,11 @@ func openTrainingRoleVoice(ctx context.Context) (trainingRoleVoice, error) {
 		return openWindowsTrainingRoleVoice(ctx, os.Getenv)
 	}
 	return openSwiftRoleVoice(ctx)
+}
+
+func trainingRoleDrainWait() func(context.Context) (func(), error) {
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+		return waitSwiftRoleLease
+	}
+	return nil
 }
