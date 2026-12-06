@@ -403,16 +403,29 @@ installation or a model server.
 Install the output directory as a unit. Rio locates the native library and
 resources next to its executable. To use a separately built Rio, including
 `go run`, set `RIO_TRAINING_SWIFT_DIR` to the absolute path of that directory.
-If Start reports `training_voice_unavailable`, check the foreground Rio
-diagnostic, restore the complete distribution, and select Start again. The
-legacy TypeScript service has its own [MLX setup](../rio/README.md#mlx-role-voice-setup).
+If Start reports `training_voice_unavailable`, check the diagnostic in the
+terminal running Rio.
+
+- For missing model, voice or English pronunciation (G2P) data, restore the
+  affected files from the matching distribution and select Start again.
+- If Rio has already loaded an incompatible `libKikiKokoro.dylib`, the library
+  stays loaded for the lifetime of the process. End any active Training session,
+  then press Ctrl+C in Rio’s terminal. Install the Rio executable, library and
+  resources together from the same build. Relaunch the
+  [foreground Training listener](#fallon-training), reconnect and select Start.
+
+The legacy TypeScript service has its own [MLX setup](../rio/README.md#mlx-role-voice-setup).
 
 Native calls run one at a time. A canceled caller can leave immediately while
 an active GPU call finishes. Rio discards canceled audio and keeps the native
 model alive until the call returns. A new Start after End waits for the old
-model to retire before loading its own voice. Dialogue that exceeds one Kokoro
-context window is synthesized in word-bounded chunks within Rio’s existing
-60-second PCM limit.
+model to retire before loading its own voice. In the initial Swift Kokoro build
+(`5ddfce2b`), this wait, model loading and cloud setup shared one nine-second
+Start deadline. On that build, if Start times out while the previous inference
+is still running, wait for it to finish and select Start again.
+
+Dialogue that exceeds one Kokoro context window is synthesized in word-bounded
+chunks within Rio’s existing 60-second PCM limit.
 
 To exercise real synthesis, cancellation, concurrent callers and a fresh
 operation over TCP, run from the repository root after building the distribution:
