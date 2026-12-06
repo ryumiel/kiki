@@ -707,6 +707,15 @@ pending, and an interrupted completion needs a fresh decision. End, loss of a
 required service, or attachment loss ends Training. A reconnect sees idle and
 requires a new Start; Training history is host-local to the ended operation.
 
+When End cancels a pending macOS Training Start, Rio first replies to the
+Start request with `not_ready` and reason `operation_ended`, then confirms
+the End request. Each reply carries its own request ID.
+
+The native client allows 42 seconds for a standalone Training Start or a
+shared Start. Rio can route a shared Start to Flight Training before the
+requesting client sees the activity selection. The deadline covers both
+retirement and setup, with three seconds for transport.
+
 ## Provider and client migration requirements
 
 In either app, the user selects Start to open a conversation and End to close

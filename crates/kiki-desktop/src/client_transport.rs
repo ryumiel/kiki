@@ -2018,14 +2018,12 @@ impl Worker {
         let deadline = Instant::now()
             + match kind {
                 "hello" => Duration::from_secs(5),
-                // Training may first wait up to 30 seconds for the previous
-                // local voice to retire, then needs its nine-second setup budget.
+                // Rio can route a shared Start to Training before the client sees
+                // the selection. Cover 30s of retirement, 9s of setup and transit.
                 "start"
                     if self.endpoint.is_v3()
                         && (self.mode == Some(ConversationMode::Training)
-                            || self.activities.snapshot().is_some_and(|snapshot| {
-                                snapshot.selection == Some(activity::Selection::FlightTraining)
-                            })) =>
+                            || self.shared_stream) =>
                 {
                     Duration::from_secs(42)
                 }
@@ -12521,6 +12519,54 @@ mod tests {
         worker.endpoint = Endpoint::Tcp("127.0.0.1:1".parse().unwrap());
         worker.mode = Some(ConversationMode::Training);
         assert_start_timeout(&mut worker, 12);
+    }
+
+    #[test]
+    fn shared_start_allows_training_when_activity_selection_is_stale() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for negotiated in [false, true] {
+            let mut worker = v3_test_worker();
+            worker.shared_stream = true;
+            worker.activities = ActivityClient::from_hello(
+                true,
+                &json!({"optional_features": if negotiated { vec![activity::FEATURE] } else { vec![] }}),
+            );
+            worker.mode = Some(ConversationMode::General);
+            let issued = Instant::now();
+            let id = worker.issue("start", json!({}), None).unwrap();
+            let deadline = worker.pending.get(&id).unwrap().deadline;
+            assert!(
+                deadline >= issued + Duration::from_secs(42),
+                "negotiated={negotiated}"
+            );
+        }
+    }
+
+    #[test]
+    fn v3_cancelled_pending_start_settles_retired_deadline() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = v3_test_worker();
+        worker.operation = None;
+        let start = worker.issue("start", json!({}), None).unwrap();
+        worker.pending.get_mut(&start).unwrap().sent = true;
+        worker.command(Command::End(None));
+        assert!(worker.retired_requests.contains_key(&start));
+        let end = worker
+            .pending
+            .iter()
+            .find_map(|(id, pending)| (pending.kind == "end").then_some(*id))
+            .unwrap();
+        assert!(worker.v3.recover_end.is_none());
+        worker.reply(
+            json!({"type":"reply","request_id":start,"result":"not_ready",
+            "operation_id":null,"reason":"operation_ended"}),
+        );
+        worker.reply(json!({"type":"reply","request_id":end,"result":"ok",
+            "operation_id":null,"reason":"operation_ended"}));
+        assert!(!worker.retired_requests.contains_key(&start));
+        assert!(!worker.end_in_flight);
+        worker.check_deadlines();
+        assert!(worker.hello);
     }
 
     #[test]

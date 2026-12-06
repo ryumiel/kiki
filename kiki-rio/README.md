@@ -221,7 +221,9 @@ for the previous synthesis to finish and discards its audio. Once the voice
 is free, Rio has nine seconds to load the model and connect the providers.
 End or disconnect cancels the waiting Start. If the wait expires, Rio reports
 `training_voice_unavailable`. Retry once the previous synthesis finishes.
-If it stays stuck, relaunch the foreground Rio process and select Start.
+If it stays stuck, press Ctrl+C in the foreground Rio terminal. If Rio still
+waits for synthesis to finish, use Activity Monitor to force quit that
+`kiki-rio` process. Relaunch the Training listener, reconnect and select Start.
 
 The [v3 protocol](../docs/ipc/rio-voice-v3.md#training) describes playback and
 interruption. Synthetic tests establish transport behavior, not live semantic,

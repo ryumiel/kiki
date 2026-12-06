@@ -391,6 +391,7 @@ type voiceOperation struct {
 	role                   trainingRoleVoice
 	roleSetup              bool
 	roleWaiting            bool
+	roleLeaseSetup         bool // This operation waits for a role lease before setup.
 	roleBusy               bool
 	pendingRole            *roleCue
 	pendingEpoch           *deliveryEpoch
@@ -400,6 +401,10 @@ type voiceOperation struct {
 	roleCutoff             time.Time
 	writes                 chan providerAction
 	interrupt              interruptionState
+}
+
+func (op *voiceOperation) pendingRoleLeaseFor(p *voiceAttachment) bool {
+	return op != nil && op.roleLeaseSetup && op.setupCtx != nil && op.origin == p
 }
 
 type trainingDraftState struct {
@@ -1303,7 +1308,16 @@ func (s *voiceService) attach(conn net.Conn) {
 			p.delivery.drainPending = true
 			return true
 		},
-		revoke: func(ending bool) error { return s.revoke(p, ending) },
+		revoke: func(ending bool) error {
+			if ending {
+				if op := s.operation; op.pendingRoleLeaseFor(p) && op.briefing == nil {
+					if err := p.reply(op.start, "not_ready", "operation_ended"); err != nil {
+						return err
+					}
+				}
+			}
+			return s.revoke(p, ending)
+		},
 		submit: func(c command, pcm []byte) error { return s.submit(p, c, pcm) },
 	}
 	if s.config.immediate == nil {
@@ -1596,7 +1610,7 @@ func (s *voiceService) detachMedia(p *voiceAttachment) {
 	p.rejectedHealthRequests = nil
 	p.retireAfterBusy = nil
 	s.retireEpoch(p.epoch)
-	if s.operation != nil && (s.operation.roleWaiting || s.operation.briefing != nil ||
+	if s.operation != nil && (s.operation.pendingRoleLeaseFor(p) || s.operation.briefing != nil ||
 		!s.voicePaused && (s.operationMode() == "training" || s.config.foreground != nil)) {
 		s.end()
 	}
@@ -1834,6 +1848,7 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		}
 		if waitRole != nil {
 			op.roleWaiting = true
+			op.roleLeaseSetup = true
 			op.setupCtx, op.stopSetup = context.WithTimeout(ctx, trainingRoleDrainTimeout)
 			drainCtx := op.setupCtx
 			s.launch(func() { s.waitForRoleDrain(op, drainCtx, waitRole, openRole) })

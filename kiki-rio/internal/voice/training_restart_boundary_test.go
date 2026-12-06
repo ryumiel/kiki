@@ -176,6 +176,9 @@ func TestTrainingPendingRestartCancellation(t *testing.T) {
 				r.startPending(t)
 				if reason == "end" {
 					r.peer.send(object{"type": "end", "request_id": 6, "operation_id": nil})
+					if reply := r.peer.read("reply"); reply["request_id"] != float64(5) || reply["result"] != "not_ready" || reply["reason"] != "operation_ended" {
+						t.Fatalf("pending Start reply: %v", reply)
+					}
 					r.peer.reply(6)
 					r.peer.status(nil, false, false)
 				} else {
@@ -258,4 +261,78 @@ func TestTrainingRestartSetupExpiresAfterDrain(t *testing.T) {
 		r.peer.read("status")
 		heartbeat(r.peer)
 	})
+}
+
+func TestTrainingPendingRestartEndDuringSetup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRestartFixture(t)
+		defer r.close(t)
+		r.blockSetup.Store(true)
+		r.startPending(t)
+		r.release()
+		restartWait(t, r.setupEntered)
+		r.peer.send(object{"type": "end", "request_id": 6, "operation_id": nil})
+		if reply := r.peer.read("reply"); reply["request_id"] != float64(5) || reply["result"] != "not_ready" || reply["reason"] != "operation_ended" {
+			t.Fatalf("pending Start reply: %v", reply)
+		}
+		r.peer.reply(6)
+		r.peer.status(nil, false, false)
+		close(r.setupRelease)
+		synctest.Wait()
+		heartbeat(r.peer)
+	})
+}
+
+func TestSharedTrainingOwnerDetachDuringSetup(t *testing.T) {
+	for _, pending := range []bool{true, false} {
+		name := "acknowledged"
+		if pending {
+			name = "pending"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				server, client := net.Pipe()
+				defer client.Close()
+				s := &voiceService{
+					ctx: ctx, config: serviceConfig{mode: "training"},
+					peers: make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{}),
+				}
+				p := &voiceAttachment{
+					attachment: &attachment{shared: true, voiceHandoff: true, hello: true, session: &s.state, send: func(object) error { return nil }},
+					conn:       server, epoch: &deliveryEpoch{}, out: make(chan deliveryItem, 4),
+				}
+				opCtx, stop := context.WithCancel(ctx)
+				op := &voiceOperation{origin: p, ctx: opCtx, cancel: stop, roleLeaseSetup: true}
+				if pending {
+					op.setupCtx, op.stopSetup = context.WithCancel(opCtx)
+					op.roleSetup = true
+				} else {
+					op.provider = &restartProvider{&responderProvider{}}
+				}
+				s.current, s.operation = p, op
+				s.peers[p] = struct{}{}
+				s.detach(p)
+				if pending {
+					if s.operation != nil || opCtx.Err() == nil {
+						t.Fatal("pending setup survived the owner disconnect")
+					}
+					role := &closingTrainingRole{closed: make(chan struct{})}
+					s.roleAcquired(roleAcquired{op: op, role: role})
+					restartWait(t, role.closed)
+					provider := &retiredSetupProvider{closed: make(chan struct{})}
+					s.setupFinished(setupResult{operation: op, provider: provider})
+					restartWait(t, provider.closed)
+					if s.operation != nil {
+						t.Fatal("late role resurrected the canceled operation")
+					}
+				} else if s.operation != op || opCtx.Err() != nil || !s.voicePaused {
+					t.Fatal("acknowledged handoff operation did not remain paused")
+				}
+				s.end()
+				s.workers.Wait()
+			})
+		})
+	}
 }
