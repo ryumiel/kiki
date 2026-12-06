@@ -216,7 +216,8 @@ required provider setup or role speech fails visibly. Private assessment is
 optional and its failure does not block the tower. End, required service loss,
 or client detach ends the drill; reconnect to idle and select Start again.
 
-On Apple Silicon, select Start once after End. Rio waits up to 30 seconds
+On Apple Silicon, update both Desktop and Rio to use the longer Training
+restart wait. Select Start once after End. Rio waits up to 30 seconds
 for the previous synthesis to finish and discards its audio. Once the voice
 is free, Rio has nine seconds to load the model and connect the providers.
 End or disconnect cancels the waiting Start. If the wait expires, Rio reports

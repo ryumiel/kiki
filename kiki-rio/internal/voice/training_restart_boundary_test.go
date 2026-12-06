@@ -147,7 +147,7 @@ func TestTrainingRestartWaitsBeyondSetupBudget(t *testing.T) {
 		defer r.close(t)
 		r.blockSetup.Store(true)
 		r.startPending(t)
-		time.Sleep(10 * time.Second)
+		time.Sleep(trainingRoleDrainTimeout - time.Nanosecond)
 		r.peer.send(object{"type": "start", "request_id": 6})
 		if reply := r.peer.read("reply"); reply["request_id"] != float64(6) || reply["result"] != "busy" {
 			t.Fatalf("duplicate Start: %v", reply)

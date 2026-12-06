@@ -73,6 +73,11 @@ exposes the capabilities both peers support. Voice handoff requires support
 from all participating clients. When the base protocols are incompatible,
 the client identifies which component needs an update.
 
+To restart macOS Flight Training while Rio is still finishing speech from
+the previous session, update both Desktop and Rio. An older Desktop can
+disconnect after 12 seconds while the new Rio is waiting to start the next
+session. An older Rio counts that wait against its nine-second setup budget.
+
 Frontend and Integration pair separately, including on the same computer. Each
 installation has its own identity and credential. On Windows and macOS, desktop
 Kiki apps under the same OS account share a stable device identity for routing.

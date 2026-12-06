@@ -714,7 +714,10 @@ the End request. Each reply carries its own request ID.
 The native client allows 42 seconds for a standalone Training Start or a
 shared Start. Rio can route a shared Start to Flight Training before the
 requesting client sees the activity selection. The deadline covers both
-retirement and setup, with three seconds for transport.
+retirement and setup, with three seconds for transport. Using the full wait
+requires updating Desktop and Rio together for this Training restart. An
+older Desktop closes the connection at its 12-second Start deadline, which
+cancels the pending Start. An older Rio applies its original setup deadline.
 
 ## Provider and client migration requirements
 
