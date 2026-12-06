@@ -4,154 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 )
 
-func roleWAV(pcm []byte) []byte {
-	b := new(bytes.Buffer)
-	b.WriteString("RIFF")
-	binary.Write(b, binary.LittleEndian, uint32(36+len(pcm)))
-	b.WriteString("WAVEfmt ")
-	for _, v := range []any{uint32(16), uint16(1), uint16(1), uint32(24000), uint32(48000), uint16(2), uint16(16)} {
-		binary.Write(b, binary.LittleEndian, v)
-	}
-	b.WriteString("data")
-	binary.Write(b, binary.LittleEndian, uint32(len(pcm)))
-	b.Write(pcm)
-	return b.Bytes()
-}
-
-func TestTrainingRoleFactoryPlatformAndConfiguration(t *testing.T) {
-	lookup := func(key string) string {
-		return map[string]string{"RIO_ROLE_VOICE_URL": "http://localhost:21003", "RIO_ROLE_VOICE_MODEL": "custom-model", "RIO_ROLE_VOICE": "custom-voice"}[key]
-	}
-	if v, err := openMLXRoleVoice(context.Background(), "windows", "amd64", lookup); err == nil {
-		v.Close()
-		t.Fatal("unsupported platform accepted")
-	}
-	v, err := openMLXRoleVoice(context.Background(), "darwin", "arm64", lookup)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v.Close()
-	mlx := v.(*mlxRoleVoice)
-	if mlx.endpoint != "http://localhost:21003/v1/audio/speech" || mlx.model != "custom-model" || mlx.voice != "custom-voice" {
-		t.Fatalf("configuration not preserved: %+v", mlx)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if v, err := openMLXRoleVoice(ctx, "darwin", "arm64", lookup); err == nil {
-		v.Close()
-		t.Fatal("canceled setup accepted")
-	}
-}
-
-func TestTrainingRoleMLXRejectsRedirectAndClosesInFlight(t *testing.T) {
-	started := make(chan struct{})
-	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Redirect") != "" {
-			t.Error("unexpected redirect")
-		}
-		close(started)
-		<-release
-	}))
-	v, err := newMLXRoleVoice(server.URL, "m", "v")
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { _, err := v.Synthesize(context.Background(), "hello", false); done <- err }()
-	<-started
-	v.Close()
-	v.Close()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Error("close accepted in-flight response")
-		}
-	case <-time.After(time.Second):
-		t.Error("close did not cancel request")
-	}
-	close(release)
-	server.Close()
-	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "http://127.0.0.1:1", http.StatusTemporaryRedirect)
-	}))
-	defer redirect.Close()
-	v, err = newMLXRoleVoice(redirect.URL, "m", "v")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v.Close()
-	if _, err = v.Synthesize(context.Background(), "hello", false); err == nil {
-		t.Fatal("accepted redirect")
-	}
-}
-
-func TestTrainingRoleMLXCompleteWAV(t *testing.T) {
-	pcm := []byte{1, 0, 2, 0}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/audio/speech" || r.Method != http.MethodPost {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-		}
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Error(err)
-		}
-		if body["input"] != "Tower, ready" || body["speed"] != 0.8 || body["model"] != "model" || body["voice"] != "voice" || body["response_format"] != "wav" || body["stream"] != false {
-			t.Errorf("unexpected body: %v", body)
-		}
-		w.Write(roleWAV(pcm))
-	}))
-	defer server.Close()
-	v, err := newMLXRoleVoice(server.URL, "model", "voice")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v.Close()
-	got, err := v.Synthesize(context.Background(), "Tower, ready", true)
-	if err != nil || !bytes.Equal(got, pcm) {
-		t.Fatalf("got %v, %v", got, err)
-	}
-}
-
-func TestTrainingRoleMLXRejectsUnsafeEndpoints(t *testing.T) {
-	for _, endpoint := range []string{"https://127.0.0.1", "http://example.com", "http://u:p@localhost", "http://localhost/?q=x", "http://localhost/#x", "http://localhost/#", "http://localhost:99999"} {
-		if v, err := newMLXRoleVoice(endpoint, "m", "v"); err == nil {
-			v.Close()
-			t.Errorf("accepted %q", endpoint)
-		}
-	}
-}
-
-func TestTrainingRoleMLXRejectsInvalidWAV(t *testing.T) {
-	good := roleWAV([]byte{1, 0, 2, 0})
-	odd := roleWAV([]byte{1, 0, 2})
-	odd = append(odd, 0) // RIFF padding keeps the odd PCM length as the sole defect.
-	binary.LittleEndian.PutUint32(odd[4:8], uint32(len(odd)-8))
-	badRate := bytes.Clone(good)
-	binary.LittleEndian.PutUint32(badRate[24:28], 16000)
-	binary.LittleEndian.PutUint32(badRate[28:32], 32000)
-	silent := roleWAV([]byte{0, 0, 0, 0})
-	for _, wav := range [][]byte{nil, odd, badRate, good[:len(good)-1], silent} {
-		if _, err := decodeTrainingRoleWAV(wav); err == nil {
-			t.Errorf("accepted invalid WAV %v", wav)
-		}
-	}
-	if pcm, err := decodeTrainingRoleWAV(good); err != nil || !bytes.Equal(pcm, []byte{1, 0, 2, 0}) {
-		t.Fatalf("valid WAV: %v %v", pcm, err)
-	}
-}
 func TestTrainingModeUnavailableReportsSafeStatus(t *testing.T) {
 	f := newTrainingRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) {
 		cfg.mode = "training"

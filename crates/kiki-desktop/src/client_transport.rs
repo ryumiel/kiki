@@ -5421,6 +5421,9 @@ fn recovery_guidance(reason: &str) -> Option<String> {
         "configure_native_provider" | "provider_unavailable" | "PROVIDER_LOST" => Some(format!(
             "Rio provider unavailable ({reason}). Check the provider configuration, credentials/authentication and connection in Rio, then explicitly Start a new operation."
         )),
+        "training_voice_unavailable" => Some(
+            "Training tower audio unavailable. On the Rio host, verify the Kokoro runtime, model and English voice resources. On Apple Silicon, check RIO_TRAINING_SWIFT_DIR or reinstall the Training runtime beside Rio, then explicitly Start a new operation.".into(),
+        ),
         "TRAINING_ROLE_VOICE_UNAVAILABLE" => Some(
             "Training tower audio unavailable. Start or restore the local MLX Audio service and run a synthesis preflight, then explicitly Start a new operation.".into(),
         ),
@@ -10591,6 +10594,7 @@ mod tests {
             "configure_native_provider",
             "provider_unavailable",
             "media_not_ready",
+            "training_voice_unavailable",
             "TRAINING_ROLE_VOICE_UNAVAILABLE",
             "TRAINING_INSTRUCTOR_UNAVAILABLE",
             "TRAINING_DIRECTOR_UNAVAILABLE",
@@ -10608,6 +10612,7 @@ mod tests {
             assert!(rx.blocking_recv().unwrap().is_err());
             let guidance = match reason {
                 "media_not_ready" => "microphone permission",
+                "training_voice_unavailable" => "RIO_TRAINING_SWIFT_DIR",
                 "TRAINING_ROLE_VOICE_UNAVAILABLE" => "MLX Audio",
                 "TRAINING_INSTRUCTOR_UNAVAILABLE" => "Flight Instructor",
                 "TRAINING_DIRECTOR_UNAVAILABLE" => "Scenario Director",
@@ -11040,6 +11045,7 @@ mod tests {
     #[test]
     fn training_failure_guidance_identifies_the_service_and_explicit_restart() {
         for (reason, service) in [
+            ("training_voice_unavailable", "Kokoro"),
             ("TRAINING_ROLE_VOICE_UNAVAILABLE", "MLX Audio"),
             ("TRAINING_INSTRUCTOR_UNAVAILABLE", "Flight Instructor"),
             ("TRAINING_DIRECTOR_UNAVAILABLE", "Scenario Director"),
@@ -11075,19 +11081,20 @@ mod tests {
         worker.mode = Some(ConversationMode::Training);
         state.lock().input_ready = true;
         state.lock().output_ready = true;
-        for reason in [
-            "TRAINING_ROLE_VOICE_UNAVAILABLE",
-            "heartbeat",
-            "provider_changed",
+        for (failure, expected) in [
+            ("training_voice_unavailable", "Kokoro"),
+            ("TRAINING_ROLE_VOICE_UNAVAILABLE", "MLX Audio"),
         ] {
-            worker.receive(
-                json!({"type":"status","mode":"training","core":"not_applicable",
-                "provider":"unavailable","operation_id":null,"input_active":false,
-                "output_active":false,"reason":reason}),
-            );
-            assert!(state.lock().recovery.contains("MLX Audio"));
-            assert!(!state.lock().operation_active);
-            assert!(!state.lock().ptt_pressed);
+            for reason in [failure, "heartbeat", "provider_changed"] {
+                worker.receive(
+                    json!({"type":"status","mode":"training","core":"not_applicable",
+                    "provider":"unavailable","operation_id":null,"input_active":false,
+                    "output_active":false,"reason":reason}),
+                );
+                assert!(state.lock().recovery.contains(expected));
+                assert!(!state.lock().operation_active);
+                assert!(!state.lock().ptt_pressed);
+            }
         }
     }
 
