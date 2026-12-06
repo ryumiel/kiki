@@ -14,15 +14,7 @@ pub(crate) struct PublicationRef {
     pub(crate) publication: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct MissionRef {
-    pub(crate) mission: String,
-    pub(crate) generation: u64,
-    pub(crate) player_revision: u64,
-    // Local-only identity, never populated from wire identifiers.
-    pub(crate) catalog_revision: u64,
-    pub(crate) aircraft: Option<String>,
-}
+pub(crate) use crate::core_tools::MissionRef;
 
 pub(crate) struct Invocation<'a> {
     pub(crate) conversation: &'a str,

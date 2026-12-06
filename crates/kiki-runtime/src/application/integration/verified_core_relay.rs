@@ -6,6 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+use crate::core_tools::flight_status;
+use crate::core_tools::{mission_ref, owns_world, relay_capabilities};
 use serde_json::{json, Value};
 
 use crate::application::integration::core_relay_write::{
@@ -140,80 +143,17 @@ impl VerifiedCoreRelay {
                 {
                     return Ok(Value::Null);
                 }
-                if request["capability_id"] == "query_mission_time" {
-                    return Ok(match world.mission_clock_seconds() {
-                        Ok(seconds) => {
-                            json!({"status":"current","display":format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)})
-                        }
-                        Err(status) => json!({"status":status}),
-                    });
-                }
-                if !world.context.player_available() {
-                    return Ok(Value::Null);
-                }
-                return match request["capability_id"].as_str() {
-                    Some("query_flight_state") => Ok(flight_status(&world)),
-                    Some("query_f14_display_status") => {
-                        Ok(serde_json::to_value(world.f14_display_status())?)
-                    }
-                    Some("list_f14_navigation_points") => {
-                        Ok(serde_json::to_value(world.f14_navigation_points())?)
-                    }
-                    Some("query_f14_navigation_status") => Ok(world.f14_navigation_status()),
-                    _ => unreachable!(),
-                };
+                return crate::core_tools::run_read(&world, &request);
             }
             let (Ok(world), Ok(mut runtime)) = (world.try_read(), runtime.try_write()) else {
                 return Ok(Value::Null);
             };
-            let binding = world.context.lifecycle.binding();
             if !owns_world(&runtime, &world)
                 || mission_ref(&world, instance).as_ref() != Some(mission)
             {
                 return Ok(Value::Null);
             }
-            let args = request["arguments"].as_object();
-            if !world.context.player_available() {
-                return Ok(Value::Null);
-            }
-            match request["capability_id"].as_str() {
-                Some("execute_checklist") if request["read_only"] == false => {
-                    let Some(args) = args.filter(|args| args.len() == 2) else {
-                        return Ok(Value::Null);
-                    };
-                    let (Some(intent), Some(action @ ("start" | "advance" | "abort"))) = (
-                        args.get("intent").and_then(Value::as_str),
-                        args.get("action").and_then(Value::as_str),
-                    ) else {
-                        return Ok(Value::Null);
-                    };
-                    use kiki_core::contracts::{ToolRequest, CHECKLIST_INTENTS, CONTRACT_VERSION};
-                    if !CHECKLIST_INTENTS.contains(&intent) {
-                        return Ok(Value::Null);
-                    }
-                    let tool = ToolRequest {
-                        version: CONTRACT_VERSION.into(),
-                        intent: intent.into(),
-                        context_id: "rio-context-v1".into(),
-                        expected_context: Some(binding),
-                        payload: Some(json!({"action": action})),
-                        trace_id: None,
-                        timestamp: None,
-                    };
-                    if crate::runtime::dcs_attachment::rejection_reason(&tool).is_some() {
-                        return Ok(Value::Null);
-                    }
-                    let validation = world.validation_context();
-                    // Keep the observed catalog pinned through the synchronous local action.
-                    let response = runtime.process_tool_request(&validation, tool);
-                    if response.executed {
-                        Ok(serde_json::to_value(response)?)
-                    } else {
-                        Ok(Value::Null)
-                    }
-                }
-                _ => Ok(Value::Null),
-            }
+            crate::core_tools::run_mutation(&world, &mut runtime, &request)
         })));
         let last_mission = parking_lot::Mutex::new(None);
         Self {
@@ -489,95 +429,6 @@ impl VerifiedCoreRelay {
         }
         Ok(reply)
     }
-}
-
-fn relay_capabilities(mission: Option<&MissionRef>) -> Value {
-    let Some(mission) = mission else {
-        return json!([]);
-    };
-    let mut capabilities = vec![
-        json!({"id":"query_mission_time","readOnly":true,"purpose":"mission_time","tool":{"type":"function","name":"query_mission_time",
-                "description":"Read the current simulator clock.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}),
-    ];
-    if let Some(aircraft) = &mission.aircraft {
-        capabilities.push(json!({"id":"query_flight_state","readOnly":true,"purpose":"flight_status","tool":{"type":"function","name":"query_flight_state",
-                "description":"Read current qualified ownship state.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
-        if kiki_core::aircraft::AircraftDefinition::available()
-            .iter()
-            .any(|profile| profile.id == "F-14" && profile.matches_variant(aircraft))
-        {
-            capabilities.push(json!({"id":"query_f14_display_status","readOnly":true,"tool":{"type":"function","name":"query_f14_display_status",
-                "description":"Read the indicated F-14 WCS mode and current TID readout context.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
-            capabilities.push(json!({"id":"list_f14_navigation_points","readOnly":true,"tool":{"type":"function","name":"list_f14_navigation_points",
-                "description":"List F-14 navigation slots with mission initial values and last confirmed cockpit readings.",
-                "parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
-            capabilities.push(json!({"id":"query_f14_navigation_status","readOnly":true,"tool":{"type":"function","name":"query_f14_navigation_status",
-                "description":"Read F-14 INS and navigation entry status, steering, speed, wind and estimated arrival.",
-                "parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
-            capabilities.push(json!({"id":"execute_checklist","readOnly":false,"tool":{"type":"function","name":"execute_checklist",
-                "description":"On an explicit pilot request, start, advance, or abort CHK.STARTUP, CHK.TAKEOFF, CHK.LANDING, or CHK.REFUEL.",
-                "parameters":{"type":"object","properties":{"intent":{"type":"string"},"action":{"type":"string"}},
-                    "required":["intent","action"],"additionalProperties":false}}}));
-        }
-    }
-    Value::Array(capabilities)
-}
-
-fn mission_ref(world: &kiki_api::world_model::WorldModel, instance: &str) -> Option<MissionRef> {
-    let lifecycle = &world.context.lifecycle;
-    if lifecycle.core_instance_id != instance
-        || lifecycle.status != kiki_core::mission_context::LifecycleStatus::Active
-        || !world.context.observation_is_current()
-    {
-        return None;
-    }
-    let (catalog_revision, aircraft) = world.relay_aircraft_scope();
-    Some(MissionRef {
-        catalog_revision,
-        aircraft: aircraft.map(str::to_owned),
-        mission: lifecycle.mission_id.clone()?,
-        generation: lifecycle.generation,
-        player_revision: lifecycle.player_revision,
-    })
-}
-
-fn owns_world(
-    runtime: &crate::runtime::CoreRuntime,
-    world: &kiki_api::world_model::WorldModel,
-) -> bool {
-    runtime
-        .context_fence
-        .as_ref()
-        .is_some_and(|fence| Arc::ptr_eq(fence, &world.context.dispatch_fence))
-}
-
-fn flight_status(world: &kiki_api::world_model::WorldModel) -> Value {
-    use kiki_core::world_model_types::SOURCE_DCS_LUA;
-
-    let mut readings = serde_json::Map::new();
-    if world
-        .sources
-        .get(SOURCE_DCS_LUA)
-        .is_some_and(|source| source.connected && !source.stale && !source.realtime_stale())
-    {
-        let lua = &world.get_snapshot_v2().lua;
-        for (key, reading) in [
-            ("altitude_ft", lua.altitude_ft),
-            ("ias_kts", lua.ias_kts),
-            ("fuel_internal_kg", lua.fuel_internal_kg),
-            ("fuel_external_kg", lua.fuel_external_kg),
-        ] {
-            if let Some(value) = reading.filter(|value| value.is_finite()) {
-                readings.insert(key.to_owned(), json!(value));
-            }
-        }
-    }
-    let status = if readings.is_empty() {
-        "unavailable"
-    } else {
-        "current"
-    };
-    json!({"status": status, "readings": readings})
 }
 
 impl Drop for VerifiedCoreRelay {

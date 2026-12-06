@@ -259,6 +259,8 @@ pub async fn serve_http_listener_with_scoped_reads(
         .route("/v1/stream", get(stream_handler))
         .route("/v1/subscriptions", post(subscriptions_handler))
         .route("/v1/command", post(command_handler))
+        .route("/v1/tools", get(local_tools_handler))
+        .route("/v1/tools/call", post(local_tool_call_handler))
         .route("/v1/capabilities", get(capabilities_handler))
         .route("/v1/context/catalog", get(cockpit_catalog_handler))
         .route("/v1/context/snapshot", get(context_snapshot_handler))
@@ -800,6 +802,169 @@ pub fn source_status_to_response(status: Option<&SourceStatus>) -> SourceStatusR
             stale: true,
             epoch: 0,
         },
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalToolCall {
+    name: String,
+    arguments: Value,
+    binding: Value,
+}
+
+async fn local_tools_handler(State(state): State<HttpServerState>) -> Response {
+    if state.token.is_none() {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "AUTH_UNAVAILABLE",
+            "Local tool authentication is unavailable",
+            Value::Null,
+        );
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(250);
+    let mut first = true;
+    loop {
+        if !first && tokio::time::Instant::now() >= deadline {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "CORE_BUSY",
+                "Core tool is busy",
+                Value::Null,
+            );
+        }
+        first = false;
+        if let (Ok(world), Ok(runtime)) = (state.world_model.try_read(), state.runtime.try_read()) {
+            return Json(runtime.local_tool_catalog(&world)).into_response();
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "CORE_BUSY",
+                "Core tool catalog is busy",
+                Value::Null,
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+}
+
+async fn local_tool_call_handler(
+    State(state): State<HttpServerState>,
+    payload: Result<Json<LocalToolCall>, JsonRejection>,
+) -> Response {
+    if state.token.is_none() {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "AUTH_UNAVAILABLE",
+            "Local tool authentication is unavailable",
+            Value::Null,
+        );
+    }
+    let Ok(Json(call)) = payload else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "INVALID_REQUEST",
+            "Expected name, arguments and binding",
+            Value::Null,
+        );
+    };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(250);
+    let mut first = true;
+    loop {
+        if !first && tokio::time::Instant::now() >= deadline {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "CORE_BUSY",
+                "Core tool is busy",
+                Value::Null,
+            );
+        }
+        first = false;
+        let readonly = if let (Ok(world), Ok(runtime)) =
+            (state.world_model.try_read(), state.runtime.try_read())
+        {
+            let catalog = runtime.local_tool_catalog(&world);
+            if catalog["binding"].is_null() || catalog["binding"] != call.binding {
+                return error_response(
+                    StatusCode::CONFLICT,
+                    "BINDING_CHANGED",
+                    "Context changed",
+                    Value::Null,
+                );
+            }
+            if !call.arguments.is_object() {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_ARGUMENTS",
+                    "Tool arguments must be an object",
+                    Value::Null,
+                );
+            }
+            match catalog["tools"]
+                .as_array()
+                .and_then(|tools| tools.iter().find(|t| t["id"] == call.name))
+                .and_then(|tool| tool["readOnly"].as_bool())
+            {
+                Some(true) => {
+                    let output =
+                        runtime.call_local_read(&world, &call.name, &call.arguments, &call.binding);
+                    return local_tool_result(output);
+                }
+                Some(false) => Some(false),
+                None => {
+                    return error_response(
+                        StatusCode::NOT_FOUND,
+                        "TOOL_NOT_FOUND",
+                        "Tool is not available",
+                        Value::Null,
+                    )
+                }
+            }
+        } else {
+            None
+        };
+        if readonly == Some(false) {
+            if tokio::time::Instant::now() >= deadline {
+                return error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "CORE_BUSY",
+                    "Core tool is busy",
+                    Value::Null,
+                );
+            }
+            if let (Ok(world), Ok(mut runtime)) =
+                (state.world_model.try_read(), state.runtime.try_write())
+            {
+                return local_tool_result(runtime.call_local_tool(
+                    &world,
+                    &call.name,
+                    &call.arguments,
+                    &call.binding,
+                ));
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "CORE_BUSY",
+                "Core tool is busy",
+                Value::Null,
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+}
+
+fn local_tool_result(output: Option<Value>) -> Response {
+    match output {
+        Some(output) => Json(output).into_response(),
+        None => error_response(
+            StatusCode::CONFLICT,
+            "TOOL_REJECTED",
+            "Tool unavailable, arguments invalid or context changed",
+            Value::Null,
+        ),
     }
 }
 
@@ -1432,6 +1597,143 @@ mod tests {
 
     /// Minimal ApiRuntime stub for HTTP auth tests — returns no-op responses.
     struct StubRuntime;
+
+    #[tokio::test(start_paused = true)]
+    async fn local_tool_timeout_never_dispatches_after_deadline() {
+        use std::sync::atomic::AtomicUsize;
+        struct CountRuntime(Arc<AtomicUsize>);
+        impl crate::runtime_trait::ApiRuntime for CountRuntime {
+            fn local_tool_catalog(&self, _: &WorldModel) -> Value {
+                json!({"binding":{"mission":"one"},"tools":[{"id":"write","readOnly":false}]})
+            }
+            fn call_local_tool(
+                &mut self,
+                _: &WorldModel,
+                _: &str,
+                _: &Value,
+                _: &Value,
+            ) -> Option<Value> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Some(json!({"done":true}))
+            }
+            fn process_tool_request(
+                &mut self,
+                _: &kiki_core::world_model_types::ToolValidationContext,
+                _: ToolRequest,
+            ) -> kiki_core::contracts::ToolResponse {
+                unreachable!()
+            }
+            fn resolve_capabilities(
+                &self,
+                _: &kiki_core::world_model_types::ToolValidationContext,
+                _: Option<RecipientClass>,
+            ) -> Vec<CallabilityEntry> {
+                vec![]
+            }
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let world = Arc::new(RwLock::new(WorldModel::default()));
+        let (_, shutdown) = tokio::sync::watch::channel(false);
+        let state = HttpServerState {
+            mission_queries: Default::default(),
+            runtime: Arc::new(RwLock::new(CountRuntime(calls.clone()))),
+            world_model: world.clone(),
+            stream_broadcaster: StreamBroadcaster::new(
+                Box::new(DcsBiosParser::new()),
+                "F-14B".into(),
+                Box::new(DcsControlCatalog::new(Default::default())),
+            ),
+            rio_connected: Arc::new(AtomicBool::new(false)),
+            started_at: Arc::new(Instant::now()),
+            token: Some(Arc::from("fixture")),
+            scoped_reads: None,
+            shutdown,
+        };
+        let guard = world.write().await;
+        let call = LocalToolCall {
+            name: "write".into(),
+            arguments: json!({}),
+            binding: json!({"mission":"one"}),
+        };
+        let operation = local_tool_call_handler(State(state), Ok(Json(call)));
+        tokio::pin!(operation);
+        assert!(matches!(
+            futures_util::poll!(operation.as_mut()),
+            std::task::Poll::Pending
+        ));
+        tokio::time::advance(std::time::Duration::from_millis(251)).await;
+        drop(guard);
+        assert_eq!(operation.await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn local_tools_require_token_and_return_structured_errors() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let world = Arc::new(RwLock::new(WorldModel::default()));
+        let (shutdown, stop) = broadcast::channel(1);
+        let task = tokio::spawn(serve_http_listener(
+            listener,
+            Arc::new(RwLock::new(StubRuntime)),
+            world,
+            StreamBroadcaster::new(
+                Box::new(DcsBiosParser::new()),
+                "F-14B".into(),
+                Box::new(DcsControlCatalog::new(Default::default())),
+            ),
+            Arc::new(AtomicBool::new(false)),
+            stop,
+            Some(Arc::from("fixture-secret")),
+        ));
+        for (method, path, auth, body, status, code) in [
+            ("GET", "/v1/tools", false, "", "401", "AUTH_REQUIRED"),
+            (
+                "POST",
+                "/v1/tools/call",
+                false,
+                "{}",
+                "401",
+                "AUTH_REQUIRED",
+            ),
+            ("GET", "/v1/tools", true, "", "200", "tools"),
+            (
+                "POST",
+                "/v1/tools/call",
+                true,
+                "{}",
+                "400",
+                "INVALID_REQUEST",
+            ),
+            (
+                "POST",
+                "/v1/tools/call",
+                true,
+                r#"{"name":"unknown","arguments":{},"binding":{}}"#,
+                "409",
+                "BINDING_CHANGED",
+            ),
+        ] {
+            let authorization = if auth {
+                "Authorization: Bearer fixture-secret\r\n"
+            } else {
+                ""
+            };
+            let mut client = TcpStream::connect(addr).await.unwrap();
+            client.write_all(format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n{authorization}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).await.unwrap();
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status}")),
+                "{response}"
+            );
+            assert!(response.contains(code), "{response}");
+        }
+        let _ = shutdown.send(());
+        task.await.unwrap();
+    }
 
     #[tokio::test]
     async fn scoped_rio_reads_require_the_accepted_socket_and_end_sse_on_retirement() {
