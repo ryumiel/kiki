@@ -3,6 +3,7 @@ mod error;
 mod gauge;
 mod http_client;
 mod standalone;
+mod tool;
 mod vaicom;
 
 use clap::{Parser, Subcommand};
@@ -122,6 +123,12 @@ enum Commands {
         action: GaugeAction,
     },
 
+    /// List or invoke tools on the running Core
+    Tool {
+        #[command(subcommand)]
+        action: tool::ToolAction,
+    },
+
     // ── Core-client (require running Core at --host/--port) ─────────
     /// Show unified DCS state from running Core (hits GET /v1/state)
     Status {
@@ -231,6 +238,7 @@ async fn main() -> anyhow::Result<()> {
             let port = args.port.unwrap_or_else(resolve_default_core_http_port);
             let client = CoreClient::new(&args.host, port).with_token(load_ipc_token());
             match core_cmd {
+                Commands::Tool { action } => tool::run(&client, action),
                 Commands::Status { json } => {
                     core_client::run_status(&client, json).map_err(Into::into)
                 }
@@ -493,6 +501,35 @@ mod tests {
             args.command,
             Some(Commands::Briefing { json: false })
         ));
+    }
+
+    #[test]
+    fn parse_tool_commands() {
+        let list = Args::try_parse_from(["app", "tool", "list"]).unwrap();
+        assert!(matches!(
+            list.command,
+            Some(Commands::Tool {
+                action: tool::ToolAction::List
+            })
+        ));
+        let call = Args::try_parse_from([
+            "app",
+            "tool",
+            "call",
+            "execute_checklist",
+            "--args",
+            r#"{"action":"start"}"#,
+        ])
+        .unwrap();
+        match call.command {
+            Some(Commands::Tool {
+                action: tool::ToolAction::Call { name, args },
+            }) => {
+                assert_eq!(name, "execute_checklist");
+                assert_eq!(args, r#"{"action":"start"}"#);
+            }
+            other => panic!("expected tool call, got {other:?}"),
+        }
     }
 
     #[test]

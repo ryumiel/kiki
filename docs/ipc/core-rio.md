@@ -1,5 +1,31 @@
 # Core-Rio IPC
 
+## Local Core tool discovery and invocation
+
+Clients of a running Core can discover the same mission-qualified tools that
+Core publishes to Rio. The [HTTP tool schema](../../contracts/core-tools-http.schema.json) owns the request and catalog shapes. Both endpoints require the [Core IPC bearer
+token](#http-authentication-port-7201).
+
+- `GET /v1/tools` returns `tools` and `binding`. Each tool entry includes its
+  identifier, read-only flag and function definition with its argument schema.
+  An empty catalog means Core currently offers no tools for that context.
+- `POST /v1/tools/call` accepts `name`, an `arguments` object and the opaque
+  `binding` from discovery. Send the binding back unchanged. Core checks current
+  ownership, mission, player and availability before dispatch. A successful call
+  returns the tool's JSON result directly.
+- If the binding has expired, discover the current catalog before making a new
+  decision. After losing a response to a state-changing call, its outcome is
+  unknown. Clients must not automatically repeat it.
+
+Errors use Core's HTTP error envelope. `BINDING_CHANGED` indicates the caller
+needs a fresh catalog. `TOOL_NOT_FOUND` and `INVALID_ARGUMENTS` identify the
+name or argument container to correct. `TOOL_REJECTED` covers failed admission
+or arguments rejected by the selected tool, and
+`CORE_BUSY` reports that Core could not acquire the required access in time.
+
+See the [CLI usage examples](../../crates/kiki-cli/README.md) for querying
+the running instance from a terminal.
+
 ## Observed mission context
 
 The version-1 [context contract](../../contracts/context.schema.json) owns the

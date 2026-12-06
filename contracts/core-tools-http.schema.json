@@ -1,0 +1,37 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://kiki.local/contracts/core-tools-http.schema.json",
+  "title": "Core HTTP tool discovery response and invocation request",
+  "oneOf": [
+    { "$ref": "#/definitions/catalog" },
+    { "$ref": "#/definitions/call" }
+  ],
+  "definitions": {
+    "catalog": {
+      "type": "object",
+      "properties": {
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "rio-shared-conversation-v1.schema.json#/definitions/core_descriptor"
+          }
+        },
+        "binding": { "type": ["object", "null"] }
+      },
+      "required": ["tools", "binding"],
+      "additionalProperties": false
+    },
+    "call": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "rio-shared-conversation-v1.schema.json#/definitions/capability_identifier"
+        },
+        "arguments": { "type": "object" },
+        "binding": { "type": "object" }
+      },
+      "required": ["name", "arguments", "binding"],
+      "additionalProperties": false
+    }
+  }
+}

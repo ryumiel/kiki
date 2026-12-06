@@ -158,6 +158,11 @@ lifecycle remain runtime responsibilities.
 
 `intent-ux.json` is the recognition data, not the intent catalog. It holds the curated utterances (triggers and gold lines) that the surviving transcript simulation (`rio/tests/sim/transcript.ts`) loads through `loadIntentDefinitions`, and that the intent tests (`rio/src/coordinator/intent.test.ts`) consume through `recognizeIntent`; retain it as consumer-facing data while those verification consumers use it, and review a change as a change to their recognition behavior. `intents/` is authoritative for intent ids: `scripts/validate-intent-contracts.mjs` cross-checks this file's ids and triggers against the catalog, the subset has no one-to-one relationship with Rio's supported comms set, and changing the catalog does not require changing this file unless an entry stops resolving.
 
+The [Core HTTP tool schema](core-tools-http.schema.json) owns the catalog
+response and invocation request for the [local Core tool endpoints](../docs/ipc/core-rio.md#local-core-tool-discovery-and-invocation).
+Tool entries reuse the shared conversation descriptor. Core supplies the
+available entries and validates the binding at invocation.
+
 `checklist-action.schema.json` owns the strict action object for checklist tool requests. `tool-request.schema.json` conditionally applies it to canonical `CHK.*` and legacy `CHECKLIST.*` envelopes; checklist content remains owned by `checklists.json`.
 
 [Rio voice v3 schema](rio-voice-v3.schema.json) and [profile](rio-voice-v3.json) define the proposed Kiki Rio v3 wire contract. The [IPC guide](../docs/ipc/rio-voice-v3.md) describes admission and reconnect ordering.

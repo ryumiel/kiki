@@ -111,6 +111,70 @@ impl CoreClient {
         read_json_body(resp, target)
     }
 
+    /// Send one authenticated tool request without following redirects.
+    pub fn tool_request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> anyhow::Result<serde_json::Value> {
+        let token = self.token.as_deref().ok_or_else(|| {
+            anyhow::anyhow!("Core IPC token is unavailable; start Core or set the IPC token")
+        })?;
+        let target = format!("{}{}", self.base_url(), path);
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(5)))
+            .proxy(None)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build();
+        let agent: ureq::Agent = config.into();
+        let result = if let Some(body) = body {
+            agent
+                .post(&target)
+                .header("Authorization", &format!("Bearer {token}"))
+                .send_json(body)
+        } else {
+            agent
+                .get(&target)
+                .header("Authorization", &format!("Bearer {token}"))
+                .call()
+        };
+        let response = result.map_err(|error| {
+            if method == "POST" {
+                anyhow::anyhow!(
+                    "Core tool response was lost; execution outcome is unknown: {error}"
+                )
+            } else {
+                anyhow::anyhow!("Core tool request failed: {error}")
+            }
+        })?;
+        let status = response.status();
+        let mut bytes = String::new();
+        response.into_body().into_reader().read_to_string(&mut bytes).map_err(|error| {
+            if method == "POST" {
+                anyhow::anyhow!("Core tool response could not be read; execution outcome is unknown: {error}")
+            } else {
+                anyhow::anyhow!("Core tool response could not be read: {error}")
+            }
+        })?;
+        if !status.is_success() {
+            if method == "POST" && (status.is_server_error() || status.is_redirection()) {
+                anyhow::bail!("Core tool request returned HTTP {status}; execution outcome may be unknown: {bytes}");
+            }
+            anyhow::bail!("Core tool request returned HTTP {status}: {bytes}");
+        }
+        serde_json::from_str(&bytes).map_err(|error| {
+            if method == "POST" {
+                anyhow::anyhow!(
+                    "Core tool response was invalid; execution outcome is unknown: {error}"
+                )
+            } else {
+                anyhow::anyhow!("Core tool response was invalid: {error}")
+            }
+        })
+    }
+
     /// Check whether the Core server is reachable.
     ///
     /// Uses `/health` which is exempt from auth, so this works even
