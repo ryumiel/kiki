@@ -2018,6 +2018,15 @@ impl Worker {
         let deadline = Instant::now()
             + match kind {
                 "hello" => Duration::from_secs(5),
+                // Rio can route a shared Start to Training before the client sees
+                // the selection. Cover 30s of retirement, 9s of setup and transit.
+                "start"
+                    if self.endpoint.is_v3()
+                        && (self.mode == Some(ConversationMode::Training)
+                            || self.shared_stream) =>
+                {
+                    Duration::from_secs(42)
+                }
                 "start" | "ptt_press" => Duration::from_secs(12),
                 // Go can wait up to ten seconds for the provider commit.
                 "ptt_release" if self.endpoint.is_v3() => Duration::from_secs(12),
@@ -5422,7 +5431,7 @@ fn recovery_guidance(reason: &str) -> Option<String> {
             "Rio provider unavailable ({reason}). Check the provider configuration, credentials/authentication and connection in Rio, then explicitly Start a new operation."
         )),
         "training_voice_unavailable" => Some(
-            "Training tower audio unavailable. On the Rio host, verify the Kokoro runtime, model and English voice resources. On Apple Silicon, check RIO_TRAINING_SWIFT_DIR or reinstall the Training runtime beside Rio, then explicitly Start a new operation.".into(),
+            "Training tower audio unavailable. On the Rio host, verify the Kokoro runtime, model and English voice resources. On Apple Silicon, check RIO_TRAINING_SWIFT_DIR or reinstall the Training runtime beside Rio. If the foreground Rio diagnostic reports a stalled synthesis, relaunch Rio. Then explicitly Start a new operation.".into(),
         ),
         "TRAINING_ROLE_VOICE_UNAVAILABLE" => Some(
             "Training tower audio unavailable. Start or restore the local MLX Audio service and run a synthesis preflight, then explicitly Start a new operation.".into(),
@@ -12469,6 +12478,95 @@ mod tests {
         assert!(result.blocking_recv().unwrap().is_err());
         assert!(state.lock().recovery.contains("deadline"));
         assert!(worker.decoder.is_none());
+    }
+
+    #[test]
+    fn training_start_allows_drain_and_setup_budgets() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = v3_test_worker();
+        let assert_start_timeout = |worker: &mut Worker, seconds| {
+            let before = Instant::now();
+            let id = worker.issue("start", json!({}), None).unwrap();
+            let after = Instant::now();
+            let deadline = worker.pending.remove(&id).unwrap().deadline;
+            let timeout = Duration::from_secs(seconds);
+            assert!((before + timeout..=after + timeout).contains(&deadline));
+        };
+        for (mode, seconds) in [
+            (ConversationMode::Training, 42),
+            (ConversationMode::General, 12),
+            (ConversationMode::Dcs, 12),
+        ] {
+            worker.mode = Some(mode);
+            assert_start_timeout(&mut worker, seconds);
+        }
+
+        worker.shared_stream = true;
+        worker.activities =
+            ActivityClient::from_hello(true, &json!({"optional_features":[activity::FEATURE]}));
+        worker.receive(
+            json!({"type":"conversation_snapshot","conversation_id":OP,"seq":"0",
+            "state":{"operation_id":null,"activity":null},"history_truncated":false}),
+        );
+        worker.receive(json!({"type":"conversation_ready","conversation_id":OP,"seq":"0"}));
+        worker.receive(
+            json!({"type":"activity_state","conversation_id":OP,"activity_revision":"1",
+            "state_revision":"1","selection":{"activity":"flight_training"},"cores":[]}),
+        );
+        worker.mode = Some(ConversationMode::General);
+        assert_start_timeout(&mut worker, 42);
+
+        worker.endpoint = Endpoint::Tcp("127.0.0.1:1".parse().unwrap());
+        worker.mode = Some(ConversationMode::Training);
+        assert_start_timeout(&mut worker, 12);
+    }
+
+    #[test]
+    fn shared_start_allows_training_when_activity_selection_is_stale() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for negotiated in [false, true] {
+            let mut worker = v3_test_worker();
+            worker.shared_stream = true;
+            worker.activities = ActivityClient::from_hello(
+                true,
+                &json!({"optional_features": if negotiated { vec![activity::FEATURE] } else { vec![] }}),
+            );
+            worker.mode = Some(ConversationMode::General);
+            let issued = Instant::now();
+            let id = worker.issue("start", json!({}), None).unwrap();
+            let deadline = worker.pending.get(&id).unwrap().deadline;
+            assert!(
+                deadline >= issued + Duration::from_secs(42),
+                "negotiated={negotiated}"
+            );
+        }
+    }
+
+    #[test]
+    fn v3_cancelled_pending_start_settles_retired_deadline() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = v3_test_worker();
+        worker.operation = None;
+        let start = worker.issue("start", json!({}), None).unwrap();
+        worker.pending.get_mut(&start).unwrap().sent = true;
+        worker.command(Command::End(None));
+        assert!(worker.retired_requests.contains_key(&start));
+        let end = worker
+            .pending
+            .iter()
+            .find_map(|(id, pending)| (pending.kind == "end").then_some(*id))
+            .unwrap();
+        assert!(worker.v3.recover_end.is_none());
+        worker.reply(
+            json!({"type":"reply","request_id":start,"result":"not_ready",
+            "operation_id":null,"reason":"operation_ended"}),
+        );
+        worker.reply(json!({"type":"reply","request_id":end,"result":"ok",
+            "operation_id":null,"reason":"operation_ended"}));
+        assert!(!worker.retired_requests.contains_key(&start));
+        assert!(!worker.end_in_flight);
+        worker.check_deadlines();
+        assert!(worker.hello);
     }
 
     #[test]

@@ -18,19 +18,30 @@ import (
 )
 
 // The observer runs on the backend worker. entered and returned delimit the
-// real, synchronous C/Swift call independently of the Go request's lifetime.
+// worker call independently of the Go request's lifetime.
 type observedSwiftSession struct {
 	swiftSpeechSession
 	entered, returned chan struct{}
+	hold              <-chan struct{}
 	calls             atomic.Int32
+	nativeDuration    atomic.Int64
 }
 
 func (s *observedSwiftSession) synthesize(text string, slow bool, maxBytes int) ([]byte, error) {
-	if s.calls.Add(1) == 1 {
+	first := s.calls.Add(1) == 1
+	if first {
 		close(s.entered)
 		defer close(s.returned)
 	}
-	return s.swiftSpeechSession.synthesize(text, slow, maxBytes)
+	started := time.Now()
+	pcm, err := s.swiftSpeechSession.synthesize(text, slow, maxBytes)
+	if first {
+		s.nativeDuration.Store(int64(time.Since(started)))
+	}
+	if s.hold != nil {
+		<-s.hold
+	}
+	return pcm, err
 }
 
 func requireSwiftQualification(t *testing.T) {
@@ -211,10 +222,29 @@ func TestSwiftTrainingLongDialogue(t *testing.T) {
 
 func TestSwiftTrainingEndStart(t *testing.T) {
 	openObserved, probe := qualifyingSwiftOpener(t)
+	// Hold the retiring worker until the successor reaches the production
+	// retirement wait, retaining the native model and discarding old audio.
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseWorker := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseWorker()
+	probe.hold = release
 	cues := make(chan roleCue)
+	pendingWait := make(chan struct{})
+	var waitCount atomic.Int32
 	first := true
 	f := newRealtimeTransportFixture(t, nil, nil, func(cfg *serviceConfig) {
 		cfg.roleCues = cues
+		waitRole := trainingRoleDrainWait()
+		if waitRole == nil {
+			t.Fatal("production Training service did not enable Swift retirement waiting")
+		}
+		cfg.waitRole = func(ctx context.Context) (func(), error) {
+			if waitCount.Add(1) == 2 {
+				close(pendingWait)
+			}
+			return waitRole(ctx)
+		}
 		cfg.openRole = func(ctx context.Context) (trainingRoleVoice, error) {
 			if first {
 				first = false
@@ -240,6 +270,18 @@ func TestSwiftTrainingEndStart(t *testing.T) {
 	p.send(object{"type": "start", "request_id": 5})
 	p.reply(4)
 	p.status(nil, false, false)
+	select {
+	case <-pendingWait:
+	case <-f.ctx.Done():
+		t.Fatal("successor did not reach the Swift retirement wait")
+	}
+	select {
+	case <-probe.returned:
+		t.Fatal("retired Swift worker returned before the wait was released")
+	default:
+	}
+	controlledHold := time.Since(endAt)
+	releaseWorker()
 	fresh := p.reply(5)["operation_id"]
 	if fresh == nil || fresh == op {
 		t.Fatal("Start did not allocate a fresh operation")
@@ -247,7 +289,7 @@ func TestSwiftTrainingEndStart(t *testing.T) {
 	p.status(fresh, false, false)
 	secondWire := <-f.peers
 	defer secondWire.CloseNow()
-	t.Logf("pipelined End and Start established a fresh operation in %v", time.Since(endAt))
+	t.Logf("native inference %v; controlled hold after End %v; fresh operation after End %v", time.Duration(probe.nativeDuration.Load()), controlledHold, time.Since(endAt))
 	var counts [2]int
 	for i, slow := range []bool{false, true} {
 		start := time.Now()

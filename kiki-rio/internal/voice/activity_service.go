@@ -21,6 +21,7 @@ type activityEnrollmentRevoked struct{ enrollment <-chan struct{} }
 type hostedTraining struct {
 	setup    func(context.Context, object) (streamingProvider, error)
 	openRole func(context.Context) (trainingRoleVoice, error)
+	waitRole func(context.Context) (func(), error)
 }
 
 func (s *voiceService) operationMode() string {

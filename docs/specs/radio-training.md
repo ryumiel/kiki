@@ -271,6 +271,11 @@ as well as Instructor speech. Recheck turn authority after every asynchronous
 result. Late audio, text, or interpretations
   cannot restore it. Recovery waits for explicit Start and a new PTT brief
   request, with no saved attempts or completion.
+- On Apple Silicon, accept one Start while the previous local synthesis is
+  draining. Report busy for additional Starts. End or attachment loss cancels
+  the waiting Start. Bound the drain wait separately so the successor retains
+  its full setup budget. If the wait expires, return to idle and report the
+  voice failure to the client. See the [macOS recovery instructions](../../kiki-rio/README.md#fallon-training).
 
 Keep attempt findings and progress only for the active drill. Do not add stored
 recordings, learner profiles, or persistent training history.

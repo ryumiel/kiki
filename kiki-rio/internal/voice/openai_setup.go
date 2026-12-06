@@ -87,7 +87,7 @@ func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, route *D
 func (s personalSetup) serviceConfig(route *DCSRoute, lifecycle *Lifecycle) serviceConfig {
 	config := personalRealtimeServiceConfig(s.connect, route)
 	config.lifecycle = lifecycle
-	config.hostedTraining = &hostedTraining{setup: s.connectTrainingProvider, openRole: openTrainingRoleVoice}
+	config.hostedTraining = &hostedTraining{setup: s.connectTrainingProvider, openRole: openTrainingRoleVoice, waitRole: trainingRoleDrainWait()}
 	return config
 }
 

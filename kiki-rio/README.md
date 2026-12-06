@@ -215,6 +215,17 @@ separate public voice; tower speech comes from the local role provider. Missing
 required provider setup or role speech fails visibly. Private assessment is
 optional and its failure does not block the tower. End, required service loss,
 or client detach ends the drill; reconnect to idle and select Start again.
+
+On Apple Silicon, update both Desktop and Rio to use the longer Training
+restart wait. Select Start once after End. Rio waits up to 30 seconds
+for the previous synthesis to finish and discards its audio. Once the voice
+is free, Rio has nine seconds to load the model and connect the providers.
+End or disconnect cancels the waiting Start. If the wait expires, Rio reports
+`training_voice_unavailable`. Retry once the previous synthesis finishes.
+If it stays stuck, press Ctrl+C in the foreground Rio terminal. If Rio still
+waits for synthesis to finish, use Activity Monitor to force quit that
+`kiki-rio` process. Relaunch the Training listener, reconnect and select Start.
+
 The [v3 protocol](../docs/ipc/rio-voice-v3.md#training) describes playback and
 interruption. Synthetic tests establish transport behavior, not live semantic,
 device, or physical qualification.
