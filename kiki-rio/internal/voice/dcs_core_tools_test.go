@@ -126,7 +126,8 @@ func TestCoreRadioCoverageAtDelivery(t *testing.T) {
 		turn.coreTools.Store(&ownedCoreCatalog{})
 		page := object{"kind": "radio", "records": []any{"retained"}, "coverage": []any{}}
 		result := object{"status": "ok", "data": page, "next_cursor": "c1"}
-		got := turn.qualifyResult(context.Background(), dcsToolCall{Name: "query_radio_history"}, result, &dcsObservation{ctx: captured})
+		call := dcsToolCall{Name: "query_radio_history", coreDescriptor: object{"readOnly": true}}
+		got := turn.qualifyResult(context.Background(), call, result, &dcsObservation{ctx: captured})
 		want := "ok"
 		if lost {
 			want = "partial"

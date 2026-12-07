@@ -190,7 +190,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		create.rioResult = true
 		create.sequence = 2
 	}
-	coreResult := create.followup && a.dcs != nil && (a.dcs.attachment != nil ||
+	coreResult := create.followup && a.dcs != nil && (a.dcs.route != nil ||
 		(a.tool.publicationTool != nil && a.tool.publicationTool.device == nil))
 	coreReadResult := coreResult && a.tool.readOnly()
 	if coreResult {
@@ -1269,7 +1269,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				break
 			}
 			if dcsTerminal && (create.dcsFirst || create.readFollowup) && terminalStatus != "cancelled" {
-				call, err := publishedResponseCall(raw, &fact, create.dcs.catalog)
+				call, err := publishedResponseCall(raw, &fact, create.dcs.catalog, create.dcs)
 				if err != nil {
 					fact.kind = factInvalid
 					break
@@ -1432,9 +1432,9 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 
 // A completed tool can stand alone or accompany one assistant audio item for a read.
 func dcsResponseCall(raw []byte, fact *providerFact) (*dcsToolCall, error) {
-	return publishedResponseCall(raw, fact, nil)
+	return publishedResponseCall(raw, fact, nil, nil)
 }
-func publishedResponseCall(raw []byte, fact *providerFact, catalog *publicationTurn) (*dcsToolCall, error) {
+func publishedResponseCall(raw []byte, fact *providerFact, catalog *publicationTurn, turn *dcsTurn) (*dcsToolCall, error) {
 	var event struct {
 		Response struct {
 			Status string `json:"status"`
@@ -1457,6 +1457,9 @@ func publishedResponseCall(raw []byte, fact *providerFact, catalog *publicationT
 			return nil, errRealtime
 		}
 		if !catalog.bind(&item.dcsToolCall) {
+			return nil, errRealtime
+		}
+		if turn != nil && catalog == nil && !turn.bindCoreDescriptor(&item.dcsToolCall) {
 			return nil, errRealtime
 		}
 		switch len(event.Response.Output) {

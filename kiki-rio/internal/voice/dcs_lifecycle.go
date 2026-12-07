@@ -165,7 +165,7 @@ func (t *dcsTurn) verifyBinding() (*coreContext, error) {
 	if !current.usable() || !baseline.Binding.matches(current.Binding) {
 		return &current, errDCSContextChanged
 	}
-	if t.attachment != nil && t.coreTools.Load() == nil {
+	if t.coreTools.Load() == nil {
 		if err := t.loadCoreCatalog(ctx, current); err != nil {
 			return nil, nil
 		}
@@ -284,8 +284,8 @@ func (s *voiceService) fenceDCSBinding(op *voiceOperation, rejected coreBinding)
 type dcsHealthUpdate struct{ operation *voiceOperation }
 
 func (s *voiceService) dcsHealth() string {
-	if s.current == nil || !s.current.dcsActions || s.operation == nil ||
-		!s.operation.dcsActions || s.operation.dcsCurrent == nil || !s.operation.dcsCurrent.usable() {
+	if s.current == nil || s.operation == nil || s.config.dcs == nil ||
+		s.operation.dcsCurrent == nil || !s.operation.dcsCurrent.usable() {
 		return "unavailable"
 	}
 	return s.config.dcs.coreStatus()

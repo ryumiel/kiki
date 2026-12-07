@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -74,7 +75,7 @@ func (t *dcsTurn) coreCatalogTools(readOnly bool) []object {
 	}
 	for _, entry := range catalog.Tools {
 		isRead := entry["readOnly"] == true
-		if (readOnly || !t.actions) && !isRead {
+		if (readOnly || !t.actions || t.attachment == nil) && !isRead {
 			continue
 		}
 		tool, _ := entry["tool"].(map[string]any)
@@ -95,7 +96,7 @@ func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall
 	if definition == nil || definition["readOnly"] != call.readOnly() {
 		return dcsOutcome("rejected", "unsupported_tool")
 	}
-	if !call.readOnly() && !t.actions {
+	if !call.readOnly() && (!t.actions || t.attachment == nil) {
 		return dcsOutcome("rejected", "client_action_unavailable")
 	}
 	var trace string
@@ -131,20 +132,27 @@ func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall
 	}
 	var result object
 	err := t.route.readJSON(ctx, "/v1/tools/call", request, 128<<10, &result)
+	rejected := func(reason string) object {
+		result := dcsOutcome("rejected", reason)
+		if trace != "" {
+			result["trace_id"] = trace
+		}
+		return result
+	}
 	if errors.Is(err, coreHTTPStatus(http.StatusConflict)) {
 		var response coreHTTPError
 		if errors.As(err, &response) && response.code == "TOOL_REJECTED" {
-			return dcsOutcome("rejected", "tool_rejected")
+			return rejected("tool_rejected")
 		}
-		return dcsOutcome("rejected", "context_changed")
+		return rejected("context_changed")
 	}
 	if errors.Is(err, coreHTTPStatus(http.StatusBadRequest)) {
-		return dcsOutcome("rejected", "invalid_arguments")
+		return rejected("invalid_arguments")
 	}
 	if errors.Is(err, coreHTTPStatus(http.StatusUnauthorized)) ||
 		errors.Is(err, coreHTTPStatus(http.StatusForbidden)) ||
 		errors.Is(err, coreHTTPStatus(http.StatusNotFound)) {
-		return dcsOutcome("rejected", "core_authority_unavailable")
+		return rejected("core_authority_unavailable")
 	}
 	if err != nil {
 		if !call.readOnly() {
@@ -162,6 +170,13 @@ func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall
 		}
 	}
 	if call.readOnly() {
+		if slices.Contains([]string{"query_cockpit", "query_navigation", "query_radio_history", "query_mission"}, call.Name) {
+			raw, err := json.Marshal(result["binding"])
+			var observed coreBinding
+			if err != nil || json.Unmarshal(raw, &observed) != nil || !baseline.Binding.matches(observed) || result["error"] == "binding_changed" {
+				return dcsOutcome("unavailable", "context_changed")
+			}
+		}
 		observation := dcsObservation{ctx: baseline}
 		if slices.Contains([]string{"query_f14_display_status", "list_f14_navigation_points", "query_f14_navigation_status"}, call.Name) {
 			// These result blocks can combine BIOS, Export and mission data.

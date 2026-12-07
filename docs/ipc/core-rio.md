@@ -38,8 +38,10 @@ Transport envelopes and trace IDs can differ.
 
 The local CLI and supervised Rio discover the catalog over HTTP. Shared Rio
 receives the same definitions in a bound Core publication. A read-only turn
-offers only reads. The independent, unattached voice route retains its legacy
-tools.
+offers only reads. A direct Rio connection started with `--connect-core`
+uses the same HTTP catalog and binding as the CLI. Rio offers and admits
+only entries marked `readOnly: true` on that voice connection. If Core
+cannot supply a current catalog, the turn has no DCS tools.
 
 | Tool IDs | Core availability | Behavior |
 | --- | --- | --- |

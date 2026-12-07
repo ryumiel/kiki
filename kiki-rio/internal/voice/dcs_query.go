@@ -1,11 +1,8 @@
 package voice
 
 import (
-	"context"
 	_ "embed"
 	"encoding/json"
-	"errors"
-	"net/http"
 	"slices"
 	"strings"
 )
@@ -20,20 +17,8 @@ var ownedDCSReadTools = func() []object {
 	if err := json.Unmarshal(dcsQueryToolJSON, &tools); err != nil {
 		panic(err)
 	}
-	return slices.Concat(dcsReadTools[:1], tools)
+	return slices.Concat([]object{corePublicationFlightTool}, tools)
 }()
-
-type dcsQueryResult struct {
-	Version     int         `json:"version"`
-	CallID      string      `json:"call_id"`
-	Binding     coreBinding `json:"binding"`
-	Observation string      `json:"observation_id"`
-	Status      string      `json:"status"`
-	Data        object      `json:"data"`
-	Limitations []string    `json:"limitations"`
-	Omitted     int         `json:"omitted_count"`
-	NextCursor  *string     `json:"next_cursor"`
-}
 
 func ownedDCSQuery(name string, args object, state coreContext) object {
 	var query object
@@ -73,31 +58,6 @@ func ownedDCSQuery(name string, args object, state coreContext) object {
 		query[name] = value
 	}
 	return query
-}
-
-func (t *dcsTurn) queryOwnedContext(ctx context.Context, call dcsToolCall, args object, state coreContext, pending **dcsObservation) object {
-	query := ownedDCSQuery(call.Name, args, state)
-	if query == nil {
-		return dcsOutcome("rejected", "invalid_arguments")
-	}
-	var result dcsQueryResult
-	err := t.route.readJSON(ctx, "/v1/context/query", object{"version": 1, "call_id": call.CallID, "binding": state.Binding, "query": query}, 32768, &result)
-	if errors.Is(err, coreHTTPStatus(http.StatusBadRequest)) {
-		return dcsOutcome("rejected", "invalid_arguments")
-	}
-	if errors.Is(err, coreHTTPStatus(http.StatusConflict)) || (err == nil && !state.Binding.matches(result.Binding)) {
-		return dcsOutcome("unavailable", "context_changed")
-	}
-	if err != nil || result.Version != 1 || result.CallID != call.CallID || result.Observation == "" || !slices.Contains([]string{"ok", "partial", "no_match"}, result.Status) || result.Data["kind"] != query["kind"] {
-		return dcsOutcome("unavailable", "core_query_unavailable")
-	}
-	observation, ok := qualifiedDCSQuery(state, query, result.Data, result.Status)
-	if !ok {
-		return dcsOutcome("unavailable", "core_query_unavailable")
-	}
-	*pending = &observation
-	return object{"outcome": "observed", "observation_id": result.Observation, "status": result.Status, "data": result.Data,
-		"limitations": result.Limitations, "omitted_count": result.Omitted, "next_cursor": result.NextCursor}
 }
 
 func qualifiedDCSQuery(state coreContext, query, result object, status string) (dcsObservation, bool) {
@@ -168,39 +128,4 @@ func qualifyRadioCoverage(result, page object, context coreContext) {
 		page["coverage"] = append(coverage, "source_unavailable")
 	}
 	result["status"] = "partial"
-}
-
-func qualifyOwnedRadio(result object, context coreContext) object {
-	page, ok := result["data"].(object)
-	if !ok {
-		return dcsOutcome("unavailable", "core_query_unavailable")
-	}
-	limits, _ := result["limitations"].([]string)
-	result["limitations"] = slices.Concat(limits[:min(len(limits), 4)], []string{
-		"Captured text is historical. It does not establish current clearance, aircraft state, heard audio, or acknowledgement.",
-		"Source association may be uncertain. Earlier-seat or unknown audiences do not establish current-pilot clearance.",
-		"No match can also reflect incomplete capture.",
-	})
-	qualifyRadioCoverage(result, page, context)
-	records, _ := page["records"].([]any)
-	trimmed := false
-	for len(records) != 0 {
-		encoded, _ := json.Marshal(result)
-		if len(encoded) <= 8192 {
-			break
-		}
-		if !trimmed {
-			limits := result["limitations"].([]string)
-			if len(limits) < 8 {
-				result["limitations"] = append(limits, "Whole records omitted. Narrow filters to retrieve them; later cursor pages may skip them.")
-			}
-			trimmed = true
-		}
-		records = records[:len(records)-1]
-		page["records"] = records
-		omitted, _ := result["omitted_count"].(int)
-		result["omitted_count"] = omitted + 1
-		result["status"] = "partial"
-	}
-	return result
 }

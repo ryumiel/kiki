@@ -82,7 +82,7 @@ func TestIsolatedForegroundRejectsMisconfigurationAndOccupiedAddress(t *testing.
 		{"managed child", []string{"_serve", "--isolated"}, "isolated mode requires"},
 		{"provider", []string{"--isolated", "-provider", "openai"}, "isolated mode requires"},
 		{"pairing", []string{"--isolated", "-pairing-profile", "test"}, "isolated mode requires"},
-		{"DCS", []string{"--isolated", "-dcs"}, "isolated mode requires"},
+		{"DCS", []string{"--isolated", "--connect-core"}, "isolated mode requires"},
 		{"positional", []string{"--isolated", "stray"}, "isolated mode requires"},
 		{"nonlocal", []string{"--isolated", "-listen", "0.0.0.0:0"}, "loopback IP"},
 	} {

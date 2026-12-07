@@ -647,7 +647,9 @@ mission or generation change ends the operation and resets provider history.
 A seat change retires obsolete work and preserves discussion for the mission.
 
 The standalone TCP client can provide channel and recipient hints for
-read-only turns. Execution requires independently verified client authority.
+read-only turns. When Rio starts with `--connect-core`, it discovers the
+current Core catalog over HTTP and sends reads with the binding from discovery.
+State-changing calls require independently verified client authority.
 Rio withholds those hints from action-capable provider turns. A recipient
 the pilot explicitly names becomes the requested recipient. For a request
 relative to the current radio, Core uses its own active-radio and recipient
@@ -670,9 +672,9 @@ event stream and removes read and action authority. The supervisor requires
 Core IPC authentication to initialize before starting the DCS child. The
 child receives only the attachment proof.
 
-The supervised DCS route supports the existing Core cockpit, navigation,
-captured radio history, and paged mission reference queries. It uses the
-binding captured for the turn. Query data is an observation and supplies no
+Both manual and supervised DCS connections use the current Core catalog for
+cockpit, navigation, captured radio history, and paged mission reference
+queries. Each call uses the binding captured for the turn. Query data is an observation and supplies no
 action authority. A supervised Integration turn can use up to three reads
 in successive responses. Each response still accepts one proposal and only
 the initial response can propose an action.

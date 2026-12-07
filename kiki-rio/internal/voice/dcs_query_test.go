@@ -11,10 +11,16 @@ import (
 )
 
 func TestOwnedDCSContinuationAdmitsReadsOnly(t *testing.T) {
-	turn := &dcsTurn{attachment: &integrationDCSConn{}}
+	turn := &dcsTurn{attachment: &integrationDCSConn{}, route: &DCSRoute{}}
 	turn.baseline.Store(&coreContext{})
+	turn.coreTools.Store(&ownedCoreCatalog{Tools: []object{
+		{"id": "query_navigation", "readOnly": true, "tool": dcsTool("query_navigation", "Read navigation", object{})},
+		{"id": "execute_comm", "readOnly": false, "tool": dcsTool("execute_comm", "Send command", object{})},
+	}})
 	for _, tool := range turn.availableTools(true, true) {
-		if name, _ := tool["name"].(string); !(dcsToolCall{Name: name}).readOnly() {
+		name, _ := tool["name"].(string)
+		call := dcsToolCall{Name: name}
+		if !turn.bindCoreDescriptor(&call) || !call.readOnly() {
 			t.Fatalf("continuation offered action %s", name)
 		}
 	}
@@ -46,20 +52,16 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/v1/state", "/v1/context/snapshot":
+		case "/v1/context/snapshot":
 			current := snapshot
 			current.Sources = nil
 			_ = json.Unmarshal([]byte(`[{"source_id":"vaicom_state","connected":true,"stale":false}]`), &current.Sources)
 			if !biosWithdrawn.Load() {
 				current.Sources = snapshot.Sources
 			}
-			if r.URL.Path == "/v1/state" {
-				_ = json.NewEncoder(w).Encode(coreFlightState{Context: current})
-			} else {
-				_ = json.NewEncoder(w).Encode(current)
-			}
+			_ = json.NewEncoder(w).Encode(current)
 			return
-		case "/v1/context/query":
+		case "/v1/tools/call":
 		default:
 			http.NotFound(w, r)
 			return
@@ -69,14 +71,19 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 			http.Error(w, "invalid fixture request", http.StatusBadRequest)
 			return
 		}
+		args, _ := request["arguments"].(map[string]any)
+		if _, invalid := args["binding"]; invalid {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(object{"error": object{"code": "TOOL_REJECTED"}})
+			return
+		}
 		requests <- request
-		query := request["query"].(map[string]any)
-		data := object{"kind": query["kind"], "mission_id": "fixture-mission", "reference_revision": 9}
-		if query["kind"] == "cockpit" {
+		kind := map[string]string{"query_cockpit": "cockpit", "query_navigation": "navigation", "query_radio_history": "radio", "query_mission": "mission"}[request["name"].(string)]
+		data := object{"kind": kind, "mission_id": "fixture-mission", "reference_revision": 9}
+		if kind == "cockpit" {
 			data["readings"] = []object{{"id": "fixture"}}
 		}
-		_ = json.NewEncoder(w).Encode(object{"version": 1, "call_id": request["call_id"], "binding": snapshot.Binding,
-			"observation_id": "sample", "status": "partial", "data": data, "next_cursor": "fixture-next"})
+		_ = json.NewEncoder(w).Encode(object{"binding": snapshot.Binding, "observation_id": "sample", "status": "partial", "data": data, "next_cursor": "fixture-next"})
 	}))
 	defer core.Close()
 	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
@@ -88,6 +95,11 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 	newTurn := func() *dcsTurn {
 		turn := &dcsTurn{route: route, ctx: ctx, attachment: &integrationDCSConn{}}
 		turn.baseline.Store(&snapshot)
+		catalog := &ownedCoreCatalog{Binding: object{"instance": "fixture", "mission": object{"mission": "fixture-mission", "generation": float64(3), "player_revision": float64(2)}}}
+		for _, name := range []string{"query_cockpit", "query_navigation", "query_radio_history", "query_mission"} {
+			catalog.Tools = append(catalog.Tools, object{"id": name, "readOnly": true, "tool": dcsTool(name, "Read Core data", object{})})
+		}
+		turn.coreTools.Store(catalog)
 		return turn
 	}
 	for _, tt := range []struct{ name, args, kind string }{
@@ -97,28 +109,25 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 		{"query_mission", `{"section":"briefing","cursor":"fixture-cursor"}`, "mission"},
 	} {
 		result := newTurn().handle(ctx, dcsToolCall{Name: tt.name, Arguments: tt.args, CallID: tt.kind})
-		cursor, _ := result["next_cursor"].(*string)
-		if result["outcome"] != "observed" || cursor == nil || *cursor != "fixture-next" {
+		cursor, _ := result["next_cursor"].(string)
+		if result["status"] != "partial" || cursor != "fixture-next" {
 			t.Fatalf("query %s lost result or cursor: %v", tt.name, result)
 		}
 		request := <-requests
-		query := request["query"].(map[string]any)
-		if query["kind"] != tt.kind || request["binding"].(map[string]any)["core_instance_id"] != "fixture" {
+		binding := request["binding"].(map[string]any)
+		if request["name"] != tt.name || binding["instance"] != "fixture" {
 			t.Fatalf("query %s lost captured binding: %v", tt.name, request)
-		}
-		if tt.kind == "cockpit" && (query["aircraft_id"] != "fixture-aircraft" || query["profile_revision"] != "revision-1") {
-			t.Fatalf("cockpit query lost captured profile: %v", query)
 		}
 	}
 	turn := newTurn()
 	first := dcsToolCall{Name: "query_navigation", Arguments: `{"select":"references","reference_ids":[]}`, CallID: "call-1"}
-	if result := turn.handle(ctx, first); result["outcome"] != "observed" {
+	if result := turn.handle(ctx, first); result["status"] != "partial" {
 		t.Fatalf("first read failed: %v", result)
 	}
 	<-requests
 	duplicate := first
 	duplicate.Arguments = `{ "reference_ids": [], "select": "references" }`
-	if result := turn.handle(ctx, duplicate); result["outcome"] != "observed" || len(requests) != 0 {
+	if result := turn.handle(ctx, duplicate); result["status"] != "partial" || len(requests) != 0 {
 		t.Fatalf("repeated call triggered a new observation: %v", result)
 	}
 	duplicate.Arguments = `{"select":"ownship","reference_ids":[]}`
@@ -131,15 +140,15 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 		t.Fatalf("changed tool reused an observation: %v", result)
 	}
 	detail := dcsToolCall{Name: "query_navigation", Arguments: `{"select":"relative_geometry","reference_ids":["route:fixture"]}`, CallID: "call-2"}
-	if result := turn.handle(ctx, detail); result["outcome"] != "observed" {
+	if result := turn.handle(ctx, detail); result["status"] != "partial" {
 		t.Fatalf("second read failed: %v", result)
 	}
-	if query := (<-requests)["query"].(map[string]any); query["select"] != "relative_geometry" {
+	if query := (<-requests)["arguments"].(map[string]any); query["select"] != "relative_geometry" {
 		t.Fatalf("second read lost selected reference: %v", query)
 	}
 	rejected := turn.handle(ctx, dcsToolCall{Name: "query_radio_history", Arguments: `{"binding":{"core_instance_id":"model-supplied"}}`, CallID: "invalid"})
-	if rejected["reason"] != "invalid_arguments" || len(requests) != 0 {
-		t.Fatalf("model-supplied binding was forwarded: %v", rejected)
+	if rejected["reason"] != "tool_rejected" || len(requests) != 0 {
+		t.Fatalf("Core accepted a model-supplied binding: %v", rejected)
 	}
 	if result := turn.handle(ctx, dcsToolCall{Name: "query_radio_history", Arguments: `{"cursor":"fixture-cursor"}`, CallID: "call-4"}); result["reason"] != "read_budget_exceeded" || len(requests) != 0 {
 		t.Fatalf("fourth read was not fenced: %v", result)
@@ -148,7 +157,7 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 	cockpit := dcsToolCall{Name: "query_cockpit", Arguments: `{"select":{"systems":["fixture"]}}`, CallID: "cockpit"}
 	mission := dcsToolCall{Name: "query_mission", Arguments: `{"section":"briefing","cursor":null}`, CallID: "mission"}
 	for _, call := range []dcsToolCall{cockpit, mission} {
-		if result := turn.currentResult(call, turn.handle(ctx, call)); result["outcome"] != "observed" {
+		if result := turn.currentResult(call, turn.handle(ctx, call)); result["status"] != "partial" {
 			t.Fatalf("could not qualify %s: %v", call.Name, result)
 		}
 		<-requests
