@@ -126,6 +126,15 @@ func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall
 	}
 	if call.readOnly() {
 		observation := dcsObservation{ctx: baseline}
+		if slices.Contains([]string{"query_f14_display_status", "list_f14_navigation_points", "query_f14_navigation_status"}, call.Name) {
+			// These result blocks can combine BIOS, Export and mission data.
+			// Preserve every source available to the captured observation.
+			for _, source := range []string{"dcs_bios", "dcs_lua", "vaicom_state"} {
+				if baseline.fresh(source) {
+					observation.sources = append(observation.sources, source)
+				}
+			}
+		}
 		if call.Name == "query_flight_state" {
 			readings, _ := result["readings"].(map[string]any)
 			summary, _ := result["summary"].(map[string]any)
