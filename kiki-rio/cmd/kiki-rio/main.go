@@ -32,14 +32,14 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	// The supervisor appends this private transport selector after the normal
-	// provider options. Public CLI discovery continues to describe plain DCS.
+	// provider options. Direct Core discovery uses the public --connect-core option.
 	integration := len(args) != 0 && args[len(args)-1] == "--integration-supervised-dcs"
 	if integration {
 		args = args[:len(args)-1]
 	}
 	flags := flag.NewFlagSet("kiki-rio", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	dcs := flags.Bool("dcs", false, "enable the explicitly configured DCS route (openai or grok)")
+	connectCore := flags.Bool("connect-core", false, "offer read-only tools from the configured local Core (openai or grok)")
 	frontend := flags.Bool("frontend-supervised", false, "run General Rio owned by the local Frontend")
 	isolated := flags.Bool("isolated", false, "run a separate deterministic foreground Rio")
 	address := flags.String("listen", "127.0.0.1:0", "loopback TCP address")
@@ -49,6 +49,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	usesCore := integration || *connectCore
 	var listenExplicit, profileExplicit bool
 	flags.Visit(func(f *flag.Flag) {
 		switch f.Name {
@@ -67,7 +68,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if *mode != "general" && *mode != "training" {
 		return errors.New("supported modes: general, training")
 	}
-	if *mode == "training" && (*provider != "openai" || *dcs) {
+	if *mode == "training" && (*provider != "openai" || usesCore) {
 		return errors.New("training mode requires openai provider without DCS")
 	}
 	var serve providerServer
@@ -88,32 +89,32 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if !net.ParseIP(host).IsLoopback() {
 		return errors.New("listen address must use a loopback IP")
 	}
-	if *frontend && (command != "" || *isolated || *dcs || *mode != "general" ||
+	if *frontend && (command != "" || *isolated || usesCore || *mode != "general" ||
 		*pairingProfile != "" || serve == nil || *address != "127.0.0.1:0") {
 		return errors.New("supervised Frontend Rio requires a General provider on a private ephemeral loopback listener")
 	}
-	if integration && (!*dcs || *frontend || command != "" || *isolated || *mode != "general" ||
+	if integration && (*connectCore || *frontend || command != "" || *isolated || *mode != "general" ||
 		*pairingProfile != "" || serve == nil || *address != "127.0.0.1:0") {
 		return errors.New("supervised Integration Rio requires DCS on a private ephemeral loopback listener")
 	}
 	if *isolated {
-		if command != "" || flags.NArg() != 0 || *provider != "deterministic" || *dcs || *pairingProfile != "" {
+		if command != "" || flags.NArg() != 0 || *provider != "deterministic" || usesCore || *pairingProfile != "" {
 			return errors.New("isolated mode requires the deterministic foreground command without DCS or pairing")
 		}
 		return serveIsolated(ctx, *address, stdout)
 	}
 	var route *voice.DCSRoute
-	if *dcs && *provider == "deterministic" {
+	if usesCore && *provider == "deterministic" {
 		return errors.New("DCS mode requires -provider openai or -provider grok")
 	}
 	managed := command != "" || *provider == "deterministic" || *pairingProfile != ""
-	if managed && (*dcs || *mode != "general") {
+	if managed && (usesCore || *mode != "general") {
 		return errors.New("managed Rio requires General mode without DCS")
 	}
 	if managed && *provider == "grok" && *pairingProfile == "" {
 		return errors.New("managed Grok General requires a pairing profile")
 	}
-	if *dcs {
+	if usesCore {
 		if integration {
 			route, err = voice.NewSupervisedDCSRoute(lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"))
 		} else {

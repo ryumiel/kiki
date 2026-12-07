@@ -145,37 +145,11 @@ func (c coreContext) fresh(source string) bool {
 	return false
 }
 
-type coreRadio struct {
-	Name      string   `json:"name"`
-	Frequency *float64 `json:"frequency_mhz"`
-}
-
-type coreFlightState struct {
-	Context coreContext `json:"context"`
-	Comms   *struct {
-		Radios []coreRadio `json:"radios"`
-	} `json:"comms"`
-	Lua struct {
-		Altitude *float64 `json:"altitude_ft"`
-		Speed    *float64 `json:"ias_kts"`
-		Heading  *float64 `json:"magnetic_heading_deg"`
-	} `json:"lua"`
-}
-
 func (d *DCSRoute) readContext(ctx context.Context) (coreContext, error) {
 	var result coreContext
 	err := d.readJSON(ctx, "/v1/context/snapshot", nil, 16384, &result)
 	return result, err
 }
-func (d *DCSRoute) readState(ctx context.Context) (coreFlightState, error) {
-	var state coreFlightState
-	err := d.readJSON(ctx, "/v1/state", nil, 4<<20, &state)
-	if err == nil && state.Context.Binding.Instance == "" {
-		err = errors.New("invalid Core state")
-	}
-	return state, err
-}
-
 func (d *DCSRoute) readJSON(ctx context.Context, path string, request object, limit int64, result any) error {
 	method := http.MethodGet
 	var body io.Reader
@@ -231,39 +205,6 @@ type coreHTTPError struct {
 
 func (e coreHTTPError) Error() string        { return e.status.Error() }
 func (e coreHTTPError) Is(target error) bool { return target == e.status }
-
-func (d *DCSRoute) queryMission(ctx context.Context, state coreContext, callID string) object {
-	if !state.fresh("vaicom_state") {
-		return dcsOutcome("unavailable", "mission_reference_unavailable")
-	}
-	request := object{"version": 1, "call_id": callID, "binding": state.Binding, "query": object{
-		"kind": "mission", "section": "summary", "cursor": nil,
-	}}
-	var result struct {
-		Version     int         `json:"version"`
-		CallID      string      `json:"call_id"`
-		Binding     coreBinding `json:"binding"`
-		Observation string      `json:"observation_id"`
-		Status      string      `json:"status"`
-		Data        object      `json:"data"`
-	}
-	err := d.readJSON(ctx, "/v1/context/query", request, 8192, &result)
-	if errors.Is(err, coreHTTPStatus(http.StatusConflict)) {
-		return dcsOutcome("unavailable", "context_changed")
-	}
-	if err != nil || result.Version != 1 || result.CallID != callID || result.Observation == "" ||
-		result.Binding.Instance == "" || result.Binding.Mission == nil || *result.Binding.Mission == "" {
-		return dcsOutcome("unavailable", "mission_reference_unavailable")
-	}
-	if !state.Binding.matches(result.Binding) {
-		return dcsOutcome("unavailable", "context_changed")
-	}
-	if result.Status != "ok" || result.Data["kind"] != "mission" ||
-		result.Data["mission_id"] != *state.Binding.Mission || result.Data["reference_revision"] != float64(state.ReferenceRevision) {
-		return dcsOutcome("unavailable", "mission_reference_unavailable")
-	}
-	return object{"outcome": "observed", "observation_id": result.Observation, "mission": result.Data}
-}
 
 func (d *DCSRoute) coreStatus() string {
 	stamp := d.readyAt.Load()
@@ -365,95 +306,6 @@ func (d *DCSRoute) connectAuthorized(ctx context.Context, token string, client *
 
 func dcsOutcome(outcome, reason string) object {
 	return object{"outcome": outcome, "reason": reason}
-}
-
-func (d *DCSRoute) execute(ctx, settlement context.Context, baseline coreBinding, intent string, args object, dispatch *providerDispatch, attachment *integrationDCSConn) object {
-	if attachment != nil {
-		if attachment.ctx.Err() != nil {
-			return dcsOutcome("rejected", "request_not_sent")
-		}
-		var cancel context.CancelFunc
-		settlement, cancel = context.WithCancel(settlement)
-		defer cancel()
-		stop := context.AfterFunc(attachment.ctx, cancel)
-		defer stop()
-	}
-	select {
-	case d.controlGate <- struct{}{}:
-		defer func() { <-d.controlGate }()
-	case <-ctx.Done():
-		return dcsOutcome("rejected", "request_not_sent")
-	}
-	conn, err := d.connect(ctx, attachment)
-	if err != nil {
-		d.readyAt.Store(0)
-		return dcsOutcome("rejected", "core_unavailable")
-	}
-	defer conn.CloseNow()
-	current, err := d.readState(ctx)
-	if err != nil {
-		return dcsOutcome("unavailable", "core_context_unavailable")
-	}
-	if !current.Context.usable() || !baseline.matches(current.Context.Binding) {
-		return dcsOutcome("rejected", "context_changed")
-	}
-	d.readyAt.Store(time.Now().UnixNano())
-	trace, err := coreTrace()
-	if err != nil || ctx.Err() != nil {
-		return dcsOutcome("rejected", "request_not_sent")
-	}
-	request := object{"type": "tool_request", "payload": object{
-		"version": coreVersion, "intent": intent, "context_id": "rio-context-v1",
-		"expected_context": baseline, "trace_id": trace, "payload": args,
-	}}
-	// From the first tool write onward, transport loss leaves the result
-	// unknown. A new connection never retries this trace.
-	unknown := func() object {
-		d.readyAt.Store(0)
-		return object{"outcome": "unknown", "reason": "core_response_unconfirmed", "trace_id": trace, "intent": intent}
-	}
-	if ctx.Err() != nil || (attachment != nil && settlement.Err() != nil) || !dispatch.start() {
-		return dcsOutcome("rejected", "request_not_sent")
-	}
-	deadline, _ := ctx.Deadline()
-	correlated, stop := context.WithDeadline(settlement, deadline)
-	defer stop()
-	if writeJSONMessage(correlated, conn, request) != nil {
-		return unknown()
-	}
-	for {
-		response, err := coreRead(correlated, conn)
-		if err != nil || response["type"] == "shutdown" || (attachment != nil && attachment.ctx.Err() != nil) {
-			return unknown()
-		}
-		payload, ok := response["payload"].(map[string]any)
-		if response["type"] != "tool_response" || !ok || payload["trace_id"] != trace {
-			continue
-		}
-		executed, valid := payload["executed"].(bool)
-		if !valid || payload["version"] != coreVersion {
-			return unknown()
-		}
-		switch payload["outcome"] {
-		case "queued", "executed":
-			if !executed {
-				return unknown()
-			}
-		case "blocked":
-			if executed {
-				return unknown()
-			}
-		case nil:
-			// The existing wire contract permits an absent outcome.
-			payload["outcome"] = "blocked"
-			if executed {
-				payload["outcome"] = "executed"
-			}
-		default:
-			return unknown()
-		}
-		return object{"outcome": payload["outcome"], "reason": payload["blocked_reason"], "trace_id": trace, "intent": intent}
-	}
 }
 
 func coreTrace() (string, error) {

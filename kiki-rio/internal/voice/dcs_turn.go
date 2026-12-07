@@ -3,8 +3,6 @@ package voice
 import (
 	"context"
 	"encoding/json"
-	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,7 +52,7 @@ func (c dcsToolCall) readOnly() bool {
 	if c.coreDescriptor != nil {
 		return c.coreDescriptor["readOnly"] == true
 	}
-	return slices.Contains([]string{"query_flight_state", "query_mission", "query_cockpit", "query_navigation", "query_radio_history", "query_mission_time", "query_f14_display_status", "list_f14_navigation_points", "query_f14_navigation_status"}, c.Name)
+	return false
 }
 
 var dcsComms = []string{
@@ -86,10 +84,7 @@ func dcsTool(name, description string, properties object, required ...string) ob
 	}}
 }
 
-var dcsReadTools = []object{
-	dcsTool("query_flight_state", "Read current qualified Core flight instruments and tuned radios.", object{}),
-	dcsTool("query_mission", "Read the current authoritative mission summary, including source availability.", object{}),
-}
+var corePublicationFlightTool = dcsTool("query_flight_state", "Read current qualified Core flight instruments and tuned radios.", object{})
 
 var dcsActions = []object{
 	dcsTool("execute_comm", "Request one explicitly ordered radio action. Include the recipient only if the pilot named it. Omit it for an explicit request to use the current radio; Core validates that route. Ask for clarification when ambiguous.", object{
@@ -144,21 +139,14 @@ func (t *dcsTurn) instructions() string {
 }
 
 func (t *dcsTurn) tools() []object {
-	reads := dcsReadTools
-	if t.attachment != nil {
-		return t.coreCatalogTools(false)
-	}
-	if t.actions {
-		return slices.Concat(reads, dcsActions)
-	}
-	return reads
+	return t.coreCatalogTools(false)
 }
 
 func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
 	if !t.bindCoreDescriptor(&call) {
 		return dcsOutcome("rejected", "unsupported_tool")
 	}
-	if t.attachment == nil || !call.readOnly() {
+	if !call.readOnly() {
 		ctx, cancel := context.WithTimeout(t.ctx, providerIOTimeout)
 		defer cancel()
 		return t.handleUncached(ctx, settlement, call, nil)
@@ -201,7 +189,8 @@ func normalizedDCSArguments(raw string) string {
 }
 
 func (t *dcsTurn) hasOwnedRead(call dcsToolCall) bool {
-	if t.attachment == nil || !call.readOnly() {
+	t.bindCoreDescriptor(&call)
+	if !call.readOnly() {
 		return false
 	}
 	t.reads.Lock()
@@ -225,46 +214,15 @@ func (t *dcsTurn) handleUncached(ctx, settlement context.Context, call dcsToolCa
 	if baseline == nil || !baseline.usable() {
 		return dcsOutcome("unavailable", "core_context_unavailable")
 	}
-	if t.attachment != nil && t.coreTools.Load() != nil {
-		return t.callCoreTool(ctx, settlement, call, args, *baseline, observation)
-	}
-	if t.attachment != nil && t.route.supervised {
+	if t.coreTools.Load() == nil {
 		return dcsOutcome("unavailable", "core_catalog_unavailable")
 	}
-	if t.attachment != nil && call.readOnly() && call.Name != "query_flight_state" {
-		return t.queryOwnedContext(ctx, call, args, *baseline, observation)
-	}
-	switch call.Name {
-	case "query_flight_state", "query_mission":
-		if len(args) != 0 {
-			return dcsOutcome("rejected", "invalid_arguments")
-		}
-		state, err := t.route.readState(ctx)
-		if err != nil {
-			return dcsOutcome("unavailable", "core_context_unavailable")
-		}
-		if !state.Context.usable() || !baseline.Binding.matches(state.Context.Binding) {
-			return dcsOutcome("unavailable", "context_changed")
-		}
-		if call.Name == "query_mission" {
-			return t.route.queryMission(ctx, state.Context, call.CallID)
-		}
-		return state.observation()
-	case "execute_comm", "execute_checklist", "execute_jester":
-		if !t.actions {
-			return dcsOutcome("rejected", "client_action_unavailable")
-		}
-		intent, payload := t.action(call.Name, args)
-		if payload == nil {
-			return dcsOutcome("rejected", "invalid_arguments")
-		}
-		return t.route.execute(ctx, settlement, baseline.Binding, intent, payload, &t.dispatch, t.attachment)
-	}
-	return dcsOutcome("rejected", "unsupported_tool")
+	return t.callCoreTool(ctx, settlement, call, args, *baseline, observation)
 }
 
 func (t *dcsTurn) currentResult(call dcsToolCall, result object) object {
-	if t.attachment == nil || !call.readOnly() {
+	t.bindCoreDescriptor(&call)
+	if !call.readOnly() {
 		ctx, cancel := context.WithTimeout(t.ctx, providerIOTimeout)
 		defer cancel()
 		return t.qualifyResult(ctx, call, result, nil)
@@ -286,61 +244,19 @@ func (t *dcsTurn) currentResult(call dcsToolCall, result object) object {
 }
 
 func (t *dcsTurn) qualifyResult(ctx context.Context, call dcsToolCall, result object, pending *dcsObservation) object {
-	if t.attachment != nil && t.coreTools.Load() != nil && call.readOnly() && pending != nil {
-		current, err := t.route.readContext(ctx)
-		if err != nil || !pending.matches(current) || !t.matchesObservations(current) {
-			return dcsOutcome("unavailable", "context_changed")
-		}
-		if call.Name == "query_radio_history" && result["error"] == nil {
-			if page, ok := result["data"].(object); ok && page["kind"] == "radio" {
-				qualifyRadioCoverage(result, page, current)
-			}
-		}
-		t.rememberObservation(pending)
+	if !call.readOnly() || pending == nil {
 		return result
 	}
-	if result["outcome"] != "observed" {
-		return result
-	}
-	current, err := t.route.readState(ctx)
-	baseline := t.baseline.Load()
-	if err != nil || baseline == nil {
-		return dcsOutcome("unavailable", "core_context_unavailable")
-	}
-	if !current.Context.usable() || !baseline.Binding.matches(current.Context.Binding) {
+	current, err := t.route.readContext(ctx)
+	if err != nil || !pending.matches(current) || !t.matchesObservations(current) {
 		return dcsOutcome("unavailable", "context_changed")
 	}
-	if t.attachment != nil && !t.matchesObservations(current.Context) {
-		return dcsOutcome("unavailable", "context_changed")
-	}
-	if t.attachment != nil && call.readOnly() && call.Name != "query_flight_state" {
-		if pending == nil || !pending.matches(current.Context) {
-			return dcsOutcome("unavailable", "context_changed")
+	if call.Name == "query_radio_history" && result["error"] == nil {
+		if page, ok := result["data"].(object); ok && page["kind"] == "radio" {
+			qualifyRadioCoverage(result, page, current)
 		}
-		// The cursor and the result are from the original observation.
-		// Continuation never repeats a Core query to recreate them.
-		if call.Name == "query_radio_history" {
-			result = qualifyOwnedRadio(result, current.Context)
-		}
-		if result["outcome"] == "observed" {
-			t.rememberObservation(pending)
-		}
-		return result
 	}
-	observation := &dcsObservation{ctx: current.Context}
-	if call.Name == "query_flight_state" {
-		result = current.observation()
-		if readings, ok := result["readings"].(object); ok {
-			observation.radio = readings["radios"] != nil
-			observation.lua = len(readings) > 1 || !observation.radio
-		}
-	} else {
-		result = t.route.queryMission(ctx, current.Context, call.CallID)
-		observation.mission = true
-	}
-	if result["outcome"] == "observed" {
-		t.rememberObservation(observation)
-	}
+	t.rememberObservation(pending)
 	return result
 }
 
@@ -352,8 +268,8 @@ type dcsObservation struct {
 }
 
 func (t *dcsTurn) rememberObservation(observation *dcsObservation) {
-	if t.attachment != nil {
-		// Owned reads are serialized by reads and this link is immutable after publication.
+	if t.route != nil {
+		// Reads are serialized by reads and this link is immutable after publication.
 		observation.previous = t.observed.Load()
 	}
 	t.observed.Store(observation)
@@ -389,81 +305,4 @@ func (o *dcsObservation) matches(fresh coreContext) bool {
 		(!o.mission || fresh.fresh("vaicom_state")) &&
 		(!(o.mission || o.references) || fresh.ReferenceRevision == o.ctx.ReferenceRevision) &&
 		(!o.profile || (o.ctx.Aircraft != nil && fresh.Aircraft != nil && *fresh.Aircraft == *o.ctx.Aircraft))
-}
-
-func (s coreFlightState) observation() object {
-	facts := object{}
-	if s.Context.fresh("vaicom_state") && s.Comms != nil && len(s.Comms.Radios) > 0 {
-		facts["radios"] = s.Comms.Radios[:min(len(s.Comms.Radios), 8)]
-	}
-	if s.Context.fresh("dcs_lua") {
-		for name, reading := range map[string]*float64{"altitude_ft": s.Lua.Altitude, "ias_kts": s.Lua.Speed, "magnetic_heading_deg": s.Lua.Heading} {
-			if reading != nil {
-				facts[name] = *reading
-			}
-		}
-	}
-	if len(facts) == 0 {
-		return dcsOutcome("unavailable", "flight_sources_unavailable_or_stale")
-	}
-	return object{"outcome": "observed", "binding": s.Context.Binding, "observation_id": s.Context.Observation, "readings": facts}
-}
-
-func (t *dcsTurn) action(name string, args object) (string, object) {
-	intent, _ := args["intent"].(string)
-	delete(args, "intent")
-	switch name {
-	case "execute_comm":
-		if !slices.Contains(dcsComms, intent) || !fields(args, "", "recipient callsign position fuel_state") {
-			return "", nil
-		}
-		for key, value := range args {
-			valid, ok := value.(string)
-			limit := map[string]int{"recipient": 128, "callsign": 128, "position": 256, "fuel_state": 64}[key]
-			if !ok || len(valid) > limit {
-				return "", nil
-			}
-		}
-		if intent == "COMMS.GROUND_POWER_ON" {
-			args["input"] = "ics"
-			return intent, args
-		}
-		recipient, named := args["recipient"].(string)
-		// An omitted address is the existing Core active-radio path.
-		if named && strings.TrimSpace(recipient) == "" {
-			return "", nil
-		}
-		args["input"] = "radio"
-	case "execute_checklist":
-		if !slices.Contains(dcsChecklists, intent) || !fields(args, "action", "") {
-			return "", nil
-		}
-		switch args["action"] {
-		case "start", "advance", "abort":
-		default:
-			return "", nil
-		}
-	case "execute_jester":
-		if !slices.Contains(dcsJester, intent) || !validJester(intent, args) {
-			return "", nil
-		}
-		args["input"] = "ics"
-	}
-	return intent, args
-}
-
-func validJester(intent string, args object) bool {
-	switch intent {
-	case "JESTER.LANTIRN_TRACK_UNIT", "JESTER.LANTIRN_TRACK_ZONE":
-		return fields(args, "index", "") && integer(args["index"], 1, 100)
-	case "JESTER.TUNE_ARC182_PRESET":
-		return fields(args, "channel", "") && integer(args["channel"], 1, 30)
-	case "JESTER.TUNE_TACAN":
-		band, _ := args["band"].(string)
-		mode, _ := args["mode"].(string)
-		return fields(args, "channel band mode", "") && integer(args["channel"], 1, 126) &&
-			(band == "X" || band == "Y") && (mode == "TR" || mode == "AA")
-	default:
-		return len(args) == 0
-	}
 }

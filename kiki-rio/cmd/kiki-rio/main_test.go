@@ -185,7 +185,7 @@ func TestCommandProtectedProviderDispatch(t *testing.T) {
 		{"flag terminator before profile", []string{"-provider", "grok", "--", "-pairing-profile="}, "", "unexpected arguments"},
 		{"empty managed profile", []string{"start", "-provider", "openai", "-pairing-profile="}, "", "pairing profile must not be empty"},
 		{"managed grok without pairing", []string{"start", "-provider", "grok"}, "", "managed Grok General requires a pairing profile"},
-		{"protected DCS", []string{"-provider", "grok", "-dcs", "-pairing-profile", "fixture"}, "", "managed Rio requires General mode without DCS"},
+		{"protected DCS", []string{"-provider", "grok", "--connect-core", "-pairing-profile", "fixture"}, "", "managed Rio requires General mode without DCS"},
 		{"protected Training", []string{"-provider", "openai", "-mode", "training", "-pairing-profile", "fixture"}, "", "managed Rio requires General mode without DCS"},
 		{"protected wildcard", []string{"-provider", "openai", "-listen", "0.0.0.0:0", "-pairing-profile", "fixture"}, "", "listen address must use a loopback IP"},
 	} {
@@ -227,11 +227,47 @@ func TestCommandRejectsUnknownProviderAndNonLoopback(t *testing.T) {
 	}
 }
 func TestCommandDCSRejectsUnsupportedProviderBeforeLookup(t *testing.T) {
-	if err := runTest(context.Background(), []string{"-dcs"}, io.Discard, io.Discard, func(key string) string {
+	if err := runTest(context.Background(), []string{"--connect-core"}, io.Discard, io.Discard, func(key string) string {
 		t.Fatalf("unsupported DCS launch looked up %s", key)
 		return ""
 	}, nil, nil); err == nil || !strings.Contains(err.Error(), "-provider openai or -provider grok") {
 		t.Fatalf("unsupported DCS launch returned %v", err)
+	}
+}
+
+func TestDirectCoreFlagDoesNotSelectSupervisedTransport(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-provider", "openai", "-dcs"}, "flag provided but not defined"},
+		{[]string{"-provider", "openai", "--connect-core", "--integration-supervised-dcs"}, "supervised Integration Rio requires"},
+	} {
+		err := runTest(context.Background(), tc.args, io.Discard, io.Discard, func(key string) string {
+			t.Fatalf("unexpected credential lookup: %s", key)
+			return ""
+		}, func(context.Context, net.Listener, string) error {
+			t.Fatal("invalid flag combination started the server")
+			return nil
+		}, nil)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%v returned %v, want %q", tc.args, err, tc.want)
+		}
+	}
+}
+
+func TestPrivateIntegrationSelectorRequiresItsOwnCoreEndpoints(t *testing.T) {
+	err := runTest(context.Background(), []string{"-provider", "openai", "--integration-supervised-dcs"}, io.Discard, io.Discard, func(key string) string {
+		if key != "CORE_WS_URL" && key != "CORE_HTTP_URL" {
+			t.Fatalf("unexpected setting for supervised route construction: %s", key)
+		}
+		return ""
+	}, func(context.Context, net.Listener, string) error {
+		t.Fatal("supervised server started without Core endpoints")
+		return nil
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "supervised DCS requires explicit IPv4 Core endpoints") {
+		t.Fatalf("private selector did not choose the supervised route: %v", err)
 	}
 }
 
@@ -266,7 +302,7 @@ func TestCredentialDiagnosticsRequireMarkedForegroundDCS(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			args := []string{"-provider", tc.provider}
 			if tc.dcs {
-				args = append(args, "-dcs")
+				args = append(args, "--connect-core")
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer cancel()
@@ -363,7 +399,7 @@ func testCommandConfiguredDCSMode(t *testing.T, provider string) {
 	output := make(launchAnnouncement, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- runTest(ctx, []string{"-provider", provider, "-dcs"}, output, io.Discard, func(key string) string {
+		done <- runTest(ctx, []string{"-provider", provider, "--connect-core"}, output, io.Discard, func(key string) string {
 			return map[string]string{
 				"RIO_CODEX_AUTH_PATH": "synthetic-auth-path",
 				"CORE_WS_URL":         "ws://127.0.0.1:1",
@@ -423,7 +459,7 @@ func TestManagedStartProviderSelection(t *testing.T) {
 	}{
 		{[]string{"start", "-provider", "grok"}, "managed Grok General requires a pairing profile"},
 		{[]string{"start", "-provider", "openai", "-mode", "training"}, "managed Rio requires General mode without DCS"},
-		{[]string{"_serve", "-provider", "openai", "-dcs"}, "managed Rio requires General mode without DCS"},
+		{[]string{"_serve", "-provider", "openai", "--connect-core"}, "managed Rio requires General mode without DCS"},
 	} {
 		if err := run(t.Context(), tc.args, strings.NewReader(""), io.Discard, io.Discard, lookup, nil, nil, launch); err == nil || err.Error() != tc.want {
 			t.Fatalf("%v: got %v, want %q", tc.args, err, tc.want)
@@ -482,7 +518,7 @@ func TestStopRequiresCompletePreviewBeforeReadingConfirmation(t *testing.T) {
 }
 
 func TestCommandTrainingRequiresOpenAI(t *testing.T) {
-	for _, args := range [][]string{{"-mode", "training"}, {"-mode", "unknown"}, {"-mode", "training", "-provider", "openai", "-dcs"}} {
+	for _, args := range [][]string{{"-mode", "training"}, {"-mode", "unknown"}, {"-mode", "training", "-provider", "openai", "--connect-core"}} {
 		if err := runTest(t.Context(), args, io.Discard, io.Discard, func(string) string { return "" }, nil, nil); err == nil {
 			t.Fatalf("accepted %v", args)
 		}

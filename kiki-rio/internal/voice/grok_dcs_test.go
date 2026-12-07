@@ -1,7 +1,9 @@
 package voice
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -13,9 +15,23 @@ func TestDCSGrokToolContinuation(t *testing.T) {
 	core := newLifecycleFixture(t, &requests)
 	instructions := generalInstructions + "\n\nUser profile:\nSynthetic cockpit profile" +
 		"\n\nAI persona:\nSynthetic cockpit persona"
-	f := newGrokFixtureWithInstructions(t, instructions, func(cfg *serviceConfig) {
+	var wantTools, wantReads []string
+	var catalog ownedCoreCatalog
+	if err := core.route.readJSON(context.Background(), "/v1/tools", nil, 128<<10, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range catalog.Tools {
+		name := entry["id"].(string)
+		wantTools = append(wantTools, name)
+		if entry["readOnly"] == true {
+			wantReads = append(wantReads, name)
+		}
+	}
+	core.route.supervised = true
+	f := newGrokFixtureWithListener(t, instructions, func(cfg *serviceConfig) {
 		cfg.mode, cfg.dcs = "dcs", core.route
-		permitFixtureDCSActions(cfg)
+	}, nil, func(ln net.Listener) net.Listener {
+		return pilotOwnedListener{Listener: ln, ctx: t.Context(), client: core.route.client}
 	}, nil)
 	p := realPeer(t, f.ln)
 	readyPeer(p, nil)
@@ -26,10 +42,6 @@ func TestDCSGrokToolContinuation(t *testing.T) {
 	p.read("status")
 	f.watch(f.peers)
 
-	var wantTools []string
-	for _, tool := range slices.Concat(dcsReadTools, dcsActions) {
-		wantTools = append(wantTools, tool["name"].(string))
-	}
 	input := testPCM(8, 13)
 	var previousArguments object
 	for index, turn := range []string{"first", "second"} {
@@ -72,18 +84,22 @@ func TestDCSGrokToolContinuation(t *testing.T) {
 		}
 		previousArguments = arguments
 
-		assertGrokDCSContinuation(f, p, op, callID, "grok-continuation-"+turn)
+		assertGrokDCSContinuation(f, p, op, callID, "grok-continuation-"+turn, wantReads)
 		if count := requests.Load(); count != int32(index+1) {
 			t.Fatalf("Core received %d action requests after the %s turn, want %d", count, turn, index+1)
 		}
 	}
 }
 
-func assertGrokDCSContinuation(f *realtimeFixture, p peer, op any, callID, response string) {
+func assertGrokDCSContinuation(f *realtimeFixture, p peer, op any, callID, response string, wantReads []string) {
 	f.t.Helper()
 	outcome := p.read("outcome")["record"].(object)
-	if tools := f.wsCommand("session.update")["session"].(object)["tools"].([]any); len(tools) != 0 {
-		f.t.Fatalf("Grok continuation advertised tools: %v", tools)
+	var got []string
+	for _, tool := range f.wsCommand("session.update")["session"].(object)["tools"].([]any) {
+		got = append(got, tool.(object)["name"].(string))
+	}
+	if !slices.Equal(got, wantReads) {
+		f.t.Fatalf("Grok continuation tools = %v, want Core reads %v", got, wantReads)
 	}
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	var result object

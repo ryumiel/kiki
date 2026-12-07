@@ -15,8 +15,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/coder/websocket"
 )
 
 const fixtureToken = "kiki-local-simulation-test-token"
@@ -52,7 +50,7 @@ func nativeDCSFixture(t *testing.T, binary, scenario string) *DCSRoute {
 	deadline, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for deadline.Err() == nil {
-		if _, err := route.readState(deadline); err == nil {
+		if _, err := route.readContext(deadline); err == nil {
 			return route
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -135,8 +133,14 @@ func settleDCSTool(f *realtimeFixture, p peer, op any, id, speech string) object
 		f.t.Fatal(err)
 	}
 	next := f.wsCommand("response.create")["response"].(object)
-	if next["tool_choice"] != "none" {
-		f.t.Fatalf("continuation may propose another command: %v", next)
+	if tools, ok := next["tools"].([]any); ok {
+		for _, value := range tools {
+			tool := value.(object)
+			name, _ := tool["name"].(string)
+			if !strings.HasPrefix(name, "query_") && !strings.HasPrefix(name, "list_") {
+				f.t.Fatalf("unexpected command on read continuation: %s", name)
+			}
+		}
 	}
 	speechID := "voice-" + id
 	f.provider(object{"type": "response.created", "response": object{"id": speechID, "metadata": next["metadata"]}})
@@ -168,10 +172,12 @@ func TestDCSNativeFixture(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			core := nativeDCSFixture(t, binary, scenario.name)
-			f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) {
-				c.mode, c.dcs = "dcs", core
-				permitFixtureDCSActions(c)
-			})
+			core.supervised = true
+			lifetime, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+				return pilotOwnedListener{Listener: ln, ctx: lifetime, client: core.client}
+			}, nil, func(c *serviceConfig) { c.mode, c.dcs = "dcs", core })
 			p := realPeer(t, f.ln)
 			readyPeer(p, nil)
 			p.send(object{"type": "start", "request_id": 3, "prompts": object{
@@ -195,19 +201,17 @@ func TestDCSNativeFixture(t *testing.T) {
 			}
 			token := create["metadata"].(object)["turn"].(string)
 			queryName := "query_flight_state"
-			if scenario.name == "unavailable" {
-				queryName = "query_mission"
-			}
+
 			speech := "The fixture supplied a current tuned radio."
-			if scenario.name == "stale" || scenario.name == "unavailable" {
+			if scenario.name == "stale" {
 				speech = "The requested observation is unavailable."
 			}
 			proposeDCSTool(f, token, "one", queryName, `{}`)
 			f.provider(dcsToolTerminal("one", queryName, `{}`))
 			f.provider(object{"type": "error", "error": object{"event_id": "rio-" + token}})
 			observation := settleDCSTool(f, p, op, "one", speech)
-			if scenario.name == "stale" || scenario.name == "unavailable" {
-				if observation["outcome"] != "unavailable" || observation["readings"] != nil {
+			if scenario.name == "stale" {
+				if observation["status"] != "unavailable" || len(observation["readings"].(object)) != 0 {
 					t.Fatal(observation)
 				}
 			} else {
@@ -233,7 +237,7 @@ func TestDCSNativeFixture(t *testing.T) {
 				execution["trace_id"] != outcome["trace_id"] || outcome["operation_id"] != op {
 				t.Fatalf("uncorrelated action: %v, %v", execution, outcome)
 			}
-			if scenario.reason != "" && (execution["reason"] != scenario.reason || outcome["result"] != "rejected") {
+			if scenario.reason != "" && (execution["blocked_reason"] != scenario.reason || outcome["result"] != "rejected") {
 				t.Fatalf("lost owner rejection: %v, %v", execution, outcome)
 			}
 
@@ -244,7 +248,7 @@ func TestDCSNativeFixture(t *testing.T) {
 			proposeDCSTool(f, create["metadata"].(object)["turn"].(string), "three", "execute_comm", `{"intent":"COMMS.TANKER_REQUEST_REFUEL"}`)
 			relative := p.read("outcome")["record"].(object)
 			if result := settleDCSTool(f, p, op, "three", "Core could not confirm a recipient on the active radio."); result["trace_id"] != relative["trace_id"] ||
-				result["reason"] != "FREQ_NO_RECIPIENT" || relative["result"] != "rejected" {
+				result["blocked_reason"] != "FREQ_NO_RECIPIENT" || relative["result"] != "rejected" {
 				t.Fatalf("relative command did not use Core's active-radio resolution: %v, %v", result, relative)
 			}
 			p.send(object{"type": "end", "request_id": 10, "operation_id": op})
@@ -298,52 +302,6 @@ func TestDCSCallIsolation(t *testing.T) {
 	}
 }
 
-func TestDCSUnknownIsNotRetried(t *testing.T) {
-	var writes atomic.Int32
-	const mission = "offline-fixture-mission"
-	state := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, `{"context":{"binding":{"core_instance_id":"fixture","mission_id":"offline-fixture-mission","generation":1,"player_revision":1},"lifecycle":{"status":"active"}}}`)
-	}))
-	defer state.Close()
-	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		ws, err := websocket.Accept(w, req, nil)
-		if err != nil {
-			return
-		}
-		defer ws.CloseNow()
-		ctx, stop := context.WithTimeout(req.Context(), time.Second)
-		defer stop()
-		hello, err := coreRead(ctx, ws)
-		if err != nil || hello["auth_token"] != fixtureToken {
-			return
-		}
-		writeJSONMessage(ctx, ws, object{"type": "handshake", "version": coreVersion, "role": "core"})
-		probe, err := coreRead(ctx, ws)
-		if err != nil {
-			return
-		}
-		writeJSONMessage(ctx, ws, object{"type": "health_ack", "timestamp": probe["timestamp"]})
-		request, err := coreRead(ctx, ws)
-		if err == nil && request["type"] == "tool_request" {
-			writes.Add(1)
-		}
-		// The owner read the request, but the transport drops the response.
-	}))
-	defer control.Close()
-	route, err := NewDCSRoute("ws"+strings.TrimPrefix(control.URL, "http"), state.URL, fixtureToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	ref := mission
-	binding := coreBinding{Instance: "fixture", Mission: &ref, Sequence: 1, Revision: 1}
-	result := route.execute(ctx, ctx, binding, "COMMS.TANKER_REQUEST_REFUEL", object{"recipient": "Texaco", "input": "radio"}, &providerDispatch{}, nil)
-	if result["outcome"] != "unknown" || result["trace_id"] == nil || writes.Load() != 1 {
-		t.Fatalf("uncertain command was mishandled: result %v, writes %d", result, writes.Load())
-	}
-}
-
 func TestDCSWithdrawnObservationSuppressesSpeech(t *testing.T) {
 	var withdrawn atomic.Bool
 	coreHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -356,6 +314,13 @@ func TestDCSWithdrawnObservationSuppressesSpeech(t *testing.T) {
 			json.NewEncoder(w).Encode(object{"context": baseline, "comms": object{
 				"radios": []object{{"name": "UHF", "frequency_mhz": 265}},
 			}})
+		case "/v1/tools":
+			json.NewEncoder(w).Encode(object{
+				"binding": object{"instance": "fixture", "mission": object{"mission": "synthetic", "generation": 1, "player_revision": 1}},
+				"tools":   []object{{"id": "query_flight_state", "readOnly": true, "tool": dcsTool("query_flight_state", "Read flight", object{})}},
+			})
+		case "/v1/tools/call":
+			json.NewEncoder(w).Encode(object{"status": "current", "readings": object{"radios": []object{{"name": "UHF", "frequency_mhz": 265}}}})
 		case "/v1/context/snapshot":
 			json.NewEncoder(w).Encode(baseline)
 		case "/v1/stream":
@@ -398,102 +363,75 @@ func TestDCSWithdrawnObservationSuppressesSpeech(t *testing.T) {
 }
 
 func TestDCSAlreadySentSettlesAfterTurnRetirement(t *testing.T) {
-	t.Run("legacy turn", func(t *testing.T) { testDCSAlreadySentRetirement(t, false) })
-	t.Run("owned attachment", func(t *testing.T) { testDCSAlreadySentRetirement(t, true) })
-}
-
-func testDCSAlreadySentRetirement(t *testing.T, owned bool) {
-	var writes atomic.Int32
-	gotRequest := make(chan struct{})
-	allowResult := make(chan struct{})
-	token := fixtureToken
-	if owned {
-		token = dcsAttachmentPrefix + strings.Repeat("1", 32)
-	}
-	state := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, `{"context":{"binding":{"core_instance_id":"fixture","mission_id":"retired","generation":1,"player_revision":1},"lifecycle":{"status":"active"}}}`)
-	}))
-	defer state.Close()
-	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		ws, err := websocket.Accept(w, req, nil)
+	for _, revoke := range []bool{false, true} {
+		gotRequest := make(chan struct{})
+		release := make(chan struct{})
+		var writes atomic.Int32
+		core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/tools/call" || r.Method != http.MethodPost {
+				t.Errorf("unexpected Core request: %s %s", r.Method, r.URL.Path)
+				return
+			}
+			var request object
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+				return
+			}
+			if writes.Add(1) == 1 {
+				close(gotRequest)
+			}
+			<-release
+			json.NewEncoder(w).Encode(object{"outcome": "executed", "executed": true, "trace_id": request["trace_id"]})
+		}))
+		t.Cleanup(core.Close)
+		route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
 		if err != nil {
-			return
+			t.Fatal(err)
 		}
-		defer ws.CloseNow()
-		ctx, stop := context.WithTimeout(req.Context(), time.Second)
-		defer stop()
-		if hello, err := coreRead(ctx, ws); err != nil || hello["auth_token"] != token {
-			return
-		}
-		writeJSONMessage(ctx, ws, object{"type": "handshake", "version": coreVersion, "role": "core"})
-		probe, err := coreRead(ctx, ws)
-		if err != nil {
-			return
-		}
-		writeJSONMessage(ctx, ws, object{"type": "health_ack", "timestamp": probe["timestamp"]})
-		request, err := coreRead(ctx, ws)
-		if err != nil || request["type"] != "tool_request" {
-			return
-		}
-		if writes.Add(1) == 1 {
-			close(gotRequest)
-		}
+		route.supervised = true
+		seat, revokeSeat := context.WithCancel(context.Background())
+		attachment := &integrationDCSConn{ctx: seat, token: fixtureToken, client: route.client}
+		ctx, retire := context.WithCancel(context.Background())
+		turn := &dcsTurn{route: route, attachment: attachment, actions: true, ctx: ctx}
+		turn.coreTools.Store(&ownedCoreCatalog{Binding: object{"instance": "fixture"}, Tools: []object{{"id": "execute_comm", "readOnly": false}}})
+		result := make(chan object, 1)
+		go func() {
+			result <- turn.callCoreTool(ctx, context.Background(), dcsToolCall{Name: "execute_comm"}, object{"intent": "COMMS.GROUND_POWER_ON"}, coreContext{}, nil)
+		}()
 		select {
-		case <-ctx.Done():
-			return
-		case <-allowResult:
+		case <-gotRequest:
+		case <-time.After(3 * time.Second):
+			close(release)
+			revokeSeat()
+			retire()
+			t.Fatal("Core did not receive the request")
 		}
-		trace := request["payload"].(object)["trace_id"]
-		writeJSONMessage(ctx, ws, object{"type": "tool_response", "payload": object{"version": coreVersion, "trace_id": "wrong", "outcome": "blocked", "executed": false}})
-		writeJSONMessage(ctx, ws, object{"type": "tool_response", "payload": object{"version": coreVersion, "trace_id": trace, "outcome": "executed", "executed": true}})
-	}))
-	defer control.Close()
-	route, err := NewDCSRoute("ws"+strings.TrimPrefix(control.URL, "http"), state.URL, fixtureToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	session, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	turn, retire := context.WithCancel(session)
-	defer retire()
-	var attachment *integrationDCSConn
-	if owned {
-		lifetime, revoke := context.WithCancel(session)
-		defer revoke()
-		attachment = &integrationDCSConn{token: token, client: route.client, ctx: lifetime, cancel: revoke}
-	}
-	dispatch := &providerDispatch{}
-	results := make(chan object, 1)
-	go func() {
-		mission := "retired"
-		binding := coreBinding{Instance: "fixture", Mission: &mission, Sequence: 1, Revision: 1}
-		// Keep the finite per-request deadline separate from the service's lifetime.
-		action, stop := context.WithTimeout(turn, time.Second)
-		defer stop()
-		results <- route.execute(action, session, binding, "COMMS.TANKER_REQUEST_REFUEL", object{"recipient": "Texaco"}, dispatch, attachment)
-	}()
-	select {
-	case <-gotRequest:
-	case <-session.Done():
-		t.Fatal("fixture never saw the initial command")
-	}
-	if dispatch.cancel() {
-		t.Fatal("the already-sent command was retired as unsent")
-	}
-	retire()
-	want := "executed"
-	if owned {
-		attachment.cancel()
-		want = "unknown"
-	}
-	close(allowResult)
-	select {
-	case result := <-results:
-		if result["outcome"] != want || result["trace_id"] == "wrong" || writes.Load() != 1 {
-			t.Fatalf("could not settle original command: %v, writes %d", result, writes.Load())
+		retire()
+		want := "executed"
+		if revoke {
+			revokeSeat()
+			want = "unknown"
+			select {
+			case got := <-result:
+				if got["outcome"] != want || writes.Load() != 1 {
+					t.Errorf("retired attachment: %v, writes %d", got, writes.Load())
+				}
+			case <-time.After(3 * time.Second):
+				t.Error("revocation did not cancel the pending response")
+			}
+			close(release)
+		} else {
+			close(release)
+			select {
+			case got := <-result:
+				if got["outcome"] != want || writes.Load() != 1 {
+					t.Errorf("retired turn: %v, writes %d", got, writes.Load())
+				}
+			case <-time.After(3 * time.Second):
+				t.Error("settlement did not complete")
+			}
+			revokeSeat()
 		}
-	case <-session.Done():
-		t.Fatal("already-sent command did not settle after retirement")
 	}
 }
 
@@ -511,10 +449,4 @@ func writeTestContextEvent(w http.ResponseWriter, snapshot object, sequence int)
 	}})
 	io.WriteString(w, "data: "+string(raw)+"\n\n")
 	w.(http.Flusher).Flush()
-}
-
-// Synthetic, out-of-band identity for the offline fixture. No production
-// listener uses this attestation or derives it from address or hello.
-func permitFixtureDCSActions(c *serviceConfig) {
-	c.authorizeDCSActions = func(net.Conn) bool { return true }
 }

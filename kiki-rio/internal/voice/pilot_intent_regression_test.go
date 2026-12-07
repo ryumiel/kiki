@@ -348,7 +348,7 @@ func pilotSupervisedSteering(t *testing.T, scenario string) {
 	defer cancel()
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return pilotOwnedListener{Listener: ln, ctx: lifetime, client: route.client}
-	}, nil, func(c *serviceConfig) { c.mode = "dcs"; c.dcs = route; permitFixtureDCSActions(c) })
+	}, nil, func(c *serviceConfig) { c.mode = "dcs"; c.dcs = route })
 	p := realPeer(t, f.ln)
 	readyPeer(p, nil)
 	p.send(object{"type": "start", "request_id": 3})
@@ -486,7 +486,7 @@ func TestPilotNarrationInterruptionPreservesChecklist(t *testing.T) {
 	defer cancel()
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return pilotOwnedListener{Listener: ln, ctx: lifetime, client: route.client}
-	}, nil, func(c *serviceConfig) { c.mode = "dcs"; c.dcs = route; permitFixtureDCSActions(c) })
+	}, nil, func(c *serviceConfig) { c.mode = "dcs"; c.dcs = route })
 	p := realPeer(t, f.ln)
 	readyPeer(p, nil)
 	p.send(object{"type": "start", "request_id": 3})

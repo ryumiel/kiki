@@ -29,7 +29,7 @@ pub(super) fn dcs_command(
         })?;
     let mut command = provider_command(executable, preferences, grok_key);
     command
-        .arg("-dcs")
+        .arg("--connect-core")
         .env("KIKI_IPC_TOKEN", token)
         .env("KIKI_RIO_OWNED_DCS", "1");
     Ok(command)
@@ -42,7 +42,7 @@ pub(super) fn supervised_dcs_command(
 ) -> Command {
     let mut command = provider_command(executable, preferences, grok_key);
     command
-        .args(["-dcs", "--integration-supervised-dcs"])
+        .arg("--integration-supervised-dcs")
         .env("KIKI_RIO_OWNED_DCS", "1");
     command
 }
@@ -661,7 +661,7 @@ async fn integration_grok_reads_its_profile_while_unmarked_dcs_uses_defaults() {
         super::ProcessManager::foreground_executable_beside(&std::env::current_exe().unwrap());
     let mut direct = Command::new(executable);
     direct
-        .args(["-provider", "grok", "-dcs"])
+        .args(["-provider", "grok", "--connect-core"])
         .env("KIKI_DATA_DIR", profile)
         .env("CORE_WS_URL", format!("ws://{address}"))
         .env("CORE_HTTP_URL", format!("http://{address}"))

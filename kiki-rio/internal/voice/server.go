@@ -33,9 +33,6 @@ const (
 )
 
 type serviceConfig struct {
-	// Only a transport with independently verified client identity may
-	// grant action authority. The standalone TCP listener supplies none.
-	authorizeDCSActions      func(net.Conn) bool
 	credentialDiagnostics    bool
 	mode                     string
 	truncateAnyPart          bool
@@ -1273,7 +1270,7 @@ func (s *voiceService) attach(conn net.Conn) {
 		session:            &s.state,
 		shared:             shared,
 		dcs:                s.config.dcs,
-		dcsActions:         s.config.dcs != nil && (ownedDCS != nil || (s.config.authorizeDCSActions != nil && s.config.authorizeDCSActions(conn))),
+		dcsActions:         s.config.dcs != nil && ownedDCS != nil,
 		coreStatus:         s.dcsHealth,
 		outcomes:           s.outcomeSnapshot,
 		mode:               s.config.mode,

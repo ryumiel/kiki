@@ -26,7 +26,7 @@ type lifecycleFixture struct {
 	fixtureSnapshots  chan object
 	querySeatMode     atomic.Int32
 	queryCount        atomic.Int32
-	stateReads        atomic.Int32
+	toolCalls         atomic.Int32
 	referenceRevision uint64
 	route             *DCSRoute
 	selected          atomic.Int32
@@ -66,11 +66,10 @@ func newLifecycleFixture(t *testing.T, counters ...*atomic.Int32) *lifecycleFixt
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		i := fixture.selected.Load()
+		if r.URL.Path == "/v1/tools/call" && r.Method == http.MethodPost && len(counters) != 0 {
+			counters[0].Add(1)
+		}
 		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-			if len(counters) != 0 {
-				bridgeFixtureDCSControl(w, r, routes[i].control, counters[0])
-				return
-			}
 			control[i].ServeHTTP(w, r)
 			return
 		}
@@ -116,49 +115,15 @@ func newLifecycleFixture(t *testing.T, counters ...*atomic.Int32) *lifecycleFixt
 	return fixture
 }
 
-func bridgeFixtureDCSControl(w http.ResponseWriter, r *http.Request, endpoint string, toolRequests *atomic.Int32) {
-	rio, err := websocket.Accept(w, r, nil)
-	if err != nil {
-		return
-	}
-	defer rio.CloseNow()
-	core, _, err := websocket.Dial(r.Context(), endpoint, nil)
-	if err != nil {
-		return
-	}
-	defer core.CloseNow()
-	go func() {
-		defer rio.CloseNow()
-		for {
-			kind, raw, err := core.Read(r.Context())
-			if err != nil || rio.Write(r.Context(), kind, raw) != nil {
-				return
-			}
-		}
-	}()
-	for {
-		kind, raw, err := rio.Read(r.Context())
-		if err != nil || core.Write(r.Context(), kind, raw) != nil {
-			return
-		}
-		var message struct {
-			Type string `json:"type"`
-		}
-		if json.Unmarshal(raw, &message) == nil && message.Type == "tool_request" {
-			toolRequests.Add(1)
-		}
-	}
-}
-
 func (f *lifecycleFixture) shiftSeat(response *http.Response) error {
 	path := response.Request.URL.Path
-	if path == "/v1/state" {
-		f.stateReads.Add(1)
+	if path == "/v1/tools/call" {
+		f.toolCalls.Add(1)
 	}
-	if path == "/v1/context/query" && f.querySeatMode.Load() != 0 && response.StatusCode == http.StatusOK {
+	if path == "/v1/tools/call" && f.querySeatMode.Load() != 0 && response.StatusCode == http.StatusOK {
 		return f.shiftMissionQuery(response)
 	}
-	if (!f.seat.Load() && !f.laterObservation.Load() && !f.radioStale.Load()) || response.StatusCode != 200 || path != "/v1/state" && path != "/v1/context/snapshot" {
+	if (!f.seat.Load() && !f.laterObservation.Load() && !f.radioStale.Load()) || response.StatusCode != 200 || path != "/v1/state" && path != "/v1/context/snapshot" && path != "/v1/tools" {
 		return nil
 	}
 	var wire object
@@ -169,6 +134,20 @@ func (f *lifecycleFixture) shiftSeat(response *http.Response) error {
 	owner := wire
 	if path == "/v1/state" {
 		owner = wire["context"].(object)
+	}
+	if path == "/v1/tools" {
+		if f.seat.Load() {
+			binding := owner["binding"].(object)["mission"].(object)
+			binding["player_revision"] = binding["player_revision"].(float64) + 1
+		}
+		raw, err := json.Marshal(wire)
+		if err != nil {
+			return err
+		}
+		response.Body = io.NopCloser(bytes.NewReader(raw))
+		response.ContentLength = int64(len(raw))
+		response.Header.Set("Content-Length", strconv.Itoa(len(raw)))
+		return nil
 	}
 	binding := owner["binding"].(object)
 	if f.seat.Load() {
@@ -195,14 +174,32 @@ func (f *lifecycleFixture) shiftSeat(response *http.Response) error {
 	return nil
 }
 
+func fixtureOwnedListener(route *DCSRoute, wrap func(net.Listener) net.Listener) func(net.Listener) net.Listener {
+	return func(listener net.Listener) net.Listener {
+		return pilotOwnedListener{Listener: wrap(listener), ctx: context.Background(), client: route.client}
+	}
+}
+
 func lifecycleVoice(t *testing.T, route *DCSRoute, configure func(*serviceConfig)) (*realtimeFixture, peer, any) {
 	t.Helper()
-	f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) {
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return pilotOwnedListener{Listener: ln, ctx: context.Background(), client: route.client}
+	}, nil, func(c *serviceConfig) {
 		c.mode, c.dcs = "dcs", route
-		permitFixtureDCSActions(c)
 		if configure != nil {
 			configure(c)
 		}
+	})
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	return f, p, op
+}
+
+func lifecycleVoiceManual(t *testing.T, route *DCSRoute) (*realtimeFixture, peer, any) {
+	t.Helper()
+	f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) {
+		c.mode, c.dcs = "dcs", route
 	})
 	p := realPeer(t, f.ln)
 	op := beginOperation(p)
@@ -339,6 +336,33 @@ func exerciseDCSActionRetirement(t *testing.T, scenario string) {
 			json.NewEncoder(w).Encode(object{"context": snapshot})
 		case "/v1/context/snapshot":
 			json.NewEncoder(w).Encode(snapshot)
+		case "/v1/tools":
+			json.NewEncoder(w).Encode(object{
+				"binding": object{"instance": "fixture", "mission": object{"mission": "original", "generation": 1, "player_revision": 1}},
+				"tools":   []object{{"id": "execute_comm", "readOnly": false, "tool": dcsActions[0]}},
+			})
+		case "/v1/tools/call":
+			var request object
+			if json.NewDecoder(r.Body).Decode(&request) != nil || request["name"] != "execute_comm" {
+				http.Error(w, "invalid action", http.StatusBadRequest)
+				return
+			}
+			toolWrites.Add(1)
+			trace := request["trace_id"]
+			if scenario != "early" {
+				gotTrace <- trace
+				select {
+				case <-settle:
+				case <-r.Context().Done():
+					return
+				}
+				if scenario == "end" {
+					json.NewEncoder(w).Encode(object{"version": coreVersion, "trace_id": trace, "outcome": "executed", "executed": true})
+					return
+				}
+			}
+			w.WriteHeader(http.StatusConflict)
+			json.NewEncoder(w).Encode(object{"error": object{"code": "BINDING_CHANGED"}})
 		case "/v1/stream":
 			testContextStream(w, r, snapshot)
 		case "/":
@@ -358,29 +382,7 @@ func exerciseDCSActionRetirement(t *testing.T, scenario string) {
 				return
 			}
 			writeJSONMessage(ctx, ws, object{"type": "health_ack", "timestamp": probe["timestamp"]})
-			req, err := coreRead(ctx, ws)
-			if err != nil || req["type"] != "tool_request" {
-				return
-			}
-			toolWrites.Add(1)
-			trace := req["payload"].(object)["trace_id"]
-			if scenario != "early" {
-				gotTrace <- trace
-				select {
-				case <-settle:
-				case <-ctx.Done():
-					return
-				}
-				if scenario == "end" {
-					writeJSONMessage(ctx, ws, object{"type": "tool_response", "payload": object{
-						"version": coreVersion, "trace_id": trace, "outcome": "executed", "executed": true,
-					}})
-					return
-				}
-			}
-			writeJSONMessage(ctx, ws, object{"type": "tool_response", "payload": object{
-				"version": coreVersion, "trace_id": trace, "outcome": "blocked", "executed": false, "blocked_reason": "context_changed",
-			}})
+			_, _ = coreRead(ctx, ws)
 		}
 	}))
 	t.Cleanup(core.Close)
@@ -560,7 +562,7 @@ func TestDCSIdleHealthRefreshesWithoutToolDispatch(t *testing.T) {
 
 func TestDCSUnverifiedEchoCannotExecuteInNativeCore(t *testing.T) {
 	core := newLifecycleFixture(t)
-	f, p, op := lifecycleVoice(t, core.route, func(cfg *serviceConfig) { cfg.authorizeDCSActions = nil })
+	f, p, op := lifecycleVoiceManual(t, core.route)
 	hint := object{"ptt_channel": object{
 		"channel": "TX2", "radio_name": "SIMULATED UHF", "frequency_mhz": 265,
 		"recipient": "Texaco", "recipient_type": "Radio", "recipient_category": "Tanker",
@@ -916,7 +918,7 @@ func TestDCSMixedReadOnlyResponse(t *testing.T) {
 			token := create["metadata"].(object)["turn"].(string)
 			const id = "mixed-read"
 			const response = "first-" + id
-			baseline := core.stateReads.Load()
+			baseline := core.toolCalls.Load()
 			f.provider(responseCreated(response, token))
 			var output object
 			if tc.stream {
@@ -966,7 +968,7 @@ func TestDCSMixedReadOnlyResponse(t *testing.T) {
 					p.reply(6)
 					p.status(nil, false, false)
 					f.noCreate()
-					if core.stateReads.Load() != baseline {
+					if core.toolCalls.Load() != baseline {
 						t.Fatal("retired mixed output dispatched a Core read")
 					}
 					return
@@ -977,11 +979,11 @@ func TestDCSMixedReadOnlyResponse(t *testing.T) {
 			result := settleDCSTool(f, p, op, id, "Flight state received.")
 			readings, _ := result["readings"].(object)
 			radios, _ := readings["radios"].([]any)
-			if result["outcome"] != "observed" || len(radios) != 1 || radios[0].(object)["frequency_mhz"] != float64(265) {
+			if result["status"] != "current" || len(radios) != 1 || radios[0].(object)["frequency_mhz"] != float64(265) {
 				t.Fatalf("unexpected Core observation: %v", result)
 			}
-			if got := core.stateReads.Load() - baseline; got != 2 {
-				t.Fatalf("Core state reads = %d, want one observation and one continuation recheck", got)
+			if got := core.toolCalls.Load() - baseline; got != 1 {
+				t.Fatalf("Core tool calls = %d, want one observation without a second query", got)
 			}
 		})
 	}
@@ -1080,7 +1082,7 @@ func TestDCSMixedResponseRejectsInvalidCalls(t *testing.T) {
 			f, p, op := lifecycleVoice(t, core.route, nil)
 			create := dcsTestTurn(f, p, op, 4, 1, nil)
 			const response = "first-mixed-invalid"
-			baseline := core.stateReads.Load()
+			baseline := core.toolCalls.Load()
 			f.provider(responseCreated(response, create["metadata"].(object)["turn"].(string)))
 			f.provider(responsePCM(response, testPCM(4, 3)))
 			p.status(op, false, true)
@@ -1097,7 +1099,7 @@ func TestDCSMixedResponseRejectsInvalidCalls(t *testing.T) {
 				t.Fatalf("unexpected failure status: %v", status)
 			}
 			f.noCreate()
-			if core.stateReads.Load() != baseline || requests.Load() != 0 {
+			if core.toolCalls.Load() != baseline || requests.Load() != 0 {
 				t.Fatal("invalid mixed output dispatched to Core")
 			}
 		})
@@ -1295,7 +1297,7 @@ func TestDCSSeatCrossesAttachmentWriter(t *testing.T) {
 			retired, played := make(chan struct{}, 1), make(chan struct{}, 1)
 			terminalHandled := make(chan struct{}, 1)
 			completions := make(chan *deliveryState, 1)
-			f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+			f := newRealtimeFixtureWithConfig(t, fixtureOwnedListener(core.route, func(ln net.Listener) net.Listener {
 				if queuedFinal {
 					return &interruptionTCPListener{Listener: ln, entered: entered, release: release}
 				}
@@ -1305,9 +1307,9 @@ func TestDCSSeatCrossesAttachmentWriter(t *testing.T) {
 				}
 				return &firstWriteListener{Listener: ln, entered: entered, release: release, afterWrite: true,
 					match: func(b []byte) bool { return bytes.Contains(b, frameType) }}
-			}, nil, func(c *serviceConfig) {
+			}), nil, func(c *serviceConfig) {
 				c.mode, c.dcs = "dcs", core.route
-				permitFixtureDCSActions(c)
+
 				c.observeOutputCompletion = func(state *deliveryState) { completions <- state }
 				c.afterDCSRetirement = func() { retired <- struct{}{} }
 				c.afterProviderFact = func(fact providerFact) {
@@ -1424,7 +1426,7 @@ func TestDCSRetiredHistoryStaysWithAttachmentOperation(t *testing.T) {
 				return &interruptionTCPListener{Listener: ln, entered: entered, release: release}
 			}, nil, func(c *serviceConfig) {
 				c.mode, c.dcs = "dcs", core.route
-				permitFixtureDCSActions(c)
+
 				c.observeOutputCompletion = func(state *deliveryState) { completions <- state }
 				c.afterDCSRetirement = func() { retired <- struct{}{} }
 				c.afterVoiceCommand = func(cmd command) {
@@ -1562,7 +1564,33 @@ func TestDCSRetiredHistoryStaysWithAttachmentOperation(t *testing.T) {
 	}
 }
 
-func TestDCSWriterExitPreservesHeardPrefixAndSentOutcome(t *testing.T) {
+func TestDCSOwnedDetachRetainsConfirmedOutcome(t *testing.T) {
+	var writes atomic.Int32
+	core := newLifecycleFixture(t, &writes)
+	retired := make(chan struct{}, 1)
+	f, p, op := lifecycleVoice(t, core.route, func(c *serviceConfig) {
+		c.writerSettled = func(net.Conn) { retired <- struct{}{} }
+	})
+	create := dcsTestTurn(f, p, op, 4, 1, nil)
+	proposeDCSTool(f, create["metadata"].(object)["turn"].(string), "owned-detach", "execute_comm",
+		`{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`)
+	confirmed := p.read("outcome")["record"].(object)
+	if err := p.c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitSignal(t, f.ctx, retired)
+	replacement := replacementPeer(t, f.ln, f.ctx)
+	replacement.read("status")
+	replacement.send(object{"type": "outcomes", "request_id": 10, "operation_id": op})
+	snapshot := replacement.read("outcomes_snapshot")
+	records := snapshot["records"].([]any)
+	if len(records) != 1 || confirmed["trace_id"] == "" || records[0].(object)["trace_id"] != confirmed["trace_id"] ||
+		records[0].(object)["result"] != "executed" || writes.Load() != 1 {
+		t.Fatalf("lost or reissued confirmed Core action: %v, writes=%d", snapshot, writes.Load())
+	}
+}
+
+func TestDCSManualWriterExitPreservesHeardReadResult(t *testing.T) {
 	for _, writeFailure := range []bool{false, true} {
 		name := "reader_detach"
 		if writeFailure {
@@ -1583,7 +1611,7 @@ func TestDCSWriterExitPreservesHeardPrefixAndSentOutcome(t *testing.T) {
 					}}
 			}, nil, func(c *serviceConfig) {
 				c.mode, c.dcs = "dcs", core.route
-				permitFixtureDCSActions(c)
+
 				c.afterVoiceCommand = func(cmd command) {
 					if cmd.kind == "playback" && cmd.data["state"] == "playing" {
 						played <- struct{}{}
@@ -1603,10 +1631,8 @@ func TestDCSWriterExitPreservesHeardPrefixAndSentOutcome(t *testing.T) {
 			first := dcsTestTurn(f, p, op, 4, 1, nil)
 			finishDCSNoTool(f, p, op, first, "completed-discussion")
 			create := dcsTestTurn(f, p, op, 6, 2, nil)
-			proposeDCSTool(f, create["metadata"].(object)["turn"].(string), "writer-exit", "execute_comm",
-				`{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`)
-			outcome := p.read("outcome")["record"].(object)
-			f.wsCommand("conversation.item.create")
+			proposeDCSTool(f, create["metadata"].(object)["turn"].(string), "writer-exit", "query_flight_state", "{}")
+			readItem := f.wsCommand("conversation.item.create")["item"].(object)["id"].(string)
 			followup := f.wsCommand("response.create")["response"].(object)
 			const response = "result-at-writer-exit"
 			f.provider(object{"type": "response.created", "response": object{"id": response, "metadata": followup["metadata"]}})
@@ -1638,13 +1664,12 @@ func TestDCSWriterExitPreservesHeardPrefixAndSentOutcome(t *testing.T) {
 			replacement := replacementPeer(t, f.ln, f.ctx)
 			readyPeer(replacement, op)
 			assertDCSHistoryBeforeCommit(f, replacement, op, historyEdit{kind: providerTruncate,
-				part: assistantPart{item: "assistant-" + response}, endMS: 2})
+				part: assistantPart{item: "assistant-" + response}, endMS: 2}, historyEdit{kind: providerDelete, part: assistantPart{item: "call-item-writer-exit"}}, historyEdit{kind: providerDelete, part: assistantPart{item: readItem}})
 			replacement.send(object{"type": "outcomes", "request_id": 10, "operation_id": op})
 			snapshot := replacement.read("outcomes_snapshot")
 			records := snapshot["records"].([]any)
-			if toolRequests.Load() != 1 || len(records) != 1 || records[0].(object)["trace_id"] != outcome["trace_id"] ||
-				records[0].(object)["result"] != "executed" {
-				t.Fatalf("writer exit lost or reissued the sent outcome: %v, requests=%d", snapshot, toolRequests.Load())
+			if toolRequests.Load() != 1 || len(records) != 0 {
+				t.Fatalf("manual voice should deliver the read once without action outcomes: %v, requests=%d", snapshot, toolRequests.Load())
 			}
 		})
 	}
@@ -1661,7 +1686,7 @@ func TestDCSAcknowledgedInputAbandonedWhenReplyQueueIsFull(t *testing.T) {
 			match: func(b []byte) bool { return bytes.Contains(b, []byte(`"type":"heartbeat"`)) }}
 	}, nil, func(c *serviceConfig) {
 		c.mode, c.dcs = "dcs", core.route
-		permitFixtureDCSActions(c)
+
 		c.afterVoiceCommand = func(cmd command) {
 			if cmd.kind == "heartbeat" {
 				heartbeats <- struct{}{}
@@ -1735,7 +1760,7 @@ func TestDCSRejectedUnsentToolHistoryAtSeatRetirement(t *testing.T) {
 			next := dcsTestTurn(f, p, op, 6, 2, nil)
 			const call = "unsent"
 			proposeDCSTool(f, next["metadata"].(object)["turn"].(string), call, "execute_comm",
-				`{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":42}`)
+				`{"intent":`)
 			item := f.wsCommand("conversation.item.create")["item"].(object)
 			resultID := item["id"].(string)
 			var result object
@@ -1862,7 +1887,7 @@ func exerciseDCSResultRetirement(t *testing.T, sent bool) {
 	first := dcsTestTurn(f, p, op, 4, 1, nil)
 	finishDCSNoTool(f, p, op, first, "prior-discussion")
 	next := dcsTestTurn(f, p, op, 6, 2, nil)
-	arguments := `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":42}`
+	arguments := `{"intent":`
 	if sent {
 		arguments = `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`
 	}
@@ -1918,6 +1943,9 @@ func (f *lifecycleFixture) shiftMissionQuery(response *http.Response) error {
 		wire["status"] = "ok"
 		wire["data"] = object{"kind": "mission", "mission_id": binding["mission_id"],
 			"reference_revision": f.referenceRevision, "summary": "Fixture mission"}
+		// The next observation, rather than a second tool query, discovers
+		// the replacement player when Rio qualifies the result for delivery.
+		f.seat.Store(true)
 	} else {
 		binding["player_revision"] = binding["player_revision"].(float64) + 1
 	}
@@ -1935,7 +1963,7 @@ func TestDCSMissionResponseNewerSeatRevokesContinuation(t *testing.T) {
 	for _, mode := range []struct {
 		name  string
 		value int32
-	}{{"initial_query", 1}, {"writer_requery", 2}} {
+	}{{"initial_query", 1}, {"writer_snapshot", 2}} {
 		t.Run(mode.name, func(t *testing.T) {
 			core := newLifecycleFixture(t)
 			core.useFixtureStream.Store(true)
@@ -1945,7 +1973,7 @@ func TestDCSMissionResponseNewerSeatRevokesContinuation(t *testing.T) {
 				c.afterDCSRetirement = func() { retired <- struct{}{} }
 			})
 			create := dcsTestTurn(f, p, op, 4, 1, nil)
-			proposeDCSTool(f, create["metadata"].(object)["turn"].(string), "mission-crossing", "query_mission", `{}`)
+			proposeDCSTool(f, create["metadata"].(object)["turn"].(string), "mission-crossing", "query_mission", `{"section":"summary","cursor":null}`)
 			select {
 			case write := <-f.commands:
 				t.Fatalf("new player revision allowed stale provider continuation: %v", write)
@@ -1953,8 +1981,8 @@ func TestDCSMissionResponseNewerSeatRevokesContinuation(t *testing.T) {
 			case <-f.ctx.Done():
 				t.Fatal("Core mission response did not retire old turn")
 			}
-			if count := core.queryCount.Load(); count != mode.value {
-				t.Fatalf("validated %d different query calls, want %d", count, mode.value)
+			if count := core.queryCount.Load(); count != 1 {
+				t.Fatalf("Core query calls = %d, want exactly one", count)
 			}
 			if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
 				t.Fatalf("query reply did not retire only the old turn: %v", status)
@@ -1965,8 +1993,10 @@ func TestDCSMissionResponseNewerSeatRevokesContinuation(t *testing.T) {
 				t.Fatal(err)
 			}
 			core.fixtureSnapshots <- snapshot
-			if status := p.read("status"); status["operation_id"] != op || status["core"] != "ready" {
-				t.Fatalf("confirmed seat did not recover: %v", status)
+			if mode.value == 1 {
+				if status := p.read("status"); status["operation_id"] != op || status["core"] != "ready" {
+					t.Fatalf("confirmed seat did not recover: %v", status)
+				}
 			}
 			// The read call and its obsolete input are deleted before any successor commit.
 			p.send(object{"type": "utterance_start", "request_id": 6, "operation_id": op, "utterance_id": 2, "interruption": object{"kind": "none"}})
@@ -1978,7 +2008,11 @@ func TestDCSMissionResponseNewerSeatRevokesContinuation(t *testing.T) {
 			dcsCommit(f, pcm, "call-item-mission-crossing", "pilot-1")
 			f.provider(f.committed("pilot-2"))
 			p.reply(7)
-			finishDCSNoTool(f, p, op, f.wsCommand("response.create")["response"].(object), "replacement")
+			replacement := f.wsCommand("response.create")["response"].(object)
+			if !strings.Contains(replacement["instructions"].(string), `"player_revision":2`) {
+				t.Fatalf("successor lacks the replacement seat binding: %v", replacement)
+			}
+			finishDCSNoTool(f, p, op, replacement, "replacement")
 		})
 	}
 }
@@ -1991,11 +2025,11 @@ func TestDCSStaleSnapshotRevokesQueuedNativeFinal(t *testing.T) {
 	t.Cleanup(free)
 	staleApplied := make(chan struct{}, 1)
 	completions := make(chan *deliveryState, 1)
-	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+	f := newRealtimeFixtureWithConfig(t, fixtureOwnedListener(core.route, func(ln net.Listener) net.Listener {
 		return &interruptionTCPListener{Listener: ln, entered: entered, release: release}
-	}, nil, func(c *serviceConfig) {
+	}), nil, func(c *serviceConfig) {
 		c.mode, c.dcs = "dcs", core.route
-		permitFixtureDCSActions(c)
+
 		c.observeOutputCompletion = func(state *deliveryState) { completions <- state }
 		c.afterDCSContextUpdate = func(snapshot *coreContext) {
 			if snapshot != nil && !snapshot.fresh("vaicom_state") {
@@ -2062,11 +2096,11 @@ func exerciseDCSSeatChangeWaitingInterruption(t *testing.T, probe bool) {
 	deadline := make(chan time.Time, 1)
 	fixedClock := time.Now()
 	var expire, firstProbe, failProbe atomic.Bool
-	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+	f := newRealtimeFixtureWithConfig(t, fixtureOwnedListener(core.route, func(ln net.Listener) net.Listener {
 		return &interruptionTCPListener{Listener: ln, entered: entered, release: release}
-	}, nil, func(c *serviceConfig) {
+	}), nil, func(c *serviceConfig) {
 		c.mode, c.dcs = "dcs", core.route
-		permitFixtureDCSActions(c)
+
 		c.observeOutputCompletion = func(state *deliveryState) { completions <- state }
 		c.afterDCSRetirement = func() { seatRetired <- struct{}{} }
 		c.correctionNow = func() time.Time {
@@ -2245,11 +2279,11 @@ func exerciseDCSStopWithExtraOutput(t *testing.T, seatFirst, function bool, comp
 	completions := make(chan *deliveryState, 1)
 	waiting, seatRetired, terminalHandled := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
 	const response = "still-open-at-stop"
-	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+	f := newRealtimeFixtureWithConfig(t, fixtureOwnedListener(core.route, func(ln net.Listener) net.Listener {
 		return &interruptionTCPListener{Listener: ln, entered: entered, release: release}
-	}, nil, func(c *serviceConfig) {
+	}), nil, func(c *serviceConfig) {
 		c.mode, c.dcs = "dcs", core.route
-		permitFixtureDCSActions(c)
+
 		c.afterDCSRetirement = func() { seatRetired <- struct{}{} }
 		c.observeOutputCompletion = func(state *deliveryState) { completions <- state }
 		c.afterProviderFact = func(fact providerFact) {
@@ -2384,7 +2418,7 @@ func TestDCSExplicitStopPreservesHeardPrefixAfterReaderDetach(t *testing.T) {
 				return &interruptionTCPListener{Listener: ln, entered: entered, release: release}
 			}, nil, func(c *serviceConfig) {
 				c.mode, c.dcs = "dcs", core.route
-				permitFixtureDCSActions(c)
+
 				c.afterDCSRetirement = func() { seatRetired <- struct{}{} }
 				c.writerSettled = func(net.Conn) { writerSettled <- struct{}{} }
 				c.observeOutputCompletion = func(state *deliveryState) { completions <- state }

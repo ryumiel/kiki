@@ -37,7 +37,7 @@ func (t *dcsTurn) allowsFollowupRead(call *dcsToolCall) bool {
 		entry := t.catalog.byName[call.Name]
 		return entry != nil && entry == call.publicationTool && entry.device == nil
 	}
-	return t.attachment != nil
+	return t.route != nil && t.coreTools.Load() != nil
 }
 
 func checkRealtimeDCSObservation(create realtimeCreate, fact providerFact, emit func(providerFact) bool) bool {
@@ -69,13 +69,10 @@ func (t *dcsTurn) availableTools(followup, readFollowup bool) []object {
 	}
 	if followup {
 		if readFollowup && t.canOfferMoreReads() {
-			if t.attachment != nil && t.coreTools.Load() != nil {
+			if t.coreTools.Load() != nil {
 				return t.coreCatalogTools(true)
 			}
-			if t.attachment != nil && t.route != nil && t.route.supervised {
-				return []object{}
-			}
-			return ownedDCSReadTools
+			return []object{}
 		}
 		return []object{}
 	}
