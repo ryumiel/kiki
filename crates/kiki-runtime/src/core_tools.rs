@@ -28,6 +28,10 @@ pub(crate) fn relay_capabilities(mission: Option<&MissionRef>) -> Value {
         json!({"id":"query_mission_time","readOnly":true,"purpose":"mission_time","tool":{"type":"function","name":"query_mission_time",
                 "description":"Read the current simulator clock.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}),
     ];
+    capabilities.extend([
+        json!({"id":"start_mission_timer","readOnly":false,"tool":{"type":"function","name":"start_mission_timer","description":"Start a timer using the active mission's elapsed simulation time.","parameters":{"type":"object","properties":{"duration_seconds":{"type":"integer","minimum":1}},"required":["duration_seconds"],"additionalProperties":false}}}),
+        json!({"id":"cancel_mission_timer","readOnly":false,"tool":{"type":"function","name":"cancel_mission_timer","description":"Cancel an active mission timer by its ID.","parameters":{"type":"object","properties":{"timer_id":{"type":"string","minLength":1,"maxLength":128}},"required":["timer_id"],"additionalProperties":false}}}),
+    ]);
     if let Some(aircraft) = &mission.aircraft {
         capabilities.extend(structured_tools().iter().map(|tool| {
             json!({
@@ -206,7 +210,56 @@ pub(crate) fn run_mutation(
     runtime: &mut crate::runtime::CoreRuntime,
     request: &Value,
 ) -> std::io::Result<Value> {
-    if !world.context.player_available() || request["read_only"] != false {
+    if request["read_only"] != false {
+        return Ok(Value::Null);
+    }
+    let name = request["capability_id"].as_str().unwrap_or_default();
+    if matches!(name, "start_mission_timer" | "cancel_mission_timer") {
+        let Some(args) = request["arguments"]
+            .as_object()
+            .filter(|args| args.len() == 1)
+        else {
+            return Ok(Value::Null);
+        };
+        let trace = request["trace_id"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        return Ok(match name {
+            "start_mission_timer" => {
+                let Some(seconds) = args
+                    .get("duration_seconds")
+                    .and_then(Value::as_u64)
+                    .filter(|value| *value > 0)
+                else {
+                    return Ok(Value::Null);
+                };
+                match world.start_mission_timer(seconds) {
+                    Some(id) => {
+                        json!({"status":"started","timer_id":id,"executed":true,"outcome":"executed","trace_id":trace})
+                    }
+                    None => {
+                        json!({"status":"unavailable","executed":false,"outcome":"blocked","trace_id":trace})
+                    }
+                }
+            }
+            _ => {
+                let Some(id) = args
+                    .get("timer_id")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty() && value.len() <= 128)
+                else {
+                    return Ok(Value::Null);
+                };
+                if world.cancel_mission_timer(id) {
+                    json!({"status":"cancelled","timer_id":id,"executed":true,"outcome":"executed","trace_id":trace})
+                } else {
+                    json!({"status":"not_found","timer_id":id,"executed":false,"outcome":"blocked","trace_id":trace})
+                }
+            }
+        });
+    }
+    if !world.context.player_available() {
         return Ok(Value::Null);
     }
     let Some(tool) = actions::request(world, request) else {
@@ -297,6 +350,36 @@ mod tests {
     use tokio::sync::{broadcast, mpsc};
 
     #[test]
+    fn mission_timer_tools_bind_clock_and_return_action_outcomes() {
+        let (commands, _) = mpsc::channel(4);
+        let (overlay, _) = broadcast::channel(4);
+        let mut world = kiki_api::world_model::WorldModel::default();
+        world.context.active("mission-one", Some("player-one"));
+        world.observe_mission_clock(Some(0.0), Some(1200.0));
+        let mut runtime =
+            crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        let start = json!({"capability_id":"start_mission_timer", "read_only":false,
+            "arguments":{"duration_seconds":300}, "trace_id":"trace"});
+        let result = run_mutation(&world, &mut runtime, &start).unwrap();
+        assert_eq!(result["status"], "started");
+        assert_eq!(result["outcome"], "executed");
+        assert_eq!(result["trace_id"], "trace");
+        let id = result["timer_id"].as_str().unwrap().to_owned();
+        world.observe_mission_clock(Some(0.0), Some(1499.0));
+        assert!(world.pending_mission_timer_events.is_empty());
+        world.observe_mission_clock(Some(0.0), Some(1503.0));
+        assert_eq!(world.pending_mission_timer_events, vec![id.clone()]);
+        world.observe_mission_clock(Some(0.0), Some(1504.0));
+        assert_eq!(world.pending_mission_timer_events.len(), 1);
+        let cancel = json!({"capability_id":"cancel_mission_timer", "read_only":false,
+            "arguments":{"timer_id":id}, "trace_id":"trace"});
+        assert_eq!(
+            run_mutation(&world, &mut runtime, &cancel).unwrap()["status"],
+            "not_found"
+        );
+    }
+
+    #[test]
     fn flight_summary_distinguishes_valid_zero_false_and_stale_sources() {
         use kiki_core::world_model_types::{SOURCE_DCS_LUA, SOURCE_VAICOM_STATE};
         let mut world = kiki_api::world_model::WorldModel::default();
@@ -336,7 +419,7 @@ mod tests {
             crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
         runtime.context_fence = Some(world.context.dispatch_fence.clone());
         let catalog = local_catalog(&runtime, &world);
-        assert_eq!(catalog["tools"].as_array().unwrap().len(), 12);
+        assert_eq!(catalog["tools"].as_array().unwrap().len(), 14);
         let binding = &catalog["binding"];
         for name in [
             "query_f14_display_status",

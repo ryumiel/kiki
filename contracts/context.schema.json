@@ -1325,6 +1325,20 @@
                 }
               },
               "required": ["kind", "record"]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": { "const": "mission_timer_elapsed" },
+                "timer_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "format": "kiki-context-identifier"
+                }
+              },
+              "required": ["kind", "timer_id"]
             }
           ]
         }

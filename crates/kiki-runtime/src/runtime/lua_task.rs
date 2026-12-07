@@ -84,6 +84,9 @@ async fn handle_producer_event(
             stream_broadcaster.emit_state(&model);
             stream_broadcaster.emit_status(&model);
         }
+        for id in std::mem::take(&mut model.pending_mission_timer_events) {
+            stream_broadcaster.emit_mission_timer_elapsed(&id, &model);
+        }
         if let Some(event) = &radio {
             if let Some(record) = model.radio_history.latest() {
                 stream_broadcaster.emit_radio(record, &model);
