@@ -778,7 +778,7 @@ Every outer frame uses that schema's shared `schemaVersion` definition; nested
 DCS-BIOS delta payloads use their own schema's `version` default.
 
 `GET /v1/stream` also accepts optional query parameters:
-- `subscribe`: comma-separated initial DCS-BIOS control IDs for per-client delta delivery.
+- `subscribe`: comma-separated initial DCS-BIOS control IDs for per-client delta delivery. The exact value `context` selects the context-only stream. Manual and supervised Go Rio both use this subscription. It delivers a bootstrap snapshot, context events (snapshots and captured radio records), and resync notices. On disconnect, a sequence gap or a resync notice, Rio fetches a fresh snapshot and reconnects. This restores current context. Recovering missed radio records requires the separate radio history replay protocol.
 - `client_id`: caller-supplied SSE client identifier. If omitted, the Core generates one.
 
 Use the same `client_id` when calling `POST /v1/subscriptions` for incremental updates.

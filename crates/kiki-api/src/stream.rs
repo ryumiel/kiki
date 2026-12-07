@@ -715,13 +715,14 @@ pub fn sse_response_with_initial_context(
     last_event_id: Option<&str>,
     snapshot: kiki_core::mission_context::ContextSnapshot,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, StreamRegistrationError> {
+    let context_only = subscribe.as_deref() == Some("context");
     sse_response_internal(
         broadcaster,
-        subscribe,
+        subscribe.filter(|_| !context_only),
         requested_client_id,
         last_event_id,
         Some(snapshot),
-        false,
+        context_only,
     )
 }
 
@@ -1103,6 +1104,55 @@ mod tests {
         let fresh = received.try_recv().unwrap();
         assert!(fresh.payload["lua"]["ias_kts"].is_null());
         assert_eq!(fresh.binding, barrier.binding);
+    }
+
+    #[tokio::test]
+    async fn context_subscription_matches_scoped_stream() {
+        use axum::response::IntoResponse;
+
+        let broadcaster = history_broadcaster();
+        let model = WorldModel::default();
+        let snapshot = model.context_snapshot();
+        let manual = sse_response_with_initial_context(
+            broadcaster.clone(),
+            Some("context".into()),
+            None,
+            None,
+            snapshot.clone(),
+        )
+        .unwrap();
+        let supervised =
+            sse_response_for_owned_context(broadcaster.clone(), None, snapshot).unwrap();
+        broadcaster.emit_event("radio_message", json!({"text": "generic lane"}), &model);
+        broadcaster.emit_event(
+            "context_event",
+            json!({"event": {"kind": "radio", "record": {"text": "captured radio"}}}),
+            &model,
+        );
+        broadcaster.emit_context(&model);
+
+        let mut received = Vec::new();
+        for response in [manual, supervised] {
+            let mut body = response.into_response().into_body().into_data_stream();
+            let mut payloads = Vec::new();
+            for expected in ["snapshot", "radio", "snapshot"] {
+                let bytes = tokio::time::timeout(Duration::from_secs(2), body.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                let data = std::str::from_utf8(&bytes)
+                    .unwrap()
+                    .lines()
+                    .find_map(|line| line.strip_prefix("data: "))
+                    .unwrap();
+                let frame: Value = serde_json::from_str(data).unwrap();
+                assert_eq!(frame["payload"]["event"]["kind"], expected);
+                payloads.push(frame["payload"].clone());
+            }
+            received.push(payloads);
+        }
+        assert_eq!(received[0], received[1]);
     }
 
     #[tokio::test]

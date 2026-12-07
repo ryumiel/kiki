@@ -71,15 +71,11 @@ func (d *DCSRoute) watchContext(ctx context.Context, initialized chan<- struct{}
 }
 
 func (d *DCSRoute) contextEvents(ctx context.Context, emit func(*coreContext) bool) {
-	path := "/v1/stream"
-	if d.supervised {
-		path += "?subscribe=context"
-	}
 	credential, err := d.readCredential(ctx)
 	if err != nil {
 		return
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.state+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.state+"/v1/stream?subscribe=context", nil)
 	if err != nil {
 		return
 	}

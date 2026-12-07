@@ -445,7 +445,17 @@ func exerciseDCSActionRetirement(t *testing.T, scenario string) {
 	}
 }
 
-func TestDCSContextGapResynchronizes(t *testing.T) {
+func TestDCSContextSubscriptionRecovers(t *testing.T) {
+	for _, mode := range []string{"manual", "supervised"} {
+		for _, fault := range []string{"disconnect", "sequence_gap", "resync_required"} {
+			t.Run(mode+"/"+fault, func(t *testing.T) {
+				checkContextRecovery(t, mode, fault)
+			})
+		}
+	}
+}
+
+func checkContextRecovery(t *testing.T, mode, fault string) {
 	first := object{"observation_id": "fixture:1", "binding": object{
 		"core_instance_id": "fixture", "mission_id": "original", "generation": 1, "player_revision": 1,
 	}, "lifecycle": object{"status": "active"}}
@@ -455,6 +465,10 @@ func TestDCSContextGapResynchronizes(t *testing.T) {
 	var subsequent atomic.Bool
 	gap := make(chan struct{})
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+fixtureToken {
+			http.Error(w, "wrong credential", http.StatusUnauthorized)
+			return
+		}
 		switch r.URL.Path {
 		case "/v1/context/snapshot":
 			if subsequent.Load() {
@@ -463,6 +477,11 @@ func TestDCSContextGapResynchronizes(t *testing.T) {
 				json.NewEncoder(w).Encode(first)
 			}
 		case "/v1/stream":
+			if r.URL.RawQuery != "subscribe=context" {
+				t.Errorf("unexpected subscription %s", r.URL)
+				http.Error(w, "expected context subscription", http.StatusBadRequest)
+				return
+			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			if subsequent.Load() {
 				writeTestContextEvent(w, second, 3)
@@ -471,8 +490,15 @@ func TestDCSContextGapResynchronizes(t *testing.T) {
 				select {
 				case <-gap:
 					subsequent.Store(true)
-					io.WriteString(w, "data: {\"type\":\"status\",\"payload\":{\"kind\":\"resync_required\"}}\n\n")
-					w.(http.Flusher).Flush()
+					switch fault {
+					case "disconnect":
+						return
+					case "sequence_gap":
+						writeTestContextEvent(w, second, 3)
+					case "resync_required":
+						io.WriteString(w, "data: {\"type\":\"status\",\"payload\":{\"kind\":\"resync_required\"}}\n\n")
+						w.(http.Flusher).Flush()
+					}
 				case <-r.Context().Done():
 				}
 			}
@@ -480,12 +506,24 @@ func TestDCSContextGapResynchronizes(t *testing.T) {
 		}
 	}))
 	defer core.Close()
-	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	control := "ws" + strings.TrimPrefix(core.URL, "http")
+	var route *DCSRoute
+	var err error
+	if mode == "supervised" {
+		route, err = NewSupervisedDCSRoute(control, core.URL)
+		if err == nil {
+			route.client.Transport = core.Client().Transport
+			route.streamClient.Transport = core.Client().Transport
+		}
+		ctx = context.WithValue(ctx, coreAttachmentContextKey{}, &integrationDCSConn{ctx: ctx, token: fixtureToken})
+	} else {
+		route, err = NewDCSRoute(control, core.URL, fixtureToken)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
 	observations := make(chan *coreContext, 8)
 	initial := make(chan struct{})
 	go route.watchContext(ctx, initial, func(c *coreContext) bool {
@@ -515,8 +553,10 @@ func TestDCSContextGapResynchronizes(t *testing.T) {
 	if next() != nil {
 		t.Fatal("stream gap adopted the unverified replacement")
 	}
-	if c := next(); c == nil || c.Binding.Revision != 2 {
-		t.Fatalf("snapshot did not resynchronize the player revision: %v", c)
+	for range 2 {
+		if c := next(); c == nil || c.Binding.Revision != 2 {
+			t.Fatalf("recovery snapshot or reconnected stream has wrong revision: %v", c)
+		}
 	}
 }
 
