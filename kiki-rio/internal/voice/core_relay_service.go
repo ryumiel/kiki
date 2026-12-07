@@ -344,7 +344,10 @@ func (s *voiceService) invokeSelectedCore(bound *attachedCoreRelay, publication 
 		if relay := p.coreRelay; p.relayAccess() && relay == bound && relay.state.current.id == publication && relay.binding == selection.core && relay.mission != nil {
 			for _, descriptor := range relay.capabilities {
 				tool := descriptor["tool"].(object)
-				if tool["name"] == name && descriptor["readOnly"] == readOnly && validCapabilityArguments(descriptor, args) {
+				_, structured := coreDCSDescriptor(descriptor)
+				valid := structured && validCoreArguments(descriptor, args) ||
+					!structured && validCapabilityArguments(descriptor, args)
+				if tool["name"] == name && descriptor["readOnly"] == readOnly && valid {
 					return s.queueCoreRelay(p, relay, descriptor["id"].(string), args, readOnly, finish)
 				}
 			}
@@ -385,6 +388,19 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 			wire["trace_id"], wire["intent"] = trace, call.publicationTool.descriptor["id"]
 		}
 		if output != nil {
+			if call.publicationTool != nil && call.publicationTool.device == nil && !call.readOnly() {
+				// Relay admission can succeed even when Core queues or blocks
+				// the requested simulator operation. Preserve both outcomes.
+				if domain, ok := output["outcome"].(string); ok && (domain == "blocked" || domain == "queued" || domain == "executed") {
+					wire["outcome"] = domain
+					if reason, ok := output["blocked_reason"].(string); ok {
+						wire["reason"] = reason
+					}
+					if id, ok := output["trace_id"].(string); ok && id != "" {
+						wire["trace_id"] = id
+					}
+				}
+			}
 			if call.publicationTool != nil && call.publicationTool.descriptor["purpose"] == "mission_time" {
 				output = publishedClockOutput(output)
 			}

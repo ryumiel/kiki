@@ -439,9 +439,7 @@ impl Drop for VerifiedCoreRelay {
 
 fn retryable_read(message: &Value) -> bool {
     message["read_only"] == true
-        && message["arguments"]
-            .as_object()
-            .is_some_and(|args| args.is_empty())
+        && message["arguments"].is_object()
         && matches!(
             message["capability_id"].as_str(),
             Some(
@@ -450,6 +448,10 @@ fn retryable_read(message: &Value) -> bool {
                     | "query_f14_display_status"
                     | "list_f14_navigation_points"
                     | "query_f14_navigation_status"
+                    | "query_mission"
+                    | "query_cockpit"
+                    | "query_navigation"
+                    | "query_radio_history"
             )
         )
 }
@@ -795,10 +797,16 @@ mod tests {
             ias_kts: Some(240.0),
             ..Default::default()
         });
+        let result = flight_status(&world);
+        assert_eq!(result["status"], "current");
         assert_eq!(
-            flight_status(&world),
-            json!({"status":"current","readings":{"altitude_ft":12000.0,"ias_kts":240.0}})
+            result["readings"],
+            json!({"altitude_ft":12000.0,"ias_kts":240.0})
         );
+        assert_eq!(result["summary"]["power_state"], serde_json::Value::Null);
+        assert_eq!(result["summary"]["airborne"], serde_json::Value::Null);
+        assert_eq!(result["summary"]["phase"], "Enroute");
+        assert!(result["summary"]["phase_confidence"].as_f64().unwrap() > 0.0);
     }
 
     #[test]

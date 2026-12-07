@@ -3,8 +3,7 @@
 ## Local Core tool discovery and invocation
 
 Clients of a running Core can discover the same mission-qualified tools that
-Core publishes to Rio. The [HTTP tool schema](../../contracts/core-tools-http.schema.json) owns the request and catalog shapes. Both endpoints require the [Core IPC bearer
-token](#http-authentication-port-7201).
+Core publishes to Rio. The [HTTP tool schema](../../contracts/core-tools-http.schema.json) owns the request and catalog shapes. The CLI authenticates with the [Core IPC bearer token](#http-authentication-port-7201). Supervised Rio uses its verified, peer-bound attachment grant.
 
 - `GET /v1/tools` returns `tools` and `binding`. Each tool entry includes its
   identifier, read-only flag and function definition with its argument schema.
@@ -13,6 +12,8 @@ token](#http-authentication-port-7201).
   `binding` from discovery. Send the binding back unchanged. Core checks current
   ownership, mission, player and availability before dispatch. A successful call
   returns the tool's JSON result directly.
+- A caller may include a UUID `trace_id` to correlate a mutation with its
+  outcome. This ID does not make a mutation safe to replay.
 - If the binding has expired, discover the current catalog before making a new
   decision. After losing a response to a state-changing call, its outcome is
   unknown. Clients must not automatically repeat it.
@@ -26,28 +27,30 @@ or arguments rejected by the selected tool, and
 See the [CLI usage examples](../../crates/kiki-cli/README.md) for querying
 the running instance from a terminal.
 
-### Shared DCS tool contract (target)
+### Shared DCS tool contract
 
 Core owns discovery, argument validation, context binding, execution and domain
 results for DCS tools. With the same mission, player, aircraft and authority,
-shared Rio, supervised Rio and kiki-cli should obtain identical tool IDs,
+shared Rio, supervised Rio and kiki-cli obtain identical tool IDs,
 argument schemas, units and domain outcomes. Rio selects a tool from speech
 and renders its answer. The CLI accepts explicit JSON and prints the result.
 Transport envelopes and trace IDs can differ.
 
-This is a migration target. The current local CLI and shared Rio use the Core
-catalog. Supervised Rio also has its own publication and result shaping.
+The local CLI and supervised Rio discover the catalog over HTTP. Shared Rio
+receives the same definitions in a bound Core publication. A read-only turn
+offers only reads. The independent, unattached voice route retains its legacy
+tools.
 
-| Existing IDs | Current publication | Behavior to preserve |
+| Tool IDs | Core availability | Behavior |
 | --- | --- | --- |
-| `query_flight_state` | Both Rio paths and CLI | Qualified ownship instruments, fuel, heading and radio tuning across the current result shapes |
-| `query_mission_time` | Shared Rio and CLI | Simulator clock when the mission is known even if the aircraft is unknown |
-| `query_f14_display_status`, `list_f14_navigation_points`, `query_f14_navigation_status` | Shared Rio and CLI | Display context, slot initial values and last cockpit observations, and active steering remain distinct |
-| `query_mission`, `query_navigation`, `query_cockpit`, `query_radio_history` | Supervised Rio | Structured reads retain selection, observation identity, partial results, limits and continuation cursors where applicable |
-| `execute_checklist` | Both Rio paths and CLI | Explicit start, advance and abort of an identified procedure and the reason for a blocked or pending action |
-| `execute_comm`, `execute_jester` | Supervised Rio | Core must check the specific requested operation and the caller's authority before dispatch |
+| `query_flight_state` | Known player aircraft | Qualified ownship instruments, fuel, heading and radio tuning |
+| `query_mission_time` | Active mission | Simulator clock even if the aircraft is unknown |
+| `query_f14_display_status`, `list_f14_navigation_points`, `query_f14_navigation_status` | Supported F-14 | Display context, slot initial values and last cockpit observations, and active steering |
+| `query_mission`, `query_navigation`, `query_cockpit`, `query_radio_history` | Known player aircraft | Structured reads with selection, observation identity, partial results, limits and continuation cursors where applicable |
+| `execute_checklist`, `execute_jester` | Supported F-14, action authority | Dispatch a validated simulator operation and return its Core result |
+| `execute_comm` | Known player aircraft, action authority | Dispatch an explicitly requested simulator communication |
 
-The target flight summary accepts an empty object and uses the current player.
+The flight summary accepts an empty object and uses the current player.
 It reports electrical power, flight phase and classification confidence, and
 airborne status. A false airborne value is a valid observation. Missing or
 expired evidence yields an unknown value. Phase confidence does not measure

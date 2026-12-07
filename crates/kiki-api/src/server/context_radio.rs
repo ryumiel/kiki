@@ -26,23 +26,16 @@ fn error_status(error: &str) -> StatusCode {
     }
 }
 
-pub(super) async fn history(state: &HttpServerState, request: QueryRequest) -> Response {
+pub(super) fn history(
+    model: &WorldModel,
+    request: QueryRequest,
+) -> kiki_core::mission_context::QueryResult {
     let query: RadioQuery = match serde_json::from_value(request.query) {
         Ok(query) => query,
         Err(_) => {
-            let model = state.world_model.read().await;
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(context_error(
-                    model.context_snapshot(),
-                    request.call_id,
-                    "invalid_request",
-                )),
-            )
-                .into_response();
+            return context_error(model.context_snapshot(), request.call_id, "invalid_request");
         }
     };
-    let mut model = state.world_model.write().await;
     let snapshot = model.context_snapshot();
     let mut result = context_error(snapshot.clone(), request.call_id, "invalid_request");
     let current = matches!(query.scope, RadioScope::Current { .. });
@@ -55,9 +48,9 @@ pub(super) async fn history(state: &HttpServerState, request: QueryRequest) -> R
                 && model.context.observation_is_current()));
     if !valid {
         result.error = Some("binding_changed".into());
-        return (StatusCode::CONFLICT, Json(result)).into_response();
+        return result;
     }
-    let available = source_available(&model);
+    let available = source_available(model);
     let now = model.radio_history.now_ms();
     let read = model
         .radio_history
@@ -71,7 +64,7 @@ pub(super) async fn history(state: &HttpServerState, request: QueryRequest) -> R
                     .limitations
                     .push("Radio replay gap; restart history lookup from retained records.".into());
             }
-            return (error_status(error.code()), Json(result)).into_response();
+            return result;
         }
     };
     result.error = None;
@@ -103,7 +96,7 @@ pub(super) async fn history(state: &HttpServerState, request: QueryRequest) -> R
     result.data = Some(serde_json::to_value(page).expect("radio page"));
     result.next_cursor = next;
     result.omitted_count = omitted as u64;
-    (StatusCode::OK, Json(result)).into_response()
+    result
 }
 
 fn qualifications(coverage: &[String]) -> Vec<String> {
@@ -141,7 +134,7 @@ pub(super) async fn sync_handler(
         }
         _ => None,
     };
-    let mut model = state.world_model.write().await;
+    let model = state.world_model.read().await;
     let binding = model.context.lifecycle.binding();
     let mut result = RadioSyncResponse {
         version: 1,

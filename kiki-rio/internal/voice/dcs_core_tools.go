@@ -52,6 +52,20 @@ func (t *dcsTurn) loadCoreCatalog(ctx context.Context, baseline coreContext) err
 	return nil
 }
 
+func (t *dcsTurn) bindCoreDescriptor(call *dcsToolCall) bool {
+	catalog := t.coreTools.Load()
+	if catalog == nil {
+		return true
+	}
+	for _, entry := range catalog.Tools {
+		if entry["id"] == call.Name {
+			call.coreDescriptor = entry
+			return true
+		}
+	}
+	return false
+}
+
 func (t *dcsTurn) coreCatalogTools(readOnly bool) []object {
 	catalog := t.coreTools.Load()
 	tools := []object{}
@@ -178,7 +192,9 @@ func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall
 			}
 		}
 		if query := ownedDCSQuery(call.Name, args, baseline); query != nil {
-			if data, ok := result["data"].(map[string]any); ok {
+			// An unavailable read describes missing evidence. Requiring that
+			// same source to be fresh would discard Core's domain result.
+			if data, ok := result["data"].(map[string]any); ok && result["status"] != "unavailable" && result["error"] == nil {
 				status, _ := result["status"].(string)
 				qualified, valid := qualifiedDCSQuery(baseline, query, object(data), status)
 				if !valid {

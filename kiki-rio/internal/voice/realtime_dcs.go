@@ -4,6 +4,11 @@ package voice
 // turn can return a cached read result for a previously spent call ID.
 func (p *realtimeProvider) acceptDCSTool(create realtimeCreate, settlement *realtimeDCSSettlement, seenCalls map[string]struct{}, fact *providerFact) bool {
 	call := fact.tool
+	if call != nil && create.dcs != nil {
+		// This settlement also carries Rio-local tools. Only Core catalog
+		// entries acquire Core's read-only classification.
+		create.dcs.bindCoreDescriptor(call)
+	}
 	if call == nil || !(create.dcsFirst || create.readFollowup && call.readOnly()) || len(seenCalls) >= maxRealtimeResponses ||
 		(settlement.audioPart.item != "" && settlement.audioPart != fact.part) {
 		return false

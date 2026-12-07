@@ -230,6 +230,11 @@ func TestOwnedCoreNativeCatalogPublishesMissionTime(t *testing.T) {
 	if result["status"] == nil || result["outcome"] != nil {
 		t.Fatalf("native Core clock result not preserved: %v", result)
 	}
+	call = dcsToolCall{Name: "query_navigation", Arguments: `{"select":"ownship","reference_ids":[]}`, CallID: "nav"}
+	result = turn.currentResult(call, turn.handle(ctx, call))
+	if result["status"] != "unavailable" || result["data"] == nil || result["outcome"] != nil {
+		t.Fatalf("missing navigation evidence lost its Core result: %v", result)
+	}
 }
 
 func TestCoreToolOutcomeRetainsIntentAndBlockedReason(t *testing.T) {

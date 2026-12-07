@@ -265,6 +265,64 @@
       }
     },
     {
+      "id": "core_structured_query",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "context": {},
+        "request_id": 20,
+        "core_instance_id": "local-core-1",
+        "capabilities": [
+          {
+            "id": "query_navigation",
+            "readOnly": true,
+            "tool": {
+              "type": "function",
+              "name": "query_navigation",
+              "description": "Read qualified ownship and fixed references or Core-computed horizontal distance and true bearing. Use exact reference IDs. Planned references do not establish current positions or landing availability.",
+              "parameters": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "select": {
+                    "type": "string",
+                    "enum": [
+                      "ownship",
+                      "references",
+                      "relative_geometry"
+                    ]
+                  },
+                  "reference_ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "maxItems": 16
+                  }
+                },
+                "required": [
+                  "select",
+                  "reference_ids"
+                ]
+              }
+            }
+          }
+        ],
+        "mission_state": {
+          "status": "current",
+          "binding": {
+            "core_instance_id": "local-core-1",
+            "mission_id": "mission-1",
+            "generation": 2,
+            "player_revision": 3
+          }
+        }
+      }
+    },
+    {
       "id": "core_current_with_purpose",
       "direction": "client",
       "valid": true,
@@ -657,6 +715,23 @@
         "call_id": "2",
         "capability_id": "query_flight_state",
         "arguments": {},
+        "read_only": true
+      }
+    },
+    {
+      "id": "relay_invoke_structured_query",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "core_relay_invoke",
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "publication_id": "00000000000000000000000000000001",
+        "call_id": "3",
+        "capability_id": "query_cockpit",
+        "arguments": {
+          "select": { "controls": [{ "id": "PLT_GEAR_LEVER", "output_index": 0 }] }
+        },
         "read_only": true
       }
     },

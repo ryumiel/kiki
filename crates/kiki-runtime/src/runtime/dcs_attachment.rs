@@ -8,7 +8,7 @@ pub(super) const TOKEN_PREFIX: &str = "integration-dcs:";
 
 // Core owns authorization for the scoped attachment. Its list mirrors the
 // existing Go DCS action surface, never the generic Core command namespace.
-const SCOPED_INTENTS: &[&str] = &[
+pub(crate) const SCOPED_INTENTS: &[&str] = &[
     "COMMS.TANKER_REQUEST_REFUEL",
     "COMMS.AWACS_DECLARE",
     "COMMS.AWACS_PICTURE",

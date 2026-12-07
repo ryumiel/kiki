@@ -304,6 +304,78 @@ func validCapabilityArguments(definition, args object) bool {
 	return true
 }
 
+// Core descriptors use the known DCS schemas. Device publications continue to
+// use the primitive capabilityDescriptor contract above.
+func coreDCSDescriptor(value object) (object, bool) {
+	if !fields(value, "id readOnly tool", "") || !isCapabilityID(value["id"]) {
+		return nil, false
+	}
+	tool, ok := value["tool"].(object)
+	if !ok || !fields(tool, "type name description parameters", "") || tool["type"] != "function" || tool["name"] != value["id"] {
+		return nil, false
+	}
+	description, ok := tool["description"].(string)
+	if !ok || description == "" || utf8.RuneCountInString(description) > 512 {
+		return nil, false
+	}
+	known := ownedDCSReadTools
+	expectedReadOnly := true
+	if value["readOnly"] == false {
+		known = dcsActions
+		expectedReadOnly = false
+	}
+	if value["readOnly"] != expectedReadOnly {
+		return nil, false
+	}
+	for _, expected := range known {
+		if expected["name"] != tool["name"] || tool["name"] == "query_flight_state" {
+			continue
+		}
+		want, err := json.Marshal(expected["parameters"])
+		got, marshalErr := json.Marshal(tool["parameters"])
+		if err == nil && marshalErr == nil && bytes.Equal(want, got) {
+			return value, true
+		}
+	}
+	return nil, false
+}
+
+// Core revalidates argument types and nested selectors against its own
+// contract. Admission here checks the outer argument names and requirements.
+func validCoreArguments(definition, args object) bool {
+	tool, ok := definition["tool"].(object)
+	if !ok || args == nil {
+		return false
+	}
+	params, ok := tool["parameters"].(object)
+	if !ok {
+		return false
+	}
+	properties, ok := params["properties"].(object)
+	if !ok {
+		return false
+	}
+	required, ok := params["required"].([]any)
+	if !ok {
+		return false
+	}
+	for _, key := range required {
+		name, ok := key.(string)
+		if !ok {
+			return false
+		}
+		if _, exists := args[name]; !exists {
+			return false
+		}
+	}
+	for name := range args {
+		if _, ok := properties[name]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func validPublicationContext(v any) bool {
 	ctx, ok := v.(object)
 	if !ok || ctx == nil || len(ctx) > 8 {
@@ -351,6 +423,9 @@ func publicationDescriptors(raw []any, core bool) ([]object, bool) {
 			}
 		}
 		descriptor, ok := capabilityDescriptor(definition)
+		if !ok && core {
+			descriptor, ok = coreDCSDescriptor(definition)
+		}
 		if !ok {
 			return nil, false
 		}

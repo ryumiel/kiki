@@ -366,7 +366,7 @@ pub(crate) async fn history(
         });
     }
 
-    let mut world = wiring.world_model.write().await;
+    let world = wiring.world_model.read().await;
     let context = world.context_snapshot();
     if context.binding.mission_id.is_none() || !world.context.observation_is_current() {
         return Ok(history_reply("unavailable", vec![], None, None));

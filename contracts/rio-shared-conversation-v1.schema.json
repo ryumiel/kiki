@@ -1233,6 +1233,54 @@
       "required": ["type", "name", "description", "parameters"],
       "additionalProperties": false
     },
+    "core_dcs_publication_tool": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "function" },
+        "name": {
+          "enum": [
+            "query_cockpit",
+            "query_navigation",
+            "query_radio_history",
+            "query_mission",
+            "execute_comm",
+            "execute_checklist",
+            "execute_jester"
+          ]
+        },
+        "description": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "type": { "const": "object" },
+            "properties": {
+              "type": "object",
+              "maxProperties": 16,
+              "propertyNames": {
+                "$ref": "#/definitions/capability_identifier"
+              },
+              "additionalProperties": { "type": "object" }
+            },
+            "required": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/capability_identifier" },
+              "maxItems": 16,
+              "uniqueItems": true
+            },
+            "additionalProperties": { "const": false }
+          },
+          "required": [
+            "type",
+            "properties",
+            "required",
+            "additionalProperties"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": ["type", "name", "description", "parameters"],
+      "additionalProperties": false
+    },
     "core_descriptor": {
       "type": "object",
       "properties": {
@@ -1242,7 +1290,12 @@
         "readOnly": {
           "type": "boolean"
         },
-        "tool": { "$ref": "#/definitions/publication_tool" },
+        "tool": {
+          "anyOf": [
+            { "$ref": "#/definitions/publication_tool" },
+            { "$ref": "#/definitions/core_dcs_publication_tool" }
+          ]
+        },
         "purpose": {
           "enum": ["mission_time", "flight_status"]
         }
