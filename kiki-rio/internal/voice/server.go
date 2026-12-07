@@ -3449,7 +3449,7 @@ func (s *voiceService) onProvider(f providerFact) {
 			g.clockPendingCall = f.clockCall
 		} else {
 			if g.dcs == nil || f.tool == nil || (g.dcsToolUsed &&
-				(g.dcs.attachment == nil || !f.tool.readOnly() || g.dcsActionItem != "" || g.dcsToolCount >= maxOwnedReadProposals)) ||
+				(!g.dcs.allowsFollowupRead(f.tool) || g.dcsToolCount >= maxOwnedReadProposals)) ||
 				(f.part.item != "" && !f.tool.readOnly()) ||
 				(g.part.item != "" && g.part != f.part) {
 				s.lose()

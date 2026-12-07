@@ -66,6 +66,12 @@ automatic retransmission. Report a changed cockpit setting only when supported
 by a subsequent observation. Looking up the active destination performs no
 action. Pausing Rio narration leaves the Core checklist and its item intact.
 
+In a shared or supervised DCS voice turn, Rio can follow an explicitly
+requested steering change with a Core read of the destination. After the
+first tool call, only reads are eligible for subsequent DCS calls. A queued
+command and a destination that still shows the previous waypoint can
+therefore appear together in the same turn.
+
 ## Observed mission context
 
 The version-1 [context contract](../../contracts/context.schema.json) owns the

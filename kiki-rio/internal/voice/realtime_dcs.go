@@ -9,7 +9,7 @@ func (p *realtimeProvider) acceptDCSTool(create realtimeCreate, settlement *real
 		// entries acquire Core's read-only classification.
 		create.dcs.bindCoreDescriptor(call)
 	}
-	if call == nil || !(create.dcsFirst || create.readFollowup && call.readOnly()) || len(seenCalls) >= maxRealtimeResponses ||
+	if call == nil || !(create.dcsFirst || create.readFollowup && create.dcs.allowsFollowupRead(call)) || len(seenCalls) >= maxRealtimeResponses ||
 		(settlement.audioPart.item != "" && settlement.audioPart != fact.part) {
 		return false
 	}
@@ -29,6 +29,17 @@ func (p *realtimeProvider) acceptDCSTool(create realtimeCreate, settlement *real
 	return true
 }
 
+func (t *dcsTurn) allowsFollowupRead(call *dcsToolCall) bool {
+	if t == nil || !call.readOnly() {
+		return false
+	}
+	if t.catalog != nil {
+		entry := t.catalog.byName[call.Name]
+		return entry != nil && entry == call.publicationTool && entry.device == nil
+	}
+	return t.attachment != nil
+}
+
 func checkRealtimeDCSObservation(create realtimeCreate, fact providerFact, emit func(providerFact) bool) bool {
 	return !create.followup || create.dcs == nil || create.dcs.ctx.Err() != nil ||
 		create.dcs.observationCurrent() ||
@@ -38,7 +49,18 @@ func checkRealtimeDCSObservation(create realtimeCreate, fact providerFact, emit 
 func (t *dcsTurn) availableTools(followup, readFollowup bool) []object {
 	if t.relayTools != nil {
 		if followup {
-			return []object{}
+			if !readFollowup || t.catalog == nil {
+				return []object{}
+			}
+			reads := []object{}
+			for _, tool := range t.relayTools {
+				name, _ := tool["name"].(string)
+				entry := t.catalog.byName[name]
+				if entry != nil && entry.device == nil && entry.descriptor["readOnly"] == true {
+					reads = append(reads, tool)
+				}
+			}
+			return reads
 		}
 		return t.relayTools
 	}

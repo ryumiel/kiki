@@ -390,31 +390,193 @@ mod tests {
         )
         .is_none());
     }
-    #[tokio::test]
-    async fn http_fixture_serves_f14_tools_and_preserves_mutation_guards() {
+    async fn request(
+        addr: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        payload: Value,
+    ) -> (u16, Value) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::{TcpListener, TcpStream};
-        use tokio::sync::RwLock;
-        async fn request(
+        use tokio::net::TcpStream;
+        let mut socket = TcpStream::connect(addr).await.unwrap();
+        let body = if method == "GET" {
+            String::new()
+        } else {
+            payload.to_string()
+        };
+        socket.write_all(format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer fixture-secret\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).await.unwrap();
+        let status = response[9..12].parse().unwrap();
+        let body = response.split_once("\r\n\r\n").unwrap().1;
+        (status, serde_json::from_str(body).unwrap())
+    }
+
+    fn observe_steering(world: &mut kiki_api::world_model::WorldModel, selector: u16) {
+        use kiki_api::world_model::{observations::ObservationTime, SOURCE_DCS_BIOS};
+        use kiki_core::context_v2::ControlValue;
+        use std::collections::HashMap;
+        let time = ObservationTime::now();
+        let source = world.sources.get_mut(SOURCE_DCS_BIOS).unwrap();
+        source.connected = true;
+        source.stale = false;
+        source.last_seen_at = Some(time.instant);
+        let values = HashMap::from([
+            ("PLT_HUD_MODE".into(), ControlValue::Str("2".into())),
+            ("PLT_STEER_MODE".into(), ControlValue::Str("2".into())),
+            ("RIO_TID_MODE_DEST".into(), ControlValue::Integer(selector)),
+        ]);
+        let names: Vec<String> = values.keys().cloned().collect();
+        world.observe_f14_bios(&values, &names, time);
+    }
+
+    async fn check_steering_and_checklist(
+        addr: std::net::SocketAddr,
+        world: &tokio::sync::RwLock<kiki_api::world_model::WorldModel>,
+        binding: &Value,
+        queued_commands: &mut mpsc::Receiver<kiki_dcs::dcs_lua::protocol::DcsCommand>,
+        feedback: &mut broadcast::Receiver<kiki_core::contracts::OverlayPayload>,
+    ) {
+        async fn tool_call(
+            binary: Option<&str>,
             addr: std::net::SocketAddr,
-            method: &str,
-            path: &str,
-            payload: Value,
-        ) -> (u16, Value) {
-            let mut socket = TcpStream::connect(addr).await.unwrap();
-            let body = if method == "GET" {
-                String::new()
-            } else {
-                payload.to_string()
+            binding: &Value,
+            name: &str,
+            args: Value,
+        ) -> Value {
+            let Some(binary) = binary else {
+                let (status, result) = request(
+                    addr,
+                    "POST",
+                    "/v1/tools/call",
+                    json!({"name":name, "arguments":args, "binding":binding}),
+                )
+                .await;
+                assert_eq!(status, 200, "{name}: {result}");
+                return result;
             };
-            socket.write_all(format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer fixture-secret\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
-            let mut response = String::new();
-            socket.read_to_string(&mut response).await.unwrap();
-            let status = response[9..12].parse().unwrap();
-            let body = response.split_once("\r\n\r\n").unwrap().1;
-            (status, serde_json::from_str(body).unwrap())
+            let binary = binary.to_owned();
+            let name = name.to_owned();
+            let output = tokio::task::spawn_blocking(move || {
+                std::process::Command::new(binary)
+                    .env("KIKI_IPC_TOKEN", "fixture-secret")
+                    .args([
+                        "--port",
+                        &addr.port().to_string(),
+                        "tool",
+                        "call",
+                        &name,
+                        "--args",
+                        &args.to_string(),
+                    ])
+                    .output()
+                    .unwrap()
+            })
+            .await
+            .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            serde_json::from_slice(&output.stdout).unwrap()
         }
-        let (commands, _) = mpsc::channel(4);
+        let cli_binary = std::env::var("KIKI_TEST_CLI_BINARY").ok();
+        let mut clients = vec![None];
+        if let Some(path) = cli_binary.as_deref() {
+            clients.push(Some(path));
+        }
+        for binary in clients {
+            observe_steering(&mut *world.write().await, 0);
+            let before = tool_call(
+                binary,
+                addr,
+                binding,
+                "query_f14_navigation_status",
+                json!({}),
+            )
+            .await;
+            assert_eq!(before["steering"]["destination"], "WAY PT 1");
+            assert!(
+                queued_commands.try_recv().is_err(),
+                "read must not send a command"
+            );
+            let action = tool_call(
+                binary,
+                addr,
+                binding,
+                "execute_jester",
+                json!({"intent":"JESTER.NAV_WPT_NEXT"}),
+            )
+            .await;
+            assert_eq!(action["outcome"], "queued");
+            assert_eq!(action["executed"], true);
+            let command = queued_commands
+                .try_recv()
+                .expect("explicit change dispatches once");
+            let kiki_dcs::dcs_lua::protocol::DcsCommand::Bound {
+                expected_context,
+                command,
+            } = command
+            else {
+                panic!("expected a player-bound DCS command");
+            };
+            assert_eq!(
+                expected_context,
+                world.read().await.context.lifecycle.binding()
+            );
+            let kiki_dcs::dcs_lua::protocol::DcsCommand::JesterCommand { payload, .. } = *command
+            else {
+                panic!("expected the Jester waypoint command");
+            };
+            assert_eq!(payload.intent_id.as_deref(), Some("JESTER.NAV_WPT_NEXT"));
+            assert!(
+                queued_commands.try_recv().is_err(),
+                "one explicit request produces one command"
+            );
+            let before_observation = tool_call(
+                binary,
+                addr,
+                binding,
+                "query_f14_navigation_status",
+                json!({}),
+            )
+            .await;
+            assert_eq!(
+                before_observation["steering"]["destination"], "WAY PT 1",
+                "queue receipt must not change observation"
+            );
+            observe_steering(&mut *world.write().await, 1);
+            let after = tool_call(
+                binary,
+                addr,
+                binding,
+                "query_f14_navigation_status",
+                json!({}),
+            )
+            .await;
+            assert_eq!(after["steering"]["destination"], "WAY PT 2");
+            for action in ["start", "abort"] {
+                let result = tool_call(
+                    binary,
+                    addr,
+                    binding,
+                    "execute_checklist",
+                    json!({"intent":"CHK.STARTUP","action":action}),
+                )
+                .await;
+                assert_eq!(result["executed"], true, "{action}: {result}");
+                assert!(feedback.try_recv().is_ok());
+            }
+            while feedback.try_recv().is_ok() {}
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_fixture_serves_f14_tools_and_preserves_mutation_guards() {
+        use tokio::net::TcpListener;
+        use tokio::sync::RwLock;
+        let (commands, mut queued_commands) = mpsc::channel(4);
         let (overlay, mut feedback) = broadcast::channel(16);
         let mut model = kiki_api::world_model::WorldModel::default();
         model.context.active("mission-one", Some("player-one"));
@@ -423,6 +585,7 @@ mod tests {
             aircraft_type: Some("F-14B".into()),
             ..Default::default()
         });
+        observe_steering(&mut model, 0);
         let mut core = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
         core.context_fence = Some(model.context.dispatch_fence.clone());
         let world = Arc::new(RwLock::new(model));
@@ -448,6 +611,8 @@ mod tests {
         let (status, catalog) = request(addr, "GET", "/v1/tools", json!(null)).await;
         assert_eq!(status, 200);
         let binding = catalog["binding"].clone();
+        check_steering_and_checklist(addr, &world, &binding, &mut queued_commands, &mut feedback)
+            .await;
         for name in [
             "query_f14_display_status",
             "list_f14_navigation_points",
