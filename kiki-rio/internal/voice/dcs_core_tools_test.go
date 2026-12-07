@@ -18,6 +18,7 @@ func TestOwnedDCSUsesCoreCatalogAndCallsOnce(t *testing.T) {
 	baseline.Lifecycle.Status = "active"
 	_ = json.Unmarshal([]byte(`[{"source_id":"dcs_lua","connected":true,"stale":false}]`), &baseline.Sources)
 	var posts atomic.Int32
+	var withdrawLua atomic.Bool
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+fixtureToken {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -25,7 +26,11 @@ func TestOwnedDCSUsesCoreCatalogAndCallsOnce(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/v1/context/snapshot":
-			_ = json.NewEncoder(w).Encode(baseline)
+			snapshot := baseline
+			if withdrawLua.Load() {
+				snapshot.Sources = nil
+			}
+			_ = json.NewEncoder(w).Encode(snapshot)
 		case "/v1/tools":
 			_ = json.NewEncoder(w).Encode(object{
 				"binding": object{"instance": "core-1", "mission": object{"mission": mission, "generation": 7, "player_revision": 3}},
@@ -84,6 +89,10 @@ func TestOwnedDCSUsesCoreCatalogAndCallsOnce(t *testing.T) {
 	action := dcsToolCall{Name: "execute_jester", Arguments: `{"intent":"JESTER.NAV_WPT_NEXT"}`, CallID: "action-1"}
 	if got := turn.handle(ctx, action); got["outcome"] != "executed" || posts.Load() != 2 {
 		t.Fatalf("action result differs from Core: %v", got)
+	}
+	withdrawLua.Store(true)
+	if turn.observationCurrent() {
+		t.Fatal("retained flight reading after its source was withdrawn")
 	}
 }
 
