@@ -2,6 +2,45 @@
   "version": 3,
   "wire_cases": [
     {
+      "id": "manual_core_auth_begin",
+      "direction": "client",
+      "message": {
+        "type": "manual_core_auth_begin",
+        "request_id": 1
+      },
+      "valid": true
+    },
+    {
+      "id": "manual_core_auth_prove",
+      "direction": "client",
+      "message": {
+        "type": "manual_core_auth_prove",
+        "request_id": 1,
+        "proof": "0101010101010101010101010101010101010101010101010101010101010101"
+      },
+      "valid": true
+    },
+    {
+      "id": "manual_core_auth_challenge",
+      "direction": "server",
+      "message": {
+        "type": "manual_core_auth_challenge",
+        "request_id": 1,
+        "nonce": "0101010101010101010101010101010101010101010101010101010101010101"
+      },
+      "valid": true
+    },
+    {
+      "id": "reject_malformed_manual_core_proof",
+      "direction": "client",
+      "message": {
+        "type": "manual_core_auth_prove",
+        "request_id": 2,
+        "proof": "invalid"
+      },
+      "valid": false
+    },
+    {
       "id": "v3_hello",
       "direction": "client",
       "message": {

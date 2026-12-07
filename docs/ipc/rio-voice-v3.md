@@ -646,6 +646,40 @@ is unavailable, the voice turn can proceed without DCS authority. An observed
 mission or generation change ends the operation and resets provider history.
 A seat change retires obsolete work and preserves discussion for the mission.
 
+### Manual Core client authentication
+
+Connect to the loopback listener of the Rio process you launched with
+`--connect-core`. This handshake proves client possession of the Core IPC
+credential to that listener. It relies on the client selecting the intended
+local service. After
+the v3 hello and before starting an operation, send
+`{"type":"manual_core_auth_begin","request_id":2}`. Rio returns a
+`manual_core_auth_challenge` with that request ID and a fresh 32-byte nonce
+encoded as lowercase hex. Compute the proof locally. For example, in Python:
+
+```python
+import hashlib
+import hmac
+
+proof = hmac.new(
+    core_ipc_token.encode("utf-8"),
+    b"kiki-rio/manual-core-auth/v1\x00" + bytes.fromhex(challenge["nonce"]),
+    hashlib.sha256,
+).hexdigest()
+```
+
+Send `{"type":"manual_core_auth_prove","request_id":3,"proof":"<hex digest>"}`
+and wait for the `ok/manual_auth_verified` reply before Start. Rio returns
+`invalid/manual_auth_failed` for an incorrect or expired proof,
+`not_ready/manual_auth_unavailable` outside the eligible connection, and
+`busy/operation_active` during an operation. The nonce is single-use and
+expires after 30 seconds. Closing an authenticated connection ends its voice
+operation. To inspect its retained outcomes from a new connection, authenticate
+again and request the original operation ID.
+A peer may skip authentication for a read-only session. The current Core
+catalog controls which actions an authenticated peer can propose. A lost
+reply to a dispatched mutation yields an unknown outcome and no automatic retry.
+
 The standalone TCP client can provide channel and recipient hints for
 read-only turns. When Rio starts with `--connect-core`, it discovers the
 current Core catalog over HTTP and sends reads with the binding from discovery.
@@ -675,7 +709,7 @@ child receives only the attachment proof.
 Both manual and supervised DCS connections use the current Core catalog for
 cockpit, navigation, captured radio history, and paged mission reference
 queries. Each call uses the binding captured for the turn. Query data is an observation and supplies no
-action authority. A supervised Integration turn can use up to three reads
+action authority. A Core-connected turn can use up to three reads
 in successive responses. Each response still accepts one proposal and only
 the initial response can propose an action.
 

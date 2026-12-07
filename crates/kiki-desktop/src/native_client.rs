@@ -534,6 +534,7 @@ fn check_schema(rule: &Value, root: &Value) -> Result<(), CodecError> {
                     value.as_str(),
                     Some(
                         "^[0-9a-f]{32}$"
+                            | "^[0-9a-f]{64}$"
                             | "^(0|[1-9][0-9]{0,19})$"
                             | "^[a-z0-9][a-z0-9._/-]*$"
                             | "^[A-Za-z0-9_-]{1,64}$"
@@ -584,14 +585,16 @@ fn check_schema(rule: &Value, root: &Value) -> Result<(), CodecError> {
     Ok(())
 }
 
+fn lowercase_hex(text: &str, len: usize) -> bool {
+    text.len() == len
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 fn format_valid(name: &str, text: &str, max_frame: usize) -> bool {
     match name {
-        "kiki-hex-id" => {
-            text.len() == 32
-                && text
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        }
+        "kiki-hex-id" => lowercase_hex(text, 32),
         "kiki-safe-text" => text
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.: /-".contains(&b)),
@@ -615,6 +618,7 @@ fn format_valid(name: &str, text: &str, max_frame: usize) -> bool {
 fn pattern_valid(pattern: &str, text: &str) -> bool {
     match pattern {
         "^[0-9a-f]{32}$" => format_valid("kiki-hex-id", text, 0),
+        "^[0-9a-f]{64}$" => lowercase_hex(text, 64),
         "^(0|[1-9][0-9]{0,19})$" => {
             text == "0"
                 || (!text.starts_with('0')

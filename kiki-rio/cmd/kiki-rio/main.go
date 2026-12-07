@@ -39,7 +39,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	flags := flag.NewFlagSet("kiki-rio", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	connectCore := flags.Bool("connect-core", false, "offer read-only tools from the configured local Core (openai or grok)")
+	connectCore := flags.Bool("connect-core", false, "connect to local Core for reads and peer-authenticated actions (openai or grok)")
 	frontend := flags.Bool("frontend-supervised", false, "run General Rio owned by the local Frontend")
 	isolated := flags.Bool("isolated", false, "run a separate deterministic foreground Rio")
 	address := flags.String("listen", "127.0.0.1:0", "loopback TCP address")

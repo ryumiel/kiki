@@ -67,15 +67,30 @@ func (t *dcsTurn) bindCoreDescriptor(call *dcsToolCall) bool {
 	return false
 }
 
+// actionLifetime belongs to the peer that proved authority for this turn.
+func (t *dcsTurn) actionLifetime() context.Context {
+	if t.attachment != nil {
+		return t.attachment.ctx
+	}
+	return t.manualAuthority
+}
+
+func (t *dcsTurn) actionAuthorityRevoked() bool {
+	lifetime := t.actionLifetime()
+	return lifetime != nil && lifetime.Err() != nil
+}
+
 func (t *dcsTurn) coreCatalogTools(readOnly bool) []object {
 	catalog := t.coreTools.Load()
 	tools := []object{}
 	if catalog == nil {
 		return tools
 	}
+	authority := t.actionLifetime()
+	allowActions := t.actions && authority != nil && authority.Err() == nil
 	for _, entry := range catalog.Tools {
 		isRead := entry["readOnly"] == true
-		if (readOnly || !t.actions || t.attachment == nil) && !isRead {
+		if (readOnly || !allowActions) && !isRead {
 			continue
 		}
 		tool, _ := entry["tool"].(map[string]any)
@@ -96,7 +111,8 @@ func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall
 	if definition == nil || definition["readOnly"] != call.readOnly() {
 		return dcsOutcome("rejected", "unsupported_tool")
 	}
-	if !call.readOnly() && (!t.actions || t.attachment == nil) {
+	authority := t.actionLifetime()
+	if !call.readOnly() && (!t.actions || authority == nil) {
 		return dcsOutcome("rejected", "client_action_unavailable")
 	}
 	var trace string
@@ -106,15 +122,21 @@ func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall
 		if err != nil {
 			return dcsOutcome("rejected", "request_not_sent")
 		}
-		if t.attachment.ctx.Err() != nil || ctx.Err() != nil || !t.dispatch.start() {
+		if authority.Err() != nil || ctx.Err() != nil || !t.dispatch.start() {
 			return dcsOutcome("rejected", "request_not_sent")
 		}
-		var cancel context.CancelFunc
-		settlement = context.WithValue(settlement, coreAttachmentContextKey{}, t.attachment)
-		settlement, cancel = context.WithCancel(settlement)
-		defer cancel()
-		stop := context.AfterFunc(t.attachment.ctx, cancel)
-		defer stop()
+		if t.attachment == nil {
+			// The manual grant is a child of the service context. It outlives
+			// turn retirement but is synchronously revoked on peer disconnect.
+			settlement = authority
+		} else {
+			var cancel context.CancelFunc
+			settlement = context.WithValue(settlement, coreAttachmentContextKey{}, t.attachment)
+			settlement, cancel = context.WithCancel(settlement)
+			defer cancel()
+			stop := context.AfterFunc(authority, cancel)
+			defer stop()
+		}
 		deadline, hasDeadline := ctx.Deadline()
 		if hasDeadline {
 			var stopDeadline context.CancelFunc

@@ -6,7 +6,7 @@ can add an explicit LAN listener and admit
 [shared conversation peers](../docs/ipc/rio-voice-v3.md#protected-shared-conversation). Omit `-provider` to use the CLI's deterministic development and
 verification provider. It needs no credentials and returns fixed PCM for each
 completed General Conversation input. Select a live provider explicitly.
-A manual Core connection provides read-only flight and mission tools. The supervised Integration connection also supports authorized actions.
+A manual Core connection provides flight and mission reads. Authenticated manual peers and supervised Integration peers can also request Core actions.
 Desktop builds bundle this Go service. The root fixture suite retains TypeScript compatibility peers for offline verification.
 
 ## Build and run
@@ -281,7 +281,9 @@ go run ./cmd/kiki-rio -provider grok --connect-core
 With `--connect-core`, a standalone v3 voice client can use the reads that
 Core advertises for the current mission, player and aircraft. For example,
 Rio answers a mission summary question with `query_mission` using
-`{"section":"summary","cursor":null}`. Direct connections are read-only.
+`{"section":"summary","cursor":null}`. Reads are available by default. A manual voice client that holds the same IPC
+credential as the CLI can authenticate its connection before Start to use all
+tools in the current Core catalog. See the [manual client handshake](../docs/ipc/rio-voice-v3.md#manual-core-client-authentication).
 See the [Core tool contract](../docs/ipc/core-rio.md#shared-dcs-tool-contract)
 and the [v3 protocol lifecycle](../docs/ipc/rio-voice-v3.md).
 

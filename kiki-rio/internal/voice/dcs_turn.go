@@ -9,22 +9,23 @@ import (
 )
 
 type dcsTurn struct {
-	relayTools     []object
-	catalog        *publicationTurn
-	actions        bool
-	attachment     *integrationDCSConn
-	route          *DCSRoute
-	ctx            context.Context
-	cancelCtx      context.CancelFunc
-	dispatch       providerDispatch
-	resultDispatch providerDispatch
-	prompts        object
-	routing        object
-	baseline       atomic.Pointer[coreContext]
-	observed       atomic.Pointer[dcsObservation]
-	reads          sync.Mutex
-	readResults    map[string]ownedDCSRead
-	coreTools      atomic.Pointer[ownedCoreCatalog]
+	relayTools      []object
+	catalog         *publicationTurn
+	actions         bool
+	attachment      *integrationDCSConn
+	manualAuthority context.Context
+	route           *DCSRoute
+	ctx             context.Context
+	cancelCtx       context.CancelFunc
+	dispatch        providerDispatch
+	resultDispatch  providerDispatch
+	prompts         object
+	routing         object
+	baseline        atomic.Pointer[coreContext]
+	observed        atomic.Pointer[dcsObservation]
+	reads           sync.Mutex
+	readResults     map[string]ownedDCSRead
+	coreTools       atomic.Pointer[ownedCoreCatalog]
 }
 
 const ownedDCSReadLimit = 3

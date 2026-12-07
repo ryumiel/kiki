@@ -22,7 +22,7 @@ func TestPilotSteeringReadContinuationAcrossRioPaths(t *testing.T) {
 		{"id": "execute_jester", "readOnly": false, "tool": dcsTool("execute_jester", "Change steering", object{"intent": object{"type": "string"}}, "intent")},
 	}
 	tools := []object{descriptors[0]["tool"].(object), descriptors[1]["tool"].(object)}
-	owned := &dcsTurn{attachment: &integrationDCSConn{}, actions: true}
+	owned := &dcsTurn{attachment: &integrationDCSConn{ctx: t.Context()}, actions: true}
 	owned.coreTools.Store(&ownedCoreCatalog{Tools: descriptors})
 	owned.baseline.Store(&coreContext{})
 	shared := &dcsTurn{relayTools: tools, catalog: &publicationTurn{byName: map[string]*publishedTool{

@@ -233,6 +233,12 @@ type voiceAttachment struct {
 	timedOutInstructor       *playbackReceipt
 	endedPlayback            *playbackReceipt
 	retiredHostedCapture     *retiredHostedCapture
+	manualAuthority          context.Context
+	cancelManualAuthority    context.CancelFunc
+	manualAuthenticated      bool
+	manualChallenge          [32]byte
+	manualChallengeIssued    bool
+	manualChallengeDeadline  time.Time
 }
 
 type acceptedPeer struct{ net.Conn }
@@ -1062,6 +1068,16 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		s.detach(p)
 		return
 	}
+	if cmd.kind == "manual_core_auth_begin" || cmd.kind == "manual_core_auth_prove" {
+		if !p.hello {
+			s.detach(p)
+			return
+		}
+		if err := s.handleManualCoreAuth(p, cmd); err != nil {
+			s.detach(p)
+		}
+		return
+	}
 	if p.shared && cmd.kind == "hello" && !p.hello {
 		if cmd.data["version"] == float64(wireVersion) {
 			s.negotiateVoiceHandoff(p, cmd)
@@ -1256,6 +1272,9 @@ func (s *voiceService) attach(conn net.Conn) {
 	}
 	p := &voiceAttachment{conn: conn, out: make(chan deliveryItem, deliveryQueueSize), epoch: &deliveryEpoch{}}
 	ownedDCS, _ := conn.(*integrationDCSConn)
+	if manualCoreEligible(s.config.dcs, conn, shared) && ownedDCS == nil {
+		p.manualAuthority, p.cancelManualAuthority = context.WithCancel(s.ctx)
+	}
 	if lifecycle := s.config.lifecycle; lifecycle != nil && lifecycle.Admit != nil {
 		p.managedHello = make(chan struct{}, 1)
 	}
@@ -1272,13 +1291,15 @@ func (s *voiceService) attach(conn net.Conn) {
 		dcs:                s.config.dcs,
 		dcsActions:         s.config.dcs != nil && ownedDCS != nil,
 		coreStatus:         s.dcsHealth,
-		outcomes:           s.outcomeSnapshot,
-		mode:               s.config.mode,
-		send:               func(m object) error { return p.enqueue(deliveryItem{message: m}) },
-		start:              func(c command, state conversation) error { return s.start(p, c, state) },
-		end:                s.end,
-		statusHeld:         func() bool { return s.operation != nil && s.operation.provider == nil },
-		busy:               s.admissionBlocked,
+		outcomes: func(c command) object {
+			return s.outcomeSnapshot(c, p.manualAuthenticated && p.manualAuthority != nil && p.manualAuthority.Err() == nil)
+		},
+		mode:       s.config.mode,
+		send:       func(m object) error { return p.enqueue(deliveryItem{message: m}) },
+		start:      func(c command, state conversation) error { return s.start(p, c, state) },
+		end:        s.end,
+		statusHeld: func() bool { return s.operation != nil && s.operation.provider == nil },
+		busy:       s.admissionBlocked,
 		completing: func() bool {
 			g := s.generation
 			return g != nil && (!g.hasPendingTool() || !g.terminal || g.donePart != g.terminalPart)
@@ -1353,6 +1374,12 @@ func (s *voiceService) readAttachment(p *voiceAttachment, shared bool) {
 		}
 		return true
 	})
+	if p.cancelManualAuthority != nil {
+		p.cancelManualAuthority()
+		// A half-closed client can still read. Close both halves before the
+		// service processes readEnd so no retired output reaches that peer.
+		s.closeConnection(p.conn)
+	}
 	if _, ok := p.conn.(*integrationDCSConn); ok {
 		// The service may still have earlier events to process. Revoke
 		// provider work as soon as this verified socket stops receiving.
@@ -1421,6 +1448,9 @@ func readVoiceCommands(conn net.Conn, shared bool, forward func(command) bool) e
 
 func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 	for item := range p.out {
+		if p.manualAuthority != nil && p.manualAuthority.Err() != nil {
+			return net.ErrClosed
+		}
 		if receipt := item.coreReceipt; receipt != nil {
 			receipt.delivery.Store(coreReceiptWriting)
 			if err := s.writeDeliveryMessage(p, receipt.frame); err != nil {
@@ -1561,6 +1591,12 @@ func (s *voiceService) closeConnection(conn net.Conn) {
 func (s *voiceService) detach(p *voiceAttachment) {
 	if _, attached := s.peers[p]; !attached {
 		return
+	}
+	if p.cancelManualAuthority != nil {
+		p.cancelManualAuthority()
+	}
+	if p.manualAuthenticated && s.operation != nil && s.operation.origin == p {
+		s.end()
 	}
 	p.withdrawProgramAuthority()
 	delete(s.peers, p)
@@ -2328,6 +2364,9 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 		ctx, cancel := context.WithCancel(s.operation.ctx)
 		attachment, _ := in.origin.conn.(*integrationDCSConn)
 		dcs = &dcsTurn{route: s.config.dcs, ctx: ctx, cancelCtx: cancel, routing: in.routing, prompts: s.state.prompts, actions: s.operation.dcsActions && in.origin.dcsActions, attachment: attachment}
+		if in.origin.manualAuthenticated && s.operation.origin == in.origin {
+			dcs.manualAuthority = in.origin.manualAuthority
+		}
 		if current := s.operation.dcsCurrent; current != nil && current.usable() {
 			dcs.baseline.Store(current)
 		}
@@ -2483,7 +2522,7 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				}
 				continue
 			}
-			if action.tool != nil && action.dcs != nil && action.dcs.attachment != nil && action.dcs.attachment.ctx.Err() != nil {
+			if action.tool != nil && action.dcs != nil && action.dcs.actionAuthorityRevoked() {
 				return
 			}
 			err := stream.writeAction(op.ctx, action)

@@ -212,7 +212,7 @@ func decodeShared(line []byte, shared bool) (command, error) {
 	if isActivityCommand(kind) {
 		return decodeActivityCommand(line, m, kind, shared)
 	}
-	if ((shared && kind == "hello") || kind == confirmationGet || kind == confirmationSet || kind == voiceSelect) && !uniqueVoiceFields(line) {
+	if ((shared && kind == "hello") || kind == confirmationGet || kind == confirmationSet || kind == voiceSelect || kind == "manual_core_auth_begin" || kind == "manual_core_auth_prove") && !uniqueVoiceFields(line) {
 		return command{}, errWire
 	}
 	if kind == capabilityResult && !uniqueCapabilityFields(line) {
@@ -332,6 +332,17 @@ func decodeShared(line []byte, shared bool) (command, error) {
 			valid = (m["state"] == "complete" || m["state"] == "playing") && integer(m["output_id"], 1, maxID) && integer(m["played_samples"], 0, maxID)
 		}
 	case "heartbeat":
+	case "manual_core_auth_begin":
+		required = "request_id"
+		valid = !shared
+	case "manual_core_auth_prove":
+		required = "request_id proof"
+		proof, ok := m["proof"].(string)
+		valid = !shared && ok && len(proof) == 64 && proof == strings.ToLower(proof)
+		if valid {
+			_, err := hex.DecodeString(proof)
+			valid = err == nil
+		}
 	default:
 		return command{}, errWire
 	}
