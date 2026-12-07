@@ -215,6 +215,12 @@ func (t *dcsTurn) handleUncached(ctx, settlement context.Context, call dcsToolCa
 	if baseline == nil || !baseline.usable() {
 		return dcsOutcome("unavailable", "core_context_unavailable")
 	}
+	if t.attachment != nil && t.route.supervised {
+		if t.coreTools.Load() == nil {
+			return dcsOutcome("unavailable", "core_catalog_unavailable")
+		}
+		return t.callCoreTool(ctx, settlement, call, args, *baseline, observation)
+	}
 	if t.attachment != nil && t.coreTools.Load() != nil {
 		return t.callCoreTool(ctx, settlement, call, args, *baseline, observation)
 	}

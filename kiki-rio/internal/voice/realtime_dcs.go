@@ -45,6 +45,9 @@ func (t *dcsTurn) availableTools(followup, readFollowup bool) []object {
 			if t.attachment != nil && t.coreTools.Load() != nil {
 				return t.coreCatalogTools(true)
 			}
+			if t.attachment != nil && t.route != nil && t.route.supervised {
+				return []object{}
+			}
 			return ownedDCSReadTools
 		}
 		return []object{}

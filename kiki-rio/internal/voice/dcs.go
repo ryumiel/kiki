@@ -205,7 +205,13 @@ func (d *DCSRoute) readJSON(ctx context.Context, path string, request object, li
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return coreHTTPStatus(response.StatusCode)
+		var envelope struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(response.Body, 8192)).Decode(&envelope)
+		return coreHTTPError{status: coreHTTPStatus(response.StatusCode), code: envelope.Error.Code}
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil || int64(len(data)) > limit || json.Unmarshal(data, result) != nil {
@@ -217,6 +223,14 @@ func (d *DCSRoute) readJSON(ctx context.Context, path string, request object, li
 type coreHTTPStatus int
 
 func (s coreHTTPStatus) Error() string { return fmt.Sprintf("Core returned HTTP %d", int(s)) }
+
+type coreHTTPError struct {
+	status coreHTTPStatus
+	code   string
+}
+
+func (e coreHTTPError) Error() string        { return e.status.Error() }
+func (e coreHTTPError) Is(target error) bool { return target == e.status }
 
 func (d *DCSRoute) queryMission(ctx context.Context, state coreContext, callID string) object {
 	if !state.fresh("vaicom_state") {

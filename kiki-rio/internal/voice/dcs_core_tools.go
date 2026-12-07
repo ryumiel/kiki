@@ -84,7 +84,13 @@ func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall
 	if !call.readOnly() && !t.actions {
 		return dcsOutcome("rejected", "client_action_unavailable")
 	}
+	var trace string
 	if !call.readOnly() {
+		var err error
+		trace, err = coreTrace()
+		if err != nil {
+			return dcsOutcome("rejected", "request_not_sent")
+		}
 		if t.attachment.ctx.Err() != nil || ctx.Err() != nil || !t.dispatch.start() {
 			return dcsOutcome("rejected", "request_not_sent")
 		}
@@ -103,11 +109,19 @@ func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall
 			ctx = settlement
 		}
 	}
-	var result object
-	err := t.route.readJSON(ctx, "/v1/tools/call", object{
+	request := object{
 		"name": call.Name, "arguments": args, "binding": catalog.Binding,
-	}, 128<<10, &result)
+	}
+	if trace != "" {
+		request["trace_id"] = trace
+	}
+	var result object
+	err := t.route.readJSON(ctx, "/v1/tools/call", request, 128<<10, &result)
 	if errors.Is(err, coreHTTPStatus(http.StatusConflict)) {
+		var response coreHTTPError
+		if errors.As(err, &response) && response.code == "TOOL_REJECTED" {
+			return dcsOutcome("rejected", "tool_rejected")
+		}
 		return dcsOutcome("rejected", "context_changed")
 	}
 	if errors.Is(err, coreHTTPStatus(http.StatusBadRequest)) {
@@ -120,9 +134,18 @@ func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall
 	}
 	if err != nil {
 		if !call.readOnly() {
-			return dcsOutcome("unknown", "core_response_unconfirmed")
+			return object{"outcome": "unknown", "reason": "core_response_unconfirmed", "trace_id": trace}
 		}
 		return dcsOutcome("unavailable", "core_query_unavailable")
+	}
+	if !call.readOnly() {
+		executed, valid := result["executed"].(bool)
+		outcome, _ := result["outcome"].(string)
+		if result["trace_id"] != trace || !valid ||
+			(outcome != "blocked" && outcome != "queued" && outcome != "executed") ||
+			(outcome == "blocked" && executed) || (outcome != "blocked" && !executed) {
+			return object{"outcome": "unknown", "reason": "core_response_unconfirmed", "trace_id": trace}
+		}
 	}
 	if call.readOnly() {
 		observation := dcsObservation{ctx: baseline}
