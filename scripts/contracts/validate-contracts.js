@@ -22,7 +22,7 @@ ajv.addFormat(
   "kiki-context-identifier",
   (text) => text.length > 0 && Buffer.byteLength(text, "utf8") <= 128,
 );
-addFormats(ajv, ["date-time"]);
+addFormats(ajv, ["date-time", "uuid"]);
 ajv.addSchema(loadJson("cockpit-catalog.schema.json"));
 ajv.addSchema(loadJson("context.schema.json"));
 

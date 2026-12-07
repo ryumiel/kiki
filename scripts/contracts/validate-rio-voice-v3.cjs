@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const Ajv = require("ajv");
+const addFormats = require("ajv-formats");
 const { addNativeClientFormats } = require("./native-client-formats.cjs");
 const schema = require("../../contracts/rio-voice-v3.schema.json");
 const fixture = require("../../contracts/fixtures/rio-voice-v3.json");
@@ -65,6 +66,7 @@ function checkCapturedSpan(span, bytes, frameSamples, validateWire, name) {
 
 function validateRioVoiceV3Contract() {
   const ajv = new Ajv({ strict: true, allErrors: true });
+  addFormats(ajv, ["uuid"]);
   addNativeClientFormats(ajv, profile);
   ajv.addFormat(
     "kiki-prompt-utf8",

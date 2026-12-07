@@ -35,6 +35,7 @@ pub struct WorldModel {
     pub context: kiki_core::mission_context::MissionContextReducer,
     pub observations: observations::ObservationLedger,
     pub radio_history: kiki_core::transcript::radio::RadioLedger,
+    pub(crate) mission_queries: crate::mission_query::SharedMissionQueries,
     /// Once the observed bridge is present, compatibility packets cannot restore
     /// current projections after a player/mission fence.
     pub producer_context_enabled: bool,
@@ -91,6 +92,7 @@ impl Default for WorldModel {
             context: Default::default(),
             observations: Default::default(),
             radio_history: Default::default(),
+            mission_queries: Default::default(),
             producer_context_enabled: false,
             comms_mission_id: None,
             historical_transcripts: HashMap::new(),

@@ -28,6 +28,7 @@
           "$ref": "rio-shared-conversation-v1.schema.json#/definitions/capability_identifier"
         },
         "arguments": { "type": "object" },
+        "trace_id": { "type": "string", "format": "uuid" },
         "binding": { "type": "object" }
       },
       "required": ["name", "arguments", "binding"],

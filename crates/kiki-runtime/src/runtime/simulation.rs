@@ -66,7 +66,11 @@ pub fn simulated_world(scenario: SimulationScenario) -> WorldModel {
     world
         .context
         .active("explicit-simulation", Some("simulated-player"));
-    let mut snapshot = VaicomSnapshot::default();
+    world.producer_context_enabled = true;
+    let mut snapshot = VaicomSnapshot {
+        aircraft_id: Some("F-14B".into()),
+        ..Default::default()
+    };
     snapshot.mission.title = Some("Kiki explicit macOS SIMULATION".into());
     snapshot.player.callsign = Some("SIMULATION".into());
     snapshot.radios.push(CommsRadio {
@@ -96,7 +100,11 @@ pub fn simulated_world(scenario: SimulationScenario) -> WorldModel {
             )]),
         );
     }
-    world.update_from_vaicom(&snapshot);
+    world.update_from_associated_vaicom(&snapshot);
+    world.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
+        aircraft_type: Some("F-14B".into()),
+        ..Default::default()
+    });
     world
         .snapshot_v2
         .bios

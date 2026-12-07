@@ -2,6 +2,7 @@
 //! and query under the WorldModel lock. No clock or identity comes from Rio.
 
 use std::collections::VecDeque;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -193,17 +194,32 @@ struct Cursor {
     coverage: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct RadioLedger {
     started: Instant,
     sequence: u64,
     records: VecDeque<(RadioRecord, usize)>,
     bytes: usize,
-    cursors: VecDeque<Cursor>,
+    cursors: Mutex<VecDeque<Cursor>>,
     // Conservative instance-wide qualifications avoid an unbounded mission map.
     incomplete: bool,
     evicted: bool,
     oversize: bool,
+}
+
+impl Clone for RadioLedger {
+    fn clone(&self) -> Self {
+        Self {
+            started: self.started,
+            sequence: self.sequence,
+            records: self.records.clone(),
+            bytes: self.bytes,
+            cursors: Mutex::new(self.cursors.lock().expect("radio cursors").clone()),
+            incomplete: self.incomplete,
+            evicted: self.evicted,
+            oversize: self.oversize,
+        }
+    }
 }
 
 impl Default for RadioLedger {
@@ -213,7 +229,7 @@ impl Default for RadioLedger {
             sequence: 0,
             records: VecDeque::new(),
             bytes: 0,
-            cursors: VecDeque::new(),
+            cursors: Mutex::new(VecDeque::new()),
             incomplete: false,
             evicted: false,
             oversize: false,
@@ -320,7 +336,7 @@ impl RadioLedger {
     }
 
     pub fn history(
-        &mut self,
+        &self,
         binding: &Binding,
         mut query: RadioQuery,
         available: bool,
@@ -374,7 +390,7 @@ impl RadioLedger {
     }
 
     pub fn replay(
-        &mut self,
+        &self,
         binding: &Binding,
         resume: Option<RadioResume>,
         token: Option<&str>,
@@ -435,21 +451,20 @@ impl RadioLedger {
     }
 
     fn cursor(
-        &mut self,
+        &self,
         token: &str,
         binding: &Binding,
         selection: &Selection,
         now: u64,
     ) -> Result<Cursor, RadioReadError> {
-        self.cursors
-            .retain(|c| now.saturating_sub(c.created_ms) < CURSOR_LIFETIME_MS);
-        let index = self
-            .cursors
+        let mut cursors = self.cursors.lock().expect("radio cursors");
+        cursors.retain(|c| now.saturating_sub(c.created_ms) < CURSOR_LIFETIME_MS);
+        let index = cursors
             .iter()
             .position(|c| c.token == token)
             .ok_or(RadioReadError::CursorExpired)?;
-        let cursor = self.cursors.remove(index).expect("cursor index");
-        self.cursors.push_back(cursor.clone()); // access promotes the handle in LRU order
+        let cursor = cursors.remove(index).expect("cursor index");
+        cursors.push_back(cursor.clone()); // access promotes the handle in LRU order
         if &cursor.selection != selection {
             return Err(RadioReadError::InvalidRequest);
         }
@@ -501,7 +516,7 @@ impl RadioLedger {
 
     /// Called after the complete response envelope has been measured and whole
     /// records removed to fit. A retry of an old token keeps its immutable page.
-    pub fn finish(&mut self, mut read: RadioRead) -> (RadioPage, Option<String>, usize) {
+    pub fn finish(&self, mut read: RadioRead) -> (RadioPage, Option<String>, usize) {
         let consumed = read.page.records.len();
         let omitted = read.remaining - consumed;
         let next = if omitted > 0 {
@@ -509,13 +524,14 @@ impl RadioLedger {
             read.cursor.pending.drain(..consumed);
             read.cursor.token = uuid::Uuid::new_v4().to_string();
             let token = read.cursor.token.clone();
-            self.cursors.retain(|c| {
+            let mut cursors = self.cursors.lock().expect("radio cursors");
+            cursors.retain(|c| {
                 read.page.evaluated_mono_ms.saturating_sub(c.created_ms) < CURSOR_LIFETIME_MS
             });
-            if self.cursors.len() >= MAX_CURSORS {
-                self.cursors.pop_front();
+            if cursors.len() >= MAX_CURSORS {
+                cursors.pop_front();
             }
-            self.cursors.push_back(read.cursor);
+            cursors.push_back(read.cursor);
             Some(token)
         } else {
             None
@@ -809,7 +825,7 @@ mod tests {
         ledger.history(&b, q.clone(), true, 1).unwrap();
         let read = ledger.history(&b, query(), true, 1).unwrap();
         ledger.finish(read);
-        assert_eq!(ledger.cursors.len(), 128);
+        assert_eq!(ledger.cursors.lock().unwrap().len(), 128);
         let mut evicted = query();
         evicted.cursor = Some(tokens[1].clone());
         assert_eq!(

@@ -1,5 +1,17 @@
 use serde_json::{json, Value};
 use std::sync::Arc;
+mod actions;
+mod structured_reads;
+
+fn structured_tools() -> &'static [Value] {
+    static SCHEMAS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
+    SCHEMAS.get_or_init(|| {
+        serde_json::from_str(include_str!(
+            "../../../kiki-rio/internal/voice/dcs_query_tools.json"
+        ))
+        .expect("embedded DCS query schemas")
+    })
+}
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub(crate) struct MissionRef {
     pub(crate) mission: String,
@@ -17,6 +29,12 @@ pub(crate) fn relay_capabilities(mission: Option<&MissionRef>) -> Value {
                 "description":"Read the current simulator clock.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}),
     ];
     if let Some(aircraft) = &mission.aircraft {
+        capabilities.extend(structured_tools().iter().map(|tool| {
+            json!({
+                "id":tool["name"],"readOnly":true,"tool":tool
+            })
+        }));
+        capabilities.push(actions::comm_descriptor());
         capabilities.push(json!({"id":"query_flight_state","readOnly":true,"purpose":"flight_status","tool":{"type":"function","name":"query_flight_state",
                 "description":"Read current qualified ownship state.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
         if kiki_core::aircraft::AircraftDefinition::available()
@@ -31,10 +49,7 @@ pub(crate) fn relay_capabilities(mission: Option<&MissionRef>) -> Value {
             capabilities.push(json!({"id":"query_f14_navigation_status","readOnly":true,"tool":{"type":"function","name":"query_f14_navigation_status",
                 "description":"Read F-14 INS and navigation entry status, steering, speed, wind and estimated arrival.",
                 "parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
-            capabilities.push(json!({"id":"execute_checklist","readOnly":false,"tool":{"type":"function","name":"execute_checklist",
-                "description":"On an explicit pilot request, start, advance, or abort CHK.STARTUP, CHK.TAKEOFF, CHK.LANDING, or CHK.REFUEL.",
-                "parameters":{"type":"object","properties":{"intent":{"type":"string"},"action":{"type":"string"}},
-                    "required":["intent","action"],"additionalProperties":false}}}));
+            capabilities.extend(actions::catalog());
         }
     }
     Value::Array(capabilities)
@@ -72,15 +87,21 @@ pub(crate) fn owns_world(
 }
 
 pub(crate) fn flight_status(world: &kiki_api::world_model::WorldModel) -> Value {
-    use kiki_core::world_model_types::SOURCE_DCS_LUA;
+    use kiki_core::context_v2::{wow_from_bios, PowerState};
+    use kiki_core::world_model_types::{SOURCE_DCS_BIOS, SOURCE_DCS_LUA, SOURCE_VAICOM_STATE};
 
     let mut readings = serde_json::Map::new();
-    if world
-        .sources
-        .get(SOURCE_DCS_LUA)
-        .is_some_and(|source| source.connected && !source.stale && !source.realtime_stale())
-    {
-        let lua = &world.get_snapshot_v2().lua;
+    let fresh = |name: &str| {
+        world
+            .sources
+            .get(name)
+            .is_some_and(|source| source.connected && !source.stale && !source.realtime_stale())
+    };
+    let snapshot = world.get_snapshot_v2();
+    let has_lua = fresh(SOURCE_DCS_LUA);
+    let has_bios = fresh(SOURCE_DCS_BIOS);
+    if has_lua {
+        let lua = &snapshot.lua;
         for (key, reading) in [
             ("altitude_ft", lua.altitude_ft),
             ("ias_kts", lua.ias_kts),
@@ -91,19 +112,74 @@ pub(crate) fn flight_status(world: &kiki_api::world_model::WorldModel) -> Value 
                 readings.insert(key.to_owned(), json!(value));
             }
         }
+        if let Some(heading) = lua.magnetic_heading_deg.filter(|v| v.is_finite()) {
+            readings.insert("magnetic_heading_deg".into(), json!(heading));
+        }
     }
-    let status = if readings.is_empty() {
+    let comms = world.comms.as_ref().filter(|_| fresh(SOURCE_VAICOM_STATE));
+    if let Some(comms) = comms.filter(|c| !c.radios.is_empty()) {
+        let radios: Vec<_> = comms.radios.iter().take(8).map(|r| {
+            let frequency = r.frequency_mhz;
+            json!({"name":r.name,"frequency_mhz":(frequency.is_finite() && frequency > 0.0).then_some(frequency)})
+        }).collect();
+        readings.insert("radios".into(), json!(radios));
+    }
+    let power = has_bios
+        .then_some(snapshot.derived.power_state)
+        .filter(|p| *p != PowerState::Unknown);
+    let airborne = comms.and_then(|c| c.player.airborne).or_else(|| {
+        has_bios
+            .then(|| wow_from_bios(&snapshot.bios))
+            .flatten()
+            .map(|wow| !wow)
+    });
+    // Only classify with current inputs. A default snapshot alone yields a heuristic phase.
+    let phase = if power.is_some() || (has_lua && snapshot.lua.ias_kts.is_some_and(f32::is_finite))
+    {
+        let mut current = snapshot.clone();
+        if !has_bios {
+            current.bios.clear();
+            current.gauges = Default::default();
+            current.derived.power_state = PowerState::Unknown;
+        }
+        if !has_lua {
+            current.lua = Default::default();
+        }
+        Some(kiki_core::context_v2::update_phase_v2(&current))
+    } else {
+        None
+    };
+    let status = if readings.is_empty() && power.is_none() && airborne.is_none() && phase.is_none()
+    {
         "unavailable"
     } else {
         "current"
     };
-    json!({"status": status, "readings": readings})
+    json!({"status": status, "readings": readings, "summary":{
+        "power_state":power, "airborne":airborne, "phase":phase.map(|(p,_)|p),
+        "phase_confidence":phase.map(|(_,confidence)|confidence)
+    }})
 }
 
 pub(crate) fn run_read(
     world: &kiki_api::world_model::WorldModel,
     request: &Value,
 ) -> std::io::Result<Value> {
+    let name = request["capability_id"].as_str().unwrap_or_default();
+    if request["read_only"] != true || !request["arguments"].is_object() {
+        return Ok(Value::Null);
+    }
+    if structured_tools().iter().any(|tool| tool["name"] == name) {
+        return Ok(
+            structured_reads::read(world, name, &request["arguments"]).unwrap_or(Value::Null)
+        );
+    }
+    if !request["arguments"]
+        .as_object()
+        .is_some_and(|args| args.is_empty())
+    {
+        return Ok(Value::Null);
+    }
     if request["capability_id"] == "query_mission_time" {
         return Ok(match world.mission_clock_seconds() {
             Ok(seconds) => {
@@ -122,7 +198,7 @@ pub(crate) fn run_read(
             Ok(serde_json::to_value(world.f14_navigation_points())?)
         }
         Some("query_f14_navigation_status") => Ok(world.f14_navigation_status()),
-        _ => unreachable!(),
+        _ => Ok(Value::Null),
     }
 }
 pub(crate) fn run_mutation(
@@ -130,49 +206,14 @@ pub(crate) fn run_mutation(
     runtime: &mut crate::runtime::CoreRuntime,
     request: &Value,
 ) -> std::io::Result<Value> {
-    let binding = world.context.lifecycle.binding();
-    let args = request["arguments"].as_object();
-    if !world.context.player_available() {
+    if !world.context.player_available() || request["read_only"] != false {
         return Ok(Value::Null);
     }
-    match request["capability_id"].as_str() {
-        Some("execute_checklist") if request["read_only"] == false => {
-            let Some(args) = args.filter(|args| args.len() == 2) else {
-                return Ok(Value::Null);
-            };
-            let (Some(intent), Some(action @ ("start" | "advance" | "abort"))) = (
-                args.get("intent").and_then(Value::as_str),
-                args.get("action").and_then(Value::as_str),
-            ) else {
-                return Ok(Value::Null);
-            };
-            use kiki_core::contracts::{ToolRequest, CHECKLIST_INTENTS, CONTRACT_VERSION};
-            if !CHECKLIST_INTENTS.contains(&intent) {
-                return Ok(Value::Null);
-            }
-            let tool = ToolRequest {
-                version: CONTRACT_VERSION.into(),
-                intent: intent.into(),
-                context_id: "rio-context-v1".into(),
-                expected_context: Some(binding),
-                payload: Some(json!({"action": action})),
-                trace_id: None,
-                timestamp: None,
-            };
-            if crate::runtime::dcs_attachment::rejection_reason(&tool).is_some() {
-                return Ok(Value::Null);
-            }
-            let validation = world.validation_context();
-            // Keep the observed catalog pinned through the synchronous local action.
-            let response = runtime.process_tool_request(&validation, tool);
-            if response.executed {
-                Ok(serde_json::to_value(response)?)
-            } else {
-                Ok(Value::Null)
-            }
-        }
-        _ => Ok(Value::Null),
-    }
+    let Some(tool) = actions::request(world, request) else {
+        return Ok(Value::Null);
+    };
+    let response = runtime.process_tool_request(&world.validation_context(), tool);
+    Ok(serde_json::to_value(response)?)
 }
 
 pub(crate) fn local_catalog(
@@ -206,7 +247,7 @@ pub(crate) fn local_read(
         .as_array()?
         .iter()
         .find(|t| t["id"] == name)?;
-    if tool["readOnly"] != true || !arguments.as_object().is_some_and(|args| args.is_empty()) {
+    if tool["readOnly"] != true || !arguments.is_object() {
         return None;
     }
     let result = run_read(
@@ -227,6 +268,7 @@ pub(crate) fn local_call(
     name: &str,
     arguments: &Value,
     binding: &Value,
+    trace_id: Option<&str>,
 ) -> Option<Value> {
     let catalog = local_catalog(runtime, world);
     if catalog["binding"].is_null() || &catalog["binding"] != binding {
@@ -237,7 +279,7 @@ pub(crate) fn local_call(
         .iter()
         .find(|t| t["id"] == name)?;
     let readonly = tool["readOnly"].as_bool()?;
-    let request = json!({"capability_id":name, "read_only":readonly, "arguments":arguments});
+    let request = json!({"capability_id":name, "read_only":readonly, "arguments":arguments,"trace_id":trace_id});
     if readonly {
         return None;
     }
@@ -255,6 +297,31 @@ mod tests {
     use tokio::sync::{broadcast, mpsc};
 
     #[test]
+    fn flight_summary_distinguishes_valid_zero_false_and_stale_sources() {
+        use kiki_core::world_model_types::{SOURCE_DCS_LUA, SOURCE_VAICOM_STATE};
+        let mut world = kiki_api::world_model::WorldModel::default();
+        let mut comms = kiki_api::world_model::CommsState::default();
+        comms.player.airborne = Some(false);
+        world.comms = Some(comms);
+        world.snapshot_v2.lua.magnetic_heading_deg = Some(0.0);
+        world.snapshot_v2.lua.ias_kts = Some(0.0);
+        let missing = flight_status(&world);
+        assert_eq!(missing["status"], "unavailable");
+        assert!(missing["summary"]["phase"].is_null());
+        for id in [SOURCE_DCS_LUA, SOURCE_VAICOM_STATE] {
+            let source = world.sources.get_mut(id).unwrap();
+            source.connected = true;
+            source.stale = false;
+            source.last_seen_at = Some(std::time::Instant::now());
+        }
+        let current = flight_status(&world);
+        assert_eq!(current["summary"]["airborne"], false);
+        assert_eq!(current["readings"]["magnetic_heading_deg"], 0.0);
+        assert_eq!(current["readings"]["ias_kts"], 0.0);
+        assert!(current["summary"]["power_state"].is_null());
+    }
+
+    #[test]
     fn local_catalog_and_invocations_share_binding_and_aircraft_guards() {
         let (commands, _) = mpsc::channel(4);
         let (overlay, _) = broadcast::channel(4);
@@ -269,6 +336,7 @@ mod tests {
             crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
         runtime.context_fence = Some(world.context.dispatch_fence.clone());
         let catalog = local_catalog(&runtime, &world);
+        assert_eq!(catalog["tools"].as_array().unwrap().len(), 12);
         let binding = &catalog["binding"];
         for name in [
             "query_f14_display_status",
@@ -288,7 +356,8 @@ mod tests {
             &world,
             "query_f14_display_status",
             &json!({}),
-            binding
+            binding,
+            None
         )
         .is_none());
         assert!(local_read(&runtime, &world, "execute_checklist", &json!({}), binding).is_none());
@@ -297,7 +366,8 @@ mod tests {
             &world,
             "execute_checklist",
             &json!({"intent":"CHK.STARTUP","action":"invalid"}),
-            binding
+            binding,
+            None
         )
         .is_none());
         world.context.player_changed(Some("player-two"));

@@ -29,6 +29,7 @@ pub trait ApiRuntime: Send + Sync {
         _name: &str,
         _arguments: &serde_json::Value,
         _binding: &serde_json::Value,
+        _trace_id: Option<&str>,
     ) -> Option<serde_json::Value> {
         None
     }

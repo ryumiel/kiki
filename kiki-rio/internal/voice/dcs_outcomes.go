@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"encoding/json"
 	"slices"
 	"time"
 )
@@ -25,6 +26,14 @@ func (s *voiceService) settleDCSOutcome(event dcsToolResult) {
 	}
 	trace, _ := event.result["trace_id"].(string)
 	intent, _ := event.result["intent"].(string)
+	if intent == "" && event.call != nil {
+		var arguments struct {
+			Intent string `json:"intent"`
+		}
+		if json.Unmarshal([]byte(event.call.Arguments), &arguments) == nil {
+			intent = arguments.Intent
+		}
+	}
 	if trace == "" || intent == "" {
 		return
 	}
@@ -33,6 +42,9 @@ func (s *voiceService) settleDCSOutcome(event dcsToolResult) {
 		outcome = "rejected"
 	}
 	reason, _ := event.result["reason"].(string)
+	if reason == "" {
+		reason, _ = event.result["blocked_reason"].(string)
+	}
 	if !safeOutcomeReason(reason) {
 		reason = outcome
 	}

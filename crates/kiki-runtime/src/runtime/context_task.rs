@@ -933,7 +933,7 @@ mod tests {
         let first = relay.refresh("replay", || Some(1)).unwrap().unwrap();
         assert_eq!(first["context"], json!({"aircraft":"F-14B"}));
         let capabilities = first["capabilities"].as_array().unwrap();
-        assert_eq!(capabilities.len(), 6);
+        assert_eq!(capabilities.len(), 12);
         assert!(capabilities
             .iter()
             .any(|tool| tool["id"] == "list_f14_navigation_points" && tool["readOnly"] == true));
@@ -951,7 +951,7 @@ mod tests {
         );
         capture(2, Some("Trainer"));
         let other = relay.refresh("replay", || Some(2)).unwrap().unwrap();
-        assert_eq!(other["capabilities"].as_array().unwrap().len(), 2);
+        assert_eq!(other["capabilities"].as_array().unwrap().len(), 7);
         capture(3, Some("F-14B"));
         relay.receive("replay", &ack(2, "p2")).unwrap();
         assert_eq!(

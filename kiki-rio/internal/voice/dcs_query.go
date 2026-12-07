@@ -159,6 +159,17 @@ func qualifiedDCSQuery(state coreContext, query, result object, status string) (
 	return observed, observed.matches(state)
 }
 
+func qualifyRadioCoverage(result, page object, context coreContext) {
+	if context.fresh("vaicom_events") {
+		return
+	}
+	coverage, _ := page["coverage"].([]any)
+	if !slices.Contains(coverage, any("source_unavailable")) {
+		page["coverage"] = append(coverage, "source_unavailable")
+	}
+	result["status"] = "partial"
+}
+
 func qualifyOwnedRadio(result object, context coreContext) object {
 	page, ok := result["data"].(object)
 	if !ok {
@@ -170,13 +181,7 @@ func qualifyOwnedRadio(result object, context coreContext) object {
 		"Source association may be uncertain. Earlier-seat or unknown audiences do not establish current-pilot clearance.",
 		"No match can also reflect incomplete capture.",
 	})
-	if !context.fresh("vaicom_events") {
-		coverage, _ := page["coverage"].([]any)
-		if !slices.Contains(coverage, any("source_unavailable")) {
-			page["coverage"] = append(coverage, "source_unavailable")
-		}
-		result["status"] = "partial"
-	}
+	qualifyRadioCoverage(result, page, context)
 	records, _ := page["records"].([]any)
 	trimmed := false
 	for len(records) != 0 {

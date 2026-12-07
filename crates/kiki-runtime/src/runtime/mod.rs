@@ -1800,8 +1800,9 @@ impl ApiRuntime for CoreRuntime {
         name: &str,
         arguments: &serde_json::Value,
         binding: &serde_json::Value,
+        trace_id: Option<&str>,
     ) -> Option<serde_json::Value> {
-        crate::core_tools::local_call(self, world, name, arguments, binding)
+        crate::core_tools::local_call(self, world, name, arguments, binding, trace_id)
     }
 
     fn process_tool_request(

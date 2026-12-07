@@ -76,7 +76,6 @@ impl Connected<axum::serve::IncomingStream<'_>> for HttpPeer {
 
 #[derive(Clone)]
 struct HttpServerState {
-    mission_queries: Arc<std::sync::Mutex<crate::mission_query::MissionQueries>>,
     runtime: Arc<RwLock<dyn ApiRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
     stream_broadcaster: Arc<StreamBroadcaster>,
@@ -241,7 +240,6 @@ pub async fn serve_http_listener_with_scoped_reads(
     let addr = listener.local_addr().ok();
     let (stop_streams, stream_shutdown) = tokio::sync::watch::channel(false);
     let state = HttpServerState {
-        mission_queries: Default::default(),
         runtime,
         world_model,
         stream_broadcaster,
@@ -394,7 +392,10 @@ async fn context_query_handler(
         _ => None,
     };
     if request.as_ref().is_some_and(|r| r.query["kind"] == "radio") {
-        return context_radio::history(&state, request.expect("validated radio request")).await;
+        let model = state.world_model.read().await;
+        let result = context_radio::history(&model, request.expect("validated radio request"));
+        let status = context_query_status(&result);
+        return (status, Json(result)).into_response();
     }
     if radio_request {
         let model = state.world_model.read().await;
@@ -419,23 +420,29 @@ async fn context_query_handler(
             .into_response();
     }
     let model = state.world_model.read().await;
+    let result = match request {
+        Some(request) => query_context(&model, request),
+        None => context_error(model.context_snapshot(), "http".into(), "invalid_request"),
+    };
+    let status = context_query_status(&result);
+    (status, Json(result)).into_response()
+}
+
+/// Evaluate an already validated context query against one locked world snapshot.
+/// Cursor stores are shared with the HTTP endpoint and survive across calls.
+pub fn query_context(
+    model: &WorldModel,
+    request: kiki_core::mission_context::QueryRequest,
+) -> kiki_core::mission_context::QueryResult {
+    if request.query["kind"] == "radio" {
+        return context_radio::history(model, request);
+    }
+    if request.query["kind"] == "mission" {
+        return model.mission_queries.query(model, &request);
+    }
     let snapshot = model.context_snapshot();
     let mut result = context_error(snapshot.clone(), "http".into(), "invalid_request");
-    if let Some(request) = request {
-        if request.query["kind"] == "mission" {
-            let result = state
-                .mission_queries
-                .lock()
-                .expect("mission cursors")
-                .query(&model, &request);
-            let status = match result.error.as_deref() {
-                Some("binding_changed") => StatusCode::CONFLICT,
-                Some("cursor_expired") => StatusCode::GONE,
-                Some("invalid_request") => StatusCode::BAD_REQUEST,
-                _ => StatusCode::OK,
-            };
-            return (status, Json(result)).into_response();
-        }
+    {
         result.call_id = request.call_id;
         let player_scope = matches!(request.query["kind"].as_str(), Some("cockpit"))
             || (request.query["kind"] == "navigation" && request.query["select"] != "references");
@@ -470,7 +477,7 @@ async fn context_query_handler(
                     .push("DCS magnetic heading unavailable".into());
             }
             result.data = Some(data);
-            return (StatusCode::OK, Json(result)).into_response();
+            return result;
         }
         if matches
             && request.query["kind"] == "navigation"
@@ -486,15 +493,11 @@ async fn context_query_handler(
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect();
-            return (
-                StatusCode::OK,
-                Json(model.navigation_query(
-                    request.query["select"].as_str().unwrap_or_default(),
-                    &ids,
-                    result.call_id,
-                )),
-            )
-                .into_response();
+            return model.navigation_query(
+                request.query["select"].as_str().unwrap_or_default(),
+                &ids,
+                result.call_id,
+            );
         }
         result.error = Some(
             if !matches {
@@ -508,13 +511,17 @@ async fn context_query_handler(
             model.query_cockpit(&mut result, &request.query);
         }
     }
-    let status = match result.error.as_deref() {
+    result
+}
+
+fn context_query_status(result: &kiki_core::mission_context::QueryResult) -> StatusCode {
+    match result.error.as_deref() {
         Some("invalid_request") => StatusCode::BAD_REQUEST,
         Some("binding_changed" | "profile_changed") => StatusCode::CONFLICT,
+        Some("cursor_expired") => StatusCode::GONE,
         Some("unsupported") => StatusCode::UPGRADE_REQUIRED,
         _ => StatusCode::OK,
-    };
-    (status, Json(result)).into_response()
+    }
 }
 
 async fn health_handler(State(state): State<HttpServerState>) -> Json<Value> {
@@ -586,6 +593,7 @@ async fn auth_middleware(
         ) {
             if let Some(grant) = policy(token, *local, *remote) {
                 request.extensions_mut().insert(ScopedRioRead);
+                request.extensions_mut().insert(grant.clone());
                 return guard_rio_read(next.run(request).await, grant);
             }
         }
@@ -604,9 +612,9 @@ async fn auth_middleware(
 
 fn is_scoped_rio_read(method: &Method, uri: &axum::http::Uri) -> bool {
     match (uri.path(), uri.query()) {
-        ("/v1/state" | "/v1/context/snapshot", None)
+        ("/v1/state" | "/v1/context/snapshot" | "/v1/tools", None)
         | ("/v1/stream", Some("subscribe=context")) => method == Method::GET,
-        ("/v1/context/query", None) => method == Method::POST,
+        ("/v1/context/query" | "/v1/tools/call", None) => method == Method::POST,
         _ => false,
     }
 }
@@ -808,13 +816,18 @@ pub fn source_status_to_response(status: Option<&SourceStatus>) -> SourceStatusR
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LocalToolCall {
+    #[serde(default)]
+    trace_id: Option<uuid::Uuid>,
     name: String,
     arguments: Value,
     binding: Value,
 }
 
-async fn local_tools_handler(State(state): State<HttpServerState>) -> Response {
-    if state.token.is_none() {
+async fn local_tools_handler(
+    State(state): State<HttpServerState>,
+    scoped: Option<Extension<ScopedRioRead>>,
+) -> Response {
+    if state.token.is_none() && scoped.is_none() {
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             "AUTH_UNAVAILABLE",
@@ -851,9 +864,10 @@ async fn local_tools_handler(State(state): State<HttpServerState>) -> Response {
 
 async fn local_tool_call_handler(
     State(state): State<HttpServerState>,
+    grant: Option<Extension<Arc<dyn ScopedRioReadGrant>>>,
     payload: Result<Json<LocalToolCall>, JsonRejection>,
 ) -> Response {
-    if state.token.is_none() {
+    if state.token.is_none() && grant.is_none() {
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             "AUTH_UNAVAILABLE",
@@ -936,12 +950,29 @@ async fn local_tool_call_handler(
             if let (Ok(world), Ok(mut runtime)) =
                 (state.world_model.try_read(), state.runtime.try_write())
             {
-                return local_tool_result(runtime.call_local_tool(
-                    &world,
-                    &call.name,
-                    &call.arguments,
-                    &call.binding,
-                ));
+                let mut result = None;
+                let mut dispatch = || {
+                    result = runtime.call_local_tool(
+                        &world,
+                        &call.name,
+                        &call.arguments,
+                        &call.binding,
+                        call.trace_id.map(|id| id.to_string()).as_deref(),
+                    );
+                };
+                if let Some(Extension(grant)) = &grant {
+                    if !grant.while_active(&mut dispatch) {
+                        return error_response(
+                            StatusCode::UNAUTHORIZED,
+                            "AUTH_REQUIRED",
+                            "Attachment retired",
+                            Value::Null,
+                        );
+                    }
+                } else {
+                    dispatch();
+                }
+                return local_tool_result(result);
             }
         }
         if tokio::time::Instant::now() >= deadline {
@@ -1612,6 +1643,7 @@ mod tests {
                 _: &str,
                 _: &Value,
                 _: &Value,
+                _: Option<&str>,
             ) -> Option<Value> {
                 self.0.fetch_add(1, Ordering::SeqCst);
                 Some(json!({"done":true}))
@@ -1635,7 +1667,6 @@ mod tests {
         let world = Arc::new(RwLock::new(WorldModel::default()));
         let (_, shutdown) = tokio::sync::watch::channel(false);
         let state = HttpServerState {
-            mission_queries: Default::default(),
             runtime: Arc::new(RwLock::new(CountRuntime(calls.clone()))),
             world_model: world.clone(),
             stream_broadcaster: StreamBroadcaster::new(
@@ -1651,11 +1682,12 @@ mod tests {
         };
         let guard = world.write().await;
         let call = LocalToolCall {
+            trace_id: None,
             name: "write".into(),
             arguments: json!({}),
             binding: json!({"mission":"one"}),
         };
-        let operation = local_tool_call_handler(State(state), Ok(Json(call)));
+        let operation = local_tool_call_handler(State(state.clone()), None, Ok(Json(call)));
         tokio::pin!(operation);
         assert!(matches!(
             futures_util::poll!(operation.as_mut()),
@@ -1664,6 +1696,29 @@ mod tests {
         tokio::time::advance(std::time::Duration::from_millis(251)).await;
         drop(guard);
         assert_eq!(operation.await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        struct RetiredGrant;
+        impl ScopedRioReadGrant for RetiredGrant {
+            fn while_active(&self, _: &mut dyn FnMut()) -> bool {
+                false
+            }
+            fn retired(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+                Box::pin(std::future::ready(()))
+            }
+        }
+        let call = LocalToolCall {
+            trace_id: None,
+            name: "write".into(),
+            arguments: json!({}),
+            binding: json!({"mission":"one"}),
+        };
+        let denied = local_tool_call_handler(
+            State(state),
+            Some(Extension(Arc::new(RetiredGrant))),
+            Ok(Json(call)),
+        )
+        .await;
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
@@ -1800,6 +1855,10 @@ mod tests {
             ("GET", "/v1/context/snapshot", true, "200"),
             ("GET", "/v1/context/snapshot", false, "401"),
             ("POST", "/v1/context/query", true, "400"),
+            ("GET", "/v1/tools", true, "200"),
+            ("GET", "/v1/tools", false, "401"),
+            ("POST", "/v1/tools/call", true, "400"),
+            ("POST", "/v1/tools/call", false, "401"),
             ("POST", "/v1/command", true, "401"),
             ("GET", "/v1/stream", true, "401"),
         ] {
@@ -2557,7 +2616,6 @@ mod tests {
         let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
         let (_stop_streams, stream_shutdown) = tokio::sync::watch::channel(false);
         let state = HttpServerState {
-            mission_queries: Default::default(),
             runtime: Arc::new(RwLock::new(StubRuntime))
                 as Arc<RwLock<dyn crate::runtime_trait::ApiRuntime>>,
             world_model: Arc::new(RwLock::new(world_model)),
@@ -2674,7 +2732,6 @@ mod tests {
 
         let (_stop_streams, stream_shutdown) = tokio::sync::watch::channel(false);
         let state = HttpServerState {
-            mission_queries: Default::default(),
             runtime: Arc::new(RwLock::new(StubRuntime))
                 as Arc<RwLock<dyn crate::runtime_trait::ApiRuntime>>,
             world_model: world_model.clone(),

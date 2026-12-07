@@ -26,6 +26,7 @@ type dcsTurn struct {
 	observed       atomic.Pointer[dcsObservation]
 	reads          sync.Mutex
 	readResults    map[string]ownedDCSRead
+	coreTools      atomic.Pointer[ownedCoreCatalog]
 }
 
 const ownedDCSReadLimit = 3
@@ -39,6 +40,7 @@ type ownedDCSRead struct {
 
 type dcsToolCall struct {
 	publicationTool *publishedTool
+	coreDescriptor  object
 	ItemID          string `json:"id"`
 	Name            string `json:"name"`
 	CallID          string `json:"call_id"`
@@ -49,7 +51,10 @@ func (c dcsToolCall) readOnly() bool {
 	if c.publicationTool != nil {
 		return c.publicationTool.descriptor["readOnly"] == true
 	}
-	return slices.Contains([]string{"query_flight_state", "query_mission", "query_cockpit", "query_navigation", "query_radio_history"}, c.Name)
+	if c.coreDescriptor != nil {
+		return c.coreDescriptor["readOnly"] == true
+	}
+	return slices.Contains([]string{"query_flight_state", "query_mission", "query_cockpit", "query_navigation", "query_radio_history", "query_mission_time", "query_f14_display_status", "list_f14_navigation_points", "query_f14_navigation_status"}, c.Name)
 }
 
 var dcsComms = []string{
@@ -138,7 +143,7 @@ func (t *dcsTurn) instructions() string {
 func (t *dcsTurn) tools() []object {
 	reads := dcsReadTools
 	if t.attachment != nil {
-		reads = ownedDCSReadTools
+		return t.coreCatalogTools(false)
 	}
 	if t.actions {
 		return slices.Concat(reads, dcsActions)
@@ -147,6 +152,9 @@ func (t *dcsTurn) tools() []object {
 }
 
 func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
+	if !t.bindCoreDescriptor(&call) {
+		return dcsOutcome("rejected", "unsupported_tool")
+	}
 	if t.attachment == nil || !call.readOnly() {
 		ctx, cancel := context.WithTimeout(t.ctx, providerIOTimeout)
 		defer cancel()
@@ -214,6 +222,12 @@ func (t *dcsTurn) handleUncached(ctx, settlement context.Context, call dcsToolCa
 	if baseline == nil || !baseline.usable() {
 		return dcsOutcome("unavailable", "core_context_unavailable")
 	}
+	if t.attachment != nil && t.coreTools.Load() != nil {
+		return t.callCoreTool(ctx, settlement, call, args, *baseline, observation)
+	}
+	if t.attachment != nil && t.route.supervised {
+		return dcsOutcome("unavailable", "core_catalog_unavailable")
+	}
 	if t.attachment != nil && call.readOnly() && call.Name != "query_flight_state" {
 		return t.queryOwnedContext(ctx, call, args, *baseline, observation)
 	}
@@ -269,6 +283,19 @@ func (t *dcsTurn) currentResult(call dcsToolCall, result object) object {
 }
 
 func (t *dcsTurn) qualifyResult(ctx context.Context, call dcsToolCall, result object, pending *dcsObservation) object {
+	if t.attachment != nil && t.coreTools.Load() != nil && call.readOnly() && pending != nil {
+		current, err := t.route.readContext(ctx)
+		if err != nil || !pending.matches(current) || !t.matchesObservations(current) {
+			return dcsOutcome("unavailable", "context_changed")
+		}
+		if call.Name == "query_radio_history" && result["error"] == nil {
+			if page, ok := result["data"].(object); ok && page["kind"] == "radio" {
+				qualifyRadioCoverage(result, page, current)
+			}
+		}
+		t.rememberObservation(pending)
+		return result
+	}
 	if result["outcome"] != "observed" {
 		return result
 	}

@@ -294,7 +294,7 @@ mod radio_delivery_tests {
         .await;
         assert!(rx.try_recv().is_ok());
         assert!(rx.try_recv().is_ok());
-        let mut model = world.write().await;
+        let model = world.read().await;
         assert_eq!(model.context.lifecycle.binding(), before);
         assert!(!model.sources[kiki_api::world_model::SOURCE_VAICOM_EVENTS].realtime_stale());
         let read = model
