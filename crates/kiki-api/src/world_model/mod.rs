@@ -700,6 +700,11 @@ impl WorldModel {
             }),
             sources,
             reference_revision: self.context.lifecycle.reference_revision,
+            mission_timer_completions: self
+                .mission_timer_completions()
+                .into_iter()
+                .map(|(_, id)| id)
+                .collect(),
         }
     }
 

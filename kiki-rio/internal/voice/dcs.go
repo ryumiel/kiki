@@ -119,10 +119,11 @@ func (b coreBinding) matches(current coreBinding) bool {
 }
 
 type coreContext struct {
-	Observation       string      `json:"observation_id"`
-	ReferenceRevision uint64      `json:"reference_revision"`
-	Binding           coreBinding `json:"binding"`
-	Aircraft          *struct {
+	MissionTimerCompletions []string    `json:"mission_timer_completions"`
+	Observation             string      `json:"observation_id"`
+	ReferenceRevision       uint64      `json:"reference_revision"`
+	Binding                 coreBinding `json:"binding"`
+	Aircraft                *struct {
 		ID      string `json:"id"`
 		Profile string `json:"profile_revision"`
 	} `json:"aircraft"`

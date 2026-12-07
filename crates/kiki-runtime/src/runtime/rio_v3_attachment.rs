@@ -184,6 +184,7 @@ fn keep_during_operation_reset(message: &Value) -> bool {
                 | "capability_result"
                 | "core_relay_publish_v2"
                 | "core_relay_withdraw"
+                | "core_relay_timer_elapsed"
                 | "core_relay_result"
         )
     ) || (message["type"] == "media_ready" && message["ready"] == false)
@@ -641,6 +642,7 @@ impl Attachment {
                 message["type"].as_str(),
                 Some(
                     "core_relay_publish_v2"
+                        | "core_relay_timer_elapsed"
                         | "core_relay_result"
                         | "core_relay_withdraw"
                         | "capability_publish_v2"
@@ -735,6 +737,7 @@ impl Attachment {
                         | "capability_result"
                         | "core_relay_publish_v2"
                         | "core_relay_withdraw"
+                        | "core_relay_timer_elapsed"
                         | "core_relay_result"
                 )
             )
@@ -776,7 +779,12 @@ impl Attachment {
             .filter(|message| {
                 matches!(
                     message["type"].as_str(),
-                    Some("core_relay_publish_v2" | "core_relay_withdraw" | "core_relay_result")
+                    Some(
+                        "core_relay_publish_v2"
+                            | "core_relay_withdraw"
+                            | "core_relay_timer_elapsed"
+                            | "core_relay_result"
+                    )
                 )
             })
             .count()

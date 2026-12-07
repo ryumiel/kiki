@@ -101,6 +101,8 @@ pub struct ContextSnapshot {
     pub aircraft: Option<ContextAircraft>,
     pub sources: Vec<ContextSource>,
     pub reference_revision: u64,
+    #[serde(default)]
+    pub mission_timer_completions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -951,7 +951,7 @@ mod tests {
         );
         capture(2, Some("Trainer"));
         let other = relay.refresh("replay", || Some(2)).unwrap().unwrap();
-        assert_eq!(other["capabilities"].as_array().unwrap().len(), 7);
+        assert_eq!(other["capabilities"].as_array().unwrap().len(), 9);
         capture(3, Some("F-14B"));
         relay.receive("replay", &ack(2, "p2")).unwrap();
         assert_eq!(
@@ -993,7 +993,7 @@ mod tests {
         capture(6, None);
         let anonymous = relay.refresh("replay", || Some(5)).unwrap().unwrap();
         assert_eq!(anonymous["context"], json!({}));
-        assert_eq!(anonymous["capabilities"].as_array().unwrap().len(), 1);
+        assert_eq!(anonymous["capabilities"].as_array().unwrap().len(), 3);
         assert_eq!(anonymous["capabilities"][0]["purpose"], "mission_time");
         relay.receive("replay", &ack(5, "p5")).unwrap();
         end_mission();

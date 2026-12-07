@@ -80,6 +80,7 @@ func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
 				offered = f.wsCommand("response.create")["response"].(object)
 			}
 			list := offered["tools"].([]any)
+			list = withoutRealTimerTools(list)
 			if adapter == "OpenAI end" {
 				if len(list) != 2 || list[0].(object)["name"] != "read_fixture" || list[1].(object)["name"] != endConversationToolName {
 					t.Fatal(offered)
@@ -174,6 +175,7 @@ func TestPublicationReplacementUpdatesProviderToolSets(t *testing.T) {
 					offer = f.wsCommand("response.create")["response"].(object)
 				}
 				tools, _ := offer["tools"].([]any)
+				tools = withoutRealTimerTools(tools)
 				if len(tools) != len(defs) || name != "" && (tools[0].(object)["name"] != name || tools[0].(object)["description"] != "Current definition "+id) {
 					t.Fatal(offer)
 				}

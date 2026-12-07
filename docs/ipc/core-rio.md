@@ -86,6 +86,12 @@ baseline also includes this snapshot. Older Core peers without context discovery
 retain the existing cockpit/action path; absence does not reinterpret legacy
 payloads as version 1.
 
+The snapshot's `mission_timer_completions` contains up to 128 recently
+completed timer IDs for the current mission generation. A reconnecting Rio can
+match these IDs against its pending reminders and deduplicate them against live
+completion events. IDs are unique across Core restarts. Mission replacement
+withdraws the previous generation's completions.
+
 The authenticated SSE stream starts with a `context_event` snapshot before replay
 or live delivery. Later context snapshots carry their own Core-instance/event
 sequence. Sequence gaps require resnapshot; old-binding replay or coalesced
@@ -778,7 +784,7 @@ Every outer frame uses that schema's shared `schemaVersion` definition; nested
 DCS-BIOS delta payloads use their own schema's `version` default.
 
 `GET /v1/stream` also accepts optional query parameters:
-- `subscribe`: comma-separated initial DCS-BIOS control IDs for per-client delta delivery. The exact value `context` selects the context-only stream. Manual and supervised Go Rio both use this subscription. It delivers a bootstrap snapshot, context events (snapshots and captured radio records), and resync notices. On disconnect, a sequence gap or a resync notice, Rio fetches a fresh snapshot and reconnects. This restores current context. Recovering missed radio records requires the separate radio history replay protocol.
+- `subscribe`: comma-separated initial DCS-BIOS control IDs for per-client delta delivery. The exact value `context` selects the context-only stream. Manual and supervised Go Rio both use this subscription. It delivers a bootstrap snapshot, context events (snapshots, captured radio records and mission timer completions), and resync notices. On disconnect, a sequence gap or a resync notice, Rio fetches a fresh snapshot and reconnects. This restores current context. Recovering missed radio records requires the separate radio history replay protocol.
 - `client_id`: caller-supplied SSE client identifier. If omitted, the Core generates one.
 
 Use the same `client_id` when calling `POST /v1/subscriptions` for incremental updates.

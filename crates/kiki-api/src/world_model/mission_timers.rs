@@ -3,7 +3,6 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Default)]
 pub(super) struct MissionTimers {
-    next_id: u64,
     elapsed: Option<(u64, f64, Instant)>,
     sequence: u64,
     completions: VecDeque<(u64, String)>,
@@ -57,8 +56,7 @@ impl MissionTimers {
         if !deadline.is_finite() {
             return None;
         }
-        self.next_id = self.next_id.checked_add(1)?;
-        let id = format!("mission-timer-{}", self.next_id);
+        let id = format!("mission-timer-{}", uuid::Uuid::new_v4());
         self.timers.insert(id.clone(), (generation, deadline));
         Some(id)
     }
@@ -114,5 +112,23 @@ mod tests {
         assert!(!timers.cancel(2, &old));
         timers.invalidate_clock();
         assert!(timers.start(2, 1).is_none());
+    }
+
+    #[test]
+    fn snapshot_recovers_only_current_mission_completions() {
+        let mut world = super::super::WorldModel::default();
+        world.context.active("mission-one", Some("player-one"));
+        world.observe_mission_clock(Some(0.0), Some(1200.0));
+        let id = world.start_mission_timer(300).unwrap();
+        world.observe_mission_clock(Some(0.0), Some(1503.0));
+        let snapshot = world.context_snapshot();
+        assert_eq!(snapshot.mission_timer_completions, vec![id]);
+        let serialized = serde_json::to_value(snapshot).unwrap();
+        assert!(serialized["mission_timer_completions"].is_array());
+        world.context.active("mission-two", Some("player-one"));
+        assert!(world
+            .context_snapshot()
+            .mission_timer_completions
+            .is_empty());
     }
 }

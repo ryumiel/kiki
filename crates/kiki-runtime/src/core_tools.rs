@@ -29,7 +29,7 @@ pub(crate) fn relay_capabilities(mission: Option<&MissionRef>) -> Value {
                 "description":"Read the current simulator clock.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}),
     ];
     capabilities.extend([
-        json!({"id":"start_mission_timer","readOnly":false,"tool":{"type":"function","name":"start_mission_timer","description":"Start a timer using the active mission's elapsed simulation time.","parameters":{"type":"object","properties":{"duration_seconds":{"type":"integer","minimum":1}},"required":["duration_seconds"],"additionalProperties":false}}}),
+        json!({"id":"start_mission_timer","readOnly":false,"tool":{"type":"function","name":"start_mission_timer","description":"Start a timer using the active mission's elapsed simulation time. Include the pilot's reminder when specified.","parameters":{"type":"object","properties":{"duration_seconds":{"type":"integer","minimum":1},"reminder":{"type":"string","maxLength":256}},"required":["duration_seconds"],"additionalProperties":false}}}),
         json!({"id":"cancel_mission_timer","readOnly":false,"tool":{"type":"function","name":"cancel_mission_timer","description":"Cancel an active mission timer by its ID.","parameters":{"type":"object","properties":{"timer_id":{"type":"string","minLength":1,"maxLength":128}},"required":["timer_id"],"additionalProperties":false}}}),
     ]);
     if let Some(aircraft) = &mission.aircraft {
@@ -215,10 +215,7 @@ pub(crate) fn run_mutation(
     }
     let name = request["capability_id"].as_str().unwrap_or_default();
     if matches!(name, "start_mission_timer" | "cancel_mission_timer") {
-        let Some(args) = request["arguments"]
-            .as_object()
-            .filter(|args| args.len() == 1)
-        else {
+        let Some(args) = request["arguments"].as_object() else {
             return Ok(Value::Null);
         };
         let trace = request["trace_id"]
@@ -227,6 +224,17 @@ pub(crate) fn run_mutation(
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         return Ok(match name {
             "start_mission_timer" => {
+                if args
+                    .keys()
+                    .any(|key| key != "duration_seconds" && key != "reminder")
+                    || args.get("reminder").is_some_and(|reminder| {
+                        reminder
+                            .as_str()
+                            .is_none_or(|text| text.chars().count() > 256)
+                    })
+                {
+                    return Ok(Value::Null);
+                }
                 let Some(seconds) = args
                     .get("duration_seconds")
                     .and_then(Value::as_u64)
@@ -244,6 +252,9 @@ pub(crate) fn run_mutation(
                 }
             }
             _ => {
+                if args.len() != 1 {
+                    return Ok(Value::Null);
+                }
                 let Some(id) = args
                     .get("timer_id")
                     .and_then(Value::as_str)
@@ -359,11 +370,12 @@ mod tests {
         let mut runtime =
             crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
         let start = json!({"capability_id":"start_mission_timer", "read_only":false,
-            "arguments":{"duration_seconds":300}, "trace_id":"trace"});
+            "arguments":{"duration_seconds":300, "reminder":"check fuel"}, "trace_id":"trace"});
         let result = run_mutation(&world, &mut runtime, &start).unwrap();
         assert_eq!(result["status"], "started");
         assert_eq!(result["outcome"], "executed");
         assert_eq!(result["trace_id"], "trace");
+        assert!(result.get("reminder").is_none());
         let id = result["timer_id"].as_str().unwrap().to_owned();
         world.observe_mission_clock(Some(0.0), Some(1499.0));
         assert!(world.pending_mission_timer_events.is_empty());

@@ -290,7 +290,7 @@ func TestDCSCallIsolation(t *testing.T) {
 			op := beginOperation(p)
 			f.watch(f.peers)
 			response := dcsTestTurn(f, p, op, 4, 1, nil)
-			if response["tools"] != nil {
+			if tools, ok := response["tools"].([]any); ok && len(withoutRealTimerTools(tools)) != 0 {
 				t.Fatalf("%s advertised DCS tools", mode)
 			}
 			proposeDCSTool(f, response["metadata"].(object)["turn"].(string), "injected", "execute_comm", `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`)

@@ -2231,6 +2231,7 @@ func TestSavedProgramLegacyHandoffWithholdsToolWithoutASR(t *testing.T) {
 	f.provider(f.committed("after-legacy-handoff"))
 	response := f.wsCommand("response.create")["response"].(object)
 	tools, ok := response["tools"].([]any)
+	tools = withoutRealTimerTools(tools)
 	if !ok || len(tools) != 1 || tools[0].(object)["name"] != deviceClockCapability {
 		t.Fatalf("handoff must keep the clock and withhold saved programs without ASR setup: %v", response)
 	}

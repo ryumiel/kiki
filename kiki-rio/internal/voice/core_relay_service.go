@@ -187,6 +187,14 @@ func (p *voiceAttachment) replyCoreRelayUnavailable(c command) error {
 func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 	relay, m := p.coreRelay, c.data
 	switch c.kind {
+	case coreRelayTimerElapsed:
+		if relay.state.current.id == relayPublicationID(m["publication_id"]) &&
+			relay.state.provider == m["provider_id"] &&
+			s.activities.selection.kind == activityDCS &&
+			s.activities.selection.core == relay.binding && relay.mission != nil {
+			s.onTimerExpired(timerExpired{operation: s.operation, timerID: m["timer_id"].(string), kind: "mission"})
+		}
+		return nil
 	case coreRelayPublish:
 		if c.invalidCapabilityBody {
 			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})

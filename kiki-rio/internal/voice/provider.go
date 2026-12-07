@@ -111,6 +111,7 @@ type providerAction struct {
 	clockTool         object
 	clockResult       *realtimeToolReply
 	rioTools          bool
+	timerTools        bool
 	rioResult         *realtimeToolReply
 	programTool       object
 	programClarify    bool

@@ -33,6 +33,55 @@
         }
       },
       {
+        "id": "start_mission_timer",
+        "readOnly": false,
+        "tool": {
+          "description": "Start a timer using the active mission's elapsed simulation time. Include the pilot's reminder when specified.",
+          "name": "start_mission_timer",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "duration_seconds": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "reminder": {
+                "maxLength": 256,
+                "type": "string"
+              }
+            },
+            "required": [
+              "duration_seconds"
+            ],
+            "type": "object"
+          },
+          "type": "function"
+        }
+      },
+      {
+        "id": "cancel_mission_timer",
+        "readOnly": false,
+        "tool": {
+          "description": "Cancel an active mission timer by its ID.",
+          "name": "cancel_mission_timer",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "timer_id": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "timer_id"
+            ],
+            "type": "object"
+          },
+          "type": "function"
+        }
+      },
+      {
         "id": "query_cockpit",
         "readOnly": true,
         "tool": {

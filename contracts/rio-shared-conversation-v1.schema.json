@@ -11,6 +11,7 @@
         { "$ref": "#/definitions/saved_catalog_refresh_reply" },
         { "$ref": "#/definitions/core_relay_withdraw" },
         { "$ref": "#/definitions/core_relay_result" },
+        { "$ref": "#/definitions/core_relay_timer_elapsed" },
         { "$ref": "#/definitions/voice_select" },
         { "$ref": "#/definitions/shared_prompt_start" },
         {
@@ -944,6 +945,17 @@
       ],
       "additionalProperties": false
     },
+    "core_relay_timer_elapsed": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "core_relay_timer_elapsed" },
+        "provider_id": { "$ref": "#/definitions/conversation_id" },
+        "publication_id": { "$ref": "#/definitions/core_relay_publication_id" },
+        "timer_id": { "$ref": "#/definitions/capability_identifier" }
+      },
+      "required": ["type", "provider_id", "publication_id", "timer_id"],
+      "additionalProperties": false
+    },
     "core_relay_result": {
       "oneOf": [
         {
@@ -1245,6 +1257,8 @@
             "query_mission",
             "execute_comm",
             "execute_checklist",
+            "start_mission_timer",
+            "cancel_mission_timer",
             "execute_jester"
           ]
         },

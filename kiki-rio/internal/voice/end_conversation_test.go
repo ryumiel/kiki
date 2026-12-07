@@ -168,6 +168,7 @@ func testPersonalSetupVoiceEnd(t *testing.T, streamedAudio bool, terminal func(s
 		f.provider(f.committed("pilot-tx4"))
 		response := f.wsCommand("response.create")["response"].(object)
 		tools, ok := response["tools"].([]any)
+		tools = withoutRealTimerTools(tools)
 		if !ok || len(tools) != 1 || tools[0].(object)["name"] != "end_conversation" || response["tool_choice"] != "auto" {
 			t.Fatalf("missing tool registration: %v", response)
 		}
