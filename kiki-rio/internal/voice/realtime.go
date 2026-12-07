@@ -190,8 +190,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		create.rioResult = true
 		create.sequence = 2
 	}
-	ownedReadResult := create.followup && a.dcs != nil && a.dcs.attachment != nil && a.tool.readOnly()
-	if ownedReadResult {
+	coreResult := create.followup && a.dcs != nil && (a.dcs.attachment != nil ||
+		(a.tool.publicationTool != nil && a.tool.publicationTool.device == nil))
+	coreReadResult := coreResult && a.tool.readOnly()
+	if coreResult {
 		create.sequence = a.dcsResultSequence
 		create.readFollowup = a.toolResult["reason"] != "read_budget_exceeded" && create.sequence < maxOwnedReadProposals
 	}
@@ -386,11 +388,11 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			if toolResult["reason"] == "context_changed" {
 				return dcsWriterContextChange{}
 			}
-			if ownedReadResult {
+			if coreReadResult {
 				stop := context.AfterFunc(a.dcs.ctx, cancel)
 				defer stop()
 			}
-			if a.dcs.ctx.Err() != nil || (!ownedReadResult && !a.dcs.resultDispatch.start()) {
+			if a.dcs.ctx.Err() != nil || (!coreReadResult && !a.dcs.resultDispatch.start()) {
 				return nil
 			}
 			result, err := json.Marshal(toolResult)

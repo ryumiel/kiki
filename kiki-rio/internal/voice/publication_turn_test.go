@@ -8,6 +8,27 @@ import (
 	"testing"
 )
 
+func TestSharedDCSFollowupRejectsOtherPublicationsAndDeviceReads(t *testing.T) {
+	read := object{"readOnly": true}
+	current := &publishedTool{descriptor: read}
+	device := &publishedTool{descriptor: read, device: &capabilityPublication{}}
+	turn := &dcsTurn{catalog: &publicationTurn{byName: map[string]*publishedTool{
+		"steering": current, "device": device,
+	}}}
+	for _, tc := range []struct {
+		call dcsToolCall
+		want bool
+	}{
+		{dcsToolCall{Name: "steering", publicationTool: current}, true},
+		{dcsToolCall{Name: "steering", publicationTool: &publishedTool{descriptor: read}}, false},
+		{dcsToolCall{Name: "device", publicationTool: device}, false},
+	} {
+		if turn.allowsFollowupRead(&tc.call) != tc.want {
+			t.Fatalf("unexpected follow-up admission for %s, want %v", tc.call.Name, tc.want)
+		}
+	}
+}
+
 func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
 	for _, adapter := range []string{"OpenAI", "Grok", "OpenAI end"} {
 		t.Run(adapter, func(t *testing.T) {
