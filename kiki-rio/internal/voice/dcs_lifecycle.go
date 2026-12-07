@@ -165,6 +165,11 @@ func (t *dcsTurn) verifyBinding() (*coreContext, error) {
 	if !current.usable() || !baseline.Binding.matches(current.Binding) {
 		return &current, errDCSContextChanged
 	}
+	if t.attachment != nil && t.coreTools.Load() == nil {
+		if err := t.loadCoreCatalog(ctx, current); err != nil {
+			return nil, nil
+		}
+	}
 	return &current, nil
 }
 

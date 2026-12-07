@@ -26,6 +26,7 @@ type dcsTurn struct {
 	observed       atomic.Pointer[dcsObservation]
 	reads          sync.Mutex
 	readResults    map[string]ownedDCSRead
+	coreTools      atomic.Pointer[ownedCoreCatalog]
 }
 
 const ownedDCSReadLimit = 3
@@ -49,7 +50,7 @@ func (c dcsToolCall) readOnly() bool {
 	if c.publicationTool != nil {
 		return c.publicationTool.descriptor["readOnly"] == true
 	}
-	return slices.Contains([]string{"query_flight_state", "query_mission", "query_cockpit", "query_navigation", "query_radio_history"}, c.Name)
+	return slices.Contains([]string{"query_flight_state", "query_mission", "query_cockpit", "query_navigation", "query_radio_history", "query_mission_time", "query_f14_display_status", "list_f14_navigation_points", "query_f14_navigation_status"}, c.Name)
 }
 
 var dcsComms = []string{
@@ -138,7 +139,7 @@ func (t *dcsTurn) instructions() string {
 func (t *dcsTurn) tools() []object {
 	reads := dcsReadTools
 	if t.attachment != nil {
-		reads = ownedDCSReadTools
+		return t.coreCatalogTools(false)
 	}
 	if t.actions {
 		return slices.Concat(reads, dcsActions)
@@ -214,6 +215,9 @@ func (t *dcsTurn) handleUncached(ctx, settlement context.Context, call dcsToolCa
 	if baseline == nil || !baseline.usable() {
 		return dcsOutcome("unavailable", "core_context_unavailable")
 	}
+	if t.attachment != nil && t.coreTools.Load() != nil {
+		return t.callCoreTool(ctx, settlement, call, args, *baseline, observation)
+	}
 	if t.attachment != nil && call.readOnly() && call.Name != "query_flight_state" {
 		return t.queryOwnedContext(ctx, call, args, *baseline, observation)
 	}
@@ -269,6 +273,14 @@ func (t *dcsTurn) currentResult(call dcsToolCall, result object) object {
 }
 
 func (t *dcsTurn) qualifyResult(ctx context.Context, call dcsToolCall, result object, pending *dcsObservation) object {
+	if t.attachment != nil && t.coreTools.Load() != nil && call.readOnly() && pending != nil {
+		current, err := t.route.readContext(ctx)
+		if err != nil || pending == nil || !pending.matches(current) || !t.matchesObservations(current) {
+			return dcsOutcome("unavailable", "context_changed")
+		}
+		t.rememberObservation(pending)
+		return result
+	}
 	if result["outcome"] != "observed" {
 		return result
 	}
