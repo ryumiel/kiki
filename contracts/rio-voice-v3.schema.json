@@ -10,6 +10,42 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "manual_core_auth_begin"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          "required": ["type", "request_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "manual_core_auth_prove"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "proof": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64,
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "required": ["type", "request_id", "proof"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "hello"
             },
             "request_id": {
@@ -331,6 +367,27 @@
     },
     "server": {
       "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "manual_core_auth_challenge"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "nonce": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64,
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "required": ["type", "request_id", "nonce"],
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "properties": {

@@ -303,7 +303,7 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 	s.settleDCSOutcome(event)
 	g := event.generation
 	op := event.operation
-	if s.operation != op || (g.dcs.attachment != nil && g.dcs.attachment.ctx.Err() != nil) {
+	if s.operation != op || g.dcs.actionAuthorityRevoked() {
 		return
 	}
 
