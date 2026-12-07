@@ -288,6 +288,11 @@ func (t *dcsTurn) qualifyResult(ctx context.Context, call dcsToolCall, result ob
 		if err != nil || !pending.matches(current) || !t.matchesObservations(current) {
 			return dcsOutcome("unavailable", "context_changed")
 		}
+		if call.Name == "query_radio_history" && result["error"] == nil {
+			if page, ok := result["data"].(object); ok && page["kind"] == "radio" {
+				qualifyRadioCoverage(result, page, current)
+			}
+		}
 		t.rememberObservation(pending)
 		return result
 	}

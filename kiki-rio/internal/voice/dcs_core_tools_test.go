@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -95,6 +96,45 @@ func TestOwnedDCSUsesCoreCatalogAndCallsOnce(t *testing.T) {
 	withdrawLua.Store(true)
 	if turn.observationCurrent() {
 		t.Fatal("retained flight reading after its source was withdrawn")
+	}
+}
+
+func TestCoreRadioCoverageAtDelivery(t *testing.T) {
+	mission := "mission"
+	captured := coreContext{Binding: coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}}
+	captured.Lifecycle.Status = "active"
+	if err := json.Unmarshal([]byte(`[{"source_id":"vaicom_events","connected":true,"stale":false}]`), &captured.Sources); err != nil {
+		t.Fatal(err)
+	}
+	for _, lost := range []bool{false, true} {
+		delivery := captured
+		if lost {
+			delivery.Sources = nil
+		}
+		core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/context/snapshot" {
+				t.Errorf("unexpected query during delivery: %s", r.URL.Path)
+			}
+			_ = json.NewEncoder(w).Encode(delivery)
+		}))
+		t.Cleanup(core.Close)
+		route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn := &dcsTurn{route: route, attachment: &integrationDCSConn{}}
+		turn.coreTools.Store(&ownedCoreCatalog{})
+		page := object{"kind": "radio", "records": []any{"retained"}, "coverage": []any{}}
+		result := object{"status": "ok", "data": page, "next_cursor": "c1"}
+		got := turn.qualifyResult(context.Background(), dcsToolCall{Name: "query_radio_history"}, result, &dcsObservation{ctx: captured})
+		want := "ok"
+		if lost {
+			want = "partial"
+		}
+		if got["status"] != want || slices.Contains(page["coverage"].([]any), any("source_unavailable")) != lost ||
+			got["next_cursor"] != "c1" || page["records"].([]any)[0] != "retained" {
+			t.Fatalf("lost=%v: %v", lost, got)
+		}
 	}
 }
 
