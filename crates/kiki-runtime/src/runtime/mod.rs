@@ -1090,6 +1090,24 @@ impl CoreRuntime {
         )
     }
 
+    pub(crate) fn checklist_readout(&self) -> serde_json::Value {
+        let state = self.checklist_engine.state();
+        let status = match self.checklist_engine.status() {
+            Some(EngineChecklistStatus::Active) => "active",
+            Some(EngineChecklistStatus::Completed) => "completed",
+            Some(EngineChecklistStatus::Aborted) => "aborted",
+            _ => "inactive",
+        };
+        let active = state.filter(|s| s.status == EngineChecklistStatus::Active);
+        serde_json::json!({
+            "status": status,
+            "session_id": state.map(|s| s.session_id.to_string()),
+            "checklist_id": self.checklist_engine.active_checklist_id(),
+            "current_step": active.and_then(|s| s.definition.steps.get(s.current_index)),
+            "step_index": active.map(|s| s.current_index),
+        })
+    }
+
     fn checklist_evidence(&self) -> ChecklistEvidence {
         if !self.dcs_connected() {
             return ChecklistEvidence::default();

@@ -25,6 +25,7 @@ pub enum ChecklistStatus {
 
 #[derive(Debug, Clone)]
 pub struct ChecklistState {
+    pub session_id: uuid::Uuid,
     pub definition: ChecklistDefinition,
     pub status: ChecklistStatus,
     pub current_index: usize,
@@ -53,6 +54,7 @@ impl ChecklistRuntime {
         }
 
         self.active = Some(ChecklistState {
+            session_id: uuid::Uuid::new_v4(),
             definition,
             status: ChecklistStatus::Active,
             current_index: 0,
