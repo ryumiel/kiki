@@ -340,12 +340,11 @@ impl WorldModel {
         {
             return;
         }
-        if self
-            .f14_display
-            .tid
-            .as_ref()
-            .is_some_and(|tid| tid.at.instant.elapsed() > MAX_STREAM_GAP)
-        {
+        if self.f14_display.tid.as_ref().is_some_and(|tid| {
+            tid.at.instant.elapsed() > MAX_STREAM_GAP
+                || (tid.classification.context == TidContext::NavigationSlot
+                    && tid.sample != *sample)
+        }) {
             self.context_snapshot();
         }
         self.f14_display

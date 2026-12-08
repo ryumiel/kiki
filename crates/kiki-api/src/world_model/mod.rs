@@ -863,10 +863,8 @@ impl WorldModel {
         }
         let checklist_revision = self
             .context
-            .dispatch_fence
-            .lock()
-            .expect("context dispatch fence")
-            .checklist_revision;
+            .checklist_revision
+            .load(std::sync::atomic::Ordering::Acquire);
         tokens.insert("checklist".into(), checklist_revision.to_string());
         let profile = self
             .context_catalog

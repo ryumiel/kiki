@@ -536,10 +536,14 @@ impl CoreRuntime {
 
     fn note_checklist_change(&self) {
         if let Some(fence) = &self.context_fence {
-            let mut context = fence.lock().expect("context dispatch fence");
-            context.checklist_revision = context
+            let context = fence.lock().expect("context dispatch fence");
+            context
                 .checklist_revision
-                .checked_add(1)
+                .try_update(
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                    |revision| revision.checked_add(1),
+                )
                 .expect("checklist revision exhausted");
         }
     }
