@@ -102,6 +102,14 @@ In `warning_states`, a lamp with value `false` was observed unlit. An
 absent lamp supplies no evidence of a change. Rio uses the first observed
 state of each lamp as its baseline, then announces a transition to lit.
 
+The optional `note_observation` associates Core's flight observations with a
+sortie and mission time. Rio uses those facts to mark a comparison point or
+save a requested note. A transition from airborne to weight on wheels marks
+a landing. The first subsequent qualified mission-clock sample timestamps
+the detection (`first_post_wow_sample`). Any associated fuel sample carries
+its own mission timestamp. Core owns these observations, and Rio owns
+retention and retrieval of the pilot's notes.
+
 The authenticated SSE stream starts with a `context_event` snapshot before replay
 or live delivery. Later context snapshots carry their own Core-instance/event
 sequence. Sequence gaps require resnapshot; old-binding replay or coalesced

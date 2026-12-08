@@ -38,6 +38,9 @@ impl IngestCoordinator {
             "PLT_TACAN_DIAL_ONES",
             "PLT_TACAN_CHANNEL",
             "PLT_TACAN_GO",
+            "EXT_WOW_NOSE",
+            "EXT_WOW_LEFT",
+            "EXT_WOW_RIGHT",
             "RIO_TACAN_MODE",
             "RIO_TACAN_DIAL_TENS",
             "RIO_TACAN_DIAL_ONES",
@@ -437,6 +440,36 @@ mod tests {
             );
             ingest.restart_receiver();
             assert!(ingest.last_updated_f14_values().is_empty());
+        }
+    }
+
+    #[test]
+    fn wheel_contact_fields_require_complete_bios_receipts() {
+        let controls = test_controls();
+        for name in ["EXT_WOW_NOSE", "EXT_WOW_LEFT", "EXT_WOW_RIGHT"] {
+            let OutputDef::Integer {
+                address,
+                shift_by,
+                max_value: 1,
+                ..
+            } = controls[name].outputs[0]
+            else {
+                panic!("{name} must be a boolean output")
+            };
+            let mut ingest = IngestCoordinator::new(controls.clone());
+            let frame = packet(address, &(1_u16 << shift_by).to_le_bytes());
+            ingest.process_dcs_bios_packet(&frame[..frame.len() - 1]);
+            assert!(!ingest.last_updated_f14_values().contains_key(name));
+            ingest.process_dcs_bios_packet(&frame[frame.len() - 1..]);
+            assert_eq!(
+                ingest.last_updated_f14_values().get(name),
+                Some(&ControlValue::Integer(1))
+            );
+            ingest.process_dcs_bios_packet(&packet(address, &[0, 0]));
+            assert_eq!(
+                ingest.last_updated_f14_values().get(name),
+                Some(&ControlValue::Integer(0))
+            );
         }
     }
 

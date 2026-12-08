@@ -143,7 +143,7 @@ func checkConditionalAlertVoicePath(t *testing.T, provider string) {
 	projection := func(eta float64) object {
 		return object{"current_destination_id": "waypoint-1", "omitted_count": 0,
 			"destinations": []object{{"id": "waypoint-1", "label": "WAY PT 1", "eta_minutes": eta}},
-			"fuel_lb":      nil, "warning_states": nil}
+			"fuel_lb":      nil, "warning_states": nil, "note_observation": nil}
 	}
 	snapshot := func(eta float64) object {
 		return object{"observation_id": "obs", "binding": object{"core_instance_id": "core", "mission_id": "mission", "generation": 1, "player_revision": 1},

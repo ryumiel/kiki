@@ -98,6 +98,29 @@ pub struct PilotAlertObservation {
     pub omitted_count: u64,
     pub fuel_lb: Option<f64>,
     pub warning_states: Option<std::collections::BTreeMap<String, bool>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_observation: Option<NoteObservation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LandingObservation {
+    pub event_id: String,
+    pub elapsed_seconds: Option<f64>,
+    pub time_basis: String,
+    pub fuel_lb: Option<f64>,
+    pub fuel_sample_elapsed_seconds: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoteObservation {
+    pub sortie_id: String,
+    pub elapsed_seconds: Option<f64>,
+    pub altitude_ft: Option<f64>,
+    pub fuel_lb: Option<f64>,
+    pub airborne: Option<bool>,
+    pub landing: Option<LandingObservation>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

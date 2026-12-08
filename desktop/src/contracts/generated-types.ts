@@ -169,6 +169,20 @@ export interface Snapshot {
     warning_states: {
       [k: string]: boolean | undefined;
     } | null;
+    note_observation?: {
+      sortie_id: string;
+      elapsed_seconds: number | null;
+      altitude_ft: number | null;
+      fuel_lb: number | null;
+      airborne: boolean | null;
+      landing: {
+        event_id: string;
+        time_basis: "first_post_wow_sample";
+        elapsed_seconds: number | null;
+        fuel_lb: number | null;
+        fuel_sample_elapsed_seconds: number | null;
+      } | null;
+    };
   };
   /**
    * @maxItems 128

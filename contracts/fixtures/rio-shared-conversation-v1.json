@@ -56,7 +56,21 @@
           "omitted_count": 0,
           "destinations": [{ "id": "steer:WAY PT 1", "label": "WAY PT 1", "eta_minutes": 5.2 }],
           "fuel_lb": 6500,
-          "warning_states": {}
+          "warning_states": {},
+          "note_observation": {
+            "sortie_id": "mission:1:pilot:1",
+            "elapsed_seconds": 650.5,
+            "altitude_ft": 20,
+            "fuel_lb": 6500,
+            "airborne": false,
+            "landing": {
+              "event_id": "landing:1",
+              "time_basis": "first_post_wow_sample",
+              "elapsed_seconds": 645,
+              "fuel_lb": 6505,
+              "fuel_sample_elapsed_seconds": 644.8
+            }
+          }
         }
       }
     },

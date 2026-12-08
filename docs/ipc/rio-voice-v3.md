@@ -56,6 +56,27 @@ warnings,” the current indications establish a baseline. A warning that
 stays on is announced once. After an observed clear, a recurrence can be
 announced again. Spoken alerts wait for the pilot’s turn to finish.
 
+### Flight notes and bookmarks
+
+Rio keeps a conversational comparison point for the current voice operation.
+When the pilot explicitly asks to keep a note or bookmark for debrief, Rio
+stores the record under the Core sortie ID. A bookmark records the observed
+mission time. An ordinary save receives confirmation; a request to record
+quietly suppresses the spoken acknowledgement.
+
+For a touchdown note, Rio records when Core detected the landing. If the available
+fuel sample was taken near touchdown, the record includes its signed time
+offset in seconds. When event-time fuel is unavailable, the note can still
+identify the observed landing. Fuel queried later belongs to the later time.
+
+Retained records live in `Kiki/Rio/flight-notes.db` under the Rio host OS
+user's configuration directory. Reading an empty history leaves the directory
+untouched. Reopening Rio under the same profile can retrieve those records.
+“Previous saved sortie” retrieves the preceding sortie with retained notes
+in that profile. Running the same mission again gives new notes their own
+sortie identity. Deleting the database while Rio is stopped removes the
+profile's retained records.
+
 ## Protected entry
 
 Protected General runs enrollment and reconnect on separate TLS 1.3

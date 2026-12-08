@@ -28,7 +28,7 @@ func decodeRioConversationTool(raw []byte, fact *providerFact) bool {
 		return false
 	}
 	switch call.Name {
-	case "list_rio_activities", "start_rio_activity", "start_fallon_drill", "end_rio_activity", "get_kiki_status", "start_real_timer", "cancel_real_timer", "set_condition_alert", "cancel_condition_alert":
+	case "list_rio_activities", "start_rio_activity", "start_fallon_drill", "end_rio_activity", "get_kiki_status", "start_real_timer", "cancel_real_timer", "set_condition_alert", "cancel_condition_alert", "remember_flight_observation", "read_remembered_flight", "save_flight_note", "list_flight_notes", "record_landing_note":
 		candidate.tool = call
 		candidate.kind = factRioConversationTool
 		*fact = candidate
@@ -53,6 +53,8 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 			result = s.handleRealTimer(op, call.Name, args)
 		case "set_condition_alert", "cancel_condition_alert":
 			result = s.handleConditionalAlert(op, call.Name, args)
+		case "remember_flight_observation", "read_remembered_flight", "save_flight_note", "list_flight_notes", "record_landing_note":
+			result = s.handleFlightNote(op, call.Name, args)
 		case "get_kiki_status":
 			if len(args) == 0 {
 				result = object{"result": "ok", "rio_connected": true, "voice_ready": p.ready,
@@ -86,6 +88,18 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 		}
 	}
 	if s.operation != op || s.generation != g || g.retired || s.current != p || p.epoch != g.epoch {
+		return
+	}
+	if result["quiet"] == true && (result["result"] == "ok" || result["result"] == "pending") {
+		op.writes <- providerAction{
+			providerActionID: providerActionID{kind: providerProgramReceipt, turn: g.token},
+			dispatch:         &providerDispatch{},
+			rioResult:        &realtimeToolReply{callID: call.CallID, output: result},
+		}
+		s.finishGeneration()
+		if p.status("response_completed") != nil {
+			s.detach(p)
+		}
 		return
 	}
 	s.replyRioConversationTool(g, call, result)

@@ -180,6 +180,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		if !a.dispatch.start() {
 			return nil
 		}
+		if a.rioResult != nil {
+			return p.writeToolReply(ctx, a.rioResult)
+		}
 		return p.writeToolReply(ctx, &realtimeToolReply{callID: a.programReceipt, output: object{"result": "proposal_only"}})
 	}
 	m := object{"event_id": inputEventID(a.providerActionID)}
@@ -300,7 +303,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				tools = slices.Concat(tools, realTimerTools)
 				if a.dcs.offersConditionAlerts() {
 					create.conditionalTools = true
-					tools = slices.Concat(tools, conditionalAlertTools)
+					tools = slices.Concat(tools, conditionalAlertTools, flightNoteTools)
 				}
 			}
 			if create.dcsFirst && a.rioTools {
@@ -389,7 +392,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				grokTools := slices.Concat(a.dcs.availableTools(false, false), realTimerTools)
 				if a.dcs.offersConditionAlerts() {
 					create.conditionalTools = true
-					grokTools = slices.Concat(grokTools, conditionalAlertTools)
+					grokTools = slices.Concat(grokTools, conditionalAlertTools, flightNoteTools)
 				}
 				create.timerTools = true
 				updateErr = p.configureGrokDCSTurn(ctx, eventID, a.dcs.instructions(), grokTools)
@@ -1215,7 +1218,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 						!rememberGrokDCSTerminal(dcsItems, inputHistory.items, &fact) {
 						fact.kind = factInvalid
 					} else if fact.kind == factDCSTool {
-						isTimer := (create.timerTools && isRealTimerTool(fact.tool.Name) || create.conditionalTools && isConditionalTool(fact.tool.Name))
+						isTimer := (create.timerTools && isRealTimerTool(fact.tool.Name) || create.conditionalTools && (isConditionalTool(fact.tool.Name) || isFlightNoteTool(fact.tool.Name)))
 						if (!isTimer && !create.dcs.catalog.bind(fact.tool)) || !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
 							fact.kind = factInvalid
 						} else if isTimer {
@@ -1232,7 +1235,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			if h.Type == "response.done" && clockTerminalAccepted {
 				continue
 			}
-			if h.Type == "response.done" && (create.rioTools || create.timerTools) && decodeRioConversationTool(raw, &fact) && ((create.timerTools && isRealTimerTool(fact.tool.Name) || create.conditionalTools && isConditionalTool(fact.tool.Name)) || (create.rioTools && !isRioLocalTool(fact.tool.Name))) {
+			if h.Type == "response.done" && (create.rioTools || create.timerTools) && decodeRioConversationTool(raw, &fact) && ((create.timerTools && isRealTimerTool(fact.tool.Name) || create.conditionalTools && (isConditionalTool(fact.tool.Name) || isFlightNoteTool(fact.tool.Name))) || (create.rioTools && !isRioLocalTool(fact.tool.Name))) {
 				if dcs {
 					ids, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items)
 					if err != nil || settlement.terminal || !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
