@@ -309,6 +309,7 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 	s.settleDCSOutcome(event)
 	g := event.generation
 	op := event.operation
+	defer op.finishMissionTimerStart(event.call)
 	if s.operation != op || g.dcs.actionAuthorityRevoked() {
 		return
 	}

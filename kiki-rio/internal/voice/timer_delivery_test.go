@@ -102,7 +102,8 @@ func TestTimerSpeechWaitsForPilotAndUsesExistingOutput(t *testing.T) {
 
 func TestMissionTimerEarlyCompletionAssociatesOnce(t *testing.T) {
 	op := &voiceOperation{missionTimers: make(map[string]string)}
-	s := &voiceService{operation: op, generation: &generation{dcs: &dcsTurn{}, dcsToolUsed: true}}
+	op.pendingTimerStarts = map[*dcsToolCall]bool{&dcsToolCall{Name: "start_mission_timer"}: true}
+	s := &voiceService{operation: op}
 	s.onTimerExpired(timerExpired{operation: op, timerID: "m1", kind: "mission"})
 	s.recordMissionTimerResult(op, &dcsToolCall{Name: "start_mission_timer"}, object{"outcome": "executed", "timer_id": "m1"})
 	s.onTimerExpired(timerExpired{operation: op, timerID: "m1", kind: "mission"})
@@ -180,7 +181,8 @@ func TestMissionTimerSnapshotRecoversMissedCompletion(t *testing.T) {
 
 func TestMissionTimerRemindersStayWithTheirIDs(t *testing.T) {
 	op := &voiceOperation{}
-	s := &voiceService{operation: op, generation: &generation{dcs: &dcsTurn{}, dcsToolUsed: true}}
+	op.pendingTimerStarts = map[*dcsToolCall]bool{&dcsToolCall{Name: "start_mission_timer"}: true}
+	s := &voiceService{operation: op}
 	// A timer may expire before its start response arrives.
 	s.onTimerExpired(timerExpired{operation: op, timerID: "one", kind: "mission"})
 	s.recordMissionTimerResult(op, &dcsToolCall{Name: "start_mission_timer", Arguments: `{"duration_seconds":1,"reminder":"check fuel"}`}, object{
@@ -269,5 +271,26 @@ func TestMissionTimerRecoveryAcrossStreamDisconnect(t *testing.T) {
 				t.Fatal("completion not recovered after stream disconnect")
 			}
 		})
+	}
+}
+
+func TestInterruptedTimerStartsSettleOutOfOrder(t *testing.T) {
+	first := &dcsToolCall{Name: "start_mission_timer"}
+	second := &dcsToolCall{Name: "start_mission_timer"}
+	op := &voiceOperation{pendingTimerStarts: map[*dcsToolCall]bool{first: true, second: true}}
+	s := &voiceService{operation: op}
+	retired := &generation{retired: true, dcs: &dcsTurn{}}
+	for _, id := range []string{"first", "second", "unrelated"} {
+		s.onTimerExpired(timerExpired{operation: op, timerID: id, kind: "mission"})
+	}
+	for _, entry := range []struct {
+		call *dcsToolCall
+		id   string
+	}{{second, "second"}, {first, "first"}} {
+		s.onDCSToolResult(dcsToolResult{operation: op, generation: retired, call: entry.call, result: object{"outcome": "executed", "timer_id": entry.id}})
+		s.onTimerExpired(timerExpired{operation: op, timerID: entry.id, kind: "mission"})
+	}
+	if len(op.pendingTimerSpeech) != 2 || op.pendingTimerSpeech[0].timerID != "second" || op.pendingTimerSpeech[1].timerID != "first" || len(op.earlyMissionTimers) != 0 || len(op.pendingTimerStarts) != 0 {
+		t.Fatalf("unexpected timer settlement: speech %v, early %v, pending %v", op.pendingTimerSpeech, op.earlyMissionTimers, op.pendingTimerStarts)
 	}
 }

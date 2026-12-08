@@ -33,8 +33,7 @@ func (s *voiceService) onTimerExpired(e timerExpired) {
 		reminder, registered := op.missionTimers[e.timerID]
 		if !registered {
 			// A completion can arrive before the tool reply carrying its ID.
-			g := s.generation
-			if g != nil && g.dcs != nil && g.dcsToolUsed && len(op.earlyMissionTimers) < 128 {
+			if len(op.pendingTimerStarts) != 0 && len(op.earlyMissionTimers) < 128 {
 				if op.earlyMissionTimers == nil {
 					op.earlyMissionTimers = make(map[string]bool)
 				}
@@ -48,6 +47,24 @@ func (s *voiceService) onTimerExpired(e timerExpired) {
 		return
 	}
 	op.pendingTimerSpeech = append(op.pendingTimerSpeech, e)
+}
+
+func (call *dcsToolCall) timerName() string {
+	if call.publicationTool != nil {
+		if call.publicationTool.device != nil {
+			return ""
+		}
+		name, _ := call.publicationTool.descriptor["id"].(string)
+		return name
+	}
+	return call.Name
+}
+
+func (op *voiceOperation) finishMissionTimerStart(call *dcsToolCall) {
+	delete(op.pendingTimerStarts, call)
+	if len(op.pendingTimerStarts) == 0 {
+		clear(op.earlyMissionTimers)
+	}
 }
 
 func (s *voiceService) recordMissionTimerResult(op *voiceOperation, call *dcsToolCall, result object) {
@@ -64,7 +81,7 @@ func (s *voiceService) recordMissionTimerResult(op *voiceOperation, call *dcsToo
 	if !ok || id == "" {
 		return
 	}
-	switch call.Name {
+	switch call.timerName() {
 	case "start_mission_timer":
 		if op.missionTimers == nil {
 			op.missionTimers = make(map[string]string)
@@ -78,8 +95,6 @@ func (s *voiceService) recordMissionTimerResult(op *voiceOperation, call *dcsToo
 			delete(op.earlyMissionTimers, id)
 			s.onTimerExpired(timerExpired{operation: op, timerID: id, kind: "mission"})
 		}
-		// Early events for other timers are unrelated to this call.
-		clear(op.earlyMissionTimers)
 	case "cancel_mission_timer":
 		delete(op.missionTimers, id)
 		delete(op.earlyMissionTimers, id)

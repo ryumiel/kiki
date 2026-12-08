@@ -418,6 +418,7 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 		_, originAttached := s.peers[g.origin]
 		publicationRetired := call.publicationTool != nil && (call.publicationTool.device != nil && call.publicationTool.device.peer.publication != call.publicationTool.device || call.publicationTool.device == nil && g.activityCore != nil && g.activityCore.state.current.id != g.activityPublication)
 		if !originAttached || publicationRetired || g.activityRevision != s.activities.selectionRevision {
+			op.finishMissionTimerStart(call)
 			s.settleDCSOutcome(event)
 			if s.operation == op && s.generation == g {
 				s.finishGeneration()

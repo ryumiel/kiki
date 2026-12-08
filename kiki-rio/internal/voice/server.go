@@ -370,6 +370,7 @@ type voiceOperation struct {
 	pendingTimerSpeech     []timerExpired
 	missionTimers          map[string]string
 	earlyMissionTimers     map[string]bool
+	pendingTimerStarts     map[*dcsToolCall]bool
 	hostedTraining         *hostedTraining
 	briefing               *hostedBriefingStart
 	sharedID               string
@@ -3638,6 +3639,12 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
 	}
 	if reserved {
 		s.pendingOutcomes++
+	}
+	if call.timerName() == "start_mission_timer" {
+		if op.pendingTimerStarts == nil {
+			op.pendingTimerStarts = make(map[*dcsToolCall]bool)
+		}
+		op.pendingTimerStarts[call] = true
 	}
 	if g.activityBound {
 		s.dispatchPublishedTool(g, op, call, reserved)
