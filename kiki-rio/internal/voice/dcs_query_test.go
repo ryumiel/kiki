@@ -44,6 +44,7 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"observation_id":"sample","binding":{"core_instance_id":"fixture","mission_id":"fixture-mission","generation":3,"player_revision":2},"lifecycle":{"status":"active"},"reference_revision":9,"aircraft":{"id":"fixture-aircraft","profile_revision":"revision-1"},"sources":[{"source_id":"vaicom_state","connected":true,"stale":false},{"source_id":"dcs_bios","connected":true,"stale":false}]}`), &snapshot); err != nil {
 		t.Fatal(err)
 	}
+	snapshot.ObservationValidity = map[string]string{"cockpit": "1", "navigation": "1", "radio": "1", "mission": "1"}
 	requests := make(chan object, 4)
 	var biosWithdrawn atomic.Bool
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -54,10 +55,8 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/context/snapshot":
 			current := snapshot
-			current.Sources = nil
-			_ = json.Unmarshal([]byte(`[{"source_id":"vaicom_state","connected":true,"stale":false}]`), &current.Sources)
-			if !biosWithdrawn.Load() {
-				current.Sources = snapshot.Sources
+			if biosWithdrawn.Load() {
+				current.ObservationValidity = map[string]string{"cockpit": "2", "navigation": "1", "radio": "1", "mission": "1"}
 			}
 			_ = json.NewEncoder(w).Encode(current)
 			return
@@ -83,7 +82,7 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 		if kind == "cockpit" {
 			data["readings"] = []object{{"id": "fixture"}}
 		}
-		_ = json.NewEncoder(w).Encode(object{"binding": snapshot.Binding, "observation_id": "sample", "status": "partial", "data": data, "next_cursor": "fixture-next"})
+		_ = json.NewEncoder(w).Encode(object{"data": object{"binding": snapshot.Binding, "observation_id": "sample", "status": "partial", "data": data, "next_cursor": "fixture-next"}, "observation": object{"binding": snapshot.Binding, "scopes": map[string]string{kind: "1"}}})
 	}))
 	defer core.Close()
 	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)

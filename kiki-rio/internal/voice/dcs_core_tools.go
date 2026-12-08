@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"time"
 )
 
@@ -152,6 +151,9 @@ func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall
 	if trace != "" {
 		request["trace_id"] = trace
 	}
+	if call.readOnly() {
+		request["include_observation"] = true
+	}
 	var result object
 	err := t.route.readJSON(ctx, "/v1/tools/call", request, 128<<10, &result)
 	rejected := func(reason string) object {
@@ -191,56 +193,17 @@ func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall
 			return object{"outcome": "unknown", "reason": "core_response_unconfirmed", "trace_id": trace}
 		}
 	}
+
 	if call.readOnly() {
-		if slices.Contains([]string{"query_cockpit", "query_navigation", "query_radio_history", "query_mission"}, call.Name) {
-			raw, err := json.Marshal(result["binding"])
-			var observed coreBinding
-			if err != nil || json.Unmarshal(raw, &observed) != nil || !baseline.Binding.matches(observed) || result["error"] == "binding_changed" {
-				return dcsOutcome("unavailable", "context_changed")
-			}
+		raw, err := json.Marshal(result["observation"])
+		var proof observationProof
+		data, dataOK := result["data"].(map[string]any)
+		if err != nil || json.Unmarshal(raw, &proof) != nil || !dataOK ||
+			!proof.validFor(baseline.Binding) {
+			return dcsOutcome("unavailable", "context_changed")
 		}
-		observation := dcsObservation{ctx: baseline}
-		if slices.Contains([]string{"query_f14_display_status", "list_f14_navigation_points", "query_f14_navigation_status"}, call.Name) {
-			// These result blocks can combine BIOS, Export and mission data.
-			// Preserve every source available to the captured observation.
-			for _, source := range []string{"dcs_bios", "dcs_lua", "vaicom_state"} {
-				if baseline.fresh(source) {
-					observation.sources = append(observation.sources, source)
-				}
-			}
-		}
-		if call.Name == "query_flight_state" {
-			readings, _ := result["readings"].(map[string]any)
-			summary, _ := result["summary"].(map[string]any)
-			for _, key := range []string{"altitude_ft", "ias_kts", "fuel_internal_kg", "fuel_external_kg", "magnetic_heading_deg"} {
-				if readings[key] != nil {
-					observation.lua = true
-				}
-			}
-			observation.radio = readings["radios"] != nil
-			if summary["power_state"] != nil || summary["phase"] != nil || summary["airborne"] != nil {
-				// Airborne and phase may use either fresh source. Retain all
-				// contributing candidates until Core exposes field provenance.
-				for _, source := range []string{"dcs_bios", "dcs_lua", "vaicom_state"} {
-					if baseline.fresh(source) && !slices.Contains(observation.sources, source) {
-						observation.sources = append(observation.sources, source)
-					}
-				}
-			}
-		}
-		if query := ownedDCSQuery(call.Name, args, baseline); query != nil {
-			// An unavailable read describes missing evidence. Requiring that
-			// same source to be fresh would discard Core's domain result.
-			if data, ok := result["data"].(map[string]any); ok && result["status"] != "unavailable" && result["error"] == nil {
-				status, _ := result["status"].(string)
-				qualified, valid := qualifiedDCSQuery(baseline, query, object(data), status)
-				if !valid {
-					return dcsOutcome("unavailable", "context_changed")
-				}
-				observation = qualified
-			}
-		}
-		*pending = &observation
+		*pending = &dcsObservation{proof: proof}
+		return object(data)
 	}
 	return result
 }

@@ -284,7 +284,7 @@ func TestPilotSupervisedGenerationReadsAfterSteeringChange(t *testing.T) {
 }
 
 func pilotSupervisedSteering(t *testing.T, scenario string) {
-	snapshot := object{"observation_id": "sample", "binding": object{"core_instance_id": "fixture", "mission_id": "mission", "generation": 1, "player_revision": 1}, "lifecycle": object{"status": "active"}, "sources": []object{}}
+	snapshot := object{"observation_id": "sample", "binding": object{"core_instance_id": "fixture", "mission_id": "mission", "generation": 1, "player_revision": 1}, "lifecycle": object{"status": "active"}, "sources": []object{}, "observation_validity": object{"flight": "1"}}
 	binding := object{"instance": "fixture", "mission": object{"mission": "mission", "generation": 1, "player_revision": 1}}
 	var actions atomic.Int32
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -318,7 +318,7 @@ func pilotSupervisedSteering(t *testing.T, scenario string) {
 			if actions.Load() != 0 {
 				destination = "WAY PT 2"
 			}
-			_ = json.NewEncoder(w).Encode(object{"destination": destination})
+			_ = json.NewEncoder(w).Encode(object{"data": object{"destination": destination}, "observation": object{"binding": snapshot["binding"], "scopes": object{"flight": "1"}}})
 		case "/":
 			ws, err := websocket.Accept(w, r, nil)
 			if err != nil {
@@ -418,7 +418,7 @@ func pilotSupervisedSteering(t *testing.T, scenario string) {
 // The simulated Core owns the item. The fixture scripts the provider's
 // decision and speech so this does not measure model intent recognition.
 func TestPilotNarrationInterruptionPreservesChecklist(t *testing.T) {
-	snapshot := object{"observation_id": "sample", "binding": object{"core_instance_id": "fixture", "mission_id": "mission", "generation": 1, "player_revision": 1}, "lifecycle": object{"status": "active"}, "sources": []object{}}
+	snapshot := object{"observation_id": "sample", "binding": object{"core_instance_id": "fixture", "mission_id": "mission", "generation": 1, "player_revision": 1}, "lifecycle": object{"status": "active"}, "sources": []object{}, "observation_validity": object{"flight": "1"}}
 	binding := object{"instance": "fixture", "mission": object{"mission": "mission", "generation": 1, "player_revision": 1}}
 	var queries, mutations atomic.Int32
 	var advanced atomic.Bool
@@ -458,7 +458,7 @@ func TestPilotNarrationInterruptionPreservesChecklist(t *testing.T) {
 			if request.Name == "query_checklist_status" {
 				queries.Add(1)
 				id, current := item()
-				json.NewEncoder(w).Encode(object{"status": "active", "checklist_id": id, "current_step": current})
+				json.NewEncoder(w).Encode(object{"data": object{"status": "active", "checklist_id": id, "current_step": current}, "observation": object{"binding": snapshot["binding"], "scopes": object{"flight": "1"}}})
 				return
 			}
 			if request.Name != "execute_checklist" || request.Arguments["action"] != "abort" {

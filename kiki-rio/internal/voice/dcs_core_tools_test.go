@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +17,7 @@ func TestOwnedDCSUsesCoreCatalogAndCallsOnce(t *testing.T) {
 		Binding: coreBinding{Instance: "core-1", Mission: &mission, Sequence: 7, Revision: 3},
 	}
 	baseline.Lifecycle.Status = "active"
+	baseline.ObservationValidity = map[string]string{"flight": "1"}
 	_ = json.Unmarshal([]byte(`[{"source_id":"dcs_lua","connected":true,"stale":false}]`), &baseline.Sources)
 	var posts atomic.Int32
 	var withdrawLua atomic.Bool
@@ -30,7 +30,7 @@ func TestOwnedDCSUsesCoreCatalogAndCallsOnce(t *testing.T) {
 		case "/v1/context/snapshot":
 			snapshot := baseline
 			if withdrawLua.Load() {
-				snapshot.Sources = nil
+				snapshot.ObservationValidity = map[string]string{"flight": "2"}
 			}
 			_ = json.NewEncoder(w).Encode(snapshot)
 		case "/v1/tools":
@@ -44,10 +44,11 @@ func TestOwnedDCSUsesCoreCatalogAndCallsOnce(t *testing.T) {
 		case "/v1/tools/call":
 			posts.Add(1)
 			var request struct {
-				Name      string `json:"name"`
-				Arguments object `json:"arguments"`
-				Binding   object `json:"binding"`
-				TraceID   string `json:"trace_id"`
+				Name               string `json:"name"`
+				Arguments          object `json:"arguments"`
+				Binding            object `json:"binding"`
+				TraceID            string `json:"trace_id"`
+				IncludeObservation bool   `json:"include_observation"`
 			}
 			if json.NewDecoder(r.Body).Decode(&request) != nil || request.Binding["instance"] != "core-1" {
 				t.Error("Core catalog binding not forwarded")
@@ -55,7 +56,10 @@ func TestOwnedDCSUsesCoreCatalogAndCallsOnce(t *testing.T) {
 				return
 			}
 			if request.Name == "query_flight_state" {
-				_ = json.NewEncoder(w).Encode(object{"status": "current", "readings": object{"altitude_ft": 0}})
+				if !request.IncludeObservation {
+					t.Error("read omitted the Core observation request")
+				}
+				_ = json.NewEncoder(w).Encode(object{"data": object{"status": "current", "readings": object{"altitude_ft": 0}}, "observation": object{"binding": baseline.Binding, "scopes": map[string]string{"flight": "1"}}})
 				return
 			}
 			_ = json.NewEncoder(w).Encode(object{"outcome": "executed", "executed": true, "trace_id": request.TraceID})
@@ -99,43 +103,72 @@ func TestOwnedDCSUsesCoreCatalogAndCallsOnce(t *testing.T) {
 	}
 }
 
-func TestCoreRadioCoverageAtDelivery(t *testing.T) {
+func TestCoreObservationProofControlsReadDelivery(t *testing.T) {
 	mission := "mission"
-	captured := coreContext{Binding: coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}}
-	captured.Lifecycle.Status = "active"
-	if err := json.Unmarshal([]byte(`[{"source_id":"vaicom_events","connected":true,"stale":false}]`), &captured.Sources); err != nil {
-		t.Fatal(err)
-	}
-	for _, lost := range []bool{false, true} {
-		delivery := captured
-		if lost {
-			delivery.Sources = nil
-		}
-		core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/v1/context/snapshot" {
-				t.Errorf("unexpected query during delivery: %s", r.URL.Path)
+	binding := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
+	proof := observationProof{Binding: binding, Scopes: map[string]string{"radio": "a"}}
+	for _, tc := range []struct {
+		name     string
+		validity map[string]string
+		want     bool
+	}{
+		{"same scope", map[string]string{"radio": "a", "unrelated": "changed"}, true},
+		{"withdrawn", map[string]string{"radio": "b"}, false},
+		{"missing scope", map[string]string{"other": "a"}, false},
+		{"missing snapshot", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := proof.matches(binding, tc.validity); got != tc.want {
+				t.Fatalf("matches = %t, want %t", got, tc.want)
 			}
-			_ = json.NewEncoder(w).Encode(delivery)
-		}))
-		t.Cleanup(core.Close)
-		route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
-		if err != nil {
-			t.Fatal(err)
-		}
-		turn := &dcsTurn{route: route, attachment: &integrationDCSConn{}}
-		turn.coreTools.Store(&ownedCoreCatalog{})
-		page := object{"kind": "radio", "records": []any{"retained"}, "coverage": []any{}}
-		result := object{"status": "ok", "data": page, "next_cursor": "c1"}
-		call := dcsToolCall{Name: "query_radio_history", coreDescriptor: object{"readOnly": true}}
-		got := turn.qualifyResult(context.Background(), call, result, &dcsObservation{ctx: captured})
-		want := "ok"
-		if lost {
-			want = "partial"
-		}
-		if got["status"] != want || slices.Contains(page["coverage"].([]any), any("source_unavailable")) != lost ||
-			got["next_cursor"] != "c1" || page["records"].([]any)[0] != "retained" {
-			t.Fatalf("lost=%v: %v", lost, got)
-		}
+		})
+	}
+}
+
+func TestCoreReadRequiresValidObservationAndKeepsUnavailableData(t *testing.T) {
+	mission := "mission"
+	baseline := coreContext{Binding: coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1},
+		ObservationValidity: map[string]string{"source": "v1"}}
+	baseline.Lifecycle.Status = "active"
+	for _, tc := range []struct {
+		name  string
+		reply object
+		want  string
+	}{
+		{"unavailable", object{"data": object{"status": "unavailable"}, "observation": object{"binding": baseline.Binding, "scopes": object{"source": "v1"}}}, "unavailable"},
+		{"empty_value", object{"data": object{"status": "empty"}, "observation": object{"binding": baseline.Binding, "scopes": object{"source": "v1"}}}, "empty"},
+		{"missing_proof", object{"data": object{"status": "current"}}, ""},
+		{"wrong_binding", object{"data": object{"status": "current"}, "observation": object{"binding": coreBinding{Instance: "different", Mission: &mission}, "scopes": object{}}}, ""},
+		{"missing_scopes", object{"data": object{"status": "current"}, "observation": object{"binding": baseline.Binding}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/context/snapshot" {
+					_ = json.NewEncoder(w).Encode(baseline)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(tc.reply)
+			}))
+			defer core.Close()
+			route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			turn := &dcsTurn{route: route, ctx: ctx}
+			turn.baseline.Store(&baseline)
+			turn.coreTools.Store(&ownedCoreCatalog{Tools: []object{{"id": "query_flight_state", "readOnly": true}}})
+			call := dcsToolCall{Name: "query_flight_state", Arguments: "{}", CallID: "read"}
+			result := turn.currentResult(call, turn.handle(ctx, call))
+			if tc.want == "" {
+				if result["reason"] != "context_changed" {
+					t.Fatalf("accepted invalid proof: %v", result)
+				}
+			} else if result["status"] != tc.want {
+				t.Fatalf("lost Core result: %v", result)
+			}
+		})
 	}
 }
 
