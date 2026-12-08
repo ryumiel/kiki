@@ -3537,7 +3537,6 @@ func (s *voiceService) onProvider(f providerFact) {
 		} else {
 			if g.dcs == nil || f.tool == nil || (g.dcsToolUsed &&
 				(!g.dcs.allowsFollowupRead(f.tool) || g.dcsToolCount >= maxOwnedReadProposals)) ||
-				(f.part.item != "" && !f.tool.readOnly()) ||
 				(g.part.item != "" && g.part != f.part) {
 				s.lose()
 				return

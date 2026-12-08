@@ -29,7 +29,7 @@ pub(super) fn comm_descriptor() -> Value {
 pub(super) fn catalog() -> [Value; 2] {
     [
         descriptor("execute_checklist", "CHK.", "Start, advance, or abort a named checklist on explicit request. Pausing speech does not change the checklist.", json!({"action":{"type":"string","enum":["start","advance","abort"]}}), &["intent","action"]),
-        descriptor("execute_jester", "JESTER.", "Perform one explicitly requested F-14 Jester simulator action. Use navigation status for a steering read.", json!({
+        descriptor("execute_jester", "JESTER.", "Perform one explicitly requested F-14 Jester simulator action. For an ARC-182 preset, supply channel (1-30). Use navigation status for a steering read.", json!({
             "index":{"type":"integer","minimum":1,"maximum":100},"channel":{"type":"integer","minimum":1,"maximum":126},
             "band":{"type":"string","enum":["X","Y"]},"mode":{"type":"string","enum":["TR","AA"]}
         }), &["intent"])

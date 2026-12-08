@@ -536,7 +536,7 @@
         "id": "execute_jester",
         "readOnly": false,
         "tool": {
-          "description": "Perform one explicitly requested F-14 Jester simulator action. Use navigation status for a steering read.",
+          "description": "Perform one explicitly requested F-14 Jester simulator action. For an ARC-182 preset, supply channel (1-30). Use navigation status for a steering read.",
           "name": "execute_jester",
           "parameters": {
             "additionalProperties": false,
