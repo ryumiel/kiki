@@ -11,7 +11,8 @@ Core publishes to Rio. The [HTTP tool schema](../../contracts/core-tools-http.sc
 - `POST /v1/tools/call` accepts `name`, an `arguments` object and the opaque
   `binding` from discovery. Send the binding back unchanged. Core checks current
   ownership, mission, player and availability before dispatch. A successful call
-  returns the tool's JSON result directly.
+  returns the tool's JSON result directly by default. For a read, callers can set
+  `include_observation: true` to receive `data` and `observation` together.
 - A caller may include a UUID `trace_id` to correlate a mutation with its
   outcome. This ID does not make a mutation safe to replay.
 - If the binding has expired, discover the current catalog before making a new
@@ -26,6 +27,23 @@ or arguments rejected by the selected tool, and
 
 See the [CLI usage examples](../../crates/kiki-cli/README.md) for querying
 the running instance from a terminal.
+
+### Validity of a tool read
+
+Core captures the result and its proof under the same read locks. The proof
+contains the current mission/player `binding` and a `scopes` object mapping
+each dependency of this read to an opaque token. The verified context snapshot
+carries the complete `observation_validity` map. A consumer can use the read
+while the binding matches and every token in its proof matches the current map.
+Two reads in one answer must both remain valid. A change to an unrelated scope
+leaves the answer usable.
+
+For example, a current report of unavailable data can be spoken. If the missing
+source recovers before playback, Core changes its token and the old report
+expires. These tokens qualify point-in-time readings. A new question about
+current values still requires a new read. Rio withdraws the dependent result
+and remaining audio when the proof expires or it loses the verified context.
+Resynchronization obtains a fresh snapshot before further reads.
 
 ### Shared DCS tool contract
 

@@ -3,6 +3,20 @@
   "$id": "urn:kiki:context",
   "title": "ContextSnapshot",
   "$defs": {
+    "observation_validity": {
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      }
+    },
     "binding": {
       "type": "object",
       "additionalProperties": false,
@@ -145,6 +159,7 @@
           "maxLength": 128,
           "format": "kiki-context-identifier"
         },
+        "observation_validity": { "$ref": "#/$defs/observation_validity" },
         "aircraft": {
           "anyOf": [
             {
@@ -1583,6 +1598,7 @@
       "maxLength": 128,
       "format": "kiki-context-identifier"
     },
+    "observation_validity": { "$ref": "#/$defs/observation_validity" },
     "aircraft": {
       "anyOf": [
         {
