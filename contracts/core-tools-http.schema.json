@@ -19,7 +19,13 @@
               "$ref": "rio-shared-conversation-v1.schema.json#/definitions/flight_binding"
             },
             "scopes": {
-              "$ref": "rio-shared-conversation-v1.schema.json#/definitions/observation_validity"
+              "type": "object",
+              "allOf": [
+                {
+                  "$ref": "rio-shared-conversation-v1.schema.json#/definitions/observation_validity"
+                }
+              ],
+              "minProperties": 1
             }
           },
           "required": ["binding", "scopes"],

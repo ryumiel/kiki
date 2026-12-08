@@ -86,6 +86,7 @@ export interface ContextSnapshot {
   lifecycle: Lifecycle;
   binding: Binding;
   observation_id: string;
+  observation_validity?: ObservationValidity;
   aircraft: {
     id: string;
     profile_revision: string;
@@ -133,6 +134,13 @@ export interface Binding {
 }
 /**
  * This interface was referenced by `ContextSnapshot`'s JSON-Schema
+ * via the `definition` "observation_validity".
+ */
+export interface ObservationValidity {
+  [k: string]: string | undefined;
+}
+/**
+ * This interface was referenced by `ContextSnapshot`'s JSON-Schema
  * via the `definition` "snapshot".
  */
 export interface Snapshot {
@@ -141,6 +149,7 @@ export interface Snapshot {
   lifecycle: Lifecycle;
   binding: Binding;
   observation_id: string;
+  observation_validity?: ObservationValidity;
   aircraft: {
     id: string;
     profile_revision: string;

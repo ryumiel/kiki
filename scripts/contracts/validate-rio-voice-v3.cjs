@@ -109,6 +109,10 @@ function validateRioVoiceV3Contract() {
   };
   assert.ok(validateHttp({ data: { status: "unavailable" }, observation }));
   assert.equal(validateHttp({ data: {}, observation: { scopes: {} } }), false);
+  assert.equal(
+    validateHttp({ data: {}, observation: { ...observation, scopes: {} } }),
+    false,
+  );
   const validateWire = (
     direction,
     message,
