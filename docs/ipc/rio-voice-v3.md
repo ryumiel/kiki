@@ -735,9 +735,16 @@ Rio keeps the admitted routing context with the input and its corresponding
 provider response. The configured DCS route uses authenticated state and
 control endpoints described in [Core–Rio IPC](core-rio.md). Rio installs the
 verified Core context before committing input to the provider. If Core state
-is unavailable, the voice turn can proceed without DCS authority. An observed
-mission or generation change ends the operation and resets provider history.
-A seat change retires obsolete work and preserves discussion for the mission.
+is unavailable, the voice turn can proceed without DCS authority. A verified
+mission or player change preserves the voice operation and conversation. Rio
+marks the flight transition in the conversation so a pilot can refer back to
+what was said in the previous flight. A current-status question uses the
+current Core binding. A stream outage alone does not establish a new mission.
+
+An instruction from the previous flight loses its authority to dispatch.
+A request already sent retains its delivery outcome and is never replayed.
+Rio retires obsolete cockpit readouts and their unplayed audio. Ordinary
+conversation remains available during the transition.
 
 ### Manual Core client authentication
 

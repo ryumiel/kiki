@@ -75,10 +75,23 @@ type stopReport struct {
 }
 
 type waitingUtterance struct {
-	origin     *voiceAttachment
-	epoch      *deliveryEpoch
-	command    command
-	correction *outputCorrection
+	origin            *voiceAttachment
+	epoch             *deliveryEpoch
+	command           command
+	correction        *outputCorrection
+	dcsStart          *coreContext
+	sharedFlightStart *coreBinding
+}
+
+func (s *voiceService) waitingInput(p *voiceAttachment, c command, correction *outputCorrection) *waitingUtterance {
+	w := &waitingUtterance{origin: p, epoch: p.epoch, command: c, correction: correction}
+	if current := s.operation.dcsCurrent; current != nil && current.usable() {
+		w.dcsStart = current
+	}
+	if p.shared {
+		w.sharedFlightStart = s.selectedFlightBinding()
+	}
+	return w
 }
 
 type interruptionWriteResult struct {
@@ -149,7 +162,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 			if err := s.revokeDelivery(p); err != nil {
 				return true, err
 			}
-			state.waiting = &waitingUtterance{origin: p, epoch: p.epoch, command: c}
+			state.waiting = s.waitingInput(p, c, nil)
 			return true, nil
 		}
 		candidate := (g != nil && g.role && p.output == 0 && g.origin == p) || (p.output != 0 && p.delivery != nil && p.delivery.role)
@@ -191,7 +204,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 			if err := s.revokeDelivery(p); err != nil {
 				return true, err
 			}
-			state.waiting = &waitingUtterance{origin: p, epoch: p.epoch, command: c}
+			state.waiting = s.waitingInput(p, c, nil)
 			return true, nil
 		}
 		return false, nil
@@ -238,7 +251,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 			len(s.fences) != 0 || (prior != nil && !prior.consumed) {
 			return reply("busy", "media_active")
 		}
-		state.waiting = &waitingUtterance{origin: p, epoch: p.epoch, command: c}
+		state.waiting = s.waitingInput(p, c, nil)
 		return true, nil
 	}
 	report := stopReport{output: int(m["output_id"].(float64)), delete: m["kind"] == "position_unavailable"}
@@ -258,7 +271,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 		if state.waiting != nil {
 			return reply("busy", "media_active")
 		}
-		state.waiting = &waitingUtterance{p, p.epoch, c, prior}
+		state.waiting = s.waitingInput(p, c, prior)
 		return true, nil
 	}
 	if p.output != report.output || p.delivery == nil {
@@ -309,7 +322,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 		return true, err
 	}
 	if start {
-		state.waiting = &waitingUtterance{p, p.epoch, c, correction}
+		state.waiting = s.waitingInput(p, c, correction)
 	}
 	return true, nil
 }
@@ -737,11 +750,12 @@ func (s *voiceService) advanceInterruption() {
 		}
 		return
 	}
-	state.waiting = nil
 	if w.correction != nil {
 		w.correction.consumed = true
 	}
-	if w.origin.grantInput(w.command) != nil {
+	err := w.origin.grantInput(w.command)
+	state.waiting = nil
+	if err != nil {
 		s.detach(w.origin)
 	}
 }

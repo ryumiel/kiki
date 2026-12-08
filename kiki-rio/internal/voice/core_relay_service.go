@@ -176,6 +176,17 @@ func (s *voiceService) detachCoreRelay(p *voiceAttachment) {
 	}
 }
 
+func (op *voiceOperation) observeSharedFlight(current *coreBinding) {
+	if prior := op.lastSharedFlight; prior != nil {
+		if current == nil || !prior.sameMission(*current) {
+			op.changeMission()
+		} else if !prior.matches(*current) {
+			op.dcsMissionVersion++
+		}
+	}
+	op.lastSharedFlight = current
+}
+
 func (p *voiceAttachment) replyCoreRelayUnavailable(c command) error {
 	switch c.kind {
 	case coreRelayPublish:
@@ -253,7 +264,11 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			relay.capabilities, _ = publicationDescriptors(m["capabilities"].([]any), true)
 			relay.mission, _ = missionState["binding"].(object)
 			relay.missionUnavailable = missionUnavailable
-			if s.operation != nil && s.activities.selection.kind == activityDCS && s.activities.selection.core == relay.binding {
+			selected := s.operation != nil && s.activities.selection.kind == activityDCS && s.activities.selection.core == relay.binding
+			if selected {
+				if !missionUnavailable {
+					s.operation.observeSharedFlight(relay.flightBinding())
+				}
 				s.reconcileConditionalPublication(s.operation, relay.mission, missionUnavailable)
 				s.reconcileNotePublication(s.operation, relay.mission, missionUnavailable)
 			}

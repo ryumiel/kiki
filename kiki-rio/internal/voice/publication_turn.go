@@ -30,7 +30,30 @@ type publishedTool struct {
 	device     *capabilityPublication
 }
 
-func (s *voiceService) publicationTurn(p *voiceAttachment) *dcsTurn {
+func (relay *attachedCoreRelay) flightBinding() *coreBinding {
+	if relay.mission == nil || relay.missionUnavailable {
+		return nil
+	}
+	raw, err := json.Marshal(relay.mission)
+	var binding coreBinding
+	if err != nil || json.Unmarshal(raw, &binding) != nil || !binding.matches(binding) {
+		return nil
+	}
+	return &binding
+}
+
+func (s *voiceService) selectedFlightBinding() *coreBinding {
+	if s.activities.selection.kind == activityDCS {
+		for peer := range s.peers {
+			if peer.relayAccess() && peer.coreRelay.binding == s.activities.selection.core {
+				return peer.coreRelay.flightBinding()
+			}
+		}
+	}
+	return nil
+}
+
+func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *coreBinding) *dcsTurn {
 	if !p.shared || s.operation.hostedTraining != nil || s.operationMode() != "general" {
 		return nil
 	}
@@ -62,6 +85,10 @@ func (s *voiceService) publicationTurn(p *voiceAttachment) *dcsTurn {
 		for peer := range s.peers {
 			core := peer.coreRelay
 			if !peer.relayAccess() || core.binding != s.activities.selection.core || core.mission == nil {
+				continue
+			}
+			binding := core.flightBinding()
+			if admitted == nil || binding == nil || !admitted.matches(*binding) {
 				continue
 			}
 			catalog.mission = true
