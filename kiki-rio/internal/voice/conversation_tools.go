@@ -28,7 +28,7 @@ func decodeRioConversationTool(raw []byte, fact *providerFact) bool {
 		return false
 	}
 	switch call.Name {
-	case "list_rio_activities", "start_rio_activity", "start_fallon_drill", "end_rio_activity", "get_kiki_status", "start_real_timer", "cancel_real_timer":
+	case "list_rio_activities", "start_rio_activity", "start_fallon_drill", "end_rio_activity", "get_kiki_status", "start_real_timer", "cancel_real_timer", "set_condition_alert", "cancel_condition_alert":
 		candidate.tool = call
 		candidate.kind = factRioConversationTool
 		*fact = candidate
@@ -46,11 +46,13 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 		return
 	}
 	arguments := []byte(call.Arguments)
-	if (isRealTimerTool(call.Name) || p.capabilityEnrollment.active()) && uniqueVoiceFields(arguments) &&
+	if (isRioLocalTool(call.Name) || p.capabilityEnrollment.active()) && uniqueVoiceFields(arguments) &&
 		json.Unmarshal(arguments, &args) == nil && args != nil {
 		switch call.Name {
 		case "start_real_timer", "cancel_real_timer":
 			result = s.handleRealTimer(op, call.Name, args)
+		case "set_condition_alert", "cancel_condition_alert":
+			result = s.handleConditionalAlert(op, call.Name, args)
 		case "get_kiki_status":
 			if len(args) == 0 {
 				result = object{"result": "ok", "rio_connected": true, "voice_ready": p.ready,

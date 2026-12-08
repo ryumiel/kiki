@@ -117,11 +117,17 @@ func (s *voiceService) advanceTimerSpeech() {
 	}
 	e := op.pendingTimerSpeech[0]
 	op.pendingTimerSpeech = op.pendingTimerSpeech[1:]
+	if alert := op.conditionalAlerts[e.timerID]; e.kind == "condition" && alert != nil && alert.kind == "completed" {
+		delete(op.conditionalAlerts, e.timerID)
+	}
 	text := "Your timer is complete."
+	if e.kind == "condition" {
+		text = e.reminder
+	}
 	if e.kind == "mission" {
 		text = "Your mission timer is complete."
 	}
-	if reminder := strings.TrimSpace(e.reminder); reminder != "" {
+	if reminder := strings.TrimSpace(e.reminder); e.kind != "condition" && reminder != "" {
 		text += " " + reminder
 	}
 	s.nextToken++

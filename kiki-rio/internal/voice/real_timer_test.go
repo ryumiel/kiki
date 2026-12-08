@@ -62,6 +62,19 @@ func withoutRealTimerTools(tools []any) []any {
 	}
 	return remaining
 }
+
+// Core catalog parity is independent of the voice operation's local reminders.
+func withoutRioReminders(tools []any) []any {
+	var remaining []any
+	for _, tool := range tools {
+		name, _ := tool.(object)["name"].(string)
+		if !isRioLocalTool(name) {
+			remaining = append(remaining, tool)
+		}
+	}
+	return remaining
+}
+
 func TestRealTimerVoiceToolIsOfferedAndInvoked(t *testing.T) {
 	for _, mode := range []string{"general", "dcs"} {
 		t.Run(mode, func(t *testing.T) {

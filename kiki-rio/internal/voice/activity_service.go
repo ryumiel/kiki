@@ -173,6 +173,9 @@ func activityStartStatus(r activityStartResult) string {
 }
 
 func (s *voiceService) activitySelectionChanged() {
+	if s.operation != nil {
+		s.onConditionalObservation(conditionalObservation{operation: s.operation})
+	}
 	a := &s.activities
 	a.selectionRevision++
 	if a.stopWatching != nil {

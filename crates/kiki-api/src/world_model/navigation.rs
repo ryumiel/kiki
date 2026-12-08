@@ -26,6 +26,76 @@ pub(super) struct NavigationState {
 }
 
 impl WorldModel {
+    pub(super) fn pilot_alert_references(
+        &self,
+        gs: Option<f64>,
+    ) -> (Vec<kiki_core::mission_context::PilotAlertDestination>, u64) {
+        use kiki_core::mission_context::PilotAlertDestination;
+        let ownship = self
+            .ownship_source_current()
+            .then_some(self.snapshot_v2.lua.ownship_position)
+            .flatten();
+        let sources = [
+            ReferenceSource::OwnshipRoute,
+            ReferenceSource::TerrainAirfield,
+        ];
+        let mut destinations = Vec::new();
+        let mut omitted = 0_u64;
+        // Reserve space for all seven steering slots and the selected TACAN channel.
+        let mut encoded_bytes = 1024_usize;
+        let mut rows = Vec::new();
+        for source in sources {
+            let entry = self
+                .current_navigation_source(source)
+                .filter(|entry| entry.publication.available);
+            if let Some(entry) = entry {
+                omitted = omitted.saturating_add(entry.publication.omitted_count);
+                rows.push((source, entry.publication.references.iter()));
+            }
+        }
+        // Alternate source families so a long route cannot starve airfields.
+        loop {
+            let mut seen = false;
+            for (source, iter) in &mut rows {
+                let Some(point) = iter.next() else { continue };
+                seen = true;
+                let item = PilotAlertDestination {
+                    id: point.id.clone(),
+                    label: point.label.clone(),
+                    eta_minutes: None,
+                };
+                let Some(cost) = serde_json::to_vec(&item).ok().map(|bytes| bytes.len() + 32)
+                else {
+                    omitted = omitted.saturating_add(1);
+                    continue;
+                };
+                if encoded_bytes + cost > 40 * 1024 {
+                    omitted = omitted.saturating_add(1);
+                    continue;
+                }
+                encoded_bytes += cost;
+                let reference = Reference {
+                    point: point.clone(),
+                    provenance: *source,
+                    reference_revision: self.context.lifecycle.reference_revision,
+                };
+                let distance = ownship
+                    .and_then(|position| relative_geometry(position, &reference, "current"))
+                    .map(|value| value.distance_nm);
+                let mut item = item;
+                item.eta_minutes = distance
+                    .zip(gs)
+                    .map(|(distance, gs)| distance / gs * 60.0)
+                    .filter(|value| value.is_finite());
+                destinations.push(item);
+            }
+            if !seen {
+                break;
+            }
+        }
+        (destinations, omitted)
+    }
+
     fn current_navigation_source(&self, source: ReferenceSource) -> Option<&SourceSnapshot> {
         self.navigation.sources.get(&source).filter(|entry| {
             self.context.observation_is_current()
@@ -365,6 +435,133 @@ mod tests {
             .as_array()
             .unwrap()
             .len()
+    }
+
+    #[test]
+    fn alternate_eta_tracks_groundspeed_and_keeps_both_reference_families() {
+        use kiki_core::navigation::{ReferenceKind, ReferenceMeaning};
+        let mut model = model();
+        model.update_from_associated_lua(&LuaSnapshot {
+            ownship_position: Some(OwnshipPosition {
+                latitude_deg: 0.0,
+                longitude_deg: 0.0,
+                altitude_m: None,
+            }),
+            ..Default::default()
+        });
+        let mut route = publication(100);
+        for item in &mut route.references {
+            item.label = "\u{0001}".repeat(100);
+        }
+        assert!(model.update_navigation_references(route, "registration"));
+        let mut alternate = publication(1);
+        alternate.source = ReferenceSource::TerrainAirfield;
+        alternate.references[0].id = "airfield:alternate".into();
+        alternate.references[0].label = "Alternate".into();
+        alternate.references[0].kind = ReferenceKind::Airfield;
+        alternate.references[0].meaning = ReferenceMeaning::FixedReference;
+        alternate.references[0].position.longitude_deg = 0.5;
+        assert!(model.update_navigation_references(alternate, "registration"));
+        let (slow, omitted) = model.pilot_alert_references(Some(240.0));
+        let (fast, _) = model.pilot_alert_references(Some(400.0));
+        let eta = |rows: &[kiki_core::mission_context::PilotAlertDestination]| {
+            rows.iter()
+                .find(|row| row.id == "airfield:alternate")
+                .unwrap()
+                .eta_minutes
+                .unwrap()
+        };
+        assert!(eta(&slow) > 5.0);
+        assert!(eta(&fast) < 5.0);
+        assert!(omitted > 0);
+        assert!(serde_json::to_vec(&slow).unwrap().len() <= 40 * 1024);
+        model
+            .sources
+            .get_mut(kiki_core::world_model_types::SOURCE_DCS_LUA)
+            .unwrap()
+            .stale = true;
+        let (stale, _) = model.pilot_alert_references(Some(400.0));
+        assert!(stale
+            .iter()
+            .find(|row| row.id == "airfield:alternate")
+            .unwrap()
+            .eta_minutes
+            .is_none());
+    }
+
+    #[test]
+    fn pilot_alert_fuel_and_warnings_distinguish_unknown_from_empty() {
+        use kiki_core::context_v2::ControlValue;
+        let mut model = model();
+        model.update_from_associated_lua(&LuaSnapshot {
+            fuel_internal_kg: Some(1000.0),
+            fuel_external_kg: Some(0.0),
+            ..Default::default()
+        });
+        assert!((model.pilot_alert_observation().fuel_lb.unwrap() - 2204.6226).abs() < 0.001);
+        assert!(model.pilot_alert_observation().warning_states.is_none());
+        model.touch_source(kiki_core::world_model_types::SOURCE_DCS_BIOS);
+        let names = [
+            "PLT_MASTER_CAUTION",
+            "PLT_WARN_BINGO",
+            "PLT_WARN_LFUELLOW",
+            "PLT_WARN_HYDPRESS",
+        ];
+        let values = names
+            .iter()
+            .map(|name| ((*name).to_string(), ControlValue::Bool(false)))
+            .collect::<std::collections::HashMap<_, _>>();
+        model.snapshot_v2.bios.extend(values.clone());
+        let controls = names
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect::<Vec<_>>();
+        model.observe_f14_bios(
+            &values,
+            &controls,
+            super::super::observations::ObservationTime::now(),
+        );
+        let baseline = model.pilot_alert_observation().warning_states.unwrap();
+        assert_eq!(baseline.get("PLT_WARN_HYDPRESS"), Some(&false));
+        assert_eq!(baseline.get("PLT_WARN_LFUELLOW"), Some(&false));
+        let values = std::collections::HashMap::from([(
+            "PLT_WARN_LFUELLOW".to_string(),
+            ControlValue::Bool(true),
+        )]);
+        model.observe_f14_bios(
+            &values,
+            &["PLT_WARN_LFUELLOW".into()],
+            super::super::observations::ObservationTime::now(),
+        );
+        let changed = model.pilot_alert_observation().warning_states.unwrap();
+        assert_eq!(changed.get("PLT_WARN_LFUELLOW"), Some(&true));
+        assert_eq!(changed.get("PLT_WARN_HYDPRESS"), Some(&false));
+        model
+            .sources
+            .get_mut(kiki_core::world_model_types::SOURCE_DCS_LUA)
+            .unwrap()
+            .stale = true;
+        assert!(model.pilot_alert_observation().fuel_lb.is_none());
+    }
+
+    #[test]
+    fn ordinary_full_reference_families_fit_alert_projection() {
+        use kiki_core::navigation::{ReferenceKind, ReferenceMeaning};
+        let mut model = model();
+        assert!(model.update_navigation_references(publication(128), "registration"));
+        let mut airfields = publication(128);
+        airfields.source = ReferenceSource::TerrainAirfield;
+        for (index, item) in airfields.references.iter_mut().enumerate() {
+            item.id = format!("airfield:{index}");
+            item.label = format!("Airfield {index}");
+            item.kind = ReferenceKind::Airfield;
+            item.meaning = ReferenceMeaning::FixedReference;
+        }
+        assert!(model.update_navigation_references(airfields, "registration"));
+        let (destinations, omitted) = model.pilot_alert_references(None);
+        assert_eq!(destinations.len(), 256);
+        assert_eq!(omitted, 0);
+        assert!(serde_json::to_vec(&model.context_snapshot()).unwrap().len() < 64 * 1024);
     }
 
     #[test]

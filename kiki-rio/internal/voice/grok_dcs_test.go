@@ -27,8 +27,8 @@ func TestDCSGrokToolContinuation(t *testing.T) {
 			wantReads = append(wantReads, name)
 		}
 	}
-	for _, timer := range realTimerTools {
-		wantTools = append(wantTools, timer["name"].(string))
+	for _, tool := range slices.Concat(realTimerTools, conditionalAlertTools) {
+		wantTools = append(wantTools, tool["name"].(string))
 	}
 	core.route.supervised = true
 	f := newGrokFixtureWithListener(t, instructions, func(cfg *serviceConfig) {

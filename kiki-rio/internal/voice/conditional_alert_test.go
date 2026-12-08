@@ -1,0 +1,276 @@
+package voice
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func floatRef(value float64) *float64 { return &value }
+func stringRef(value string) *string  { return &value }
+
+func TestConditionalETAAlertUsesUpdatesAndRespectsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	op := &voiceOperation{ctx: ctx}
+	s := &voiceService{operation: op}
+	binding := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
+	observation := conditionalObservation{operation: op, binding: binding, currentDestinationID: stringRef("waypoint-1"), destinations: []conditionalDestination{{id: "waypoint-1", etaSeconds: floatRef(450)}}}
+	s.onConditionalObservation(observation)
+	result := s.handleConditionalAlert(op, "set_condition_alert", object{"kind": "eta", "threshold": 300.0})
+	id, ok := result["alert_id"].(string)
+	if result["result"] != "ok" || !ok || len(op.pendingTimerSpeech) != 0 {
+		t.Fatalf("register: %v", result)
+	}
+	observation.destinations[0].etaSeconds = floatRef(500)
+	s.onConditionalObservation(observation)
+	observation.destinations[0].etaSeconds = floatRef(299)
+	s.onConditionalObservation(observation)
+	s.onConditionalObservation(observation)
+	if len(op.pendingTimerSpeech) != 1 {
+		t.Fatalf("expected one threshold crossing: %+v", op.pendingTimerSpeech)
+	}
+	if got := s.handleConditionalAlert(op, "cancel_condition_alert", object{"alert_id": id}); got["result"] != "ok" || len(op.pendingTimerSpeech) != 0 {
+		t.Fatalf("cancel queued announcement: %v, %v", got, op.pendingTimerSpeech)
+	}
+	result = s.handleConditionalAlert(op, "set_condition_alert", object{"kind": "eta", "threshold": 300.0})
+	id = result["alert_id"].(string)
+	if len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("already met condition was not announced")
+	}
+	observation.destinations = append(observation.destinations, conditionalDestination{id: "waypoint-2"})
+	s.onConditionalObservation(observation)
+	result = s.handleConditionalAlert(op, "set_condition_alert", object{"kind": "eta", "destination_id": "waypoint-2", "threshold": 300.0, "alert_id": id})
+	if result["result"] != "ok" || len(op.pendingTimerSpeech) != 0 {
+		t.Fatalf("replace alert: %v", result)
+	}
+	observation.destinations = []conditionalDestination{{id: "waypoint-1", etaSeconds: floatRef(1)}}
+	s.onConditionalObservation(observation)
+	if len(op.pendingTimerSpeech) != 0 {
+		t.Fatal("old target triggered after retarget")
+	}
+	observation.destinations = []conditionalDestination{{id: "waypoint-2", etaSeconds: floatRef(1)}}
+	s.onConditionalObservation(observation)
+	if len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("new target did not trigger")
+	}
+	s.onConditionalObservation(conditionalObservation{operation: op, unavailable: true})
+	if len(op.conditionalAlerts) != 1 {
+		t.Fatal("temporary loss discarded alert")
+	}
+	observation.binding.Sequence++
+	s.onConditionalObservation(observation)
+	if len(op.conditionalAlerts) != 0 || len(op.pendingTimerSpeech) != 0 {
+		t.Fatal("old mission retained alert or speech")
+	}
+}
+
+func TestConditionalWarningBaselineAndRecurrence(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	op := &voiceOperation{ctx: ctx}
+	s := &voiceService{operation: op}
+	b := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
+	o := conditionalObservation{operation: op, binding: b, warningStates: map[string]bool{"gear": true, "fuel": false}}
+	s.onConditionalObservation(o)
+	result := s.handleConditionalAlert(op, "set_condition_alert", object{"kind": "warning"})
+	if result["result"] != "ok" {
+		t.Fatal(result)
+	}
+	s.onConditionalObservation(o)
+	o.warningStates = nil
+	s.onConditionalObservation(o)
+	o.warningStates = map[string]bool{"gear": true, "fuel": true}
+	s.onConditionalObservation(o)
+	if len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("new warning not reported exactly once")
+	}
+	s.onConditionalObservation(o)
+	o.warningStates = map[string]bool{"gear": false, "fuel": true}
+	s.onConditionalObservation(o)
+	o.warningStates = map[string]bool{"gear": true, "fuel": true}
+	s.onConditionalObservation(o)
+	if len(op.pendingTimerSpeech) != 2 {
+		t.Fatal("warning recurrence not reported")
+	}
+}
+func TestConditionalDestinationIdentityAndGating(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	op := &voiceOperation{ctx: ctx}
+	s := &voiceService{operation: op}
+	b := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
+	o := conditionalObservation{operation: op, binding: b, destinations: []conditionalDestination{
+		{id: "a", label: "Home"}, {id: "b", label: "Home"}, {id: "c", label: "FIELD"},
+	}}
+	s.onConditionalObservation(o)
+	ambiguous := s.handleConditionalAlert(op, "set_condition_alert", object{"kind": "eta", "destination_id": "Home", "threshold": 300.0})
+	if ambiguous["result"] != "ambiguous_destination" || len(ambiguous["alternatives"].([]object)) != 2 {
+		t.Fatal(ambiguous)
+	}
+	known := s.handleConditionalAlert(op, "set_condition_alert", object{"kind": "eta", "destination_id": "field", "threshold": 300.0})
+	id, ok := known["alert_id"].(string)
+	if known["result"] != "ok" || !ok {
+		t.Fatalf("known destination without ETA must register: %v", known)
+	}
+	unknown := s.handleConditionalAlert(op, "set_condition_alert", object{"kind": "eta", "destination_id": "unknown", "threshold": 300.0, "alert_id": id})
+	if unknown["result"] != "unknown_destination" || op.conditionalAlerts[id].destination != "c" {
+		t.Fatalf("failed replacement changed existing alert: %v", unknown)
+	}
+	o.destinations[2].etaSeconds = floatRef(200)
+	s.onConditionalObservation(o)
+	if len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("destination did not trigger when ETA became available")
+	}
+	if (&dcsTurn{commonOnly: true}).offersConditionAlerts() || (&dcsTurn{catalog: &publicationTurn{generalActivity: true}}).offersConditionAlerts() {
+		t.Fatal("general conversation must not advertise DCS conditional tools")
+	}
+	if !(&dcsTurn{catalog: &publicationTurn{mission: true}}).offersConditionAlerts() {
+		t.Fatal("shared DCS must advertise conditional tools")
+	}
+}
+func TestConditionalAlertVoicePath(t *testing.T) {
+	for _, provider := range []string{"openai", "grok"} {
+		t.Run(provider, func(t *testing.T) { checkConditionalAlertVoicePath(t, provider) })
+	}
+}
+
+func checkConditionalAlertVoicePath(t *testing.T, provider string) {
+	updates := make(chan object, 4)
+	projection := func(eta float64) object {
+		return object{"current_destination_id": "waypoint-1", "omitted_count": 0,
+			"destinations": []object{{"id": "waypoint-1", "label": "WAY PT 1", "eta_minutes": eta}},
+			"fuel_lb":      nil, "warning_states": nil}
+	}
+	snapshot := func(eta float64) object {
+		return object{"observation_id": "obs", "binding": object{"core_instance_id": "core", "mission_id": "mission", "generation": 1, "player_revision": 1},
+			"lifecycle": object{"status": "active"}, "pilot_alert_observation": projection(eta)}
+	}
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/context/snapshot":
+			_ = json.NewEncoder(w).Encode(snapshot(6))
+		case "/v1/tools":
+			_ = json.NewEncoder(w).Encode(object{"binding": object{"instance": "core", "mission": object{"mission": "mission", "generation": 1, "player_revision": 1}}, "tools": []object{}})
+		case "/v1/stream":
+			w.Header().Set("Content-Type", "text/event-stream")
+			writeTestContextEvent(w, snapshot(6), 1)
+			for sequence := 2; ; sequence++ {
+				select {
+				case next := <-updates:
+					writeTestContextEvent(w, next, sequence)
+				case <-r.Context().Done():
+					return
+				}
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer core.Close()
+	defer core.CloseClientConnections()
+	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if provider == "grok" {
+		f := newGrokFixtureWithListener(t, generalInstructions, func(c *serviceConfig) {
+			c.mode, c.dcs = "dcs", route
+		}, nil, nil, nil)
+		p := realPeer(t, f.ln)
+		op := beginOperation(p)
+		f.watch(f.peers)
+		input := testPCM(8, 13)
+		sendTurn(p, op, 4, 1, input)
+		f.wsCommand("input_audio_buffer.append")
+		session := f.wsCommand("session.update")["session"].(object)
+		found := false
+		for _, entry := range session["tools"].([]any) {
+			if entry.(object)["name"] == "set_condition_alert" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("conditional tool missing: %v", session)
+		}
+		f.wsCommand("input_audio_buffer.commit")
+		f.provider(f.committed("pilot"))
+		p.reply(5)
+		f.provider(object{"type": "response.created", "response": object{"id": "grok-alert"}})
+		f.provider(object{"type": "response.function_call_arguments.done", "call_id": "grok-call", "name": "set_condition_alert", "arguments": `{"kind":"eta","threshold":300}`})
+		f.provider(object{"type": "response.done", "response_id": "grok-alert", "response": object{"status": "completed", "output": []object{{"type": "function_call", "id": "grok-item", "call_id": "grok-call"}}}})
+		item := f.wsCommand("conversation.item.create")["item"].(object)
+		result := object{}
+		if err := json.Unmarshal([]byte(item["output"].(string)), &result); err != nil || result["result"] != "ok" {
+			t.Fatalf("alert registration: %v %v", result, err)
+		}
+		f.wsCommand("response.create")
+		f.provider(object{"type": "response.created", "response": object{"id": "grok-ack"}})
+		f.provider(object{"type": "response.done", "response_id": "grok-ack", "response": object{"status": "completed", "output": []object{}}})
+		p.read("status")
+		updates <- snapshot(4.9)
+		notice := f.wsCommand("response.create")["response"].(object)
+		if !strings.Contains(notice["instructions"].(string), "WAY PT 1") {
+			t.Fatalf("wrong alert: %v", notice)
+		}
+		return
+	}
+	f, p, op := lifecycleVoiceManual(t, route)
+	response := dcsTestTurn(f, p, op, 4, 1, nil)
+	tools, _ := response["tools"].([]any)
+	found := false
+	for _, entry := range tools {
+		if entry.(object)["name"] == "set_condition_alert" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("DCS conditional alert was not offered: %v", response)
+	}
+	turn := response["metadata"].(object)["turn"].(string)
+	f.provider(responseCreated("alert-response", turn))
+	f.provider(object{"type": "response.done", "response": object{"id": "alert-response", "status": "completed", "output": []object{{
+		"type": "function_call", "status": "completed", "id": "alert-item", "call_id": "alert-call", "name": "set_condition_alert", "arguments": `{"kind":"eta","threshold":300}`,
+	}}}})
+	item := f.wsCommand("conversation.item.create")["item"].(object)
+	result := object{}
+	if err := json.Unmarshal([]byte(item["output"].(string)), &result); err != nil || result["result"] != "ok" {
+		t.Fatalf("alert registration: %v %v", result, err)
+	}
+	followup := f.wsCommand("response.create")["response"].(object)
+	f.provider(object{"type": "response.created", "response": object{"id": "alert-ack", "metadata": followup["metadata"]}})
+	f.provider(object{"type": "response.done", "response": object{"id": "alert-ack", "status": "completed", "output": []object{}}})
+	p.read("status")
+	updates <- snapshot(4.9)
+	notice := f.wsCommand("response.create")["response"].(object)
+	if !strings.Contains(notice["instructions"].(string), "WAY PT 1") {
+		t.Fatalf("wrong alert: %v", notice)
+	}
+}
+func TestWarningPartialSamplesDoNotImplyClearOrNewInitialState(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	op := &voiceOperation{ctx: ctx}
+	s := &voiceService{operation: op}
+	b := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
+	o := conditionalObservation{operation: op, binding: b, warningStates: map[string]bool{"gear": true, "fuel": false}}
+	s.onConditionalObservation(o)
+	s.handleConditionalAlert(op, "set_condition_alert", object{"kind": "warning"})
+	o.warningStates = map[string]bool{"fuel": false}
+	s.onConditionalObservation(o)
+	o.warningStates = map[string]bool{"gear": true, "fuel": true, "hydraulic": true}
+	s.onConditionalObservation(o)
+	if len(op.pendingTimerSpeech) != 1 || !strings.Contains(op.pendingTimerSpeech[0].reminder, "fuel") {
+		t.Fatalf("partial observation invented transition: %v", op.pendingTimerSpeech)
+	}
+	o.warningStates = map[string]bool{"gear": false}
+	s.onConditionalObservation(o)
+	o.warningStates = map[string]bool{"gear": true}
+	s.onConditionalObservation(o)
+	if len(op.pendingTimerSpeech) != 2 || !strings.Contains(op.pendingTimerSpeech[1].reminder, "gear") {
+		t.Fatalf("real recurrence missed: %v", op.pendingTimerSpeech)
+	}
+}

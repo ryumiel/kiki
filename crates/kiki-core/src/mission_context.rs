@@ -90,6 +90,24 @@ pub struct ContextAircraft {
     pub profile_revision: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PilotAlertObservation {
+    pub current_destination_id: Option<String>,
+    pub destinations: Vec<PilotAlertDestination>,
+    pub omitted_count: u64,
+    pub fuel_lb: Option<f64>,
+    pub warning_states: Option<std::collections::BTreeMap<String, bool>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PilotAlertDestination {
+    pub id: String,
+    pub label: String,
+    pub eta_minutes: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextSnapshot {
@@ -103,6 +121,8 @@ pub struct ContextSnapshot {
     pub reference_revision: u64,
     #[serde(default)]
     pub mission_timer_completions: Vec<String>,
+    #[serde(default)]
+    pub pilot_alert_observation: PilotAlertObservation,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

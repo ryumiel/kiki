@@ -55,6 +55,15 @@ pub struct WorldModel {
     mission_clock: Option<(u32, Instant)>,
     mission_timers: std::sync::Arc<std::sync::Mutex<mission_timers::MissionTimers>>,
     pub pending_mission_timer_events: Vec<String>,
+    pilot_alert_cache: std::sync::Arc<
+        std::sync::Mutex<
+            Option<(
+                Instant,
+                kiki_core::mission_context::Binding,
+                kiki_core::mission_context::PilotAlertObservation,
+            )>,
+        >,
+    >,
     ownship_observation_id: Option<String>,
     pub snapshot_v2: ContextSnapshotV2,
     pub comms: Option<CommsState>,
@@ -112,6 +121,7 @@ impl Default for WorldModel {
             mission_clock: None,
             mission_timers: Default::default(),
             pending_mission_timer_events: Vec::new(),
+            pilot_alert_cache: Default::default(),
             ownship_observation_id: None,
             snapshot_v2: ContextSnapshotV2::default(),
             comms: None,
@@ -128,6 +138,129 @@ impl Default for WorldModel {
 }
 
 impl WorldModel {
+    fn cached_pilot_alert_observation(&self) -> kiki_core::mission_context::PilotAlertObservation {
+        let binding = self.context.lifecycle.binding();
+        let mut cache = self.pilot_alert_cache.lock().expect("pilot alert cache");
+        if let Some((at, prior, observation)) = cache.as_ref() {
+            if *prior == binding && at.elapsed() < Duration::from_secs(1) {
+                return observation.clone();
+            }
+        }
+        let observation = self.pilot_alert_observation();
+        *cache = Some((Instant::now(), binding, observation.clone()));
+        observation
+    }
+
+    pub fn pilot_alert_observation(&self) -> kiki_core::mission_context::PilotAlertObservation {
+        use kiki_core::context_v2::ControlValue;
+        use kiki_core::mission_context::{PilotAlertDestination, PilotAlertObservation};
+        let steering = self.f14_steering_status();
+        let gs = steering["gs"]["value"]
+            .as_f64()
+            .filter(|value| value.is_finite() && *value > 0.0);
+        let (mut destinations, omitted_count) = self.pilot_alert_references(gs);
+        let current_destination_id = steering["destination"]
+            .as_str()
+            .map(|slot| format!("steer:{slot}"))
+            .or_else(|| {
+                if steering["source"] != "tacan"
+                    || !matches!(steering["tacan"]["mode"].as_str(), Some("rec" | "tr"))
+                {
+                    return None;
+                }
+                let channel = steering["tacan"]["channel"].as_u64()?;
+                let band = steering["tacan"]["band"].as_str()?;
+                Some(format!("tacan:{channel}{band}"))
+            });
+        if let Some(id) = &current_destination_id {
+            let eta = steering["estimate"]["minutes"]
+                .as_f64()
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .or_else(|| (steering["arrival"] == "overhead").then_some(0.0));
+            destinations.insert(
+                0,
+                PilotAlertDestination {
+                    id: id.clone(),
+                    label: steering["destination"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| id.clone()),
+                    eta_minutes: eta,
+                },
+            );
+        }
+        let lua_current = self.ownship_source_current();
+        let ownship = lua_current
+            .then_some(self.snapshot_v2.lua.ownship_position)
+            .flatten();
+        for slot in f14_steering::STEERING_SLOTS {
+            if steering["destination"].as_str() == Some(slot) {
+                continue;
+            }
+            if let Some(point) = self.f14_navigation_coordinate(slot) {
+                let distance = ownship.and_then(|own| {
+                    f14_steering::distance_nm(
+                        own,
+                        point.value.latitude_deg,
+                        point.value.longitude_deg,
+                    )
+                });
+                let eta_minutes = match distance {
+                    Some(nm) if nm <= 0.05 => Some(0.0),
+                    _ => distance
+                        .zip(gs)
+                        .map(|(nm, speed)| nm / speed * 60.0)
+                        .filter(|v| v.is_finite()),
+                };
+                destinations.push(PilotAlertDestination {
+                    id: format!("steer:{slot}"),
+                    label: slot.into(),
+                    eta_minutes,
+                });
+            }
+        }
+        let lua = &self.snapshot_v2.lua;
+        let fuel_lb = lua_current
+            .then_some(lua.fuel_internal_kg.zip(lua.fuel_external_kg))
+            .flatten()
+            .filter(|(internal, external)| {
+                internal.is_finite() && external.is_finite() && *internal >= 0.0 && *external >= 0.0
+            })
+            .map(|(internal, external)| {
+                (f64::from(internal) + f64::from(external)) * 2.204_622_621_85
+            })
+            .filter(|value| value.is_finite() && *value >= 0.0);
+        let bios_current = self.context.player_available()
+            && self.sources.get(SOURCE_DCS_BIOS).is_some_and(|source| {
+                source.connected && !source.stale && !source.realtime_stale()
+            });
+        let warning_states = bios_current.then(|| {
+            self.snapshot_v2
+                .bios
+                .keys()
+                .filter(|name| name.starts_with("PLT_WARN_") || *name == "PLT_MASTER_CAUTION")
+                .filter_map(|name| {
+                    let (raw, _, _) = self.f14_bios_control(name)?;
+                    let active = match raw {
+                        ControlValue::Bool(value) => value,
+                        ControlValue::Integer(0) => false,
+                        ControlValue::Integer(1) => true,
+                        _ => return None,
+                    };
+                    Some((name.clone(), active))
+                })
+                .take(128)
+                .collect()
+        });
+        PilotAlertObservation {
+            current_destination_id,
+            destinations,
+            omitted_count,
+            fuel_lb,
+            warning_states,
+        }
+    }
+
     pub fn f14_navigation_status(&self) -> serde_json::Value {
         let status = self.f14_ins_entry_status();
         serde_json::json!({
@@ -705,6 +838,7 @@ impl WorldModel {
                 .into_iter()
                 .map(|(_, id)| id)
                 .collect(),
+            pilot_alert_observation: self.cached_pilot_alert_observation(),
         }
     }
 

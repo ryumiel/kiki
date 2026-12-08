@@ -92,6 +92,16 @@ match these IDs against its pending reminders and deduplicate them against live
 completion events. IDs are unique across Core restarts. Mission replacement
 withdraws the previous generation's completions.
 
+Rio uses the mission-bound `pilot_alert_observation` to evaluate a pilot's
+conditional alerts. Destination entries carry stable IDs, display labels and
+direct-to ETA estimates in minutes. A route point and a cockpit steering slot
+can have different positions and retain distinct IDs. Resolving an alternate
+airfield for an alert leaves steering unchanged. The observation also carries
+fuel in pounds and the currently observed pilot warning lamp states.
+In `warning_states`, a lamp with value `false` was observed unlit. An
+absent lamp supplies no evidence of a change. Rio uses the first observed
+state of each lamp as its baseline, then announces a transition to lit.
+
 The authenticated SSE stream starts with a `context_event` snapshot before replay
 or live delivery. Later context snapshots carry their own Core-instance/event
 sequence. Sequence gaps require resnapshot; old-binding replay or coalesced

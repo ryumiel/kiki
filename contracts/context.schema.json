@@ -199,6 +199,53 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "pilot_alert_observation": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "current_destination_id": {
+              "type": ["string", "null"],
+              "maxLength": 128
+            },
+            "destinations": {
+              "type": "array",
+              "maxItems": 264,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "eta_minutes": { "type": ["number", "null"], "minimum": 0 }
+                },
+                "required": ["id", "label", "eta_minutes"]
+              }
+            },
+            "omitted_count": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "fuel_lb": { "type": ["number", "null"], "minimum": 0 },
+            "warning_states": {
+              "type": ["object", "null"],
+              "maxProperties": 128,
+              "propertyNames": { "type": "string", "maxLength": 128 },
+              "additionalProperties": { "type": "boolean" }
+            }
+          },
+          "required": [
+            "current_destination_id",
+            "destinations",
+            "omitted_count",
+            "fuel_lb",
+            "warning_states"
+          ]
+        },
         "mission_timer_completions": {
           "type": "array",
           "maxItems": 128,

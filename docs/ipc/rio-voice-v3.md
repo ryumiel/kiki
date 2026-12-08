@@ -30,6 +30,32 @@ and retains the requested reminder text for each ID. On completion it queues
 one spoken reminder. Pending speech waits for pilot
 input and ongoing output to finish.
 
+## Conditional flight alerts
+
+“Tell me when we’re five minutes from the alternate” registers a watch in
+Rio for that destination and a five-minute threshold. Core supplies the
+estimated time remaining. If a current estimate is already within five
+minutes, Rio queues the reminder immediately. Otherwise Rio waits for a
+qualifying observation. Changes in groundspeed can bring the reminder
+forward or delay it.
+
+The first request calls `set_condition_alert` with `kind: "eta"` and
+`threshold: 300` (seconds). Omitting `destination_id` binds the alert to
+the current destination at registration. An explicit destination can use
+the Core ID or a unique observed label. Rio returns the alert ID. Pass
+that ID to update the condition or to `cancel_condition_alert`.
+
+The pilot can change the destination or threshold of the alert, or cancel
+it. Changing an alert preserves the aircraft’s steering selection. Alerts
+belong to the current flight and voice operation. A missing estimate leaves
+the watch pending until the destination can be observed again.
+
+For “tell me when fuel drops below this amount,” Rio evaluates observed
+fuel against the requested threshold in pounds. For “tell me about new
+warnings,” the current indications establish a baseline. A warning that
+stays on is announced once. After an observed clear, a recurrence can be
+announced again. Spoken alerts wait for the pilot’s turn to finish.
+
 ## Protected entry
 
 Protected General runs enrollment and reconnect on separate TLS 1.3
