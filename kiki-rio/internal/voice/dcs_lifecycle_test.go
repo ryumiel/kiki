@@ -157,6 +157,8 @@ func (f *lifecycleFixture) shiftSeat(response *http.Response) error {
 		owner["observation_id"] = "writer-observation-after-release"
 	}
 	if f.radioStale.Load() {
+		validity := owner["observation_validity"].(object)
+		validity["vaicom_state"] = validity["vaicom_state"].(string) + ":withdrawn"
 		for _, entry := range owner["sources"].([]any) {
 			source := entry.(object)
 			if source["source_id"] == "vaicom_state" {
@@ -2015,11 +2017,13 @@ func (f *lifecycleFixture) shiftMissionQuery(response *http.Response) error {
 		return err
 	}
 	response.Body.Close()
-	binding := wire["binding"].(object)
+	proof := wire["observation"].(object)
+	binding := proof["binding"].(object)
 	query := f.queryCount.Add(1)
 	if f.querySeatMode.Load() == 2 && query == 1 {
-		wire["status"] = "ok"
-		wire["data"] = object{"kind": "mission", "mission_id": binding["mission_id"],
+		result := wire["data"].(object)
+		result["status"] = "ok"
+		result["data"] = object{"kind": "mission", "mission_id": binding["mission_id"],
 			"reference_revision": f.referenceRevision, "summary": "Fixture mission"}
 		// The next observation, rather than a second tool query, discovers
 		// the replacement player when Rio qualifies the result for delivery.
@@ -2149,6 +2153,8 @@ func TestDCSStaleSnapshotRevokesQueuedNativeFinal(t *testing.T) {
 			source["stale"] = true
 		}
 	}
+	validity := snapshot["observation_validity"].(object)
+	validity["vaicom_state"] = validity["vaicom_state"].(string) + ":withdrawn"
 	core.fixtureSnapshots <- snapshot
 	waitSignal(t, f.ctx, staleApplied)
 	free()
