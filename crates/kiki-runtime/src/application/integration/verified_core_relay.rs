@@ -162,17 +162,16 @@ impl VerifiedCoreRelay {
             }
             crate::core_tools::run_mutation(&world, &mut runtime, &request)
         })));
-        let last_mission = parking_lot::Mutex::new(None);
-        let last_validity = parking_lot::Mutex::new(json!({}));
+        let last_observation = parking_lot::Mutex::new((None, json!({})));
         let alert_cache =
             parking_lot::Mutex::new((None::<MissionRef>, None::<Instant>, Value::Null));
         Self {
             local: Box::new(move || {
                 let (world, runtime) = (world.upgrade()?, runtime.upgrade()?);
-                let mut mission = last_mission.lock();
+                let mut previous = last_observation.lock();
+                let (mission, observation_validity) = &mut *previous;
                 let mut timer_completions = Vec::new();
                 let mut alert_observation = Value::Null;
-                let mut observation_validity = last_validity.lock().clone();
                 if let (Ok(current), Ok(runtime)) = (world.try_read(), runtime.try_read()) {
                     if !owns_world(&runtime, &current)
                         || current.context.lifecycle.core_instance_id != instance
@@ -181,7 +180,7 @@ impl VerifiedCoreRelay {
                         return None;
                     }
                     timer_completions = current.mission_timer_completions();
-                    observation_validity =
+                    *observation_validity =
                         serde_json::to_value(current.context_snapshot().observation_validity)
                             .unwrap_or_else(|_| json!({}));
                     use kiki_core::mission_context::LifecycleStatus;
@@ -215,7 +214,7 @@ impl VerifiedCoreRelay {
                     capabilities: relay_capabilities(mission.as_ref()?.binding()),
                     timer_completions,
                     alert_observation,
-                    observation_validity,
+                    observation_validity: observation_validity.clone(),
                     writer: writer.clone(),
                 })
             }),
@@ -696,6 +695,12 @@ mod tests {
         let runtime = Arc::new(RwLock::new(runtime));
         let relay = VerifiedCoreRelay::from_local_runtime(instance.clone(), &world, &runtime);
         let local = (relay.local)().unwrap();
+        {
+            let _busy = world.try_write().unwrap();
+            let cached = (relay.local)().unwrap();
+            assert!(local.observation_validity["checklist"].is_string());
+            assert_eq!(cached.observation_validity, local.observation_validity);
+        }
         let mission = local.mission.binding().unwrap();
         let request = |capability, read_only, arguments| {
             json!({
