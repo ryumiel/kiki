@@ -324,6 +324,13 @@ impl WorldModel {
         {
             return;
         }
+        if self
+            .f14_ins_entry
+            .last_instant
+            .is_some_and(|instant| instant.elapsed() > SOURCE_GAP)
+        {
+            self.context_snapshot();
+        }
         if self.f14_ins_entry.registration.as_deref() != Some(registration) {
             self.f14_ins_entry.interrupt_entry();
             self.f14_ins_entry.registration = Some(registration.to_owned());
@@ -341,6 +348,14 @@ impl WorldModel {
             || self.observations.registration(SOURCE_DCS_LUA) != Some(registration)
         {
             return;
+        }
+        if self
+            .f14_ins_entry
+            .tid_mode
+            .as_ref()
+            .is_some_and(|mode| mode.at.instant.elapsed() > SOURCE_GAP)
+        {
+            self.context_snapshot();
         }
         let sample_elapsed_s = sample
             .sample_elapsed_s

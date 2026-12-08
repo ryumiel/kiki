@@ -41,6 +41,7 @@ struct VerifiedLocalCore {
     capabilities: Value,
     timer_completions: Vec<(u64, String)>,
     alert_observation: Value,
+    observation_validity: Value,
     writer: Arc<PinnedWriter>,
 }
 
@@ -97,6 +98,7 @@ enum Phase {
         timer_cursor: u64,
         alert_last_sent: Option<Instant>,
         alert_last: Option<Value>,
+        validity_last: Option<Value>,
     },
     Withdrawing {
         withdrawal: Withdrawal,
@@ -148,7 +150,9 @@ impl VerifiedCoreRelay {
                 {
                     return Ok(Value::Null);
                 }
-                return crate::core_tools::run_read(&runtime, &world, &request);
+                return crate::core_tools::run_observed_read_with_validity(
+                    &runtime, &world, &request,
+                );
             }
             let (Ok(world), Ok(mut runtime)) = (world.try_read(), runtime.try_write()) else {
                 return Ok(Value::Null);
@@ -160,13 +164,14 @@ impl VerifiedCoreRelay {
             }
             crate::core_tools::run_mutation(&world, &mut runtime, &request)
         })));
-        let last_mission = parking_lot::Mutex::new(None);
+        let last_observation = parking_lot::Mutex::new((None, json!({})));
         let alert_cache =
             parking_lot::Mutex::new((None::<MissionRef>, None::<Instant>, Value::Null));
         Self {
             local: Box::new(move || {
                 let (world, runtime) = (world.upgrade()?, runtime.upgrade()?);
-                let mut mission = last_mission.lock();
+                let mut previous = last_observation.lock();
+                let (mission, observation_validity) = &mut *previous;
                 let mut timer_completions = Vec::new();
                 let mut alert_observation = Value::Null;
                 if let (Ok(current), Ok(runtime)) = (world.try_read(), runtime.try_read()) {
@@ -177,6 +182,9 @@ impl VerifiedCoreRelay {
                         return None;
                     }
                     timer_completions = current.mission_timer_completions();
+                    *observation_validity =
+                        serde_json::to_value(current.context_snapshot().observation_validity)
+                            .unwrap_or_else(|_| json!({}));
                     use kiki_core::mission_context::LifecycleStatus;
                     *mission = Some(match current.context.lifecycle.status {
                         LifecycleStatus::Ended if current.context.observation_is_current() => {
@@ -208,6 +216,7 @@ impl VerifiedCoreRelay {
                     capabilities: relay_capabilities(mission.as_ref()?.binding()),
                     timer_completions,
                     alert_observation,
+                    observation_validity: observation_validity.clone(),
                     writer: writer.clone(),
                 })
             }),
@@ -238,10 +247,17 @@ impl VerifiedCoreRelay {
                 timer_cursor,
                 alert_last_sent,
                 alert_last,
+                validity_last,
             } => match (self.local)() {
                 Some(current) if current.unchanged(local) => {
                     if current.mission.binding().is_none() {
                         return Ok(None);
+                    }
+                    if validity_last.as_ref() != Some(&current.observation_validity) {
+                        *validity_last = Some(current.observation_validity.clone());
+                        return Ok(Some(json!({"type":"core_relay_observation_validity",
+                            "provider_id":reference.provider,"publication_id":reference.publication,
+                            "observation_validity":current.observation_validity})));
                     }
                     if let Some((seq, id)) = current
                         .timer_completions
@@ -327,7 +343,7 @@ impl VerifiedCoreRelay {
             local.capabilities.clone()
         };
         let mut frame = json!({"type":"core_relay_publish_v2","request_id":request,"core_instance_id":local.instance,
-            "context":local.mission.binding().and_then(|m| m.aircraft.as_ref()).map_or_else(|| json!({}), |aircraft| json!({"aircraft":aircraft})), "capabilities":capabilities,"mission_state":state});
+            "context":local.mission.binding().and_then(|m| m.aircraft.as_ref()).map_or_else(|| json!({}), |aircraft| json!({"aircraft":aircraft})), "capabilities":capabilities,"mission_state":state, "observation_validity":local.observation_validity});
         if let Some(previous) = &previous {
             frame["previous_publication_id"] = json!(previous.publication);
         }
@@ -386,6 +402,7 @@ impl VerifiedCoreRelay {
                     timer_cursor: 0,
                     alert_last_sent: None,
                     alert_last: None,
+                    validity_last: Some(local.observation_validity.clone()),
                 };
                 Ok(None)
             }
@@ -491,6 +508,15 @@ impl VerifiedCoreRelay {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             reply["result"] = json!("executed");
+            let mut output = output;
+            if retryable_read(message) {
+                if let Some(validity) = output
+                    .as_object_mut()
+                    .and_then(|object| object.remove("observation_validity"))
+                {
+                    reply["observation_validity"] = validity;
+                }
+            }
             reply["output"] = output;
         }
         Ok(reply)
@@ -604,6 +630,7 @@ fn fixture_runtime(
     VerifiedLocalCore {
         timer_completions: Vec::new(),
         alert_observation: Value::Null,
+        observation_validity: json!({}),
         instance: instance.into(),
         mission: MissionObservation::Current(MissionRef {
             mission: "fixture-mission".into(),
@@ -679,6 +706,12 @@ mod tests {
         let runtime = Arc::new(RwLock::new(runtime));
         let relay = VerifiedCoreRelay::from_local_runtime(instance.clone(), &world, &runtime);
         let local = (relay.local)().unwrap();
+        {
+            let _busy = world.try_write().unwrap();
+            let cached = (relay.local)().unwrap();
+            assert!(local.observation_validity["checklist"].is_string());
+            assert_eq!(cached.observation_validity, local.observation_validity);
+        }
         let mission = local.mission.binding().unwrap();
         let request = |capability, read_only, arguments| {
             json!({
@@ -1058,7 +1091,10 @@ mod tests {
             relay.receive(conversation, &fresh).unwrap().unwrap()["result"],
             "executed"
         );
-        let observation = relay.refresh(conversation, || Some(4)).unwrap().unwrap();
+        let mut observation = relay.refresh(conversation, || Some(4)).unwrap().unwrap();
+        if observation["type"] == "core_relay_observation_validity" {
+            observation = relay.refresh(conversation, || Some(4)).unwrap().unwrap();
+        }
         assert_eq!(observation["type"], "core_relay_alert_observation");
         assert_eq!(observation["publication_id"], "p3");
 
@@ -1115,6 +1151,83 @@ mod tests {
             Some(json!({
                 "type": "core_relay_timer_elapsed", "provider_id": "provider",
                 "publication_id": "p1", "timer_id": "mission-timer-2"
+            }))
+        );
+        assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());
+    }
+
+    #[test]
+    fn read_response_carries_newer_snapshot_before_periodic_update() {
+        let mut local = fixture_runtime("core", Arc::new(AtomicUsize::new(0)));
+        local.observation_validity = json!({"bios":"old"});
+        local.capabilities[0]["id"] = json!("query_flight_state");
+        local.writer = Arc::new(PinnedWriter(Box::new(|_, _, _| {
+            Ok(json!({
+                "data":{"status":"current"},
+                "observation":{"binding":{"core_instance_id":"core","mission_id":"fixture-mission",
+                    "generation":1,"player_revision":0},"scopes":{"bios":"new"}},
+                "observation_validity":{"bios":"new"}
+            }))
+        })));
+        let mut relay = VerifiedCoreRelay {
+            local: Box::new(move || Some(local.clone())),
+            gate: CoreRelayWriteGate::default(),
+            phase: Phase::Idle { previous: None },
+        };
+        assert_eq!(
+            relay.refresh("conversation", || Some(1)).unwrap().unwrap()["observation_validity"]
+                ["bios"],
+            "old"
+        );
+        relay
+            .receive(
+                "conversation",
+                &json!({"type":"core_relay_publish_reply","request_id":1,
+            "result":"ok","provider_id":"provider","publication_id":"p1"}),
+            )
+            .unwrap();
+        let result = relay
+            .receive(
+                "conversation",
+                &json!({"type":"core_relay_invoke",
+            "provider_id":"provider","publication_id":"p1","conversation_id":"conversation",
+            "call_id":"1","capability_id":"query_flight_state","read_only":true,"arguments":{}}),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(result["result"], "executed");
+        assert_eq!(result["observation_validity"]["bios"], "new");
+        assert_eq!(result["output"]["observation"]["scopes"]["bios"], "new");
+        assert!(result["output"].get("observation_validity").is_none());
+    }
+
+    #[test]
+    fn validity_change_is_published_without_replacing_catalog() {
+        let mut initial = fixture_runtime("core", Arc::new(AtomicUsize::new(0)));
+        initial.observation_validity = json!({"bios":"v1"});
+        let source = Arc::new(Mutex::new(initial));
+        let observed = source.clone();
+        let mut relay = VerifiedCoreRelay {
+            local: Box::new(move || Some(observed.lock().unwrap().clone())),
+            gate: CoreRelayWriteGate::default(),
+            phase: Phase::Idle { previous: None },
+        };
+        let publish = relay.refresh("conversation", || Some(1)).unwrap().unwrap();
+        assert_eq!(publish["observation_validity"], json!({"bios":"v1"}));
+        relay
+            .receive(
+                "conversation",
+                &json!({"type":"core_relay_publish_reply","request_id":1,
+            "result":"ok","provider_id":"provider","publication_id":"p1"}),
+            )
+            .unwrap();
+        assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());
+        source.lock().unwrap().observation_validity = json!({"bios":"v2"});
+        assert_eq!(
+            relay.refresh("conversation", || Some(2)).unwrap(),
+            Some(json!({
+                "type":"core_relay_observation_validity","provider_id":"provider",
+                "publication_id":"p1","observation_validity":{"bios":"v2"}
             }))
         );
         assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());

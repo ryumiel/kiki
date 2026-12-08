@@ -23,6 +23,16 @@ pub trait ApiRuntime: Send + Sync {
         None
     }
 
+    fn call_local_observed_read(
+        &self,
+        _world: &crate::world_model::WorldModel,
+        _name: &str,
+        _arguments: &serde_json::Value,
+        _binding: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        None
+    }
+
     fn call_local_tool(
         &mut self,
         _world: &crate::world_model::WorldModel,

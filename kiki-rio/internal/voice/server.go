@@ -167,6 +167,7 @@ type deliveryState struct {
 	sent, inFlightEnd   int
 	dcsHistory          *dcsOutputHistory // service owner only
 	coreRelaySpeech     coreRelayReadSpeech
+	relayProofs         *relayProofNode
 	terminalClaimed     bool // frames guards the writer claim and deadline retirement
 }
 type playbackReceipt struct {
@@ -304,6 +305,7 @@ type dcsWriterWithdrawal struct {
 	turn      uint64
 	current   *coreContext
 	rejected  *coreBinding
+	withdrawn bool
 }
 type dcsToolResult struct {
 	reserved   bool
@@ -704,6 +706,7 @@ func (op *voiceOperation) discardTrainingDraft() {
 
 type generation struct {
 	coreRelaySpeech        coreRelayReadSpeech
+	relayProofs            *relayProofNode
 	publishedActionSettled bool
 	deviceRead             *dcsToolCall
 	deviceReadTimer        *time.Timer
@@ -2606,7 +2609,7 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 					binding := action.dcs.admitted.Binding
 					rejected = &binding
 				}
-				s.post(op.ctx, dcsWriterWithdrawal{operation: op, turn: id.turn, current: withdrawal.current, rejected: rejected})
+				s.post(op.ctx, dcsWriterWithdrawal{operation: op, turn: id.turn, current: withdrawal.current, rejected: rejected, withdrawn: withdrawal.withdrawn})
 				continue
 			}
 			if action.isInterruption() {
@@ -3801,7 +3804,7 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 		p.output = s.state.lastOutput
 		_, verified := g.assistantItems[g.part.item]
 		p.delivery = &deliveryState{role: g.role, instructor: g.instructor, roleEpoch: g.epoch, token: g.token,
-			response: g.response, part: g.part, itemVerified: verified, coreRelaySpeech: g.coreRelaySpeech}
+			response: g.response, part: g.part, itemVerified: verified, coreRelaySpeech: g.coreRelaySpeech, relayProofs: g.relayProofs}
 		if g.trainingScene != nil && g.trainingReservation != nil {
 			r, ok := g.trainingScene.bindOutput(*g.trainingReservation, strconv.Itoa(p.output))
 			if !ok {

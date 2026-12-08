@@ -139,6 +139,8 @@ pub struct ContextSnapshot {
     pub lifecycle: Lifecycle,
     pub binding: Binding,
     pub observation_id: String,
+    #[serde(default)]
+    pub observation_validity: std::collections::BTreeMap<String, String>,
     pub aircraft: Option<ContextAircraft>,
     pub sources: Vec<ContextSource>,
     pub reference_revision: u64,
@@ -205,6 +207,8 @@ pub fn validate_query_request(value: &serde_json::Value) -> bool {
 pub struct DispatchContext {
     pub binding: Binding,
     pub player_available: bool,
+    /// Advances when the runtime changes the checklist session, status or current step.
+    pub checklist_revision: Arc<std::sync::atomic::AtomicU64>,
     /// Core-local adapter barrier, never a producer registration or wire ID.
     pub observation_revision: u64,
 }
@@ -233,6 +237,7 @@ pub struct MissionContextReducer {
     missions: HashMap<String, String>,
     ended: HashSet<String>,
     pub dispatch_fence: DispatchFence,
+    pub checklist_revision: Arc<std::sync::atomic::AtomicU64>,
     pub observation_revision: u64,
 }
 
@@ -248,9 +253,11 @@ impl Default for MissionContextReducer {
             player_revision: 0,
             reference_revision: 0,
         };
+        let checklist_revision = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let dispatch_fence = Arc::new(Mutex::new(DispatchContext {
             binding: lifecycle.binding(),
             player_available: false,
+            checklist_revision: checklist_revision.clone(),
             observation_revision: 0,
         }));
         Self {
@@ -259,6 +266,7 @@ impl Default for MissionContextReducer {
             missions: HashMap::new(),
             ended: HashSet::new(),
             dispatch_fence,
+            checklist_revision,
             observation_revision: 0,
         }
     }

@@ -181,7 +181,10 @@ func (t *dcsTurn) verifyBinding() (*coreContext, error) {
 	return &current, nil
 }
 
-type dcsWriterContextChange struct{ current *coreContext }
+type dcsWriterContextChange struct {
+	current   *coreContext
+	withdrawn bool
+}
 
 func (d dcsWriterContextChange) Error() string { return errDCSContextChanged.Error() }
 
@@ -328,6 +331,12 @@ func (s *voiceService) retireDCSWriterTurn(event dcsWriterWithdrawal) {
 	}
 	if event.current != nil {
 		s.updateDCSContext(op, event.current)
+		return
+	}
+	if event.withdrawn {
+		if generation && s.current != nil && s.current == s.generation.origin {
+			s.withdrawDCSOutput(s.current)
+		}
 		return
 	}
 	if event.rejected != nil {

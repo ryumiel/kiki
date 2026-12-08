@@ -163,6 +163,14 @@ impl WorldModel {
         {
             return false;
         }
+        if self
+            .f14_navigation
+            .plan
+            .as_ref()
+            .is_some_and(|previous| previous.plan != plan)
+        {
+            self.context_snapshot();
+        }
         self.ensure_f14_navigation_binding();
         self.f14_navigation.plan = Some(PlanObservation {
             plan,

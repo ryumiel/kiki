@@ -122,6 +122,7 @@ type coreContext struct {
 	PilotAlertObservation   *pilotAlertObservation `json:"pilot_alert_observation"`
 	MissionTimerCompletions []string               `json:"mission_timer_completions"`
 	Observation             string                 `json:"observation_id"`
+	ObservationValidity     map[string]string      `json:"observation_validity"`
 	ReferenceRevision       uint64                 `json:"reference_revision"`
 	Binding                 coreBinding            `json:"binding"`
 	Aircraft                *struct {

@@ -19,6 +19,7 @@ func TestManualCoreCatalogReadsAndWithdrawal(t *testing.T) {
 		ReferenceRevision: 4,
 	}
 	baseline.Lifecycle.Status = "active"
+	baseline.ObservationValidity = map[string]string{"source": "1"}
 	if err := json.Unmarshal([]byte(`[{"source_id":"dcs_lua","connected":true,"stale":false},{"source_id":"vaicom_state","connected":true,"stale":false}]`), &baseline.Sources); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +42,7 @@ func TestManualCoreCatalogReadsAndWithdrawal(t *testing.T) {
 		case "/v1/context/snapshot", "/v1/state":
 			current := baseline
 			if sourceLost.Load() {
-				current.Sources = nil
+				current.ObservationValidity = map[string]string{"source": "2"}
 			}
 			if bindingChanged.Load() {
 				current.Binding.Revision++
@@ -65,12 +66,12 @@ func TestManualCoreCatalogReadsAndWithdrawal(t *testing.T) {
 			}
 			switch request["name"] {
 			case "query_flight_state":
-				_ = json.NewEncoder(w).Encode(flight)
+				_ = json.NewEncoder(w).Encode(object{"data": flight, "observation": object{"binding": baseline.Binding, "scopes": map[string]string{"source": "1"}}})
 			case "query_mission":
 				if !reflect.DeepEqual(request["arguments"], object{"section": "summary", "cursor": nil}) {
 					t.Error("mission selector changed")
 				}
-				_ = json.NewEncoder(w).Encode(missionResult)
+				_ = json.NewEncoder(w).Encode(object{"data": missionResult, "observation": object{"binding": baseline.Binding, "scopes": map[string]string{"source": "1"}}})
 			default:
 				t.Errorf("unexpected Core mutation POST %v", request["name"])
 			}

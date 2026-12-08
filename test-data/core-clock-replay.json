@@ -12,7 +12,8 @@
     },
     "previous_publication_id": "p5",
     "request_id": 6,
-    "type": "core_relay_publish_v2"
+    "type": "core_relay_publish_v2",
+    "observation_validity": {}
   },
   "publication": {
     "capabilities": [
@@ -625,6 +626,9 @@
       "status": "current"
     },
     "request_id": 1,
-    "type": "core_relay_publish_v2"
+    "type": "core_relay_publish_v2",
+    "observation_validity": {
+      "mission_clock": "clock-v1"
+    }
   }
 }

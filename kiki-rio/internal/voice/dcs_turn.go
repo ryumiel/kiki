@@ -264,31 +264,97 @@ func (t *dcsTurn) qualifyResult(ctx context.Context, call dcsToolCall, result ob
 	if !call.readOnly() || pending == nil {
 		return result
 	}
+	if t.baseline.Load() == nil {
+		return dcsOutcome("unavailable", "observation_withdrawn")
+	}
 	current, err := t.route.readContext(ctx)
-	if err != nil || !pending.matches(current) || !t.matchesObservations(current) {
+	if err != nil {
+		if t.observed.Load() != nil {
+			return dcsOutcome("unavailable", "observation_withdrawn")
+		}
+		return dcsOutcome("unavailable", "core_observation_unavailable")
+	}
+	if t.baseline.Load() == nil {
+		return dcsOutcome("unavailable", "observation_withdrawn")
+	}
+	if !pending.proof.Binding.matches(current.Binding) || current.Lifecycle.Status != "active" {
 		return dcsOutcome("unavailable", "context_changed")
 	}
-	if call.Name == "query_radio_history" && result["error"] == nil {
-		if page, ok := result["data"].(object); ok && page["kind"] == "radio" {
-			qualifyRadioCoverage(result, page, current)
-		}
+	if !pending.matches(current) || !t.matchesObservations(current) {
+		return dcsOutcome("unavailable", "observation_withdrawn")
 	}
 	t.rememberObservation(pending)
+	// Publish the proof before checking the turn again. A context update
+	// racing with publication either sees the proof or clears the baseline.
+	if t.baseline.Load() == nil {
+		return dcsOutcome("unavailable", "observation_withdrawn")
+	}
 	return result
 }
 
+// observationProof is issued by Core together with a read. Each scope token
+// remains valid until Core publishes a different token for that scope.
+type observationProof struct {
+	Binding coreBinding       `json:"binding"`
+	Scopes  map[string]string `json:"scopes"`
+}
+
+func decodeObservationProof(value any) (observationProof, bool) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return observationProof{}, false
+	}
+	var wire struct {
+		Binding map[string]json.RawMessage `json:"binding"`
+		Scopes  map[string]string          `json:"scopes"`
+	}
+	if json.Unmarshal(raw, &wire) != nil || wire.Binding == nil || len(wire.Scopes) == 0 {
+		return observationProof{}, false
+	}
+	for _, name := range []string{"core_instance_id", "mission_id", "generation", "player_revision"} {
+		if field, ok := wire.Binding[name]; !ok || string(field) == "null" {
+			return observationProof{}, false
+		}
+	}
+	var proof observationProof
+	if json.Unmarshal(raw, &proof) != nil || !proof.validFor(proof.Binding) {
+		return observationProof{}, false
+	}
+	return proof, true
+}
+
+func (p observationProof) validFor(binding coreBinding) bool {
+	if !p.Binding.matches(binding) || len(p.Scopes) == 0 {
+		return false
+	}
+	for scope, token := range p.Scopes {
+		if scope == "" || token == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func (p observationProof) matches(binding coreBinding, validity map[string]string) bool {
+	if !p.validFor(binding) || validity == nil {
+		return false
+	}
+	for scope, token := range p.Scopes {
+		if scope == "" || token == "" || validity[scope] != token {
+			return false
+		}
+	}
+	return true
+}
+
 type dcsObservation struct {
-	ctx                                      coreContext
-	previous                                 *dcsObservation
-	sources                                  []string
-	radio, lua, mission, profile, references bool
+	proof    observationProof
+	previous *dcsObservation
 }
 
 func (t *dcsTurn) rememberObservation(observation *dcsObservation) {
-	if t.route != nil {
-		// Reads are serialized by reads and this link is immutable after publication.
-		observation.previous = t.observed.Load()
-	}
+	// Reads are serialized by the owner, and this link is immutable after publication.
+	observation.previous = t.observed.Load()
 	t.observed.Store(observation)
 }
 
@@ -312,14 +378,5 @@ func (o *dcsObservation) matches(fresh coreContext) bool {
 	if o.previous != nil && !o.previous.matches(fresh) {
 		return false
 	}
-	for _, source := range o.sources {
-		if !fresh.fresh(source) {
-			return false
-		}
-	}
-	return fresh.Lifecycle.Status == "active" && o.ctx.Binding.matches(fresh.Binding) &&
-		(!o.radio || fresh.fresh("vaicom_state")) && (!o.lua || fresh.fresh("dcs_lua")) &&
-		(!o.mission || fresh.fresh("vaicom_state")) &&
-		(!(o.mission || o.references) || fresh.ReferenceRevision == o.ctx.ReferenceRevision) &&
-		(!o.profile || (o.ctx.Aircraft != nil && fresh.Aircraft != nil && *fresh.Aircraft == *o.ctx.Aircraft))
+	return fresh.Lifecycle.Status == "active" && o.proof.matches(fresh.Binding, fresh.ObservationValidity)
 }

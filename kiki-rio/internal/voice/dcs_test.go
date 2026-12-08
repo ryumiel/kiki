@@ -316,6 +316,11 @@ func TestDCSWithdrawnObservationSuppressesSpeech(t *testing.T) {
 		baseline := object{"observation_id": "fixture:1", "binding": object{
 			"core_instance_id": "fixture", "mission_id": "synthetic", "generation": 1, "player_revision": 1,
 		}, "lifecycle": object{"status": "active"}, "sources": []object{source}}
+		token := "available"
+		if withdrawn.Load() {
+			token = "withdrawn"
+		}
+		baseline["observation_validity"] = object{"radio": token}
 		switch r.URL.Path {
 		case "/v1/state":
 			json.NewEncoder(w).Encode(object{"context": baseline, "comms": object{
@@ -327,7 +332,7 @@ func TestDCSWithdrawnObservationSuppressesSpeech(t *testing.T) {
 				"tools":   []object{{"id": "query_flight_state", "readOnly": true, "tool": dcsTool("query_flight_state", "Read flight", object{})}},
 			})
 		case "/v1/tools/call":
-			json.NewEncoder(w).Encode(object{"status": "current", "readings": object{"radios": []object{{"name": "UHF", "frequency_mhz": 265}}}})
+			json.NewEncoder(w).Encode(object{"data": object{"status": "current", "readings": object{"radios": []object{{"name": "UHF", "frequency_mhz": 265}}}}, "observation": object{"binding": baseline["binding"], "scopes": object{"radio": "available"}}})
 		case "/v1/context/snapshot":
 			json.NewEncoder(w).Encode(baseline)
 		case "/v1/stream":

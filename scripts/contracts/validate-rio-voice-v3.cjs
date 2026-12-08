@@ -87,6 +87,32 @@ function validateRioVoiceV3Contract() {
   assert.ok(validateHttp({ tools: [], binding: null }));
   assert.ok(validateHttp({ binding, name: tools[0].id, arguments: {} }));
   assert.equal(validateHttp({ name: tools[0].id, arguments: {} }), false);
+  const observedCall = {
+    binding,
+    name: tools[0].id,
+    arguments: {},
+    include_observation: true,
+  };
+  assert.ok(validateHttp(observedCall));
+  assert.equal(
+    validateHttp({ ...observedCall, include_observation: 1 }),
+    false,
+  );
+  const observation = {
+    binding: {
+      core_instance_id: "core",
+      mission_id: "flight",
+      generation: 3,
+      player_revision: 1,
+    },
+    scopes: { clock: "generation-3" },
+  };
+  assert.ok(validateHttp({ data: { status: "unavailable" }, observation }));
+  assert.equal(validateHttp({ data: {}, observation: { scopes: {} } }), false);
+  assert.equal(
+    validateHttp({ data: {}, observation: { ...observation, scopes: {} } }),
+    false,
+  );
   const validateWire = (
     direction,
     message,

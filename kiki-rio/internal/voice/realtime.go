@@ -429,6 +429,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			if toolResult["reason"] == "context_changed" {
 				return dcsWriterContextChange{}
 			}
+			if toolResult["reason"] == "observation_withdrawn" {
+				return dcsWriterContextChange{withdrawn: true}
+			}
 			if coreReadResult {
 				stop := context.AfterFunc(a.dcs.ctx, cancel)
 				defer stop()

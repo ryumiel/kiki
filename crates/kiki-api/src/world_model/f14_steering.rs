@@ -215,6 +215,17 @@ impl WorldModel {
         {
             return;
         }
+        if self
+            .f14_steering
+            .hsd
+            .as_ref()
+            .is_some_and(|display| display.at.instant.elapsed() > std::time::Duration::from_secs(2))
+            || self.f14_steering.ecmd.as_ref().is_some_and(|display| {
+                display.at.instant.elapsed() > std::time::Duration::from_secs(2)
+            })
+        {
+            self.context_snapshot();
+        }
         let binding = self.context.lifecycle.binding();
         if self.f14_steering.binding.as_ref() != Some(&binding) {
             self.f14_steering = F14SteeringState {
@@ -1301,12 +1312,18 @@ mod tests {
             track_aspect: false,
         };
         world.apply_f14_navigation_readout(&classification, &read("LN 31@35.9'"), now.unix_ms());
+        let coordinate_token = |world: &WorldModel| {
+            world.context_snapshot().observation_validity["f14_points"].clone()
+        };
+        let original_token = coordinate_token(&world);
         let edit = TidSample {
             input: Some("LN 31@36'0".into()),
             ..read("LN 31@35.9'")
         };
         world.apply_f14_navigation_readout(&classification, &edit, now.unix_ms());
         let pending = world.f14_steering_status_at(at(base, 850));
+        let pending_token = coordinate_token(&world);
+        assert_ne!(original_token, pending_token);
         assert!(pending["coordinate_source"].is_null());
         assert!(pending["horizontal_distance_nm"].is_null());
         assert!(pending["arrival"].is_null());
@@ -1321,6 +1338,9 @@ mod tests {
             now.unix_ms() + 1,
         );
         let restored = world.f14_steering_status_at(at(base, 850));
+        let restored_token = coordinate_token(&world);
+        assert_ne!(pending_token, restored_token);
+        assert_ne!(original_token, restored_token);
         assert_eq!(restored["arrival"], "overhead");
         let points = world.f14_navigation_points();
         let waypoint = points

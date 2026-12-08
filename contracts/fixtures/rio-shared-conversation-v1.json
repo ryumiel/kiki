@@ -44,6 +44,28 @@
       }
     },
     {
+      "id": "scoped_observation_withdrawal",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_observation_validity",
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "publication_id": "00000000000000000000000000000001",
+        "observation_validity": { "clock": "present-1", "radios": "absent-2" }
+      }
+    },
+    {
+      "id": "invalid_observation_scope_token",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "core_relay_observation_validity",
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "publication_id": "00000000000000000000000000000001",
+        "observation_validity": { "clock": "" }
+      }
+    },
+    {
       "id": "pilot_alert_observation",
       "direction": "client",
       "valid": true,
@@ -97,9 +119,21 @@
         "call_id": "2",
         "result": "executed",
         "output": {
-          "status": "current",
-          "display": "17:33:54"
-        }
+          "data": {
+            "status": "current",
+            "display": "17:33:54"
+          },
+          "observation": {
+            "binding": {
+              "core_instance_id": "core",
+              "mission_id": "mission",
+              "generation": 1,
+              "player_revision": 0
+            },
+            "scopes": { "mission_clock": "1" }
+          }
+        },
+        "observation_validity": { "mission_clock": "1" }
       }
     },
     {
