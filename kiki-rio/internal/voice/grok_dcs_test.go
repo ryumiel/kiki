@@ -27,7 +27,7 @@ func TestDCSGrokToolContinuation(t *testing.T) {
 			wantReads = append(wantReads, name)
 		}
 	}
-	for _, tool := range slices.Concat(realTimerTools, conditionalAlertTools, flightNoteTools, deferredSettingTools, checklistNarrationTools) {
+	for _, tool := range slices.Concat(realTimerTools, conditionalAlertTools, flightNoteTools, checklistNarrationTools) {
 		wantTools = append(wantTools, tool["name"].(string))
 	}
 	core.route.supervised = true
@@ -85,8 +85,6 @@ func TestDCSGrokToolContinuation(t *testing.T) {
 			f.provider(arguments)
 			f.provider(terminal)
 		}
-		f.provider(pilotFinal("grok-pilot-"+turn, "Request fuel from Texaco."))
-		p.read("transcript")
 		previousArguments = arguments
 
 		assertGrokDCSContinuation(f, p, op, callID, "grok-continuation-"+turn, wantReads)

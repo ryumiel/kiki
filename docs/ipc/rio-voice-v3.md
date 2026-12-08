@@ -79,19 +79,17 @@ profile's retained records.
 
 ### Deferred settings and interrupted checklist narration
 
-Rio can hold an ARC-182 preset or TACAN channel, band and mode until
-the pilot gives the cue. It retains the requested values for the active
-flight and voice session. If the target is ambiguous, Rio asks which one
-the pilot meant. A later pilot cue releases the
-stored request once through the usual Core execution path. Cancellation or a
-change of player retires the request. If delivery is uncertain, Rio reports
-the uncertainty and can use an available cockpit observation for readback.
-For example, after applying a radio preset, Rio can report the observed
-ARC-182 frequency in MHz. A queued command alone supplies no frequency.
-Rio uses the current turn's pilot transcript to distinguish waiting,
-release and cancellation. On the OpenAI and Grok voice paths a Core action
-proposed before that transcript arrives waits for the same turn's final
-text. Missing transcription leaves the setting unapplied.
+A pilot can postpone a decision before choosing a setting. Rio interprets
+the hold, later corrections, cancellation and release in the conversation.
+It selects execution arguments when the pilot asks it to act. If several
+requests could be meant, it asks which one. A separate request to start a
+timer can take effect while a setting is still under discussion.
+
+The current Core catalog and mission/player binding govern execution. If the
+pilot interrupts after dispatch, Rio uses the actual outcome and available
+cockpit readback. For example, it can report an already tuned frequency.
+Queued and uncertain outcomes are reported as such. Rio never retries a
+command to establish its result.
 
 A checklist hold pauses the reading at the incomplete item. On a resume cue,
 Rio checks the current Core session and item before reading it again. Core

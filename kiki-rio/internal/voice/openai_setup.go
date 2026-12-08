@@ -93,7 +93,6 @@ func (s personalSetup) serviceConfig(route *DCSRoute, lifecycle *Lifecycle) serv
 
 func personalRealtimeServiceConfig(connect realtimeConnect, route *DCSRoute) serviceConfig {
 	config := realtimeConfig(connect, nil, false, route == nil)
-	config.expectPilotTranscript = true
 	if route != nil {
 		config.mode = "dcs"
 		config.dcs = route
