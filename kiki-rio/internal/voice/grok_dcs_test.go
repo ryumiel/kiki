@@ -85,6 +85,8 @@ func TestDCSGrokToolContinuation(t *testing.T) {
 			f.provider(arguments)
 			f.provider(terminal)
 		}
+		f.provider(pilotFinal("grok-pilot-"+turn, "Request fuel from Texaco."))
+		p.read("transcript")
 		previousArguments = arguments
 
 		assertGrokDCSContinuation(f, p, op, callID, "grok-continuation-"+turn, wantReads)

@@ -269,3 +269,33 @@ func TestDeferredSettingProviderReadback(t *testing.T) {
 		t.Fatalf("repeated action: %d", writes.Load())
 	}
 }
+
+func TestDeferredPilotUtteranceGrounding(t *testing.T) {
+	epoch := &deliveryEpoch{}
+	p := &voiceAttachment{epoch: epoch}
+	g := &generation{origin: p, epoch: epoch, dcsInputItem: "item"}
+	pilot := &pilotTurn{origin: p, epoch: epoch, item: "item", published: true}
+	for _, text := range []string{"아직 주파수 바꾸지 마. 내가 지금이라고 하면 바꿔.", "Hold until I say now"} {
+		pilot.text = text
+		if !deferredWaitSpoken(pilot, g) {
+			t.Fatalf("valid hold missed %q", text)
+		}
+	}
+	for _, text := range []string{"하지 마", "Do not tune this radio", "Should I wait?"} {
+		pilot.text = text
+		if deferredWaitSpoken(pilot, g) {
+			t.Fatalf("negative/question armed %q", text)
+		}
+	}
+	for _, text := range []string{"now?", "not now", "I said now earlier", "지금이라고 하면 바꿔"} {
+		pilot.text = text
+		if deferredNowSpoken(pilot, g) {
+			t.Fatalf("non-release accepted %q", text)
+		}
+	}
+	pilot.text = "now"
+	pilot.item = "old"
+	if deferredNowSpoken(pilot, g) {
+		t.Fatal("stale transcript accepted")
+	}
+}

@@ -88,8 +88,10 @@ change of player retires the request. If delivery is uncertain, Rio reports
 the uncertainty and can use an available cockpit observation for readback.
 For example, after applying a radio preset, Rio can report the observed
 ARC-182 frequency in MHz. A queued command alone supplies no frequency.
-Arming and releasing a held setting require the current pilot turn's
-transcript. Missing transcription leaves the setting unapplied.
+Rio uses the current turn's pilot transcript to distinguish waiting,
+release and cancellation. On the OpenAI and Grok voice paths a Core action
+proposed before that transcript arrives waits for the same turn's final
+text. Missing transcription leaves the setting unapplied.
 
 A checklist hold pauses the reading at the incomplete item. On a resume cue,
 Rio checks the current Core session and item before reading it again. Core

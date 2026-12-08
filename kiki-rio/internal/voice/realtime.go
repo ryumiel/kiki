@@ -41,7 +41,9 @@ func realtimeServiceConfig(connect realtimeConnect, deadline func() (<-chan time
 }
 
 func grokServiceConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func())) serviceConfig {
-	return realtimeConfig(connect, deadline, true, false)
+	config := realtimeConfig(connect, deadline, true, false)
+	config.expectPilotTranscript = true
+	return config
 }
 
 func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func()), grok, generalEndTool bool) serviceConfig {

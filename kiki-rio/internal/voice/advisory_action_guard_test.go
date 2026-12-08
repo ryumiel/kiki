@@ -136,3 +136,21 @@ func testLatePilotAction(t *testing.T, speech string, shouldSend bool) {
 		t.Fatalf("sent %d simulator actions", posts.Load())
 	}
 }
+func TestRawMutationCannotBypassDeferredSetting(t *testing.T) {
+	for _, text := range []string{"Wait until I say now, tune preset five.", "Now"} {
+		peer := &voiceAttachment{attachment: &attachment{}}
+		epoch := &deliveryEpoch{}
+		g := &generation{origin: peer, epoch: epoch, token: 2, dcs: &dcsTurn{}, dcsInputItem: "pilot"}
+		op := &voiceOperation{writes: make(chan providerAction, 1)}
+		if text == "Now" {
+			op.pendingSetting = &deferredSetting{}
+		}
+		s := &voiceService{operation: op, generation: g, pilot: &pilotTurn{origin: peer, epoch: epoch, item: "pilot", published: true, text: text}}
+		call := &dcsToolCall{Name: "execute_jester", Arguments: `{"intent":"JESTER.TUNE_ARC182_PRESET","channel":5}`}
+		s.dispatchDCSTool(g, call)
+		result := <-op.writes
+		if result.toolResult["reason"] != "advisory_only" {
+			t.Fatalf("%q bypassed held setting: %v", text, result.toolResult)
+		}
+	}
+}

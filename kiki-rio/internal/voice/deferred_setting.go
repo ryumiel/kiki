@@ -109,7 +109,7 @@ func deferredWaitSpoken(pilot *pilotTurn, g *generation) bool {
 	if strings.HasSuffix(text, "?") {
 		return false
 	}
-	for _, phrase := range []string{"wait", "hold", "until i", "when i say", "기다", "말하면", "말할 때", "그때"} {
+	for _, phrase := range []string{"wait", "hold", "until i", "when i say", "기다", "말하면", "말할 때", "이라고 하면", "라고 하면", "그때"} {
 		if strings.Contains(text, phrase) {
 			return true
 		}

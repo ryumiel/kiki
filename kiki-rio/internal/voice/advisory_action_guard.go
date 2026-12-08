@@ -38,7 +38,7 @@ func (s *voiceService) pilotRequestedDeferred(g *generation) bool {
 		return false
 	}
 	text := strings.ToLower(pilot.text)
-	for _, phrase := range []string{"wait until", "hold until", "not yet", "when i say", "don't change", "do not change", "아직", "기다려", "말하면", "하지 마", "하지마"} {
+	for _, phrase := range []string{"wait until", "hold until", "not yet", "when i say", "don't change", "do not change", "아직", "기다려", "말하면", "이라고 하면", "라고 하면", "하지 마", "하지마"} {
 		if strings.Contains(text, phrase) {
 			return true
 		}
