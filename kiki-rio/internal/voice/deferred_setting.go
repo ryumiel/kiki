@@ -56,6 +56,12 @@ func currentDeferredBinding(g *generation) (coreBinding, bool) {
 	return baseline.Binding, true
 }
 
+func (p *deferredSetting) belongsTo(g *generation) bool {
+	binding, ok := currentDeferredBinding(g)
+	return ok && p.binding.matches(binding) && p.origin == g.origin && p.epoch == g.epoch &&
+		p.core == g.activityCore && (!g.activityBound || p.activityRevision == g.activityRevision)
+}
+
 func canDeferJester(g *generation) bool {
 	if g.activityBound {
 		if !g.origin.activityAccess() || !g.origin.capabilityEnrollment.active() || g.dcs.catalog == nil {
@@ -161,10 +167,7 @@ func (s *voiceService) handleDeferredSetting(g *generation, call *dcsToolCall, a
 	if pending.createdTurn == g.token || !deferredNowSpoken(s.pilot, g) {
 		return object{"result": "awaiting_explicit_now"}, false
 	}
-	binding, ok := currentDeferredBinding(g)
-	if !ok || !pending.binding.matches(binding) || pending.origin != g.origin || pending.epoch != g.epoch ||
-		(g.activityBound && (pending.core != g.activityCore || pending.activityRevision != g.activityRevision)) ||
-		!canDeferJester(g) {
+	if !pending.belongsTo(g) || !canDeferJester(g) {
 		op.pendingSetting = nil
 		return object{"result": "context_changed"}, false
 	}

@@ -10,10 +10,26 @@ import (
 )
 
 func TestSharedVoiceContinueReadsCoreAndResumesWithOnePilotTurn(t *testing.T) {
+	for _, stage := range []string{"normal", "generating", "playing"} {
+		t.Run(stage, func(t *testing.T) { sharedChecklistResume(t, stage) })
+	}
+}
+
+func sharedChecklistResume(t *testing.T, stage string) {
+	created := make(chan struct{}, 1)
+	lateTerminal := make(chan struct{}, 1)
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &capabilityFixtureListener{Listener: ln}
 	}, nil, func(c *serviceConfig) {
 		c.mode = "general"
+		c.afterProviderFact = func(fact providerFact) {
+			if fact.kind == factCreated && fact.response == "resume-retired" {
+				created <- struct{}{}
+			}
+			if fact.kind == factTerminal && fact.response == "resume-retired" {
+				lateTerminal <- struct{}{}
+			}
+		}
 		c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
 			return coreRelayGrant{coreRef: fixtureCoreRef, name: "simulator"}, e.device == ([16]byte{1})
 		}
@@ -110,5 +126,53 @@ func TestSharedVoiceContinueReadsCoreAndResumesWithOnePilotTurn(t *testing.T) {
 		t.Fatalf("resume output: %v", result)
 	}
 	answer = f.wsCommand("response.create")["response"].(object)
+	if stage != "normal" {
+		f.provider(object{"type": "response.created", "response": object{"id": "resume-retired", "metadata": answer["metadata"]}})
+		f.provider(assistantItem("resume-retired", "assistant-resume-retired"))
+		waitSignal(t, f.ctx, created)
+		var output object
+		if stage == "playing" {
+			f.provider(responsePCM("resume-retired", testPCM(48, 3)))
+			f.provider(responsePartDone("resume-retired"))
+			f.provider(assistantTerminalText("resume-retired", "Test item."))
+			output = hostedRead(p, "output_audio", nil)
+			hostedRead(p, "output_done", nil)
+			p.send(object{"type": "playback", "operation_id": op, "output_id": output["output_id"], "state": "playing", "played_samples": 24})
+			hostedRead(p, "status", func(m object) bool { return m["reason"] == "playback_progress" })
+		}
+		p.send(object{"type": coreRelayPublish, "context": object{}, "request_id": 22,
+			"previous_publication_id": publication["publication_id"], "core_instance_id": "local-runtime",
+			"capabilities": []object{}, "mission_state": object{"status": "unavailable"}})
+		if stage == "generating" {
+			if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != "resume-retired" {
+				t.Fatal(cancel)
+			}
+			f.provider(responsePCM("resume-retired", testPCM(48, 3)))
+			f.provider(assistantTerminalText("resume-retired", "Retired checklist item."))
+			waitSignal(t, f.ctx, lateTerminal)
+		}
+		sawAbort := false
+		for {
+			line, err := readLine(p.r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var event object
+			if err := json.Unmarshal(line, &event); err != nil {
+				t.Fatal(err)
+			}
+			switch event["type"] {
+			case "output_abort":
+				sawAbort = output != nil && event["output_id"] == output["output_id"] && event["reason"] == "context_changed"
+			case "output_audio", "output_done":
+				t.Fatalf("retired checklist audio reached client: %v", event)
+			case "core_relay_publish_reply":
+				if event["result"] != "ok" || sawAbort != (output != nil) {
+					t.Fatalf("publication did not retire resume: %v, abort=%v", event, sawAbort)
+				}
+				return
+			}
+		}
+	}
 	finishPilotSpeech(f, p, op, answer, "resumed", "Test item.", true)
 }

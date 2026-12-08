@@ -137,13 +137,17 @@ func testLatePilotAction(t *testing.T, speech string, shouldSend bool) {
 	}
 }
 func TestRawMutationCannotBypassDeferredSetting(t *testing.T) {
-	for _, text := range []string{"Wait until I say now, tune preset five.", "Now"} {
+	for _, text := range []string{"Wait until I say now, tune preset five.", "Hold preset five until I say now", "Now"} {
 		peer := &voiceAttachment{attachment: &attachment{}}
 		epoch := &deliveryEpoch{}
 		g := &generation{origin: peer, epoch: epoch, token: 2, dcs: &dcsTurn{}, dcsInputItem: "pilot"}
 		op := &voiceOperation{writes: make(chan providerAction, 1)}
 		if text == "Now" {
-			op.pendingSetting = &deferredSetting{}
+			mission := "mission"
+			baseline := coreContext{Binding: coreBinding{Instance: "core", Mission: &mission, Revision: 1}}
+			baseline.Lifecycle.Status = "active"
+			g.dcs.baseline.Store(&baseline)
+			op.pendingSetting = &deferredSetting{binding: baseline.Binding, origin: peer, epoch: epoch}
 		}
 		s := &voiceService{operation: op, generation: g, pilot: &pilotTurn{origin: peer, epoch: epoch, item: "pilot", published: true, text: text}}
 		call := &dcsToolCall{Name: "execute_jester", Arguments: `{"intent":"JESTER.TUNE_ARC182_PRESET","channel":5}`}
@@ -152,5 +156,28 @@ func TestRawMutationCannotBypassDeferredSetting(t *testing.T) {
 		if result.toolResult["reason"] != "advisory_only" {
 			t.Fatalf("%q bypassed held setting: %v", text, result.toolResult)
 		}
+	}
+}
+
+func TestStaleHoldAllowsNewPlayersExplicitSetting(t *testing.T) {
+	mission := "mission"
+	old := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
+	current := old
+	current.Revision++
+	baseline := coreContext{Binding: current}
+	baseline.Lifecycle.Status = "active"
+	peer := &voiceAttachment{}
+	epoch := &deliveryEpoch{}
+	g := &generation{origin: peer, epoch: epoch, dcs: &dcsTurn{}, dcsInputItem: "pilot"}
+	g.dcs.baseline.Store(&baseline)
+	pending := &deferredSetting{origin: peer, epoch: epoch, binding: old}
+	s := &voiceService{operation: &voiceOperation{pendingSetting: pending}, pilot: &pilotTurn{origin: peer, epoch: epoch, item: "pilot", published: true, text: "Tune preset five."}}
+	call := &dcsToolCall{Name: "execute_jester", Arguments: `{"intent":"JESTER.TUNE_ARC182_PRESET","channel":5}`}
+	if s.blocksPendingSettingBypass(g, call) || s.operation.pendingSetting != nil {
+		t.Fatal("new player's explicit setting was blocked by an old hold")
+	}
+	s.pilot.text = "Now"
+	if !s.blocksPendingSettingBypass(g, call) {
+		t.Fatal("bare release cue authorized new arguments")
 	}
 }

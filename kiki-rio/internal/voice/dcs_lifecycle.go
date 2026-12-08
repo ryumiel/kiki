@@ -341,12 +341,6 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 	}
 	if s.generation == g && !g.retired && s.current == g.origin && g.origin.epoch == g.epoch && g.origin.ready {
 		s.recordChecklistStatus(op, event.call, event.result)
-		if g.checklistStatusCall != nil && event.call == g.checklistStatusCall && g.checklistResumeCall != nil {
-			localCall := g.checklistResumeCall
-			g.checklistStatusCall, g.checklistResumeCall = nil, nil
-			s.replyRioConversationTool(g, localCall, s.handleChecklistNarration(op, localCall.Name, object{}))
-			return
-		}
 		if entry := event.call.publicationTool; entry != nil && event.call.readOnly() && event.result["data"] != nil {
 			if entry.device != nil {
 				g.coreRelaySpeech = coreRelayReadSpeech{device: entry.device}
@@ -356,6 +350,12 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 			if provider, ok := op.provider.(*realtimeProvider); ok {
 				provider.relayReadHistoryPending.Store(true)
 			}
+		}
+		if g.checklistStatusCall != nil && event.call == g.checklistStatusCall && g.checklistResumeCall != nil {
+			localCall := g.checklistResumeCall
+			g.checklistStatusCall, g.checklistResumeCall = nil, nil
+			s.replyRioConversationTool(g, localCall, s.handleChecklistNarration(op, localCall.Name, object{}))
+			return
 		}
 		op.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},

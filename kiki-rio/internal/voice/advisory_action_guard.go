@@ -34,7 +34,7 @@ func (s *voiceService) pilotRequestedAdvisoryOnly(g *generation) bool {
 
 func (s *voiceService) pilotRequestedDeferred(g *generation) bool {
 	pilot := s.pilot
-	if g == nil || pilot == nil || !pilot.published || pilot.origin != g.origin || pilot.epoch != g.epoch || pilot.item != g.dcsInputItem {
+	if g == nil || !deferredPilotCurrent(pilot, g) {
 		return false
 	}
 	text := strings.ToLower(pilot.text)
@@ -47,7 +47,15 @@ func (s *voiceService) pilotRequestedDeferred(g *generation) bool {
 }
 
 func (s *voiceService) blocksPendingSettingBypass(g *generation, call *dcsToolCall) bool {
-	if s.operation == nil || s.operation.pendingSetting == nil || call == nil || call.timerName() != "execute_jester" {
+	if s.operation == nil || call == nil || call.timerName() != "execute_jester" {
+		return false
+	}
+	pending := s.operation.pendingSetting
+	if pending != nil && !pending.belongsTo(g) {
+		s.operation.pendingSetting = nil
+	}
+	// A release cue authorizes only the arguments saved by the original request.
+	if s.operation.pendingSetting == nil && !deferredNowSpoken(s.pilot, g) && !deferredWaitSpoken(s.pilot, g) {
 		return false
 	}
 	var args struct {
