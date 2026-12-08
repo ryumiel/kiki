@@ -1056,7 +1056,9 @@ mod tests {
             relay.receive(conversation, &fresh).unwrap().unwrap()["result"],
             "executed"
         );
-        assert!(relay.refresh(conversation, || Some(4)).unwrap().is_none());
+        let observation = relay.refresh(conversation, || Some(4)).unwrap().unwrap();
+        assert_eq!(observation["type"], "core_relay_alert_observation");
+        assert_eq!(observation["publication_id"], "p3");
 
         let (other_commands, _other_rx) = mpsc::channel(4);
         let (other_overlay, _other_feedback) = broadcast::channel(4);
