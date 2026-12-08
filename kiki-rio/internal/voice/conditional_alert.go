@@ -20,7 +20,6 @@ type conditionalObservation struct {
 	omittedCount         int
 	unavailable          bool
 	fuelLB               *float64
-	warnings             []string
 	warningStates        map[string]bool
 }
 
@@ -29,7 +28,6 @@ type conditionalAlert struct {
 	threshold             float64
 	binding               coreBinding
 	knownWarnings         map[string]bool
-	warningsComplete      bool
 }
 
 var conditionalAlertTools = []object{
@@ -208,35 +206,19 @@ func (s *voiceService) evaluateConditionalAlert(op *voiceOperation, alert *condi
 			message = fmt.Sprintf("Fuel is %.0f pounds, at or below your requested threshold.", *event.fuelLB)
 		}
 	case "warning":
-		if event.warningStates == nil && event.warnings == nil {
+		if event.warningStates == nil {
 			return
 		}
 		if alert.knownWarnings == nil {
 			alert.knownWarnings = make(map[string]bool)
 		}
-		states := event.warningStates
-		if states == nil {
-			states = make(map[string]bool, len(alert.knownWarnings)+len(event.warnings))
-			for id := range alert.knownWarnings {
-				states[id] = false
-			}
-			for _, id := range event.warnings {
-				states[id] = true
-			}
-		}
 		var added []string
-		for warning, active := range states {
+		for warning, active := range event.warningStates {
 			previous, known := alert.knownWarnings[warning]
-			if !known && event.warningStates == nil && alert.warningsComplete {
-				known = true
-			}
 			if known && !previous && active {
 				added = append(added, warning)
 			}
 			alert.knownWarnings[warning] = active
-		}
-		if event.warningStates == nil {
-			alert.warningsComplete = true
 		}
 		if len(added) != 0 {
 			slices.Sort(added)

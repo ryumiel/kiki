@@ -74,24 +74,24 @@ func TestConditionalWarningBaselineAndRecurrence(t *testing.T) {
 	op := &voiceOperation{ctx: ctx}
 	s := &voiceService{operation: op}
 	b := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
-	o := conditionalObservation{operation: op, binding: b, warnings: []string{"gear"}}
+	o := conditionalObservation{operation: op, binding: b, warningStates: map[string]bool{"gear": true, "fuel": false}}
 	s.onConditionalObservation(o)
 	result := s.handleConditionalAlert(op, "set_condition_alert", object{"kind": "warning"})
 	if result["result"] != "ok" {
 		t.Fatal(result)
 	}
 	s.onConditionalObservation(o)
-	o.warnings = nil
+	o.warningStates = nil
 	s.onConditionalObservation(o)
-	o.warnings = []string{"gear", "fuel"}
+	o.warningStates = map[string]bool{"gear": true, "fuel": true}
 	s.onConditionalObservation(o)
 	if len(op.pendingTimerSpeech) != 1 {
 		t.Fatal("new warning not reported exactly once")
 	}
 	s.onConditionalObservation(o)
-	o.warnings = []string{"fuel"}
+	o.warningStates = map[string]bool{"gear": false, "fuel": true}
 	s.onConditionalObservation(o)
-	o.warnings = []string{"fuel", "gear"}
+	o.warningStates = map[string]bool{"gear": true, "fuel": true}
 	s.onConditionalObservation(o)
 	if len(op.pendingTimerSpeech) != 2 {
 		t.Fatal("warning recurrence not reported")
@@ -143,7 +143,7 @@ func checkConditionalAlertVoicePath(t *testing.T, provider string) {
 	projection := func(eta float64) object {
 		return object{"current_destination_id": "waypoint-1", "omitted_count": 0,
 			"destinations": []object{{"id": "waypoint-1", "label": "WAY PT 1", "eta_minutes": eta}},
-			"fuel_lb":      nil, "warnings": nil}
+			"fuel_lb":      nil, "warning_states": nil}
 	}
 	snapshot := func(eta float64) object {
 		return object{"observation_id": "obs", "binding": object{"core_instance_id": "core", "mission_id": "mission", "generation": 1, "player_revision": 1},
