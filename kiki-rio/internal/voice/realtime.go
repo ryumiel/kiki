@@ -1469,7 +1469,7 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 	return ids, nil
 }
 
-// A completed tool can stand alone or accompany one assistant audio item for a read.
+// A completed tool can stand alone or accompany one assistant audio item.
 func dcsResponseCall(raw []byte, fact *providerFact) (*dcsToolCall, error) {
 	return publishedResponseCall(raw, fact, nil, nil)
 }
@@ -1505,9 +1505,6 @@ func publishedResponseCall(raw []byte, fact *providerFact, catalog *publicationT
 		case 1:
 			return &item.dcsToolCall, nil
 		case 2:
-			if !item.readOnly() {
-				return nil, errRealtime
-			}
 			var media realtimeEnvelope
 			if json.Unmarshal(raw, &media) != nil {
 				return nil, errRealtime

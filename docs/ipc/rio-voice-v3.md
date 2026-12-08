@@ -77,6 +77,31 @@ in that profile. Running the same mission again gives new notes their own
 sortie identity. Deleting the database while Rio is stopped removes the
 profile's retained records.
 
+### Deferred settings and interrupted checklist narration
+
+A pilot can postpone a decision before choosing a setting. Rio interprets
+the hold, later corrections, cancellation and release in the conversation.
+It selects execution arguments when the pilot asks it to act. If several
+requests could be meant, it asks which one. A separate request to start a
+timer can take effect while a setting is still under discussion.
+
+The current Core catalog and mission/player binding govern execution. If the
+pilot interrupts after dispatch, Rio uses the actual outcome and available
+cockpit readback. For example, it can report an already tuned frequency.
+Queued and uncertain outcomes are reported as such. Rio never retries a
+command to establish its result.
+
+Pressing PTT interrupts narration through the normal audio path. Asking Rio to
+wait leaves Core checklist progress alone. When a later request clearly refers
+to the checklist, Rio calls `query_checklist_status` and reads the current
+incomplete item, including any change since the interruption. A completed
+checklist gets a completion report. Rio asks what to continue when the
+conversation leaves the intended activity unclear.
+
+A comparison request can use observed settings, and a handoff draft can use
+the confirmed time and frequency. Both produce a reply to the pilot. Sending
+the handoff requires a separate request to transmit.
+
 ## Protected entry
 
 Protected General runs enrollment and reconnect on separate TLS 1.3

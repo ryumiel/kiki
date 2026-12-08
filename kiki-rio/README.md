@@ -287,9 +287,10 @@ tools in the current Core catalog. See the [manual client handshake](../docs/ipc
 See the [Core tool contract](../docs/ipc/core-rio.md#shared-dcs-tool-contract)
 and the [v3 protocol lifecycle](../docs/ipc/rio-voice-v3.md).
 
-OpenAI may return a read-only call alongside a completed assistant audio item.
-Rio completes any streamed audio before dispatching the read and puts the
-continuation in a new playback output within the same operation.
+OpenAI may return one Core tool call alongside a completed assistant audio item.
+Rio waits for streamed audio to finish playback before dispatching the call
+through its usual validation path. Retiring the turn during playback discards
+the pending call. The tool result continues in the same voice operation.
 
 ### Verify with the native Core fixture
 

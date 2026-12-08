@@ -53,6 +53,8 @@ pub(crate) fn relay_capabilities(mission: Option<&MissionRef>) -> Value {
             capabilities.push(json!({"id":"query_f14_navigation_status","readOnly":true,"tool":{"type":"function","name":"query_f14_navigation_status",
                 "description":"Read F-14 INS and navigation entry status, steering, speed, wind and estimated arrival.",
                 "parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
+            capabilities.push(json!({"id":"query_checklist_status","readOnly":true,"tool":{"type":"function","name":"query_checklist_status",
+                "description":"Read the current checklist session and incomplete item.","parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}}));
             capabilities.extend(actions::catalog());
         }
     }
@@ -166,6 +168,7 @@ pub(crate) fn flight_status(world: &kiki_api::world_model::WorldModel) -> Value 
 }
 
 pub(crate) fn run_read(
+    runtime: &crate::runtime::CoreRuntime,
     world: &kiki_api::world_model::WorldModel,
     request: &Value,
 ) -> std::io::Result<Value> {
@@ -196,6 +199,9 @@ pub(crate) fn run_read(
         return Ok(Value::Null);
     }
     match request["capability_id"].as_str() {
+        Some("query_checklist_status") => {
+            Ok(runtime.checklist_readout(&world.context.lifecycle.binding()))
+        }
         Some("query_flight_state") => Ok(flight_status(world)),
         Some("query_f14_display_status") => Ok(serde_json::to_value(world.f14_display_status())?),
         Some("list_f14_navigation_points") => {
@@ -277,7 +283,11 @@ pub(crate) fn run_mutation(
         return Ok(Value::Null);
     };
     let response = runtime.process_tool_request(&world.validation_context(), tool);
-    Ok(serde_json::to_value(response)?)
+    let mut result = serde_json::to_value(response)?;
+    if request["capability_id"] == "execute_checklist" && result["executed"] == true {
+        result["checklist"] = runtime.checklist_readout(&world.context.lifecycle.binding());
+    }
+    Ok(result)
 }
 
 pub(crate) fn local_catalog(
@@ -315,6 +325,7 @@ pub(crate) fn local_read(
         return None;
     }
     let result = run_read(
+        runtime,
         world,
         &json!({"capability_id":name, "read_only":true, "arguments":arguments}),
     )
@@ -431,7 +442,7 @@ mod tests {
             crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
         runtime.context_fence = Some(world.context.dispatch_fence.clone());
         let catalog = local_catalog(&runtime, &world);
-        assert_eq!(catalog["tools"].as_array().unwrap().len(), 14);
+        assert_eq!(catalog["tools"].as_array().unwrap().len(), 15);
         let binding = &catalog["binding"];
         for name in [
             "query_f14_display_status",
@@ -746,6 +757,18 @@ mod tests {
         let (status, result) = request(addr,"POST","/v1/tools/call",json!({"name":"execute_checklist","arguments":{"intent":"CHK.LANDING","action":"start"},"binding":binding})).await;
         assert_eq!(status, 200, "{result}");
         assert_eq!(result["executed"], true);
+        assert_eq!(result["checklist"]["current_step"], "Fuel state — CHECK");
+        assert_eq!(result["checklist"]["step_index"], 0);
+        assert!(result["checklist"]["session_id"].is_string());
+        let (read_status, readout) = request(
+            addr,
+            "POST",
+            "/v1/tools/call",
+            json!({"name":"query_checklist_status","arguments":{},"binding":binding}),
+        )
+        .await;
+        assert_eq!(read_status, 200);
+        assert_eq!(readout, result["checklist"]);
         assert!(feedback.try_recv().is_ok());
         let (status, _) = request(addr,"POST","/v1/tools/call",json!({"name":"execute_checklist","arguments":{"intent":"CHK.LANDING","action":"bad"},"binding":binding})).await;
         assert_eq!(status, 409);
@@ -763,6 +786,18 @@ mod tests {
         assert_eq!(status, 409);
         assert!(feedback.try_recv().is_err());
         let (_, catalog) = request(addr, "GET", "/v1/tools", json!(null)).await;
+        let (status, readout) = request(
+            addr,
+            "POST",
+            "/v1/tools/call",
+            json!({"name":"query_checklist_status","arguments":{},"binding":catalog["binding"]}),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(readout["status"], "inactive");
+        for key in ["session_id", "checklist_id", "current_step", "step_index"] {
+            assert!(readout[key].is_null());
+        }
         world
             .write()
             .await

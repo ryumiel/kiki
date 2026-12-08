@@ -168,6 +168,10 @@ impl ChecklistEngine {
             .map(String::as_str)
     }
 
+    pub fn state(&self) -> Option<&super::ChecklistState> {
+        self.runtime.active.as_ref()
+    }
+
     pub fn active_checklist_id(&self) -> Option<&str> {
         self.runtime
             .active
@@ -419,6 +423,7 @@ mod tests {
     fn wrong_target_and_terminal_operations_are_inert_but_terminal_restart_is_allowed() {
         let mut engine = ChecklistEngine::new();
         engine.start("CHK.LANDING");
+        let first_session = engine.state().unwrap().session_id;
         let wrong_target = engine.abort("CHK.STARTUP");
         assert!(!wrong_target.executed);
         assert_eq!(
@@ -433,6 +438,7 @@ mod tests {
         assert_eq!(terminal_advance.reason, ChecklistOperationReason::Terminal);
 
         assert!(engine.start("CHK.LANDING").executed);
+        assert_ne!(engine.state().unwrap().session_id, first_session);
         assert_eq!(engine.current_step(), Some("Fuel state — CHECK"));
     }
 }

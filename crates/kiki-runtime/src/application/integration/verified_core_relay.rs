@@ -148,7 +148,7 @@ impl VerifiedCoreRelay {
                 {
                     return Ok(Value::Null);
                 }
-                return crate::core_tools::run_read(&world, &request);
+                return crate::core_tools::run_read(&runtime, &world, &request);
             }
             let (Ok(world), Ok(mut runtime)) = (world.try_read(), runtime.try_write()) else {
                 return Ok(Value::Null);
@@ -513,6 +513,7 @@ fn retryable_read(message: &Value) -> bool {
                     | "query_flight_state"
                     | "query_f14_display_status"
                     | "list_f14_navigation_points"
+                    | "query_checklist_status"
                     | "query_f14_navigation_status"
                     | "query_mission"
                     | "query_cockpit"
@@ -694,6 +695,7 @@ mod tests {
         };
 
         let capabilities = [
+            "query_checklist_status",
             "query_f14_display_status",
             "list_f14_navigation_points",
             "query_f14_navigation_status",

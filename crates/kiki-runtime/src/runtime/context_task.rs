@@ -934,7 +934,10 @@ mod tests {
         let first = relay.refresh("replay", || Some(1)).unwrap().unwrap();
         assert_eq!(first["context"], json!({"aircraft":"F-14B"}));
         let capabilities = first["capabilities"].as_array().unwrap();
-        assert_eq!(capabilities.len(), 14);
+        assert_eq!(capabilities.len(), 15);
+        assert!(capabilities
+            .iter()
+            .any(|tool| tool["id"] == "query_checklist_status" && tool["readOnly"] == true));
         assert!(capabilities
             .iter()
             .any(|tool| tool["id"] == "list_f14_navigation_points" && tool["readOnly"] == true));

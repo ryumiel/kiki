@@ -942,22 +942,27 @@ func assertDCSRejectsPriorActionResultAsInput(f *realtimeFixture, p peer, op any
 	f.noCreate()
 }
 
-func TestDCSMixedReadOnlyResponse(t *testing.T) {
+func TestDCSMixedToolResponse(t *testing.T) {
 	for _, tc := range []struct {
 		name                                          string
 		audioFirst, stream, lateClose, endBeforeDrain bool
+		action                                        string
 	}{
 		{name: "audio_first", audioFirst: true, stream: true},
 		{name: "call_first_late_audio_close", stream: true, lateClose: true},
 		{name: "call_first_without_delta"},
 		{name: "retired_before_drain", stream: true, endBeforeDrain: true},
+		{name: "radio_call", stream: true, audioFirst: true, action: "execute_comm"},
+		{name: "radio_preset", stream: true, action: "execute_jester"},
+		{name: "mission_timer", stream: true, audioFirst: true, action: "start_mission_timer"},
+		{name: "retire_pending_timer", stream: true, endBeforeDrain: true, action: "start_mission_timer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			core := newLifecycleFixture(t)
 			f, p, op := lifecycleVoice(t, core.route, nil)
 			create := dcsTestTurn(f, p, op, 4, 1, nil)
 			token := create["metadata"].(object)["turn"].(string)
-			const id = "mixed-read"
+			const id = "mixed-call"
 			const response = "first-" + id
 			baseline := core.toolCalls.Load()
 			f.provider(responseCreated(response, token))
@@ -976,9 +981,17 @@ func TestDCSMixedReadOnlyResponse(t *testing.T) {
 				}
 			}
 			mixed := dcsToolTerminal(id, "query_flight_state", "{}")
+			switch tc.action {
+			case "execute_comm":
+				mixed = dcsToolTerminal(id, tc.action, `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`)
+			case "execute_jester":
+				mixed = dcsToolTerminal(id, tc.action, `{"intent":"JESTER.TUNE_ARC182_PRESET","channel":6}`)
+			case "start_mission_timer":
+				mixed = dcsToolTerminal(id, "start_mission_timer", `{"duration_seconds":300}`)
+			}
 			terminal := mixed["response"].(object)
 			audio := responseTerminal(response)["response"].(object)["output"].([]object)[0]
-			audio["content"].([]object)[0]["transcript"] = "Checking flight state."
+			audio["content"].([]object)[0]["transcript"] = "One moment."
 			call := terminal["output"].([]object)[0]
 			terminal["output"] = []object{call, audio}
 			if tc.audioFirst {
@@ -997,7 +1010,7 @@ func TestDCSMixedReadOnlyResponse(t *testing.T) {
 					f.provider(responsePartDone(response))
 				}
 				if transcript := p.read("transcript"); transcript["operation_id"] != op ||
-					transcript["text"] != "Checking flight state." {
+					transcript["text"] != "One moment." {
 					t.Fatalf("unexpected initial transcript: %v", transcript)
 				}
 				if done := p.read("output_done"); done["output_id"] != output["output_id"] ||
@@ -1010,21 +1023,42 @@ func TestDCSMixedReadOnlyResponse(t *testing.T) {
 					p.status(nil, false, false)
 					f.noCreate()
 					if core.toolCalls.Load() != baseline {
-						t.Fatal("retired mixed output dispatched a Core read")
+						t.Fatal("retired mixed output dispatched a Core call")
 					}
 					return
 				}
 				p.send(object{"type": "playback", "state": "complete", "operation_id": op, "output_id": output["output_id"], "played_samples": 6})
 				p.status(op, false, false)
 			}
-			result := settleDCSTool(f, p, op, id, "Flight state received.")
+			var receipt object
+			if tc.action == "execute_jester" || tc.action == "execute_comm" {
+				receipt = p.read("outcome")["record"].(object)
+			}
+			result := settleDCSTool(f, p, op, id, "Core result received.")
 			readings, _ := result["readings"].(object)
 			radios, _ := readings["radios"].([]any)
-			if result["status"] != "current" || len(radios) != 1 || radios[0].(object)["frequency_mhz"] != float64(265) {
-				t.Fatalf("unexpected Core observation: %v", result)
+			switch tc.action {
+			case "execute_comm":
+				if result["executed"] != true || receipt["trace_id"] != result["trace_id"] {
+					t.Fatalf("lost radio execution: %v, %v", result, receipt)
+				}
+			case "execute_jester":
+				// Device-free simulation supports COMMS execution only.
+				if result["executed"] != false || result["blocked_reason"] != "NOT_IMPLEMENTED" || receipt["trace_id"] != result["trace_id"] {
+					t.Fatalf("lost simulator rejection: %v, %v", result, receipt)
+				}
+			case "start_mission_timer":
+				// The native fixture has no mission clock. Core must still reject the request.
+				if result["outcome"] != "blocked" || result["executed"] != false {
+					t.Fatalf("expected Core to require a mission clock: %v", result)
+				}
+			default:
+				if result["status"] != "current" || len(radios) != 1 || radios[0].(object)["frequency_mhz"] != float64(265) {
+					t.Fatalf("unexpected Core observation: %v", result)
+				}
 			}
 			if got := core.toolCalls.Load() - baseline; got != 1 {
-				t.Fatalf("Core tool calls = %d, want one observation without a second query", got)
+				t.Fatalf("Core tool calls = %d, want exactly one dispatch", got)
 			}
 		})
 	}
@@ -1102,10 +1136,6 @@ func TestDCSMixedResponseRejectsInvalidCalls(t *testing.T) {
 		}},
 		{name: "unsupported_tool", change: func(call, audio object) []object {
 			call["name"] = "unknown"
-			return []object{call, audio}
-		}},
-		{name: "action", change: func(call, audio object) []object {
-			call["name"], call["arguments"] = "execute_checklist", `{"intent":"CHK.STARTUP","action":"start"}`
 			return []object{call, audio}
 		}},
 		{name: "duplicate_item", change: func(call, audio object) []object {

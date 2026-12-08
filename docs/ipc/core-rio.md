@@ -451,6 +451,14 @@ Matching version strings do not make these fields interchangeable.
 
 Checklist requests use a named `CHK.*` intent (legacy `CHECKLIST.*` is normalized by Core) and the conditional checklist action contract. Rio advertises explicit pilot `start`, `advance`, and `abort` actions only. Core validates the request, active checklist, and current receipt-aware evidence before it mutates progression; a failed response is not a completion acknowledgement. Checklist actions do not send a DCS command. Core emits the existing local checklist overlay payload and corrective subtitle when known evidence disagrees with the current step.
 
+A successful `execute_checklist` result includes a `checklist` object.
+The read-only `query_checklist_status` returns the same shape for the bound
+player. Each start allocates a fresh `session_id`. While active, the result
+identifies the incomplete item by zero-based `step_index` and its text in
+`current_step`. Terminal checklists retain their session and checklist IDs
+and have no incomplete item. Rio can read this state again before resuming
+a paused narration.
+
 **Bypass & Contexts:**
 - `context_id: "rio-conversation"`: Current `rio` coordinator path for live Rio-driven intents; undergoes full gating (radio selection, frequency, recipient availability).
 - `context_id: "voice"`: Legacy or test-server path still used by simpler `rio` transport examples and tests.

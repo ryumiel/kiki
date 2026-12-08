@@ -420,11 +420,15 @@ func pilotSupervisedSteering(t *testing.T, scenario string) {
 func TestPilotNarrationInterruptionPreservesChecklist(t *testing.T) {
 	snapshot := object{"observation_id": "sample", "binding": object{"core_instance_id": "fixture", "mission_id": "mission", "generation": 1, "player_revision": 1}, "lifecycle": object{"status": "active"}, "sources": []object{}}
 	binding := object{"instance": "fixture", "mission": object{"mission": "mission", "generation": 1, "player_revision": 1}}
-	var mutations atomic.Int32
+	var queries, mutations atomic.Int32
+	var advanced atomic.Bool
 	var aborted atomic.Bool
 	item := func() (string, string) {
 		if aborted.Load() {
 			return "", ""
+		}
+		if advanced.Load() {
+			return "CHK.LANDING", "Check flaps"
 		}
 		return "CHK.LANDING", "Gear — DOWN"
 	}
@@ -438,6 +442,7 @@ func TestPilotNarrationInterruptionPreservesChecklist(t *testing.T) {
 			testContextStream(w, r, snapshot)
 		case "/v1/tools":
 			_ = json.NewEncoder(w).Encode(object{"binding": binding, "tools": []object{
+				{"id": "query_checklist_status", "readOnly": true, "tool": dcsTool("query_checklist_status", "Read current checklist", object{})},
 				{"id": "execute_checklist", "readOnly": false, "tool": dcsTool("execute_checklist", "Explicit checklist action", object{"intent": object{"type": "string"}, "action": object{"type": "string"}}, "intent", "action")},
 			}})
 		case "/v1/tools/call":
@@ -448,6 +453,12 @@ func TestPilotNarrationInterruptionPreservesChecklist(t *testing.T) {
 			}
 			if json.NewDecoder(r.Body).Decode(&request) != nil {
 				http.Error(w, "bad", 400)
+				return
+			}
+			if request.Name == "query_checklist_status" {
+				queries.Add(1)
+				id, current := item()
+				json.NewEncoder(w).Encode(object{"status": "active", "checklist_id": id, "current_step": current})
 				return
 			}
 			if request.Name != "execute_checklist" || request.Arguments["action"] != "abort" {
@@ -516,26 +527,20 @@ func TestPilotNarrationInterruptionPreservesChecklist(t *testing.T) {
 	if id, current := item(); id != "CHK.LANDING" || current != "Gear — DOWN" || mutations.Load() != 0 {
 		t.Fatalf("pause changed checklist: %q %q %d", id, current, mutations.Load())
 	}
+	advanced.Store(true) // Simulate Core advancing from cockpit evidence during the pause.
 	resume := dcsTestTurn(f, p, op, 8, 3, nil)
 	f.provider(pilotFinal("pilot-3", "Pick up at that item when they are done."))
 	expectPilotFinal(p, op, "Pick up at that item when they are done.")
-	f.provider(responseCreated("resume-response", resume["metadata"].(object)["turn"].(string)))
-	f.provider(assistantItem("resume-response", "assistant-resume-response"))
-	f.provider(responsePCM("resume-response", testPCM(4, 3)))
-	p.status(op, false, true)
-	resumedAudio := p.read("output_audio")
-	f.provider(responsePartDone("resume-response"))
-	f.provider(assistantTerminalText("resume-response", "Gear — DOWN"))
-	if transcript := p.read("transcript"); transcript["text"] != "Gear — DOWN" {
-		t.Fatalf("wrong resumed item: %v", transcript)
+	token := resume["metadata"].(object)["turn"].(string)
+	proposeDCSTool(f, token, "resume", "query_checklist_status", "{}")
+	result := settleDCSTool(f, p, op, "resume", "Check flaps")
+	if result["current_step"] != "Check flaps" || queries.Load() != 1 {
+		t.Fatalf("expected fresh read: %v", result)
 	}
-	p.read("output_done")
-	p.send(object{"type": "playback", "state": "complete", "operation_id": op, "output_id": resumedAudio["output_id"], "played_samples": 4})
-	p.status(op, false, false)
-	if id, current := item(); id != "CHK.LANDING" || current != "Gear — DOWN" || mutations.Load() != 0 {
+	if id, current := item(); id != "CHK.LANDING" || current != "Check flaps" || mutations.Load() != 0 {
 		t.Fatalf("resume changed checklist: %q %q %d", id, current, mutations.Load())
 	}
-	abort := dcsTestTurn(f, p, op, 10, 4, nil)
+	abort := dcsTestTurn(f, p, op, 10, 4, nil, "call-item-resume", "rio_dcs_"+token)
 	f.provider(pilotFinal("pilot-4", "Abort the landing checklist."))
 	expectPilotFinal(p, op, "Abort the landing checklist.")
 	proposeDCSTool(f, abort["metadata"].(object)["turn"].(string), "abort", "execute_checklist", `{"intent":"CHK.LANDING","action":"abort"}`)
