@@ -75,6 +75,7 @@ pub struct WorldModel {
     pub(super) latest_lua_has_finite_ias: bool,
     pub sources: SourceStatusMap,
     source_continuity: HashMap<String, u64>,
+    lua_field_revisions: [u64; 2],
     domain_validity: std::sync::Arc<std::sync::Mutex<HashMap<&'static str, (u64, u64)>>>,
     pub revision: u64,
     pub last_updated: Instant,
@@ -136,6 +137,7 @@ impl Default for WorldModel {
             latest_lua_has_finite_ias: false,
             sources,
             source_continuity: HashMap::new(),
+            lua_field_revisions: [0; 2],
             domain_validity: Default::default(),
             revision: 0,
             last_updated: Instant::now(),
@@ -452,16 +454,31 @@ impl WorldModel {
             self.relay_scope_revision += 1;
             self.relay_aircraft = aircraft.map(str::to_owned);
         }
-        // The flight-status tool reads these fields as one sample.
-        let current = &mut self.snapshot_v2.lua;
-        current.altitude_ft = None;
-        current.ias_kts = None;
-        current.fuel_internal_kg = None;
-        current.fuel_external_kg = None;
         self.apply_lua(lua, true);
     }
 
+    fn lua_field_availability(&self) -> [u8; 2] {
+        let lua = &self.snapshot_v2.lua;
+        let ownship = u8::from(lua.ownship_position.is_some())
+            | (u8::from(lua.magnetic_heading_deg.is_some()) << 1);
+        let flight = u8::from(lua.altitude_ft.is_some_and(f32::is_finite))
+            | (u8::from(lua.ias_kts.is_some_and(f32::is_finite)) << 1)
+            | (u8::from(lua.fuel_internal_kg.is_some_and(f32::is_finite)) << 2)
+            | (u8::from(lua.fuel_external_kg.is_some_and(f32::is_finite)) << 3)
+            | (u8::from(lua.magnetic_heading_deg.is_some_and(f64::is_finite)) << 4);
+        [ownship, flight]
+    }
+
     fn apply_lua(&mut self, lua: &LuaSnapshot, associated: bool) {
+        let previous_fields = self.lua_field_availability();
+        if associated {
+            // The flight-status tool reads these fields as one complete capture.
+            let current = &mut self.snapshot_v2.lua;
+            current.altitude_ft = None;
+            current.ias_kts = None;
+            current.fuel_internal_kg = None;
+            current.fuel_external_kg = None;
+        }
         // Lua may arrive between BIOS timeout ticks; expired flap evidence must
         // be withdrawn before deriving phase from the merged snapshot.
         if self
@@ -487,6 +504,13 @@ impl WorldModel {
         };
         self.snapshot_v2.lua.ownship_position = position;
         self.snapshot_v2.lua.magnetic_heading_deg = heading;
+        for (index, availability) in self.lua_field_availability().into_iter().enumerate() {
+            if previous_fields[index] != availability {
+                self.lua_field_revisions[index] = self.lua_field_revisions[index]
+                    .checked_add(1)
+                    .expect("Lua field revision exhausted");
+            }
+        }
         self.touch_source(SOURCE_DCS_LUA);
         self.bump_revision();
         self.ownship_observation_id = position.map(|_| {
@@ -866,6 +890,14 @@ impl WorldModel {
             .checklist_revision
             .load(std::sync::atomic::Ordering::Acquire);
         tokens.insert("checklist".into(), checklist_revision.to_string());
+        tokens.insert(
+            "ownship_fields".into(),
+            self.lua_field_revisions[0].to_string(),
+        );
+        tokens.insert(
+            "flight_fields".into(),
+            self.lua_field_revisions[1].to_string(),
+        );
         let profile = self
             .context_catalog
             .as_ref()
@@ -1312,6 +1344,63 @@ mod tests {
             magnetic_heading_deg: Some(359.9),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn lua_field_revisions_track_availability_without_movement_churn() {
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        world.producer_context_enabled = true;
+        let mut sample = ownship_sample();
+        sample.altitude_ft = Some(2000.0);
+        sample.ias_kts = Some(300.0);
+        sample.fuel_internal_kg = Some(1000.0);
+        sample.fuel_external_kg = Some(0.0);
+        world.update_from_associated_lua(&sample);
+        let initial = world.context_snapshot().observation_validity;
+
+        let mut moving = sample.clone();
+        moving.ownship_position.as_mut().unwrap().latitude_deg += 0.1;
+        moving.magnetic_heading_deg = Some(90.0);
+        moving.altitude_ft = Some(3000.0);
+        moving.ias_kts = Some(320.0);
+        moving.fuel_internal_kg = Some(950.0);
+        world.update_from_associated_lua(&moving);
+        let moved = world.context_snapshot().observation_validity;
+        assert_eq!(initial["ownship_fields"], moved["ownship_fields"]);
+        assert_eq!(initial["flight_fields"], moved["flight_fields"]);
+
+        // A complete capture can withdraw position and heading while Lua stays
+        // connected. Restoration before the next snapshot still changes tokens.
+        let mut missing = moving.clone();
+        missing.ownship_position = None;
+        missing.magnetic_heading_deg = None;
+        missing.ias_kts = None;
+        world.update_from_associated_lua(&missing);
+        world.update_from_associated_lua(&moving);
+        let restored = world.context_snapshot().observation_validity;
+        assert_eq!(moved["dcs_lua"], restored["dcs_lua"]);
+        assert_ne!(moved["ownship_fields"], restored["ownship_fields"]);
+        assert_ne!(moved["flight_fields"], restored["flight_fields"]);
+
+        missing = moving.clone();
+        missing.ownship_position = None;
+        world.update_from_associated_lua(&missing);
+        let no_position = world.context_snapshot().observation_validity;
+        assert_ne!(restored["ownship_fields"], no_position["ownship_fields"]);
+        assert_eq!(restored["flight_fields"], no_position["flight_fields"]);
+
+        world.update_from_associated_lua(&moving);
+        let position_restored = world.context_snapshot().observation_validity;
+        missing = moving.clone();
+        missing.fuel_external_kg = None;
+        world.update_from_associated_lua(&missing);
+        let no_fuel = world.context_snapshot().observation_validity;
+        assert_ne!(restored["flight_fields"], no_fuel["flight_fields"]);
+        assert_eq!(
+            position_restored["ownship_fields"],
+            no_fuel["ownship_fields"]
+        );
     }
 
     #[test]

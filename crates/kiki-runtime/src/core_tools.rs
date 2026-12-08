@@ -217,6 +217,23 @@ pub(crate) fn run_observed_read(
     world: &kiki_api::world_model::WorldModel,
     request: &Value,
 ) -> std::io::Result<Value> {
+    run_observed_read_impl(runtime, world, request, false)
+}
+
+pub(crate) fn run_observed_read_with_validity(
+    runtime: &crate::runtime::CoreRuntime,
+    world: &kiki_api::world_model::WorldModel,
+    request: &Value,
+) -> std::io::Result<Value> {
+    run_observed_read_impl(runtime, world, request, true)
+}
+
+fn run_observed_read_impl(
+    runtime: &crate::runtime::CoreRuntime,
+    world: &kiki_api::world_model::WorldModel,
+    request: &Value,
+    include_validity: bool,
+) -> std::io::Result<Value> {
     let before = world.context_snapshot();
     let data = run_read(runtime, world, request)?;
     if data.is_null() {
@@ -232,7 +249,7 @@ pub(crate) fn run_observed_read(
         "query_mission" => vec!["vaicom_state", "references"],
         "query_navigation" => Vec::new(),
         "query_f14_display_status" => vec!["dcs_bios", "dcs_lua", "f14_display"],
-        "query_flight_state" => vec!["dcs_bios", "dcs_lua", "vaicom_state"],
+        "query_flight_state" => vec!["dcs_bios", "dcs_lua", "vaicom_state", "flight_fields"],
         "list_f14_navigation_points" => vec!["dcs_bios", "dcs_lua", "vaicom_state", "f14_points"],
         "query_f14_navigation_status" => {
             vec!["dcs_bios", "dcs_lua", "vaicom_state", "f14_navigation"]
@@ -242,7 +259,7 @@ pub(crate) fn run_observed_read(
     if name == "query_navigation" {
         let selection = request["arguments"]["select"].as_str().unwrap_or_default();
         if matches!(selection, "ownship" | "relative_geometry") {
-            scope_names.push("dcs_lua");
+            scope_names.extend(["dcs_lua", "ownship_fields"]);
         }
         if selection != "ownship" {
             scope_names.push("references");
@@ -273,7 +290,12 @@ pub(crate) fn run_observed_read(
         }
         scopes.insert(scope.to_owned(), token.clone());
     }
-    Ok(json!({"data":data, "observation":{"binding":snapshot.binding,"scopes":scopes}}))
+    let mut result =
+        json!({"data":data, "observation":{"binding":snapshot.binding,"scopes":scopes}});
+    if include_validity {
+        result["observation_validity"] = serde_json::to_value(snapshot.observation_validity)?;
+    }
+    Ok(result)
 }
 
 pub(crate) fn run_mutation(
@@ -464,6 +486,82 @@ pub(crate) fn local_call(
 mod tests {
     use super::*;
     use tokio::sync::{broadcast, mpsc};
+
+    #[test]
+    fn ownship_and_flight_proofs_follow_field_availability() {
+        use kiki_core::context_v2::{LuaSnapshot, OwnshipPosition};
+        let (commands, _) = mpsc::channel(4);
+        let (overlay, _) = broadcast::channel(4);
+        let runtime = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        let mut world = kiki_api::world_model::WorldModel::default();
+        world.context.active("mission-one", Some("player-one"));
+        world.producer_context_enabled = true;
+        let sample = LuaSnapshot {
+            ownship_position: Some(OwnshipPosition {
+                latitude_deg: 36.0,
+                longitude_deg: -115.0,
+                altitude_m: None,
+            }),
+            magnetic_heading_deg: Some(90.0),
+            ias_kts: Some(300.0),
+            ..Default::default()
+        };
+        world.update_from_associated_lua(&sample);
+        let read = |world: &kiki_api::world_model::WorldModel, name, arguments| {
+            run_observed_read(
+                &runtime,
+                world,
+                &json!({"capability_id":name,"read_only":true,"arguments":arguments}),
+            )
+            .unwrap()
+        };
+        let ownship = read(
+            &world,
+            "query_navigation",
+            json!({"select":"ownship","reference_ids":[]}),
+        );
+        let geometry = read(
+            &world,
+            "query_navigation",
+            json!({"select":"relative_geometry","reference_ids":[]}),
+        );
+        let flight = read(&world, "query_flight_state", json!({}));
+        assert!(ownship["observation"]["scopes"]["ownship_fields"].is_string());
+        assert_eq!(
+            ownship["observation"]["scopes"]["ownship_fields"],
+            geometry["observation"]["scopes"]["ownship_fields"]
+        );
+        assert!(flight["observation"]["scopes"]["flight_fields"].is_string());
+
+        let mut missing = sample.clone();
+        missing.ownship_position = None;
+        missing.ias_kts = None;
+        world.update_from_associated_lua(&missing);
+        let unavailable = read(
+            &world,
+            "query_navigation",
+            json!({"select":"ownship","reference_ids":[]}),
+        );
+        let flight_missing = read(&world, "query_flight_state", json!({}));
+        assert_ne!(
+            ownship["observation"]["scopes"]["ownship_fields"],
+            unavailable["observation"]["scopes"]["ownship_fields"]
+        );
+        assert_ne!(
+            flight["observation"]["scopes"]["flight_fields"],
+            flight_missing["observation"]["scopes"]["flight_fields"]
+        );
+        world.update_from_associated_lua(&sample);
+        let restored = read(
+            &world,
+            "query_navigation",
+            json!({"select":"ownship","reference_ids":[]}),
+        );
+        assert_ne!(
+            ownship["observation"]["scopes"]["ownship_fields"],
+            restored["observation"]["scopes"]["ownship_fields"]
+        );
+    }
 
     #[test]
     fn f14_display_proof_ignores_unrelated_radio_source_changes() {
