@@ -187,6 +187,14 @@ func (p *voiceAttachment) replyCoreRelayUnavailable(c command) error {
 func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 	relay, m := p.coreRelay, c.data
 	switch c.kind {
+	case coreRelayTimerElapsed:
+		if relay.state.current.id == relayPublicationID(m["publication_id"]) &&
+			relay.state.provider == m["provider_id"] &&
+			s.activities.selection.kind == activityDCS &&
+			s.activities.selection.core == relay.binding && relay.mission != nil {
+			s.onTimerExpired(timerExpired{operation: s.operation, timerID: m["timer_id"].(string), kind: "mission"})
+		}
+		return nil
 	case coreRelayPublish:
 		if c.invalidCapabilityBody {
 			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
@@ -410,6 +418,7 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 		_, originAttached := s.peers[g.origin]
 		publicationRetired := call.publicationTool != nil && (call.publicationTool.device != nil && call.publicationTool.device.peer.publication != call.publicationTool.device || call.publicationTool.device == nil && g.activityCore != nil && g.activityCore.state.current.id != g.activityPublication)
 		if !originAttached || publicationRetired || g.activityRevision != s.activities.selectionRevision {
+			op.finishMissionTimerStart(call)
 			s.settleDCSOutcome(event)
 			if s.operation == op && s.generation == g {
 				s.finishGeneration()

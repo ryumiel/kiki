@@ -246,15 +246,24 @@ func sendTurn(p peer, op any, request, utterance int, pcm []byte) {
 
 func (f *realtimeFixture) wsCommand(kind string) object {
 	f.t.Helper()
-	select {
-	case m, ok := <-f.commands:
-		if !ok || m["type"] != kind {
-			f.t.Fatalf("expected WS %s, got %v", kind, m)
+	for {
+		select {
+		case m, ok := <-f.commands:
+			if ok && kind == "input_audio_buffer.commit" && m["type"] == "session.update" {
+				session, _ := m["session"].(object)
+				tools, _ := session["tools"].([]any)
+				if len(tools) == len(realTimerTools) && len(withoutRealTimerTools(tools)) == 0 {
+					continue
+				}
+			}
+			if !ok || m["type"] != kind {
+				f.t.Fatalf("expected WS %s, got %v", kind, m)
+			}
+			return m
+		case <-f.ctx.Done():
+			f.t.Fatalf("missing WS command %s", kind)
+			return nil
 		}
-		return m
-	case <-f.ctx.Done():
-		f.t.Fatalf("missing WS command %s", kind)
-		return nil
 	}
 }
 

@@ -366,6 +366,11 @@ type pilotTurn struct {
 }
 
 type voiceOperation struct {
+	realTimers             map[string]*time.Timer
+	pendingTimerSpeech     []timerExpired
+	missionTimers          map[string]string
+	earlyMissionTimers     map[string]bool
+	pendingTimerStarts     map[*dcsToolCall]bool
 	hostedTraining         *hostedTraining
 	briefing               *hostedBriefingStart
 	sharedID               string
@@ -1005,6 +1010,8 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				if !cfg.foreground.whileActive(func() { s.setupFinished(e) }) && e.provider != nil {
 					s.launch(e.provider.close)
 				}
+			case timerExpired:
+				s.onTimerExpired(e)
 			case dcsHealthUpdate:
 				if s.operation == e.operation {
 					s.publishDCSHealth()
@@ -1055,6 +1062,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 		}
 		s.advanceInterruption()
 		s.advancePendingRole()
+		s.advanceTimerSpeech()
 		s.publishSharedState()
 	}
 }
@@ -2000,6 +2008,8 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 		s.launch(func() {
 			dcs.watchContext(op.ctx, contextDone, func(snapshot *coreContext) bool {
 				return s.post(op.ctx, dcsContextUpdate{operation: op, current: snapshot})
+			}, func(instance, id string) bool {
+				return s.post(op.ctx, timerExpired{operation: op, timerID: id, kind: "mission", instance: instance})
 			})
 		})
 		probeDone = make(chan struct{})
@@ -2239,6 +2249,10 @@ func (s *voiceService) end() {
 	if op.stopSetup != nil {
 		op.stopSetup()
 	}
+	for _, timer := range op.realTimers {
+		timer.Stop()
+	}
+	op.realTimers = nil
 	op.cancel()
 	if op.provider != nil {
 		s.launch(op.provider.close)
@@ -2371,6 +2385,15 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 			dcs.baseline.Store(current)
 		}
 		in.dcs = dcs
+	}
+	if kind == providerCommit && dcs == nil {
+		if provider, ok := s.operation.provider.(*realtimeProvider); ok && provider.grok && s.operationMode() == "general" {
+			ctx, cancel := context.WithCancel(s.operation.ctx)
+			dcs = &dcsTurn{ctx: ctx, cancelCtx: cancel, prompts: s.state.prompts, commonOnly: true, catalog: &publicationTurn{
+				byName: make(map[string]*publishedTool), generalActivity: true,
+			}, relayTools: []object{}}
+			in.dcs = dcs
+		}
 	}
 	s.operation.writes <- providerAction{providerActionID: id, dispatch: in.transitionDispatch, cutoff: in.cutoff, dcs: dcs}
 }
@@ -2668,14 +2691,18 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		}
 		if dcs != nil {
 			dcs.retire()
-			s.rememberRetiredDCSItem(f.item)
+			if !dcs.commonOnly {
+				s.rememberRetiredDCSItem(f.item)
+			}
 		}
 		return
 	}
 	if err := p.reply(*in.reply, "ok", "output_active"); err != nil {
 		if dcs != nil {
 			dcs.retire()
-			s.rememberRetiredDCSItem(f.item)
+			if !dcs.commonOnly {
+				s.rememberRetiredDCSItem(f.item)
+			}
 		}
 		s.detach(p)
 		return
@@ -2693,7 +2720,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		g.stop()
 		g.deadline, g.stop = s.deadline(5 * time.Second)
 	}
-	if dcs != nil {
+	if dcs != nil && !dcs.commonOnly {
 		g.dcsInputItem = f.item
 	}
 	op := s.operation
@@ -2725,6 +2752,10 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 				action.programTool, g.programChoices = s.programTool()
 			}
 		}
+		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok {
+			mode := s.operationMode()
+			action.timerTools = mode == "general" || mode == "dcs"
+		}
 		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && p.activityAccess() &&
 			p.capabilityEnrollment.active() && s.operationMode() == "general" {
 			action.rioTools = true
@@ -2737,6 +2768,9 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 }
 
 func (s *voiceService) rememberRetiredDCSItem(item string) {
+	if s.generation != nil && s.generation.dcs != nil && s.generation.dcs.commonOnly {
+		return
+	}
 	if item != "" && s.operation != nil {
 		if provider, ok := s.operation.provider.(interface{ rememberDCSHistory(string) }); ok {
 			provider.rememberDCSHistory(item)
@@ -3591,7 +3625,8 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
 	g.response = ""
 	g.createDispatch = &providerDispatch{}
 	op := s.operation
-	reserved := call.Name == "execute_comm" || call.Name == "execute_checklist" || call.Name == "execute_jester"
+	reserved := call.Name == "execute_comm" || call.Name == "execute_checklist" || call.Name == "execute_jester" ||
+		call.Name == "start_mission_timer" || call.Name == "cancel_mission_timer"
 	if call.publicationTool != nil {
 		reserved = !call.readOnly()
 	}
@@ -3605,6 +3640,12 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
 	}
 	if reserved {
 		s.pendingOutcomes++
+	}
+	if call.timerName() == "start_mission_timer" {
+		if op.pendingTimerStarts == nil {
+			op.pendingTimerStarts = make(map[*dcsToolCall]bool)
+		}
+		op.pendingTimerStarts[call] = true
 	}
 	if g.activityBound {
 		s.dispatchPublishedTool(g, op, call, reserved)

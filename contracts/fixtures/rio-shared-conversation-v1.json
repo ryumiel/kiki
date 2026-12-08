@@ -44,6 +44,17 @@
       }
     },
     {
+      "id": "mission_timer_elapsed",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_timer_elapsed",
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "publication_id": "00000000000000000000000000000001",
+        "timer_id": "mission-timer-1"
+      }
+    },
+    {
       "id": "clock_current_result",
       "direction": "client",
       "valid": true,

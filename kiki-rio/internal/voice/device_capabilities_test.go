@@ -215,6 +215,7 @@ func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T)
 			f.provider(f.committed("clock-pilot"))
 			response := f.wsCommand("response.create")["response"].(object)
 			tools, ok := response["tools"].([]any)
+			tools = withoutRealTimerTools(tools)
 			if !ok || len(tools) != 1 || tools[0].(object)["name"] != deviceClockCapability {
 				t.Fatalf("missing capture clock function: %v", response)
 			}
@@ -291,7 +292,8 @@ func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T)
 				f.commit(pcm)
 				f.provider(f.committed("new-pilot"))
 				response := f.wsCommand("response.create")["response"].(object)
-				if response["tools"] != nil || response["instructions"] != nil {
+				tools, _ := response["tools"].([]any)
+				if len(withoutRealTimerTools(tools)) != 0 || response["instructions"] != nil {
 					t.Fatalf("unpublished clock changed tools or session instructions: %v", response)
 				}
 				token := response["metadata"].(object)["turn"].(string)

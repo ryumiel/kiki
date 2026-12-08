@@ -650,9 +650,9 @@ export class CoreStateClient {
     const payload = frame.payload;
     const { kind: _kind, observed_at: _observed, ...envelope } = payload;
     if (!validateContextEvent(envelope)) return;
-    // Radio and lifecycle publications share one context sequence. Advance it
-    // for both, so interleaved radio captures do not look like missing snapshots.
-    if ((payload.event as { kind?: string })?.kind === "radio") {
+    // All validated context events share one sequence, including events
+    // that carry no replacement snapshot.
+    if ((payload.event as { kind?: string })?.kind !== "snapshot") {
       const sequence = payload.event_sequence as number;
       if (
         payload.core_instance_id !==

@@ -243,6 +243,19 @@ impl StreamBroadcaster {
         );
     }
 
+    pub fn emit_mission_timer_elapsed(&self, timer_id: &str, model: &WorldModel) {
+        self.emit_event(
+            "context_event",
+            json!({
+                "version": 1,
+                "core_instance_id": model.context.lifecycle.core_instance_id,
+                "event_sequence": self.context_event_sequence.fetch_add(1, Ordering::SeqCst),
+                "event": { "kind": "mission_timer_elapsed", "timer_id": timer_id },
+            }),
+            model,
+        );
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<StreamFrame> {
         self.tx.subscribe()
     }

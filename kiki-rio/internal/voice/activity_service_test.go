@@ -223,6 +223,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	f.provider(f.committed("checklist-pilot"))
 	response := f.wsCommand("response.create")["response"].(object)
 	tools, _ := response["tools"].([]any)
+	tools = withoutRealTimerTools(tools)
 	if stage == "confirmed_write_survives_outage" {
 		verifyConfirmedRelayWrite(t, f, p, op, publication, response)
 		return

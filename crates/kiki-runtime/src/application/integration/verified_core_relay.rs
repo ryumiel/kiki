@@ -39,6 +39,7 @@ struct VerifiedLocalCore {
     instance: String,
     mission: MissionObservation,
     capabilities: Value,
+    timer_completions: Vec<(u64, String)>,
     writer: Arc<PinnedWriter>,
 }
 
@@ -92,6 +93,7 @@ enum Phase {
     Active {
         reference: PublicationRef,
         local: VerifiedLocalCore,
+        timer_cursor: u64,
     },
     Withdrawing {
         withdrawal: Withdrawal,
@@ -160,6 +162,7 @@ impl VerifiedCoreRelay {
             local: Box::new(move || {
                 let (world, runtime) = (world.upgrade()?, runtime.upgrade()?);
                 let mut mission = last_mission.lock();
+                let mut timer_completions = Vec::new();
                 if let (Ok(current), Ok(runtime)) = (world.try_read(), runtime.try_read()) {
                     if !owns_world(&runtime, &current)
                         || current.context.lifecycle.core_instance_id != instance
@@ -167,6 +170,7 @@ impl VerifiedCoreRelay {
                         *mission = None;
                         return None;
                     }
+                    timer_completions = current.mission_timer_completions();
                     use kiki_core::mission_context::LifecycleStatus;
                     *mission = Some(match current.context.lifecycle.status {
                         LifecycleStatus::Ended if current.context.observation_is_current() => {
@@ -180,6 +184,7 @@ impl VerifiedCoreRelay {
                     instance: instance.clone(),
                     mission: mission.clone()?,
                     capabilities: relay_capabilities(mission.as_ref()?.binding()),
+                    timer_completions,
                     writer: writer.clone(),
                 })
             }),
@@ -201,13 +206,32 @@ impl VerifiedCoreRelay {
         reserve: impl FnOnce() -> Option<u32>,
     ) -> io::Result<Option<Value>> {
         self.gate.set_conversation(conversation.to_owned());
-        let previous = match &self.phase {
+        let previous = match &mut self.phase {
             Phase::Disabled => return Ok(None),
             Phase::Idle { previous } => previous.clone(),
-            Phase::Active { reference, local } => match (self.local)() {
-                Some(current) if current.unchanged(local) => return Ok(None),
+            Phase::Active {
+                reference,
+                local,
+                timer_cursor,
+            } => match (self.local)() {
+                Some(current) if current.unchanged(local) => {
+                    if current.mission.binding().is_none() {
+                        return Ok(None);
+                    }
+                    if let Some((seq, id)) = current
+                        .timer_completions
+                        .iter()
+                        .find(|(seq, _)| *seq > *timer_cursor)
+                    {
+                        *timer_cursor = *seq;
+                        return Ok(Some(json!({"type":"core_relay_timer_elapsed",
+                            "provider_id":reference.provider,"publication_id":reference.publication,"timer_id":id})));
+                    }
+                    return Ok(None);
+                }
                 Some(current) if current.same_runtime(local) => {
-                    return self.publish(current, Some(reference.clone()), reserve)
+                    let previous = reference.clone();
+                    return self.publish(current, Some(previous), reserve);
                 }
                 _ => {
                     let withdrawal = Withdrawal {
@@ -320,6 +344,9 @@ impl VerifiedCoreRelay {
                 self.phase = Phase::Active {
                     reference,
                     local: local.clone(),
+                    // Rio correlates completions with timers owned by its current
+                    // voice operation, including timers that expired while detached.
+                    timer_cursor: 0,
                 };
                 Ok(None)
             }
@@ -535,6 +562,7 @@ fn fixture_runtime(
     writes: Arc<std::sync::atomic::AtomicUsize>,
 ) -> VerifiedLocalCore {
     VerifiedLocalCore {
+        timer_completions: Vec::new(),
         instance: instance.into(),
         mission: MissionObservation::Current(MissionRef {
             mission: "fixture-mission".into(),
@@ -1005,6 +1033,47 @@ mod tests {
         let other_core = Arc::new(RwLock::new(other_core));
         let mut wrong = VerifiedCoreRelay::from_local_runtime(instance, &world, &other_core);
         assert!(wrong.refresh(conversation, || Some(1)).unwrap().is_none());
+    }
+
+    #[test]
+    fn timer_completion_follows_the_current_publication_once() {
+        let mut local = fixture_runtime("core", Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        local.timer_completions.push((1, "mission-timer-1".into()));
+        let source = Arc::new(std::sync::Mutex::new(local));
+        let observed = source.clone();
+        let mut relay = VerifiedCoreRelay {
+            local: Box::new(move || Some(observed.lock().unwrap().clone())),
+            gate: CoreRelayWriteGate::default(),
+            phase: Phase::Idle { previous: None },
+        };
+        relay.refresh("conversation", || Some(1)).unwrap();
+        relay
+            .receive(
+                "conversation",
+                &json!({
+                    "type": "core_relay_publish_reply", "request_id": 1, "result": "ok",
+                    "provider_id": "provider", "publication_id": "p1"
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            relay.refresh("conversation", || Some(2)).unwrap().unwrap()["timer_id"],
+            "mission-timer-1"
+        );
+        assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());
+        source
+            .lock()
+            .unwrap()
+            .timer_completions
+            .push((2, "mission-timer-2".into()));
+        assert_eq!(
+            relay.refresh("conversation", || Some(2)).unwrap(),
+            Some(json!({
+                "type": "core_relay_timer_elapsed", "provider_id": "provider",
+                "publication_id": "p1", "timer_id": "mission-timer-2"
+            }))
+        );
+        assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());
     }
 
     #[test]

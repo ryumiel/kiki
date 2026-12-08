@@ -6,6 +6,7 @@ mod f14_ins_entry;
 mod f14_navigation;
 mod f14_steering;
 mod mission_reference;
+mod mission_timers;
 mod navigation;
 pub mod observations;
 mod recipients;
@@ -52,6 +53,8 @@ pub struct WorldModel {
     relay_aircraft: Option<String>,
     relay_scope_revision: u64,
     mission_clock: Option<(u32, Instant)>,
+    mission_timers: std::sync::Arc<std::sync::Mutex<mission_timers::MissionTimers>>,
+    pub pending_mission_timer_events: Vec<String>,
     ownship_observation_id: Option<String>,
     pub snapshot_v2: ContextSnapshotV2,
     pub comms: Option<CommsState>,
@@ -107,6 +110,8 @@ impl Default for WorldModel {
             relay_aircraft: None,
             relay_scope_revision: 0,
             mission_clock: None,
+            mission_timers: Default::default(),
+            pending_mission_timer_events: Vec::new(),
             ownship_observation_id: None,
             snapshot_v2: ContextSnapshotV2::default(),
             comms: None,
@@ -530,6 +535,36 @@ impl WorldModel {
             (start >= 0.0 && elapsed >= 0.0 && seconds.is_finite())
                 .then(|| ((seconds % 86_400.0) as u32, Instant::now()))
         });
+        let expired = self
+            .mission_timers
+            .lock()
+            .expect("mission timers")
+            .observe(self.context.lifecycle.generation, elapsed);
+        self.pending_mission_timer_events.extend(expired);
+    }
+
+    pub fn start_mission_timer(&self, seconds: u64) -> Option<String> {
+        if self.context.lifecycle.status != kiki_core::mission_context::LifecycleStatus::Active {
+            return None;
+        }
+        self.mission_timers
+            .lock()
+            .expect("mission timers")
+            .start(self.context.lifecycle.generation, seconds)
+    }
+
+    pub fn cancel_mission_timer(&self, id: &str) -> bool {
+        self.mission_timers
+            .lock()
+            .expect("mission timers")
+            .cancel(self.context.lifecycle.generation, id)
+    }
+
+    pub fn mission_timer_completions(&self) -> Vec<(u64, String)> {
+        self.mission_timers
+            .lock()
+            .expect("mission timers")
+            .completions(self.context.lifecycle.generation)
     }
 
     pub fn mission_clock_seconds(&self) -> Result<u32, &'static str> {
@@ -552,6 +587,11 @@ impl WorldModel {
         self.relay_scope_revision += 1;
         self.relay_aircraft = None;
         self.mission_clock = None;
+        self.mission_timers
+            .lock()
+            .expect("mission timers")
+            .invalidate_clock();
+        self.pending_mission_timer_events.clear();
         self.withdraw_committed_radio();
         self.withdraw_navigation(mission_changed);
         self.ownship_observation_id = None;
@@ -660,6 +700,11 @@ impl WorldModel {
             }),
             sources,
             reference_revision: self.context.lifecycle.reference_revision,
+            mission_timer_completions: self
+                .mission_timer_completions()
+                .into_iter()
+                .map(|(_, id)| id)
+                .collect(),
         }
     }
 

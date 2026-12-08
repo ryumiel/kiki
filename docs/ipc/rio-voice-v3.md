@@ -15,6 +15,21 @@ The provider setup and verification scope are documented for
 See the [configured DCS route](../../kiki-rio/README.md#configured-dcs-route)
 for its offline verification scope.
 
+## Timer requests
+
+“Remind me in five real minutes” uses the Kiki common tool
+`start_real_timer` with `duration_seconds: 300` and an optional `reminder`.
+The tool returns a timer ID. `cancel_real_timer` takes that ID. Real elapsed
+time continues with DCS paused or disconnected. Timers belong to the active
+voice operation and are discarded when that operation ends.
+
+“Give me five minutes of mission time” uses the Core tool
+`start_mission_timer` with `duration_seconds: 300`. Core returns the timer
+ID used by `cancel_mission_timer`. Rio tracks which timers the pilot started
+and retains the requested reminder text for each ID. On completion it queues
+one spoken reminder. Pending speech waits for pilot
+input and ongoing output to finish.
+
 ## Protected entry
 
 Protected General runs enrollment and reconnect on separate TLS 1.3
@@ -363,6 +378,12 @@ the actual local write. Core remains responsible for executing and validating
 its requests. Rio holds no alternate Core route or credential on behalf of
 this registration. Result acceptance matches the conversation, provider,
 publication and call, and applies only to its pending invocation.
+
+Integration sends `core_relay_timer_elapsed` with the provider ID,
+publication ID and timer ID from the current verified mission. It replays
+recent completions when a publication is established. Rio matches the
+selected publication and consumes each voice operation's registered timer
+once, including after a replay.
 
 Only a current verified Core read may publish a `purpose` of `mission_time` or
 `flight_status`; each can occur once per catalog. The mission-time purpose

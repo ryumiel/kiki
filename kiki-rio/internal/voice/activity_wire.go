@@ -7,17 +7,18 @@ import (
 )
 
 const (
-	activityFeature   = "activity-selection/1"
-	coreRelayFeature  = "dcs-core-relay/2"
-	activityRequest   = "activity_request"
-	coreRelayPublish  = "core_relay_publish_v2"
-	coreRelayWithdraw = "core_relay_withdraw"
-	coreRelayResult   = "core_relay_result"
+	activityFeature       = "activity-selection/1"
+	coreRelayFeature      = "dcs-core-relay/2"
+	activityRequest       = "activity_request"
+	coreRelayPublish      = "core_relay_publish_v2"
+	coreRelayWithdraw     = "core_relay_withdraw"
+	coreRelayResult       = "core_relay_result"
+	coreRelayTimerElapsed = "core_relay_timer_elapsed"
 )
 
 func isActivityCommand(kind string) bool {
 	switch kind {
-	case activityRequest, coreRelayPublish, coreRelayWithdraw, coreRelayResult:
+	case activityRequest, coreRelayPublish, coreRelayWithdraw, coreRelayResult, coreRelayTimerElapsed:
 		return true
 	}
 	return false
@@ -33,7 +34,7 @@ func decodeActivityCommand(line []byte, m object, kind string, shared bool) (com
 	if !uniqueCapabilityFields(line) {
 		return command{}, errWire
 	}
-	if kind != coreRelayResult && !integer(m["request_id"], 1, maxID) {
+	if kind != coreRelayResult && kind != coreRelayTimerElapsed && !integer(m["request_id"], 1, maxID) {
 		return command{}, errWire
 	}
 	valid := false
@@ -44,6 +45,9 @@ func decodeActivityCommand(line []byte, m object, kind string, shared bool) (com
 		valid = fields(m, "type request_id provider_id publication_id", "") && operation(m["provider_id"]) && relayPublicationID(m["publication_id"]) != 0
 	case coreRelayResult:
 		valid = validCoreRelayResult(m)
+	case coreRelayTimerElapsed:
+		valid = fields(m, "type provider_id publication_id timer_id", "") && operation(m["provider_id"]) &&
+			relayPublicationID(m["publication_id"]) != 0 && activityText(m["timer_id"])
 	}
 	if !valid {
 		return command{}, errWire

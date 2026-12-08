@@ -154,6 +154,10 @@ export interface Snapshot {
     stale: boolean;
   }[];
   reference_revision: number;
+  /**
+   * @maxItems 128
+   */
+  mission_timer_completions?: string[];
 }
 /**
  * This interface was referenced by `ContextSnapshot`'s JSON-Schema
@@ -389,6 +393,10 @@ export interface ContextEvent {
     | {
         kind: "radio";
         record: RadioRecord;
+      }
+    | {
+        kind: "mission_timer_elapsed";
+        timer_id: string;
       };
 }
 /**

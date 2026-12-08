@@ -37,7 +37,7 @@ func validDCSContext(c coreContext) bool {
 	return c.Binding.Instance != "" && c.Observation != "" && c.Lifecycle.Status != ""
 }
 
-func (d *DCSRoute) watchContext(ctx context.Context, initialized chan<- struct{}, emit func(*coreContext) bool) {
+func (d *DCSRoute) watchContext(ctx context.Context, initialized chan<- struct{}, emit func(*coreContext) bool, timer ...func(string, string) bool) {
 	first := true
 	for ctx.Err() == nil {
 		initial, stop := context.WithTimeout(ctx, time.Second)
@@ -54,7 +54,7 @@ func (d *DCSRoute) watchContext(ctx context.Context, initialized chan<- struct{}
 		if !ok || ctx.Err() != nil {
 			break
 		}
-		d.contextEvents(ctx, emit)
+		d.contextEvents(ctx, emit, timer...)
 		if ctx.Err() != nil || !emit(nil) {
 			break
 		}
@@ -70,7 +70,7 @@ func (d *DCSRoute) watchContext(ctx context.Context, initialized chan<- struct{}
 	}
 }
 
-func (d *DCSRoute) contextEvents(ctx context.Context, emit func(*coreContext) bool) {
+func (d *DCSRoute) contextEvents(ctx context.Context, emit func(*coreContext) bool, timer ...func(string, string) bool) {
 	credential, err := d.readCredential(ctx)
 	if err != nil {
 		return
@@ -108,6 +108,7 @@ func (d *DCSRoute) contextEvents(ctx context.Context, emit func(*coreContext) bo
 				Event    struct {
 					Kind     string      `json:"kind"`
 					Snapshot coreContext `json:"snapshot"`
+					TimerID  string      `json:"timer_id"`
 				} `json:"event"`
 			} `json:"payload"`
 		}
@@ -137,6 +138,10 @@ func (d *DCSRoute) contextEvents(ctx context.Context, emit func(*coreContext) bo
 		if event.Event.Kind == "snapshot" {
 			snapshot := event.Event.Snapshot
 			if !validDCSContext(snapshot) || snapshot.Binding.Instance != instance || !emit(&snapshot) {
+				return
+			}
+		} else if event.Event.Kind == "mission_timer_elapsed" && len(timer) > 0 {
+			if event.Event.TimerID == "" || !timer[0](event.Instance, event.Event.TimerID) {
 				return
 			}
 		}
@@ -197,6 +202,11 @@ func (s *voiceService) updateDCSContext(op *voiceOperation, current *coreContext
 		}
 	}
 	op.dcsCurrent = current
+	if current != nil && current.usable() {
+		for _, id := range current.MissionTimerCompletions {
+			s.onTimerExpired(timerExpired{operation: op, timerID: id, kind: "mission", instance: current.Binding.Instance})
+		}
+	}
 	if p := s.current; p != nil && previous != nil && previous.usable() {
 		if current == nil || !current.usable() || !previous.Binding.matches(current.Binding) || s.dcsObservationWithdrawn(p, *current) {
 			s.invalidateDCSInput(p)
@@ -299,9 +309,11 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 	s.settleDCSOutcome(event)
 	g := event.generation
 	op := event.operation
+	defer op.finishMissionTimerStart(event.call)
 	if s.operation != op || g.dcs.actionAuthorityRevoked() {
 		return
 	}
+	s.recordMissionTimerResult(op, event.call, event.result)
 
 	if event.result["reason"] == "context_changed" {
 		// A sent action can settle after its speech was retired. Its

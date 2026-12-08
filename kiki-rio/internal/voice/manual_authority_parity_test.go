@@ -158,7 +158,7 @@ func TestAuthenticatedManualNativeCatalogAndMutationMatchesCLI(t *testing.T) {
 	}
 	expected := cliCatalog["tools"].([]any)
 	byName := map[string]object{}
-	for _, item := range offered {
+	for _, item := range withoutRealTimerTools(offered) {
 		tool := item.(object)
 		byName[tool["name"].(string)] = tool
 	}

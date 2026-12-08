@@ -9,6 +9,7 @@ import (
 )
 
 type dcsTurn struct {
+	commonOnly      bool
 	relayTools      []object
 	catalog         *publicationTurn
 	actions         bool
@@ -100,6 +101,13 @@ var dcsActions = []object{
 		"intent": enum(dcsJester...), "index": object{"type": "integer", "minimum": 1, "maximum": 100},
 		"channel": object{"type": "integer", "minimum": 1, "maximum": 126}, "band": enum("X", "Y"), "mode": enum("TR", "AA"),
 	}, "intent"),
+	dcsTool("start_mission_timer", "Start a timer measured by mission time.", object{
+		"duration_seconds": object{"type": "integer", "minimum": 1},
+		"reminder":         object{"type": "string", "maxLength": 256},
+	}, "duration_seconds"),
+	dcsTool("cancel_mission_timer", "Cancel a mission timer.", object{
+		"timer_id": object{"type": "string", "minLength": 1, "maxLength": 128},
+	}, "timer_id"),
 }
 
 func (t *dcsTurn) retire() {
