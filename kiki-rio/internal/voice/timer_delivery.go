@@ -106,7 +106,9 @@ func (s *voiceService) recordMissionTimerResult(op *voiceOperation, call *dcsToo
 func (s *voiceService) advanceTimerSpeech() {
 	op, p := s.operation, s.current
 	if op == nil || p == nil || len(op.pendingTimerSpeech) == 0 ||
-		!p.ready || s.generation != nil || p.output != 0 || p.input != 0 || s.input != nil {
+		!p.ready || p.output != 0 || p.input != 0 || s.input != nil || s.admissionBlocked() ||
+		op.interrupt.waiting != nil || len(op.interrupt.writes) != 0 ||
+		(op.interrupt.current != nil && !op.interrupt.current.resolved) {
 		return
 	}
 	_, ok := op.provider.(*realtimeProvider)

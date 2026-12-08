@@ -2752,8 +2752,9 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 				action.programTool, g.programChoices = s.programTool()
 			}
 		}
-		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && s.operationMode() == "general" {
-			action.timerTools = true
+		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok {
+			mode := s.operationMode()
+			action.timerTools = mode == "general" || mode == "dcs"
 		}
 		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && p.activityAccess() &&
 			p.capabilityEnrollment.active() && s.operationMode() == "general" {

@@ -85,6 +85,12 @@ func TestTimerSpeechWaitsForPilotAndUsesExistingOutput(t *testing.T) {
 		t.Fatal("spoke during pilot input")
 	}
 	s.input = nil
+	op.interrupt.waiting = &waitingUtterance{}
+	s.advanceTimerSpeech()
+	if len(op.writes) != 0 || len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("timer preempted waiting pilot input")
+	}
+	op.interrupt.waiting = nil
 	s.advanceTimerSpeech()
 	select {
 	case action := <-op.writes:

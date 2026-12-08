@@ -63,44 +63,55 @@ func withoutRealTimerTools(tools []any) []any {
 	return remaining
 }
 func TestRealTimerVoiceToolIsOfferedAndInvoked(t *testing.T) {
-	f := newRealtimeFixture(t, nil)
-	p := realPeer(t, f.ln)
-	op := beginOperation(p)
-	f.watch(f.peers)
-	response := dcsTestTurn(f, p, op, 4, 1, nil)
-	tools, _ := response["tools"].([]any)
-	found := false
-	for _, tool := range tools {
-		if tool.(object)["name"] == "start_real_timer" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("real timer tool missing from general conversation")
-	}
-	turn := response["metadata"].(object)["turn"].(string)
-	f.provider(responseCreated("timer-response", turn))
-	f.provider(object{"type": "response.done", "response": object{
-		"id": "timer-response", "status": "completed", "output": []object{{
-			"type": "function_call", "status": "completed", "id": "timer-item", "call_id": "timer-call",
-			"name": "start_real_timer", "arguments": `{"duration_seconds":1,"reminder":"fuel"}`,
-		}},
-	}})
-	item := f.wsCommand("conversation.item.create")["item"].(object)
-	if item["call_id"] != "timer-call" {
-		t.Fatal(item)
-	}
-	result := object{}
-	if err := json.Unmarshal([]byte(item["output"].(string)), &result); err != nil || result["result"] != "ok" {
-		t.Fatalf("timer request result: %v, %v", result, err)
-	}
-	followup := f.wsCommand("response.create")["response"].(object)
-	f.provider(object{"type": "response.created", "response": object{"id": "timer-ack", "metadata": followup["metadata"]}})
-	f.provider(object{"type": "response.done", "response": object{"id": "timer-ack", "status": "completed", "output": []object{}}})
-	p.read("status")
-	notice := f.wsCommand("response.create")["response"].(object)
-	if !strings.Contains(notice["instructions"].(string), "Your timer is complete.") || !strings.Contains(notice["instructions"].(string), "fuel") {
-		t.Fatalf("unexpected unsolicited timer announcement: %v", notice)
+	for _, mode := range []string{"general", "dcs"} {
+		t.Run(mode, func(t *testing.T) {
+			var route *DCSRoute
+			if mode == "dcs" {
+				route = newLifecycleFixture(t).route
+			}
+			f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) {
+				c.mode = mode
+				c.dcs = route
+			})
+			p := realPeer(t, f.ln)
+			op := beginOperation(p)
+			f.watch(f.peers)
+			response := dcsTestTurn(f, p, op, 4, 1, nil)
+			tools, _ := response["tools"].([]any)
+			found := false
+			for _, tool := range tools {
+				if tool.(object)["name"] == "start_real_timer" {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("real timer tool missing from initial response")
+			}
+			turn := response["metadata"].(object)["turn"].(string)
+			f.provider(responseCreated("timer-response", turn))
+			f.provider(object{"type": "response.done", "response": object{
+				"id": "timer-response", "status": "completed", "output": []object{{
+					"type": "function_call", "status": "completed", "id": "timer-item", "call_id": "timer-call",
+					"name": "start_real_timer", "arguments": `{"duration_seconds":1,"reminder":"fuel"}`,
+				}},
+			}})
+			item := f.wsCommand("conversation.item.create")["item"].(object)
+			if item["call_id"] != "timer-call" {
+				t.Fatal(item)
+			}
+			result := object{}
+			if err := json.Unmarshal([]byte(item["output"].(string)), &result); err != nil || result["result"] != "ok" {
+				t.Fatalf("timer request result: %v, %v", result, err)
+			}
+			followup := f.wsCommand("response.create")["response"].(object)
+			f.provider(object{"type": "response.created", "response": object{"id": "timer-ack", "metadata": followup["metadata"]}})
+			f.provider(object{"type": "response.done", "response": object{"id": "timer-ack", "status": "completed", "output": []object{}}})
+			p.read("status")
+			notice := f.wsCommand("response.create")["response"].(object)
+			if !strings.Contains(notice["instructions"].(string), "Your timer is complete.") || !strings.Contains(notice["instructions"].(string), "fuel") {
+				t.Fatalf("unexpected unsolicited timer announcement: %v", notice)
+			}
+		})
 	}
 }
 func TestGrokRealTimerVoiceTool(t *testing.T) {

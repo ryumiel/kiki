@@ -439,7 +439,8 @@ func exerciseDCSActionRetirement(t *testing.T, scenario string) {
 		p.reply(7)
 		p.status(op, false, false)
 		successor := dcsTestTurn(f, p, op, 8, 2, nil, "call-item-early")
-		if successor["tool_choice"] != "none" {
+		tools, _ := successor["tools"].([]any)
+		if len(withoutRealTimerTools(tools)) != 0 {
 			t.Fatalf("retired action rejection did not fence the still-current Binding: %v", successor)
 		}
 	}
