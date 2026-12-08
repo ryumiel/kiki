@@ -303,6 +303,7 @@ type dcsWriterWithdrawal struct {
 	operation *voiceOperation
 	turn      uint64
 	current   *coreContext
+	rejected  *coreBinding
 }
 type dcsToolResult struct {
 	reserved   bool
@@ -353,6 +354,8 @@ type inputLease struct {
 	reportInactive     bool
 	routing            object
 	dcs                *dcsTurn
+	dcsStart           *coreContext
+	sharedFlightStart  *coreBinding
 	cutoff             inputCutoff
 }
 
@@ -387,6 +390,11 @@ type voiceOperation struct {
 	programRetired         atomic.Bool
 	handoffPilotFinals     map[string]bool // false until the final is recorded for display
 	dcsLast, dcsCurrent    *coreContext
+	dcsConfirmed           *coreContext
+	dcsRetiredInstances    map[string]bool
+	dcsMissionVersion      uint64
+	dcsMissionEpoch        uint64
+	lastSharedFlight       *coreBinding
 	dcsFenced              *coreBinding
 	dcsActions             bool
 	directorRecovering     bool
@@ -1884,6 +1892,9 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel, dcsActions: hosted == nil && p.dcsActions,
 		sharedID: s.shared.id, hostedTraining: hosted, briefing: briefing}
 	s.operation = op
+	if p.shared {
+		op.lastSharedFlight = s.selectedFlightBinding()
+	}
 	if s.config.immediate != nil && hosted == nil {
 		op.provider = s.config.immediate
 		s.state = state
@@ -2334,6 +2345,23 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) {
 	s.nextToken++
 	routing, _ := c.data["context"].(map[string]any)
 	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch, routing: routing}
+	waiting := s.operation.interrupt.waiting
+	if waiting != nil && waiting.origin == p && waiting.command.num("request_id") == c.num("request_id") {
+		s.input.dcsStart = waiting.dcsStart
+		s.input.sharedFlightStart = waiting.sharedFlightStart
+	} else {
+		if current := s.operation.dcsCurrent; current != nil && current.usable() {
+			s.input.dcsStart = current
+		}
+		if p.shared {
+			s.input.sharedFlightStart = s.selectedFlightBinding()
+		}
+	}
+	if p.shared {
+		if current := s.selectedFlightBinding(); current != nil {
+			s.operation.observeSharedFlight(current)
+		}
+	}
 	if r := s.programRequest; r != nil && r.armed && p == r.origin && p.epoch == r.epoch {
 		if r.clarification != nil && !s.savedProgramClarificationCurrent(r) {
 			s.programRequest = nil
@@ -2383,18 +2411,29 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	id := providerActionID{kind: kind, turn: in.token}
 	var dcs *dcsTurn
 	if kind == providerCommit && in.origin.shared {
-		dcs = s.publicationTurn(in.origin)
+		dcs = s.publicationTurnForFlight(in.origin, in.sharedFlightStart)
+		if dcs != nil {
+			dcs.missionVersion = s.operation.dcsMissionVersion
+			dcs.missionEpoch = s.operation.dcsMissionEpoch
+		}
 		in.dcs = dcs
 	} else if kind == providerCommit && s.config.dcs != nil && s.operation.hostedTraining == nil {
 		ctx, cancel := context.WithCancel(s.operation.ctx)
 		attachment, _ := in.origin.conn.(*integrationDCSConn)
 		dcs = &dcsTurn{route: s.config.dcs, ctx: ctx, cancelCtx: cancel, routing: in.routing, prompts: s.state.prompts, actions: s.operation.dcsActions && in.origin.dcsActions, attachment: attachment}
+		op := s.operation
+		dcs.observeContext = func(current *coreContext) {
+			s.post(op.ctx, dcsContextUpdate{operation: op, current: current})
+		}
 		if in.origin.manualAuthenticated && s.operation.origin == in.origin {
 			dcs.manualAuthority = in.origin.manualAuthority
 		}
-		if current := s.operation.dcsCurrent; current != nil && current.usable() {
-			dcs.baseline.Store(current)
+		if current := s.operation.dcsCurrent; in.dcsStart != nil && current != nil && current.usable() && in.dcsStart.Binding.matches(current.Binding) {
+			dcs.baseline.Store(in.dcsStart)
+			dcs.admitted = in.dcsStart
 		}
+		dcs.missionVersion = s.operation.dcsMissionVersion
+		dcs.missionEpoch = s.operation.dcsMissionEpoch
 		in.dcs = dcs
 	}
 	if kind == providerCommit && dcs == nil {
@@ -2562,7 +2601,12 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 			err := stream.writeAction(op.ctx, action)
 			var withdrawal dcsWriterContextChange
 			if errors.As(err, &withdrawal) {
-				s.post(op.ctx, dcsWriterWithdrawal{operation: op, turn: id.turn, current: withdrawal.current})
+				var rejected *coreBinding
+				if action.dcs != nil && action.dcs.admitted != nil {
+					binding := action.dcs.admitted.Binding
+					rejected = &binding
+				}
+				s.post(op.ctx, dcsWriterWithdrawal{operation: op, turn: id.turn, current: withdrawal.current, rejected: rejected})
 				continue
 			}
 			if action.isInterruption() {
@@ -3728,7 +3772,7 @@ func (s *voiceService) withdrawDCSOutput(p *voiceAttachment) {
 	p.epoch.revoked.Store(true)
 	if p.output != 0 && p.delivery != nil {
 		abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": "context_changed"}
-		if p.enqueue(deliveryItem{message: abort, abort: p.delivery, abortAfterDone: p.delivery.coreRelaySpeech != (coreRelayReadSpeech{})}) != nil {
+		if p.enqueue(deliveryItem{message: abort, abort: p.delivery, abortAfterDone: p.delivery.coreRelaySpeech != (coreRelayReadSpeech{}) || p.delivery.dcsHistory != nil}) != nil {
 			s.detach(p)
 			return
 		}

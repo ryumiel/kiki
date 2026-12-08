@@ -214,31 +214,7 @@ func finishDCSNoTool(f *realtimeFixture, p peer, op any, create object, id strin
 	p.status(op, false, false)
 }
 
-func expectDCSOperationRetired(f *realtimeFixture, p peer) {
-	f.t.Helper()
-	for {
-		status := p.read("status")
-		if status["operation_id"] == nil {
-			if status["reason"] != "context_changed" {
-				f.t.Fatalf("unexpected operation retirement: %v", status)
-			}
-			break
-		}
-		if status["reason"] != "context_changed" {
-			f.t.Fatalf("unexpected status while retiring: %v", status)
-		}
-	}
-	select {
-	case m, open := <-f.commands:
-		if open {
-			f.t.Fatalf("unexpected continuation after mission replacement: %v", m)
-		}
-	case <-f.ctx.Done():
-		f.t.Fatal("old provider session did not close")
-	}
-}
-
-func TestDCSIdleMissionReplacementEndsOperation(t *testing.T) {
+func TestDCSIdleMissionReplacementPreservesOperation(t *testing.T) {
 	core := newLifecycleFixture(t)
 	f, p, op := lifecycleVoice(t, core.route, nil)
 	create := dcsTestTurn(f, p, op, 4, 1, nil)
@@ -250,12 +226,17 @@ func TestDCSIdleMissionReplacementEndsOperation(t *testing.T) {
 	case <-f.ctx.Done():
 		t.Fatal("context stream did not connect")
 	}
-	expectDCSOperationRetired(f, p)
-	p.send(object{"type": "start", "request_id": 6})
-	if next := p.reply(6)["operation_id"]; next == op || next == nil {
-		t.Fatalf("fresh Start did not create a new operation: %v", next)
+	if status := p.read("status"); status["operation_id"] != op || status["core"] != "unavailable" {
+		t.Fatalf("stream interruption lost conversation: %v", status)
 	}
-	p.read("status")
+	if status := p.read("status"); status["operation_id"] != op || status["core"] == "unavailable" {
+		t.Fatalf("replacement context did not restore the same conversation: %v", status)
+	}
+	create = dcsTestTurn(f, p, op, 6, 2, nil)
+	if instructions := create["instructions"].(string); !strings.Contains(instructions, *core.replacement.Mission) {
+		t.Fatalf("next turn did not use replacement context: %s", instructions)
+	}
+	finishDCSNoTool(f, p, op, create, "replacement-mission")
 }
 
 func TestDCSReplacementBetweenCommitAndAck(t *testing.T) {
@@ -274,7 +255,11 @@ func TestDCSReplacementBetweenCommitAndAck(t *testing.T) {
 	core.selected.Store(1)
 	f.provider(f.committed("committed-under-first-core"))
 	p.reply(5)
-	expectDCSOperationRetired(f, p)
+	create := f.wsCommand("response.create")["response"].(object)
+	if tools, _ := create["tools"].([]any); len(withoutRealTimerTools(tools)) != 0 {
+		t.Fatalf("old pilot turn acquired replacement flight authority: %v", tools)
+	}
+	finishDCSNoTool(f, p, op, create, "interrupted-mission")
 }
 
 func TestDCSStaleReadAtContinuationWriter(t *testing.T) {
@@ -430,7 +415,11 @@ func exerciseDCSActionRetirement(t *testing.T, scenario string) {
 	if outcome["operation_id"] != op || outcome["reason"] != "context_changed" || outcome["result"] != "rejected" || toolWrites.Load() != 1 {
 		t.Fatalf("missing or repeated correlated outcome: %v, writes %d", outcome, toolWrites.Load())
 	}
-	if status := p.read("status"); status["reason"] != "context_changed" || status["operation_id"] != op {
+	status := p.read("status")
+	if status["reason"] == "core_health_changed" && scenario != "media_revocation" {
+		status = p.read("status")
+	}
+	if status["reason"] != "context_changed" && status["reason"] != "core_health_changed" || status["operation_id"] != op {
 		t.Fatalf("early rejection did not retire only the turn: %v", status)
 	}
 	f.noCreate()
@@ -626,7 +615,7 @@ func TestDCSUnverifiedEchoCannotExecuteInNativeCore(t *testing.T) {
 	}
 }
 
-func TestDCSRetiredSeatCommitRemovesOnlyObsoleteInput(t *testing.T) {
+func TestDCSSeatChangeDuringCommitPreservesOrdinaryInput(t *testing.T) {
 	core := newLifecycleFixture(t)
 	f, p, op := lifecycleVoice(t, core.route, nil)
 	first := dcsTestTurn(f, p, op, 4, 1, nil)
@@ -644,18 +633,17 @@ func TestDCSRetiredSeatCommitRemovesOnlyObsoleteInput(t *testing.T) {
 	case <-f.ctx.Done():
 		t.Fatal("context stream unavailable")
 	}
-	if reply := p.read("reply"); reply["request_id"] != float64(7) || reply["result"] != "not_ready" {
-		t.Fatalf("obsolete input was not retired: %v", reply)
+	if status := p.read("status"); status["operation_id"] != op || status["core"] != "unavailable" {
+		t.Fatalf("outage lost conversation: %v", status)
 	}
-	if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
-		t.Fatalf("seat change retired the mission discussion: %v", status)
-	}
-	f.provider(f.committed("obsolete-seat-item"))
-	f.wsBarrier()
-	if status := p.read("status"); status["operation_id"] != op || status["reason"] != "core_health_changed" || status["core"] != "ready" {
+	f.provider(f.committed("ordinary-seat-item"))
+	p.reply(7)
+	create := f.wsCommand("response.create")["response"].(object)
+	finishDCSNoTool(f, p, op, create, "ordinary-discussion")
+	if status := p.read("status"); status["operation_id"] != op || status["core"] != "ready" {
 		t.Fatalf("seat did not resynchronize: %v", status)
 	}
-	replacement := dcsTestTurn(f, p, op, 8, 3, nil, "obsolete-seat-item")
+	replacement := dcsTestTurn(f, p, op, 8, 3, nil)
 	finishDCSNoTool(f, p, op, replacement, "same-discussion")
 }
 
@@ -734,12 +722,12 @@ func TestDCSLateRejectionFencesLastBindingAcrossGap(t *testing.T) {
 	}
 }
 
-func TestDCSRetiredSeatAfterAckRemovesUnansweredInput(t *testing.T) {
+func TestDCSSeatChangeAfterAckPreservesOrdinaryInput(t *testing.T) {
 	core := newLifecycleFixture(t)
 	holding := make(chan struct{})
 	release := make(chan struct{})
-	var creates int
 	f, p, op := lifecycleVoice(t, core.route, func(c *serviceConfig) {
+		var creates int
 		c.beforeProviderWrite = func(ctx context.Context, id providerActionID) bool {
 			if id.kind != providerCreate {
 				return true
@@ -759,13 +747,12 @@ func TestDCSRetiredSeatAfterAckRemovesUnansweredInput(t *testing.T) {
 	})
 	first := dcsTestTurn(f, p, op, 4, 1, nil)
 	finishDCSNoTool(f, p, op, first, "completed-discussion")
-
 	requestTurn(p, op, 6, 2, false)
 	pcm := testPCM(8, 13)
 	sendInputFrame(p, op, 2, 0, pcm)
 	endInput(p, op, 7, 2, len(pcm)/2)
 	dcsCommit(f, pcm)
-	f.provider(f.committed("unanswered-seat-item"))
+	f.provider(f.committed("ordinary-seat-item"))
 	p.reply(7)
 	select {
 	case <-holding:
@@ -774,10 +761,9 @@ func TestDCSRetiredSeatAfterAckRemovesUnansweredInput(t *testing.T) {
 	}
 	core.seat.Store(true)
 	close(release)
-	if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
-		t.Fatalf("seat change did not retire only the unanswered request: %v", status)
-	}
-	replacement := dcsTestTurn(f, p, op, 8, 3, nil, "unanswered-seat-item")
+	create := f.wsCommand("response.create")["response"].(object)
+	finishDCSNoTool(f, p, op, create, "ordinary-discussion")
+	replacement := dcsTestTurn(f, p, op, 8, 3, nil)
 	finishDCSNoTool(f, p, op, replacement, "same-discussion")
 }
 
@@ -822,7 +808,7 @@ func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 			var toolRequests atomic.Int32
 			core := newLifecycleFixture(t, &toolRequests)
 			var wantDispatches int32
-			if scenario.live && !scenario.conflictingTool {
+			if !scenario.live || !scenario.conflictingTool {
 				wantDispatches = 1
 			}
 			defer func() {
@@ -867,7 +853,8 @@ func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 				}
 				return
 			}
-			f.provider(responseCreated("unanswered-response", token))
+			next = qualifyingRead(f, next, "seat-audio-read")
+			f.provider(object{"type": "response.created", "response": object{"id": "unanswered-response", "metadata": next["metadata"]}})
 			if scenario.announced != "" {
 				f.provider(object{"type": "response.output_item.done", "response_id": "unanswered-response",
 					"item": object{"id": scenario.announced, "type": "message", "role": "assistant"}})
@@ -919,8 +906,7 @@ func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 				// Retired output must be deleted before this same operation commits again.
 				assertCancelledItemsBeforeCommit(f, p, op, "pilot-2", scenario.retired)
 			} else {
-				replacement := dcsTestTurn(f, p, op, 8, 3, nil, "pilot-2")
-				finishDCSNoTool(f, p, op, replacement, "same-discussion")
+				assertDCSHistoryBeforeCommit(f, p, op, historyEdit{kind: providerDelete, part: assistantPart{item: "pilot-2"}})
 			}
 		})
 	}
@@ -1031,7 +1017,7 @@ func TestDCSMixedToolResponse(t *testing.T) {
 				p.status(op, false, false)
 			}
 			var receipt object
-			if tc.action == "execute_jester" || tc.action == "execute_comm" {
+			if tc.action != "" {
 				receipt = p.read("outcome")["record"].(object)
 			}
 			result := settleDCSTool(f, p, op, id, "Core result received.")
@@ -1049,8 +1035,8 @@ func TestDCSMixedToolResponse(t *testing.T) {
 				}
 			case "start_mission_timer":
 				// The native fixture has no mission clock. Core must still reject the request.
-				if result["outcome"] != "blocked" || result["executed"] != false {
-					t.Fatalf("expected Core to require a mission clock: %v", result)
+				if result["outcome"] != "blocked" || result["executed"] != false || receipt["trace_id"] != result["trace_id"] || receipt["result"] != "rejected" {
+					t.Fatalf("expected a correlated Core rejection for missing mission clock: %v, %v", result, receipt)
 				}
 			default:
 				if result["status"] != "current" || len(radios) != 1 || radios[0].(object)["frequency_mhz"] != float64(265) {
@@ -1248,6 +1234,10 @@ func assertDCSHistoryBeforeCommit(f *realtimeFixture, p peer, op any, edits ...h
 			case "conversation.item.delete", "conversation.item.truncate":
 				item, _ := next["item_id"].(string)
 				edit, expected := pending[item]
+				if !expected && (item == "call-item-seat-audio-read" || item == "rio_dcs_1" || item == "rio_dcs_2") {
+					f.provider(object{"type": "conversation.item.deleted", "item_id": item})
+					continue
+				}
 				if !expected {
 					f.t.Fatalf("unexpected provider history write: %v", next)
 				}
@@ -1271,6 +1261,11 @@ func assertDCSHistoryBeforeCommit(f *realtimeFixture, p peer, op any, edits ...h
 				f.wsBarrier()
 				f.noCreate()
 				f.provider(ack)
+			case "conversation.item.create":
+				item, _ := next["item"].(object)
+				if item["type"] != "message" || item["role"] != "system" {
+					f.t.Fatalf("unexpected provider context write: %v", next)
+				}
 			case "session.update":
 			case "input_audio_buffer.commit":
 				f.provider(f.committed("pilot-3"))
@@ -1290,6 +1285,19 @@ func assertDCSHistoryBeforeCommit(f *realtimeFixture, p peer, op any, edits ...h
 	}
 }
 
+// qualifyingRead starts an actual Core read before the response under test.
+// That gives generated speech the same flight-bound provenance as a readback.
+func qualifyingRead(f *realtimeFixture, create object, id string) object {
+	f.t.Helper()
+	token := create["metadata"].(object)["turn"].(string)
+	proposeDCSTool(f, token, id, "query_flight_state", "{}")
+	result := f.wsCommand("conversation.item.create")["item"].(object)
+	if result["type"] != "function_call_output" || result["call_id"] != "call-"+id {
+		f.t.Fatalf("unexpected Core result: %v", result)
+	}
+	return f.wsCommand("response.create")["response"].(object)
+}
+
 func TestDCSRetiredSeatCorrectsAudioHistory(t *testing.T) {
 	t.Run("unplayed", func(t *testing.T) { exerciseDCSRetiredAudio(t, 0, false) })
 	t.Run("heard_prefix", func(t *testing.T) { exerciseDCSRetiredAudio(t, 48, false) })
@@ -1303,9 +1311,10 @@ func exerciseDCSRetiredAudio(t *testing.T, played int, complete bool) {
 	first := dcsTestTurn(f, p, op, 4, 1, nil)
 	finishDCSNoTool(f, p, op, first, "completed-discussion")
 	next := dcsTestTurn(f, p, op, 6, 2, nil)
+	next = qualifyingRead(f, next, "seat-audio-read")
 	const response = "seat-crossing-response"
 	assistant := "assistant-" + response
-	f.provider(responseCreated(response, next["metadata"].(object)["turn"].(string)))
+	f.provider(object{"type": "response.created", "response": object{"id": response, "metadata": next["metadata"]}})
 	f.provider(responsePCM(response, testPCM(96, 3)))
 	p.status(op, false, true)
 	output := p.read("output_audio")
@@ -1331,9 +1340,7 @@ func exerciseDCSRetiredAudio(t *testing.T, played int, complete bool) {
 	case <-f.ctx.Done():
 		t.Fatal("context stream unavailable")
 	}
-	if !complete {
-		p.read("output_abort")
-	}
+	p.read("output_abort")
 	if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
 		t.Fatalf("seat change did not preserve discussion: %v", status)
 	}
@@ -1348,11 +1355,11 @@ func exerciseDCSRetiredAudio(t *testing.T, played int, complete bool) {
 	}
 	switch {
 	case complete:
-		assertDCSHistoryBeforeCommit(f, p, op)
+		assertDCSHistoryBeforeCommit(f, p, op, historyEdit{kind: providerDelete, part: assistantPart{item: "call-item-seat-audio-read"}}, historyEdit{kind: providerDelete, part: assistantPart{item: "rio_dcs_2"}})
 	case played > 0:
-		assertDCSHistoryBeforeCommit(f, p, op, historyEdit{kind: providerTruncate, part: assistantPart{item: assistant}, endMS: played / 24})
+		assertDCSHistoryBeforeCommit(f, p, op, historyEdit{kind: providerDelete, part: assistantPart{item: "call-item-seat-audio-read"}}, historyEdit{kind: providerDelete, part: assistantPart{item: "rio_dcs_2"}}, historyEdit{kind: providerTruncate, part: assistantPart{item: assistant}, endMS: played / 24})
 	default:
-		assertCancelledItemsBeforeCommit(f, p, op, "pilot-2", assistant)
+		assertDCSHistoryBeforeCommit(f, p, op, historyEdit{kind: providerDelete, part: assistantPart{item: "call-item-seat-audio-read"}}, historyEdit{kind: providerDelete, part: assistantPart{item: "rio_dcs_2"}}, historyEdit{kind: providerDelete, part: assistantPart{item: "pilot-2"}}, historyEdit{kind: providerDelete, part: assistantPart{item: assistant}})
 	}
 }
 
@@ -1401,8 +1408,9 @@ func TestDCSSeatCrossesAttachmentWriter(t *testing.T) {
 			first := dcsTestTurn(f, p, op, 4, 1, nil)
 			finishDCSNoTool(f, p, op, first, "completed-discussion")
 			next := dcsTestTurn(f, p, op, 6, 2, nil)
+			next = qualifyingRead(f, next, "seat-audio-read")
 			const response = "writer-crossing"
-			f.provider(responseCreated(response, next["metadata"].(object)["turn"].(string)))
+			f.provider(object{"type": "response.created", "response": object{"id": response, "metadata": next["metadata"]}})
 			f.provider(responsePCM(response, testPCM(48, 3)))
 			p.status(op, false, true)
 			output := p.read("output_audio")
@@ -1454,9 +1462,7 @@ func TestDCSSeatCrossesAttachmentWriter(t *testing.T) {
 			} else if !publishedFinal {
 				p.status(op, false, true)
 			}
-			if !publishedFinal {
-				p.read("output_abort")
-			}
+			p.read("output_abort")
 			if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
 				t.Fatalf("seat retirement did not preserve discussion: %v", status)
 			}
@@ -1516,8 +1522,9 @@ func TestDCSRetiredHistoryStaysWithAttachmentOperation(t *testing.T) {
 			first := dcsTestTurn(f, p, op, 4, 1, nil)
 			finishDCSNoTool(f, p, op, first, "completed-discussion")
 			next := dcsTestTurn(f, p, op, 6, 2, nil)
+			next = qualifyingRead(f, next, "seat-audio-read")
 			const response = "queued-before-attachment-change"
-			f.provider(responseCreated(response, next["metadata"].(object)["turn"].(string)))
+			f.provider(object{"type": "response.created", "response": object{"id": response, "metadata": next["metadata"]}})
 			f.provider(responsePCM(response, testPCM(48, 3)))
 			p.status(op, false, true)
 			output := p.read("output_audio")
@@ -1601,6 +1608,34 @@ func TestDCSRetiredHistoryStaysWithAttachmentOperation(t *testing.T) {
 					t.Fatal("replacement Core context stream unavailable")
 				}
 			}
+			if !saturated && !mediaLost {
+				if unavailable := p.read("status"); unavailable["operation_id"] != op || unavailable["core"] != "unavailable" {
+					t.Fatalf("replacement conversation did not survive outage: %v", unavailable)
+				}
+				if ready := p.read("status"); ready["operation_id"] != op || ready["core"] != "ready" {
+					t.Fatalf("replacement operation did not recover Core: %v", ready)
+				}
+				current := dcsTestTurn(f, p, op, 12, 3, nil)
+				finishDCSNoTool(f, p, op, current, "new-operation")
+				return
+			}
+			if mediaLost {
+				free()
+				p.read("output_audio")
+				p.reply(22)
+				p.status(op, false, false)
+				if unavailable := p.read("status"); unavailable["operation_id"] != op || unavailable["core"] != "unavailable" {
+					t.Fatalf("conversation did not survive outage: %v", unavailable)
+				}
+				if ready := p.read("status"); ready["operation_id"] != op || ready["core"] != "ready" {
+					t.Fatalf("Core did not recover: %v", ready)
+				}
+				p.send(object{"type": "media_ready", "request_id": 23, "ready": true})
+				p.reply(23)
+				p.status(op, false, false)
+				assertCancelledItemsBeforeCommit(f, p, op, "pilot-2", "assistant-"+response)
+				return
+			}
 			waitSignal(t, f.ctx, retired)
 			if saturated {
 				free()
@@ -1610,24 +1645,11 @@ func TestDCSRetiredHistoryStaysWithAttachmentOperation(t *testing.T) {
 				assertCancelledItemsBeforeCommit(f, p, op, "pilot-2", "assistant-"+response)
 				return
 			}
-			if mediaLost {
-				free()
-				p.read("output_audio")
-				p.reply(22)
-				p.status(op, false, false)
-			}
 			if changed := p.read("status"); changed["operation_id"] != op || changed["reason"] != "context_changed" {
 				t.Fatalf("replacement operation ended at seat change: %v", changed)
 			}
 			if ready := p.read("status"); ready["operation_id"] != op || ready["core"] != "ready" {
 				t.Fatalf("replacement operation did not recover Core: %v", ready)
-			}
-			if mediaLost {
-				p.send(object{"type": "media_ready", "request_id": 23, "ready": true})
-				p.reply(23)
-				p.status(op, false, false)
-				assertCancelledItemsBeforeCommit(f, p, op, "pilot-2", "assistant-"+response)
-				return
 			}
 			current := dcsTestTurn(f, p, op, 12, 3, nil)
 			finishDCSNoTool(f, p, op, current, "new-operation")
@@ -1808,7 +1830,7 @@ func TestDCSEndReleasesAttachmentDeliveryReference(t *testing.T) {
 	}
 }
 
-func TestDCSRejectedUnsentToolHistoryAtSeatRetirement(t *testing.T) {
+func TestDCSRejectedUnsentToolHistorySurvivesSeatChange(t *testing.T) {
 	for _, published := range []bool{false, true} {
 		name := "abandoned_followup"
 		if published {
@@ -1833,7 +1855,6 @@ func TestDCSRejectedUnsentToolHistoryAtSeatRetirement(t *testing.T) {
 			proposeDCSTool(f, next["metadata"].(object)["turn"].(string), call, "execute_comm",
 				`{"intent":`)
 			item := f.wsCommand("conversation.item.create")["item"].(object)
-			resultID := item["id"].(string)
 			var result object
 			if err := json.Unmarshal([]byte(item["output"].(string)), &result); err != nil ||
 				result["reason"] != "invalid_arguments" || result["trace_id"] != nil {
@@ -1863,30 +1884,20 @@ func TestDCSRejectedUnsentToolHistoryAtSeatRetirement(t *testing.T) {
 				t.Fatal("Core context stream unavailable")
 			}
 			status := p.read("status")
-			if status["operation_id"] != op || status["reason"] != "context_changed" {
-				t.Fatalf("seat retirement ended the discussion: %v", status)
+			if status["operation_id"] != op || status["core"] != "unavailable" {
+				t.Fatalf("seat change ended the discussion: %v", status)
 			}
+			status = p.read("status")
 			if !published {
-				if stop := f.wsCommand("response.cancel"); stop["response_id"] != response {
-					t.Fatalf("unexpected follow-up cancellation: %v", stop)
-				}
-				f.provider(object{"type": "response.done", "response": object{"id": response, "status": "cancelled", "output": []object{}}})
+				f.provider(object{"type": "response.done", "response": object{"id": response, "status": "completed", "output": []object{}}})
 				waitSignal(t, f.ctx, terminalHandled)
-			}
-			if status["core"] != "ready" {
-				status = p.read("status")
+				p.status(op, false, false)
 			}
 			if status["operation_id"] != op || status["core"] != "ready" {
 				t.Fatalf("seat did not resynchronize: %v", status)
 			}
-			if published {
-				assertDCSHistoryBeforeCommit(f, p, op)
-			} else {
-				assertDCSHistoryBeforeCommit(f, p, op,
-					historyEdit{kind: providerDelete, part: assistantPart{item: "pilot-2"}},
-					historyEdit{kind: providerDelete, part: assistantPart{item: "call-item-" + call}},
-					historyEdit{kind: providerDelete, part: assistantPart{item: resultID}})
-			}
+			next = dcsTestTurn(f, p, op, 8, 3, nil)
+			finishDCSNoTool(f, p, op, next, "same-discussion")
 			if toolRequests.Load() != 0 {
 				t.Fatalf("rejected tool unexpectedly dispatched to Core: %d requests", toolRequests.Load())
 			}
@@ -1928,7 +1939,7 @@ func TestDCSReadObservationWithdrawsBeforeLateAudioClosure(t *testing.T) {
 		t.Fatalf("the stale reading should retire only its turn: %v", status)
 	}
 }
-func TestDCSResultHistoryRetirementBeforeFollowupCreate(t *testing.T) {
+func TestDCSResultHistorySurvivesSeatChangeBeforeFollowup(t *testing.T) {
 	t.Run("rejected_unsent", func(t *testing.T) { exerciseDCSResultRetirement(t, false) })
 	t.Run("sent_action", func(t *testing.T) { exerciseDCSResultRetirement(t, true) })
 }
@@ -1938,11 +1949,9 @@ func exerciseDCSResultRetirement(t *testing.T, sent bool) {
 	var toolRequests atomic.Int32
 	core := newLifecycleFixture(t, &toolRequests)
 	entered, release := make(chan struct{}), make(chan struct{})
-	retired := make(chan struct{}, 1)
 	free := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(free)
 	f, p, op := lifecycleVoice(t, core.route, func(c *serviceConfig) {
-		c.afterDCSRetirement = func() { retired <- struct{}{} }
 		setup := c.setup
 		c.setup = func(ctx context.Context, prompts object) (streamingProvider, error) {
 			provider, err := setup(ctx, prompts)
@@ -1969,7 +1978,7 @@ func exerciseDCSResultRetirement(t *testing.T, sent bool) {
 			t.Fatalf("native fixture did not confirm the sent action: %v", outcome)
 		}
 	}
-	resultID := f.wsCommand("conversation.item.create")["item"].(object)["id"].(string)
+	f.wsCommand("conversation.item.create")
 	waitSignal(t, f.ctx, entered)
 	select {
 	case disconnect := <-core.streams:
@@ -1978,27 +1987,25 @@ func exerciseDCSResultRetirement(t *testing.T, sent bool) {
 	case <-f.ctx.Done():
 		t.Fatal("Core context stream unavailable")
 	}
-	waitSignal(t, f.ctx, retired)
-	free()
-	if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
-		t.Fatalf("seat retirement ended discussion: %v", status)
+	if status := p.read("status"); status["operation_id"] != op || status["core"] != "unavailable" {
+		t.Fatalf("seat outage ended discussion: %v", status)
 	}
 	if status := p.read("status"); status["operation_id"] != op || status["core"] != "ready" {
 		t.Fatalf("seat did not resynchronize: %v", status)
 	}
+	free()
+	followup := f.wsCommand("response.create")["response"].(object)
+	f.provider(object{"type": "response.created", "response": object{"id": "old-command-result", "metadata": followup["metadata"]}})
+	f.provider(object{"type": "response.done", "response": object{"id": "old-command-result", "status": "completed", "output": []object{}}})
+	p.status(op, false, false)
+	replacement := dcsTestTurn(f, p, op, 8, 3, nil)
+	finishDCSNoTool(f, p, op, replacement, "new-discussion")
+	want := int32(0)
 	if sent {
-		assertDCSHistoryBeforeCommit(f, p, op)
-		if toolRequests.Load() != 1 {
-			t.Fatalf("sent action dispatched %d Core requests, want one", toolRequests.Load())
-		}
-		return
+		want = 1
 	}
-	assertDCSHistoryBeforeCommit(f, p, op,
-		historyEdit{kind: providerDelete, part: assistantPart{item: "pilot-2"}},
-		historyEdit{kind: providerDelete, part: assistantPart{item: "call-item-racing"}},
-		historyEdit{kind: providerDelete, part: assistantPart{item: resultID}})
-	if toolRequests.Load() != 0 {
-		t.Fatalf("rejected tool unexpectedly dispatched %d Core requests", toolRequests.Load())
+	if toolRequests.Load() != want {
+		t.Fatalf("Core requests = %d, want %d", toolRequests.Load(), want)
 	}
 }
 
@@ -2055,7 +2062,11 @@ func TestDCSMissionResponseNewerSeatRevokesContinuation(t *testing.T) {
 			if count := core.queryCount.Load(); count != 1 {
 				t.Fatalf("Core query calls = %d, want exactly one", count)
 			}
-			if status := p.read("status"); status["operation_id"] != op || status["reason"] != "context_changed" {
+			status := p.read("status")
+			if status["operation_id"] == op && status["reason"] == "core_health_changed" && status["core"] == "unavailable" {
+				status = p.read("status")
+			}
+			if status["operation_id"] != op || status["reason"] != "context_changed" {
 				t.Fatalf("query reply did not retire only the old turn: %v", status)
 			}
 			core.seat.Store(true)
@@ -2211,8 +2222,9 @@ func exerciseDCSSeatChangeWaitingInterruption(t *testing.T, probe bool) {
 	op := beginOperation(p)
 	f.watch(f.peers)
 	create := dcsTestTurn(f, p, op, 4, 1, nil)
+	create = qualifyingRead(f, create, "seat-audio-read")
 	const response = "stopped-before-seat-change"
-	f.provider(responseCreated(response, create["metadata"].(object)["turn"].(string)))
+	f.provider(object{"type": "response.created", "response": object{"id": response, "metadata": create["metadata"]}})
 	f.provider(responsePCM(response, testPCM(48, 3)))
 	p.status(op, false, true)
 	output := p.read("output_audio")["output_id"]
@@ -2313,7 +2325,7 @@ func exerciseDCSSeatChangeWaitingInterruption(t *testing.T, probe bool) {
 	if exactReplies != 1 {
 		t.Fatalf("waiting interruption was settled %d times, want one", exactReplies)
 	}
-	next := dcsTestTurn(f, p, op, 8, 2, nil)
+	next := dcsTestTurn(f, p, op, 8, 2, nil, "call-item-seat-audio-read", "rio_dcs_1")
 	finishDCSNoTool(f, p, op, next, "same-discussion-after-interruption")
 }
 
@@ -2372,8 +2384,9 @@ func exerciseDCSStopWithExtraOutput(t *testing.T, seatFirst, function bool, comp
 	op := beginOperation(p)
 	f.watch(f.peers)
 	create := dcsTestTurn(f, p, op, 4, 1, nil)
+	create = qualifyingRead(f, create, "seat-audio-read")
 	assistant := "assistant-" + response
-	f.provider(responseCreated(response, create["metadata"].(object)["turn"].(string)))
+	f.provider(object{"type": "response.created", "response": object{"id": response, "metadata": create["metadata"]}})
 	f.provider(object{"type": "response.output_item.done", "response_id": response,
 		"item": object{"id": assistant, "type": "message", "role": "assistant"}})
 	f.provider(responsePCM(response, testPCM(48, 3)))
@@ -2460,8 +2473,8 @@ func exerciseDCSStopWithExtraOutput(t *testing.T, seatFirst, function bool, comp
 		assertDCSHistoryBeforeCommit(f, p, op, historyEdit{kind: providerDelete,
 			part: assistantPart{item: unheard}})
 	}
-	if toolRequests.Load() != 0 {
-		t.Fatalf("cancelled terminal dispatched %d Core requests", toolRequests.Load())
+	if toolRequests.Load() != 1 {
+		t.Fatalf("cancelled terminal dispatched %d Core requests, want only the qualifying read", toolRequests.Load())
 	}
 }
 
@@ -2503,9 +2516,10 @@ func TestDCSExplicitStopPreservesHeardPrefixAfterReaderDetach(t *testing.T) {
 			op := beginOperation(p)
 			f.watch(f.peers)
 			create := dcsTestTurn(f, p, op, 4, 1, nil)
+			create = qualifyingRead(f, create, "seat-audio-read")
 			const response = "stop-before-reader-detach"
 			assistant := "assistant-" + response
-			f.provider(responseCreated(response, create["metadata"].(object)["turn"].(string)))
+			f.provider(object{"type": "response.created", "response": object{"id": response, "metadata": create["metadata"]}})
 			f.provider(object{"type": "response.output_item.done", "response_id": response,
 				"item": object{"id": assistant, "type": "message", "role": "assistant"}})
 			firstAudio := responsePCM(response, testPCM(48, 3))

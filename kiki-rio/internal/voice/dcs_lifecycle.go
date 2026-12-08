@@ -164,7 +164,14 @@ func (t *dcsTurn) verifyBinding() (*coreContext, error) {
 		return nil, nil
 	}
 	if !current.usable() || !baseline.Binding.matches(current.Binding) {
-		return &current, errDCSContextChanged
+		if t.observeContext != nil {
+			t.observeContext(&current)
+		}
+		if t.observed.Load() != nil {
+			return &current, errDCSContextChanged
+		}
+		t.baseline.CompareAndSwap(baseline, nil)
+		return nil, nil
 	}
 	if t.coreTools.Load() == nil {
 		if err := t.loadCoreCatalog(ctx, current); err != nil {
@@ -184,14 +191,31 @@ func (s *voiceService) updateDCSContext(op *voiceOperation, current *coreContext
 	}
 	previous := op.dcsCurrent
 	if current != nil {
+		if op.dcsRetiredInstances[current.Binding.Instance] {
+			return
+		}
 		if last := op.dcsLast; last != nil && current.Binding.Instance == last.Binding.Instance &&
 			(current.Binding.Sequence < last.Binding.Sequence ||
 				current.Binding.sameMission(last.Binding) && current.Binding.Revision < last.Binding.Revision) {
 			return
 		}
-		if op.dcsLast != nil && !op.dcsLast.Binding.sameMission(current.Binding) {
-			s.loseWithReason("context_changed")
-			return
+		if current.Lifecycle.Status != "unknown" {
+			confirmed := op.dcsConfirmed
+			if confirmed == nil && op.dcsLast != nil && op.dcsLast.Lifecycle.Status != "unknown" {
+				confirmed = op.dcsLast
+			}
+			if confirmed != nil && !confirmed.Binding.sameMission(current.Binding) {
+				op.changeMission()
+			} else if confirmed != nil && current.Binding.Revision != confirmed.Binding.Revision {
+				op.dcsMissionVersion++
+			}
+			op.dcsConfirmed = current
+		}
+		if op.dcsLast != nil && op.dcsLast.Binding.Instance != current.Binding.Instance {
+			if op.dcsRetiredInstances == nil {
+				op.dcsRetiredInstances = make(map[string]bool)
+			}
+			op.dcsRetiredInstances[op.dcsLast.Binding.Instance] = true
 		}
 		op.dcsLast = current
 		if op.dcsFenced != nil {
@@ -202,7 +226,7 @@ func (s *voiceService) updateDCSContext(op *voiceOperation, current *coreContext
 		}
 	}
 	op.dcsCurrent = current
-	if current == nil {
+	if current == nil || current.Lifecycle.Status == "unknown" {
 		s.onConditionalObservation(conditionalObservation{operation: op, unavailable: true})
 		s.onNoteObservation(noteObservation{operation: op, unavailable: true})
 	} else if !current.usable() {
@@ -225,8 +249,19 @@ func (s *voiceService) updateDCSContext(op *voiceOperation, current *coreContext
 	}
 	if p := s.current; p != nil && previous != nil && previous.usable() {
 		if current == nil || !current.usable() || !previous.Binding.matches(current.Binding) || s.dcsObservationWithdrawn(p, *current) {
-			s.invalidateDCSInput(p)
-			if s.current == p {
+			if in := s.input; in != nil && in.origin == p && in.dcs != nil {
+				in.dcs.dispatch.cancel()
+				in.dcs.baseline.Store(nil)
+			}
+			if g := s.generation; g != nil && g.origin == p && g.dcs != nil {
+				g.dcs.dispatch.cancel()
+				g.dcs.baseline.Store(nil)
+			}
+			observation := current
+			if observation == nil {
+				observation = &coreContext{}
+			}
+			if s.dcsObservationWithdrawn(p, *observation) {
 				s.withdrawDCSOutput(p)
 			}
 		}
@@ -234,28 +269,53 @@ func (s *voiceService) updateDCSContext(op *voiceOperation, current *coreContext
 	s.publishDCSHealth()
 }
 
-func (s *voiceService) dcsObservationWithdrawn(p *voiceAttachment, current coreContext) bool {
-	var observation *dcsObservation
-	if g := s.generation; g != nil && g.dcs != nil && g.origin == p && g.epoch == p.epoch {
-		observation = g.dcs.observed.Load()
-	} else if d := p.delivery; d != nil && !d.complete.Load() && d.dcsHistory != nil &&
-		d.dcsHistory.owner == (dcsOutputOwner{operation: s.operation, peer: p, epoch: p.epoch}) {
-		observation = d.dcsHistory.observation
+func (op *voiceOperation) changeMission() {
+	op.dcsMissionVersion++
+	op.dcsMissionEpoch++
+	clear(op.missionTimers)
+	clear(op.earlyMissionTimers)
+	clear(op.pendingTimerStarts)
+	pending := op.pendingTimerSpeech[:0]
+	for _, event := range op.pendingTimerSpeech {
+		if event.kind != "mission" {
+			pending = append(pending, event)
+		}
 	}
-	return observation != nil && !observation.matches(current)
+	op.pendingTimerSpeech = pending
 }
 
-func (s *voiceService) invalidateDCSInput(p *voiceAttachment) {
-	if in := s.input; in != nil && in.origin == p {
-		if in.dcs != nil {
-			in.dcs.retire()
-		}
-		s.abortCapture(in)
-		if s.current == p {
-			s.retireInput(p, true)
+func (s *voiceService) dcsObservationWithdrawn(p *voiceAttachment, current coreContext) bool {
+	if g := s.generation; g != nil && g.dcs != nil && g.origin == p && g.epoch == p.epoch {
+		if observation := g.dcs.observed.Load(); observation != nil && !observation.matches(current) {
+			return true
 		}
 	}
+	if d := p.delivery; d != nil && d.dcsHistory != nil &&
+		d.dcsHistory.owner == (dcsOutputOwner{operation: s.operation, peer: p, epoch: p.epoch}) {
+		if observation := d.dcsHistory.observation; observation != nil && !observation.matches(current) {
+			return true
+		}
+	}
+	if s.operation != nil {
+		if correction := s.operation.interrupt.current; correction != nil && correction.origin == p && correction.delivery != nil && !correction.consumed {
+			if g := s.generation; g != nil && g.dcs != nil && g.origin == p && g.epoch == correction.epoch && g.token == correction.delivery.token {
+				if observation := g.dcs.observed.Load(); observation != nil && !observation.matches(current) {
+					return true
+				}
+			}
+			history := correction.delivery.dcsHistory
+			if history == nil && correction.dcsRetirement != nil {
+				history = correction.dcsRetirement.history
+			}
+			if history != nil && history.owner == (dcsOutputOwner{operation: s.operation, peer: p, epoch: correction.epoch}) &&
+				history.observation != nil && !history.observation.matches(current) {
+				return true
+			}
+		}
+	}
+	return false
 }
+
 func (s *voiceService) retireDCSWriterTurn(event dcsWriterWithdrawal) {
 	op := event.operation
 	if s.operation != op {
@@ -270,8 +330,11 @@ func (s *voiceService) retireDCSWriterTurn(event dcsWriterWithdrawal) {
 		s.updateDCSContext(op, event.current)
 		return
 	}
-	if op.dcsCurrent != nil {
-		s.fenceDCSBinding(op, op.dcsCurrent.Binding)
+	if event.rejected != nil {
+		s.fenceDCSBinding(op, *event.rejected)
+		if s.generation != nil && !s.generation.retired && s.generation.token == event.turn && s.current == s.generation.origin {
+			s.withdrawDCSOutput(s.current)
+		}
 	}
 }
 
@@ -329,13 +392,18 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 	if s.operation != op || g.dcs.actionAuthorityRevoked() {
 		return
 	}
-	s.recordMissionTimerResult(op, event.call, event.result)
+	if g.dcs.missionEpoch == op.dcsMissionEpoch && (event.call == nil || event.call.timerName() != "start_mission_timer" || op.pendingTimerStarts[event.call]) {
+		s.recordMissionTimerResult(op, event.call, event.result)
+	}
 
 	if event.result["reason"] == "context_changed" {
 		// A sent action can settle after its speech was retired. Its
 		// rejection still fences that exact authority, never a newer one.
 		if baseline := g.dcs.baseline.Load(); baseline != nil {
 			s.fenceDCSBinding(op, baseline.Binding)
+		}
+		if s.generation == g && s.current == g.origin && !g.retired {
+			s.withdrawDCSOutput(g.origin)
 		}
 		return
 	}

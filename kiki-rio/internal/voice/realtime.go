@@ -80,6 +80,7 @@ type realtimeProvider struct {
 	generalEndTool      bool
 	trainingInput       bool
 	beforeResultHistory func()
+	missionVersion      uint64
 
 	expected                atomic.Pointer[realtimeCreate]
 	dcsHistoryMu            sync.Mutex
@@ -374,6 +375,16 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	}
 	if a.dcs != nil {
 		if a.kind == providerCommit {
+			if a.dcs.missionVersion > p.missionVersion {
+				changes := a.dcs.missionVersion - p.missionVersion
+				message := fmt.Sprintf("DCS flight context update: %d mission or player transition(s) occurred since the previous conversation turn. Earlier flight observations and action results refer to earlier flight contexts. Use fresh Core queries and current pilot instructions for the current context.", changes)
+				if err := writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.create", "item": object{
+					"type": "message", "role": "system", "content": []object{{"type": "input_text", "text": message}},
+				}}); err != nil {
+					return err
+				}
+				p.missionVersion = a.dcs.missionVersion
+			}
 			current, err := a.dcs.verifyBinding()
 			if err != nil {
 				return dcsWriterContextChange{current: current}

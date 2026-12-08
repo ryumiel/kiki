@@ -95,6 +95,13 @@ func dcsCommit(f *realtimeFixture, pcm []byte, deleted ...string) any {
 	var installed any
 	select {
 	case next := <-f.commands:
+		if next["type"] == "conversation.item.create" {
+			item := next["item"].(object)
+			if item["type"] != "message" || item["role"] != "system" {
+				f.t.Fatalf("unexpected conversation context event: %v", next)
+			}
+			next = <-f.commands
+		}
 		if next["type"] == "session.update" {
 			installed = next["session"].(object)["instructions"]
 			next = f.wsCommand("input_audio_buffer.commit")

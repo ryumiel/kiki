@@ -8,6 +8,61 @@ import (
 	"testing"
 )
 
+func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
+	peer := &voiceAttachment{
+		attachment:           &attachment{shared: true, hello: true},
+		capabilityEnrollment: capabilityEnrollment{device: [16]byte{1}, revoked: make(chan struct{})},
+	}
+	relay := &attachedCoreRelay{
+		state:        newCoreRelayState("core", nil),
+		mission:      object{"core_instance_id": "core", "mission_id": "Elvis54", "generation": 1, "player_revision": 1},
+		capabilities: []object{{"id": "checklist", "readOnly": true, "tool": dcsTool("query_checklist_status", "Read checklist", object{})}},
+	}
+	peer.coreRelay = relay
+	s := &voiceService{operation: &voiceOperation{ctx: context.Background()}, peers: map[*voiceAttachment]struct{}{peer: {}}}
+	s.config.mode = "general"
+	s.activities.selection = activitySelection{kind: activityDCS, core: relay.binding}
+	before := s.selectedFlightBinding()
+	relay.mission["generation"] = 2
+	for _, tc := range []struct {
+		name  string
+		start *coreBinding
+		want  bool
+	}{
+		{"before restart", before, false},
+		{"while loading", nil, false},
+		{"after restart", s.selectedFlightBinding(), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := s.publicationTurnForFlight(peer, tc.start)
+			defer turn.cancelCtx()
+			if turn.catalog.mission != tc.want || turn.catalog.bind(&dcsToolCall{Name: "query_checklist_status"}) != tc.want {
+				t.Fatalf("catalog does not match admission binding: %+v", turn.catalog)
+			}
+		})
+	}
+}
+
+func TestSharedFlightTransitionsPreserveOnlyCurrentMissionTimers(t *testing.T) {
+	mission := "Elvis54"
+	flight := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
+	op := voiceOperation{missionTimers: map[string]string{"first": "engine check"}}
+	op.observeSharedFlight(&flight)
+	rejoined := flight
+	rejoined.Revision++
+	op.observeSharedFlight(&rejoined)
+	op.observeSharedFlight(&rejoined)
+	if op.dcsMissionVersion != 1 || len(op.missionTimers) != 1 {
+		t.Fatal("seat change or repeated snapshot retired the mission timer")
+	}
+	next := rejoined
+	next.Sequence++
+	op.observeSharedFlight(&next)
+	if op.dcsMissionVersion != 2 || len(op.missionTimers) != 0 {
+		t.Fatal("same-slot restart did not establish a new flight")
+	}
+}
+
 func TestSharedDCSFollowupRejectsOtherPublicationsAndDeviceReads(t *testing.T) {
 	read := object{"readOnly": true}
 	current := &publishedTool{descriptor: read}

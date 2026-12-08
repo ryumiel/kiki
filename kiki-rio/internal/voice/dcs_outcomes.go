@@ -34,6 +34,9 @@ func (s *voiceService) settleDCSOutcome(event dcsToolResult) {
 		if json.Unmarshal([]byte(event.call.Arguments), &arguments) == nil {
 			intent = arguments.Intent
 		}
+		if intent == "" && (event.call.timerName() == "start_mission_timer" || event.call.timerName() == "cancel_mission_timer") {
+			intent = event.call.timerName()
+		}
 	}
 	if trace == "" || intent == "" {
 		return
