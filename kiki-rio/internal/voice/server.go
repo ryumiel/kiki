@@ -366,6 +366,9 @@ type pilotTurn struct {
 }
 
 type voiceOperation struct {
+	conditionalAlerts      map[string]*conditionalAlert
+	conditionalBinding     coreBinding
+	lastConditional        *conditionalObservation
 	realTimers             map[string]*time.Timer
 	pendingTimerSpeech     []timerExpired
 	missionTimers          map[string]string

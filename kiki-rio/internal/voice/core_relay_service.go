@@ -152,6 +152,9 @@ func (s *voiceService) admitCoreRelay(p *voiceAttachment) {
 
 func (s *voiceService) detachCoreRelay(p *voiceAttachment) {
 	if relay := p.coreRelay; relay != nil {
+		if s.operation != nil && s.activities.selection.kind == activityDCS && s.activities.selection.core == relay.binding {
+			s.onConditionalObservation(conditionalObservation{operation: s.operation, unavailable: true})
+		}
 		p.coreRelay = nil
 		s.retireCoreRelayReadSpeech(relay, relay.state.current.id)
 		if receipt := relay.receipt; receipt != nil && receipt.waiting != nil {
@@ -187,6 +190,30 @@ func (p *voiceAttachment) replyCoreRelayUnavailable(c command) error {
 func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 	relay, m := p.coreRelay, c.data
 	switch c.kind {
+	case coreRelayAlertObservation:
+		if s.operation == nil || relay.state.current.id != relayPublicationID(m["publication_id"]) ||
+			relay.state.provider != m["provider_id"] || s.activities.selection.kind != activityDCS ||
+			s.activities.selection.core != relay.binding || relay.mission == nil || relay.missionUnavailable {
+			return nil
+		}
+		rawBinding, err := json.Marshal(relay.mission)
+		if err != nil {
+			return err
+		}
+		var binding coreBinding
+		if err := json.Unmarshal(rawBinding, &binding); err != nil || !binding.matches(binding) {
+			return errWire
+		}
+		rawObservation, err := json.Marshal(m["observation"])
+		if err != nil {
+			return err
+		}
+		var observation pilotAlertObservation
+		if err := json.Unmarshal(rawObservation, &observation); err != nil {
+			return errWire
+		}
+		s.onConditionalObservation(observation.conditional(s.operation, binding))
+		return nil
 	case coreRelayTimerElapsed:
 		if relay.state.current.id == relayPublicationID(m["publication_id"]) &&
 			relay.state.provider == m["provider_id"] &&
@@ -224,6 +251,9 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			relay.capabilities, _ = publicationDescriptors(m["capabilities"].([]any), true)
 			relay.mission, _ = missionState["binding"].(object)
 			relay.missionUnavailable = missionUnavailable
+			if s.operation != nil && s.activities.selection.kind == activityDCS && s.activities.selection.core == relay.binding && relay.mission == nil {
+				s.onConditionalObservation(conditionalObservation{operation: s.operation, unavailable: missionUnavailable})
+			}
 			s.retireCoreRelayReadSpeech(relay, previous)
 			reply["core_ref"], reply["provider_id"], reply["publication_id"] = relay.binding.logicalID, relay.state.provider, fmt.Sprintf("%032x", id)
 		}

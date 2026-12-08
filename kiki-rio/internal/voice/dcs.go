@@ -119,6 +119,7 @@ func (b coreBinding) matches(current coreBinding) bool {
 }
 
 type coreContext struct {
+	PilotAlertObservation *pilotAlertObservation `json:"pilot_alert_observation"`
 	MissionTimerCompletions []string    `json:"mission_timer_completions"`
 	Observation             string      `json:"observation_id"`
 	ReferenceRevision       uint64      `json:"reference_revision"`
@@ -148,7 +149,7 @@ func (c coreContext) fresh(source string) bool {
 
 func (d *DCSRoute) readContext(ctx context.Context) (coreContext, error) {
 	var result coreContext
-	err := d.readJSON(ctx, "/v1/context/snapshot", nil, 16384, &result)
+	err := d.readJSON(ctx, "/v1/context/snapshot", nil, 65536, &result)
 	return result, err
 }
 func (d *DCSRoute) readJSON(ctx context.Context, path string, request object, limit int64, result any) error {

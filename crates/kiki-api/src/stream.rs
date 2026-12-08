@@ -141,6 +141,7 @@ pub struct StreamBroadcaster {
     pending_telemetry: Mutex<Option<PendingTelemetry>>,
     pending_state_delta: Mutex<Option<PendingStateDelta>>,
     last_telemetry_emit: Mutex<Instant>,
+    last_alert_emit: Mutex<Instant>,
     last_state_emit: Mutex<Instant>,
     last_status: Mutex<HashMap<&'static str, SourceSignal>>,
     subscriptions: Arc<Mutex<SubscriptionRuntime>>,
@@ -174,6 +175,7 @@ impl StreamBroadcaster {
             last_telemetry_emit: Mutex::new(
                 Instant::now() - Duration::from_millis(TELEMETRY_COALESCE_MS),
             ),
+            last_alert_emit: Mutex::new(Instant::now() - Duration::from_secs(1)),
             last_state_emit: Mutex::new(Instant::now() - Duration::from_millis(DELTA_COALESCE_MS)),
             last_status: Mutex::new(HashMap::new()),
             subscriptions,
@@ -201,7 +203,8 @@ impl StreamBroadcaster {
             .current_reference_revision
             .swap(model.context.lifecycle.reference_revision, Ordering::SeqCst)
             != model.context.lifecycle.reference_revision;
-        if current.as_ref() != Some(&binding) || references_changed {
+        let binding_changed = current.as_ref() != Some(&binding);
+        if binding_changed || references_changed {
             self.pending_telemetry
                 .lock()
                 .expect("pending telemetry")
@@ -213,13 +216,25 @@ impl StreamBroadcaster {
             *current = Some(binding);
         }
         drop(current);
+        let mut snapshot =
+            serde_json::to_value(model.context_snapshot()).expect("context snapshot");
+        let mut last_alert = self.last_alert_emit.lock().expect("alert projection");
+        if !binding_changed && last_alert.elapsed() < Duration::from_secs(1) {
+            snapshot
+                .as_object_mut()
+                .expect("context snapshot")
+                .remove("pilot_alert_observation");
+        } else {
+            *last_alert = Instant::now();
+        }
+        drop(last_alert);
         self.emit_event(
             "context_event",
             json!({
                 "version": 1,
                 "core_instance_id": model.context.lifecycle.core_instance_id,
                 "event_sequence": self.context_event_sequence.fetch_add(1, Ordering::SeqCst),
-                "event": { "kind": "snapshot", "snapshot": model.context_snapshot() },
+                "event": { "kind": "snapshot", "snapshot": snapshot },
             }),
             model,
         );

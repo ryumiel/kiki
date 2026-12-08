@@ -44,6 +44,23 @@
       }
     },
     {
+      "id": "pilot_alert_observation",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_alert_observation",
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "publication_id": "00000000000000000000000000000001",
+        "observation": {
+          "current_destination_id": "steer:WAY PT 1",
+          "omitted_count": 0,
+          "destinations": [{ "id": "steer:WAY PT 1", "label": "WAY PT 1", "eta_minutes": 5.2 }],
+          "fuel_lb": 6500,
+          "warning_states": {}
+        }
+      }
+    },
+    {
       "id": "mission_timer_elapsed",
       "direction": "client",
       "valid": true,

@@ -46,6 +46,9 @@ pub async fn run_stream_status_monitor(
             _ = interval.tick() => {
                 let model = world_model.read().await;
                 stream_broadcaster.emit_status(&model);
+                if model.context.lifecycle.status == kiki_core::mission_context::LifecycleStatus::Active {
+                    stream_broadcaster.emit_context(&model);
+                }
             }
             _ = shutdown.recv() => {
                 break;

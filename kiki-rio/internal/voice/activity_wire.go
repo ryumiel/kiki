@@ -7,18 +7,19 @@ import (
 )
 
 const (
-	activityFeature       = "activity-selection/1"
-	coreRelayFeature      = "dcs-core-relay/2"
-	activityRequest       = "activity_request"
-	coreRelayPublish      = "core_relay_publish_v2"
-	coreRelayWithdraw     = "core_relay_withdraw"
-	coreRelayResult       = "core_relay_result"
-	coreRelayTimerElapsed = "core_relay_timer_elapsed"
+	activityFeature           = "activity-selection/1"
+	coreRelayFeature          = "dcs-core-relay/2"
+	activityRequest           = "activity_request"
+	coreRelayPublish          = "core_relay_publish_v2"
+	coreRelayWithdraw         = "core_relay_withdraw"
+	coreRelayResult           = "core_relay_result"
+	coreRelayTimerElapsed     = "core_relay_timer_elapsed"
+	coreRelayAlertObservation = "core_relay_alert_observation"
 )
 
 func isActivityCommand(kind string) bool {
 	switch kind {
-	case activityRequest, coreRelayPublish, coreRelayWithdraw, coreRelayResult, coreRelayTimerElapsed:
+	case activityRequest, coreRelayPublish, coreRelayWithdraw, coreRelayResult, coreRelayTimerElapsed, coreRelayAlertObservation:
 		return true
 	}
 	return false
@@ -34,7 +35,7 @@ func decodeActivityCommand(line []byte, m object, kind string, shared bool) (com
 	if !uniqueCapabilityFields(line) {
 		return command{}, errWire
 	}
-	if kind != coreRelayResult && kind != coreRelayTimerElapsed && !integer(m["request_id"], 1, maxID) {
+	if kind != coreRelayResult && kind != coreRelayTimerElapsed && kind != coreRelayAlertObservation && !integer(m["request_id"], 1, maxID) {
 		return command{}, errWire
 	}
 	valid := false
@@ -48,6 +49,9 @@ func decodeActivityCommand(line []byte, m object, kind string, shared bool) (com
 	case coreRelayTimerElapsed:
 		valid = fields(m, "type provider_id publication_id timer_id", "") && operation(m["provider_id"]) &&
 			relayPublicationID(m["publication_id"]) != 0 && activityText(m["timer_id"])
+	case coreRelayAlertObservation:
+		valid = fields(m, "type provider_id publication_id observation", "") && operation(m["provider_id"]) &&
+			relayPublicationID(m["publication_id"]) != 0 && validPilotAlertObservation(m["observation"])
 	}
 	if !valid {
 		return command{}, errWire

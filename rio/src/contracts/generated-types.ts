@@ -154,6 +154,22 @@ export interface Snapshot {
     stale: boolean;
   }[];
   reference_revision: number;
+  pilot_alert_observation?: {
+    current_destination_id: string | null;
+    /**
+     * @maxItems 257
+     */
+    destinations: {
+      id: string;
+      label: string;
+      eta_minutes: number | null;
+    }[];
+    omitted_count: number;
+    fuel_lb: number | null;
+    warning_states: {
+      [k: string]: boolean | undefined;
+    } | null;
+  };
   /**
    * @maxItems 128
    */

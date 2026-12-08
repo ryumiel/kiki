@@ -36,7 +36,7 @@ func (s *voiceService) publicationTurn(p *voiceAttachment) *dcsTurn {
 	}
 	catalog := &publicationTurn{generalActivity: s.activities.selection.kind != activityDCS, revision: s.activities.selectionRevision, byName: make(map[string]*publishedTool), tools: []object{}}
 	used := map[string]bool{endConversationToolName: true, savedProgramToolName: true, deviceClockCapability: true}
-	for _, tool := range realTimerTools {
+	for _, tool := range append(realTimerTools, conditionalAlertTools...) {
 		used[tool["name"].(string)] = true
 	}
 	for _, tool := range rioConversationTools {

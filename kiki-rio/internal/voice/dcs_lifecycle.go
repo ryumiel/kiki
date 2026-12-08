@@ -202,9 +202,19 @@ func (s *voiceService) updateDCSContext(op *voiceOperation, current *coreContext
 		}
 	}
 	op.dcsCurrent = current
+	if current == nil {
+		s.onConditionalObservation(conditionalObservation{operation: op, unavailable: true})
+	} else if !current.usable() {
+		s.onConditionalObservation(conditionalObservation{operation: op})
+	} else if op.lastConditional != nil && !op.lastConditional.binding.matches(current.Binding) {
+		s.onConditionalObservation(conditionalObservation{operation: op})
+	}
 	if current != nil && current.usable() {
 		for _, id := range current.MissionTimerCompletions {
 			s.onTimerExpired(timerExpired{operation: op, timerID: id, kind: "mission", instance: current.Binding.Instance})
+		}
+		if current.PilotAlertObservation != nil {
+			s.onConditionalObservation(current.PilotAlertObservation.conditional(op, current.Binding))
 		}
 	}
 	if p := s.current; p != nil && previous != nil && previous.usable() {

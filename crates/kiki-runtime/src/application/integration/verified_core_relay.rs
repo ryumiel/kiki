@@ -40,6 +40,7 @@ struct VerifiedLocalCore {
     mission: MissionObservation,
     capabilities: Value,
     timer_completions: Vec<(u64, String)>,
+    alert_observation: Value,
     writer: Arc<PinnedWriter>,
 }
 
@@ -94,6 +95,8 @@ enum Phase {
         reference: PublicationRef,
         local: VerifiedLocalCore,
         timer_cursor: u64,
+        alert_last_sent: Option<Instant>,
+        alert_last: Option<Value>,
     },
     Withdrawing {
         withdrawal: Withdrawal,
@@ -158,11 +161,14 @@ impl VerifiedCoreRelay {
             crate::core_tools::run_mutation(&world, &mut runtime, &request)
         })));
         let last_mission = parking_lot::Mutex::new(None);
+        let alert_cache =
+            parking_lot::Mutex::new((None::<MissionRef>, None::<Instant>, Value::Null));
         Self {
             local: Box::new(move || {
                 let (world, runtime) = (world.upgrade()?, runtime.upgrade()?);
                 let mut mission = last_mission.lock();
                 let mut timer_completions = Vec::new();
+                let mut alert_observation = Value::Null;
                 if let (Ok(current), Ok(runtime)) = (world.try_read(), runtime.try_read()) {
                     if !owns_world(&runtime, &current)
                         || current.context.lifecycle.core_instance_id != instance
@@ -179,12 +185,29 @@ impl VerifiedCoreRelay {
                         _ => mission_ref(&current, &instance)
                             .map_or(MissionObservation::Unavailable, MissionObservation::Current),
                     });
+                    let binding = mission
+                        .as_ref()
+                        .and_then(MissionObservation::binding)
+                        .cloned();
+                    let mut cache = alert_cache.lock();
+                    if cache.0 != binding
+                        || cache
+                            .1
+                            .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
+                    {
+                        cache.0 = binding;
+                        cache.1 = Some(Instant::now());
+                        cache.2 = serde_json::to_value(current.pilot_alert_observation())
+                            .unwrap_or(Value::Null);
+                    }
+                    alert_observation = cache.2.clone();
                 }
                 Some(VerifiedLocalCore {
                     instance: instance.clone(),
                     mission: mission.clone()?,
                     capabilities: relay_capabilities(mission.as_ref()?.binding()),
                     timer_completions,
+                    alert_observation,
                     writer: writer.clone(),
                 })
             }),
@@ -213,6 +236,8 @@ impl VerifiedCoreRelay {
                 reference,
                 local,
                 timer_cursor,
+                alert_last_sent,
+                alert_last,
             } => match (self.local)() {
                 Some(current) if current.unchanged(local) => {
                     if current.mission.binding().is_none() {
@@ -226,6 +251,18 @@ impl VerifiedCoreRelay {
                         *timer_cursor = *seq;
                         return Ok(Some(json!({"type":"core_relay_timer_elapsed",
                             "provider_id":reference.provider,"publication_id":reference.publication,"timer_id":id})));
+                    }
+                    let elapsed = alert_last_sent.map_or(Duration::MAX, |at| at.elapsed());
+                    if current.alert_observation.is_object()
+                        && ((alert_last.as_ref() != Some(&current.alert_observation)
+                            && elapsed >= Duration::from_millis(250))
+                            || elapsed >= Duration::from_secs(1))
+                    {
+                        *alert_last = Some(current.alert_observation.clone());
+                        *alert_last_sent = Some(Instant::now());
+                        return Ok(Some(json!({"type":"core_relay_alert_observation",
+                            "provider_id":reference.provider,"publication_id":reference.publication,
+                            "observation":current.alert_observation})));
                     }
                     return Ok(None);
                 }
@@ -347,6 +384,8 @@ impl VerifiedCoreRelay {
                     // Rio correlates completions with timers owned by its current
                     // voice operation, including timers that expired while detached.
                     timer_cursor: 0,
+                    alert_last_sent: None,
+                    alert_last: None,
                 };
                 Ok(None)
             }
@@ -563,6 +602,7 @@ fn fixture_runtime(
 ) -> VerifiedLocalCore {
     VerifiedLocalCore {
         timer_completions: Vec::new(),
+        alert_observation: Value::Null,
         instance: instance.into(),
         mission: MissionObservation::Current(MissionRef {
             mission: "fixture-mission".into(),
@@ -1074,6 +1114,56 @@ mod tests {
             }))
         );
         assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());
+    }
+
+    #[test]
+    fn alert_projection_is_bounded_and_replayed_for_new_voice_operations() {
+        let mut local = fixture_runtime("core", Arc::new(AtomicUsize::new(0)));
+        local.alert_observation = json!({"current_destination_id":"steer:WAY PT 1","omitted_count":0,
+            "destinations":[{"id":"steer:WAY PT 1","label":"WAY PT 1","eta_minutes":6.0}],
+            "fuel_lb":null,"warning_states":{}});
+        let source = Arc::new(Mutex::new(local));
+        let observed = source.clone();
+        let mut relay = VerifiedCoreRelay {
+            local: Box::new(move || Some(observed.lock().unwrap().clone())),
+            gate: CoreRelayWriteGate::default(),
+            phase: Phase::Idle { previous: None },
+        };
+        relay.refresh("conversation", || Some(1)).unwrap();
+        relay
+            .receive(
+                "conversation",
+                &json!({"type":"core_relay_publish_reply","request_id":1,
+            "result":"ok","provider_id":"provider","publication_id":"p1"}),
+            )
+            .unwrap();
+        let first = relay.refresh("conversation", || Some(2)).unwrap().unwrap();
+        assert_eq!(first["type"], "core_relay_alert_observation");
+        assert_eq!(first["observation"]["destinations"][0]["eta_minutes"], 6.0);
+        assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());
+        source.lock().unwrap().alert_observation["destinations"][0]["eta_minutes"] = json!(4.0);
+        assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());
+        if let Phase::Active {
+            alert_last_sent, ..
+        } = &mut relay.phase
+        {
+            *alert_last_sent = Some(Instant::now() - Duration::from_secs(2));
+        }
+        assert_eq!(
+            relay.refresh("conversation", || Some(2)).unwrap().unwrap()["observation"]
+                ["destinations"][0]["eta_minutes"],
+            4.0
+        );
+        if let Phase::Active {
+            alert_last_sent, ..
+        } = &mut relay.phase
+        {
+            *alert_last_sent = Some(Instant::now() - Duration::from_secs(2));
+        }
+        assert_eq!(
+            relay.refresh("conversation", || Some(2)).unwrap().unwrap()["type"],
+            "core_relay_alert_observation"
+        );
     }
 
     #[test]
