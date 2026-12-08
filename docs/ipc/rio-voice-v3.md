@@ -91,7 +91,8 @@ cockpit readback. For example, it can report an already tuned frequency.
 Queued and uncertain outcomes are reported as such. Rio never retries a
 command to establish its result.
 
-A checklist hold pauses the reading at the incomplete item. On a resume cue,
+A checklist hold pauses the reading at the incomplete item. Rio can acknowledge
+a pause or resume request aloud before handling the narration tool. On a resume cue,
 Rio checks the current Core session and item before reading it again. Core
 owns checklist progress, including advancement from cockpit evidence. If the end of a radio exchange is unknown,
 Rio waits for the pilot to ask it to resume.

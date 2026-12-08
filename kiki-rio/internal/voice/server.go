@@ -712,6 +712,7 @@ type generation struct {
 	dcs                    *dcsTurn
 	dcsToolUsed            bool
 	dcsToolCount           uint8
+	narrationPendingCall   *dcsToolCall
 	dcsPendingCall         *dcsToolCall
 	dcsActionItem          string
 	dcsInputItem           string
@@ -786,7 +787,7 @@ type voiceService struct {
 }
 
 func (g *generation) hasPendingTool() bool {
-	return g.dcsPendingCall != nil || g.clockPendingCall != ""
+	return g.narrationPendingCall != nil || g.dcsPendingCall != nil || g.clockPendingCall != ""
 }
 
 func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result error) {
@@ -3517,15 +3518,19 @@ func (s *voiceService) onProvider(f providerFact) {
 			return
 		}
 		g.donePart = f.part
-	case factRioConversationTool:
-		if f.tool == nil || g.part.item != "" || g.terminal {
-			s.lose()
-			return
-		}
-		s.dispatchRioConversationTool(g, f.tool)
-		return
-	case factDeviceClock, factDCSTool:
-		if f.kind == factDeviceClock {
+	case factRioConversationTool, factDeviceClock, factDCSTool:
+		if f.kind == factRioConversationTool {
+			if f.tool == nil || g.terminal || (g.part.item != "" && (!isChecklistNarrationTool(f.tool.Name) || g.part != f.part)) {
+				s.lose()
+				return
+			}
+			if g.part.item == "" {
+				s.rememberRetiredDCSItem(f.part.item)
+				s.dispatchRioConversationTool(g, f.tool)
+				return
+			}
+			g.narrationPendingCall = f.tool
+		} else if f.kind == factDeviceClock {
 			if g.terminal {
 				return
 			}
@@ -3689,6 +3694,8 @@ func (s *voiceService) resumeToolAfterAudio(p *voiceAttachment) {
 	}
 	// The continuation owns a new output. Wait for the previous output to drain
 	// so its response and part remain available for interruption and retirement.
+	narration := g.narrationPendingCall
+	g.narrationPendingCall = nil
 	call := g.dcsPendingCall
 	clockCall := g.clockPendingCall
 	g.dcsPendingCall = nil
@@ -3699,7 +3706,9 @@ func (s *voiceService) resumeToolAfterAudio(p *voiceAttachment) {
 	g.completionSent = false
 	g.terminal, g.dcsTerminalItems, g.finalTranscript = false, nil, ""
 	p.delivery = nil
-	if call != nil {
+	if narration != nil {
+		s.dispatchRioConversationTool(g, narration)
+	} else if call != nil {
 		s.dispatchDCSTool(g, call)
 	} else {
 		s.dispatchDeviceClock(g, clockCall)

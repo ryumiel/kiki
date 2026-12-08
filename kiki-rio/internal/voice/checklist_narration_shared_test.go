@@ -102,7 +102,18 @@ func sharedChecklistResume(t *testing.T, stage string) {
 	finishPilotSpeech(f, p, op, answer, "started", "Test item.", true)
 
 	pause := turn(8, 2, "pause")
-	proposeDCSTool(f, pause["metadata"].(object)["turn"].(string), "pause", "pause_checklist_narration", `{}`)
+	const pauseResponse = "first-pause"
+	f.provider(responseCreated(pauseResponse, pause["metadata"].(object)["turn"].(string)))
+	f.provider(responsePCM(pauseResponse, testPCM(4, 3)))
+	audio := hostedRead(p, "output_audio", nil)
+	f.provider(responsePartDone(pauseResponse))
+	mixed := dcsToolTerminal("pause", "pause_checklist_narration", "{}")
+	terminal := mixed["response"].(object)
+	spoken := responseTerminal(pauseResponse)["response"].(object)["output"].([]object)[0]
+	terminal["output"] = append(terminal["output"].([]object), spoken)
+	f.provider(mixed)
+	hostedRead(p, "output_done", nil)
+	p.send(object{"type": "playback", "operation_id": op, "output_id": audio["output_id"], "state": "complete", "played_samples": 4})
 	pauseOutput := f.wsCommand("conversation.item.create")["item"].(object)
 	if !strings.Contains(pauseOutput["output"].(string), "paused") {
 		t.Fatal(pauseOutput)

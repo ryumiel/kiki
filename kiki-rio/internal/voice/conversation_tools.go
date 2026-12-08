@@ -24,7 +24,7 @@ func decodeRioConversationTool(raw []byte, fact *providerFact) bool {
 	}
 	candidate := *fact
 	call, err := dcsResponseCall(raw, &candidate)
-	if err != nil || call == nil || candidate.part.item != "" {
+	if err != nil || call == nil || (candidate.part.item != "" && !isChecklistNarrationTool(call.Name)) {
 		return false
 	}
 	switch call.Name {
