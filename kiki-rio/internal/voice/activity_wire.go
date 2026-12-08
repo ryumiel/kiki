@@ -7,19 +7,20 @@ import (
 )
 
 const (
-	activityFeature           = "activity-selection/1"
-	coreRelayFeature          = "dcs-core-relay/2"
-	activityRequest           = "activity_request"
-	coreRelayPublish          = "core_relay_publish_v2"
-	coreRelayWithdraw         = "core_relay_withdraw"
-	coreRelayResult           = "core_relay_result"
-	coreRelayTimerElapsed     = "core_relay_timer_elapsed"
-	coreRelayAlertObservation = "core_relay_alert_observation"
+	activityFeature              = "activity-selection/1"
+	coreRelayFeature             = "dcs-core-relay/2"
+	activityRequest              = "activity_request"
+	coreRelayPublish             = "core_relay_publish_v2"
+	coreRelayWithdraw            = "core_relay_withdraw"
+	coreRelayResult              = "core_relay_result"
+	coreRelayTimerElapsed        = "core_relay_timer_elapsed"
+	coreRelayAlertObservation    = "core_relay_alert_observation"
+	coreRelayObservationValidity = "core_relay_observation_validity"
 )
 
 func isActivityCommand(kind string) bool {
 	switch kind {
-	case activityRequest, coreRelayPublish, coreRelayWithdraw, coreRelayResult, coreRelayTimerElapsed, coreRelayAlertObservation:
+	case activityRequest, coreRelayPublish, coreRelayWithdraw, coreRelayResult, coreRelayTimerElapsed, coreRelayAlertObservation, coreRelayObservationValidity:
 		return true
 	}
 	return false
@@ -35,7 +36,7 @@ func decodeActivityCommand(line []byte, m object, kind string, shared bool) (com
 	if !uniqueCapabilityFields(line) {
 		return command{}, errWire
 	}
-	if kind != coreRelayResult && kind != coreRelayTimerElapsed && kind != coreRelayAlertObservation && !integer(m["request_id"], 1, maxID) {
+	if kind != coreRelayResult && kind != coreRelayTimerElapsed && kind != coreRelayAlertObservation && kind != coreRelayObservationValidity && !integer(m["request_id"], 1, maxID) {
 		return command{}, errWire
 	}
 	valid := false
@@ -49,6 +50,9 @@ func decodeActivityCommand(line []byte, m object, kind string, shared bool) (com
 	case coreRelayTimerElapsed:
 		valid = fields(m, "type provider_id publication_id timer_id", "") && operation(m["provider_id"]) &&
 			relayPublicationID(m["publication_id"]) != 0 && activityText(m["timer_id"])
+	case coreRelayObservationValidity:
+		valid = fields(m, "type provider_id publication_id observation_validity", "") && operation(m["provider_id"]) &&
+			relayPublicationID(m["publication_id"]) != 0 && validRelayObservationValidity(m["observation_validity"])
 	case coreRelayAlertObservation:
 		valid = fields(m, "type provider_id publication_id observation", "") && operation(m["provider_id"]) &&
 			relayPublicationID(m["publication_id"]) != 0 && validPilotAlertObservation(m["observation"])
@@ -89,7 +93,10 @@ func activityText(v any) bool {
 }
 
 func validCoreRelayPublication(m object) bool {
-	if !fields(m, "type request_id core_instance_id capabilities mission_state context", "previous_publication_id") || !activityText(m["core_instance_id"]) {
+	if !fields(m, "type request_id core_instance_id capabilities mission_state context", "previous_publication_id observation_validity") || !activityText(m["core_instance_id"]) {
+		return false
+	}
+	if validity, present := m["observation_validity"]; present && !validRelayObservationValidity(validity) {
 		return false
 	}
 	if ref, present := m["previous_publication_id"]; present && relayPublicationID(ref) == 0 {
@@ -117,6 +124,31 @@ func validCoreRelayPublication(m object) bool {
 		fields(binding, "core_instance_id mission_id generation player_revision", "") &&
 		binding["core_instance_id"] == m["core_instance_id"] && activityText(binding["mission_id"]) &&
 		integer(binding["generation"], 0, maxID) && integer(binding["player_revision"], 0, maxID)
+}
+
+func validRelayObservationValidity(value any) bool {
+	values, ok := value.(object)
+	if !ok || len(values) > 64 {
+		return false
+	}
+	for key, value := range values {
+		if !activityText(key) || !activityText(value) {
+			return false
+		}
+	}
+	return true
+}
+
+func relayObservationValidity(value any) map[string]string {
+	values, ok := value.(object)
+	if !ok || !validRelayObservationValidity(value) {
+		return nil
+	}
+	result := make(map[string]string, len(values))
+	for key, value := range values {
+		result[key] = value.(string)
+	}
+	return result
 }
 
 func validCoreRelayResult(m object) bool {

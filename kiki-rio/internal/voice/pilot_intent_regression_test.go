@@ -168,7 +168,7 @@ func pilotSharedSteering(t *testing.T, scenario string) {
 		{"id": "query_f14_navigation_status", "readOnly": true, "tool": dcsTool("query_f14_navigation_status", "Read steering", object{})},
 		{"id": "execute_jester", "readOnly": false, "tool": dcsTool("execute_jester", "Select navigation", object{"intent": object{"type": "string"}}, "intent")},
 	}
-	p.send(object{"type": coreRelayPublish, "context": object{}, "request_id": 2, "core_instance_id": "local-runtime", "capabilities": capabilities, "mission_state": object{"status": "current", "binding": binding}})
+	p.send(object{"type": coreRelayPublish, "context": object{}, "request_id": 2, "core_instance_id": "local-runtime", "capabilities": capabilities, "mission_state": object{"status": "current", "binding": binding}, "observation_validity": object{"flight": "1"}})
 	publication := p.read("core_relay_publish_reply")
 	if publication["result"] != "ok" {
 		t.Fatal(publication)
@@ -214,7 +214,7 @@ func pilotSharedSteering(t *testing.T, scenario string) {
 		if read["capability_id"] != "query_f14_navigation_status" || read["read_only"] != true {
 			t.Fatalf("steering question sent a mutation: %v", read)
 		}
-		p.send(object{"type": coreRelayResult, "provider_id": read["provider_id"], "publication_id": read["publication_id"], "call_id": read["call_id"], "conversation_id": read["conversation_id"], "result": "executed", "output": object{"destination": "WAY PT 1"}})
+		p.send(object{"type": coreRelayResult, "provider_id": read["provider_id"], "publication_id": read["publication_id"], "call_id": read["call_id"], "conversation_id": read["conversation_id"], "result": "executed", "output": object{"data": object{"destination": "WAY PT 1"}, "observation": object{"binding": binding, "scopes": object{"flight": "1"}}}})
 		item := f.wsCommand("conversation.item.create")["item"].(object)
 		if !strings.Contains(item["output"].(string), "WAY PT 1") {
 			t.Fatalf("current steering observation missing: %v", item)
@@ -253,7 +253,7 @@ func pilotSharedSteering(t *testing.T, scenario string) {
 	if read["capability_id"] != "query_f14_navigation_status" || read["read_only"] != true {
 		t.Fatalf("the post-action read was not sent independently: %v", read)
 	}
-	p.send(object{"type": coreRelayResult, "provider_id": read["provider_id"], "publication_id": read["publication_id"], "call_id": read["call_id"], "conversation_id": read["conversation_id"], "result": "executed", "output": object{"destination": "WAY PT 2"}})
+	p.send(object{"type": coreRelayResult, "provider_id": read["provider_id"], "publication_id": read["publication_id"], "call_id": read["call_id"], "conversation_id": read["conversation_id"], "result": "executed", "output": object{"data": object{"destination": "WAY PT 2"}, "observation": object{"binding": binding, "scopes": object{"flight": "1"}}}})
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	if !strings.Contains(item["output"].(string), "WAY PT 2") {
 		t.Fatalf("steering observation missing: %v", item)

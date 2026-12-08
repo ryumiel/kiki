@@ -74,8 +74,29 @@ func openRustReplay(t *testing.T, binary, testName string) peer {
 	return peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
 }
 
+func TestCoreRelayValidityProofsRejectSupersededScopes(t *testing.T) {
+	mission := "Elvis54"
+	binding := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
+	proof := &relayProofNode{proof: observationProof{Binding: binding, Scopes: map[string]string{"bios": "1"}}}
+	proof = &relayProofNode{proof: observationProof{Binding: binding, Scopes: map[string]string{"lua": "2"}}, previous: proof}
+	if !proof.matches(binding, map[string]string{"bios": "1", "lua": "2", "unrelated": "changed"}) {
+		t.Fatal("unrelated scope invalidated the combined answer")
+	}
+	if proof.matches(binding, map[string]string{"bios": "3", "lua": "2"}) {
+		t.Fatal("superseded first read remained valid")
+	}
+	if proof.matches(binding, map[string]string{"bios": "1"}) {
+		t.Fatal("missing proof scope remained valid")
+	}
+	for _, value := range []any{nil, object{"bios": ""}, object{"bios": 12}} {
+		if validRelayObservationValidity(value) {
+			t.Fatalf("invalid validity accepted: %v", value)
+		}
+	}
+}
+
 func TestCoreRelayReadSpeechRetiresWithPublication(t *testing.T) {
-	for _, stage := range []string{"outage_before_audio", "mission_end_with_queued_audio", "mission_replacement_during_playback", "owner_detach_during_playback"} {
+	for _, stage := range []string{"outage_before_audio", "mission_end_with_queued_audio", "mission_replacement_during_playback", "owner_detach_during_playback", "validity_withdrawal_during_playback"} {
 		t.Run(stage, func(t *testing.T) { testSelectedActivityTool(t, "query_flight_state", stage) })
 	}
 }
@@ -171,7 +192,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	if clockRead {
 		capabilities = append(capabilities, object{"id": "fixture-clock", "readOnly": true, "purpose": "mission_time", "tool": dcsTool("read_simulator_clock", "Read the current simulator clock.", object{})})
 	}
-	publish := object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 2, "core_instance_id": binding["core_instance_id"], "capabilities": capabilities, "mission_state": object{"status": "current", "binding": binding}}
+	publish := object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 2, "core_instance_id": binding["core_instance_id"], "capabilities": capabilities, "mission_state": object{"status": "current", "binding": binding}, "observation_validity": object{"test": "v1"}}
 	var replay struct{ Publication, Clock, Ended object }
 	observed := stage == "observed_core"
 	var core peer
@@ -333,13 +354,21 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			if observed {
 				output = replay.Clock
 			}
+			if !live {
+				if observed {
+					output = object{"data": output, "observation": object{"binding": publish["mission_state"].(object)["binding"], "scopes": publish["observation_validity"]}}
+				} else {
+					if tool == "stale_mission_clock" {
+						output["status"] = "stale"
+						delete(output, "display")
+					}
+					output = object{"data": output, "observation": object{"binding": binding, "scopes": object{"test": "v1"}}}
+				}
+			}
 			switch tool {
 			case "replaced_core_clock":
 				p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": "0000000000000000000000000000ffff", "call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": output})
-				output = object{"status": "unavailable"}
-			case "stale_mission_clock":
-				output["status"] = "stale"
-				delete(output, "display")
+				output = object{"data": object{"status": "unavailable"}, "observation": object{"binding": binding, "scopes": object{"test": "v1"}}}
 			}
 			if live {
 				core.send(call)
@@ -467,7 +496,7 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 		t.Fatal(call)
 	}
 	p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"],
-		"call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{"altitude": 1200}})
+		"call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{"data": object{"altitude": 1200}, "observation": object{"binding": object{"core_instance_id": "local-runtime", "mission_id": "local-mission", "generation": 1, "player_revision": 1}, "scopes": object{"test": "v1"}}}})
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	if !strings.Contains(item["output"].(string), "1200") {
 		t.Fatal(item)
@@ -507,6 +536,23 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 			t.Fatal(reply)
 		}
 		verifyVoiceAfterRetiredRelayRead(t, f, observer, op, 3, item["id"])
+		return
+	}
+	if stage == "validity_withdrawal_during_playback" {
+		p.send(object{"type": coreRelayObservationValidity, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "observation_validity": object{"test": "v1", "unrelated": "v2"}})
+		select {
+		case <-retired:
+			t.Fatal("unrelated observation retired valid speech")
+		case <-time.After(25 * time.Millisecond):
+		}
+		p.send(object{"type": coreRelayObservationValidity, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "observation_validity": object{"test": "v2", "unrelated": "v2"}})
+		waitSignal(t, f.ctx, retired)
+		abort := hostedRead(p, "output_abort", nil)
+		if abort["output_id"] != output["output_id"] || abort["reason"] != "context_changed" {
+			t.Fatal(abort)
+		}
+		endRelayReadActivity(t, p, call["conversation_id"])
+		verifyVoiceAfterRetiredRelayRead(t, f, p, op, 2, item["id"])
 		return
 	}
 	var mission object

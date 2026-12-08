@@ -950,9 +950,16 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            result["output"],
+            result["output"]["data"],
             json!({"status":"current","display":"00:00:01"})
         );
+        let proof = &result["output"]["observation"];
+        assert_eq!(proof["binding"], first["mission_state"]["binding"]);
+        let clock_token = first["observation_validity"]["mission_clock"]
+            .as_str()
+            .filter(|token| !token.is_empty())
+            .expect("clock validity token");
+        assert_eq!(proof["scopes"], json!({"mission_clock": clock_token}));
         capture(2, Some("Trainer"));
         let other = relay.refresh("replay", || Some(2)).unwrap().unwrap();
         assert_eq!(other["capabilities"].as_array().unwrap().len(), 9);
@@ -1017,8 +1024,12 @@ mod tests {
         }
         expected["publication"]["mission_state"]["binding"]["mission_id"] =
             first["mission_state"]["binding"]["mission_id"].clone();
+        // Tokens include runtime-specific source state. Their relation to the
+        // clock proof is asserted above; preserve their opaque values here.
+        expected["publication"]["observation_validity"] = first["observation_validity"].clone();
+        expected["ended"]["observation_validity"] = ended["observation_validity"].clone();
         assert_eq!(
-            json!({"publication":first,"clock":result["output"],"ended":ended}),
+            json!({"publication":first,"clock":result["output"]["data"],"ended":ended}),
             expected
         );
     }
