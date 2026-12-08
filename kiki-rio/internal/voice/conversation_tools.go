@@ -124,7 +124,10 @@ func (s *voiceService) replyRioConversationTool(g *generation, call *dcsToolCall
 		rioResult:        &realtimeToolReply{callID: call.CallID, output: result},
 	}
 	// After End DCS the follow-up uses the normal General instructions.
-	if s.activities.selection.kind == activityDCS {
+	if call.Name == "resume_checklist_narration" && result["result"] == "resumed" {
+		reply.rioResult.turnLocalID = dcsResultItemID(g.token)
+		reply.dcs = g.dcs
+	} else if s.activities.selection.kind == activityDCS {
 		reply.dcs = g.dcs
 	}
 	op.writes <- reply

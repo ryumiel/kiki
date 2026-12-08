@@ -122,6 +122,9 @@ func sharedChecklistResume(t *testing.T, stage string) {
 	if err := json.Unmarshal([]byte(item["output"].(string)), &result); err != nil {
 		t.Fatal(err)
 	}
+	if item["id"] != dcsResultItemID(3) {
+		t.Fatalf("resume output missing its turn-local history ID: %v", item["id"])
+	}
 	if result["result"] != "resumed" || result["current_step"] != "Test item" {
 		t.Fatalf("resume output: %v", result)
 	}
@@ -175,4 +178,7 @@ func sharedChecklistResume(t *testing.T, stage string) {
 		}
 	}
 	finishPilotSpeech(f, p, op, answer, "resumed", "Test item.", true)
+	pcm := testPCM(12, 6)
+	sendTurn(p, op, 12, 4, pcm)
+	dcsCommit(f, pcm, "call-item-resume", item["id"].(string))
 }

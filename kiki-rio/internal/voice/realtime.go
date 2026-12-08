@@ -455,6 +455,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		}
 	}
 	if a.rioResult != nil {
+		if a.dcs != nil && a.dcs.route != nil && !a.dcs.observationCurrent() {
+			return dcsWriterContextChange{}
+		}
 		if err := p.writeToolReply(ctx, a.rioResult); err != nil {
 			return err
 		}

@@ -41,7 +41,7 @@ func (t *dcsTurn) allowsFollowupRead(call *dcsToolCall) bool {
 }
 
 func checkRealtimeDCSObservation(create realtimeCreate, fact providerFact, emit func(providerFact) bool) bool {
-	return !create.followup || create.dcs == nil || create.dcs.ctx.Err() != nil ||
+	return (!create.followup && !create.rioResult) || create.dcs == nil || create.dcs.ctx.Err() != nil ||
 		create.dcs.observationCurrent() ||
 		emit(providerFact{kind: factDCSObservationWithdrawn, token: fact.token, response: fact.response})
 }

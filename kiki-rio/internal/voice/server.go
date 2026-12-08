@@ -3667,8 +3667,17 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
 		s.dispatchPublishedTool(g, op, call, reserved)
 		return
 	}
+	internalChecklistRead := call == g.checklistStatusCall
 	s.launch(func() {
 		result := g.dcs.handle(s.ctx, *call)
+		if internalChecklistRead && result["reason"] != "context_changed" {
+			result = g.dcs.currentResult(*call, result)
+			if result["reason"] == "context_changed" {
+				// An unavailable observation cannot authorize narration. A later
+				// read may succeed with the same mission and player binding.
+				result = dcsOutcome("unavailable", "observation_withdrawn")
+			}
+		}
 		s.post(s.ctx, dcsToolResult{operation: op, generation: g, call: call, result: result, reserved: reserved})
 	})
 }
