@@ -138,7 +138,9 @@ func TestCoreReadRequiresValidObservationAndKeepsUnavailableData(t *testing.T) {
 		{"unavailable", object{"data": object{"status": "unavailable"}, "observation": object{"binding": baseline.Binding, "scopes": object{"source": "v1"}}}, "unavailable"},
 		{"empty_value", object{"data": object{"status": "empty"}, "observation": object{"binding": baseline.Binding, "scopes": object{"source": "v1"}}}, "empty"},
 		{"missing_proof", object{"data": object{"status": "current"}}, ""},
-		{"wrong_binding", object{"data": object{"status": "current"}, "observation": object{"binding": coreBinding{Instance: "different", Mission: &mission}, "scopes": object{}}}, ""},
+		{"wrong_binding", object{"data": object{"status": "current"}, "observation": object{"binding": coreBinding{Instance: "different", Mission: &mission}, "scopes": object{"source": "v1"}}}, ""},
+		{"empty_scopes", object{"data": object{"status": "current"}, "observation": object{"binding": baseline.Binding, "scopes": object{}}}, ""},
+		{"missing_revision", object{"data": object{"status": "current"}, "observation": object{"binding": object{"core_instance_id": "core", "mission_id": "mission", "generation": 1}, "scopes": object{"source": "v1"}}}, ""},
 		{"missing_scopes", object{"data": object{"status": "current"}, "observation": object{"binding": baseline.Binding}}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -162,13 +164,104 @@ func TestCoreReadRequiresValidObservationAndKeepsUnavailableData(t *testing.T) {
 			call := dcsToolCall{Name: "query_flight_state", Arguments: "{}", CallID: "read"}
 			result := turn.currentResult(call, turn.handle(ctx, call))
 			if tc.want == "" {
-				if result["reason"] != "context_changed" {
-					t.Fatalf("accepted invalid proof: %v", result)
+				expected := "core_observation_unavailable"
+				if tc.name == "wrong_binding" {
+					expected = "context_changed"
+				}
+				if result["reason"] != expected {
+					t.Fatalf("unexpected invalid proof outcome: %v", result)
 				}
 			} else if result["status"] != tc.want {
 				t.Fatalf("lost Core result: %v", result)
 			}
 		})
+	}
+}
+
+func TestFailedProofDoesNotFenceNextTurn(t *testing.T) {
+	mission := "mission"
+	baseline := coreContext{Binding: coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1},
+		ObservationValidity: map[string]string{"source": "v1"}}
+	baseline.Lifecycle.Status = "active"
+	var calls atomic.Int32
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/context/snapshot" {
+			_ = json.NewEncoder(w).Encode(baseline)
+			return
+		}
+		if calls.Add(1) == 1 {
+			_ = json.NewEncoder(w).Encode(object{"data": object{"status": "current"}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(object{"data": object{"status": "current"}, "observation": object{
+			"binding": baseline.Binding, "scopes": object{"source": "v1"},
+		}})
+	}))
+	defer core.Close()
+	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	newTurn := func() *dcsTurn {
+		turn := &dcsTurn{route: route, ctx: ctx}
+		turn.baseline.Store(&baseline)
+		turn.coreTools.Store(&ownedCoreCatalog{Tools: []object{{"id": "query_flight_state", "readOnly": true}}})
+		return turn
+	}
+	call := dcsToolCall{Name: "query_flight_state", Arguments: "{}", CallID: "read"}
+	old := newTurn()
+	result := old.currentResult(call, old.handle(ctx, call))
+	if result["reason"] != "core_observation_unavailable" {
+		t.Fatalf("malformed read result: %v", result)
+	}
+	op := &voiceOperation{dcsCurrent: &baseline, dcsLast: &baseline}
+	s := &voiceService{operation: op}
+	s.onDCSToolResult(dcsToolResult{operation: op, generation: &generation{dcs: old, retired: true}, call: &call, result: result})
+	if op.dcsFenced != nil || op.dcsCurrent != &baseline {
+		t.Fatal("malformed proof fenced the current flight")
+	}
+	next := newTurn()
+	result = next.currentResult(call, next.handle(ctx, call))
+	if result["status"] != "current" || calls.Load() != 2 {
+		t.Fatalf("subsequent same-flight read failed: %v, calls=%d", result, calls.Load())
+	}
+}
+
+func TestWithdrawnProofRetiresTurnWithoutFencingFlight(t *testing.T) {
+	mission := "mission"
+	binding := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
+	current := &coreContext{Binding: binding, ObservationValidity: map[string]string{"source": "v2"}}
+	current.Lifecycle.Status = "active"
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(current)
+	}))
+	defer core.Close()
+	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := &dcsTurn{route: route, ctx: context.Background()}
+	turn.baseline.Store(current)
+	call := dcsToolCall{Name: "query_flight_state", coreDescriptor: object{"readOnly": true}}
+	pending := &dcsObservation{proof: observationProof{Binding: binding, Scopes: map[string]string{"source": "v1"}}}
+	if result := turn.qualifyResult(context.Background(), call, object{"status": "current"}, pending); result["reason"] != "observation_withdrawn" {
+		t.Fatalf("changed token was not withdrawn: %v", result)
+	}
+	op := &voiceOperation{dcsCurrent: current, dcsLast: current}
+	generation := &generation{token: 7, dcs: turn}
+	service := &voiceService{operation: op, generation: generation}
+	service.retireDCSWriterTurn(dcsWriterWithdrawal{operation: op, turn: 7, rejected: &binding, withdrawn: true})
+	if op.dcsCurrent != current || op.dcsFenced != nil {
+		t.Fatal("withdrawn observation fenced the current flight")
+	}
+	// An SSE gap revokes this turn even if a later HTTP snapshot happens
+	// to contain the same binding and token.
+	turn.baseline.Store(nil)
+	pending.proof.Scopes["source"] = "v2"
+	if result := turn.qualifyResult(context.Background(), call, object{"status": "current"}, pending); result["reason"] != "observation_withdrawn" {
+		t.Fatalf("pre-gap reading survived reconnection: %v", result)
 	}
 }
 

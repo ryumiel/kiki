@@ -2,7 +2,6 @@ package voice
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -195,11 +194,12 @@ func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall
 	}
 
 	if call.readOnly() {
-		raw, err := json.Marshal(result["observation"])
-		var proof observationProof
+		proof, proofOK := decodeObservationProof(result["observation"])
 		data, dataOK := result["data"].(map[string]any)
-		if err != nil || json.Unmarshal(raw, &proof) != nil || !dataOK ||
-			!proof.validFor(baseline.Binding) {
+		if !proofOK || !dataOK {
+			return dcsOutcome("unavailable", "core_observation_unavailable")
+		}
+		if !proof.Binding.matches(baseline.Binding) {
 			return dcsOutcome("unavailable", "context_changed")
 		}
 		*pending = &dcsObservation{proof: proof}

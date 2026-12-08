@@ -264,11 +264,31 @@ func (t *dcsTurn) qualifyResult(ctx context.Context, call dcsToolCall, result ob
 	if !call.readOnly() || pending == nil {
 		return result
 	}
+	if t.baseline.Load() == nil {
+		return dcsOutcome("unavailable", "observation_withdrawn")
+	}
 	current, err := t.route.readContext(ctx)
-	if err != nil || !pending.matches(current) || !t.matchesObservations(current) {
+	if err != nil {
+		if t.observed.Load() != nil {
+			return dcsOutcome("unavailable", "observation_withdrawn")
+		}
+		return dcsOutcome("unavailable", "core_observation_unavailable")
+	}
+	if t.baseline.Load() == nil {
+		return dcsOutcome("unavailable", "observation_withdrawn")
+	}
+	if !pending.proof.Binding.matches(current.Binding) || current.Lifecycle.Status != "active" {
 		return dcsOutcome("unavailable", "context_changed")
 	}
+	if !pending.matches(current) || !t.matchesObservations(current) {
+		return dcsOutcome("unavailable", "observation_withdrawn")
+	}
 	t.rememberObservation(pending)
+	// Publish the proof before checking the turn again. A context update
+	// racing with publication either sees the proof or clears the baseline.
+	if t.baseline.Load() == nil {
+		return dcsOutcome("unavailable", "observation_withdrawn")
+	}
 	return result
 }
 
@@ -279,8 +299,32 @@ type observationProof struct {
 	Scopes  map[string]string `json:"scopes"`
 }
 
+func decodeObservationProof(value any) (observationProof, bool) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return observationProof{}, false
+	}
+	var wire struct {
+		Binding map[string]json.RawMessage `json:"binding"`
+		Scopes  map[string]string          `json:"scopes"`
+	}
+	if json.Unmarshal(raw, &wire) != nil || wire.Binding == nil || len(wire.Scopes) == 0 {
+		return observationProof{}, false
+	}
+	for _, name := range []string{"core_instance_id", "mission_id", "generation", "player_revision"} {
+		if field, ok := wire.Binding[name]; !ok || string(field) == "null" {
+			return observationProof{}, false
+		}
+	}
+	var proof observationProof
+	if json.Unmarshal(raw, &proof) != nil || !proof.validFor(proof.Binding) {
+		return observationProof{}, false
+	}
+	return proof, true
+}
+
 func (p observationProof) validFor(binding coreBinding) bool {
-	if !p.Binding.matches(binding) || p.Scopes == nil {
+	if !p.Binding.matches(binding) || len(p.Scopes) == 0 {
 		return false
 	}
 	for scope, token := range p.Scopes {

@@ -305,6 +305,7 @@ type dcsWriterWithdrawal struct {
 	turn      uint64
 	current   *coreContext
 	rejected  *coreBinding
+	withdrawn bool
 }
 type dcsToolResult struct {
 	reserved   bool
@@ -2608,7 +2609,7 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 					binding := action.dcs.admitted.Binding
 					rejected = &binding
 				}
-				s.post(op.ctx, dcsWriterWithdrawal{operation: op, turn: id.turn, current: withdrawal.current, rejected: rejected})
+				s.post(op.ctx, dcsWriterWithdrawal{operation: op, turn: id.turn, current: withdrawal.current, rejected: rejected, withdrawn: withdrawal.withdrawn})
 				continue
 			}
 			if action.isInterruption() {
