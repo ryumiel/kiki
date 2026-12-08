@@ -7,6 +7,8 @@ use serde_json::json;
 
 use super::{PlayerInfo, WorldModel};
 
+const REFERENCE_MAX_AGE: Duration = Duration::from_secs(3);
+
 #[derive(Debug, Clone)]
 struct SourceSnapshot {
     publication: ReferencePublication,
@@ -100,7 +102,7 @@ impl WorldModel {
         self.navigation.sources.get(&source).filter(|entry| {
             self.context.observation_is_current()
                 && entry.active
-                && entry.observed.elapsed() < Duration::from_secs(3)
+                && entry.observed.elapsed() < REFERENCE_MAX_AGE
                 && entry.player_revision == self.context.lifecycle.player_revision
                 && (source == ReferenceSource::TerrainAirfield
                     || self.navigation.slot_player_revision
@@ -210,13 +212,19 @@ impl WorldModel {
         publication.references.sort_by(|a, b| a.id.cmp(&b.id));
         publication.limitations.sort();
         publication.limitations.dedup();
-        if self
-            .navigation
-            .sources
-            .get(&publication.source)
-            .is_none_or(|old| old.publication != publication)
-        {
+        let previous = self.navigation.sources.get(&publication.source);
+        if previous.is_none_or(|old| old.publication != publication) {
             self.context.lifecycle.reference_revision += 1;
+        }
+        if previous.is_some_and(|old| {
+            !old.active
+                || old.registration != registration
+                || old.observed.elapsed() >= REFERENCE_MAX_AGE
+        }) {
+            *self
+                .source_continuity
+                .entry(publication.source.id().into())
+                .or_default() += 1;
         }
         self.navigation.sources.insert(
             publication.source,
@@ -435,6 +443,38 @@ mod tests {
             .as_array()
             .unwrap()
             .len()
+    }
+
+    #[test]
+    fn identical_reference_refresh_preserves_only_continuous_source_proofs() {
+        let mut model = model();
+        let token = |model: &WorldModel| {
+            model.context_snapshot().observation_validity["ownship_route"].clone()
+        };
+        assert!(model.update_navigation_references(publication(1), "registration"));
+        let original = token(&model);
+        let content_revision = model.context.lifecycle.reference_revision;
+        assert!(model.update_navigation_references(publication(1), "registration"));
+        assert_eq!(token(&model), original);
+
+        model
+            .navigation
+            .sources
+            .get_mut(&ReferenceSource::OwnshipRoute)
+            .unwrap()
+            .observed -= REFERENCE_MAX_AGE;
+        // Recovery can arrive before a client sees the expiry.
+        assert!(model.update_navigation_references(publication(1), "registration"));
+        let recovered = token(&model);
+        assert_ne!(recovered, original);
+        assert!(model.update_navigation_references(publication(1), "replacement"));
+        let replaced = token(&model);
+        assert_ne!(replaced, recovered);
+        assert!(model.revoke_navigation_registration("replacement"));
+        model.issue_navigation_registration("replacement".into());
+        assert!(model.update_navigation_references(publication(1), "replacement"));
+        assert_ne!(token(&model), replaced);
+        assert_eq!(model.context.lifecycle.reference_revision, content_revision);
     }
 
     #[test]

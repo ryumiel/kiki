@@ -698,13 +698,13 @@ impl WorldModel {
 
     /// Replace the clock from one epoch-admitted simulator observation.
     pub fn observe_mission_clock(&mut self, start: Option<f64>, elapsed: Option<f64>) {
-        let was_current = self.mission_clock_seconds().is_ok();
+        let previous_error = self.mission_clock_seconds().err();
         self.mission_clock = start.zip(elapsed).and_then(|(start, elapsed)| {
             let seconds = start + elapsed;
             (start >= 0.0 && elapsed >= 0.0 && seconds.is_finite())
                 .then(|| ((seconds % 86_400.0) as u32, Instant::now()))
         });
-        if was_current != self.mission_clock_seconds().is_ok() || !was_current {
+        if previous_error != self.mission_clock_seconds().err() {
             *self
                 .source_continuity
                 .entry("mission_clock".into())
@@ -1117,6 +1117,26 @@ mod tests {
             recovered["dcs_lua"],
             world.context_snapshot().observation_validity["dcs_lua"]
         );
+    }
+
+    #[test]
+    fn repeated_incomplete_clock_samples_preserve_unavailable_proof() {
+        let mut world = WorldModel::default();
+        let token = |world: &WorldModel| {
+            world.context_snapshot().observation_validity["mission_clock"].clone()
+        };
+        world.observe_mission_clock(Some(0.0), Some(1.0));
+        let current = token(&world);
+        world.observe_mission_clock(None, Some(2.0));
+        let unavailable = token(&world);
+        assert_ne!(current, unavailable);
+        for (start, elapsed) in [(None, None), (Some(0.0), None), (None, Some(3.0))] {
+            world.observe_mission_clock(start, elapsed);
+            assert_eq!(token(&world), unavailable);
+        }
+        world.observe_mission_clock(Some(0.0), Some(4.0));
+        assert_ne!(token(&world), unavailable);
+        assert_ne!(token(&world), current);
     }
 
     #[test]
