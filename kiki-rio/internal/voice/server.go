@@ -367,7 +367,6 @@ type pilotTurn struct {
 }
 
 type voiceOperation struct {
-	checklistNarration     checklistNarrationState
 	lastNoteObservation    *noteObservation
 	noteBinding            coreBinding
 	noteSortieID           string
@@ -696,8 +695,6 @@ func (op *voiceOperation) discardTrainingDraft() {
 }
 
 type generation struct {
-	checklistResumeCall    *dcsToolCall
-	checklistStatusCall    *dcsToolCall
 	coreRelaySpeech        coreRelayReadSpeech
 	publishedActionSettled bool
 	deviceRead             *dcsToolCall
@@ -712,7 +709,6 @@ type generation struct {
 	dcs                    *dcsTurn
 	dcsToolUsed            bool
 	dcsToolCount           uint8
-	narrationPendingCall   *dcsToolCall
 	dcsPendingCall         *dcsToolCall
 	dcsActionItem          string
 	dcsInputItem           string
@@ -787,7 +783,7 @@ type voiceService struct {
 }
 
 func (g *generation) hasPendingTool() bool {
-	return g.narrationPendingCall != nil || g.dcsPendingCall != nil || g.clockPendingCall != ""
+	return g.dcsPendingCall != nil || g.clockPendingCall != ""
 }
 
 func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result error) {
@@ -3518,19 +3514,15 @@ func (s *voiceService) onProvider(f providerFact) {
 			return
 		}
 		g.donePart = f.part
-	case factRioConversationTool, factDeviceClock, factDCSTool:
-		if f.kind == factRioConversationTool {
-			if f.tool == nil || g.terminal || (g.part.item != "" && (!isChecklistNarrationTool(f.tool.Name) || g.part != f.part)) {
-				s.lose()
-				return
-			}
-			if g.part.item == "" {
-				s.rememberRetiredDCSItem(f.part.item)
-				s.dispatchRioConversationTool(g, f.tool)
-				return
-			}
-			g.narrationPendingCall = f.tool
-		} else if f.kind == factDeviceClock {
+	case factRioConversationTool:
+		if f.tool == nil || g.part.item != "" || g.terminal {
+			s.lose()
+			return
+		}
+		s.dispatchRioConversationTool(g, f.tool)
+		return
+	case factDeviceClock, factDCSTool:
+		if f.kind == factDeviceClock {
 			if g.terminal {
 				return
 			}
@@ -3672,17 +3664,8 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
 		s.dispatchPublishedTool(g, op, call, reserved)
 		return
 	}
-	internalChecklistRead := call == g.checklistStatusCall
 	s.launch(func() {
 		result := g.dcs.handle(s.ctx, *call)
-		if internalChecklistRead && result["reason"] != "context_changed" {
-			result = g.dcs.currentResult(*call, result)
-			if result["reason"] == "context_changed" {
-				// An unavailable observation cannot authorize narration. A later
-				// read may succeed with the same mission and player binding.
-				result = dcsOutcome("unavailable", "observation_withdrawn")
-			}
-		}
 		s.post(s.ctx, dcsToolResult{operation: op, generation: g, call: call, result: result, reserved: reserved})
 	})
 }
@@ -3694,8 +3677,6 @@ func (s *voiceService) resumeToolAfterAudio(p *voiceAttachment) {
 	}
 	// The continuation owns a new output. Wait for the previous output to drain
 	// so its response and part remain available for interruption and retirement.
-	narration := g.narrationPendingCall
-	g.narrationPendingCall = nil
 	call := g.dcsPendingCall
 	clockCall := g.clockPendingCall
 	g.dcsPendingCall = nil
@@ -3706,9 +3687,7 @@ func (s *voiceService) resumeToolAfterAudio(p *voiceAttachment) {
 	g.completionSent = false
 	g.terminal, g.dcsTerminalItems, g.finalTranscript = false, nil, ""
 	p.delivery = nil
-	if narration != nil {
-		s.dispatchRioConversationTool(g, narration)
-	} else if call != nil {
+	if call != nil {
 		s.dispatchDCSTool(g, call)
 	} else {
 		s.dispatchDeviceClock(g, clockCall)

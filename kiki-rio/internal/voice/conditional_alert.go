@@ -47,7 +47,7 @@ func isConditionalTool(name string) bool {
 }
 
 func isRioLocalTool(name string) bool {
-	return isRealTimerTool(name) || isConditionalTool(name) || isFlightNoteTool(name) || isChecklistNarrationTool(name)
+	return isRealTimerTool(name) || isConditionalTool(name) || isFlightNoteTool(name)
 }
 
 func (s *voiceService) handleConditionalAlert(op *voiceOperation, name string, args object) object {

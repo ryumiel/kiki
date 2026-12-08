@@ -91,11 +91,12 @@ cockpit readback. For example, it can report an already tuned frequency.
 Queued and uncertain outcomes are reported as such. Rio never retries a
 command to establish its result.
 
-A checklist hold pauses the reading at the incomplete item. Rio can acknowledge
-a pause or resume request aloud before handling the narration tool. On a resume cue,
-Rio checks the current Core session and item before reading it again. Core
-owns checklist progress, including advancement from cockpit evidence. If the end of a radio exchange is unknown,
-Rio waits for the pilot to ask it to resume.
+Pressing PTT interrupts narration through the normal audio path. Asking Rio to
+wait leaves Core checklist progress alone. When a later request clearly refers
+to the checklist, Rio calls `query_checklist_status` and reads the current
+incomplete item, including any change since the interruption. A completed
+checklist gets a completion report. Rio asks what to continue when the
+conversation leaves the intended activity unclear.
 
 A comparison request can use observed settings, and a handoff draft can use
 the confirmed time and frequency. Both produce a reply to the pilot. Sending

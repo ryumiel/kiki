@@ -24,11 +24,11 @@ func decodeRioConversationTool(raw []byte, fact *providerFact) bool {
 	}
 	candidate := *fact
 	call, err := dcsResponseCall(raw, &candidate)
-	if err != nil || call == nil || (candidate.part.item != "" && !isChecklistNarrationTool(call.Name)) {
+	if err != nil || call == nil || candidate.part.item != "" {
 		return false
 	}
 	switch call.Name {
-	case "list_rio_activities", "start_rio_activity", "start_fallon_drill", "end_rio_activity", "get_kiki_status", "start_real_timer", "cancel_real_timer", "set_condition_alert", "cancel_condition_alert", "remember_flight_observation", "read_remembered_flight", "save_flight_note", "list_flight_notes", "record_landing_note", "pause_checklist_narration", "resume_checklist_narration":
+	case "list_rio_activities", "start_rio_activity", "start_fallon_drill", "end_rio_activity", "get_kiki_status", "start_real_timer", "cancel_real_timer", "set_condition_alert", "cancel_condition_alert", "remember_flight_observation", "read_remembered_flight", "save_flight_note", "list_flight_notes", "record_landing_note":
 		candidate.tool = call
 		candidate.kind = factRioConversationTool
 		*fact = candidate
@@ -55,15 +55,6 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 			result = s.handleConditionalAlert(op, call.Name, args)
 		case "remember_flight_observation", "read_remembered_flight", "save_flight_note", "list_flight_notes", "record_landing_note":
 			result = s.handleFlightNote(op, call.Name, args)
-		case "pause_checklist_narration", "resume_checklist_narration":
-			if call.Name == "resume_checklist_narration" && len(args) == 0 && op.checklistNarration.paused != nil {
-				if s.startChecklistResume(g, call) {
-					return
-				}
-				result = object{"result": "needs_checklist_status"}
-				break
-			}
-			result = s.handleChecklistNarration(op, call.Name, args)
 		case "get_kiki_status":
 			if len(args) == 0 {
 				result = object{"result": "ok", "rio_connected": true, "voice_ready": p.ready,
@@ -124,10 +115,7 @@ func (s *voiceService) replyRioConversationTool(g *generation, call *dcsToolCall
 		rioResult:        &realtimeToolReply{callID: call.CallID, output: result},
 	}
 	// After End DCS the follow-up uses the normal General instructions.
-	if call.Name == "resume_checklist_narration" && result["result"] == "resumed" {
-		reply.rioResult.turnLocalID = dcsResultItemID(g.token)
-		reply.dcs = g.dcs
-	} else if s.activities.selection.kind == activityDCS {
+	if s.activities.selection.kind == activityDCS {
 		reply.dcs = g.dcs
 	}
 	op.writes <- reply
