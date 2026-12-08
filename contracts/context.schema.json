@@ -236,6 +236,57 @@
               "maxProperties": 128,
               "propertyNames": { "type": "string", "maxLength": 128 },
               "additionalProperties": { "type": "boolean" }
+            },
+            "note_observation": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "sortie_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "elapsed_seconds": { "type": ["number", "null"], "minimum": 0 },
+                "altitude_ft": { "type": ["number", "null"] },
+                "fuel_lb": { "type": ["number", "null"], "minimum": 0 },
+                "airborne": { "type": ["boolean", "null"] },
+                "landing": {
+                  "type": ["object", "null"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "event_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "time_basis": { "const": "first_post_wow_sample" },
+                    "elapsed_seconds": {
+                      "type": ["number", "null"],
+                      "minimum": 0
+                    },
+                    "fuel_lb": { "type": ["number", "null"], "minimum": 0 },
+                    "fuel_sample_elapsed_seconds": {
+                      "type": ["number", "null"],
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "event_id",
+                    "elapsed_seconds",
+                    "time_basis",
+                    "fuel_lb",
+                    "fuel_sample_elapsed_seconds"
+                  ]
+                }
+              },
+              "required": [
+                "sortie_id",
+                "elapsed_seconds",
+                "altitude_ft",
+                "fuel_lb",
+                "airborne",
+                "landing"
+              ]
             }
           },
           "required": [

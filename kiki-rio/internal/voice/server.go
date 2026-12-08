@@ -33,6 +33,7 @@ const (
 )
 
 type serviceConfig struct {
+	noteStoreDir             string
 	credentialDiagnostics    bool
 	mode                     string
 	truncateAnyPart          bool
@@ -366,6 +367,11 @@ type pilotTurn struct {
 }
 
 type voiceOperation struct {
+	lastNoteObservation    *noteObservation
+	noteBinding            coreBinding
+	noteSortieID           string
+	rememberedFlight       *noteRecord
+	pendingLandingNote     *pendingLandingNote
 	conditionalAlerts      map[string]*conditionalAlert
 	conditionalBinding     coreBinding
 	lastConditional        *conditionalObservation
@@ -744,6 +750,7 @@ type generation struct {
 }
 
 type voiceService struct {
+	noteStore          flightNoteStore
 	workers            sync.WaitGroup
 	ctx                context.Context
 	config             serviceConfig
@@ -789,7 +796,8 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 	cfg.foreground, _ = ctx.Value(frontendLifetimeKey{}).(*frontendLifetime)
 	ctx, cancel := context.WithCancel(ctx)
 	s := &voiceService{
-		ctx: ctx, config: cfg, events: make(chan any),
+		noteStore: flightNoteStore{dir: cfg.noteStoreDir},
+		ctx:       ctx, config: cfg, events: make(chan any),
 		peers: make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{}),
 		fences: make(map[*deliveryEpoch]*voiceAttachment),
 	}
@@ -2578,6 +2586,9 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 		return s.beginInterruptionWrite(action)
 	}
 	if id.kind == providerProgramReceipt {
+		if action.rioResult != nil {
+			return validRealtimeID(action.rioResult.callID)
+		}
 		return validRealtimeID(action.programReceipt)
 	}
 	if id.kind == providerCreate {

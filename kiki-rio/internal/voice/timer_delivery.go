@@ -121,13 +121,13 @@ func (s *voiceService) advanceTimerSpeech() {
 		delete(op.conditionalAlerts, e.timerID)
 	}
 	text := "Your timer is complete."
-	if e.kind == "condition" {
+	if e.kind == "condition" || e.kind == "note" {
 		text = e.reminder
 	}
 	if e.kind == "mission" {
 		text = "Your mission timer is complete."
 	}
-	if reminder := strings.TrimSpace(e.reminder); e.kind != "condition" && reminder != "" {
+	if reminder := strings.TrimSpace(e.reminder); e.kind != "condition" && e.kind != "note" && reminder != "" {
 		text += " " + reminder
 	}
 	s.nextToken++

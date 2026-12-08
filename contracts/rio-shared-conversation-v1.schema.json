@@ -993,6 +993,90 @@
                   "additionalProperties": { "type": "boolean" }
                 }
               ]
+            },
+            "note_observation": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "properties": {
+                    "sortie_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "elapsed_seconds": {
+                      "oneOf": [
+                        { "type": "null" },
+                        { "type": "number", "minimum": 0 }
+                      ]
+                    },
+                    "altitude_ft": {
+                      "oneOf": [{ "type": "null" }, { "type": "number" }]
+                    },
+                    "fuel_lb": {
+                      "oneOf": [
+                        { "type": "null" },
+                        { "type": "number", "minimum": 0 }
+                      ]
+                    },
+                    "airborne": {
+                      "oneOf": [{ "type": "null" }, { "type": "boolean" }]
+                    },
+                    "landing": {
+                      "oneOf": [
+                        { "type": "null" },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "event_id": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128
+                            },
+                            "time_basis": { "const": "first_post_wow_sample" },
+                            "elapsed_seconds": {
+                              "oneOf": [
+                                { "type": "null" },
+                                { "type": "number", "minimum": 0 }
+                              ]
+                            },
+                            "fuel_lb": {
+                              "oneOf": [
+                                { "type": "null" },
+                                { "type": "number", "minimum": 0 }
+                              ]
+                            },
+                            "fuel_sample_elapsed_seconds": {
+                              "oneOf": [
+                                { "type": "null" },
+                                { "type": "number", "minimum": 0 }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "event_id",
+                            "time_basis",
+                            "elapsed_seconds",
+                            "fuel_lb",
+                            "fuel_sample_elapsed_seconds"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "sortie_id",
+                    "elapsed_seconds",
+                    "altitude_ft",
+                    "fuel_lb",
+                    "airborne",
+                    "landing"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
             }
           },
           "required": [

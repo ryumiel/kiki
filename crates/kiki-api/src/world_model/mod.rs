@@ -8,6 +8,7 @@ mod f14_steering;
 mod mission_reference;
 mod mission_timers;
 mod navigation;
+mod note_observations;
 pub mod observations;
 mod recipients;
 mod types;
@@ -53,6 +54,7 @@ pub struct WorldModel {
     relay_aircraft: Option<String>,
     relay_scope_revision: u64,
     mission_clock: Option<(u32, Instant)>,
+    notes_state: note_observations::NotesState,
     mission_timers: std::sync::Arc<std::sync::Mutex<mission_timers::MissionTimers>>,
     pub pending_mission_timer_events: Vec<String>,
     pilot_alert_cache: std::sync::Arc<
@@ -119,6 +121,7 @@ impl Default for WorldModel {
             relay_aircraft: None,
             relay_scope_revision: 0,
             mission_clock: None,
+            notes_state: Default::default(),
             mission_timers: Default::default(),
             pending_mission_timer_events: Vec::new(),
             pilot_alert_cache: Default::default(),
@@ -258,6 +261,7 @@ impl WorldModel {
             omitted_count,
             fuel_lb,
             warning_states,
+            note_observation: self.note_observation(),
         }
     }
 
@@ -720,6 +724,7 @@ impl WorldModel {
         self.relay_scope_revision += 1;
         self.relay_aircraft = None;
         self.mission_clock = None;
+        self.withdraw_note_sources();
         self.mission_timers
             .lock()
             .expect("mission timers")

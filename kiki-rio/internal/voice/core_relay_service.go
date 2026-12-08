@@ -154,6 +154,7 @@ func (s *voiceService) detachCoreRelay(p *voiceAttachment) {
 	if relay := p.coreRelay; relay != nil {
 		if s.operation != nil && s.activities.selection.kind == activityDCS && s.activities.selection.core == relay.binding {
 			s.onConditionalObservation(conditionalObservation{operation: s.operation, unavailable: true})
+			s.onNoteObservation(noteObservation{operation: s.operation, unavailable: true})
 		}
 		p.coreRelay = nil
 		s.retireCoreRelayReadSpeech(relay, relay.state.current.id)
@@ -213,6 +214,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			return errWire
 		}
 		s.onConditionalObservation(observation.conditional(s.operation, binding))
+		s.onNoteObservation(observation.NoteObservation.note(s.operation, binding))
 		return nil
 	case coreRelayTimerElapsed:
 		if relay.state.current.id == relayPublicationID(m["publication_id"]) &&
@@ -253,6 +255,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			relay.missionUnavailable = missionUnavailable
 			if s.operation != nil && s.activities.selection.kind == activityDCS && s.activities.selection.core == relay.binding {
 				s.reconcileConditionalPublication(s.operation, relay.mission, missionUnavailable)
+				s.reconcileNotePublication(s.operation, relay.mission, missionUnavailable)
 			}
 			s.retireCoreRelayReadSpeech(relay, previous)
 			reply["core_ref"], reply["provider_id"], reply["publication_id"] = relay.binding.logicalID, relay.state.provider, fmt.Sprintf("%032x", id)

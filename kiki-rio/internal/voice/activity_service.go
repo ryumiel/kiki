@@ -175,6 +175,7 @@ func activityStartStatus(r activityStartResult) string {
 func (s *voiceService) activitySelectionChanged() {
 	if s.operation != nil {
 		s.onConditionalObservation(conditionalObservation{operation: s.operation})
+		s.onNoteObservation(noteObservation{operation: s.operation})
 	}
 	a := &s.activities
 	a.selectionRevision++

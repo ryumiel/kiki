@@ -1123,7 +1123,7 @@ mod tests {
         let mut local = fixture_runtime("core", Arc::new(AtomicUsize::new(0)));
         local.alert_observation = json!({"current_destination_id":"steer:WAY PT 1","omitted_count":0,
             "destinations":[{"id":"steer:WAY PT 1","label":"WAY PT 1","eta_minutes":6.0}],
-            "fuel_lb":null,"warning_states":{}});
+            "fuel_lb":null,"warning_states":{},"note_observation":null});
         let source = Arc::new(Mutex::new(local));
         let observed = source.clone();
         let mut relay = VerifiedCoreRelay {

@@ -255,6 +255,7 @@ fn reduce_at(
                         model.update_from_associated_lua(
                             &kiki_dcs::dcs_lua::lua_payload_to_snapshot(&telemetry),
                         );
+                        model.observe_note_lua(telemetry.model_time_s);
                         if envelope.producer_id == "kiki_export" {
                             if let (Some(displays), Some(registration)) = (
                                 &telemetry.f14_nav_displays,

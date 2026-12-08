@@ -16,6 +16,7 @@ func alertFixture() object {
 		"destinations":           []any{object{"id": "steer:WAY PT 1", "label": "WAY PT 1", "eta_minutes": 5.0}},
 		"fuel_lb":                float64(6500),
 		"warning_states":         object{},
+		"note_observation":       nil,
 	}
 }
 
@@ -60,6 +61,44 @@ func TestConditionalTransportUsesOnlySelectedCore(t *testing.T) {
 	}
 	if op.lastConditional != nil {
 		t.Fatal("unselected core supplied observation")
+	}
+}
+
+func TestSharedNoteProjectionCarriesLandingObservation(t *testing.T) {
+	op := &voiceOperation{}
+	relay := &attachedCoreRelay{
+		binding: activityCoreBinding{logicalID: "core"},
+		state:   &coreRelayState{provider: "00000000000000000000000000000001", current: coreRelayPublication{id: 1}},
+		mission: object{"core_instance_id": "core", "mission_id": "one", "generation": float64(1), "player_revision": float64(1)},
+	}
+	s := &voiceService{operation: op}
+	s.activities.selection = activitySelection{kind: activityDCS, core: relay.binding}
+	peer := &voiceAttachment{coreRelay: relay}
+	observation := alertFixture()
+	observation["note_observation"] = object{
+		"sortie_id": "sortie-one", "elapsed_seconds": 650.0, "altitude_ft": 30.0,
+		"fuel_lb": 6000.0, "airborne": false,
+		"landing": object{"event_id": "landing-one", "time_basis": "first_post_wow_sample",
+			"elapsed_seconds": 640.0, "fuel_lb": 6100.0, "fuel_sample_elapsed_seconds": 639.8},
+	}
+	message := object{"type": coreRelayAlertObservation, "provider_id": relay.state.provider,
+		"publication_id": "00000000000000000000000000000001", "observation": observation}
+	raw, err := json.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := decodeActivityCommand(raw, message, coreRelayAlertObservation, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.handleCoreRelay(peer, cmd); err != nil {
+		t.Fatal(err)
+	}
+	got := op.lastNoteObservation
+	if got == nil || got.sortieID != "sortie-one" || got.fuelLB == nil || *got.fuelLB != 6000 ||
+		got.landing == nil || got.landing.fuelLB == nil || *got.landing.fuelLB != 6100 ||
+		got.landing.timeBasis != "first_post_wow_sample" {
+		t.Fatalf("landing observation lost in shared relay: %+v", got)
 	}
 }
 
@@ -187,5 +226,80 @@ func TestConditionalPublicationInvalidatesBeforeNextObservation(t *testing.T) {
 				t.Fatal("stale observation retained")
 			}
 		})
+	}
+}
+func TestNoteProjectionKeepsLandingFuelSeparateFromCurrent(t *testing.T) {
+	source := object{
+		"sortie_id": "sortie-one", "elapsed_seconds": 650.0, "altitude_ft": 40.0,
+		"fuel_lb": 6000.0, "airborne": false,
+		"landing": object{"event_id": "landing-one", "time_basis": "first_post_wow_sample", "elapsed_seconds": 640.0, "fuel_lb": nil, "fuel_sample_elapsed_seconds": nil},
+	}
+	if !validCoreNoteObservation(source) {
+		t.Fatal("valid note observation rejected")
+	}
+	raw, err := json.Marshal(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var note coreNoteObservation
+	if err := json.Unmarshal(raw, &note); err != nil {
+		t.Fatal(err)
+	}
+	got := note.note(&voiceOperation{}, coreBinding{})
+	if got.fuelLB == nil || *got.fuelLB != 6000 || got.landing == nil || got.landing.fuelLB != nil {
+		t.Fatalf("landing fuel was confused with current fuel: %+v", got)
+	}
+	source["landing"].(object)["fuel_lb"] = 6100.0
+	source["landing"].(object)["fuel_sample_elapsed_seconds"] = 639.8
+	raw, _ = json.Marshal(source)
+	if err := json.Unmarshal(raw, &note); err != nil {
+		t.Fatal(err)
+	}
+	got = note.note(&voiceOperation{}, coreBinding{})
+	if got.landing.fuelLB == nil || *got.landing.fuelLB != 6100 || got.landing.fuelSampleElapsedSeconds == nil || *got.landing.fuelSampleElapsedSeconds != 639.8 {
+		t.Fatalf("landing sample was not preserved: %+v", got.landing)
+	}
+}
+
+func TestDirectNoteProjectionKeepsLandingObservation(t *testing.T) {
+	mission := "one"
+	binding := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
+	projection := &pilotAlertObservation{NoteObservation: &coreNoteObservation{SortieID: "sortie-one"}}
+	current := &coreContext{Observation: "one", Binding: binding, PilotAlertObservation: projection}
+	current.Lifecycle.Status = "active"
+	op := &voiceOperation{}
+	s := &voiceService{operation: op}
+	s.updateDCSContext(op, current)
+	if op.lastNoteObservation == nil || op.lastNoteObservation.sortieID != "sortie-one" {
+		t.Fatal("note observation missing from direct context update")
+	}
+}
+func TestAlertProjectionAcceptsAbsentNoteObservation(t *testing.T) {
+	fixture := alertFixture()
+	delete(fixture, "note_observation")
+	if !validPilotAlertObservation(fixture) {
+		t.Fatal("an alert projection without an available sortie was rejected")
+	}
+}
+func TestNotePublicationInvalidatesOnMissionChangeDuringOutage(t *testing.T) {
+	mission := "one"
+	binding := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
+	op := &voiceOperation{
+		noteBinding: binding, noteSortieID: "sortie-one",
+		lastNoteObservation: &noteObservation{binding: binding, sortieID: "sortie-one"},
+		pendingLandingNote:  &pendingLandingNote{sortieID: "sortie-one"},
+	}
+	s := &voiceService{operation: op}
+	s.reconcileNotePublication(op, nil, true)
+	if op.lastNoteObservation != nil || op.pendingLandingNote == nil {
+		t.Fatal("outage retired pending landing note")
+	}
+	s.reconcileNotePublication(op, object{"core_instance_id": "core", "mission_id": "one", "generation": 1, "player_revision": 1}, false)
+	if op.pendingLandingNote == nil {
+		t.Fatal("same mission retired pending note")
+	}
+	s.reconcileNotePublication(op, object{"core_instance_id": "core", "mission_id": "two", "generation": 2, "player_revision": 1}, false)
+	if op.pendingLandingNote != nil {
+		t.Fatal("changed mission retained pending note")
 	}
 }

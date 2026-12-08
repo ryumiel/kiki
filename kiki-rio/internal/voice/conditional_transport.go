@@ -31,10 +31,24 @@ func (s *voiceService) reconcileConditionalPublication(op *voiceOperation, missi
 	}
 }
 
+func (s *voiceService) reconcileNotePublication(op *voiceOperation, mission object, unavailable bool) {
+	if mission == nil {
+		s.onNoteObservation(noteObservation{operation: op, unavailable: unavailable})
+		return
+	}
+	raw, err := json.Marshal(mission)
+	var binding coreBinding
+	if err != nil || json.Unmarshal(raw, &binding) != nil || !binding.matches(binding) ||
+		(op.noteBinding.matches(op.noteBinding) && !op.noteBinding.matches(binding)) {
+		s.onNoteObservation(noteObservation{operation: op})
+	}
+}
+
 // pilotAlertObservation is a Core-produced, mission-bound observation.
 type pilotAlertObservation struct {
-	CurrentDestinationID *string `json:"current_destination_id"`
-	OmittedCount         int     `json:"omitted_count"`
+	NoteObservation      *coreNoteObservation `json:"note_observation"`
+	CurrentDestinationID *string              `json:"current_destination_id"`
+	OmittedCount         int                  `json:"omitted_count"`
 	Destinations         []struct {
 		ID         string   `json:"id"`
 		Label      string   `json:"label"`
@@ -42,6 +56,74 @@ type pilotAlertObservation struct {
 	} `json:"destinations"`
 	FuelLB        *float64        `json:"fuel_lb"`
 	WarningStates map[string]bool `json:"warning_states"`
+}
+
+type coreNoteObservation struct {
+	SortieID       string   `json:"sortie_id"`
+	ElapsedSeconds *float64 `json:"elapsed_seconds"`
+	AltitudeFT     *float64 `json:"altitude_ft"`
+	FuelLB         *float64 `json:"fuel_lb"`
+	Airborne       *bool    `json:"airborne"`
+	Landing        *struct {
+		EventID                  string   `json:"event_id"`
+		TimeBasis                string   `json:"time_basis"`
+		ElapsedSeconds           *float64 `json:"elapsed_seconds"`
+		FuelLB                   *float64 `json:"fuel_lb"`
+		FuelSampleElapsedSeconds *float64 `json:"fuel_sample_elapsed_seconds"`
+	} `json:"landing"`
+}
+
+func (o *coreNoteObservation) note(op *voiceOperation, binding coreBinding) noteObservation {
+	result := noteObservation{operation: op, binding: binding}
+	if o == nil {
+		result.unavailable = true
+		return result
+	}
+	result.sortieID, result.elapsedSeconds, result.altitudeFT, result.fuelLB =
+		o.SortieID, o.ElapsedSeconds, o.AltitudeFT, o.FuelLB
+	result.airborne = o.Airborne
+	if o.Landing != nil {
+		result.landing = &landingObservation{eventID: o.Landing.EventID, timeBasis: o.Landing.TimeBasis,
+			elapsedSeconds: o.Landing.ElapsedSeconds, fuelLB: o.Landing.FuelLB,
+			fuelSampleElapsedSeconds: o.Landing.FuelSampleElapsedSeconds}
+	}
+	return result
+}
+
+func validCoreNoteObservation(value any) bool {
+	if value == nil {
+		return true
+	}
+	note, ok := value.(map[string]any)
+	if !ok || !fields(note, "sortie_id elapsed_seconds altitude_ft fuel_lb airborne landing", "") {
+		return false
+	}
+	sortie, ok := note["sortie_id"].(string)
+	if !ok || sortie == "" || utf8.RuneCountInString(sortie) > 256 {
+		return false
+	}
+	if !optionalFiniteNonnegative(note["elapsed_seconds"]) || !optionalFiniteNonnegative(note["fuel_lb"]) {
+		return false
+	}
+	if v := note["altitude_ft"]; v != nil {
+		n, valid := v.(float64)
+		if !valid || math.IsNaN(n) || math.IsInf(n, 0) {
+			return false
+		}
+	}
+	if v := note["airborne"]; v != nil {
+		if _, valid := v.(bool); !valid {
+			return false
+		}
+	}
+	if note["landing"] == nil {
+		return true
+	}
+	landing, ok := note["landing"].(map[string]any)
+	return ok && fields(landing, "event_id time_basis elapsed_seconds fuel_lb fuel_sample_elapsed_seconds", "") &&
+		landing["time_basis"] == "first_post_wow_sample" &&
+		activityText(landing["event_id"]) && optionalFiniteNonnegative(landing["elapsed_seconds"]) &&
+		optionalFiniteNonnegative(landing["fuel_lb"]) && optionalFiniteNonnegative(landing["fuel_sample_elapsed_seconds"])
 }
 
 func (o *pilotAlertObservation) conditional(op *voiceOperation, binding coreBinding) conditionalObservation {
@@ -71,7 +153,7 @@ func (o *pilotAlertObservation) conditional(op *voiceOperation, binding coreBind
 }
 func validPilotAlertObservation(value any) bool {
 	m, ok := value.(map[string]any)
-	if !ok || !fields(object(m), "current_destination_id omitted_count destinations fuel_lb warning_states", "") {
+	if !ok || !fields(object(m), "current_destination_id omitted_count destinations fuel_lb warning_states", "note_observation") {
 		return false
 	}
 	if m["current_destination_id"] != nil && !activityText(m["current_destination_id"]) {
@@ -98,6 +180,9 @@ func validPilotAlertObservation(value any) bool {
 		}
 	}
 	if !optionalFiniteNonnegative(m["fuel_lb"]) {
+		return false
+	}
+	if !validCoreNoteObservation(m["note_observation"]) {
 		return false
 	}
 	if m["warning_states"] != nil {

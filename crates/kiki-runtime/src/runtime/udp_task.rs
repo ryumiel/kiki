@@ -93,6 +93,7 @@ pub async fn run_udp_listener(
                         model.project_bios_memory(&bios_map, gauges);
                         if completed > 0 {
                             model.observe_f14_bios(&f14_values, &updated_controls, received_at);
+                            model.observe_note_bios();
                         }
                         // The subscription parser also consumes partial records.
                         stream_broadcaster.ingest_dcs_bios_packet(&buf[..len], &model);
