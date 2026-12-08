@@ -482,6 +482,21 @@
         }
       },
       {
+        "id": "query_checklist_status",
+        "readOnly": true,
+        "tool": {
+          "description": "Read the current checklist session and incomplete item.",
+          "name": "query_checklist_status",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {},
+            "required": [],
+            "type": "object"
+          },
+          "type": "function"
+        }
+      },
+      {
         "id": "execute_checklist",
         "readOnly": false,
         "tool": {

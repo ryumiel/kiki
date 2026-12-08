@@ -127,8 +127,8 @@ func TestNativeCoreCatalogAcceptedBySharedRelay(t *testing.T) {
 	if err := route.readJSON(context.Background(), "/v1/tools", nil, 65536, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Tools) != 14 {
-		t.Fatalf("expected all 14 Core tools, got %d", len(catalog.Tools))
+	if len(catalog.Tools) != 15 {
+		t.Fatalf("expected all 15 Core tools, got %d", len(catalog.Tools))
 	}
 	if _, ok := publicationDescriptors(catalog.Tools, true); !ok {
 		for _, item := range catalog.Tools {

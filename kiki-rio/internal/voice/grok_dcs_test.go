@@ -27,7 +27,7 @@ func TestDCSGrokToolContinuation(t *testing.T) {
 			wantReads = append(wantReads, name)
 		}
 	}
-	for _, tool := range slices.Concat(realTimerTools, conditionalAlertTools, flightNoteTools) {
+	for _, tool := range slices.Concat(realTimerTools, conditionalAlertTools, flightNoteTools, deferredSettingTools, checklistNarrationTools) {
 		wantTools = append(wantTools, tool["name"].(string))
 	}
 	core.route.supervised = true

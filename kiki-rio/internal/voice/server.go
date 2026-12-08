@@ -33,6 +33,7 @@ const (
 )
 
 type serviceConfig struct {
+	expectPilotTranscript    bool
 	noteStoreDir             string
 	credentialDiagnostics    bool
 	mode                     string
@@ -367,6 +368,8 @@ type pilotTurn struct {
 }
 
 type voiceOperation struct {
+	pendingSetting         *deferredSetting
+	checklistNarration     checklistNarrationState
 	lastNoteObservation    *noteObservation
 	noteBinding            coreBinding
 	noteSortieID           string
@@ -695,33 +698,38 @@ func (op *voiceOperation) discardTrainingDraft() {
 }
 
 type generation struct {
-	coreRelaySpeech        coreRelayReadSpeech
-	publishedActionSettled bool
-	deviceRead             *dcsToolCall
-	deviceReadTimer        *time.Timer
-	activityBound          bool
-	activityRevision       uint64
-	activityCore           *attachedCoreRelay
-	activityPublication    uint64
-	clock                  capabilitySelection
-	clockUsed              bool
-	clockPendingCall       string
-	dcs                    *dcsTurn
-	dcsToolUsed            bool
-	dcsToolCount           uint8
-	dcsPendingCall         *dcsToolCall
-	dcsActionItem          string
-	dcsInputItem           string
-	dcsUnanswered          bool
-	dcsRetirement          *dcsOutputRetirement
-	dcsTerminalItems       []string
-	programChoices         []capabilitySelection
-	programReadBack        *savedProgramRequest
-	programReply           *savedProgramRequest
-	programAnswer          *pilotTurn
-	refreshProviders       map[*voiceAttachment]*capabilityPublication
-	programProposal        *savedProgramProposal
-	programReplaced        bool
+	pendingPilotTool          *dcsToolCall
+	pendingPilotAction        *dcsToolCall
+	deferredReleaseAuthorized bool
+	checklistResumeCall       *dcsToolCall
+	checklistStatusCall       *dcsToolCall
+	coreRelaySpeech           coreRelayReadSpeech
+	publishedActionSettled    bool
+	deviceRead                *dcsToolCall
+	deviceReadTimer           *time.Timer
+	activityBound             bool
+	activityRevision          uint64
+	activityCore              *attachedCoreRelay
+	activityPublication       uint64
+	clock                     capabilitySelection
+	clockUsed                 bool
+	clockPendingCall          string
+	dcs                       *dcsTurn
+	dcsToolUsed               bool
+	dcsToolCount              uint8
+	dcsPendingCall            *dcsToolCall
+	dcsActionItem             string
+	dcsInputItem              string
+	dcsUnanswered             bool
+	dcsRetirement             *dcsOutputRetirement
+	dcsTerminalItems          []string
+	programChoices            []capabilitySelection
+	programReadBack           *savedProgramRequest
+	programReply              *savedProgramRequest
+	programAnswer             *pilotTurn
+	refreshProviders          map[*voiceAttachment]*capabilityPublication
+	programProposal           *savedProgramProposal
+	programReplaced           bool
 
 	instructor                   bool
 	trainingScene                *trainingScene
@@ -2996,6 +3004,18 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	if s.current != pilot.origin {
 		return
 	}
+	if g := s.generation; g != nil && !g.retired && g.origin == pilot.origin && g.epoch == pilot.epoch && g.pendingPilotTool != nil && g.dcsInputItem == pilot.item {
+		call := g.pendingPilotTool
+		g.pendingPilotTool = nil
+		s.dispatchRioConversationTool(g, call)
+		return
+	}
+	if g := s.generation; g != nil && !g.retired && g.origin == pilot.origin && g.epoch == pilot.epoch && g.pendingPilotAction != nil && g.dcsInputItem == pilot.item {
+		call := g.pendingPilotAction
+		g.pendingPilotAction = nil
+		s.dispatchDCSTool(g, call)
+		return
+	}
 	if g := s.generation; g != nil && g.deviceRead != nil {
 		s.resumeDeviceRead(g)
 		return
@@ -3519,6 +3539,10 @@ func (s *voiceService) onProvider(f providerFact) {
 			s.lose()
 			return
 		}
+		if isDeferredSettingTool(f.tool.Name) && (s.pilot == nil || !s.pilot.published || s.pilot.item != g.dcsInputItem) {
+			g.pendingPilotTool = f.tool
+			return
+		}
 		s.dispatchRioConversationTool(g, f.tool)
 		return
 	case factDeviceClock, factDCSTool:
@@ -3639,6 +3663,17 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
 	g.response = ""
 	g.createDispatch = &providerDispatch{}
 	op := s.operation
+	if !call.readOnly() && s.config.expectPilotTranscript && (s.pilot == nil || !s.pilot.published || s.pilot.item != g.dcsInputItem) {
+		g.pendingPilotAction = call
+		return
+	}
+	if !call.readOnly() && !g.deferredReleaseAuthorized && (s.pilotRequestedAdvisoryOnly(g) || s.pilotRequestedDeferred(g) || s.blocksPendingSettingBypass(g, call)) {
+		op.writes <- providerAction{
+			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
+			dispatch:         g.createDispatch, dcs: g.dcs, tool: call, toolResult: dcsOutcome("rejected", "advisory_only"),
+		}
+		return
+	}
 	reserved := call.Name == "execute_comm" || call.Name == "execute_checklist" || call.Name == "execute_jester" ||
 		call.Name == "start_mission_timer" || call.Name == "cancel_mission_timer"
 	if call.publicationTool != nil {

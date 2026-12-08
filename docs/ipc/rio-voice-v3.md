@@ -77,6 +77,29 @@ in that profile. Running the same mission again gives new notes their own
 sortie identity. Deleting the database while Rio is stopped removes the
 profile's retained records.
 
+### Deferred settings and interrupted checklist narration
+
+Rio can hold an ARC-182 preset or TACAN channel, band and mode until
+the pilot gives the cue. It retains the requested values for the active
+flight and voice session. If the target is ambiguous, Rio asks which one
+the pilot meant. A later pilot cue releases the
+stored request once through the usual Core execution path. Cancellation or a
+change of player retires the request. If delivery is uncertain, Rio reports
+the uncertainty and can use an available cockpit observation for readback.
+For example, after applying a radio preset, Rio can report the observed
+ARC-182 frequency in MHz. A queued command alone supplies no frequency.
+Arming and releasing a held setting require the current pilot turn's
+transcript. Missing transcription leaves the setting unapplied.
+
+A checklist hold pauses the reading at the incomplete item. On a resume cue,
+Rio checks the current Core session and item before reading it again. Core
+owns checklist progress, including advancement from cockpit evidence. If the end of a radio exchange is unknown,
+Rio waits for the pilot to ask it to resume.
+
+A comparison request can use observed settings, and a handoff draft can use
+the confirmed time and frequency. Both produce a reply to the pilot. Sending
+the handoff requires a separate request to transmit.
+
 ## Protected entry
 
 Protected General runs enrollment and reconnect on separate TLS 1.3
