@@ -257,6 +257,8 @@ fn run_observed_read_impl(
                 "dcs_lua",
                 "vaicom_state",
                 "f14_navigation",
+                "ownship_fields",
+                "f14_points",
                 "mission_clock",
             ]
         }
@@ -531,6 +533,12 @@ mod tests {
             "query_navigation",
             json!({"select":"relative_geometry","reference_ids":[]}),
         );
+        let status_scopes = |world: &kiki_api::world_model::WorldModel| {
+            read(world, "query_f14_navigation_status", json!({}))["observation"]["scopes"].clone()
+        };
+        let initial_status = status_scopes(&world);
+        assert!(initial_status["f14_points"].is_string());
+        assert!(initial_status["ownship_fields"].is_string());
         let flight = read(&world, "query_flight_state", json!({}));
         assert!(ownship["observation"]["scopes"]["ownship_fields"].is_string());
         assert_eq!(
@@ -548,6 +556,11 @@ mod tests {
             "query_navigation",
             json!({"select":"ownship","reference_ids":[]}),
         );
+        let missing_status = status_scopes(&world);
+        assert_ne!(
+            initial_status["ownship_fields"],
+            missing_status["ownship_fields"]
+        );
         let flight_missing = read(&world, "query_flight_state", json!({}));
         assert_ne!(
             ownship["observation"]["scopes"]["ownship_fields"],
@@ -558,6 +571,15 @@ mod tests {
             flight_missing["observation"]["scopes"]["flight_fields"]
         );
         world.update_from_associated_lua(&sample);
+        let restored_status = status_scopes(&world);
+        assert_ne!(
+            restored_status["ownship_fields"],
+            missing_status["ownship_fields"]
+        );
+        assert_ne!(
+            restored_status["ownship_fields"],
+            initial_status["ownship_fields"]
+        );
         let restored = read(
             &world,
             "query_navigation",
