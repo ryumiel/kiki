@@ -252,7 +252,13 @@ fn run_observed_read_impl(
         "query_flight_state" => vec!["dcs_bios", "dcs_lua", "vaicom_state", "flight_fields"],
         "list_f14_navigation_points" => vec!["dcs_bios", "dcs_lua", "vaicom_state", "f14_points"],
         "query_f14_navigation_status" => {
-            vec!["dcs_bios", "dcs_lua", "vaicom_state", "f14_navigation"]
+            vec![
+                "dcs_bios",
+                "dcs_lua",
+                "vaicom_state",
+                "f14_navigation",
+                "mission_clock",
+            ]
         }
         _ => return Ok(Value::Null),
     };
@@ -586,6 +592,36 @@ mod tests {
             result["observation"]["scopes"]["dcs_lua"],
             world.context_snapshot().observation_validity["dcs_lua"]
         );
+    }
+
+    #[test]
+    fn navigation_status_proof_tracks_clock_loss_and_recovery_with_live_sources() {
+        let (commands, _) = mpsc::channel(4);
+        let (overlay, _) = broadcast::channel(4);
+        let runtime = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        let mut world = kiki_api::world_model::WorldModel::default();
+        world.context.active("mission-one", Some("player-one"));
+        world.update_from_telemetry(&Default::default());
+        world.update_from_associated_lua(&Default::default());
+        let read = |world: &kiki_api::world_model::WorldModel| {
+            let request = json!({"capability_id":"query_f14_navigation_status","read_only":true,"arguments":{}});
+            run_observed_read(&runtime, world, &request).unwrap()["observation"]["scopes"].clone()
+        };
+        world.observe_mission_clock(Some(0.0), Some(120.0));
+        let current = read(&world);
+        assert!(current["mission_clock"].is_string());
+        world.observe_mission_clock(None, None);
+        let lost = read(&world);
+        world.observe_mission_clock(Some(0.0), Some(121.0));
+        let recovered = read(&world);
+        assert_ne!(current["mission_clock"], lost["mission_clock"]);
+        assert_ne!(lost["mission_clock"], recovered["mission_clock"]);
+        assert_ne!(current["mission_clock"], recovered["mission_clock"]);
+        for source in ["dcs_bios", "dcs_lua"] {
+            assert!(world.sources[source].connected);
+            assert_eq!(current[source], lost[source]);
+            assert_eq!(current[source], recovered[source]);
+        }
     }
 
     #[test]
