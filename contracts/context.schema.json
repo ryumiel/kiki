@@ -209,7 +209,7 @@
             },
             "destinations": {
               "type": "array",
-              "maxItems": 257,
+              "maxItems": 264,
               "items": {
                 "type": "object",
                 "additionalProperties": false,

@@ -147,3 +147,45 @@ func TestContextSnapshotBoundCoversTimerAndAlertProjection(t *testing.T) {
 		t.Fatalf("bounded snapshot failed: %v, %+v", err, snapshot)
 	}
 }
+func TestConditionalPublicationInvalidatesBeforeNextObservation(t *testing.T) {
+	for _, scenario := range []struct {
+		name             string
+		mission          string
+		revision         int
+		unavailableFirst bool
+		wantRetained     bool
+	}{
+		{"same binding", "one", 1, false, true},
+		{"changed player", "one", 2, false, false},
+		{"changed mission", "two", 1, false, false},
+		{"unavailable then changed player", "one", 2, true, false},
+		{"unavailable then same binding", "one", 1, true, true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			oldMission := "one"
+			oldBinding := coreBinding{Instance: "core", Mission: &oldMission, Sequence: 1, Revision: 1}
+			op := &voiceOperation{
+				lastConditional:    &conditionalObservation{binding: oldBinding},
+				conditionalAlerts:  map[string]*conditionalAlert{"a": {id: "a", binding: oldBinding, kind: "completed"}},
+				pendingTimerSpeech: []timerExpired{{kind: "condition", timerID: "a", reminder: "old alert"}},
+			}
+			s := &voiceService{operation: op}
+			if scenario.unavailableFirst {
+				s.reconcileConditionalPublication(op, nil, true)
+				if len(op.conditionalAlerts) != 1 || len(op.pendingTimerSpeech) != 1 || op.lastConditional != nil {
+					t.Fatal("temporary outage discarded alert")
+				}
+			}
+			mission := object{"core_instance_id": "core", "mission_id": scenario.mission,
+				"generation": 1, "player_revision": scenario.revision}
+			s.reconcileConditionalPublication(op, mission, false)
+			retained := len(op.conditionalAlerts) == 1 && len(op.pendingTimerSpeech) == 1
+			if retained != scenario.wantRetained {
+				t.Fatalf("retained=%v, want %v", retained, scenario.wantRetained)
+			}
+			if !scenario.wantRetained && op.lastConditional != nil {
+				t.Fatal("stale observation retained")
+			}
+		})
+	}
+}

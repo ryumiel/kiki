@@ -1,9 +1,35 @@
 package voice
 
 import (
+	"encoding/json"
 	"math"
 	"unicode/utf8"
 )
+
+// A new publication takes effect before its first observation. Retire alerts
+// bound to the prior mission or player before any queued speech can start.
+func (s *voiceService) reconcileConditionalPublication(op *voiceOperation, mission object, unavailable bool) {
+	if mission == nil {
+		s.onConditionalObservation(conditionalObservation{operation: op, unavailable: unavailable})
+		return
+	}
+	raw, err := json.Marshal(mission)
+	var binding coreBinding
+	if err != nil || json.Unmarshal(raw, &binding) != nil || !binding.matches(binding) {
+		s.onConditionalObservation(conditionalObservation{operation: op})
+		return
+	}
+	if op.lastConditional != nil && !op.lastConditional.binding.matches(binding) {
+		s.onConditionalObservation(conditionalObservation{operation: op})
+		return
+	}
+	for _, alert := range op.conditionalAlerts {
+		if !alert.binding.matches(binding) {
+			s.onConditionalObservation(conditionalObservation{operation: op})
+			return
+		}
+	}
+}
 
 // pilotAlertObservation is a Core-produced, mission-bound observation.
 type pilotAlertObservation struct {
@@ -55,7 +81,7 @@ func validPilotAlertObservation(value any) bool {
 		return false
 	}
 	items, ok := m["destinations"].([]any)
-	if !ok || len(items) > 257 {
+	if !ok || len(items) > 264 {
 		return false
 	}
 	for _, item := range items {

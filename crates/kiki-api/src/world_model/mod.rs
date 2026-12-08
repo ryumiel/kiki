@@ -190,6 +190,35 @@ impl WorldModel {
             );
         }
         let lua_current = self.ownship_source_current();
+        let ownship = lua_current
+            .then_some(self.snapshot_v2.lua.ownship_position)
+            .flatten();
+        for slot in f14_steering::STEERING_SLOTS {
+            if steering["destination"].as_str() == Some(slot) {
+                continue;
+            }
+            if let Some(point) = self.f14_navigation_coordinate(slot) {
+                let distance = ownship.and_then(|own| {
+                    f14_steering::distance_nm(
+                        own,
+                        point.value.latitude_deg,
+                        point.value.longitude_deg,
+                    )
+                });
+                let eta_minutes = match distance {
+                    Some(nm) if nm <= 0.05 => Some(0.0),
+                    _ => distance
+                        .zip(gs)
+                        .map(|(nm, speed)| nm / speed * 60.0)
+                        .filter(|v| v.is_finite()),
+                };
+                destinations.push(PilotAlertDestination {
+                    id: format!("steer:{slot}"),
+                    label: slot.into(),
+                    eta_minutes,
+                });
+            }
+        }
         let lua = &self.snapshot_v2.lua;
         let fuel_lb = lua_current
             .then_some(lua.fuel_internal_kg.zip(lua.fuel_external_kg))

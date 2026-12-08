@@ -41,8 +41,8 @@ impl WorldModel {
         ];
         let mut destinations = Vec::new();
         let mut omitted = 0_u64;
-        // Reserve space for the array, selected steering point, and ETA value.
-        let mut encoded_bytes = 512_usize;
+        // Reserve space for all seven steering slots and the selected TACAN channel.
+        let mut encoded_bytes = 1024_usize;
         let mut rows = Vec::new();
         for source in sources {
             let entry = self

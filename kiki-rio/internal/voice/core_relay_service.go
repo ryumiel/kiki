@@ -251,8 +251,8 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			relay.capabilities, _ = publicationDescriptors(m["capabilities"].([]any), true)
 			relay.mission, _ = missionState["binding"].(object)
 			relay.missionUnavailable = missionUnavailable
-			if s.operation != nil && s.activities.selection.kind == activityDCS && s.activities.selection.core == relay.binding && relay.mission == nil {
-				s.onConditionalObservation(conditionalObservation{operation: s.operation, unavailable: missionUnavailable})
+			if s.operation != nil && s.activities.selection.kind == activityDCS && s.activities.selection.core == relay.binding {
+				s.reconcileConditionalPublication(s.operation, relay.mission, missionUnavailable)
 			}
 			s.retireCoreRelayReadSpeech(relay, previous)
 			reply["core_ref"], reply["provider_id"], reply["publication_id"] = relay.binding.logicalID, relay.state.provider, fmt.Sprintf("%032x", id)

@@ -145,7 +145,14 @@ fn settled_distance<'a>(
         .find_map(|obs| display_distance(Some(obs), source, threshold, watermark))
 }
 
-fn distance_nm(from: OwnshipPosition, latitude_deg: f64, longitude_deg: f64) -> Option<f64> {
+pub(super) const STEERING_SLOTS: [&str; 7] =
+    ["WAY PT 1", "WAY PT 2", "WAY PT 3", "FP", "IP", "ST", "HB"];
+
+pub(super) fn distance_nm(
+    from: OwnshipPosition,
+    latitude_deg: f64,
+    longitude_deg: f64,
+) -> Option<f64> {
     use kiki_core::navigation::{
         Reference, ReferenceInput, ReferenceKind, ReferenceMeaning, ReferenceSource,
     };
@@ -268,18 +275,14 @@ impl WorldModel {
         };
         // The installed RIO keyboard bindings enumerate these selector poses.
         let selection = if source == Some("dest") {
-            dest.as_ref()
-                .and_then(|(value, _, _)| match integer(value) {
-                    Some(0) => Some("WAY PT 1"),
-                    Some(1) => Some("WAY PT 2"),
-                    Some(2) => Some("WAY PT 3"),
-                    Some(3) => Some("FP"),
-                    Some(4) => Some("IP"),
-                    Some(5) => Some("ST"),
-                    Some(6) => Some("HB"),
-                    Some(7) => Some("MAN"),
-                    _ => None,
-                })
+            dest.as_ref().and_then(|(value, _, _)| {
+                let index = integer(value)?;
+                if index == 7 {
+                    Some("MAN")
+                } else {
+                    STEERING_SLOTS.get(usize::from(index)).copied()
+                }
+            })
         } else {
             None
         };
@@ -840,6 +843,46 @@ mod tests {
             );
             let stored = world.f14_navigation_coordinate("WAY PT 2").unwrap();
             assert!((stored.value.latitude_deg - (14.0 + 12.1 / 60.0)).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn stored_destination_eta_survives_a_selector_change() {
+        use kiki_core::f14_display::{TidClassification, TidContext, TidSample};
+        let (mut world, now) = setup();
+        let readout = TidClassification {
+            context: TidContext::NavigationSlot,
+            slot: Some("WAY PT 1"),
+            category: Some(3),
+            function: Some("coordinates"),
+            observed_at_ms: now.unix_ms(),
+        };
+        let point = TidSample {
+            available: true,
+            left: Some("LN 00@30.0'".into()),
+            right: Some("LE 000@00.0'".into()),
+            input: Some(String::new()),
+            extra_left: None,
+            extra_right: None,
+            track_br: false,
+            track_aspect: false,
+        };
+        world.apply_f14_navigation_readout(&readout, &point, now.unix_ms());
+        for (selection, expected_id) in [(0, "steer:WAY PT 1"), (1, "steer:WAY PT 2")] {
+            bios(&mut world, now, 2, selection);
+            world.observe_f14_nav_displays(&displays("091."), "export", now);
+            let observed = world.pilot_alert_observation();
+            assert_eq!(
+                observed.current_destination_id.as_deref(),
+                Some(expected_id)
+            );
+            let mut first = observed
+                .destinations
+                .iter()
+                .filter(|point| point.id == "steer:WAY PT 1");
+            let minutes = first.next().unwrap().eta_minutes.unwrap();
+            assert!((minutes - 30.0 / 296.0 * 60.0).abs() < 0.05);
+            assert!(first.next().is_none());
         }
     }
 

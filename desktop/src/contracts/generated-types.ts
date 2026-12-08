@@ -157,7 +157,7 @@ export interface Snapshot {
   pilot_alert_observation?: {
     current_destination_id: string | null;
     /**
-     * @maxItems 257
+     * @maxItems 264
      */
     destinations: {
       id: string;

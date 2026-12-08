@@ -55,6 +55,20 @@ impl IngestCoordinator {
             .into_iter()
             .map(str::to_owned)
             .chain((1..=10).map(|index| format!("RIO_CAP_LIGHT_BTN{index}")))
+            .chain(
+                controls
+                    .keys()
+                    .filter(|name| {
+                        name.starts_with("PLT_WARN_") || name.as_str() == "PLT_MASTER_CAUTION"
+                    })
+                    .filter(|name| {
+                        matches!(
+                            controls[*name].outputs.first(),
+                            Some(OutputDef::Integer { max_value: 1, .. })
+                        )
+                    })
+                    .cloned(),
+            )
             .filter_map(|name| match controls.get(&name)?.outputs.first()? {
                 OutputDef::Integer { address, .. } => Some((*address, 2, name)),
                 OutputDef::Str {
@@ -379,6 +393,51 @@ mod tests {
         assert!(!ingest.extract_bios_map().contains_key("RIO_TID_SRC_ROLLER"));
         ingest.process_dcs_bios_packet(&packet(0x100, &[0, 0]));
         assert!(ingest.last_updated_f14_values().is_empty());
+    }
+
+    #[test]
+    fn warning_lamps_are_tracked_only_after_complete_receipts() {
+        let controls = test_controls();
+        for name in [
+            "PLT_WARN_LFUELLOW",
+            "PLT_WARN_HYDPRESS",
+            "PLT_MASTER_CAUTION",
+        ] {
+            let OutputDef::Integer {
+                address,
+                shift_by,
+                max_value: 1,
+                ..
+            } = controls[name].outputs[0]
+            else {
+                panic!("{name} must be a boolean output")
+            };
+            let mut ingest = IngestCoordinator::new(controls.clone());
+            let active = 1_u16 << shift_by;
+            let frame = packet(address, &active.to_le_bytes());
+            ingest.process_dcs_bios_packet(&frame[..frame.len() - 1]);
+            assert!(!ingest
+                .last_updated_controls()
+                .iter()
+                .any(|item| item == name));
+            assert!(!ingest.last_updated_f14_values().contains_key(name));
+            ingest.process_dcs_bios_packet(&frame[frame.len() - 1..]);
+            assert!(ingest
+                .last_updated_controls()
+                .iter()
+                .any(|item| item == name));
+            assert_eq!(
+                ingest.last_updated_f14_values().get(name),
+                Some(&ControlValue::Integer(1))
+            );
+            ingest.process_dcs_bios_packet(&packet(address, &[0, 0]));
+            assert_eq!(
+                ingest.last_updated_f14_values().get(name),
+                Some(&ControlValue::Integer(0))
+            );
+            ingest.restart_receiver();
+            assert!(ingest.last_updated_f14_values().is_empty());
+        }
     }
 
     #[test]
