@@ -350,6 +350,7 @@ pub struct CoreRuntime {
     rules: RuleEngine,
     tool_bridge: ToolBridge,
     checklist_engine: ChecklistEngine,
+    checklist_owner: Option<kiki_core::mission_context::Binding>,
     overlay: Overlay,
     audio_playback: Option<Arc<dyn AudioPlaybackSink>>,
     logger: EventLogger,
@@ -447,6 +448,7 @@ impl CoreRuntime {
             tool_bridge: ToolBridge::new(catalog.clone()),
             catalog,
             checklist_engine: ChecklistEngine::new(),
+            checklist_owner: None,
             overlay,
             audio_playback: None,
             logger: EventLogger::new(session_dir),
@@ -549,10 +551,15 @@ impl CoreRuntime {
         for outcome in outcomes {
             if let kiki_core::rules::RuleOutcome::ChecklistSuggested(id) = outcome {
                 if id == LANDING_CHECKLIST_ID && !self.checklist_episode.admission_consumed {
+                    let owner = self.context_fence.as_ref().and_then(|fence| {
+                        let current = fence.lock().expect("context dispatch fence");
+                        current.player_available.then(|| current.binding.clone())
+                    });
                     let before = self.checklist_engine.status();
                     self.checklist_engine.maybe_start(snapshot, &id);
                     started = before != self.checklist_engine.status();
                     if started {
+                        self.checklist_owner = owner;
                         self.checklist_episode.reconcile(
                             phase,
                             ChecklistPhaseObservation::AcceptedAction {
@@ -1041,11 +1048,9 @@ impl CoreRuntime {
         // Recheck at the local mutation, where checklist execution differs
         // from queued DCS writes whose sender checks the fence at delivery.
         let fence = self.context_fence.clone();
-        let admission = request.expected_context.as_ref().and_then(|_| {
-            fence
-                .as_ref()
-                .map(|fence| fence.lock().expect("context dispatch fence"))
-        });
+        let admission = fence
+            .as_ref()
+            .map(|fence| fence.lock().expect("context dispatch fence"));
         if request.expected_context.as_ref().is_some_and(|expected| {
             admission
                 .as_ref()
@@ -1067,6 +1072,11 @@ impl CoreRuntime {
                 .advance(&checklist_id, self.checklist_evidence()),
             ChecklistAction::Abort => self.checklist_engine.abort(&checklist_id),
         };
+        if starts_checklist && result.executed {
+            self.checklist_owner = admission
+                .as_ref()
+                .and_then(|current| current.player_available.then(|| current.binding.clone()));
+        }
         drop(admission);
         if result.executed {
             self.last_checklist_mismatch_warning = None;
@@ -1090,9 +1100,16 @@ impl CoreRuntime {
         )
     }
 
-    pub(crate) fn checklist_readout(&self) -> serde_json::Value {
-        let state = self.checklist_engine.state();
-        let status = match self.checklist_engine.status() {
+    pub(crate) fn checklist_readout(
+        &self,
+        binding: &kiki_core::mission_context::Binding,
+    ) -> serde_json::Value {
+        let state = self.checklist_engine.state().filter(|_| {
+            self.checklist_owner
+                .as_ref()
+                .is_some_and(|owner| owner.player_matches(binding))
+        });
+        let status = match state.map(|s| &s.status) {
             Some(EngineChecklistStatus::Active) => "active",
             Some(EngineChecklistStatus::Completed) => "completed",
             Some(EngineChecklistStatus::Aborted) => "aborted",
@@ -1102,7 +1119,7 @@ impl CoreRuntime {
         serde_json::json!({
             "status": status,
             "session_id": state.map(|s| s.session_id.to_string()),
-            "checklist_id": self.checklist_engine.active_checklist_id(),
+            "checklist_id": state.map(|s| &s.definition.id),
             "current_step": active.and_then(|s| s.definition.steps.get(s.current_index)),
             "step_index": active.map(|s| s.current_index),
         })

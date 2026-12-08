@@ -199,7 +199,9 @@ pub(crate) fn run_read(
         return Ok(Value::Null);
     }
     match request["capability_id"].as_str() {
-        Some("query_checklist_status") => Ok(runtime.checklist_readout()),
+        Some("query_checklist_status") => {
+            Ok(runtime.checklist_readout(&world.context.lifecycle.binding()))
+        }
         Some("query_flight_state") => Ok(flight_status(world)),
         Some("query_f14_display_status") => Ok(serde_json::to_value(world.f14_display_status())?),
         Some("list_f14_navigation_points") => {
@@ -283,7 +285,7 @@ pub(crate) fn run_mutation(
     let response = runtime.process_tool_request(&world.validation_context(), tool);
     let mut result = serde_json::to_value(response)?;
     if request["capability_id"] == "execute_checklist" && result["executed"] == true {
-        result["checklist"] = runtime.checklist_readout();
+        result["checklist"] = runtime.checklist_readout(&world.context.lifecycle.binding());
     }
     Ok(result)
 }
@@ -784,6 +786,18 @@ mod tests {
         assert_eq!(status, 409);
         assert!(feedback.try_recv().is_err());
         let (_, catalog) = request(addr, "GET", "/v1/tools", json!(null)).await;
+        let (status, readout) = request(
+            addr,
+            "POST",
+            "/v1/tools/call",
+            json!({"name":"query_checklist_status","arguments":{},"binding":catalog["binding"]}),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(readout["status"], "inactive");
+        for key in ["session_id", "checklist_id", "current_step", "step_index"] {
+            assert!(readout[key].is_null());
+        }
         world
             .write()
             .await
