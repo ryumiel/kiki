@@ -121,6 +121,7 @@ func testTrainingDraftDecision(t *testing.T, mismatch, holdDraft, wrongItem, cor
 	requests := make(chan string, 3)
 	drafts := make(chan struct{}, 1)
 	recovered := make(chan struct{}, 1)
+	cleared := make(chan struct{}, 1)
 	canceled := make(chan struct{}, 1)
 	recovering := make(chan struct{}, 2)
 	releaseRecovery := make(chan struct{})
@@ -177,6 +178,9 @@ func testTrainingDraftDecision(t *testing.T, mismatch, holdDraft, wrongItem, cor
 	defer server.Close()
 	f := newTrainingRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) {
 		cfg.afterProviderFact = func(f providerFact) {
+			if shortDiscard && f.kind == factCleared {
+				cleared <- struct{}{}
+			}
 			if f.kind == factTrainingRecovered {
 				recovered <- struct{}{}
 			}
@@ -284,11 +288,15 @@ func testTrainingDraftDecision(t *testing.T, mismatch, holdDraft, wrongItem, cor
 		f.wsCommand("input_audio_buffer.clear")
 		f.provider(object{"type": "input_audio_buffer.cleared", "event_id": "clear-1"})
 		select {
+		case <-cleared:
+		case <-f.ctx.Done():
+			t.Fatal("input clear acknowledgement was not processed")
+		}
+		select {
 		case <-recovered:
 		case <-f.ctx.Done():
 			t.Fatal("recovery did not complete")
 		}
-		heartbeat(p)
 		pcm = testPCM(2400, 13)
 		sendTurn(p, op, 6, 2, pcm)
 		f.commit(pcm)
