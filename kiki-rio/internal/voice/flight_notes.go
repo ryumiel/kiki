@@ -79,7 +79,12 @@ func (s *voiceService) handleFlightNote(op *voiceOperation, name string, args ob
 		if op.rememberedFlight == nil {
 			return object{"result": "not_found"}
 		}
-		return object{"result": "ok", "note": noteOutput(*op.rememberedFlight)}
+		result := object{"result": "ok", "note": noteOutput(*op.rememberedFlight)}
+		if current := op.lastNoteObservation; current != nil && current.sortieID == op.rememberedFlight.SortieID {
+			result["current"] = object{"mission_seconds": current.elapsedSeconds, "altitude_ft": current.altitudeFT,
+				"altitude_reference": "barometric", "fuel_lb": current.fuelLB}
+		}
+		return result
 	}
 	obs := op.lastNoteObservation
 	if obs == nil || obs.sortieID == "" || !obs.binding.matches(obs.binding) {
@@ -106,7 +111,7 @@ func (s *voiceService) handleFlightNote(op *voiceOperation, name string, args ob
 			return object{"result": "invalid"}
 		}
 		quiet, hasQuiet := args["quiet"].(bool)
-		if args["quiet"] != nil && !hasQuiet {
+		if _, supplied := args["quiet"]; supplied && !hasQuiet {
 			return object{"result": "invalid"}
 		}
 		note := noteForCurrent(obs, kind, text)
@@ -143,7 +148,7 @@ func (s *voiceService) handleFlightNote(op *voiceOperation, name string, args ob
 		}
 		text, ok := optionalNoteText(args)
 		quiet, hasQuiet := args["quiet"].(bool)
-		if !ok || (args["quiet"] != nil && !hasQuiet) {
+		if _, supplied := args["quiet"]; !ok || supplied && !hasQuiet {
 			return object{"result": "invalid"}
 		}
 		if obs.airborne == nil {
@@ -159,9 +164,6 @@ func (s *voiceService) handleFlightNote(op *voiceOperation, name string, args ob
 				return object{"result": "unavailable"}
 			}
 			return object{"result": "ok", "note": noteOutput(note), "quiet": quiet}
-		}
-		if !*obs.airborne {
-			return object{"result": "not_found"}
 		}
 		op.pendingLandingNote = pending
 		return object{"result": "pending", "quiet": quiet}

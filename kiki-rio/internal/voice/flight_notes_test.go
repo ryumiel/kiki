@@ -24,6 +24,12 @@ func TestFlightNoteMemoryStorageAndSortie(t *testing.T) {
 	if remembered["result"] != "ok" {
 		t.Fatal(remembered)
 	}
+	o.fuelLB = floatRef(9000)
+	s.onNoteObservation(o)
+	read := s.handleFlightNote(op, "read_remembered_flight", object{})
+	if read["current"].(object)["fuel_lb"].(*float64) == nil || *read["current"].(object)["fuel_lb"].(*float64) != 9000 {
+		t.Fatalf("comparison lacks current value: %v", read)
+	}
 	notes, err := s.noteStore.Query(o.sortieID)
 	if err != nil || len(notes) != 0 {
 		t.Fatalf("temporary memory wrote disk: %v %v", notes, err)
@@ -222,5 +228,26 @@ func TestFlightNoteQuietAtProviderBoundary(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+func TestFutureLandingCanBeRequestedBeforeTakeoff(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	op := &voiceOperation{ctx: ctx}
+	s := &voiceService{operation: op, noteStore: flightNoteStore{dir: t.TempDir()}}
+	b := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
+	o := noteObservation{operation: op, binding: b, sortieID: "one", elapsedSeconds: floatRef(10), airborne: boolRef(false)}
+	s.onNoteObservation(o)
+	if got := s.handleFlightNote(op, "record_landing_note", object{}); got["result"] != "pending" {
+		t.Fatalf("preflight request: %v", got)
+	}
+	o.airborne = boolRef(true)
+	s.onNoteObservation(o)
+	o.airborne = boolRef(false)
+	o.landing = &landingObservation{eventID: "landing", elapsedSeconds: floatRef(100), fuelLB: floatRef(50)}
+	s.onNoteObservation(o)
+	notes, err := s.noteStore.Query("one")
+	if err != nil || len(notes) != 1 {
+		t.Fatalf("future landing not saved: %v %v", notes, err)
 	}
 }
