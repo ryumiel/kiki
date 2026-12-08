@@ -74,6 +74,8 @@ pub struct WorldModel {
     pub active_tx: ActiveTx,
     pub(super) latest_lua_has_finite_ias: bool,
     pub sources: SourceStatusMap,
+    source_continuity: HashMap<String, u64>,
+    domain_validity: std::sync::Arc<std::sync::Mutex<HashMap<&'static str, (u64, u64)>>>,
     pub revision: u64,
     pub last_updated: Instant,
     /// Aircraft definition loaded when VAICOM chunk2 `id` matches a known aircraft.
@@ -133,6 +135,8 @@ impl Default for WorldModel {
             active_tx: ActiveTx::None,
             latest_lua_has_finite_ias: false,
             sources,
+            source_continuity: HashMap::new(),
+            domain_validity: Default::default(),
             revision: 0,
             last_updated: Instant::now(),
             aircraft_definition: None,
@@ -648,6 +652,9 @@ impl WorldModel {
     fn touch_source(&mut self, source: &str) {
         let now = Instant::now();
         let entry = self.sources.entry(source.to_string()).or_default();
+        if !entry.connected || entry.stale || entry.realtime_stale() {
+            *self.source_continuity.entry(source.to_owned()).or_default() += 1;
+        }
         entry.connected = true;
         entry.stale = false;
         entry.epoch = entry.epoch.saturating_add(1);
@@ -667,11 +674,18 @@ impl WorldModel {
 
     /// Replace the clock from one epoch-admitted simulator observation.
     pub fn observe_mission_clock(&mut self, start: Option<f64>, elapsed: Option<f64>) {
+        let was_current = self.mission_clock_seconds().is_ok();
         self.mission_clock = start.zip(elapsed).and_then(|(start, elapsed)| {
             let seconds = start + elapsed;
             (start >= 0.0 && elapsed >= 0.0 && seconds.is_finite())
                 .then(|| ((seconds % 86_400.0) as u32, Instant::now()))
         });
+        if was_current != self.mission_clock_seconds().is_ok() || !was_current {
+            *self
+                .source_continuity
+                .entry("mission_clock".into())
+                .or_default() += 1;
+        }
         let expired = self
             .mission_timers
             .lock()
@@ -807,6 +821,157 @@ impl WorldModel {
         self.comms_mission_id = Some(id);
     }
 
+    fn domain_validity_token(&self, scope: &'static str, fingerprint: u64) -> String {
+        let mut domains = self.domain_validity.lock().expect("domain validity");
+        let entry = domains.entry(scope).or_insert((fingerprint, 0));
+        if entry.0 != fingerprint {
+            entry.0 = fingerprint;
+            entry.1 = entry.1.saturating_add(1);
+        }
+        entry.1.to_string()
+    }
+
+    fn observation_validity(
+        &self,
+        sources: &[kiki_core::mission_context::ContextSource],
+    ) -> std::collections::BTreeMap<String, String> {
+        use std::hash::{Hash, Hasher};
+        let mut tokens = std::collections::BTreeMap::new();
+        for source in sources {
+            let generation = self
+                .source_continuity
+                .get(&source.source_id)
+                .copied()
+                .unwrap_or(0);
+            let reference = if matches!(
+                source.source_id.as_str(),
+                "ownship_route" | "own_coalition_bullseye" | "terrain_airfield"
+            ) {
+                self.context.lifecycle.reference_revision
+            } else {
+                0
+            };
+            tokens.insert(
+                source.source_id.clone(),
+                format!(
+                    "{generation}:{}:{}:{reference}:{:x}",
+                    source.connected,
+                    source.stale,
+                    self.observations.validity_marker(&source.source_id)
+                ),
+            );
+        }
+        let checklist_revision = self
+            .context
+            .dispatch_fence
+            .lock()
+            .expect("context dispatch fence")
+            .checklist_revision;
+        tokens.insert("checklist".into(), checklist_revision.to_string());
+        let profile = self
+            .context_catalog
+            .as_ref()
+            .map(|catalog| catalog.identity());
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        self.current_aircraft_id.hash(&mut hash);
+        profile.hash(&mut hash);
+        tokens.insert(
+            "profile".into(),
+            self.domain_validity_token("profile", hash.finish()),
+        );
+        // Only include domain state which changes validity or identifies the
+        // displayed selection. Sample timestamps and moving aircraft values do
+        // not revoke an otherwise usable point-in-time answer.
+        let display = self.f14_display_status();
+        let tid = &display.tid;
+        let display_state = serde_json::json!({
+            "wcs_availability": display.wcs.availability,
+            "wcs_mode": display.wcs.mode,
+            "tid_availability": tid.availability,
+            "tid_context": tid.context,
+            "slot": tid.slot, "category": tid.category, "function": tid.function,
+            "navigation_fields": if tid.context == kiki_core::f14_display::TidContext::NavigationSlot {
+                serde_json::json!([tid.input, tid.left, tid.right, tid.extra_left, tid.extra_right])
+            } else { serde_json::Value::Null },
+        });
+        let mut display_hash = std::collections::hash_map::DefaultHasher::new();
+        display_state.to_string().hash(&mut display_hash);
+        tokens.insert(
+            "f14_display".into(),
+            self.domain_validity_token("f14_display", display_hash.finish()),
+        );
+        let navigation = self.f14_navigation_points();
+        let mut nav_state = serde_json::to_value(navigation).expect("navigation serialization");
+        if let Some(slots) = nav_state["slots"].as_array_mut() {
+            for slot in slots {
+                if let Some(mission) = slot["mission"].as_object_mut() {
+                    mission.remove("observed_at_ms");
+                }
+                if let Some(cockpit) = slot["cockpit"].as_object_mut() {
+                    cockpit.remove("state_observed_at_ms");
+                    for field in ["coordinate", "altitude"] {
+                        if let Some(value) = cockpit.get_mut(field).and_then(|v| v.as_object_mut())
+                        {
+                            value.remove("observed_at_ms");
+                        }
+                    }
+                }
+            }
+        }
+        let mut navigation_hash = std::collections::hash_map::DefaultHasher::new();
+        nav_state.to_string().hash(&mut navigation_hash);
+        tokens.insert(
+            "f14_points".into(),
+            self.domain_validity_token("f14_points", navigation_hash.finish()),
+        );
+        let status = self.f14_navigation_status();
+        let status_state = serde_json::json!({
+            "alignment": status["ins"]["alignment"],
+            "selector": status["ins"]["selector"]["value"],
+            "ready": status["ins"]["ready"]["value"],
+            "stby": status["ins"]["stby"]["value"],
+            "tid_mode": status["ins"]["tid_mode"],
+            "tid_availability": status["ins"]["tid_mode_availability"],
+            "entry": status["jester_entry"]["state"],
+            "last_slot": status["jester_entry"]["last_slot"],
+            "last_field": status["jester_entry"]["last_field"],
+            "input_active": status["jester_entry"]["input_active"],
+            "steering_source": status["steering"]["source"],
+            "destination": status["steering"]["destination"],
+            "destination_selector": status["steering"]["destination_selector"],
+            "tacan_channel": status["steering"]["tacan"]["channel"],
+            "tacan_mode": status["steering"]["tacan"]["mode"],
+            "tacan_band": status["steering"]["tacan"]["band"],
+            "distance_available": !status["steering"]["distance"].is_null(),
+            "tas_available": !status["steering"]["tas"].is_null(),
+            "gs_available": !status["steering"]["gs"].is_null(),
+            "wind_available": !status["steering"]["wind_speed"].is_null(),
+            "wind_direction_available": !status["steering"]["wind_direction"].is_null(),
+        });
+        let mut status_hash = std::collections::hash_map::DefaultHasher::new();
+        status_state.to_string().hash(&mut status_hash);
+        tokens.insert(
+            "f14_navigation".into(),
+            self.domain_validity_token("f14_navigation", status_hash.finish()),
+        );
+        tokens.insert(
+            "references".into(),
+            self.context.lifecycle.reference_revision.to_string(),
+        );
+        tokens.insert(
+            "mission_clock".into(),
+            format!(
+                "{}:{}",
+                self.source_continuity
+                    .get("mission_clock")
+                    .copied()
+                    .unwrap_or(0),
+                self.mission_clock_seconds().is_ok()
+            ),
+        );
+        tokens
+    }
+
     pub fn context_snapshot(&self) -> kiki_core::mission_context::ContextSnapshot {
         use kiki_core::mission_context::{ContextSnapshot, ContextSource};
         let mut sources: Vec<_> = self
@@ -814,8 +979,8 @@ impl WorldModel {
             .iter()
             .map(|(id, source)| ContextSource {
                 source_id: id.clone(),
-                connected: source.connected && !source.realtime_stale(),
-                stale: source.realtime_stale(),
+                connected: source.connected && !source.stale && !source.realtime_stale(),
+                stale: source.stale || source.realtime_stale(),
             })
             .collect();
         sources.extend(self.navigation_source_statuses());
@@ -829,6 +994,7 @@ impl WorldModel {
                 "{}:{}",
                 self.context.lifecycle.core_instance_id, self.revision
             ),
+            observation_validity: self.observation_validity(&sources),
             aircraft: self.current_aircraft_id.as_ref().and_then(|aircraft| {
                 let (id, revision) = self.context_catalog.as_ref()?.identity();
                 (id == aircraft).then(|| kiki_core::mission_context::ContextAircraft {
@@ -885,6 +1051,65 @@ mod tests {
     use super::*;
     use kiki_core::context::FlightPhase;
     use tokio::sync::mpsc;
+
+    #[test]
+    fn observation_tokens_follow_source_recovery_without_changing_on_samples() {
+        let mut world = WorldModel::default();
+        world.touch_source(SOURCE_DCS_LUA);
+        let first = world.context_snapshot().observation_validity;
+        world.touch_source(SOURCE_DCS_LUA);
+        assert_eq!(
+            first["dcs_lua"],
+            world.context_snapshot().observation_validity["dcs_lua"]
+        );
+
+        world.touch_source(SOURCE_VAICOM_STATE);
+        assert_eq!(
+            first["dcs_lua"],
+            world.context_snapshot().observation_validity["dcs_lua"]
+        );
+
+        world.sources.get_mut(SOURCE_DCS_LUA).unwrap().last_seen_at =
+            Some(Instant::now() - Duration::from_secs(30));
+        let expired = world.context_snapshot().observation_validity;
+        assert_ne!(first["dcs_lua"], expired["dcs_lua"]);
+        world.touch_source(SOURCE_DCS_LUA);
+        let recovered = world.context_snapshot().observation_validity;
+        assert_ne!(first["dcs_lua"], recovered["dcs_lua"]);
+        assert_ne!(expired["dcs_lua"], recovered["dcs_lua"]);
+
+        // A dropout and recovery remain distinguishable even when no snapshot
+        // was taken during the stale interval.
+        world.sources.get_mut(SOURCE_DCS_LUA).unwrap().last_seen_at =
+            Some(Instant::now() - Duration::from_secs(30));
+        world.touch_source(SOURCE_DCS_LUA);
+        assert_ne!(
+            recovered["dcs_lua"],
+            world.context_snapshot().observation_validity["dcs_lua"]
+        );
+    }
+
+    #[test]
+    fn clock_validity_changes_on_timeout_and_recovery() {
+        let mut world = WorldModel::default();
+        world.observe_mission_clock(Some(0.0), Some(5.0));
+        let first = world.context_snapshot().observation_validity["mission_clock"].clone();
+        world.observe_mission_clock(Some(0.0), Some(6.0));
+        assert_eq!(
+            first,
+            world.context_snapshot().observation_validity["mission_clock"]
+        );
+        world.mission_clock.as_mut().unwrap().1 -= Duration::from_secs(30);
+        assert_ne!(
+            first,
+            world.context_snapshot().observation_validity["mission_clock"]
+        );
+        world.observe_mission_clock(Some(0.0), Some(7.0));
+        assert_ne!(
+            first,
+            world.context_snapshot().observation_validity["mission_clock"]
+        );
+    }
 
     #[test]
     fn mission_clock_expires_and_incomplete_captures_replace_it() {

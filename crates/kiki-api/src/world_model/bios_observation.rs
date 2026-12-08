@@ -52,6 +52,12 @@ impl WorldModel {
             self.observations
                 .receive(SOURCE_DCS_BIOS, receiver, "memory_record", None, at);
             let status = self.sources.entry(SOURCE_DCS_BIOS.into()).or_default();
+            if !status.connected || status.stale || status.realtime_stale() {
+                *self
+                    .source_continuity
+                    .entry(SOURCE_DCS_BIOS.into())
+                    .or_default() += 1;
+            }
             status.connected = true;
             status.stale = false;
             status.epoch = status.epoch.saturating_add(1);

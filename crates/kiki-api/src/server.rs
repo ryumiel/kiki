@@ -817,6 +817,8 @@ pub fn source_status_to_response(status: Option<&SourceStatus>) -> SourceStatusR
 #[serde(deny_unknown_fields)]
 struct LocalToolCall {
     #[serde(default)]
+    include_observation: bool,
+    #[serde(default)]
     trace_id: Option<uuid::Uuid>,
     name: String,
     arguments: Value,
@@ -921,8 +923,16 @@ async fn local_tool_call_handler(
                 .and_then(|tool| tool["readOnly"].as_bool())
             {
                 Some(true) => {
-                    let output =
-                        runtime.call_local_read(&world, &call.name, &call.arguments, &call.binding);
+                    let output = if call.include_observation {
+                        runtime.call_local_observed_read(
+                            &world,
+                            &call.name,
+                            &call.arguments,
+                            &call.binding,
+                        )
+                    } else {
+                        runtime.call_local_read(&world, &call.name, &call.arguments, &call.binding)
+                    };
                     return local_tool_result(output);
                 }
                 Some(false) => Some(false),
@@ -1682,6 +1692,7 @@ mod tests {
         };
         let guard = world.write().await;
         let call = LocalToolCall {
+            include_observation: false,
             trace_id: None,
             name: "write".into(),
             arguments: json!({}),
@@ -1707,6 +1718,7 @@ mod tests {
             }
         }
         let call = LocalToolCall {
+            include_observation: false,
             trace_id: None,
             name: "write".into(),
             arguments: json!({}),

@@ -211,6 +211,71 @@ pub(crate) fn run_read(
         _ => Ok(Value::Null),
     }
 }
+/// Return the result together with Core's validity proof from the same world lock.
+pub(crate) fn run_observed_read(
+    runtime: &crate::runtime::CoreRuntime,
+    world: &kiki_api::world_model::WorldModel,
+    request: &Value,
+) -> std::io::Result<Value> {
+    let before = world.context_snapshot();
+    let data = run_read(runtime, world, request)?;
+    if data.is_null() {
+        return Ok(data);
+    }
+    let name = request["capability_id"].as_str().unwrap_or_default();
+    let snapshot = world.context_snapshot();
+    let mut scope_names: Vec<&str> = match name {
+        "query_mission_time" => vec!["mission_clock"],
+        "query_checklist_status" => vec!["checklist"],
+        "query_cockpit" => vec!["profile", "dcs_bios"],
+        "query_radio_history" => vec!["vaicom_events"],
+        "query_mission" => vec!["vaicom_state", "references"],
+        "query_navigation" => Vec::new(),
+        "query_f14_display_status" => vec!["dcs_bios", "dcs_lua", "f14_display"],
+        "query_flight_state" => vec!["dcs_bios", "dcs_lua", "vaicom_state"],
+        "list_f14_navigation_points" => vec!["dcs_bios", "dcs_lua", "vaicom_state", "f14_points"],
+        "query_f14_navigation_status" => {
+            vec!["dcs_bios", "dcs_lua", "vaicom_state", "f14_navigation"]
+        }
+        _ => return Ok(Value::Null),
+    };
+    if name == "query_navigation" {
+        let selection = request["arguments"]["select"].as_str().unwrap_or_default();
+        if matches!(selection, "ownship" | "relative_geometry") {
+            scope_names.push("dcs_lua");
+        }
+        if selection != "ownship" {
+            scope_names.push("references");
+            let references = request["arguments"]["reference_ids"].as_array();
+            for (prefix, scope) in [
+                ("route:", "ownship_route"),
+                ("bullseye:", "own_coalition_bullseye"),
+                ("airfield:", "terrain_airfield"),
+            ] {
+                if references.is_none_or(|rows| {
+                    rows.is_empty()
+                        || rows
+                            .iter()
+                            .any(|row| row.as_str().is_some_and(|id| id.starts_with(prefix)))
+                }) {
+                    scope_names.push(scope);
+                }
+            }
+        }
+    }
+    let mut scopes = std::collections::BTreeMap::new();
+    for scope in scope_names {
+        let Some(token) = snapshot.observation_validity.get(scope) else {
+            return Ok(Value::Null);
+        };
+        if before.observation_validity.get(scope) != Some(token) {
+            return Ok(Value::Null);
+        }
+        scopes.insert(scope.to_owned(), token.clone());
+    }
+    Ok(json!({"data":data, "observation":{"binding":snapshot.binding,"scopes":scopes}}))
+}
+
 pub(crate) fn run_mutation(
     world: &kiki_api::world_model::WorldModel,
     runtime: &mut crate::runtime::CoreRuntime,
@@ -337,6 +402,35 @@ pub(crate) fn local_read(
     }
 }
 
+pub(crate) fn local_observed_read(
+    runtime: &crate::runtime::CoreRuntime,
+    world: &kiki_api::world_model::WorldModel,
+    name: &str,
+    arguments: &Value,
+    binding: &Value,
+) -> Option<Value> {
+    let catalog = local_catalog(runtime, world);
+    if catalog["binding"].is_null() || &catalog["binding"] != binding {
+        return None;
+    }
+    let tool = catalog["tools"]
+        .as_array()?
+        .iter()
+        .find(|tool| tool["id"] == name)?;
+    if tool["readOnly"] != true || !arguments.is_object() {
+        return None;
+    }
+    let result = run_observed_read(
+        runtime,
+        world,
+        &json!({
+            "capability_id": name, "read_only": true, "arguments": arguments
+        }),
+    )
+    .ok()?;
+    (!result.is_null()).then_some(result)
+}
+
 pub(crate) fn local_call(
     runtime: &mut crate::runtime::CoreRuntime,
     world: &kiki_api::world_model::WorldModel,
@@ -370,6 +464,58 @@ pub(crate) fn local_call(
 mod tests {
     use super::*;
     use tokio::sync::{broadcast, mpsc};
+
+    #[test]
+    fn f14_display_proof_ignores_unrelated_radio_source_changes() {
+        let (commands, _) = mpsc::channel(4);
+        let (overlay, _) = broadcast::channel(4);
+        let runtime = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        let mut world = kiki_api::world_model::WorldModel::default();
+        world.context.active("mission-one", Some("player-one"));
+        let request =
+            json!({"capability_id":"query_f14_display_status","read_only":true,"arguments":{}});
+        let result = run_observed_read(&runtime, &world, &request).unwrap();
+        let scopes = result["observation"]["scopes"].as_object().unwrap();
+        assert!(scopes.contains_key("dcs_bios"));
+        assert!(scopes.contains_key("dcs_lua"));
+        assert!(!scopes.contains_key("vaicom_state"));
+        world.sources.get_mut("vaicom_state").unwrap().connected = true;
+        assert_eq!(
+            result["observation"]["scopes"]["dcs_bios"],
+            world.context_snapshot().observation_validity["dcs_bios"]
+        );
+        assert_eq!(
+            result["observation"]["scopes"]["dcs_lua"],
+            world.context_snapshot().observation_validity["dcs_lua"]
+        );
+    }
+
+    #[test]
+    fn observed_clock_read_preserves_value_and_distinguishes_recovery() {
+        let (commands, _) = mpsc::channel(4);
+        let (overlay, _) = broadcast::channel(4);
+        let runtime = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        let mut world = kiki_api::world_model::WorldModel::default();
+        world.context.active("mission-one", Some("player-one"));
+        let request = json!({"capability_id":"query_mission_time","read_only":true,"arguments":{}});
+        let missing = run_observed_read(&runtime, &world, &request).unwrap();
+        assert_eq!(missing["data"]["status"], "unavailable");
+        assert_eq!(
+            missing["observation"]["binding"],
+            serde_json::to_value(world.context.lifecycle.binding()).unwrap()
+        );
+        assert!(missing["observation"]["scopes"]["mission_clock"].is_string());
+        world.observe_mission_clock(Some(0.0), Some(120.0));
+        let current = run_observed_read(&runtime, &world, &request).unwrap();
+        assert_eq!(
+            current["data"],
+            run_read(&runtime, &world, &request).unwrap()
+        );
+        assert_ne!(
+            current["observation"]["scopes"]["mission_clock"],
+            missing["observation"]["scopes"]["mission_clock"]
+        );
+    }
 
     #[test]
     fn mission_timer_tools_bind_clock_and_return_action_outcomes() {
@@ -754,6 +900,8 @@ mod tests {
         assert!(!pending.is_finished());
         drop(guard);
         assert_eq!(pending.await.unwrap().0, 200);
+        let initial_checklist_token =
+            world.read().await.context_snapshot().observation_validity["checklist"].clone();
         let (status, result) = request(addr,"POST","/v1/tools/call",json!({"name":"execute_checklist","arguments":{"intent":"CHK.LANDING","action":"start"},"binding":binding})).await;
         assert_eq!(status, 200, "{result}");
         assert_eq!(result["executed"], true);
@@ -769,6 +917,17 @@ mod tests {
         .await;
         assert_eq!(read_status, 200);
         assert_eq!(readout, result["checklist"]);
+        let (status, observed) = request(addr, "POST", "/v1/tools/call",
+            json!({"name":"query_checklist_status","arguments":{},"binding":binding,"include_observation":true})).await;
+        assert_eq!(status, 200);
+        let validity = world.read().await.context_snapshot().observation_validity;
+        assert_ne!(initial_checklist_token, validity["checklist"]);
+        assert_eq!(observed["data"], readout);
+        assert_eq!(
+            observed["observation"]["scopes"],
+            json!({"checklist":validity["checklist"]})
+        );
+
         assert!(feedback.try_recv().is_ok());
         let (status, _) = request(addr,"POST","/v1/tools/call",json!({"name":"execute_checklist","arguments":{"intent":"CHK.LANDING","action":"bad"},"binding":binding})).await;
         assert_eq!(status, 409);

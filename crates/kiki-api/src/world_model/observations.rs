@@ -126,6 +126,26 @@ impl ObservationLedger {
         self.revision
     }
 
+    /// Changes when a receiver session or recorded sequence gap changes.
+    pub(super) fn validity_marker(&self, source: &str) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        if let Some(path) = self.paths.get(source) {
+            path.omitted_sessions.hash(&mut hash);
+            path.history.len().hash(&mut hash);
+            if let Some(session) = &path.current {
+                session.registration.hash(&mut hash);
+                session.ready_at_ms.hash(&mut hash);
+                session.stopped.is_some().hash(&mut hash);
+                session.omitted_gap_events.hash(&mut hash);
+                session.gaps.len().hash(&mut hash);
+                session.incomplete_frames.hash(&mut hash);
+                session.missing_chunks.hash(&mut hash);
+            }
+        }
+        hash.finish()
+    }
+
     pub fn registration(&self, source: &str) -> Option<&str> {
         self.paths
             .get(source)?

@@ -272,6 +272,15 @@ impl WorldModel {
         if !self.context.player_available() {
             return;
         }
+        if updated_controls.iter().any(|name| {
+            self.f14_display
+                .bios
+                .get(name)
+                .is_some_and(|field| field.at.instant.elapsed() > MAX_FIELD_AGE)
+        }) {
+            // Record expired evidence before the new receipt restores it.
+            self.context_snapshot();
+        }
         if self.f14_display.binding.as_ref() != Some(&binding) {
             self.f14_display = F14DisplayState {
                 binding: Some(binding),
@@ -330,6 +339,14 @@ impl WorldModel {
             || self.observations.registration(SOURCE_DCS_LUA) != registration
         {
             return;
+        }
+        if self
+            .f14_display
+            .tid
+            .as_ref()
+            .is_some_and(|tid| tid.at.instant.elapsed() > MAX_STREAM_GAP)
+        {
+            self.context_snapshot();
         }
         self.f14_display
             .pending
@@ -613,6 +630,84 @@ mod tests {
             assert_eq!(settled[0].classification.context, TidContext::Unknown);
             assert_eq!(settled[1].available, track);
         }
+    }
+
+    #[test]
+    fn validity_tracks_lamp_expiration_and_mode_changes_without_sample_churn() {
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        let now = ObservationTime::now();
+        world.bios_receiver_ready("receiver", now);
+        let status = world.sources.get_mut(SOURCE_DCS_BIOS).unwrap();
+        status.last_seen_at = Some(now.instant);
+        status.stale = false;
+        let lamps = WCS_LAMPS
+            .iter()
+            .map(|name| (name.to_string(), ControlValue::Bool(*name == WCS_LAMPS[0])))
+            .collect::<HashMap<_, _>>();
+        let names = lamps.keys().cloned().collect::<Vec<_>>();
+        world.observe_f14_bios(&lamps, &names, now);
+        let first = world.context_snapshot().observation_validity["f14_display"].clone();
+        world.observe_f14_bios(&lamps, &names, ObservationTime::now());
+        assert_eq!(
+            first,
+            world.context_snapshot().observation_validity["f14_display"]
+        );
+        for field in world.f14_display.bios.values_mut() {
+            field.at.instant -= Duration::from_secs(16);
+            field.at.wall -= Duration::from_secs(16);
+        }
+        let expired = world.context_snapshot().observation_validity["f14_display"].clone();
+        assert_ne!(first, expired);
+        // A recovered indication must not revive an earlier proof.
+        world.observe_f14_bios(&lamps, &names, ObservationTime::now());
+        let recovered = world.context_snapshot().observation_validity["f14_display"].clone();
+        assert_ne!(first, recovered);
+        assert_ne!(expired, recovered);
+        for field in world.f14_display.bios.values_mut() {
+            field.at.instant -= Duration::from_secs(16);
+            field.at.wall -= Duration::from_secs(16);
+        }
+        // No stream snapshot occurs while the fields are expired.
+        world.observe_f14_bios(&lamps, &names, ObservationTime::now());
+        assert_ne!(
+            recovered,
+            world.context_snapshot().observation_validity["f14_display"]
+        );
+    }
+
+    #[test]
+    fn validity_tracks_tid_expiry_while_export_remains_live() {
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        let now = ObservationTime::now();
+        world
+            .observations
+            .ready(SOURCE_DCS_LUA, "export", Some("mission"), now);
+        let source = world.sources.get_mut(SOURCE_DCS_LUA).unwrap();
+        source.connected = true;
+        source.stale = false;
+        source.last_seen_at = Some(now.instant);
+        let track = TidSample {
+            available: true,
+            input: None,
+            left: None,
+            right: None,
+            extra_left: None,
+            extra_right: None,
+            track_br: true,
+            track_aspect: true,
+        };
+        world.observe_f14_tid(&track, 1, "stream", Some("export"), None, now);
+        let first = world.context_snapshot().observation_validity;
+        assert_eq!(
+            world.f14_display_status().tid.context,
+            TidContext::SelectedTrack
+        );
+        world.f14_display.tid.as_mut().unwrap().at.instant -= Duration::from_secs(3);
+        let expired = world.context_snapshot().observation_validity;
+        assert_eq!(first["dcs_lua"], expired["dcs_lua"]);
+        assert_ne!(first["f14_display"], expired["f14_display"]);
     }
 
     #[test]

@@ -139,6 +139,8 @@ pub struct ContextSnapshot {
     pub lifecycle: Lifecycle,
     pub binding: Binding,
     pub observation_id: String,
+    #[serde(default)]
+    pub observation_validity: std::collections::BTreeMap<String, String>,
     pub aircraft: Option<ContextAircraft>,
     pub sources: Vec<ContextSource>,
     pub reference_revision: u64,
@@ -205,6 +207,8 @@ pub fn validate_query_request(value: &serde_json::Value) -> bool {
 pub struct DispatchContext {
     pub binding: Binding,
     pub player_available: bool,
+    /// Advances when the runtime changes the checklist session, status or current step.
+    pub checklist_revision: u64,
     /// Core-local adapter barrier, never a producer registration or wire ID.
     pub observation_revision: u64,
 }
@@ -251,6 +255,7 @@ impl Default for MissionContextReducer {
         let dispatch_fence = Arc::new(Mutex::new(DispatchContext {
             binding: lifecycle.binding(),
             player_available: false,
+            checklist_revision: 0,
             observation_revision: 0,
         }));
         Self {

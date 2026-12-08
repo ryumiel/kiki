@@ -534,13 +534,25 @@ impl CoreRuntime {
         }
     }
 
+    fn note_checklist_change(&self) {
+        if let Some(fence) = &self.context_fence {
+            let mut context = fence.lock().expect("context dispatch fence");
+            context.checklist_revision = context
+                .checklist_revision
+                .checked_add(1)
+                .expect("checklist revision exhausted");
+        }
+    }
+
     pub(crate) fn evaluate_rules(&mut self, snapshot: &ContextSnapshotV2) {
         let phase = snapshot.derived.phase;
         if self.checklist_episode.reconcile(
             phase,
             ChecklistPhaseObservation::Evaluated(self.checklist_engine.status()),
         ) {
-            self.checklist_engine.reset();
+            if self.checklist_engine.reset().executed {
+                self.note_checklist_change();
+            }
             self.last_checklist_feedback = None;
             self.last_checklist_mismatch_warning = None;
         }
@@ -575,12 +587,16 @@ impl CoreRuntime {
         }
 
         if started {
+            self.note_checklist_change();
             self.render_checklist_feedback(None, false);
             return;
         }
 
         if self.checklist_engine.status() == Some(EngineChecklistStatus::Active) {
             let result = self.checklist_engine.evaluate(self.checklist_evidence());
+            if result.executed {
+                self.note_checklist_change();
+            }
             if result.executed || result.reason == ChecklistOperationReason::EvidenceMismatch {
                 self.render_checklist_feedback(None, false);
             }
@@ -1079,6 +1095,7 @@ impl CoreRuntime {
         }
         drop(admission);
         if result.executed {
+            self.note_checklist_change();
             self.last_checklist_mismatch_warning = None;
             self.checklist_episode.reconcile(
                 validation_ctx.current_phase,
@@ -1817,6 +1834,16 @@ pub async fn run(network: NetworkConfig) -> Result<(), Box<dyn std::error::Error
 impl ApiRuntime for CoreRuntime {
     fn local_tool_catalog(&self, world: &WorldModel) -> serde_json::Value {
         crate::core_tools::local_catalog(self, world)
+    }
+
+    fn call_local_observed_read(
+        &self,
+        world: &kiki_api::world_model::WorldModel,
+        name: &str,
+        arguments: &serde_json::Value,
+        binding: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        crate::core_tools::local_observed_read(self, world, name, arguments, binding)
     }
 
     fn call_local_read(

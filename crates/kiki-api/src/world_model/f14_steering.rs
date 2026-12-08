@@ -215,6 +215,17 @@ impl WorldModel {
         {
             return;
         }
+        if self
+            .f14_steering
+            .hsd
+            .as_ref()
+            .is_some_and(|display| display.at.instant.elapsed() > std::time::Duration::from_secs(2))
+            || self.f14_steering.ecmd.as_ref().is_some_and(|display| {
+                display.at.instant.elapsed() > std::time::Duration::from_secs(2)
+            })
+        {
+            self.context_snapshot();
+        }
         let binding = self.context.lifecycle.binding();
         if self.f14_steering.binding.as_ref() != Some(&binding) {
             self.f14_steering = F14SteeringState {
