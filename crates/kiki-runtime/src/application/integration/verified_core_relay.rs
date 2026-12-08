@@ -150,7 +150,9 @@ impl VerifiedCoreRelay {
                 {
                     return Ok(Value::Null);
                 }
-                return crate::core_tools::run_observed_read(&runtime, &world, &request);
+                return crate::core_tools::run_observed_read_with_validity(
+                    &runtime, &world, &request,
+                );
             }
             let (Ok(world), Ok(mut runtime)) = (world.try_read(), runtime.try_write()) else {
                 return Ok(Value::Null);
@@ -506,6 +508,15 @@ impl VerifiedCoreRelay {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             reply["result"] = json!("executed");
+            let mut output = output;
+            if retryable_read(message) {
+                if let Some(validity) = output
+                    .as_object_mut()
+                    .and_then(|object| object.remove("observation_validity"))
+                {
+                    reply["observation_validity"] = validity;
+                }
+            }
             reply["output"] = output;
         }
         Ok(reply)
@@ -1143,6 +1154,51 @@ mod tests {
             }))
         );
         assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());
+    }
+
+    #[test]
+    fn read_response_carries_newer_snapshot_before_periodic_update() {
+        let mut local = fixture_runtime("core", Arc::new(AtomicUsize::new(0)));
+        local.observation_validity = json!({"bios":"old"});
+        local.capabilities[0]["id"] = json!("query_flight_state");
+        local.writer = Arc::new(PinnedWriter(Box::new(|_, _, _| {
+            Ok(json!({
+                "data":{"status":"current"},
+                "observation":{"binding":{"core_instance_id":"core","mission_id":"fixture-mission",
+                    "generation":1,"player_revision":0},"scopes":{"bios":"new"}},
+                "observation_validity":{"bios":"new"}
+            }))
+        })));
+        let mut relay = VerifiedCoreRelay {
+            local: Box::new(move || Some(local.clone())),
+            gate: CoreRelayWriteGate::default(),
+            phase: Phase::Idle { previous: None },
+        };
+        assert_eq!(
+            relay.refresh("conversation", || Some(1)).unwrap().unwrap()["observation_validity"]
+                ["bios"],
+            "old"
+        );
+        relay
+            .receive(
+                "conversation",
+                &json!({"type":"core_relay_publish_reply","request_id":1,
+            "result":"ok","provider_id":"provider","publication_id":"p1"}),
+            )
+            .unwrap();
+        let result = relay
+            .receive(
+                "conversation",
+                &json!({"type":"core_relay_invoke",
+            "provider_id":"provider","publication_id":"p1","conversation_id":"conversation",
+            "call_id":"1","capability_id":"query_flight_state","read_only":true,"arguments":{}}),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(result["result"], "executed");
+        assert_eq!(result["observation_validity"]["bios"], "new");
+        assert_eq!(result["output"]["observation"]["scopes"]["bios"], "new");
+        assert!(result["output"].get("observation_validity").is_none());
     }
 
     #[test]

@@ -455,7 +455,10 @@ A current publication carries Core's `observation_validity` map. Integration
 sends a full replacement map in `core_relay_observation_validity` when the
 tokens change. Rio accepts it for the authenticated provider and current
 publication. A successful Core read returns `{data, observation}` inside
-`core_relay_result.output`. Rio verifies the proof before using the domain
+`core_relay_result.output` and a full `observation_validity` map on the
+result frame. Both come from the same Core read. Rio applies the result's map
+before validating its proof, including when no periodic update has arrived.
+Rio verifies the proof before using the domain
 result and tracks it until dependent playback finishes. The model receives
 the domain result. See the [Core tool read contract](core-rio.md#validity-of-a-tool-read).
 

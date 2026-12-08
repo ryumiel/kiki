@@ -161,7 +161,9 @@ func validCoreRelayResult(m object) bool {
 	} else if m["result"] != "rejected" {
 		return false
 	}
-	return fields(m, required, "") && operation(m["provider_id"]) && operation(m["conversation_id"]) &&
+	validity, present := m["observation_validity"]
+	return fields(m, required, "observation_validity") && (!present || validRelayObservationValidity(validity)) &&
+		operation(m["provider_id"]) && operation(m["conversation_id"]) &&
 		relayPublicationID(m["publication_id"]) != 0 && validCapabilityCallID(m["call_id"])
 }
 

@@ -1195,6 +1195,9 @@
             },
             "output": {
               "type": "object"
+            },
+            "observation_validity": {
+              "$ref": "#/definitions/observation_validity"
             }
           },
           "required": [

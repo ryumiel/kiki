@@ -214,7 +214,7 @@ func pilotSharedSteering(t *testing.T, scenario string) {
 		if read["capability_id"] != "query_f14_navigation_status" || read["read_only"] != true {
 			t.Fatalf("steering question sent a mutation: %v", read)
 		}
-		p.send(object{"type": coreRelayResult, "provider_id": read["provider_id"], "publication_id": read["publication_id"], "call_id": read["call_id"], "conversation_id": read["conversation_id"], "result": "executed", "output": object{"data": object{"destination": "WAY PT 1"}, "observation": object{"binding": binding, "scopes": object{"flight": "1"}}}})
+		p.send(object{"type": coreRelayResult, "provider_id": read["provider_id"], "publication_id": read["publication_id"], "call_id": read["call_id"], "conversation_id": read["conversation_id"], "result": "executed", "observation_validity": object{"flight": "2"}, "output": object{"data": object{"destination": "WAY PT 1"}, "observation": object{"binding": binding, "scopes": object{"flight": "2"}}}})
 		item := f.wsCommand("conversation.item.create")["item"].(object)
 		if !strings.Contains(item["output"].(string), "WAY PT 1") {
 			t.Fatalf("current steering observation missing: %v", item)

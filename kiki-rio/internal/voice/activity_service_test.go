@@ -95,6 +95,19 @@ func TestCoreRelayValidityProofsRejectSupersededScopes(t *testing.T) {
 	}
 }
 
+func TestConsumedRelayCorrectionDoesNotRetireNewSpeech(t *testing.T) {
+	mission := "Elvis54"
+	binding := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
+	relay := &attachedCoreRelay{mission: object{"core_instance_id": "core", "mission_id": mission, "generation": 1, "player_revision": 1}, validity: map[string]string{"bios": "2"}}
+	proof := &relayProofNode{proof: observationProof{Binding: binding, Scopes: map[string]string{"bios": "1"}}}
+	p := &voiceAttachment{}
+	correction := &outputCorrection{origin: p, consumed: true, delivery: &deliveryState{coreRelaySpeech: coreRelayReadSpeech{relay: relay}, relayProofs: proof}}
+	op := &voiceOperation{}
+	op.interrupt.current = correction
+	s := &voiceService{current: p, operation: op, config: serviceConfig{afterDCSRetirement: func() { t.Fatal("consumed correction retired unrelated speech") }}}
+	s.retireInvalidCoreRelayReadSpeech(relay)
+}
+
 func TestCoreRelayReadSpeechRetiresWithPublication(t *testing.T) {
 	for _, stage := range []string{"outage_before_audio", "mission_end_with_queued_audio", "mission_replacement_during_playback", "owner_detach_during_playback", "validity_withdrawal_during_playback"} {
 		t.Run(stage, func(t *testing.T) { testSelectedActivityTool(t, "query_flight_state", stage) })

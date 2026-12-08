@@ -119,9 +119,21 @@
         "call_id": "2",
         "result": "executed",
         "output": {
-          "status": "current",
-          "display": "17:33:54"
-        }
+          "data": {
+            "status": "current",
+            "display": "17:33:54"
+          },
+          "observation": {
+            "binding": {
+              "core_instance_id": "core",
+              "mission_id": "mission",
+              "generation": 1,
+              "player_revision": 0
+            },
+            "scopes": { "mission_clock": "1" }
+          }
+        },
+        "observation_validity": { "mission_clock": "1" }
       }
     },
     {

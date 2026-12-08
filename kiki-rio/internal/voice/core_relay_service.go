@@ -337,6 +337,10 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		ref := coreRelayCallRef{provider: m["provider_id"].(string), conversation: m["conversation_id"].(string),
 			publication: relayPublicationID(m["publication_id"]), call: relayWireID(m["call_id"])}
 		if ref.conversation == s.shared.id && relay.state.acceptResult(ref) {
+			if validity, present := m["observation_validity"]; present {
+				relay.validity = relayObservationValidity(validity)
+				s.retireInvalidCoreRelayReadSpeech(relay)
+			}
 			output, _ := m["output"].(object)
 			relay.finish(ref, m["result"].(string), output)
 		}
@@ -381,7 +385,7 @@ func (s *voiceService) retireInvalidCoreRelayReadSpeech(relay *attachedCoreRelay
 		s.withdrawDCSOutput(p)
 		return
 	}
-	if correction := s.operation.interrupt.current; correction != nil && correction.origin == p &&
+	if correction := s.operation.interrupt.current; correction != nil && correction.origin == p && !correction.consumed &&
 		correction.delivery != nil && correction.delivery.coreRelaySpeech.relay == relay &&
 		current(correction.delivery.relayProofs) {
 		s.withdrawDCSOutput(p)
@@ -493,14 +497,13 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 		}
 		if output != nil {
 			if call.publicationTool != nil && call.publicationTool.device == nil && call.readOnly() {
-				var proof observationProof
-				raw, err := json.Marshal(output["observation"])
+				proof, validProof := decodeObservationProof(output["observation"])
 				var binding *coreBinding
 				if g.activityCore != nil {
 					binding = g.activityCore.flightBinding()
 				}
 				data, valid := output["data"].(object)
-				if err != nil || json.Unmarshal(raw, &proof) != nil || binding == nil || !valid ||
+				if !validProof || binding == nil || !valid ||
 					!proof.matches(*binding, g.activityCore.validity) ||
 					g.relayProofs != nil && !g.relayProofs.matches(*binding, g.activityCore.validity) {
 					result, wire, output = "unavailable", dcsOutcome("unavailable", "context_changed"), nil
