@@ -153,7 +153,8 @@ support. The existing route can serve local deployments where its authority is
 established. OpenAI and Grok use the same activity and provider checks. Wire
 definitions and verification belong with their implementing changes. The
 [training specification](../specs/radio-training.md) owns drill acceptance
-criteria.
+criteria. The [Training state ownership decision](standalone-training-state-ownership.md)
+owns application placement and its migration boundary.
 
 The [application roles decision](application-roles-and-local-administration.md)
 owns Integration's embedded runtime and local configuration. The
