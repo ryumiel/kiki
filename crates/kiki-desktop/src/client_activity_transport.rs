@@ -26,7 +26,9 @@ pub struct Invocation {
 }
 
 pub enum Operation {
-    TrainingStart,
+    TrainingStart {
+        expected_revision: Option<String>,
+    },
     TrainingEnd,
     Install(Module),
     Register,
@@ -164,7 +166,7 @@ impl Owner {
             "definition_revision": module.revision,
         });
         let (op, effect) = match operation {
-            Operation::Install(_) | Operation::TrainingStart | Operation::TrainingEnd => {
+            Operation::Install(_) | Operation::TrainingStart { .. } | Operation::TrainingEnd => {
                 return None
             }
             Operation::Register => {

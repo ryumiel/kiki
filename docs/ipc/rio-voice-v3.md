@@ -501,6 +501,21 @@ Speech uses Rio's output writer and returns the assigned `output_id`. Admitting
 a newer capture revokes the previous turn's speech authority and cancels its
 primary lease, including when the new capture is aborted.
 
+With **client-activity-output/1**, a primary model request can opt in using
+**public_output**. Rio forwards bounded, correlated **model_delta** facts
+to the activity owner. The owner may validate a complete phrase and send
+**preview** with the originating model request ID. Rio synthesizes the
+phrase and can deliver PCM before the model completes. The advisory lane
+continues to return only its private terminal result.
+
+After a matching successful model terminal, the owner may send **finalize**
+with the preview request ID and full approved text. The text must start
+with the played prefix. Rio synthesizes the remaining text into the same
+output and completes it. The **speech_admitted** and **played** facts identify
+the preview request. A preview alone cannot complete playback or earn
+credit. A mismatched terminal retires the preview. Interruption, End or
+media loss fence both the model and synthesis and discard their late output.
+
 An owner can report a required model or result failure with `fault`, bound to
 the same incarnation, operation, epoch and turn. A current fault or required
 speech synthesis failure retires the incarnation and reports owner unavailability.

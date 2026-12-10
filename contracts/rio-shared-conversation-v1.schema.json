@@ -743,6 +743,7 @@
             "lane": {
               "enum": ["primary", "advisory"]
             },
+            "public_output": { "const": true },
             "instructions": {
               "type": "string",
               "minLength": 1,
@@ -783,6 +784,8 @@
             "input",
             "schema"
           ],
+          "if": { "properties": { "lane": { "const": "advisory" } } },
+          "then": { "properties": { "public_output": false } },
           "additionalProperties": false
         },
         {
@@ -815,7 +818,7 @@
               "$ref": "#/definitions/conversation_id"
             },
             "op": {
-              "const": "speak"
+              "enum": ["speak", "preview", "finalize"]
             },
             "incarnation": {
               "$ref": "#/definitions/conversation_id"
@@ -843,8 +846,16 @@
               "minLength": 1,
               "maxLength": 6400
             },
-            "slow": {
-              "type": "boolean"
+            "slow": { "type": "boolean" },
+            "model_request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "preview_request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
             }
           },
           "required": [
@@ -858,8 +869,36 @@
             "operation_id",
             "media_epoch",
             "turn",
-            "text",
-            "slow"
+            "text"
+          ],
+          "oneOf": [
+            {
+              "properties": {
+                "op": { "const": "speak" },
+                "slow": true,
+                "model_request_id": false,
+                "preview_request_id": false
+              },
+              "required": ["slow"]
+            },
+            {
+              "properties": {
+                "op": { "const": "preview" },
+                "slow": true,
+                "model_request_id": true,
+                "preview_request_id": false
+              },
+              "required": ["slow", "model_request_id"]
+            },
+            {
+              "properties": {
+                "op": { "const": "finalize" },
+                "slow": false,
+                "model_request_id": false,
+                "preview_request_id": true
+              },
+              "required": ["preview_request_id"]
+            }
           ],
           "additionalProperties": false
         },
@@ -1101,7 +1140,7 @@
               "$ref": "#/definitions/conversation_id"
             },
             "event": {
-              "const": "speech_admitted"
+              "enum": ["speech_admitted", "model_delta"]
             },
             "media_epoch": {
               "allOf": [
@@ -1125,7 +1164,8 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 2147483647
-            }
+            },
+            "delta": { "type": "string", "minLength": 1, "maxLength": 4096 }
           },
           "required": [
             "type",
@@ -1137,6 +1177,9 @@
             "turn",
             "request_id"
           ],
+          "if": { "properties": { "event": { "const": "model_delta" } } },
+          "then": { "properties": { "delta": true }, "required": ["delta"] },
+          "else": { "properties": { "delta": false } },
           "additionalProperties": false
         }
       ]

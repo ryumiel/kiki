@@ -912,6 +912,7 @@ impl Worker {
         let prepare_media_on_attach = !(cfg!(target_os = "ios") && endpoint.is_v3());
         Self {
             endpoint,
+            training: client_training::Training::on_source(Arc::clone(&snapshot)),
             snapshot,
             attempt_id,
             rx,
@@ -956,7 +957,6 @@ impl Worker {
             voice_selection: None,
             confirmation_available: false,
             client_activity: client_activity_transport::Owner::default(),
-            training: client_training::Training::default(),
             device_capabilities: DeviceCapabilities::default(),
             clock_source: || Some(chrono::Local::now().fixed_offset()),
             clock_offset: None,
@@ -1322,6 +1322,7 @@ impl Worker {
                 device_capabilities::FEATURE,
                 client_activity_transport::FEATURE,
                 client_training::FEATURE,
+                client_training::OUTPUT_FEATURE,
                 client_training::OBSERVER_FEATURE,
                 voice_handoff::FEATURE,
                 activity::FEATURE
@@ -1332,6 +1333,7 @@ impl Worker {
                 device_capabilities::FEATURE,
                 client_activity_transport::FEATURE,
                 client_training::FEATURE,
+                client_training::OUTPUT_FEATURE,
                 voice_handoff::FEATURE,
                 activity::FEATURE,
                 device_capabilities::SAVED_PROGRAMS,
@@ -2420,8 +2422,8 @@ impl Worker {
             return;
         }
         let operation = match operation {
-            client_activity_transport::Operation::TrainingStart => {
-                self.training.start(reply);
+            client_activity_transport::Operation::TrainingStart { expected_revision } => {
+                self.training.start(expected_revision, reply);
                 return;
             }
             client_activity_transport::Operation::TrainingEnd => {
@@ -6002,7 +6004,9 @@ mod managed_windows_tests {
             worker.command(Command::ClientActivity(
                 worker.snapshot.attachment_epoch(),
                 SHARED_CONVERSATION.into(),
-                client_activity_transport::Operation::TrainingStart,
+                client_activity_transport::Operation::TrainingStart {
+                    expected_revision: None,
+                },
                 reply,
             ));
             for (op, revision) in [("register", "0"), ("select", "1"), ("start", "2")] {

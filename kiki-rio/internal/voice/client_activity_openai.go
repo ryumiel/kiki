@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 )
 
-func (s personalSetup) runClientActivityModel(ctx context.Context, instructions, input string, schema object) (object, error) {
+func (s personalSetup) runClientActivityModel(ctx context.Context, instructions, input string, schema object, preview func(string) bool) (object, error) {
 	const toolName = "activity_result"
 	access, err := s.source.load(ctx, s.authPath)
 	if err != nil {
@@ -31,7 +31,7 @@ func (s personalSetup) runClientActivityModel(ctx context.Context, instructions,
 	if err != nil {
 		return nil, err
 	}
-	arguments, err := exchangePrivateTextTask(ctx, conn, raw, request, toolName)
+	arguments, err := exchangeTextTask(ctx, conn, raw, request, toolName, preview)
 	if err != nil {
 		return nil, err
 	}

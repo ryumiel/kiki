@@ -164,7 +164,8 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 			state.waiting = s.waitingInput(p, c, nil)
 			return true, nil
 		}
-		candidate := (g != nil && g.role && p.output == 0 && g.origin == p) || (p.output != 0 && p.delivery != nil && p.delivery.role)
+		candidate := (g != nil && (g.role || g.activityOutput != nil) && p.output == 0 && g.origin == p) ||
+			(p.output != 0 && p.delivery != nil && (p.delivery.role || p.delivery.activityOutput != nil))
 		if candidate {
 			if !p.ready || p.input != 0 || s.input != nil || c.data["context"] != nil {
 				return true, p.reply(c, "not_ready", "media_not_ready")

@@ -37,10 +37,9 @@ required items. Never change the clearance to match a learner's answer.
 
 ## RT-02 — Minimal training experience
 
-Training is explicitly selected at Rio startup and identified truthfully to
-the client. DCS remains the default; absence of Core does not select Training. The
-[client-owned migration path](../adr/standalone-training-state-ownership.md#client-owned-migration-path)
-adds explicit activity admission through a paired General connection.
+Select Training explicitly through a paired General connection. The
+[Training ownership decision](../adr/standalone-training-state-ownership.md)
+defines the paired and compatibility compositions.
 Use the following responsibilities for one active drill:
 
 | Component | Responsibility |
@@ -48,7 +47,8 @@ Use the following responsibilities for one active drill:
 | Scenario Director | Control simulated tower behavior and scenario progression, select the speaking role, and generate radio dialogue through a separate text model session. Provide context at startup and each turn. |
 | Flight Instructor | Use the current shared transcript and retained lesson context for private semantic learning assessment and natural coaching; assessment does not gate tower behavior. |
 | Role Voice Provider | Synthesize the Director's radio dialogue with a stable role voice. MLX Audio is the initial Mac-local backend. |
-| Rio Runtime | Own fixed lesson facts, turn identity, validated state transitions, output arbitration, cancellation and measured playback. |
+| Native Training owner | Own fixed lesson facts, the scene, attempts and validated progression. |
+| Rio Runtime | Own turn identity, task admission, output arbitration, cancellation and measured playback. |
 
 The Director receives current Host scenario state, pending prompt, turn identity,
 and measured heard or interrupted dialogue. It decides tower behavior from the

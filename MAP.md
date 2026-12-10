@@ -97,7 +97,7 @@
 - Where are fixed navigation source qualification and true geometry defined? → [navigation protocol](docs/ipc/core-rio.md#fixed-references-and-relative-geometry) and [Core navigation](crates/kiki-core/src/navigation.rs).
 - Where is the aircraft definition module? → [crates/kiki-core/src/aircraft/](crates/kiki-core/src/aircraft/)
 - Where are Kiki's shared interaction rules defined? → [Kiki application policy](kiki-rio/internal/kikiapp/interaction.go) and [Rio provider ownership](docs/arch/rio-boundary.md#conversation-and-media-providers).
-- Where does Rio own Training state? → [Training application owner](kiki-rio/internal/voice/training_application.go) and [Rio topology](docs/arch/rio-boundary.md).
+- Where does a paired client own Training state? → [Native Training owner](crates/kiki-desktop/src/client_training.rs) and [Rio topology](docs/arch/rio-boundary.md).
 - Where is the per-aircraft PTT binding store? → [crates/kiki-runtime/src/ptt/aircraft_store.rs](crates/kiki-runtime/src/ptt/aircraft_store.rs)
 - Where are per-aircraft PTT bindings stored at runtime? → `{AppPaths.root}/aircraft/{id}/ptt-bindings.json`
 - Where is the speech pipeline documented? → [crates/kiki-speech/README.md](crates/kiki-speech/README.md)

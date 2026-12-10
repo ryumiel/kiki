@@ -9,6 +9,7 @@ use scene::{Action, Advisory, Position, Scene, Stage, Turn};
 
 pub(super) const FEATURE: &str = "client-activity-owner/1";
 pub(super) const OBSERVER_FEATURE: &str = "client-activity-observer/1";
+pub(super) const OUTPUT_FEATURE: &str = "client-activity-output/1";
 const ID: &str = "flight_training";
 const REVISION: &str = "747261696e696e670000000000000001";
 
@@ -36,6 +37,15 @@ enum Request {
     Assessor(Turn, String),
     Fault(Turn),
     Speak(Input, Action, String, bool),
+    Preview(Input, i32, Preview),
+    Finalize(Input, Action, String, i32),
+}
+
+#[derive(Clone)]
+struct Preview {
+    action: Action,
+    phrase: String,
+    slow: bool,
 }
 
 impl Request {
@@ -49,25 +59,55 @@ impl Request {
 
 #[derive(Default)]
 pub(super) struct Training {
+    source: Option<Arc<SnapshotSource>>,
     enabled: bool,
+    incremental: bool,
     #[cfg(any(windows, target_os = "macos"))]
     pub(super) loss_notice: Option<tokio::sync::watch::Sender<u64>>,
     owner_reply: Option<OwnedReply<Value>>,
     revision: Option<String>,
+    expected_revision: Option<String>,
     incarnation: Option<String>,
     operation: Option<String>,
     media: u64,
     scene: Scene,
     waiting: VecDeque<Request>,
     sent: BTreeMap<i32, Request>,
+    arguments: String,
+    preview: Option<(i32, Preview)>,
 }
 
 impl Training {
+    pub(super) fn on_source(source: Arc<SnapshotSource>) -> Self {
+        Self {
+            source: Some(source),
+            ..Self::default()
+        }
+    }
+
+    fn project_owner(&self) {
+        if let Some(source) = &self.source {
+            let setting = std::env::var_os("KIKI_CLIENT_TRAINING");
+            let staged = setting.as_deref() == Some(std::ffi::OsStr::new("1"));
+            source.set_training_owner(crate::client_state::TrainingOwner {
+                ready: crate::client::client_training_allowed()
+                    && self.enabled
+                    && (self.incremental || staged),
+                active: self.incarnation.is_some(),
+            });
+        }
+    }
+
     pub(super) fn negotiate(&mut self, shared: bool, hello: &Value) {
         self.enabled = shared
             && hello["optional_features"]
                 .as_array()
                 .is_some_and(|features| features.iter().any(|feature| feature == FEATURE));
+        self.incremental = self.enabled
+            && hello["optional_features"]
+                .as_array()
+                .is_some_and(|features| features.iter().any(|feature| feature == OUTPUT_FEATURE));
+        self.project_owner();
     }
 
     pub(super) fn observe_availability(&mut self, unavailable: Option<&str>) {
@@ -90,18 +130,23 @@ impl Training {
                 self.notify_loss();
             }
             self.enabled = false;
+            self.incremental = false;
         }
         self.finish(Err(unavailable("Training owner is unavailable")));
         self.revision = None;
+        self.expected_revision = None;
         self.incarnation = None;
+        self.project_owner();
         self.operation = None;
         self.media = 0;
         self.scene = Scene::default();
+        self.arguments.clear();
+        self.preview = None;
         self.waiting.clear();
         self.sent.clear();
     }
 
-    pub(super) fn start(&mut self, reply: OwnedReply<Value>) {
+    pub(super) fn start(&mut self, expected_revision: Option<String>, reply: OwnedReply<Value>) {
         if !self.enabled || self.owner_reply.is_some() || self.incarnation.is_some() {
             let _ = reply.send(Err(unavailable(
                 "Training owner is unavailable or already selected",
@@ -109,6 +154,7 @@ impl Training {
             return;
         }
         self.owner_reply = Some(reply);
+        self.expected_revision = expected_revision;
         self.waiting.push_back(Request::Register);
     }
 
@@ -172,9 +218,15 @@ impl Training {
                 self.bind_media(&mut frame, input.turn)?;
                 frame["lane"] = json!("primary");
                 frame["instructions"] = json!(DIRECTOR);
+                if self.incremental {
+                    frame["public_output"] = json!(true);
+                    frame["instructions"] = json!(format!(
+                        "{DIRECTOR} Emit action, then slow, then text in that order."
+                    ));
+                }
                 frame["input"] = json!(context);
                 frame["schema"] = json!({"type":"object","additionalProperties":false,
-                    "required":["action","text","slow"],"properties":{
+                    "required":["action","slow","text"],"properties":{
                     "action":{"type":"string","enum":["brief","clearance","clarify","complete","instructor"]},
                     "text":{"type":"string"},"slow":{"type":"boolean"}}});
                 "model"
@@ -210,6 +262,36 @@ impl Training {
                 frame["slow"] = json!(slow);
                 "speak"
             }
+            Request::Preview(input, model, preview) => {
+                self.bind_media(&mut frame, input.turn)?;
+                if !self
+                    .scene
+                    .allows(input.turn, input.position, preview.action, &input.text)
+                {
+                    return None;
+                }
+                frame["model_request_id"] = json!(model);
+                frame["text"] = json!(preview.phrase);
+                frame["slow"] = json!(preview.slow);
+                self.preview = Some((id, preview.clone()));
+                "preview"
+            }
+            Request::Finalize(input, action, words, preview) => {
+                self.bind_media(&mut frame, input.turn)?;
+                if !self.scene.reserve(
+                    input.turn,
+                    input.position,
+                    *action,
+                    &input.text,
+                    words.clone(),
+                    *preview,
+                ) {
+                    return None;
+                }
+                frame["preview_request_id"] = json!(preview);
+                frame["text"] = json!(words);
+                "finalize"
+            }
         };
         frame["op"] = json!(op);
         self.sent.insert(id, request);
@@ -231,14 +313,22 @@ impl Training {
         let Some(request) = self.sent.remove(&id) else {
             return false;
         };
-        self.scene.retire_output(id);
+        if let Request::Finalize(_, _, _, preview) = &request {
+            self.scene.retire_output(*preview);
+        } else {
+            self.scene.retire_output(id);
+        }
         if request.lifecycle() {
             self.finish(Err(unavailable("Could not queue the Training request")));
             return matches!(request, Request::Start | Request::End | Request::Release);
         }
         matches!(
             request,
-            Request::Director(..) | Request::Speak(..) | Request::Fault(..)
+            Request::Director(..)
+                | Request::Speak(..)
+                | Request::Preview(..)
+                | Request::Finalize(..)
+                | Request::Fault(..)
         )
     }
 
@@ -259,14 +349,27 @@ impl Training {
                 return;
             }
             match request {
-                Request::Register => self.waiting.push_back(Request::Select),
+                Request::Register => {
+                    if self
+                        .expected_revision
+                        .take()
+                        .is_some_and(|expected| self.revision.as_ref() != Some(&expected))
+                    {
+                        self.finish(Err(unavailable("The displayed Rio activity changed")));
+                    } else {
+                        self.waiting.push_back(Request::Select);
+                    }
+                }
                 Request::Select => self.waiting.push_back(Request::Start),
                 Request::Start => {
                     self.incarnation = value["incarnation"].as_str().map(str::to_owned);
+                    self.project_owner();
                     self.finish(Ok(value));
                 }
                 Request::Release => self.finish(Err(unavailable("Rio could not start Training"))),
                 Request::End => {
+                    self.incarnation = None;
+                    self.project_owner();
                     self.finish(Ok(value));
                     self.reset(false);
                 }
@@ -280,6 +383,10 @@ impl Training {
         let output = &value["output"];
         match request {
             Request::Director(input, _) if self.scene.current(input.turn, input.position) => {
+                self.waiting
+                    .retain(|request| !matches!(request, Request::Preview(..)));
+                self.arguments.clear();
+                let preview = self.preview.take();
                 match direction(output, input.position.stage) {
                     Some((action, words, slow))
                         if value["result"] == "executed"
@@ -290,8 +397,18 @@ impl Training {
                                 &input.text,
                             ) =>
                     {
-                        self.waiting
-                            .push_back(Request::Speak(input, action, words, slow));
+                        let next = match preview {
+                            Some((id, preview))
+                                if action == preview.action
+                                    && slow == preview.slow
+                                    && words.starts_with(&preview.phrase) =>
+                            {
+                                Request::Finalize(input, action, words, id)
+                            }
+                            Some(_) => Request::Fault(input.turn),
+                            None => Request::Speak(input, action, words, slow),
+                        };
+                        self.waiting.push_back(next);
                     }
                     _ if matches!(value["result"].as_str(), Some("busy" | "stale")) => {}
                     _ => self.waiting.push_back(Request::Fault(input.turn)),
@@ -309,20 +426,38 @@ impl Training {
                     output["summary"].as_str().unwrap_or_default().to_owned(),
                 );
             }
-            Request::Speak(input, ..) => {
-                let bound = value["result"] == "executed"
-                    && integer(&output["output_id"])
-                        .is_some_and(|output| self.scene.bind(id, output));
-                if !bound {
-                    self.scene.retire_output(id);
-                    if value["result"] == "unavailable"
-                        && self.scene.current(input.turn, input.position)
-                    {
-                        self.waiting.push_back(Request::Fault(input.turn));
-                    }
+            Request::Preview(input, ..) if value["result"] != "ok" => {
+                if self
+                    .preview
+                    .as_ref()
+                    .is_some_and(|(request, _)| *request == id)
+                {
+                    self.preview = None;
+                }
+                self.waiting.retain(|request| {
+                    !matches!(request, Request::Finalize(_, _, _, preview) if *preview == id)
+                });
+                if value["result"] == "unavailable"
+                    && self.scene.current(input.turn, input.position)
+                {
+                    self.waiting.push_back(Request::Fault(input.turn));
                 }
             }
+            Request::Speak(input, ..) => self.speech_reply(input, id, &value),
+            Request::Finalize(input, _, _, preview) => self.speech_reply(input, preview, &value),
             _ => {}
+        }
+    }
+
+    fn speech_reply(&mut self, input: Input, request: i32, value: &Value) {
+        let bound = value["result"] == "executed"
+            && integer(&value["output"]["output_id"])
+                .is_some_and(|output| self.scene.bind(request, output));
+        if !bound {
+            self.scene.retire_output(request);
+            if value["result"] == "unavailable" && self.scene.current(input.turn, input.position) {
+                self.waiting.push_back(Request::Fault(input.turn));
+            }
         }
     }
 
@@ -343,6 +478,8 @@ impl Training {
                 self.media = epoch;
                 self.operation = operation.map(str::to_owned);
                 self.waiting.clear();
+                self.arguments.clear();
+                self.preview = None;
             }
             return;
         }
@@ -360,6 +497,8 @@ impl Training {
             let text = value["text"].as_str().unwrap_or_default().to_owned();
             if !text.trim().is_empty() && self.scene.begin(turn) {
                 let position = self.scene.position();
+                self.arguments.clear();
+                self.preview = None;
                 let context = json!({"stage":stage(position.stage),"pending":position.pending.map(action),
                     "transcript":text,"policy":ACCEPTANCE,"recent":self.scene.recent,
                     "latestAttempt":self.scene.attempt.as_ref().map(|attempt| json!({
@@ -377,6 +516,8 @@ impl Training {
                     context,
                 ));
             }
+        } else if value["event"] == "model_delta" && self.incremental {
+            self.model_delta(turn, value);
         } else if value["event"] == "speech_admitted" {
             if let Some(request) = integer(&value["request_id"]) {
                 if self.scene.accept(turn, request) {
@@ -399,6 +540,37 @@ impl Training {
                     .and_then(|n| u32::try_from(n).ok()),
             ) {
                 self.scene.played(turn, request, output, samples);
+            }
+        }
+    }
+
+    fn model_delta(&mut self, turn: Turn, value: &Value) {
+        let (Some(model), Some(delta)) = (integer(&value["request_id"]), value["delta"].as_str())
+        else {
+            return;
+        };
+        let Some(Request::Director(input, _)) = self.sent.get(&model) else {
+            return;
+        };
+        if !self.scene.current(turn, input.position)
+            || input.turn != turn
+            || self.preview.is_some()
+            || self
+                .waiting
+                .iter()
+                .any(|request| matches!(request, Request::Preview(..)))
+            || self.arguments.len() + delta.len() > 4096
+        {
+            return;
+        }
+        self.arguments.push_str(delta);
+        if let Some(preview) = director_preview(&self.arguments, input.position.stage) {
+            if self
+                .scene
+                .allows(turn, input.position, preview.action, &input.text)
+            {
+                self.waiting
+                    .push_back(Request::Preview(input.clone(), model, preview));
             }
         }
     }
@@ -453,6 +625,61 @@ fn direction(value: &Value, stage: Stage) -> Option<(Action, String, bool)> {
     }
     Some((action, words.to_owned(), value["slow"].as_bool()?))
 }
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectorPrefix {
+    action: String,
+    slow: bool,
+    text: String,
+}
+
+fn director_preview(arguments: &str, stage: Stage) -> Option<Preview> {
+    let (head, field) = arguments.split_once("\"text\"")?;
+    let raw = field
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start()
+        .strip_prefix('"')?;
+    let mut escaped = false;
+    let mut previous = ' ';
+    for (index, (offset, character)) in raw.char_indices().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match character {
+            '\\' => escaped = true,
+            '"' => break,
+            '.' | '!' | '?' | ',' | ';' | ':' if index >= 11 && !previous.is_ascii_digit() => {
+                let text = &raw[..offset + character.len_utf8()];
+                let candidate = format!("{head}\"text\":\"{text}\"}}");
+                let prefix: DirectorPrefix = serde_json::from_str(&candidate).ok()?;
+                let (action, words, slow) = direction(
+                    &json!({"action":prefix.action,"text":prefix.text,"slow":prefix.slow}),
+                    stage,
+                )?;
+                let phrase = prefix.text.trim();
+                if matches!(
+                    action,
+                    Action::Clearance | Action::Clarify | Action::Complete
+                ) && words.starts_with(phrase)
+                {
+                    return Some(Preview {
+                        action,
+                        phrase: phrase.to_owned(),
+                        slow,
+                    });
+                }
+                return None;
+            }
+            _ => {}
+        }
+        previous = character;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,6 +697,76 @@ mod tests {
         json!({"type":"client_activity_fact","event":event,
             "conversation_id":CONVERSATION,"incarnation":INCARNATION,"operation_id":OPERATION,
             "media_epoch":epoch.to_string(),"turn":turn.to_string()})
+    }
+
+    #[test]
+    fn registration_cannot_advance_a_stale_displayed_selection() {
+        let mut training = Training::default();
+        training.negotiate(
+            true,
+            &json!({"optional_features":[FEATURE, OUTPUT_FEATURE]}),
+        );
+        let (send, mut receive) = oneshot::channel();
+        training.start(Some("3".into()), send);
+        let request = training.next(CONVERSATION, Some(PUBLICATION), 11).unwrap();
+        assert_eq!(request["op"], "register");
+        training.reply(11, json!({"result":"ok","activity_revision":"5"}));
+        assert!(receive.try_recv().unwrap().is_err());
+        assert!(training.next(CONVERSATION, Some(PUBLICATION), 12).is_none());
+    }
+
+    #[test]
+    fn provisional_phrase_waits_for_owner_confirmation_before_reserving_playback() {
+        let mut training = Training {
+            incarnation: Some(INCARNATION.into()),
+            ..Training::default()
+        };
+        training.negotiate(
+            true,
+            &json!({"optional_features":[FEATURE, OUTPUT_FEATURE]}),
+        );
+        training.fact(&fact("media", 1, 0));
+        let mut input = fact("turn", 1, 1);
+        input["text"] = json!("synthetic request");
+        training.fact(&input);
+        let model = training.next(CONVERSATION, None, 20).unwrap();
+        assert_eq!(model["public_output"], true);
+        let mut delta = fact("model_delta", 1, 1);
+        delta["request_id"] = json!(21);
+        delta["delta"] =
+            json!("{\"action\":\"clarify\",\"slow\":false,\"text\":\"Synthetic response,");
+        training.fact(&delta);
+        assert!(training.next(CONVERSATION, None, 21).is_none());
+        delta["request_id"] = json!(20);
+        training.fact(&delta);
+        let preview = training.next(CONVERSATION, None, 21).unwrap();
+        assert_eq!(preview["op"], "preview");
+        assert_eq!(preview["model_request_id"], 20);
+        assert_eq!(preview["text"], "Synthetic response,");
+        training.reply(21, json!({"result":"ok"}));
+        let mut played = fact("played", 1, 1);
+        played["request_id"] = json!(21);
+        played["output_id"] = json!(7);
+        played["samples"] = json!(12);
+        training.fact(&played);
+        assert!(training.scene.recent.is_empty());
+
+        training.reply(
+            20,
+            json!({"result":"executed","output":{
+                "action":"clarify","slow":false,"text":"Synthetic response, please repeat."
+            }}),
+        );
+        let finish = training.next(CONVERSATION, None, 22).unwrap();
+        assert_eq!(finish["op"], "finalize");
+        assert_eq!(finish["preview_request_id"], 21);
+        let mut admitted = fact("speech_admitted", 1, 1);
+        admitted["request_id"] = json!(21);
+        training.fact(&admitted);
+        training.reply(22, reply(22, 7));
+        training.fact(&played);
+        training.fact(&played);
+        assert_eq!(training.scene.recent.len(), 1);
     }
 
     #[test]
@@ -512,7 +809,7 @@ mod tests {
         let mut training = Training::default();
         training.negotiate(true, &json!({"optional_features":[FEATURE]}));
         let (send, mut receive) = oneshot::channel();
-        training.start(send);
+        training.start(None, send);
         let mut id = 1;
         for op in ["register", "select", "start"] {
             let frame = training.next(CONVERSATION, Some(PUBLICATION), id).unwrap();

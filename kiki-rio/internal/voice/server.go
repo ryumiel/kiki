@@ -692,6 +692,7 @@ func (op *voiceOperation) discardTrainingDraft() {
 type generation struct {
 	clientTurn             *clientActivityTurn
 	activityOutput         *clientActivityOutput
+	activityPreview        *clientActivityPreview
 	coreRelaySpeech        coreRelayReadSpeech
 	relayProofs            *relayProofNode
 	publishedActionSettled bool
@@ -936,6 +937,8 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				s.finishSavedRefresh(e, false)
 			case clientActivityJob:
 				s.finishClientActivityJob(e)
+			case clientActivityModelDelta:
+				s.publishClientActivityModelDelta(e)
 			case capabilityExpired:
 				if call := s.capabilityCalls[e.id]; call != nil {
 					s.retireCapability(call, true)

@@ -36,7 +36,7 @@ func attachActivityFixture(t *testing.T, ln net.Listener, observer, tasks bool) 
 		t.Fatal(err)
 	}
 	p := &ownerFixturePeer{peer: peer{t, conn, bufio.NewReaderSize(conn, maxLine)}, next: 3}
-	features := []string{capabilityFeature, voiceHandoffFeature, activityFeature, clientActivityFeature, clientActivityOwnerFeature}
+	features := []string{capabilityFeature, voiceHandoffFeature, activityFeature, clientActivityFeature, clientActivityOwnerFeature, clientActivityOutputFeature}
 	if observer {
 		features = append(features, clientActivityObserverFeature)
 	}
@@ -44,6 +44,7 @@ func attachActivityFixture(t *testing.T, ln net.Listener, observer, tasks bool) 
 	hello := p.read("hello_reply")
 	negotiated := hello["optional_features"].([]any)
 	if slices.Contains(negotiated, any(clientActivityOwnerFeature)) != tasks ||
+		slices.Contains(negotiated, any(clientActivityOutputFeature)) != tasks ||
 		slices.Contains(negotiated, any(clientActivityObserverFeature)) != observer {
 		t.Fatal("unexpected owner task or observer support", hello)
 	}
@@ -147,7 +148,7 @@ func TestClientActivityOwnerWireReceiptsAndReplacement(t *testing.T) {
 			return nil, errors.New("unexpected public provider")
 		}, slot: make(chan struct{}, 1)},
 		activityFixtureTranscript: func([]byte) string { return "synthetic request" },
-		activityModel: func(ctx context.Context, _ int, instructions, _ string, _ object) (object, error) {
+		activityModel: func(ctx context.Context, _ int, instructions, _ string, _ object, _ func(string) bool) (object, error) {
 			if instructions == "delay advisory" {
 				close(advisoryStarted)
 				select {
@@ -277,7 +278,7 @@ func activityOwnerFixtureConfig() serviceConfig {
 			return nil, errors.New("unexpected public provider")
 		}, slot: make(chan struct{}, 1)},
 		activityFixtureTranscript: func([]byte) string { return "synthetic request" },
-		activityModel: func(context.Context, int, string, string, object) (object, error) {
+		activityModel: func(context.Context, int, string, string, object, func(string) bool) (object, error) {
 			return object{"result": "fixture"}, nil
 		},
 		activitySpeech: func(context.Context, string, bool) ([]byte, error) {
@@ -320,7 +321,7 @@ func TestClientActivityOwnerEndFencesQueuedWork(t *testing.T) {
 			}
 			cfg := activityOwnerFixtureConfig()
 			var calls atomic.Int32
-			cfg.activityModel = func(context.Context, int, string, string, object) (object, error) {
+			cfg.activityModel = func(context.Context, int, string, string, object, func(string) bool) (object, error) {
 				calls.Add(1)
 				return object{"fixture": true}, nil
 			}

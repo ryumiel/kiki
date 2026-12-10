@@ -186,6 +186,30 @@ fn workspace_request(
                 detail: "clean fixture".to_owned(),
             },
             "end" => Operation::End,
+            "training-start" | "training-end" => {
+                let revision = snapshot
+                    .lock()
+                    .shared_activity
+                    .as_ref()
+                    .expect("current Training view")
+                    .activity_revision
+                    .to_string();
+                let action = if operation == "training-start" {
+                    activity::Operation::Start {
+                        activity: activity::Activity::FlightTraining,
+                        target: None,
+                        activity_revision: revision,
+                    }
+                } else {
+                    activity::Operation::End {
+                        activity: activity::Activity::FlightTraining,
+                        activity_revision: revision,
+                    }
+                };
+                crate::client::requested_training_change(snapshot.training_owner(), &action)
+                    .expect("negotiated native Training route")
+                    .0
+            }
             _ => Operation::Install(module.take().expect("valid workspace command")),
         };
         let conversation = snapshot

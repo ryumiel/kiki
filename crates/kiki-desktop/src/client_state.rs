@@ -51,6 +51,8 @@ struct Projection {
 type Publisher = watch::Sender<Arc<Projection>>;
 
 struct Source {
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    training_owner: TrainingOwner,
     identity: SourceIdentity,
     #[cfg(any(windows, target_os = "macos"))]
     managed_instance: Option<String>,
@@ -84,9 +86,18 @@ impl Source {
 
 pub(crate) struct SnapshotSource(Mutex<Source>);
 
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TrainingOwner {
+    pub(crate) ready: bool,
+    pub(crate) active: bool,
+}
+
 impl SnapshotSource {
     pub(crate) fn new(snapshot: ClientSnapshot) -> Self {
         Self(Mutex::new(Source {
+            #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+            training_owner: TrainingOwner::default(),
             identity: SourceIdentity {
                 target: fresh_id(),
                 worker: fresh_id(),
@@ -99,6 +110,16 @@ impl SnapshotSource {
             snapshot,
             selected: None,
         }))
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    pub(crate) fn set_training_owner(&self, owner: TrainingOwner) {
+        self.0.lock().training_owner = owner;
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    pub(crate) fn training_owner(&self) -> TrainingOwner {
+        self.0.lock().training_owner
     }
 
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
