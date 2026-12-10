@@ -1,15 +1,24 @@
 package voice
 
+import "slices"
+
 // Only owned DCS read continuations can accept another proposal. Its current
 // turn can return a cached read result for a previously spent call ID.
 func (p *realtimeProvider) acceptDCSTool(create realtimeCreate, settlement *realtimeDCSSettlement, seenCalls map[string]struct{}, fact *providerFact) bool {
 	call := fact.tool
-	if call != nil && create.route != nil {
+	if call == nil {
+		return false
+	}
+	if definition := create.registeredDefinition; definition != nil &&
+		!slices.ContainsFunc(definition.Tools, func(tool object) bool { return tool["name"] == call.Name }) {
+		return false
+	}
+	if create.route != nil {
 		// This settlement also carries Rio-local tools. Only Core catalog
 		// entries acquire Core's read-only classification.
 		create.route.classifyCall(call)
 	}
-	if call == nil || !(create.dcsFirst || create.readFollowup && create.route.allowsFollowupRead(call)) || len(seenCalls) >= maxRealtimeResponses ||
+	if !(create.dcsFirst || create.readFollowup && create.route.allowsFollowupRead(call)) || len(seenCalls) >= maxRealtimeResponses ||
 		(settlement.audioPart.item != "" && settlement.audioPart != fact.part) {
 		return false
 	}

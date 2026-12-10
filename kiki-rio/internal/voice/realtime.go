@@ -95,31 +95,39 @@ type realtimeProvider struct {
 }
 
 type realtimeCreate struct {
-	route          realtimeTurnRoute
-	token          uint64
-	dcsFirst       bool
-	followup       bool
-	readFollowup   bool
-	sequence       uint8
-	endTool        bool
-	clockTool      bool
-	clockResult    bool
-	localProposals map[string]interaction.ProposalCategory
-	rioResult      bool
-	programTool    bool
-	announcement   bool
+	route                realtimeTurnRoute
+	token                uint64
+	dcsFirst             bool
+	followup             bool
+	readFollowup         bool
+	sequence             uint8
+	endTool              bool
+	clockTool            bool
+	clockResult          bool
+	localProposals       map[string]interaction.ProposalCategory
+	registeredDefinition *interaction.Definition
+	rioResult            bool
+	programTool          bool
+	announcement         bool
 }
 
 func (c *realtimeCreate) definition(action providerAction) interaction.Definition {
 	var admitted *interaction.TurnContext
 	if c.route != nil {
 		admitted = c.route.interactionContext(c.dcsFirst, c.followup, c.readFollowup)
-		if admitted.Registered && !admitted.AllowApplicationOffers {
-			return admitted.Definition
-		}
 	}
 	definition := interaction.Definition{Instructions: action.instructions}
-	if action.legacyInteraction != nil {
+	if admitted != nil && admitted.Registered {
+		definition = admitted.Definition
+		switch {
+		case definition.Revision == "":
+			// Withdrawal can leave an activity selected without a publication.
+			definition = interaction.Definition{Tools: []object{}}
+		case admitted.AllowApplicationOffers && action.legacyInteraction != nil:
+			definition = action.legacyInteraction(admitted)
+		}
+		c.registeredDefinition = &definition
+	} else if action.legacyInteraction != nil {
 		definition = action.legacyInteraction(admitted)
 	}
 	c.endTool, c.clockTool = definition.End, definition.Clock
