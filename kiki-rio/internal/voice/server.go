@@ -1652,8 +1652,12 @@ func (s *voiceService) detachMedia(p *voiceAttachment) {
 		!s.voicePaused && (s.operationMode() == "training" || s.config.foreground != nil))
 	if state := s.training.current(op); state != nil && !retireOperation {
 		s.rememberTrainingInterruption(p, p.delivery, p.played, false)
-		if op.draft != nil && op.draft.epoch == p.epoch {
-			retireOperation = !s.retireTrainingDraft(op)
+		if draft := op.draft; draft != nil && draft.epoch == p.epoch {
+			if draft.result == nil {
+				retireOperation = !s.retireTrainingDraft(op)
+			} else {
+				op.discardTrainingDraft()
+			}
 		}
 		if !retireOperation {
 			retireOperation = !s.cancelTrainingDirection(op, p.epoch)

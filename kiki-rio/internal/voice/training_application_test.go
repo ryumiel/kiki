@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -283,12 +284,26 @@ func TestTrainingDisconnectSeparatesVoicePauseFromDrillRetirement(t *testing.T) 
 	}
 }
 
-func TestTrainingVoiceDisconnectRecoversOnlySubmittedDirectorWork(t *testing.T) {
-	t.Run("waiting for transcription", func(t *testing.T) { testTrainingVoiceDisconnectDirector(t, false) })
-	t.Run("Director request submitted", func(t *testing.T) { testTrainingVoiceDisconnectDirector(t, true) })
+func TestTrainingVoiceDisconnectRecoversOnlyOutstandingDirectorWork(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		draft   bool
+		settled bool
+		submit  bool
+		recover bool
+	}{
+		{name: "waiting for transcription"},
+		{name: "submitted final", submit: true, recover: true},
+		{name: "submitted draft", draft: true, recover: true},
+		{name: "completed draft", draft: true, settled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testTrainingVoiceDisconnectDirector(t, tc.draft, tc.settled, tc.submit, tc.recover)
+		})
+	}
 }
 
-func testTrainingVoiceDisconnectDirector(t *testing.T, submitted bool) {
+func testTrainingVoiceDisconnectDirector(t *testing.T, draft, settled, submit, recover bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -323,20 +338,34 @@ func testTrainingVoiceDisconnectDirector(t *testing.T, submitted bool) {
 	s.current, s.operation = voice, op
 	state := startTestTrainingOwner(s, newTrainingScene())
 	s.reserveGeneration(1, voice)
-	if submitted {
-		s.sendTrainingInput(provider, state.input(op, voice, voice.epoch, 1, "pilot", trainingLessonInitial))
+	final := state.input(op, voice, voice.epoch, 1, "pilot", trainingLessonInitial)
+	if submit {
+		s.sendTrainingInput(provider, final)
+	}
+	if draft {
+		fence := new(atomic.Bool)
+		op.draft = &trainingDraftState{turn: 1, epoch: voice.epoch, fence: fence}
+		if settled {
+			op.draft.result = &trainingDirectorResult{input: final}
+		} else {
+			work := final
+			work.Draft, work.DraftFence = true, fence
+			if !provider.acceptTrainingInput(work) {
+				t.Fatal("could not queue the speculative request")
+			}
+		}
 	}
 
 	s.detach(voice)
-	if (len(provider.directorRecovery) != 0) != submitted || s.generation != nil ||
-		s.training.current(op) != state || !s.voicePaused || op.directorRecovering != submitted {
-		t.Fatalf("disconnect failed to preserve the drill and cancel only submitted work: submitted=%v", submitted)
+	if (len(provider.directorRecovery) != 0) != recover || s.generation != nil ||
+		s.training.current(op) != state || !s.voicePaused || op.directorRecovering != recover || op.draft != nil {
+		t.Fatal("disconnect failed to preserve the drill and cancel only outstanding work")
 	}
 	delete(s.retiring, voice)
-	if s.admissionBlocked() != submitted {
+	if s.admissionBlocked() != recover {
 		t.Fatal("voice selection should wait only for actual Director recovery")
 	}
-	if submitted {
+	if recover {
 		<-provider.directorRecovery
 		s.onProvider(providerFact{kind: factTrainingRecovered})
 	}
