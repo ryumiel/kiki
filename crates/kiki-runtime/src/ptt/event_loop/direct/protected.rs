@@ -155,6 +155,12 @@ impl ProtectedFramed {
     ) -> io::Result<()> {
         let mut frame = ProtectedRioFrame::new(Framed::encode_line(value)?);
         loop {
+            if value["type"] == "activity_request" && !self.activity_write_is_current(value) {
+                if self.retire(frame) {
+                    return Err(io::Error::other("Retired partial Rio activity request"));
+                }
+                return Ok(());
+            }
             let step = match admission {
                 Some(admission) => admission
                     .publish(|| self.try_step(&mut frame))
@@ -199,12 +205,19 @@ pub(super) struct ProtectedFramed {
     activities: ActivityClient,
     activity_epoch: String,
     pending_activity: Option<(u32, ActivityRequest)>,
+    activity_list: Option<ActivityList>,
     voice_state: Option<VoiceState>,
     pending_voice: Option<(u32, RestartRequest)>,
     voice_admission: Option<(u32, VoiceState, RestartRequest)>,
     selected_voice: Option<RestartRequest>,
     #[cfg(windows)]
     voice_trace: Option<VoiceTrace>,
+}
+
+struct ActivityList {
+    id: u32,
+    deadline: tokio::time::Instant,
+    request: Option<ActivityRequest>,
 }
 
 impl ProtectedFramed {
@@ -265,6 +278,7 @@ impl ProtectedFramed {
             activities: ActivityClient::default(),
             activity_epoch: uuid::Uuid::new_v4().simple().to_string(),
             pending_activity: None,
+            activity_list: None,
             voice_state: None,
             pending_voice: None,
             voice_admission: None,
@@ -314,9 +328,15 @@ impl ProtectedFramed {
                 &self.connection,
                 &self.activity_epoch,
                 conversation,
-                self.activities.snapshot(),
+                self.activities
+                    .snapshot()
+                    .filter(|_| !self.activities.awaiting_list()),
             );
         }
+    }
+
+    pub(super) fn activity_control(&self) -> Option<ConversationRestart> {
+        self.restart_control.clone()
     }
 
     pub(super) fn change_activity(
@@ -324,12 +344,13 @@ impl ProtectedFramed {
         request: ActivityRequest,
         attachment: &mut Attachment,
     ) {
-        if self.pending_activity.is_none() && self.owns_activity(&request) {
-            if let Operation::List = request.operation {
-                if let Some(snapshot) = self.activities.snapshot() {
-                    let _ = request.result.send(Ok(snapshot.clone()));
-                    return;
-                }
+        if self.pending_activity.is_none()
+            && self.activity_list.is_none()
+            && self.owns_activity(&request)
+        {
+            if matches!(request.operation, Operation::List) {
+                self.queue_activity_list(attachment, Some(request));
+                return;
             }
             if let Some(id) = attachment.reserve_capability_request() {
                 let frame = match &request.operation {
@@ -369,26 +390,109 @@ impl ProtectedFramed {
             .is_some_and(|(conversation, _)| request.owns(&self.connection, conversation))
     }
 
-    pub(super) fn activity_write_is_current(&self, message: &Value) -> bool {
+    fn matches_activity_mutation(&self, message: &Value) -> bool {
         self.pending_activity.as_ref().is_some_and(|(id, request)| {
             message["request_id"] == *id && self.owns_activity(request)
         })
     }
 
-    pub(super) fn take_cancelled_activity(&mut self) -> Option<u32> {
+    fn matches_activity_list(&self, message: &Value) -> bool {
+        self.activity_list
+            .as_ref()
+            .is_some_and(|list| message["request_id"] == list.id)
+            && self
+                .shared
+                .as_ref()
+                .and_then(|shared| shared.cursor.ready())
+                .is_some_and(|(conversation, _)| message["conversation_id"] == conversation)
+    }
+
+    pub(super) fn activity_write_is_current(&self, message: &Value) -> bool {
+        self.matches_activity_mutation(message) || self.matches_activity_list(message)
+    }
+
+    fn recover_activity(&mut self) {
+        self.activities.require_list();
+        self.publish_activity();
+    }
+
+    fn queue_activity_list(
+        &mut self,
+        attachment: &mut Attachment,
+        request: Option<ActivityRequest>,
+    ) {
+        self.recover_activity();
+        let entry = attachment
+            .reserve_capability_request()
+            .and_then(|id| self.activities.list(id).map(|frame| (id, frame)));
+        if let Some((id, frame)) = entry {
+            attachment.queue_activity(frame);
+            self.activity_list = Some(ActivityList {
+                id,
+                request,
+                deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            });
+        } else if let Some(request) = request {
+            let _ = request.result.send(Err(io::Error::other(
+                "Rio activity recovery could not be queued",
+            )));
+        }
+    }
+
+    pub(super) fn maintain_activity(&mut self, attachment: &mut Attachment) -> io::Result<()> {
         if self
             .pending_activity
             .as_ref()
             .is_some_and(|(_, request)| !self.owns_activity(request))
         {
-            return self.pending_activity.take().map(|(id, _)| id);
+            let (id, request) = self
+                .pending_activity
+                .take()
+                .expect("retired activity mutation");
+            attachment.cancel_queued_activity(id);
+            if self
+                .shared
+                .as_ref()
+                .and_then(|shared| shared.cursor.ready())
+                .is_some_and(|(conversation, _)| request.targets(&self.connection, conversation))
+            {
+                self.recover_activity();
+            }
         }
-        None
+        if self
+            .activity_list
+            .as_ref()
+            .is_some_and(|list| list.deadline <= tokio::time::Instant::now())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Rio did not confirm activity list recovery",
+            ));
+        }
+        if self.activities.awaiting_list()
+            && self.activity_list.is_none()
+            && self.pending_activity.is_none()
+        {
+            self.queue_activity_list(attachment, None);
+            if self.activity_list.is_none() {
+                return Err(io::Error::other(
+                    "Rio activity recovery could not be queued",
+                ));
+            }
+        }
+        Ok(())
     }
 
-    fn finish_activity(&mut self, message: &Value) {
-        if !self.activity_write_is_current(message) {
-            return;
+    fn finish_activity(&mut self, message: &Value) -> io::Result<()> {
+        if self.matches_activity_list(message) {
+            if message["result"] != "ok" {
+                return Err(io::Error::other("Rio rejected activity list recovery"));
+            }
+            self.activities.receive_list_reply(message);
+            return Ok(());
+        }
+        if !self.matches_activity_mutation(message) {
+            return Ok(());
         }
         let (_, request) = self
             .pending_activity
@@ -406,14 +510,19 @@ impl ProtectedFramed {
             .activities
             .snapshot()
             .filter(|snapshot| {
-                message["result"] == "ok"
+                !self.activities.awaiting_list()
+                    && message["result"] == "ok"
                     && revisions.is_some_and(|(activity, state)| {
                         snapshot.activity_revision >= activity && snapshot.state_revision >= state
                     })
             })
             .cloned()
             .ok_or_else(|| io::Error::other("Rio did not confirm a current activity state"));
+        if message["result"] == "stale" || (message["result"] == "ok" && result.is_err()) {
+            self.recover_activity();
+        }
         let _ = request.result.send(result);
+        Ok(())
     }
 
     pub(super) fn restart(
@@ -806,16 +915,23 @@ impl ProtectedFramed {
                 {
                     if message["type"] == "activity_state" {
                         match self.activities.receive_state(message) {
-                            SnapshotEffect::Applied => self.publish_activity(),
-                            SnapshotEffect::Ignored => {}
-                            SnapshotEffect::ListRequired => {
-                                return Err(io::Error::other(
-                                    "Conflicting Rio activity state requires reconnect",
-                                ))
+                            SnapshotEffect::Applied => {
+                                self.publish_activity();
+                                if !self.activities.awaiting_list() {
+                                    if let Some(request) =
+                                        self.activity_list.take().and_then(|list| list.request)
+                                    {
+                                        let result = self.activities.snapshot().cloned().ok_or_else(||
+                                            io::Error::other("Rio activity list did not provide a current snapshot"));
+                                        let _ = request.result.send(result);
+                                    }
+                                }
                             }
+                            SnapshotEffect::Ignored => {}
+                            SnapshotEffect::ListRequired => self.recover_activity(),
                         }
                     } else {
-                        self.finish_activity(message);
+                        self.finish_activity(message)?;
                     }
                 }
                 Ok(true)
@@ -922,6 +1038,9 @@ impl ProtectedFramed {
                     FrameKind::Ready | FrameKind::Restart
                 ) {
                     self.activities.sync_conversation(&shared.cursor);
+                    if !self.activities.awaiting_list() {
+                        self.activity_list = None;
+                    }
                     self.publish_activity();
                     self.publish_conversation();
                 }
@@ -968,6 +1087,7 @@ impl ProtectedFramed {
         }
         self.pending_restart = None;
         self.pending_activity = None;
+        self.activity_list = None;
         self.pending_voice = None;
         self.selected_voice = None;
         self.voice_admission = None;
@@ -1191,6 +1311,189 @@ mod tests {
             .await
             .is_err());
         assert!(attachment.outgoing_front().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn parked_integration_ends_offline_and_recovers_missing_state_without_replay() {
+        use super::super::Peer;
+        use crate::runtime::{AudioAbortReason, AudioPlaybackSink, AudioTerminal};
+        use kiki_desktop_contracts::activity::Activity;
+        use std::time::Duration;
+        use tokio::sync::{mpsc, oneshot};
+
+        struct Wire {
+            incoming: mpsc::UnboundedReceiver<Vec<u8>>,
+            outgoing: mpsc::UnboundedSender<Value>,
+        }
+
+        impl ProtectedRioIo for Wire {
+            fn alpn(&self) -> ProtectedRioAlpn {
+                ProtectedRioAlpn::SharedConversation
+            }
+            fn validate_shared_server_frame(&self, _: &Value) -> io::Result<()> {
+                Ok(())
+            }
+            fn poll_read_plain(
+                &mut self,
+                cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                if let Some(bytes) = std::task::ready!(self.incoming.poll_recv(cx)) {
+                    buf.put_slice(&bytes);
+                }
+                Poll::Ready(Ok(()))
+            }
+            fn poll_write_ready(&self, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+            fn try_queue_plain(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                let message = serde_json::from_slice(bytes).map_err(io::Error::other)?;
+                self.outgoing.send(message).map_err(io::Error::other)?;
+                Ok(bytes.len())
+            }
+            fn try_flush_tls(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+            fn abort(&mut self) {}
+        }
+        struct SilentSink;
+        impl AudioPlaybackSink for SilentSink {
+            fn begin(&self) -> Result<u64, crate::error::PlaybackError> {
+                unreachable!("fixture never opens audio")
+            }
+            fn write_samples(&self, _: u64, _: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+                unreachable!("fixture never writes audio")
+            }
+            fn finish(&self, _: u64) -> Result<(), crate::error::PlaybackError> {
+                unreachable!("fixture never opens audio")
+            }
+            fn abort(&self, _: u64, _: AudioAbortReason) {}
+            fn terminal(&self, _: u64) -> Option<AudioTerminal> {
+                None
+            }
+            fn release(&self, _: u64) {}
+            fn progress(&self) -> u64 {
+                0
+            }
+            fn pending(&self) -> u64 {
+                0
+            }
+            fn has_output(&self, _: u64) -> bool {
+                false
+            }
+        }
+
+        const CONVERSATION: &str = "0123456789abcdef0123456789abcdef";
+        const CORE: &str = "123456789abcdef0123456789abcdef0";
+        let (server, incoming) = mpsc::unbounded_channel();
+        let (outgoing, mut requests) = mpsc::unbounded_channel();
+        let control = ConversationRestart::default();
+        let mut socket = ProtectedFramed::new(Box::new(Wire { incoming, outgoing }));
+        socket.negotiate_capabilities(&json!({
+            "optional_features": [kiki_desktop_contracts::activity::FEATURE, voice_handoff::FEATURE]
+        }));
+        socket.enable_restart(control.clone());
+        socket.accept_shared(&json!({"type":"status"})).unwrap();
+        for kind in ["conversation_snapshot", "conversation_ready"] {
+            socket
+                .accept_shared(&json!({"type":kind,"conversation_id":CONVERSATION,"seq":"0"}))
+                .unwrap();
+        }
+        socket.accept_shared(&json!({
+            "type":"activity_state","conversation_id":CONVERSATION,"activity_revision":"1","state_revision":"2",
+            "selection":{"activity":"dcs","core_ref":CORE,"availability":"offline"},"cores":[]
+        })).unwrap();
+        let (epoch, _, _) = control.activity().unwrap();
+        let peer = Peer {
+            socket: PeerSocket::Protected(Box::new(socket)),
+            instance: None,
+            attachment: Attachment::after_handshake(1),
+            mode: "general".into(),
+            lease: None,
+            capture: None,
+            voice_media: None,
+            partial: None,
+            protected_write: None,
+            test_write_limit: None,
+            closed: false,
+            sink: Arc::new(SilentSink),
+            operation_floor: 0,
+            held_grant: None,
+            pending_media_withdrawal: None,
+            first_status_operation: None,
+            unsettled_end: None,
+        };
+        let (claim, parked) = oneshot::channel();
+        let owner = tokio::spawn(peer.wait_for_runtime(parked));
+        let request_end = |epoch: String| {
+            let control = control.clone();
+            tokio::spawn(async move {
+                control
+                    .change_activity(
+                        &epoch,
+                        CONVERSATION,
+                        Operation::End {
+                            activity: Activity::Dcs,
+                            activity_revision: "1".into(),
+                        },
+                    )
+                    .await
+            })
+        };
+        let send = |message: Value| {
+            let frame = Framed::encode_line(&message).unwrap();
+            server.send(frame).unwrap();
+        };
+        let ended = request_end(epoch.clone());
+        let on_wire = tokio::time::timeout(Duration::from_secs(2), requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(on_wire["op"], "end");
+        assert_eq!(on_wire["activity_revision"], "1");
+        // Rio applied End but the state for that reply was lost. Prove that
+        // the parked peer sends List and keeps controls fenced meanwhile.
+        send(
+            json!({"type":"activity_reply","request_id":on_wire["request_id"],
+            "conversation_id":CONVERSATION,"result":"ok","activity_revision":"2","state_revision":"3"}),
+        );
+        let list = tokio::time::timeout(Duration::from_secs(2), requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(list["op"], "list");
+        assert_ne!(list["request_id"], on_wire["request_id"]);
+        assert!(ended.await.unwrap().is_err());
+        assert!(control.activity().is_none());
+        assert!(request_end(epoch).await.unwrap().is_err());
+        send(
+            json!({"type":"activity_reply","request_id":list["request_id"],
+            "conversation_id":CONVERSATION,"result":"ok","activity_revision":"2","state_revision":"3"}),
+        );
+        send(
+            json!({"type":"activity_state","conversation_id":CONVERSATION,
+            "activity_revision":"2","state_revision":"3","selection":null,"cores":[]}),
+        );
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while control.activity().is_none() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::advance(Duration::from_secs(6)).await;
+        assert!(control.activity().unwrap().2.selection.is_none());
+        assert!(requests.try_recv().is_err());
+        let (reclaimed, runtime) = oneshot::channel();
+        claim.send(reclaimed).ok().unwrap();
+        let mut successor = runtime.await.unwrap();
+        successor.apply_parked_control(&json!({"type":"activity_state","conversation_id":CONVERSATION,
+            "activity_revision":"2","state_revision":"4","selection":null,
+            "cores":[{"core_ref":CORE,"name":"Replacement Core","availability":"ready_no_mission"}]})).await.unwrap();
+        let (_, _, snapshot) = control.activity().unwrap();
+        assert!(snapshot.selection.is_none());
+        assert_eq!(snapshot.cores.len(), 1);
+        owner.await.unwrap();
     }
 
     #[test]

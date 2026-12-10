@@ -1384,9 +1384,8 @@ pub fn get_integration_activity(
 }
 
 #[tauri::command]
-pub async fn client_activity(
-    window: tauri::Webview,
-    state: State<'_, ClientState>,
+pub async fn client_activity<R: tauri::Runtime>(
+    window: tauri::Webview<R>,
     epoch: String,
     conversation_id: String,
     operation: kiki_desktop_contracts::activity::Operation,
@@ -1408,7 +1407,10 @@ pub async fn client_activity(
     }
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     {
-        let transport = state.transport.lock().clone();
+        use tauri::Manager;
+        let transport = window
+            .try_state::<ClientState>()
+            .and_then(|state| state.transport.lock().clone());
         if let Some(transport) = transport {
             let (send, receive) = tokio::sync::oneshot::channel();
             transport.send(Command::Activity(epoch, conversation_id, operation, send))?;
@@ -1418,7 +1420,7 @@ pub async fn client_activity(
         }
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
-    let _ = (state, epoch, conversation_id, operation);
+    let _ = (epoch, conversation_id, operation);
     Err(denied("Connect to a shared Rio conversation"))
 }
 

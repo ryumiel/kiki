@@ -160,9 +160,11 @@ pub(crate) struct ActivityRequest {
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 impl ActivityRequest {
     pub(crate) fn owns(&self, connection: &Arc<()>, conversation: &str) -> bool {
-        !self.result.is_closed()
-            && Arc::ptr_eq(connection, &self.target.connection)
-            && conversation == self.target.conversation
+        !self.result.is_closed() && self.targets(connection, conversation)
+    }
+
+    pub(crate) fn targets(&self, connection: &Arc<()>, conversation: &str) -> bool {
+        Arc::ptr_eq(connection, &self.target.connection) && conversation == self.target.conversation
     }
 }
 

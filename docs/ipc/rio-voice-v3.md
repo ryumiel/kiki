@@ -491,8 +491,10 @@ Integration reads the latest authenticated activity snapshot through
 **get_integration_activity** and uses the same **client_activity** command as
 Frontend. Integration sends selection and End on its existing protected
 attachment using *activity-selection/1*. Admission matches the displayed
-connection, conversation and selection revision. The verified relay retains
-Core invocation and result authority.
+connection, conversation and selection revision. Integration can send End
+while its protected attachment waits for a replacement Core runtime. A lost
+reply or state hides the controls until a correlated List returns current
+state. The verified relay retains Core invocation and result authority.
 
 `dcs-core-relay/2` is negotiated independently of activity selection. Rio
 requires a trusted grant bound to the active Integration enrollment before
