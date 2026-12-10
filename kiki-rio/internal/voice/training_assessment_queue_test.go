@@ -109,7 +109,7 @@ func TestAssessmentCapacityOneWithActualSocket(t *testing.T) {
 				return tcp, nil
 			}}
 			defer transport.CloseIdleConnections()
-			provider := &trainingProvider{scene: newTrainingScene()}
+			provider := &trainingProvider{}
 			provider.installAssessor(func(c context.Context) (*websocket.Conn, error) {
 				conn, _, err := websocket.Dial(c, "ws"+strings.TrimPrefix(server.URL, "http"), &websocket.DialOptions{HTTPClient: &http.Client{Transport: transport}})
 				if err == nil {
@@ -122,8 +122,9 @@ func TestAssessmentCapacityOneWithActualSocket(t *testing.T) {
 			op := &voiceOperation{ctx: ctx, provider: provider, state: conversation{id: "training"}}
 			peer := &voiceAttachment{epoch: &deliveryEpoch{}, out: make(chan deliveryItem, 1)}
 			service := &voiceService{operation: op, current: peer, fences: make(map[*deliveryEpoch]*voiceAttachment)}
+			state := startTestTrainingOwner(service, newTrainingScene())
 			begin := func(turn uint64) {
-				service.startTrainingAssessment(op, provider, trainingInput{Operation: op, Peer: peer, Epoch: peer.epoch, Turn: turn, Text: "Radio request"})
+				state.startAssessment(provider, trainingInput{Operation: op, Peer: peer, Epoch: peer.epoch, Turn: turn, Text: "Radio request"})
 			}
 			begin(1)
 			waitSignal(t, ctx, oldArrived)
@@ -131,7 +132,7 @@ func TestAssessmentCapacityOneWithActualSocket(t *testing.T) {
 			// Wait for its entry so cancellation cannot win before Read.
 			waitSignal(t, ctx, oldResponseRead)
 			begin(2)
-			if !hasQueuedAssessment(provider) {
+			if !provider.assessor.HasPending() {
 				t.Fatal("old pending slot not held")
 			}
 			if phase != "live-full" {
@@ -142,7 +143,7 @@ func TestAssessmentCapacityOneWithActualSocket(t *testing.T) {
 				waitSignal(t, ctx, readReturned)
 				if phase == "retired-buffer-worker-drained" {
 					releaseRead()
-					for hasQueuedAssessment(provider) && ctx.Err() == nil {
+					for provider.assessor.HasPending() && ctx.Err() == nil {
 						runtime.Gosched()
 					}
 					if ctx.Err() != nil {
@@ -152,15 +153,15 @@ func TestAssessmentCapacityOneWithActualSocket(t *testing.T) {
 			}
 			begin(3)
 			if phase == "live-full" {
-				if op.assessmentPending == nil || op.assessmentPending.result != "unavailable" || accepted.Load() != 1 {
+				if state.assessmentPending == nil || state.assessmentPending.result != "unavailable" || accepted.Load() != 1 {
 					t.Fatal("live full slot was replaced")
 				}
 				t.Log("live full control: fresh result=unavailable, sockets=1")
 				cancel()
 				return
 			}
-			if op.assessmentPending != nil {
-				t.Fatalf("RED: first fresh turn=%d result=%s; real sockets=%d", op.assessmentPending.job.input.Turn, op.assessmentPending.result, accepted.Load())
+			if state.assessmentPending != nil {
+				t.Fatalf("RED: first fresh turn=%d result=%s; real sockets=%d", state.assessmentPending.job.input.Turn, state.assessmentPending.result, accepted.Load())
 			}
 			releaseRead()
 			select {
@@ -174,10 +175,4 @@ func TestAssessmentCapacityOneWithActualSocket(t *testing.T) {
 			}
 		})
 	}
-}
-
-func hasQueuedAssessment(provider *trainingProvider) bool {
-	provider.assessor.mu.Lock()
-	defer provider.assessor.mu.Unlock()
-	return provider.assessor.pending != nil
 }

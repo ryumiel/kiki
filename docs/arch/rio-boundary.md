@@ -244,9 +244,9 @@ as a client to Rio; client networking is separate from remote DCS/capability
 execution. The first [training scope](../specs/radio-training.md) reuses selected sibling
 content through a minimal local integration; a registry is not required first.
 The initial [iOS scope](../specs/remote-client-voice-session.md) is LAN-only, with
-wider VPN/Tailscale connectivity managed by the user. The Host owns training
-state. The Scenario Director controls tower behavior and scenario transitions
-from the finalized shared transcript. The Flight Instructor assesses privately
+wider VPN/Tailscale connectivity managed by the user. The Scenario Director
+proposes tower behavior and scenario transitions from the finalized shared
+transcript. The Flight Instructor assesses privately
 in parallel and provides requested natural coaching; advisory reference checks
 never gate tower output. Both semantic roles receive shared lesson acceptance
 policy and private reference observations. The Role Voice Provider supplies
@@ -269,13 +269,19 @@ speech uses a separate persistent Realtime voice session so private assessment
 cannot occupy or delay the tower's playback entitlement. Director and Instructor
 use minimal reasoning where configured, without a cloud latency guarantee.
 
-The Host separates scenario state, private learning evidence and measured
-playback. It validates Director actions and allows only one current public
-speaker. Canceling capture, replacing a turn or ending the operation revokes
-late transcript, assessment, dialogue and synthesis effects. Clients carry
-voice/control without owning training-state synchronization. The first drill is
-abandoned on loss of a required dialogue/media connection and starts fresh
-after explicit recovery. Private assessment failure marks evidence unavailable
+The [Kiki Training application owner](../../kiki-rio/internal/voice/training_application.go)
+runs on Go Rio's serialized dispatch. It selects a writer for each activity and
+creates the drill scene at Start. Both the standalone listener and the Rio
+instance used by desktop or headless enter through this owner. Provider workers
+receive snapshots and return associated decisions and private results. The
+[voice runtime](../../kiki-rio/internal/voiceruntime/playback.go) supplies
+provider-neutral task execution and playback evidence. The owner uses verified
+playback matched to the current reservation to advance the drill.
+
+A recoverable shared voice pause or successful handoff preserves the scene.
+Retiring the operation clears it and invalidates late results and progression
+receipts. See the [Training state ownership decision](../adr/standalone-training-state-ownership.md)
+for the retirement rules. Private assessment failure marks evidence unavailable
 without blocking tower behavior. Native and remote clients use the same single supported
 v2 application protocol; mismatches fail without old-peer fallback.
 The standalone Go v3 service also offers an explicit, Core-free

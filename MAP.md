@@ -96,6 +96,7 @@
 - Where are observed mission identity and queued-action fences defined? → [Core–Rio context protocol](docs/ipc/core-rio.md#observed-mission-context) and [Core reducer](crates/kiki-core/src/mission_context.rs).
 - Where are fixed navigation source qualification and true geometry defined? → [navigation protocol](docs/ipc/core-rio.md#fixed-references-and-relative-geometry) and [Core navigation](crates/kiki-core/src/navigation.rs).
 - Where is the aircraft definition module? → [crates/kiki-core/src/aircraft/](crates/kiki-core/src/aircraft/)
+- Where does Rio own Training state? → [Training application owner](kiki-rio/internal/voice/training_application.go) and [Rio topology](docs/arch/rio-boundary.md).
 - Where is the per-aircraft PTT binding store? → [crates/kiki-runtime/src/ptt/aircraft_store.rs](crates/kiki-runtime/src/ptt/aircraft_store.rs)
 - Where are per-aircraft PTT bindings stored at runtime? → `{AppPaths.root}/aircraft/{id}/ptt-bindings.json`
 - Where is the speech pipeline documented? → [crates/kiki-speech/README.md](crates/kiki-speech/README.md)

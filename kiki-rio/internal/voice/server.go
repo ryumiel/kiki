@@ -7,12 +7,10 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory"
+	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
 )
 
 const (
@@ -44,6 +43,7 @@ type serviceConfig struct {
 	openRole                 func(context.Context) (trainingRoleVoice, error)
 	waitRole                 func(context.Context) (func(), error)
 	hostedTraining           *hostedTraining
+	trainingWriter           trainingWriterFactory
 	roleCues                 <-chan roleCue
 	roleDrained              func(*deliveryState)
 	roleTimer                func(time.Duration) (<-chan time.Time, func())
@@ -155,7 +155,6 @@ type roleResult struct {
 type deliveryState struct {
 	programReadBack     *savedProgramRequest
 	instructor          bool
-	trainingScene       *trainingScene
 	trainingReservation *trainingReservation
 	trainingText        string
 	roleEpoch           *deliveryEpoch
@@ -406,10 +405,6 @@ type voiceOperation struct {
 	directorRecovering     bool
 	draft                  *trainingDraftState
 	pendingFinal           *trainingInput
-	assessmentFinal        *trainingInput
-	assessmentPending      *trainingAssessmentResult
-	assessmentEpochCtx     context.Context
-	assessmentEpochCancel  context.CancelFunc
 	deferredDirection      *trainingDirectorResult
 	state                  conversation
 	origin                 *voiceAttachment
@@ -486,20 +481,7 @@ func (s *voiceService) startTrainingPreview(event *trainingStreamEvent) {
 	if op == nil || op != in.Operation || p == nil || p != in.Peer || p.epoch != in.Epoch || in.Epoch.revoked.Load() || op.draft == nil || op.draft.fence != in.DraftFence || op.draft.fence.Load() || op.draft.preview != nil || op.roleBusy || op.role == nil {
 		return
 	}
-	provider, ok := op.provider.(*trainingProvider)
-	if !ok {
-		return
-	}
-	current := provider.scene.context()
-	if current.Stage != in.Scene.Stage || current.Pending != in.Scene.Pending {
-		return
-	}
-	id := trainingTurnID{Operation: op.state.id, Peer: fmt.Sprintf("%p", p), Epoch: p.epochID + 1, Turn: in.Turn}
-	shadow := *provider.scene
-	if shadow.begin(id, in.Text, true) != nil {
-		return
-	}
-	if _, err := shadow.direct(id, event.direction, false); err != nil {
+	if state := s.training.current(op); state == nil || !state.preview(in, event.direction) {
 		return
 	}
 	if event.phrase == "" || !strings.HasPrefix(event.direction.Dialogue, event.phrase) {
@@ -582,32 +564,16 @@ func (s *voiceService) startTrainingEarly(op *voiceOperation, draft *trainingDra
 	if s.operation != op || p == nil || p != in.Peer || p.epoch != in.Epoch || in.Epoch.revoked.Load() || g == nil || g.token != in.Turn || g.epoch != in.Epoch || s.pilot == nil || s.pilot.item != in.Item || !s.pilot.published {
 		return
 	}
-	provider, ok := op.provider.(*trainingProvider)
+	state := s.training.current(op)
+	if state == nil {
+		return
+	}
+	reservation, ok := state.direct(in, draft.preview.direction)
 	if !ok {
-		return
-	}
-	scene := provider.scene
-	current := scene.context()
-	if current.Stage != in.Scene.Stage || current.Pending != in.Scene.Pending {
 		s.lose()
 		return
-	}
-	id := trainingTurnID{Operation: op.state.id, Peer: fmt.Sprintf("%p", p), Epoch: p.epochID + 1, Turn: in.Turn}
-	if scene.begin(id, in.Text, trainingDirectionIsAttempt(in.Scene, draft.preview.direction)) != nil {
-		s.lose()
-		return
-	}
-	reservation, err := scene.direct(id, draft.preview.direction, false)
-	if err != nil {
-		s.lose()
-		return
-	}
-	if scene.attempt != nil && scene.attempt.ID == id && scene.attempt.State == trainingPending {
-		provider.latestAssessment = nil
-		s.applyPendingTrainingAssessment(op, provider, id)
 	}
 	g.role = true
-	g.trainingScene = scene
 	g.trainingReservation = &reservation
 	s.startTrainingDeadline(g, op)
 	draft.early = g
@@ -739,7 +705,7 @@ type generation struct {
 	programReplaced        bool
 
 	instructor                   bool
-	trainingScene                *trainingScene
+	trainingDirectorPending      bool
 	trainingReservation          *trainingReservation
 	trainingAudible              bool
 	roleText                     string
@@ -782,6 +748,7 @@ type voiceService struct {
 	refreshID          int
 	refresh            *savedCatalogRefresh
 	activities         sharedActivities
+	training           trainingApplication
 	operation          *voiceOperation
 	generation         *generation
 	input              *inputLease
@@ -1368,7 +1335,11 @@ func (s *voiceService) attach(conn net.Conn) {
 					}
 				}
 			}
-			return s.revoke(p, ending)
+			err := s.revoke(p, ending)
+			if err == nil && ending && s.training.current(s.operation) != nil {
+				p.rememberEndedPlayback()
+			}
+			return err
 		},
 		submit: func(c command, pcm []byte) error { return s.submit(p, c, pcm) },
 	}
@@ -1676,9 +1647,26 @@ func (s *voiceService) detachMedia(p *voiceAttachment) {
 	}
 	p.rejectedHealthRequests = nil
 	p.retireAfterBusy = nil
+	op := s.operation
+	retireOperation := op != nil && (op.pendingRoleLeaseFor(p) || op.briefing != nil ||
+		!s.voicePaused && (s.operationMode() == "training" || s.config.foreground != nil))
+	if state := s.training.current(op); state != nil && !retireOperation {
+		s.rememberTrainingInterruption(p, p.delivery, p.played, false)
+		if draft := op.draft; draft != nil && draft.epoch == p.epoch {
+			if draft.result == nil {
+				retireOperation = !s.retireTrainingDraft(op)
+			} else {
+				op.discardTrainingDraft()
+			}
+		}
+		if !retireOperation {
+			retireOperation = !s.cancelTrainingDirection(op, p.epoch)
+		}
+		state.retireEpoch()
+	}
 	s.retireEpoch(p.epoch)
-	if s.operation != nil && (s.operation.pendingRoleLeaseFor(p) || s.operation.briefing != nil ||
-		!s.voicePaused && (s.operationMode() == "training" || s.config.foreground != nil)) {
+	s.retireTrainingDelivery(p)
+	if retireOperation {
 		s.end()
 	}
 	s.retireInput(p, false)
@@ -1783,12 +1771,8 @@ func (s *voiceService) revokeDeliveryForTransition(p *voiceAttachment, ending bo
 	if r := s.programRequest; r != nil && r.origin == p {
 		s.programRequest = nil
 	}
-	if op := s.operation; op != nil && op.assessmentEpochCancel != nil {
-		op.assessmentEpochCancel()
-		op.assessmentEpochCancel, op.assessmentEpochCtx = nil, nil
-	}
 	if p.delivery != nil {
-		s.rememberTrainingInterruption(p.delivery, p.played, false)
+		s.rememberTrainingInterruption(p, p.delivery, p.played, false)
 	}
 	if op := s.operation; op != nil && op.draft != nil && op.draft.epoch == old {
 		if ending {
@@ -1797,24 +1781,15 @@ func (s *voiceService) revokeDeliveryForTransition(p *voiceAttachment, ending bo
 			return errTrainingDirector
 		}
 	}
-	if op := s.operation; op != nil && !ending && !op.directorRecovering {
-		if provider, ok := op.provider.(*trainingProvider); ok && s.generation != nil && !s.generation.role && !s.generation.instructor && s.generation.epoch == old {
-			op.directorRecovering = true
-			if !provider.cancelDirector() {
-				return errTrainingDirector
-			}
-		}
+	if op := s.operation; op != nil && !ending && !s.cancelTrainingDirection(op, old) {
+		return errTrainingDirector
 	}
 	if op := s.operation; op != nil {
-		if provider, ok := op.provider.(*trainingProvider); ok && provider.scene.owner.valid() {
-			provider.scene.interrupt(provider.scene.current)
+		if state := s.training.current(op); state != nil && state.retireEpoch() {
 			old.trainingFence = &trainingEpochFence{op: op, peer: p, next: p.epochID + 2}
 		}
 	}
-	if s.operation != nil && p.delivery != nil && (p.delivery.role || p.delivery.instructor) {
-		s.stopRoleTimer(s.operation)
-		s.operation.pendingRole = nil
-	}
+	s.retireTrainingDelivery(p)
 	if g := s.generation; g != nil && g.epoch == old && g.reply != nil {
 		reply := *g.reply
 		g.reply = nil
@@ -1829,21 +1804,39 @@ func (s *voiceService) revokeDeliveryForTransition(p *voiceAttachment, ending bo
 	return p.enqueue(deliveryItem{fence: old})
 }
 
-func (s *voiceService) rememberTrainingInterruption(d *deliveryState, samples int, positionKnown bool) {
-	if s.operation == nil || d == nil || d.trainingReservation == nil {
-		return
+// An outstanding Director read can cause provider loss even after its turn
+// is fenced. Recover the Director while the drill still owns the provider.
+func (s *voiceService) cancelTrainingDirection(op *voiceOperation, epoch *deliveryEpoch) bool {
+	g := s.generation
+	provider, training := op.provider.(*trainingProvider)
+	if !training || op.directorRecovering || g == nil || !g.trainingDirectorPending || g.epoch != epoch {
+		return true
 	}
-	provider, ok := s.operation.provider.(*trainingProvider)
-	if !ok {
+	op.directorRecovering = true
+	return provider.cancelDirector()
+}
+
+func (s *voiceService) retireTrainingDelivery(p *voiceAttachment) {
+	if s.operation != nil && p.delivery != nil && p.delivery.roleEpoch == p.epoch && (p.delivery.role || p.delivery.instructor) {
+		// The delivery can outlive its generation while awaiting playback.
+		s.stopRoleTimer(s.operation)
+		s.operation.pendingRole = nil
+	}
+}
+
+func (s *voiceService) rememberTrainingInterruption(p *voiceAttachment, d *deliveryState, samples int, positionKnown bool) {
+	state := s.training.current(s.operation)
+	if state == nil || p.output == 0 || d == nil || d.roleEpoch != p.epoch || d.trainingReservation == nil ||
+		d.trainingReservation.ID.Operation != s.operation.state.id {
 		return
 	}
 	speaker := "tower"
 	if d.instructor {
 		speaker = "instructor"
 	}
-	provider.interrupted = object{"action": d.trainingReservation.Action, "speaker": speaker, "fullyHeard": false, "positionKnown": positionKnown, "playedSamples": samples}
+	state.interrupted = object{"action": d.trainingReservation.Action, "speaker": speaker, "fullyHeard": false, "positionKnown": positionKnown, "playedSamples": samples}
 	if d.trainingText != "" {
-		provider.interrupted["intendedText"] = boundedTraining(d.trainingText, 1600)
+		state.interrupted["intendedText"] = boundedTraining(d.trainingText, 1600)
 	}
 }
 
@@ -1853,8 +1846,8 @@ func (s *voiceService) settleTrainingEpoch(epoch *deliveryEpoch) {
 	if fence == nil || s.operation != fence.op || s.current != fence.peer {
 		return
 	}
-	provider, ok := fence.op.provider.(*trainingProvider)
-	if !ok || !provider.scene.advanceEpoch(fence.op.state.id, fmt.Sprintf("%p", fence.peer), fence.next) {
+	state := s.training.current(fence.op)
+	if state == nil || !state.advanceEpoch(fence) {
 		s.lose()
 	}
 }
@@ -1909,7 +1902,10 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		return p.replyAndStatus(c, "ok", "operation_started")
 	}
 	if s.operationMode() == "training" {
+		s.training.selectActivity(s.config.trainingWriter)
+		s.training.start(op)
 		op.roleSetup = true
+		op.pendingRoleStart = true
 		openRole := s.config.openRole
 		waitRole := s.config.waitRole
 		if hosted != nil {
@@ -1918,7 +1914,6 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		}
 		if waitRole != nil {
 			op.roleWaiting = true
-			op.pendingRoleStart = true
 			op.setupCtx, op.stopSetup = context.WithTimeout(ctx, trainingRoleDrainTimeout)
 			drainCtx := op.setupCtx
 			s.launch(func() { s.waitForRoleDrain(op, drainCtx, waitRole, openRole) })
@@ -2265,6 +2260,10 @@ func (s *voiceService) end() {
 		p.retireAfterBusy = nil
 		p.delivery = nil
 	}
+	s.training.retire(op)
+	if s.activities.selection.kind != activityFlightTraining {
+		s.training.activity = nil
+	}
 	s.operation = nil
 	s.state = conversation{}
 	if op == nil {
@@ -2301,7 +2300,7 @@ func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
 		return p.replyAndStatus(c, "capacity", "output_capacity")
 	}
 	if op.writes != nil {
-		if _, training := op.provider.(trainingFinalReceiver); training && (!s.input.trainingAudible || s.input.trainingBytes < 4800) {
+		if usesTrainingInput(op.provider) && (!s.input.trainingAudible || s.input.trainingBytes < 4800) {
 			if err := p.reply(c, "not_ready", "provider_input_failed"); err != nil {
 				return err
 			}
@@ -2383,7 +2382,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) {
 
 func (s *voiceService) stageInput(pcm []byte) {
 	in := s.input
-	if _, training := s.operation.provider.(trainingFinalReceiver); training {
+	if usesTrainingInput(s.operation.provider) {
 		in.trainingBytes += len(pcm)
 		for i := 0; i+1 < len(pcm); i += 2 {
 			sample := int16(binary.LittleEndian.Uint16(pcm[i:]))
@@ -2806,7 +2805,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		s.generation != g || g.retired || s.pilot != pilot || g.createDispatch == nil {
 		return
 	}
-	if _, training := op.provider.(trainingFinalReceiver); !training {
+	if !usesTrainingInput(op.provider) {
 		if in.programReply != nil {
 			return // Confirmation turns never request a model response.
 		}
@@ -2983,7 +2982,7 @@ func (s *voiceService) retirePilot() {
 
 func (s *voiceService) receivePilotFinal(f providerFact) {
 	if op := s.operation; op != nil {
-		if _, training := op.provider.(trainingFinalReceiver); training && strings.TrimSpace(f.text) == "" {
+		if usesTrainingInput(op.provider) && strings.TrimSpace(f.text) == "" {
 			return
 		}
 		if published, retained := op.handoffPilotFinals[f.item]; retained {
@@ -3069,7 +3068,9 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 		s.proposeSavedProgram(g, g.programProposal)
 		return
 	}
-	if receiver, ok := s.operation.provider.(trainingFinalReceiver); ok {
+	receiver, receivesFinal := s.operation.provider.(trainingFinalReceiver)
+	provider, training := s.operation.provider.(*trainingProvider)
+	if training || receivesFinal {
 		op := s.operation
 		g := s.generation
 		if g == nil {
@@ -3079,9 +3080,14 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 		if g.epoch == pilot.epoch && !g.retired && s.endHostedTrainingByVoice(op, pilot.origin, f.text) {
 			return
 		}
-		if provider, training := op.provider.(*trainingProvider); training {
-			final := trainingInput{Operation: op, Peer: pilot.origin, Epoch: pilot.epoch, Turn: g.token, Item: f.item, Text: f.text, Scene: provider.scene.context(), Interrupted: provider.interrupted}
-			s.startTrainingAssessment(op, provider, final)
+		if training {
+			state := s.training.current(op)
+			if state == nil {
+				s.lose()
+				return
+			}
+			final := state.input(op, pilot.origin, pilot.epoch, g.token, f.item, f.text)
+			state.startAssessment(provider, final)
 			if op.directorRecovering {
 				op.pendingFinal = &final
 				return
@@ -3096,9 +3102,7 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 				s.retireTrainingDraft(op)
 				return
 			}
-			if !provider.acceptTrainingInput(final) {
-				s.lose()
-			}
+			s.sendTrainingInput(provider, final)
 			return
 		}
 		if !receiver.acceptTrainingFinal(op, pilot.origin, pilot.epoch, g.token, f.item, f.text) {
@@ -3107,64 +3111,16 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	}
 }
 
+func (s *voiceService) sendTrainingInput(provider *trainingProvider, input trainingInput) {
+	if !provider.acceptTrainingInput(input) {
+		s.lose()
+		return
+	}
+	s.generation.trainingDirectorPending = true
+}
+
 type trainingDraftReceiver interface {
 	acceptTrainingDraft(*voiceOperation, *voiceAttachment, *deliveryEpoch, uint64, string, string) bool
-}
-
-// Only the serialized, successful voice-selection commit may move this
-// scene identity. The operation and older attempt identities stay immutable.
-func (s *voiceService) transferTrainingVoice(next *voiceAttachment, retired *deliveryEpoch) {
-	op := s.operation
-	if op == nil {
-		return
-	}
-	provider, ok := op.provider.(*trainingProvider)
-	if !ok || !provider.scene.owner.valid() {
-		return
-	}
-	scene := provider.scene
-	if final := op.assessmentFinal; final != nil && final.Operation == op && final.Peer != nil &&
-		final.Epoch != nil && final.Epoch.revoked.Load() && (retired == nil || final.Epoch == retired) &&
-		fmt.Sprintf("%p", final.Peer) == scene.owner.Peer {
-		// The detached owner may already have retired this epoch. Only its
-		// exact unfinished assessment is retired here, never a later lease.
-		// A later ungraded turn can replace the final without replacing
-		// the last graded attempt. Settle that preserved attempt's identity.
-		if attempt := scene.attempt; attempt != nil && attempt.ID.Operation == op.state.id &&
-			attempt.ID.Peer == scene.owner.Peer && attempt.ID.Epoch == scene.owner.Epoch {
-			scene.assess(attempt.ID, trainingUnavailable, nil, false)
-		}
-		op.assessmentFinal = nil
-		if pending := op.assessmentPending; pending != nil && pending.job.input.Epoch == final.Epoch {
-			op.assessmentPending = nil
-		}
-		if op.assessmentEpochCancel != nil {
-			op.assessmentEpochCancel()
-			op.assessmentEpochCancel, op.assessmentEpochCtx = nil, nil
-		}
-	}
-	scene.transferVoice(fmt.Sprintf("%p", next), next.epochID+1)
-}
-
-func (s *voiceService) startTrainingAssessment(op *voiceOperation, provider *trainingProvider, in trainingInput) {
-	op.assessmentFinal = &in
-	op.assessmentPending = nil
-	id := trainingTurnID{Operation: op.state.id, Peer: fmt.Sprintf("%p", in.Peer), Epoch: in.Peer.epochID + 1, Turn: in.Turn}
-	if op.assessmentEpochCtx == nil {
-		op.assessmentEpochCtx, op.assessmentEpochCancel = context.WithCancel(op.ctx)
-	}
-	job := trainingAssessmentJob{input: in, id: id}
-	if !provider.enqueueAssessment(op.assessmentEpochCtx, job) {
-		op.assessmentPending = &trainingAssessmentResult{job: job, result: "unavailable"}
-	}
-}
-
-func (s *voiceService) applyPendingTrainingAssessment(op *voiceOperation, provider *trainingProvider, id trainingTurnID) {
-	result := op.assessmentPending
-	if result != nil && result.job.id == id {
-		provider.recordAssessment(id, result.summary, result.result)
-		op.assessmentPending = nil
-	}
 }
 
 func completeTrainingPartial(text string) bool {
@@ -3204,13 +3160,24 @@ func (s *voiceService) receivePilotPartial(f providerFact) {
 	if in.draftStarted || !completeTrainingPartial(in.partialText) {
 		return
 	}
-	receiver, ok := op.provider.(trainingDraftReceiver)
-	if !ok {
+	receiver, receivesDraft := op.provider.(trainingDraftReceiver)
+	provider, training := op.provider.(*trainingProvider)
+	if !training && !receivesDraft {
 		return
 	}
 	in.draftStarted = true
 	op.draft = &trainingDraftState{turn: in.token, item: in.partialItem, text: in.partialText, epoch: in.epoch, fence: &atomic.Bool{}}
-	if !receiver.acceptTrainingDraft(op, in.origin, in.epoch, in.token, in.partialItem, in.partialText) {
+	var accepted bool
+	if training {
+		if state := s.training.current(op); state != nil {
+			draft := state.input(op, in.origin, in.epoch, in.token, in.partialItem, in.partialText)
+			draft.Draft, draft.DraftFence = true, op.draft.fence
+			accepted = provider.acceptTrainingInput(draft)
+		}
+	} else {
+		accepted = receiver.acceptTrainingDraft(op, in.origin, in.epoch, in.token, in.partialItem, in.partialText)
+	}
+	if !accepted {
 		op.draft = nil
 	}
 }
@@ -3247,52 +3214,33 @@ func (s *voiceService) trainingDirection(result *trainingDirectorResult) {
 	if op == nil || op != in.Operation || p == nil || p != in.Peer || p.epoch != in.Epoch || in.Epoch.revoked.Load() || g == nil || g.origin != p || g.epoch != in.Epoch || g.token != in.Turn || s.pilot == nil || s.pilot.item != in.Item || !s.pilot.published {
 		return
 	}
+	g.trainingDirectorPending = false
 	if op.roleBusy {
 		copy := *result
 		op.deferredDirection = &copy
 		return
 	}
-	provider, ok := op.provider.(*trainingProvider)
-	if !ok {
-		return
-	}
-	scene := provider.scene
-	current := scene.context()
-	if current.Stage != in.Scene.Stage || current.Pending != in.Scene.Pending {
-		s.lose()
+	state := s.training.current(op)
+	if state == nil {
 		return
 	}
 	d := result.direction
-	id := trainingTurnID{Operation: op.state.id, Peer: fmt.Sprintf("%p", p), Epoch: p.epochID + 1, Turn: in.Turn}
-	if scene.begin(id, in.Text, trainingDirectionIsAttempt(in.Scene, d)) != nil {
+	reservation, ok := state.direct(in, d)
+	if !ok {
 		s.lose()
 		return
-	}
-	reservation, err := scene.direct(id, d, false)
-	if err != nil {
-		s.lose()
-		return
-	}
-	if scene.attempt != nil && scene.attempt.ID == id && scene.attempt.State == trainingPending {
-		provider.latestAssessment = nil
-		s.applyPendingTrainingAssessment(op, provider, id)
 	}
 	if d.Speaker == trainingInstructor {
-		s.sendTrainingInstructor(op, g, provider, reservation, d, in.Text)
+		s.sendTrainingInstructor(op, g, state, reservation, d, in.Text)
 		return
 	}
 	s.finishGeneration()
 	s.startRole(roleCue{operationID: op.state.id, epoch: p.epochID, phrase: d.Dialogue, slow: d.Slow})
 	if s.generation == nil || !s.generation.role {
-		scene.interrupt(id)
 		s.lose()
 		return
 	}
-	s.generation.trainingScene, s.generation.trainingReservation = scene, &reservation
-}
-
-func trainingDirectionIsAttempt(scene trainingSceneContext, d trainingDirection) bool {
-	return d.Speaker == trainingTower && !(d.Action == trainingClearance && (scene.Stage == trainingReadback || scene.Pending == trainingClearance))
+	s.generation.trainingReservation = &reservation
 }
 
 func (p *voiceAttachment) consumeTimedOutInstructor(c command) bool {
@@ -3401,7 +3349,9 @@ func (s *voiceService) onProvider(f providerFact) {
 			if final := op.pendingFinal; final != nil {
 				op.pendingFinal = nil
 				if s.current == final.Peer && final.Peer.epoch == final.Epoch && s.generation != nil && s.generation.token == final.Turn {
-					if provider, ok := op.provider.(*trainingProvider); !ok || !provider.acceptTrainingInput(*final) {
+					if provider, ok := op.provider.(*trainingProvider); ok {
+						s.sendTrainingInput(provider, *final)
+					} else {
 						s.lose()
 					}
 				}
@@ -3422,14 +3372,8 @@ func (s *voiceService) onProvider(f providerFact) {
 		s.startTrainingPreview(f.stream)
 		return
 	case factTrainingAssessment:
-		if f.assessment != nil && s.operation != nil && f.assessment.job.input.Operation == s.operation {
-			op := s.operation
-			input := f.assessment.job.input
-			if provider, ok := op.provider.(*trainingProvider); ok && s.current == input.Peer && input.Peer.epoch == input.Epoch && !input.Epoch.revoked.Load() {
-				if !provider.recordAssessment(f.assessment.job.id, f.assessment.summary, f.assessment.result) && op.assessmentFinal != nil && op.assessmentFinal.Turn == input.Turn && op.assessmentFinal.Item == input.Item && op.assessmentFinal.Epoch == input.Epoch {
-					op.assessmentPending = f.assessment
-				}
-			}
+		if state := s.training.current(s.operation); state != nil {
+			state.receiveAssessment(s.operation, s.current, f.assessment)
 		}
 		return
 	case factCommitted, factCleared:
@@ -3823,12 +3767,16 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 		_, verified := g.assistantItems[g.part.item]
 		p.delivery = &deliveryState{role: g.role, instructor: g.instructor, roleEpoch: g.epoch, token: g.token,
 			response: g.response, part: g.part, itemVerified: verified, coreRelaySpeech: g.coreRelaySpeech, relayProofs: g.relayProofs}
-		if g.trainingScene != nil && g.trainingReservation != nil {
-			r, ok := g.trainingScene.bindOutput(*g.trainingReservation, strconv.Itoa(p.output))
+		if g.trainingReservation != nil {
+			state := s.training.current(s.operation)
+			if state == nil {
+				return errWire
+			}
+			r, ok := state.bind(*g.trainingReservation, p, g.epoch)
 			if !ok {
 				return errWire
 			}
-			p.delivery.trainingScene, p.delivery.trainingReservation = g.trainingScene, &r
+			p.delivery.trainingReservation = &r
 			p.delivery.trainingText = g.roleText
 		}
 		if err := p.status("output_active"); err != nil {
@@ -3945,9 +3893,10 @@ func (s *voiceService) positiveDrain(p *voiceAttachment) {
 	sent := d.sent
 	d.frames.Unlock()
 	if sent == p.outputSamples {
-		if d.trainingScene != nil && d.trainingReservation != nil {
+		if d.trainingReservation != nil {
 			r := *d.trainingReservation
-			if !d.trainingScene.delivered(r, trainingDelivery{ID: r.ID, Output: strconv.Itoa(p.output), Complete: true, Validated: d.itemVerified, Samples: p.played, ExpectedSamples: sent, Text: d.trainingText}) {
+			evidence := voiceruntime.Playback{Complete: true, Verified: d.itemVerified, Samples: p.played, ExpectedSamples: sent}
+			if !s.training.played(s.operation, p, d.roleEpoch, r, evidence, d.trainingText) {
 				s.lose()
 				return
 			}

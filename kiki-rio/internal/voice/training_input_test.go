@@ -188,6 +188,11 @@ func testTrainingDraftDecision(t *testing.T, mismatch, holdDraft, wrongItem, cor
 				drafts <- struct{}{}
 			}
 		}
+		cfg.trainingWriter = func() trainingWriter {
+			scene := newTrainingScene()
+			scene.pending = ""
+			return scene
+		}
 		setup := cfg.setup
 		cfg.setup = func(ctx context.Context, prompts object) (streamingProvider, error) {
 			base, err := setup(ctx, prompts)
@@ -209,7 +214,6 @@ func testTrainingDraftDecision(t *testing.T, mismatch, holdDraft, wrongItem, cor
 			if e != nil {
 				return nil, e
 			}
-			provider.scene.pending = ""
 			provider.installDirectorRecovery(func(ctx context.Context) (*websocket.Conn, error) {
 				if interruptRecovery {
 					recovering <- struct{}{}
@@ -635,9 +639,19 @@ func (*heldTrainingRole) Close() {}
 func TestTrainingInterruptedDeliveryProjectsClarificationAndCompletion(t *testing.T) {
 	for _, action := range []trainingAction{trainingClarify, trainingFinish} {
 		provider := &trainingProvider{}
-		s := &voiceService{operation: &voiceOperation{provider: provider}}
-		s.rememberTrainingInterruption(&deliveryState{trainingReservation: &trainingReservation{Action: action}, trainingText: "Complete intended wording."}, 12, true)
-		raw, err := provider.directorRequest(trainingInput{Turn: 1, Item: "item", Text: "repeat", Interrupted: provider.interrupted}, "request")
+		p := &voiceAttachment{attachment: &attachment{output: 1}, epoch: &deliveryEpoch{}}
+		s := &voiceService{operation: &voiceOperation{provider: provider, state: conversation{id: "current"}}}
+		state := startTestTrainingOwner(s, newTrainingScene())
+		reservation := trainingReservation{ID: trainingTurnID{Operation: "current"}, Action: action}
+		s.rememberTrainingInterruption(p, &deliveryState{
+			roleEpoch: p.epoch, trainingReservation: &reservation, trainingText: "Complete intended wording.",
+		}, 12, true)
+		retired := &deliveryState{roleEpoch: &deliveryEpoch{}, trainingReservation: &reservation, trainingText: "Retired words."}
+		s.rememberTrainingInterruption(p, retired, 30, true)
+		reservation.ID.Operation = "retired"
+		retired.roleEpoch = p.epoch
+		s.rememberTrainingInterruption(p, retired, 30, true)
+		raw, err := provider.directorRequest(trainingInput{Turn: 1, Item: "item", Text: "repeat", Interrupted: state.interrupted}, "request")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -759,11 +773,15 @@ func testTrainingClearanceDelivery(t *testing.T, interrupt, held bool, cutoff *c
 				}
 			}
 		}
-		cfg.roleDrained = func(d *deliveryState) { drained <- d.trainingScene.context() }
+		cfg.trainingWriter = func() trainingWriter {
+			observedScene = newTrainingScene()
+			observedScene.pending = ""
+			return observedScene
+		}
+		cfg.roleDrained = func(*deliveryState) { drained <- observedScene.context() }
 		cfg.afterProviderFact = func(f providerFact) {
 			if f.kind == factTrainingDirection {
 				directions <- f.direction
-				observedScene = f.direction.input.Operation.provider.(*trainingProvider).scene
 				beforeDrain <- observedScene.context()
 			}
 		}
@@ -786,7 +804,6 @@ func testTrainingClearanceDelivery(t *testing.T, interrupt, held bool, cutoff *c
 			}
 			provider, err := newTrainingProvider(sockets)
 			if err == nil {
-				provider.scene.pending = ""
 				provider.installAssessor(func(ctx context.Context) (*websocket.Conn, error) {
 					assessorStarted <- struct{}{}
 					<-ctx.Done()
@@ -1530,7 +1547,6 @@ func testTrainingInstructorDelivery(t *testing.T, action string) {
 				foreignObserved <- struct{}{}
 			}
 			if f.kind == factTrainingDirection {
-				observedScene = f.direction.input.Operation.provider.(*trainingProvider).scene
 				beforeDrain <- observedScene.context()
 			}
 		}
@@ -1556,7 +1572,11 @@ func testTrainingInstructorDelivery(t *testing.T, action string) {
 		cfg.openRole = func(context.Context) (trainingRoleVoice, error) {
 			return &closingTrainingRole{closed: make(chan struct{})}, nil
 		}
-		cfg.roleDrained = func(d *deliveryState) { drained <- d.trainingScene.context() }
+		cfg.trainingWriter = func() trainingWriter {
+			observedScene = newTrainingScene()
+			return observedScene
+		}
+		cfg.roleDrained = func(*deliveryState) { drained <- observedScene.context() }
 	})
 	defer releaseWriter()
 	defer releaseOwner()

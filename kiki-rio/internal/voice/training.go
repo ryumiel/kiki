@@ -15,6 +15,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
 )
 
 var errTrainingDirector = errors.New("training director unavailable")
@@ -354,7 +356,7 @@ func (p *trainingProvider) directorRequest(input trainingInput, request string) 
 		pending = input.Scene.Pending
 	}
 	context := object{"phase": "released", "turn": object{"turn": input.Turn, "inputItem": input.Item}, "scene": object{"stage": input.Scene.Stage, "pending": pending, "recentConversation": input.Scene.Recent}, "lesson": object{"brief": trainingLessonBrief, "initial": trainingLessonInitial, "clearance": trainingLessonClearance, "readback": trainingLessonReadback, "complete": trainingLessonComplete}, "policy": trainingLessonPolicy, "finalTranscript": object{"text": input.Text, "unclear": false}}
-	context["reference"] = p.trainingReference(input)
+	context["reference"] = trainingReference(input)
 	context["sceneProtocol"] = trainingSceneProtocol(input.Scene)
 	if input.Interrupted != nil {
 		context["interruptedDelivery"] = input.Interrupted
@@ -543,6 +545,15 @@ func (*trainingProvider) directorTerminal(raw []byte, request, response string) 
 }
 
 // The service invokes this only after the matching commit and final join.
+func usesTrainingInput(provider voiceProvider) bool {
+	switch provider.(type) {
+	case *trainingProvider, trainingFinalReceiver:
+		return true
+	default:
+		return false
+	}
+}
+
 type trainingFinalReceiver interface {
 	acceptTrainingFinal(op *voiceOperation, peer *voiceAttachment, epoch *deliveryEpoch, turn uint64, item, text string) bool
 }
@@ -583,7 +594,7 @@ var trainingExtraFrequency = regexp.MustCompile(`\bpoint two (zero|one|two|three
 var trainingCorrection = regexp.MustCompile(`\b(heading|runway|frequency|departure)\s+((zero|one|two|three|four|five|six|seven|eight|nine|left|right|point|[0-9]+)\s+)+correction\s+(heading|runway|frequency|departure)?\s*`)
 
 // trainingAdvisories are private lexical observations, never semantic verdicts.
-func (*trainingProvider) trainingAdvisories(text string, stage trainingStage) ([]trainingAdvisory, bool) {
+func trainingAdvisories(text string, stage trainingStage) ([]trainingAdvisory, bool) {
 	t := strings.ToLower(text)
 	t = trainingDecimal.ReplaceAllString(t, `${1} point ${2}`)
 	t = trainingNonWord.ReplaceAllString(t, " ")
@@ -637,44 +648,17 @@ func (*trainingProvider) trainingAdvisories(text string, stage trainingStage) ([
 	return nil, false
 }
 
-func (p *trainingProvider) trainingReference(input trainingInput) object {
+func trainingReference(input trainingInput) object {
 	stage := input.Scene.Stage
 	if stage != trainingReadback {
 		stage = trainingInitial
 	}
-	items, courtesy := p.trainingAdvisories(input.Text, stage)
+	items, courtesy := trainingAdvisories(input.Text, stage)
 	checks := make([]object, 0, len(items))
 	for _, v := range items {
 		checks = append(checks, object{"item": v.Item, "patternMatched": v.Matched, "referencePhrase": v.Reference})
 	}
 	return object{"advisory": true, "source": "lexical_patterns_not_semantic_verdict", "checks": checks, "courtesyPresent": courtesy}
-}
-
-// Only the serialized service owner may call recordAssessment.
-func (p *trainingProvider) recordAssessment(id trainingTurnID, summary, result string) bool {
-	if p.scene == nil || !utf8.ValidString(summary) || utf8.RuneCountInString(summary) > 600 {
-		return false
-	}
-	state := trainingAssessed
-	switch result {
-	case "correct", "needs_practice":
-	case "unclear", "conversation":
-		state = trainingUnclear
-	case "unavailable":
-		state = trainingUnavailable
-	default:
-		return false
-	}
-	var advisory []trainingAdvisory
-	var courtesy bool
-	if state == trainingAssessed && p.scene.attempt != nil && p.scene.attempt.ID == id {
-		advisory, courtesy = p.trainingAdvisories(p.scene.attempt.Transcript, p.scene.attempt.Stage)
-	}
-	if !p.scene.assess(id, state, advisory, courtesy) {
-		return false
-	}
-	p.latestAssessment = &trainingAssessmentRecord{ID: id, Summary: summary, Result: result}
-	return true
 }
 
 // instructorSceneContext excludes internal operation and peer identities.
@@ -694,21 +678,6 @@ func instructorSceneContext(scene trainingSceneContext) object {
 	return object{"stage": scene.Stage, "pending": pending, "latestAttempt": latest, "recentConversation": scene.Recent}
 }
 
-func (p *trainingProvider) instructorReviewContext() object {
-	snapshot := p.scene.context()
-	out := instructorSceneContext(snapshot)
-	if snapshot.Attempt != nil && p.latestAssessment != nil && p.latestAssessment.ID == snapshot.Attempt.ID {
-		latest := out["latestAttempt"].(object)
-		latest["summary"] = p.latestAssessment.Summary
-		latest["result"] = p.latestAssessment.Result
-	}
-	if snapshot.Attempt != nil && !snapshot.Attempt.TranscriptOmitted {
-		latest := out["latestAttempt"].(object)
-		latest["reference"] = p.trainingReference(trainingInput{Text: snapshot.Attempt.Transcript, Scene: trainingSceneContext{Stage: snapshot.Attempt.Stage}})
-	}
-	return out
-}
-
 // trainingProvider owns all required sockets. Its input channel is a bounded
 // private handoff for the future Director; it cannot itself create a response.
 type trainingProvider struct {
@@ -721,11 +690,8 @@ type trainingProvider struct {
 	credentialsClose func()
 	instructor       *realtimeProvider
 	inputs           chan trainingInput
-	assessor         privateTaskWorker[trainingAssessmentJob, trainingAssessmentVerdict]
-	scene            *trainingScene
+	assessor         voiceruntime.PrivateTaskWorker[trainingAssessmentJob, trainingAssessmentVerdict]
 	closeOnce        sync.Once
-	latestAssessment *trainingAssessmentRecord // service owner only
-	interrupted      object                    // service owner only; bounded public delivery evidence
 }
 
 func (p *trainingProvider) installDirectorRecovery(open func(context.Context) (*websocket.Conn, error)) {
@@ -787,31 +753,10 @@ func newTrainingProvider(sockets map[string]*websocket.Conn) (*trainingProvider,
 	}
 	transcription := newRealtimeProvider(trans)
 	transcription.trainingInput = true
-	return &trainingProvider{transcription: transcription, director: director, directorRecovery: make(chan struct{}, 1), instructor: newRealtimeProvider(instructor), inputs: make(chan trainingInput, 1), scene: newTrainingScene()}, nil
-}
-
-func (p *trainingProvider) acceptTrainingFinal(op *voiceOperation, peer *voiceAttachment, epoch *deliveryEpoch, turn uint64, item, text string) bool {
-	if op == nil || peer == nil || epoch == nil || turn == 0 || !validRealtimeID(item) || text == "" {
-		return false
-	}
-	scene := p.scene.context()
-	return p.acceptTrainingInput(trainingInput{Operation: op, Peer: peer, Epoch: epoch, Turn: turn, Item: item, Text: text, Scene: scene, Interrupted: p.interrupted})
+	return &trainingProvider{transcription: transcription, director: director, directorRecovery: make(chan struct{}, 1), instructor: newRealtimeProvider(instructor), inputs: make(chan trainingInput, 1)}, nil
 }
 
 func (p *trainingProvider) acceptTrainingInput(input trainingInput) bool {
-	select {
-	case p.inputs <- input:
-		return true
-	default:
-		return false
-	}
-}
-
-func (p *trainingProvider) acceptTrainingDraft(op *voiceOperation, peer *voiceAttachment, epoch *deliveryEpoch, turn uint64, item, text string) bool {
-	if op == nil || op.draft == nil || op.draft.fence == nil {
-		return false
-	}
-	input := trainingInput{Operation: op, Peer: peer, Epoch: epoch, Turn: turn, Item: item, Text: text, Scene: p.scene.context(), Interrupted: p.interrupted, Draft: true, DraftFence: op.draft.fence}
 	select {
 	case p.inputs <- input:
 		return true
@@ -959,7 +904,7 @@ func (p *trainingProvider) run(ctx context.Context, emit func(providerFact) bool
 
 func (p *trainingProvider) close() {
 	p.closeOnce.Do(func() {
-		p.assessor.close()
+		p.assessor.Close()
 		p.transcription.close()
 		p.directorMu.Lock()
 		director := p.director

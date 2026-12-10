@@ -111,6 +111,19 @@ func (s *trainingScene) context() trainingSceneContext {
 	return c
 }
 
+func (s *trainingScene) preview(id trainingTurnID, words string, d trainingDirection) bool {
+	shadow := *s
+	if shadow.begin(id, words, true) != nil {
+		return false
+	}
+	_, err := shadow.direct(id, d, false)
+	return err == nil
+}
+
+func (s *trainingScene) voiceOwner() trainingTurnID { return s.owner }
+
+func (s *trainingScene) interruptCurrent() { s.interrupt(s.current) }
+
 // begin fences prior turns; attempts are recorded only for actual graded transmissions.
 func (s *trainingScene) begin(id trainingTurnID, words string, attempt bool) error {
 	if strings.TrimSpace(words) == "" {

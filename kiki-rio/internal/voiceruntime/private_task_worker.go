@@ -1,7 +1,8 @@
-package voice
+package voiceruntime
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/coder/websocket"
@@ -12,9 +13,9 @@ type privateTask[Job any] struct {
 	job Job
 }
 
-// privateTaskWorker serializes one optional Realtime connection and one queued
+// PrivateTaskWorker serializes one optional Realtime connection and one queued
 // job. The caller owns the job's identity and decides whether to apply a result.
-type privateTaskWorker[Job, Result any] struct {
+type PrivateTaskWorker[Job, Result any] struct {
 	mu      sync.Mutex
 	wake    chan struct{}
 	pending *privateTask[Job]
@@ -23,7 +24,7 @@ type privateTaskWorker[Job, Result any] struct {
 	closed  bool
 }
 
-func (w *privateTaskWorker[Job, Result]) install(open func(context.Context) (*websocket.Conn, error)) {
+func (w *PrivateTaskWorker[Job, Result]) Install(open func(context.Context) (*websocket.Conn, error)) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !w.closed {
@@ -31,14 +32,14 @@ func (w *privateTaskWorker[Job, Result]) install(open func(context.Context) (*we
 	}
 }
 
-func (w *privateTaskWorker[Job, Result]) signalLocked() chan struct{} {
+func (w *PrivateTaskWorker[Job, Result]) signalLocked() chan struct{} {
 	if w.wake == nil {
 		w.wake = make(chan struct{}, 1)
 	}
 	return w.wake
 }
 
-func (w *privateTaskWorker[Job, Result]) enqueue(ctx context.Context, job Job) bool {
+func (w *PrivateTaskWorker[Job, Result]) Enqueue(ctx context.Context, job Job) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed || (w.pending != nil && (w.pending.ctx == nil || w.pending.ctx.Err() == nil)) {
@@ -52,7 +53,14 @@ func (w *privateTaskWorker[Job, Result]) enqueue(ctx context.Context, job Job) b
 	return true
 }
 
-func (w *privateTaskWorker[Job, Result]) take() *privateTask[Job] {
+// HasPending reports whether the worker still holds a queued job.
+func (w *PrivateTaskWorker[Job, Result]) HasPending() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.pending != nil
+}
+
+func (w *PrivateTaskWorker[Job, Result]) take() *privateTask[Job] {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	task := w.pending
@@ -60,7 +68,7 @@ func (w *privateTaskWorker[Job, Result]) take() *privateTask[Job] {
 	return task
 }
 
-func (w *privateTaskWorker[Job, Result]) run(
+func (w *PrivateTaskWorker[Job, Result]) Run(
 	ctx context.Context,
 	execute func(context.Context, *websocket.Conn, Job) (Result, error),
 	deliver func(Job, Result, error) bool,
@@ -110,7 +118,7 @@ func (w *privateTaskWorker[Job, Result]) run(
 			conn = replacement
 		}
 		var result Result
-		err := errPrivateTextTask
+		err := errors.New("private task connection unavailable")
 		if conn != nil {
 			result, err = execute(jobCtx, conn, task.job)
 			if err != nil {
@@ -129,7 +137,7 @@ func (w *privateTaskWorker[Job, Result]) run(
 }
 
 // A dial can finish concurrently with cancellation or provider closure.
-func (w *privateTaskWorker[Job, Result]) keepConnection(ctx, jobCtx context.Context, conn *websocket.Conn) bool {
+func (w *PrivateTaskWorker[Job, Result]) keepConnection(ctx, jobCtx context.Context, conn *websocket.Conn) bool {
 	w.mu.Lock()
 	if !w.closed && ctx.Err() == nil && jobCtx.Err() == nil {
 		w.conn = conn
@@ -143,7 +151,7 @@ func (w *privateTaskWorker[Job, Result]) keepConnection(ctx, jobCtx context.Cont
 	return false
 }
 
-func (w *privateTaskWorker[Job, Result]) retireConnection(conn *websocket.Conn) {
+func (w *PrivateTaskWorker[Job, Result]) retireConnection(conn *websocket.Conn) {
 	if conn != nil {
 		conn.CloseNow()
 	}
@@ -152,7 +160,7 @@ func (w *privateTaskWorker[Job, Result]) retireConnection(conn *websocket.Conn) 
 	w.mu.Unlock()
 }
 
-func (w *privateTaskWorker[Job, Result]) close() {
+func (w *PrivateTaskWorker[Job, Result]) Close() {
 	w.mu.Lock()
 	w.closed = true
 	conn, open := w.conn, w.open
