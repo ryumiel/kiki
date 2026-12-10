@@ -46,11 +46,16 @@ still reconcile history under the existing rules.
 An admitted voice handoff preserves the activity and scene in the same Rio
 instance. It revokes the old delivery epoch and pending private results before
 the new peer can act. A non-voice peer's disconnect leaves the active voice
-operation in place. When selected-peer loss allows shared voice to pause, Rio
-retires the old delivery epoch and preserves the live scene for explicit voice
-selection. If the loss ends the drill under the Training recovery rules, retire
-the scene and require a fresh Start. An explicit conversation restart retires
-the old activity and opens fresh General state.
+operation in place. When the selected peer disconnects, Rio retires that peer's
+delivery epoch and pauses the shared voice slot if the peer supported handoff.
+It decides drill survival separately. Pending role setup for the departing peer
+or an active hosted briefing retires the drill even when the shared voice slot
+pauses. Loss of the active Training attachment without shared handoff also
+retires the operation. An acknowledged operation eligible for recovery keeps its
+scene through a recoverable shared voice pause and resumes on explicit voice
+selection. When the loss retires the operation, discard the scene and require
+a fresh Start. An explicit conversation restart retires the old activity and
+opens fresh General state.
 A Rio process restart also starts fresh. No client or replacement process
 inherits a live scene.
 
@@ -112,17 +117,26 @@ to verify the successor with deterministic fixtures:
 3. Send a valid playback receipt, then exercise duplicate, partial, unverified,
    wrong-output, wrong-sample-count and retired-peer receipts. Verify exactly
    one progression commit and preserve the eligible late-history case.
-4. Confirm Enable leaves the scene absent and Start creates it. Exercise a busy
-   handoff rejection and an admitted handoff with pending work. Confirm that a
-   non-voice peer can leave without affecting the scene and that a recoverable
-   selected-peer disconnect fences the old epoch while preserving the scene for
-   explicit voice selection. Exercise a loss that retires the drill and verify
-   that the next Start creates a fresh scene under the same selection. Verify
-   that conversation restart clears Training while preserving selected voice
-   and that process restart opens a fresh conversation.
-5. Hold a live activity across a cutover or rollback request, then end it and
-   start a fresh one. Deliver stale results on both sides of the boundary.
-   Verify that there is one writer throughout and retired work cannot affect
-   the new activity.
+4. Confirm Enable leaves the scene absent and Start creates it. Verify that a
+   busy handoff rejection preserves the scene and current peer's authority,
+   and that an admitted handoff keeps the same operation and scene while
+   fencing old-epoch work. Confirm that a non-voice peer can leave without
+   affecting the drill. Disconnect the selected handoff-capable peer after
+   setup and briefing have finished. Verify a paused voice slot and the same
+   operation and scene on explicit voice selection. Repeat the disconnect
+   during pending role setup and during active hosted briefing. In each case,
+   verify the voice slot still pauses, the operation and scene retire, late
+   setup or output cannot restore them, and the next Start creates a fresh
+   scene under the same activity selection. Verify that conversation restart
+   clears Training while preserving selected voice and that process restart
+   opens a fresh conversation.
+5. For both cutover and rollback, hold a live activity across the switch
+   request. Observe the original implementation commit before retirement and
+   the intended implementation commit after a fresh activity starts. With
+   the same media peer holding the new owner's reservation, deliver an
+   otherwise-valid delayed receipt for the old reservation. Confirm that
+   progression stays unchanged until the current receipt advances it once.
+   Also deliver a delayed private result from the old operation and verify
+   that it cannot update current advisory state. Verify one writer throughout.
 
 The existing specifications continue to own lesson behavior and qualification.
