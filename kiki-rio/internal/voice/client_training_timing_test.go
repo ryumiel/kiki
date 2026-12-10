@@ -25,7 +25,7 @@ func TestTrainingOwnerTimingComparison(t *testing.T) {
 		testTrainingStreamPreview(t, true, false, false, true, false, false)
 		t.Log("hosted: interruption admitted the next input while Director completion was held; releasing the old terminal yielded no further synthesis, PCM, completion or playback credit")
 	})
-	for _, mode := range []string{"onset", "partial", "synthesis", "failed-terminal", "failed-synthesis"} {
+	for _, mode := range []string{"onset", "complete-prefix", "partial", "synthesis", "failed-terminal", "failed-synthesis"} {
 		t.Run("native/"+mode, func(t *testing.T) { testIncrementalTrainingTiming(t, mode) })
 	}
 }
@@ -77,7 +77,11 @@ func testIncrementalTrainingTiming(t *testing.T, mode string) {
 		if mode == "failed-terminal" {
 			action = "clarify"
 		}
-		args, _ := json.Marshal(object{"action": action, "text": trainingLessonClearance, "slow": false})
+		words := trainingLessonClearance
+		if mode == "complete-prefix" {
+			words = prefix
+		}
+		args, _ := json.Marshal(object{"action": action, "text": words, "slow": false})
 		write(object{"type": "response.done", "response": object{"id": response, "status": "completed",
 			"metadata": object{"request": request}, "output": []object{
 				{"type": "function_call", "id": item, "name": tool, "arguments": string(args)},
@@ -236,7 +240,7 @@ func testIncrementalTrainingTiming(t *testing.T, mode string) {
 		}
 		t.Log("first PCM reached the media peer while both Director completion and the private advisory were held")
 	}
-	if mode != "onset" {
+	if mode == "partial" || mode == "synthesis" {
 		if first == nil {
 			p.send(object{"type": "utterance_start", "request_id": 104, "operation_id": op,
 				"utterance_id": 2, "interruption": object{"kind": "none"}})
@@ -275,12 +279,19 @@ func testIncrementalTrainingTiming(t *testing.T, mode string) {
 	delete(final, "slow")
 	final["preview_request_id"] = preview
 	complete := p.request("finalize", final)
-	tail := p.until("output_audio", nil)
-	done := p.until("output_done", nil)
+	samples := float64(48)
+	if mode != "complete-prefix" {
+		tail := p.until("output_audio", nil)
+		if tail["start_sample"] != samples {
+			t.Fatal(tail)
+		}
+		samples *= 2
+	}
+	done := p.untilWithout("output_done", nil, "output_audio")
 	output := p.answer(complete, "executed")["output"].(object)
-	if tail["start_sample"] != float64(48) || done["final_samples"] != float64(96) ||
+	if done["final_samples"] != samples ||
 		first["output_id"] != done["output_id"] || output["output_id"] != done["output_id"] {
-		t.Fatal(first, tail, done, output)
+		t.Fatal(first, done, output)
 	}
 	p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"],
 		"state": "complete", "played_samples": done["final_samples"]})

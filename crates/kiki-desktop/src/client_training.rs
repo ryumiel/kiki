@@ -113,13 +113,26 @@ impl Training {
         }
     }
 
-    pub(super) fn observe_selection(&mut self, selection: Option<&activity::Selection>) {
-        if self.incarnation.is_some()
-            && self.owner_reply.is_none()
-            && !matches!(selection, Some(activity::Selection::FlightTraining))
+    pub(super) fn observe_selection(&mut self, state: &activity::Snapshot) -> Option<i32> {
+        if self.incarnation.is_none()
+            || state.selection == Some(activity::Selection::FlightTraining)
         {
-            self.reset(false);
+            return None;
         }
+        // Either this owner or another paired client ended the incarnation.
+        // The snapshot may precede a stale reply to the original End request.
+        let pending_end = self
+            .sent
+            .iter()
+            .find_map(|(&id, request)| matches!(request, Request::End).then_some(id));
+        let reply = self.owner_reply.take();
+        self.reset(false);
+        if let Some(reply) = reply {
+            let _ = reply.send(Ok(
+                json!({"result":"ok", "activity_revision":state.activity_revision.to_string()}),
+            ));
+        }
+        pending_end
     }
 
     fn notify_loss(&self) {

@@ -302,7 +302,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		testCoreRelayReadSpeechRetirement(t, stage, f, p, op, publication, capabilities, response, writerEntered, releaseWriter, retired, completion, lateTerminal)
 		return
 	}
-	wantTools := 2 + len(rioConversationTools)
+	wantTools := 2 + len(rioModuleConversationTools)
 	if tool == savedProgramToolName {
 		wantTools++
 	}
@@ -310,13 +310,14 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		wantTools++
 	}
 	if observed {
-		wantTools = len(publish["capabilities"].([]any)) + 1 + len(rioConversationTools)
+		wantTools = len(publish["capabilities"].([]any)) + 1 + len(rioModuleConversationTools)
 		if !strings.Contains(response["instructions"].(string), "F-14B") {
 			t.Fatal(response)
 		}
 	}
 	if len(tools) != wantTools || !slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == "execute_checklist" }) ||
 		!slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == deviceClockCapability }) ||
+		slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == "start_fallon_drill" }) ||
 		!strings.Contains(response["instructions"].(string), "DCS profile") {
 		t.Fatal(response)
 	}

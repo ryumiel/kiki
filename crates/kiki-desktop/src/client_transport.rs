@@ -2613,18 +2613,18 @@ impl Worker {
                     return;
                 }
                 SnapshotEffect::Applied => {
-                    let activity = self.activities.snapshot().cloned();
-                    self.training.observe_availability(
-                        activity
-                            .as_ref()
-                            .and_then(|state| state.unavailable_client_activity.as_deref()),
-                    );
-                    if let Some(state) = &activity {
-                        self.training.observe_selection(state.selection.as_ref());
-                    }
+                    let activity = self.activities.snapshot();
                     update_snapshot(&self.snapshot, |snapshot| {
-                        snapshot.shared_activity = activity
+                        snapshot.shared_activity = activity.cloned()
                     });
+                    self.training.observe_availability(
+                        activity.and_then(|state| state.unavailable_client_activity.as_deref()),
+                    );
+                    if let Some(ended_request) =
+                        activity.and_then(|state| self.training.observe_selection(state))
+                    {
+                        self.pending.remove(&ended_request);
+                    }
                 }
                 SnapshotEffect::Ignored => {}
             }
@@ -6063,8 +6063,15 @@ mod managed_windows_tests {
                 .unwrap();
             assert_eq!(request["op"], "end");
             worker.receive(
+                json!({"type":"activity_state","conversation_id":SHARED_CONVERSATION,
+                "activity_revision":"3","state_revision":"3","cores":[],"selection":null}),
+            );
+            let id = request["request_id"].as_i64().unwrap() as i32;
+            assert!(!worker.pending.contains_key(&id));
+            assert!(!worker.snapshot.training_owner().active);
+            worker.receive(
                 json!({"type":"client_activity_reply","request_id":request["request_id"],
-                "conversation_id":SHARED_CONVERSATION,"activity_revision":"3","result":"ok"}),
+                "conversation_id":SHARED_CONVERSATION,"activity_revision":"3","result":"stale"}),
             );
             assert_eq!(ended.try_recv().unwrap().unwrap()["result"], "ok");
         }

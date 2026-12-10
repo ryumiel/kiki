@@ -98,6 +98,8 @@ func (s *voiceService) finishClientActivityPreview(job clientActivityJob) {
 		if preview.final != nil {
 			s.launchClientActivityTail(*preview.final, preview)
 		}
+	} else if preview.final != nil {
+		s.finishClientActivityJob(*preview.final)
 	}
 }
 

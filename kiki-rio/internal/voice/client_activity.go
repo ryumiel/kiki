@@ -106,16 +106,18 @@ func (s *voiceService) handleClientActivity(p *voiceAttachment, m object) error 
 		return errWire
 	}
 	reply := object{"type": "client_activity_reply", "request_id": m["request_id"], "conversation_id": s.shared.id, "result": "stale"}
+	result := "stale"
 	if m["conversation_id"] == s.shared.id {
-		reply["result"] = s.changeClientActivity(p, m, reply)
+		result = s.changeClientActivity(p, m, reply)
 	}
 	if _, attached := s.peers[p]; !attached {
 		return net.ErrClosed
 	}
 	// An admitted private task sends exactly one terminal reply on its origin.
-	if reply["result"] == "pending" {
+	if result == "pending" {
 		return nil
 	}
+	reply["result"] = result
 	reply["activity_revision"] = s.activitySnapshot()["activity_revision"]
 	return p.send(reply)
 }
