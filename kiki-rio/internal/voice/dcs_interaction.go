@@ -6,6 +6,13 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
+func (t *dcsTurn) providerRoute() realtimeTurnRoute {
+	if t == nil {
+		return nil
+	}
+	return t
+}
+
 func (t *dcsTurn) turnContext() context.Context {
 	return t.ctx
 }
@@ -45,8 +52,14 @@ func (t *dcsTurn) prepareWrite() error {
 	return nil
 }
 
-func (t *dcsTurn) scopesResult(call dcsToolCall) bool {
-	return t.route != nil || call.publicationTool != nil && call.publicationTool.device == nil
+func (t *dcsTurn) resultScope(call dcsToolCall) turnResultScope {
+	if t.route == nil && (call.publicationTool == nil || call.publicationTool.device != nil) {
+		return unscopedResult
+	}
+	if call.readOnly() {
+		return scopedReadResult
+	}
+	return scopedActionResult
 }
 
 func (t *dcsTurn) canContinue(result object, sequence uint8) bool {
@@ -68,8 +81,8 @@ func (t *dcsTurn) claimResult() bool {
 	return t.resultDispatch.start()
 }
 
-func (t *dcsTurn) actionDispatched() bool {
-	return t.dispatch.started()
+func (t *dcsTurn) discardResultHistory(call dcsToolCall) bool {
+	return call.readOnly() || call.publicationTool == nil && !t.dispatch.started() && t.ctx.Err() != nil
 }
 
 func (t *dcsTurn) bindCall(call *dcsToolCall, includeDirectCatalog bool) bool {

@@ -16,26 +16,6 @@ var rioConversationTools = []object{
 	dcsTool("get_kiki_status", "Report Kiki connection, voice operation and Rio activity status. Do not use this for aircraft readings.", object{}),
 }
 
-func decodeRioConversationTool(raw []byte, fact *providerFact) bool {
-	if !endConversationIdentityIsUnambiguous(raw, fact.response) {
-		return false
-	}
-	candidate := *fact
-	call, err := decodeRealtimeCall(raw, &candidate, nil)
-	if err != nil || call == nil || candidate.part.item != "" {
-		return false
-	}
-	switch call.Name {
-	case "list_rio_activities", "start_rio_activity", "start_fallon_drill", "end_rio_activity", "get_kiki_status", "start_real_timer", "cancel_real_timer", "set_condition_alert", "cancel_condition_alert", "remember_flight_observation", "read_remembered_flight", "save_flight_note", "list_flight_notes", "record_landing_note":
-		candidate.tool = call
-		candidate.kind = factRioConversationTool
-		*fact = candidate
-		return true
-	default:
-		return false
-	}
-}
-
 func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolCall) {
 	var args object
 	result := object{"result": "invalid"}
@@ -114,7 +94,7 @@ func (s *voiceService) replyRioConversationTool(g *generation, call *dcsToolCall
 	}
 	// After End DCS the follow-up uses the normal General instructions.
 	if s.activities.selection.kind == activityDCS {
-		reply.dcs = g.dcs
+		reply.route = g.dcs.providerRoute()
 	}
 	op.writes <- reply
 }

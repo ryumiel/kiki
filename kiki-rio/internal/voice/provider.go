@@ -106,7 +106,7 @@ type providerAction struct {
 	edit              historyEdit
 	probeUntil        time.Time
 	probeNow          func() time.Time
-	dcs               *dcsTurn
+	route             realtimeTurnRoute
 	tool              *dcsToolCall
 	toolResult        object
 	dcsResultSequence uint8
@@ -201,11 +201,11 @@ type realtimeTurnRoute interface {
 	contextUpdate(previous uint64) (uint64, string)
 	sessionInstructions() (string, bool)
 	prepareWrite() error
-	scopesResult(dcsToolCall) bool
+	resultScope(dcsToolCall) turnResultScope
 	canContinue(result object, sequence uint8) bool
 	prepareResult(dcsToolCall, object) (object, error)
 	claimResult() bool
-	actionDispatched() bool
+	discardResultHistory(dcsToolCall) bool
 	bindCall(call *dcsToolCall, includeDirectCatalog bool) bool
 	classifyCall(*dcsToolCall)
 	allowsFollowupRead(*dcsToolCall) bool
@@ -213,6 +213,14 @@ type realtimeTurnRoute interface {
 	isTurnLocalRead(*dcsToolCall) bool
 	observationCurrent() bool
 }
+
+type turnResultScope uint8
+
+const (
+	unscopedResult turnResultScope = iota
+	scopedActionResult
+	scopedReadResult
+)
 
 type streamingProvider interface {
 	voiceProvider

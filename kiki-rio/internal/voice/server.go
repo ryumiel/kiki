@@ -2458,7 +2458,7 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	}
 	// Commit-driven providers receive the admitted turn's tools before input is released.
 	s.operation.writes <- providerAction{
-		providerActionID: id, dispatch: in.transitionDispatch, cutoff: in.cutoff, dcs: dcs,
+		providerActionID: id, dispatch: in.transitionDispatch, cutoff: in.cutoff, route: dcs.providerRoute(),
 		timerTools: dcs != nil && s.config.respondsOnCommit,
 	}
 }
@@ -2610,15 +2610,16 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				}
 				continue
 			}
-			if action.tool != nil && action.dcs != nil && action.dcs.actionAuthorityRevoked() {
+			dcs, _ := action.route.(*dcsTurn)
+			if action.tool != nil && dcs != nil && dcs.actionAuthorityRevoked() {
 				return
 			}
 			err := stream.writeAction(op.ctx, action)
 			var withdrawal dcsWriterContextChange
 			if errors.As(err, &withdrawal) {
 				var rejected *coreBinding
-				if action.dcs != nil && action.dcs.admitted != nil {
-					binding := action.dcs.admitted.Binding
+				if dcs != nil && dcs.admitted != nil {
+					binding := dcs.admitted.Binding
 					rejected = &binding
 				}
 				s.post(op.ctx, dcsWriterWithdrawal{operation: op, turn: id.turn, current: withdrawal.current, rejected: rejected, withdrawn: withdrawal.withdrawn})
@@ -2811,7 +2812,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		if in.programReply != nil {
 			return // Confirmation turns never request a model response.
 		}
-		action := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: in.token}, dispatch: g.createDispatch, dcs: g.dcs}
+		action := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: in.token}, dispatch: g.createDispatch, route: g.dcs.providerRoute()}
 		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && s.operationMode() == "general" && p.capabilityAccess() {
 			g.clock = p.deviceClock()
 			if g.clock.publication != nil {
@@ -2832,11 +2833,11 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && p.activityAccess() &&
 			p.capabilityEnrollment.active() && s.operationMode() == "general" {
 			action.rioTools = true
-			if action.dcs == nil {
+			if action.route == nil {
 				action.instructions = kikiapp.WithPersonalPreferences(kikiapp.PersonalInstructions, s.state.prompts)
 			}
 		}
-		if action.dcs == nil && in.memory.Revision != "" {
+		if action.route == nil && in.memory.Revision != "" {
 			if action.instructions == "" {
 				action.instructions = kikiapp.WithPersonalPreferences(kikiapp.PersonalInstructions, s.state.prompts)
 			}
@@ -3658,7 +3659,7 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
 	if reserved && s.pendingOutcomes+len(s.outcomes) >= maxDCSOutcomes {
 		s.operation.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
-			dispatch:         g.createDispatch, dcs: g.dcs, tool: call, toolResult: dcsOutcome("rejected", "outcomes_capacity"),
+			dispatch:         g.createDispatch, route: g.dcs.providerRoute(), tool: call, toolResult: dcsOutcome("rejected", "outcomes_capacity"),
 		}
 		return
 	}

@@ -65,8 +65,8 @@ func TestGenericInteractionDefinitionAcrossAdapters(t *testing.T) {
 			defer p.close()
 			p.grok = provider.grok
 			route := genericInteractionRoute{ctx: ctx, tool: tool}
-			action := providerAction{providerActionID: providerActionID{kind: provider.action, turn: 1}, dispatch: &providerDispatch{}}
-			if err := p.writeTurnAction(ctx, action, route); err != nil {
+			action := providerAction{providerActionID: providerActionID{kind: provider.action, turn: 1}, dispatch: &providerDispatch{}, route: route}
+			if err := p.writeAction(ctx, action); err != nil {
 				t.Fatal(err)
 			}
 			select {

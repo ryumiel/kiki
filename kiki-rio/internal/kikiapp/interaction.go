@@ -55,9 +55,30 @@ type TurnContext struct {
 // Definition is the provider-neutral instructions, descriptors and proposal
 // categories for the turn. Offering a descriptor does not authorize execution.
 type Definition struct {
-	Instructions                                 string
-	Tools                                        []map[string]any
-	End, Clock, Timer, Condition, Local, Program bool
+	Instructions        string
+	Tools               []map[string]any
+	End, Clock, Program bool
+	LocalProposals      map[string]ProposalCategory
+}
+
+type ProposalCategory uint8
+
+const (
+	ConversationProposal ProposalCategory = iota + 1
+	OperationalProposal
+)
+
+func (d *Definition) offerLocal(category ProposalCategory, groups ...[]map[string]any) {
+	if d.LocalProposals == nil {
+		d.LocalProposals = make(map[string]ProposalCategory)
+	}
+	d.Tools = slices.Concat(append([][]map[string]any{d.Tools}, groups...)...)
+	for _, tools := range groups {
+		for _, tool := range tools {
+			name, _ := tool["name"].(string)
+			d.LocalProposals[name] = category
+		}
+	}
 }
 
 func DefineInteraction(turn Turn) Definition {
@@ -82,16 +103,17 @@ func DefineInteraction(turn Turn) Definition {
 			d.Tools = slices.Concat(d.Tools, []map[string]any{turn.ClockTool})
 		}
 		if turn.TimerTools != nil {
-			d.Timer = true
-			d.Tools = slices.Concat(d.Tools, turn.TimerTools)
+			d.offerLocal(OperationalProposal, turn.TimerTools)
 			if turn.Context != nil && turn.Context.AllowConditions {
-				d.Condition = true
-				d.Tools = slices.Concat(d.Tools, turn.ConditionTools, turn.NoteTools)
+				d.offerLocal(OperationalProposal, turn.ConditionTools, turn.NoteTools)
 			}
 		}
 		if turn.LocalTools != nil {
-			d.Local = true
-			d.Tools = slices.Concat(d.Tools, turn.LocalTools)
+			d.offerLocal(ConversationProposal, turn.LocalTools)
+			if d.Instructions == "" {
+				d.Instructions = PersonalInstructions
+			}
+			d.Instructions += rioConversationRouting
 		}
 		if turn.ProgramTool != nil && (turn.Context == nil || turn.Context.AllowProgram) {
 			d.Program = true
@@ -99,12 +121,6 @@ func DefineInteraction(turn Turn) Definition {
 		}
 	}
 
-	if d.Local {
-		if d.Instructions == "" {
-			d.Instructions = PersonalInstructions
-		}
-		d.Instructions += rioConversationRouting
-	}
 	return d
 }
 

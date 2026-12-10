@@ -284,7 +284,7 @@ func TestOwnedDCSVoiceEOFRevokesPendingProviderResultBeforeActorDetach(t *testin
 	call := &dcsToolCall{Name: "execute_comm", CallID: "fixture-call"}
 	result := object{"outcome": "executed", "trace_id": "fixture-trace", "intent": "fixture-intent"}
 	op.writes <- providerAction{providerActionID: providerActionID{kind: providerCreate, turn: g.token},
-		dcs: turn, tool: call, toolResult: result, dispatch: &providerDispatch{}}
+		route: turn, tool: call, toolResult: result, dispatch: &providerDispatch{}}
 	writer := &dcsResultWriterFixture{}
 	writerDone := make(chan struct{})
 	go func() {
