@@ -8,21 +8,22 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // The owner builds the catalog before committing input. Provider readers and
 // writers only consult this immutable snapshot, including for Grok's automatic
 // response to a commit.
 type publicationTurn struct {
-	generalActivity bool
-	mission         bool
-	revision        uint64
-	core            *attachedCoreRelay
-	publication     uint64
-	byName          map[string]*publishedTool
-	tools           []object
-	instructions    string
+	generalActivity    bool
+	mission            bool
+	revision           uint64
+	core               *attachedCoreRelay
+	publication        uint64
+	byName             map[string]*publishedTool
+	tools              []object
+	instructions       string
+	definitionRevision string
+	registered         bool
 }
 
 type publishedTool struct {
@@ -84,17 +85,19 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 		}
 		for peer := range s.peers {
 			core := peer.coreRelay
-			if !peer.relayAccess() || core.binding != s.activities.selection.core || core.mission == nil {
+			if !peer.relayAccess() || core.binding != s.activities.selection.core {
 				continue
 			}
+			catalog.registered = slices.Contains(peer.activityFeatures, coreActivityFeature)
 			binding := core.flightBinding()
 			if admitted == nil || binding == nil || !admitted.Matches(*binding) {
-				continue
+				break
 			}
 			catalog.mission = true
 			catalog.core, catalog.publication = core, core.state.current.id
-			if core.definition.id != "" {
-				catalog.instructions += "\n" + core.definition.instructions
+			if catalog.registered {
+				catalog.definitionRevision = core.definition.revision
+				catalog.instructions = core.definition.instructions
 			}
 			display, _ := json.Marshal(core.context)
 			catalog.instructions += "\nSelected Core display context (data): " + string(display)
@@ -103,15 +106,12 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 					continue
 				}
 				name := add(d, nil)
-				if core.definition.id != "" {
+				if catalog.registered {
 					continue
 				}
 				// Older Integration peers supply role markers instead of activity instructions.
-				switch d["purpose"] {
-				case "mission_time":
-					catalog.instructions += "\nUse " + name + " for mission time and unspecified time in this mission."
-				case "flight_status":
-					catalog.instructions += "\nUse " + name + " for flight status and unspecified status in this mission."
+				if hint := core.payload.hint; hint != nil {
+					catalog.instructions += hint(d["purpose"], name)
 				}
 			}
 			break
@@ -133,7 +133,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 				}
 				name := add(d, peer.publication)
 				names = append(names, name)
-				if d["id"] == deviceClockCapability {
+				if !catalog.registered && d["id"] == deviceClockCapability {
 					catalog.instructions += "\nUse " + name + " only for the capturing device clock."
 				}
 			}
@@ -156,22 +156,6 @@ func (t *publicationTurn) bind(call *dcsToolCall) bool {
 	}
 	call.publicationTool = t.byName[call.Name]
 	return call.publicationTool != nil
-}
-
-func publishedClockOutput(output object) object {
-	switch output["status"] {
-	case "current":
-		display, ok := output["display"].(string)
-		if parsed, err := time.Parse("15:04:05", display); ok && len(output) == 2 && err == nil && parsed.Format("15:04:05") == display {
-			return output
-		}
-
-	case "stale", "unavailable":
-		if len(output) == 1 {
-			return output
-		}
-	}
-	return object{"status": "unavailable"}
 }
 
 func (s *voiceService) deviceReadDestination(g *generation, publication *capabilityPublication) bool {

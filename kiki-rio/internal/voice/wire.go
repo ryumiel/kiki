@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
 )
 
 const (
@@ -45,19 +47,9 @@ func readLine(r *bufio.Reader) ([]byte, error) {
 }
 
 func fields(m object, required, optional string) bool {
-	for _, k := range strings.Fields(required) {
-		if _, ok := m[k]; !ok {
-			return false
-		}
-	}
-	allowed := strings.Fields(required + " " + optional)
-	for key := range m {
-		if !slices.Contains(allowed, key) {
-			return false
-		}
-	}
-	return true
+	return voiceruntime.Fields(m, required, optional)
 }
+
 func integer(v any, min, max int) bool {
 	n, ok := v.(float64)
 	return ok && n == math.Trunc(n) && n >= float64(min) && n <= float64(max)
@@ -193,24 +185,20 @@ func uniqueVoiceFields(line []byte, only ...string) bool {
 }
 
 func (c command) num(k string) int { return int(c.data[k].(float64)) }
-func decode(line []byte) (command, error) {
-	return decodeShared(line, false)
-}
-
-func decodeShared(line []byte, shared bool) (command, error) {
+func (d relayPayloadPolicy) decodeShared(line []byte, shared bool) (command, error) {
 	var m object
 	if !utf8.Valid(line) {
 		return command{}, errWire
 	}
 	if json.Unmarshal(line, &m) != nil {
-		return decodeCapabilityPublication(line, shared)
+		return d.decodeCapabilityPublication(line, shared)
 	}
 	kind, _ := m["type"].(string)
 	if retiredPublicationReply(kind) != "" {
-		return decodeCapabilityPublication(line, shared)
+		return d.decodeCapabilityPublication(line, shared)
 	}
 	if isActivityCommand(kind) {
-		return decodeActivityCommand(line, m, kind, shared)
+		return d.decodeActivityCommand(line, m, kind, shared)
 	}
 	if ((shared && kind == "hello") || kind == confirmationGet || kind == confirmationSet || kind == voiceSelect || kind == "manual_core_auth_begin" || kind == "manual_core_auth_prove") && !uniqueVoiceFields(line) {
 		return command{}, errWire
@@ -237,7 +225,7 @@ func decodeShared(line []byte, shared bool) (command, error) {
 		required = "request_id value"
 		_, valid = m["value"].(bool)
 	case capabilityPublish, coreRelayPublish:
-		return decodeCapabilityPublication(line, shared)
+		return d.decodeCapabilityPublication(line, shared)
 	case "saved_catalog_refresh_reply":
 		required = "request_id result"
 		var envelope map[string]json.RawMessage
@@ -372,7 +360,7 @@ func retiredPublicationReply(kind string) string {
 	return ""
 }
 
-func decodeCapabilityPublication(line []byte, shared bool) (command, error) {
+func (d relayPayloadPolicy) decodeCapabilityPublication(line []byte, shared bool) (command, error) {
 	var envelope map[string]json.RawMessage
 	var kind string
 	if !shared || json.Unmarshal(line, &envelope) != nil ||
@@ -396,7 +384,7 @@ func decodeCapabilityPublication(line []byte, shared bool) (command, error) {
 	if kind == coreRelayPublish {
 		var body object
 		c.invalidCapabilityBody = !uniqueCapabilityFields(line) || json.Unmarshal(line, &body) != nil ||
-			!validCoreRelayPublication(body)
+			!d.validCoreRelayPublication(body)
 		if !c.invalidCapabilityBody {
 			body["request_id"] = requestID
 			c.data = body

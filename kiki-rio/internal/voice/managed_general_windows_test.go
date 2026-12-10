@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"net"
 	"os"
 	"path/filepath"
@@ -264,7 +263,7 @@ func TestProtectedManagedGeneralAdapters(t *testing.T) {
 				openAI = newSetupFixture(t, setupFixtureOptions{wrapListener: wrap, lifecycle: lifecycle})
 				f = openAI.realtimeFixture
 			} else {
-				f = newGrokFixtureWithListener(t, kikiapp.GeneralInstructions, nil, nil, wrap, lifecycle)
+				f = newGrokFixtureWithListener(t, nil, nil, wrap, lifecycle)
 			}
 			code, err := host.IssueCode()
 			if err != nil || client.Enroll(f.ctx, f.ln.Addr().String(), code, "Synthetic device", "Synthetic client") != nil {
@@ -302,8 +301,8 @@ func TestProtectedManagedGeneralAdapters(t *testing.T) {
 			first.send(object{"type": "start", "request_id": 3})
 			f.watch(f.peers)
 			if openAI != nil {
-				openAI.expectEffectiveUpdate(nil)
-				openAI.confirm(nil)
+				openAI.expectEffectiveUpdate()
+				openAI.confirm()
 			}
 			op := first.reply(3)["operation_id"]
 			if !operation(op) {

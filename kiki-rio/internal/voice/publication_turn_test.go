@@ -3,11 +3,12 @@ package voice
 import (
 	"context"
 	"encoding/json"
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"net"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
@@ -15,7 +16,7 @@ func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
 		attachment:           &attachment{shared: true, hello: true},
 		capabilityEnrollment: capabilityEnrollment{device: [16]byte{1}, revoked: make(chan struct{})},
 	}
-	relay := &attachedCoreRelay{
+	relay := &attachedCoreRelay{payload: integrationRelayPayload,
 		binding:      activityCoreBinding{logicalID: "core", enrollment: peer.capabilityEnrollment.revoked},
 		state:        newCoreRelayState("core", nil),
 		mission:      object{"core_instance_id": "core", "mission_id": "Elvis54", "generation": 1, "player_revision": 1},
@@ -49,19 +50,19 @@ func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
 func TestSharedFlightTransitionsPreserveOnlyCurrentMissionTimers(t *testing.T) {
 	mission := "Elvis54"
 	flight := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
-	op := voiceOperation{missionTimers: map[string]string{"first": "engine check"}}
+	op := voiceOperation{application: &integrationOperation{timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"first": "engine check"}}}}
 	op.observeSharedFlight(&flight)
 	rejoined := flight
 	rejoined.Revision++
 	op.observeSharedFlight(&rejoined)
 	op.observeSharedFlight(&rejoined)
-	if op.dcsMissionVersion != 1 || len(op.missionTimers) != 1 {
+	if op.dcsMissionVersion != 1 || len(op.fixtureApplication().timers.Reminders) != 1 {
 		t.Fatal("seat change or repeated snapshot retired the mission timer")
 	}
 	next := rejoined
 	next.Sequence++
 	op.observeSharedFlight(&next)
-	if op.dcsMissionVersion != 2 || len(op.missionTimers) != 0 {
+	if op.dcsMissionVersion != 2 || len(op.fixtureApplication().timers.Reminders) != 0 {
 		t.Fatal("same-slot restart did not establish a new flight")
 	}
 }
@@ -93,17 +94,10 @@ func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
 			wrap := func(l net.Listener) net.Listener { return &capabilityFixtureListener{Listener: l} }
 			var f *realtimeFixture
 			if adapter == "Grok" {
-				f = newGrokFixtureWithListener(t, kikiapp.GeneralInstructions, nil, nil, wrap, nil)
+				f = newGrokFixtureWithListener(t, nil, nil, wrap, nil)
 			} else if adapter == "OpenAI end" {
 				f = newRealtimeFixtureWithConfig(t, wrap, nil, func(cfg *serviceConfig) {
-					setup := cfg.setup
-					cfg.setup = func(ctx context.Context, prompts object) (streamingProvider, error) {
-						p, err := setup(ctx, prompts)
-						if err == nil {
-							p.(*realtimeProvider).generalEndTool = true
-						}
-						return p, err
-					}
+					cfg.generalEndTool = true
 				})
 			} else {
 				f = newRealtimeFixture(t, wrap)
@@ -198,7 +192,7 @@ func TestPublicationReplacementUpdatesProviderToolSets(t *testing.T) {
 			wrap := func(l net.Listener) net.Listener { return &capabilityFixtureListener{Listener: l} }
 			var f *realtimeFixture
 			if adapter == "Grok" {
-				f = newGrokFixtureWithListener(t, kikiapp.GeneralInstructions, nil, nil, wrap, nil)
+				f = newGrokFixtureWithListener(t, nil, nil, wrap, nil)
 			} else {
 				f = newRealtimeFixture(t, wrap)
 			}

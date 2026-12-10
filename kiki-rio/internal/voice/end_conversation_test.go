@@ -147,8 +147,8 @@ func testPersonalSetupVoiceEnd(t *testing.T, streamedAudio bool, terminal func(s
 	start := func(request int) any {
 		p.send(object{"type": "start", "request_id": request})
 		f.watch(f.peers)
-		f.expectEffectiveUpdate(nil)
-		f.confirm(nil)
+		f.expectEffectiveUpdate()
+		f.confirm()
 		op := p.reply(request)["operation_id"]
 		if op == nil {
 			t.Fatal("missing operation")
@@ -281,8 +281,8 @@ func TestVoiceEndRouteKeepsUnambiguousMediaFailure(t *testing.T) {
 	readyPeer(p, nil)
 	p.send(object{"type": "start", "request_id": 3})
 	f.watch(f.peers)
-	f.expectEffectiveUpdate(nil)
-	f.confirm(nil)
+	f.expectEffectiveUpdate()
+	f.confirm()
 	op := p.reply(3)["operation_id"]
 	p.status(op, false, false)
 	pcm := testPCM(12, 7)

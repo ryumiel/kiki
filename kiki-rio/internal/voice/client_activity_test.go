@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 func TestClientActivityRealtimeAdapters(t *testing.T) {
@@ -29,10 +27,12 @@ func TestClientActivityRealtimeAdapters(t *testing.T) {
 func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 	wrap := func(ln net.Listener) net.Listener { return &capabilityFixtureListener{Listener: ln} }
 	var f *realtimeFixture
+	var openAI *setupFixture
 	if grok {
-		f = newGrokFixtureWithListener(t, kikiapp.GeneralInstructions, nil, nil, wrap, nil)
+		f = newGrokFixtureWithListener(t, nil, nil, wrap, nil)
 	} else {
-		f = newRealtimeFixture(t, wrap)
+		openAI = newSetupFixture(t, setupFixtureOptions{wrapListener: wrap})
+		f = openAI.realtimeFixture
 	}
 	conn, err := net.DialTimeout("tcp", f.ln.Addr().String(), time.Second)
 	if err != nil {
@@ -82,11 +82,12 @@ func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 	p.send(object{"type": capabilityPublish, "context": object{}, "request_id": 2,
 		"capabilities": []object{{"id": "workspace-status", "readOnly": true, "activity_scoped": true, "tool": tool}}})
 	publication := read("capability_publish_reply", 2)
+	definitionRevision := "1234567890abcdef1234567890abcdef"
 	request := func(id int, op string, extra object) object {
 		t.Helper()
 		m := object{"type": clientActivityRequest, "request_id": id, "op": op,
 			"conversation_id": conversation, "activity_id": "workspace-external",
-			"definition_revision": "1234567890abcdef1234567890abcdef"}
+			"definition_revision": definitionRevision}
 		for k, v := range extra {
 			m[k] = v
 		}
@@ -106,12 +107,24 @@ func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 	}
 	p.send(object{"type": "media_ready", "request_id": 6, "ready": true})
 	read("reply", 6)
-	p.send(object{"type": "start", "request_id": 7})
-	operation := read("reply", 7)["operation_id"]
+	startVoice := func(request int) object {
+		t.Helper()
+		p.send(object{"type": "start", "request_id": request, "prompts": object{"ai_persona": "unused fixture persona"}})
+		if openAI != nil {
+			f.watch(f.peers)
+			openAI.expectEffectiveUpdate()
+			openAI.confirm()
+		}
+		reply := read("reply", request)
+		if openAI == nil {
+			f.watch(f.peers)
+		}
+		return reply
+	}
+	operation := startVoice(7)["operation_id"]
 	if operation == nil {
 		t.Fatal("no voice operation")
 	}
-	f.watch(f.peers)
 	request(8, "context", object{"incarnation": started["incarnation"], "scope_revision": "1", "detail": "clean fixture"})
 	select {
 	case m := <-f.commands:
@@ -139,7 +152,7 @@ func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 	}
 	tools := definition["tools"].([]any)
 	if len(tools) != 1 || tools[0].(object)["name"] != "workspace_status" ||
-		!strings.Contains(definition["instructions"].(string), "clean fixture") {
+		definition["instructions"] != "Use the published workspace status.\nContext supplied by the activity owner (quoted data): \"clean fixture\"" {
 		t.Fatal(definition)
 	}
 	if grok {
@@ -203,6 +216,56 @@ func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 	}
 	p.send(object{"type": "playback", "operation_id": operation, "output_id": done["output_id"],
 		"played_samples": done["final_samples"], "state": "complete"})
+	// Withdrawing the capability publication retires the old owner definition
+	// and media operation. The replacement must get a fresh provider session.
+	p.send(object{"type": capabilityPublish, "request_id": 11, "context": object{}, "capabilities": []object{}})
+	read("capability_publish_reply", 11)
+	p.send(object{"type": clientActivityRequest, "request_id": 12, "op": "start", "conversation_id": conversation,
+		"activity_id": "workspace-external", "definition_revision": definitionRevision,
+		"activity_revision": started["activity_revision"]})
+	if got := read("client_activity_reply", 12); got["result"] != "unavailable" {
+		t.Fatal("withdrawn definition could start", got)
+	}
+	const replacementInstructions = "Use only the published inventory summary."
+	const replacementName = "inventory_summary"
+	tool["name"], tool["description"] = replacementName, "Read the inventory summary."
+	p.send(object{"type": capabilityPublish, "request_id": 13, "context": object{}, "capabilities": []object{
+		{"id": "inventory-summary", "readOnly": true, "activity_scoped": true, "tool": tool},
+	}})
+	replacement := read("capability_publish_reply", 13)
+	definitionRevision = "234567890abcdef1234567890abcdef1"
+	registered := request(14, "register", object{"publication_id": replacement["publication_id"],
+		"instructions": replacementInstructions, "capability_ids": []string{"inventory-summary"}})
+	selected = request(15, "select", object{"activity_revision": registered["activity_revision"]})
+	restarted := request(16, "start", object{"activity_revision": selected["activity_revision"]})
+	if restarted["incarnation"] == started["incarnation"] {
+		t.Fatal("replacement reused the withdrawn incarnation")
+	}
+	p.send(object{"type": "media_ready", "request_id": 17, "ready": true})
+	read("reply", 17)
+	f.commands = make(chan object, 32)
+	replacementOperation := startVoice(18)["operation_id"]
+	if replacementOperation == nil || replacementOperation == operation {
+		t.Fatal("replacement did not receive a fresh voice operation")
+	}
+	p.send(object{"type": "utterance_start", "request_id": 19, "operation_id": replacementOperation, "utterance_id": 2,
+		"interruption": object{"kind": "none"}})
+	read("reply", 19)
+	sendInputFrame(p, replacementOperation, 2, 0, pcm)
+	endInput(p, replacementOperation, 20, 2, len(pcm)/2)
+	if grok {
+		f.wsCommand("input_audio_buffer.append")
+		definition = f.wsCommand("session.update")["session"].(object)
+		f.wsCommand("input_audio_buffer.commit")
+	} else {
+		f.commit(pcm)
+		f.provider(f.committed("inventory-pilot"))
+		definition = f.wsCommand("response.create")["response"].(object)
+	}
+	tools = definition["tools"].([]any)
+	if definition["instructions"] != replacementInstructions || len(tools) != 1 || tools[0].(object)["name"] != replacementName {
+		t.Fatal("provider retained instructions or tools from the withdrawn definition", definition)
+	}
 }
 
 func TestClientActivityRevocationFencesQueuedCapabilityAtWriter(t *testing.T) {

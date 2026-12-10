@@ -3,7 +3,6 @@ package voice
 import (
 	"context"
 	"encoding/json"
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"net"
 	"slices"
 	"strings"
@@ -14,8 +13,6 @@ import (
 func TestDCSGrokToolContinuation(t *testing.T) {
 	var requests atomic.Int32
 	core := newLifecycleFixture(t, &requests)
-	instructions := kikiapp.GeneralInstructions + "\n\nUser profile:\nSynthetic cockpit profile" +
-		"\n\nAI persona:\nSynthetic cockpit persona"
 	var wantTools, wantReads []string
 	var catalog ownedCoreCatalog
 	if err := core.route.readJSON(context.Background(), "/v1/tools", nil, 128<<10, &catalog); err != nil {
@@ -32,7 +29,7 @@ func TestDCSGrokToolContinuation(t *testing.T) {
 		wantTools = append(wantTools, tool["name"].(string))
 	}
 	core.route.supervised = true
-	f := newGrokFixtureWithListener(t, instructions, func(cfg *serviceConfig) {
+	f := newGrokFixtureWithListener(t, func(cfg *serviceConfig) {
 		cfg.mode, cfg.dcs = "dcs", core.route
 	}, nil, func(ln net.Listener) net.Listener {
 		return pilotOwnedListener{Listener: ln, ctx: t.Context(), client: core.route.client}

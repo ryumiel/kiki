@@ -33,29 +33,32 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 		return
 	}
 	arguments := []byte(call.Arguments)
-	if (isRioLocalTool(call.Name) || p.capabilityEnrollment.active()) && uniqueVoiceFields(arguments) &&
+	applicationTool := op.application != nil && op.application.ownsLocalTool(call.Name)
+	if (applicationTool || isRealTimerTool(call.Name) || p.capabilityEnrollment.active()) && uniqueVoiceFields(arguments) &&
 		json.Unmarshal(arguments, &args) == nil && args != nil {
-		switch call.Name {
-		case "start_real_timer", "cancel_real_timer":
+		switch {
+		case isRealTimerTool(call.Name):
 			result = s.handleRealTimer(op, call.Name, args)
-		case "set_condition_alert", "cancel_condition_alert":
-			result = s.handleConditionalAlert(op, call.Name, args)
-		case "remember_flight_observation", "read_remembered_flight", "save_flight_note", "list_flight_notes", "record_landing_note":
-			result = s.handleFlightNote(op, call.Name, args)
-		case "get_kiki_status":
+		case applicationTool:
+			if op.ctx.Err() == nil {
+				result = op.application.localTool(call.Name, args)
+			} else {
+				result = object{"result": "unavailable"}
+			}
+		case call.Name == "get_kiki_status":
 			if len(args) == 0 {
 				result = object{"result": "ok", "rio_connected": true, "voice_ready": p.ready,
 					"voice_active": op != nil, "activity": s.activitySnapshot()["selection"]}
 			}
-		case "list_rio_activities":
+		case call.Name == "list_rio_activities":
 			if len(args) == 0 {
 				result = object{"result": "ok", "activities": s.activitySnapshot()}
 			}
-		case "start_fallon_drill":
+		case call.Name == "start_fallon_drill":
 			if len(args) == 0 {
 				result["result"] = s.requestHostedBriefing(g)
 			}
-		case "start_rio_activity", "end_rio_activity":
+		case call.Name == "start_rio_activity" || call.Name == "end_rio_activity":
 			activity, _ := args["activity"].(string)
 			target, hasTarget := args["target_name"]
 			start := call.Name == "start_rio_activity"

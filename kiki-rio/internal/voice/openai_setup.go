@@ -13,8 +13,6 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory"
-
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 const (
@@ -57,6 +55,7 @@ func (source personalSource) checkCredential(ctx context.Context, authPath strin
 func ServeSupervisedRelayOpenAI(ctx context.Context, ln net.Listener, authPath string, diagnostics bool) error {
 	return serveOpenAI(ctx, ln, authPath, func(setup personalSetup) serviceConfig {
 		config := realtimeConfig(setup.connect, nil, false, false)
+		config.personalInstructions = legacyPersonalInstructions
 		config.credentialDiagnostics = diagnostics
 		return config
 	})
@@ -94,6 +93,7 @@ func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, compose 
 func (s personalSetup) serviceConfig(lifecycle *Lifecycle) serviceConfig {
 	config := realtimeConfig(s.connect, nil, false, true)
 	config.lifecycle = lifecycle
+	config.personalInstructions = legacyPersonalInstructions
 	if swiftTrainingVoiceBuilt || windowsTrainingVoiceBuilt {
 		// A stalled platform credential read in the advisory lane must
 		// not consume the primary lane's native read slot.
@@ -238,9 +238,9 @@ type personalSessionConfig struct {
 	} `json:"audio"`
 }
 
-func expectedPersonalSession(prompts object) personalSessionConfig {
+func expectedPersonalSession() personalSessionConfig {
 	cfg := personalSessionConfig{
-		Type: "realtime", Model: personalModel, Instructions: kikiapp.WithPersonalPreferences(kikiapp.PersonalInstructions, prompts),
+		Type: "realtime", Model: personalModel,
 		Tools: []json.RawMessage{},
 	}
 	format := personalAudioFormat{Type: "audio/pcm", Rate: personalRate}
@@ -329,7 +329,7 @@ func configurePersonalSession(ctx context.Context, conn *websocket.Conn, expecte
 
 type savedProgramASRContextKey struct{}
 
-func (s personalSetup) connect(ctx context.Context, prompts object) (*websocket.Conn, error) {
+func (s personalSetup) connect(ctx context.Context, _ object) (*websocket.Conn, error) {
 	access, err := s.source.load(ctx, s.authPath)
 	if err != nil {
 		if errors.Is(err, errOpenAIAuthRequired) {
@@ -349,7 +349,7 @@ func (s personalSetup) connect(ctx context.Context, prompts object) (*websocket.
 		return nil, errPersonalSetup
 	}
 	selected := resp.Header.Values("Sec-WebSocket-Protocol")
-	expected := expectedPersonalSession(prompts)
+	expected := expectedPersonalSession()
 	if ctx.Value(savedProgramASRContextKey{}) == true {
 		expected.Include = []string{"item.input_audio_transcription.logprobs"}
 	}

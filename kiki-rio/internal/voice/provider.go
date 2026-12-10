@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
 const providerIOTimeout = 5 * time.Second
@@ -105,6 +105,7 @@ type providerAction struct {
 	providerActionID
 	pcm               []byte
 	instructions      string
+	legacyInteraction func(*interaction.TurnContext) interaction.Definition
 	dispatch          *providerDispatch
 	cutoff            inputCutoff
 	response          string
@@ -122,7 +123,7 @@ type providerAction struct {
 	rioResult         *realtimeToolReply
 	programTool       object
 	programClarify    bool
-	programSpeech     string
+	announcement      bool
 	programReceipt    string
 }
 
@@ -213,7 +214,7 @@ func (d *providerDispatch) started() bool {
 // original verification, continuation and settlement boundaries.
 type realtimeTurnRoute interface {
 	turnContext() context.Context
-	interactionContext(first, followup, readFollowup bool) *kikiapp.TurnContext
+	interactionContext(first, followup, readFollowup bool) *interaction.TurnContext
 	contextUpdate(previous uint64) (uint64, string)
 	sessionInstructions() (string, bool)
 	prepareWrite() error

@@ -315,40 +315,6 @@ func validCapabilityArguments(definition, args object) bool {
 
 // Core descriptors use the known DCS schemas. Device publications continue to
 // use the primitive capabilityDescriptor contract above.
-func coreDCSDescriptor(value object) (object, bool) {
-	if !fields(value, "id readOnly tool", "") || !isCapabilityID(value["id"]) {
-		return nil, false
-	}
-	tool, ok := value["tool"].(object)
-	if !ok || !fields(tool, "type name description parameters", "") || tool["type"] != "function" || tool["name"] != value["id"] {
-		return nil, false
-	}
-	description, ok := tool["description"].(string)
-	if !ok || description == "" || utf8.RuneCountInString(description) > 512 {
-		return nil, false
-	}
-	known := ownedDCSReadTools
-	expectedReadOnly := true
-	if value["readOnly"] == false {
-		known = dcsActions
-		expectedReadOnly = false
-	}
-	if value["readOnly"] != expectedReadOnly {
-		return nil, false
-	}
-	for _, expected := range known {
-		if expected["name"] != tool["name"] || tool["name"] == "query_flight_state" {
-			continue
-		}
-		want, err := json.Marshal(expected["parameters"])
-		got, marshalErr := json.Marshal(tool["parameters"])
-		if err == nil && marshalErr == nil && bytes.Equal(want, got) {
-			return value, true
-		}
-	}
-	return nil, false
-}
-
 // Core revalidates argument types and nested selectors against its own
 // contract. Admission here checks the outer argument names and requirements.
 func validCoreArguments(definition, args object) bool {
@@ -400,10 +366,10 @@ func validPublicationContext(v any) bool {
 }
 
 func capabilityDescriptors(raw []any) ([]object, bool) {
-	return publicationDescriptors(raw, false)
+	return (relayPayloadPolicy{}).descriptors(raw, false)
 }
 
-func publicationDescriptors(raw []any, core bool) ([]object, bool) {
+func (d relayPayloadPolicy) descriptors(raw []any, core bool) ([]object, bool) {
 	if len(raw) > maxCapabilities {
 		return nil, false
 	}
@@ -421,10 +387,14 @@ func publicationDescriptors(raw []any, core bool) ([]object, bool) {
 				return nil, false
 			}
 			if purpose, exists := definition["purpose"]; exists {
-				if (purpose != "mission_time" && purpose != "flight_status") || definition["readOnly"] != true {
+				if d.purpose == nil {
 					return nil, false
 				}
-				marker := "purpose:" + purpose.(string)
+				purpose, valid := d.purpose(purpose)
+				if !valid || definition["readOnly"] != true {
+					return nil, false
+				}
+				marker := "purpose:" + purpose
 				if seen[marker] {
 					return nil, false
 				}
@@ -435,7 +405,7 @@ func publicationDescriptors(raw []any, core bool) ([]object, bool) {
 		}
 		descriptor, ok := capabilityDescriptor(definition)
 		if !ok && core {
-			descriptor, ok = coreDCSDescriptor(definition)
+			descriptor, ok = d.structured(definition)
 		}
 		if !ok {
 			return nil, false

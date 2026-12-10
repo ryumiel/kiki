@@ -12,8 +12,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
-
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 const (
@@ -79,7 +77,7 @@ type grokSetup struct {
 	options grokOptions
 }
 
-func (s grokSetup) connect(ctx context.Context, prompts object) (*websocket.Conn, error) {
+func (s grokSetup) connect(ctx context.Context, _ object) (*websocket.Conn, error) {
 	if setupExpiredAt(ctx, time.Now()) {
 		return nil, errGrokSetup
 	}
@@ -94,7 +92,7 @@ func (s grokSetup) connect(ctx context.Context, prompts object) (*websocket.Conn
 	if err != nil {
 		return nil, errGrokSetup
 	}
-	if !configureGrokSession(ctx, conn, kikiapp.StandaloneInstructions(prompts), s.options) {
+	if !configureGrokSession(ctx, conn, "", s.options) {
 		conn.CloseNow()
 		return nil, errGrokSetup
 	}

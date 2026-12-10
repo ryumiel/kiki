@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 func TestNewManualVoiceAttachmentDoesNotInheritCoreAuthority(t *testing.T) {
@@ -240,7 +242,7 @@ func TestManualCoreAuthorityDoesNotReplayUnknownOrStaleMutation(t *testing.T) {
 				}
 				switch r.URL.Path {
 				case "/v1/tools":
-					_ = json.NewEncoder(w).Encode(object{"binding": binding, "tools": []object{{"id": "execute_comm", "readOnly": false, "tool": dcsActions[0]}}})
+					_ = json.NewEncoder(w).Encode(object{"binding": binding, "tools": []object{{"id": "execute_comm", "readOnly": false, "tool": coremodule.ActionToolDescriptors[0]}}})
 				case "/v1/tools/call":
 					posts.Add(1)
 					var request object
