@@ -316,7 +316,8 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		instructions := response["instructions"].(string)
 		if !strings.Contains(instructions, definition["instructions"].(string)) ||
 			!strings.Contains(instructions, "Fixture Integration") ||
-			strings.Contains(instructions, "Use read_simulator_clock for mission time") {
+			strings.Contains(instructions, "Use read_simulator_clock for mission time") ||
+			strings.Contains(instructions, "DCS profile") {
 			t.Fatal(instructions)
 		}
 	}
@@ -349,7 +350,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	if len(tools) != wantTools || !slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == "execute_checklist" }) ||
 		!slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == deviceClockCapability }) ||
 		slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == "start_fallon_drill" }) ||
-		!strings.Contains(response["instructions"].(string), "DCS profile") {
+		(!registered && !strings.Contains(response["instructions"].(string), "DCS profile")) {
 		t.Fatal(response)
 	}
 	if tool == "get_mission_time" {

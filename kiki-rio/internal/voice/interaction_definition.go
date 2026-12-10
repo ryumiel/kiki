@@ -1,25 +1,37 @@
 package voice
 
-import "github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+import (
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+)
 
-func defineInteraction(a providerAction, create *realtimeCreate, endConversation bool) kikiapp.Definition {
+func legacyPersonalInstructions(prompts object) string {
+	return kikiapp.WithPersonalPreferences(kikiapp.PersonalInstructions, prompts)
+}
+
+// providerInteraction captures application offers for the adapter to combine
+// with the admitted route definition at write time.
+func (s *voiceService) providerInteraction(op *voiceOperation, action providerAction) providerAction {
+	if action.announcement || action.programClarify {
+		return action
+	}
+	if action.route == nil && action.instructions == "" && s.config.personalInstructions != nil {
+		action.instructions = s.config.personalInstructions(op.state.prompts)
+	}
 	turn := kikiapp.Turn{
-		Instructions: a.instructions, ClockResult: create.clockResult, LocalResult: create.rioResult,
-		ClockTool: a.clockTool, ProgramTool: a.programTool,
+		Instructions: action.instructions, ClockResult: action.clockResult != nil, LocalResult: action.rioResult != nil,
+		ClockTool: action.clockTool, ProgramTool: action.programTool, LocalTools: action.rioTools,
 	}
-	if route := create.route; route != nil {
-		turn.Context = route.interactionContext(create.dcsFirst, create.followup, create.readFollowup)
-	}
-	if endConversation {
+	if s.config.generalEndTool {
 		turn.EndTool = endConversationTool
 	}
-	if a.timerTools {
+	if action.timerTools {
 		turn.TimerTools, turn.ConditionTools, turn.NoteTools = realTimerTools, conditionalAlertTools, flightNoteTools
 	}
-	turn.LocalTools = a.rioTools
-	definition := kikiapp.DefineInteraction(turn)
-	create.endTool, create.clockTool = definition.End, definition.Clock
-	create.localProposals = definition.LocalProposals
-	create.programTool = create.programTool || definition.Program
-	return definition
+	action.legacyInteraction = func(admitted *interaction.TurnContext) interaction.Definition {
+		input := turn
+		input.Context = admitted
+		return kikiapp.DefineInteraction(input)
+	}
+	return action
 }

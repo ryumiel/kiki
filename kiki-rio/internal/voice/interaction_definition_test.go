@@ -12,7 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
 type genericInteractionRoute struct {
@@ -24,8 +24,10 @@ type genericInteractionRoute struct {
 func (r genericInteractionRoute) turnContext() context.Context                 { return r.ctx }
 func (genericInteractionRoute) prepareWrite() error                            { return nil }
 func (genericInteractionRoute) contextUpdate(revision uint64) (uint64, string) { return revision, "" }
-func (r genericInteractionRoute) interactionContext(first, _, _ bool) *kikiapp.TurnContext {
-	return &kikiapp.TurnContext{First: first, Instructions: "Read the published workspace status.", Tools: []object{r.tool}}
+func (r genericInteractionRoute) interactionContext(_, _, _ bool) *interaction.TurnContext {
+	return &interaction.TurnContext{Registered: true, Definition: interaction.Definition{
+		Revision: "test-revision", Instructions: "Read the published workspace status.", Tools: []object{r.tool},
+	}}
 }
 
 func (r genericInteractionRoute) bindCall(call *dcsToolCall) bool {

@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,20 +20,15 @@ import (
 
 func newGrokFixture(t *testing.T, configure func(*serviceConfig), changeSession func(object), prelude ...string) *realtimeFixture {
 	t.Helper()
-	return newGrokFixtureWithInstructions(t, kikiapp.GeneralInstructions, configure, changeSession, prelude...)
+	return newGrokFixtureWithListener(t, configure, changeSession, nil, nil, prelude...)
 }
 
-func newGrokFixtureWithInstructions(t *testing.T, instructions string, configure func(*serviceConfig), changeSession func(object), prelude ...string) *realtimeFixture {
+func newGrokFixtureWithListener(t *testing.T, configure func(*serviceConfig), changeSession func(object), wrapListener func(net.Listener) net.Listener, lifecycle *Lifecycle, prelude ...string) *realtimeFixture {
 	t.Helper()
-	return newGrokFixtureWithListener(t, instructions, configure, changeSession, nil, nil, prelude...)
+	return newGrokFixtureWithOptions(t, defaultGrokOptions(), configure, changeSession, wrapListener, lifecycle, prelude...)
 }
 
-func newGrokFixtureWithListener(t *testing.T, instructions string, configure func(*serviceConfig), changeSession func(object), wrapListener func(net.Listener) net.Listener, lifecycle *Lifecycle, prelude ...string) *realtimeFixture {
-	t.Helper()
-	return newGrokFixtureWithOptions(t, defaultGrokOptions(), instructions, configure, changeSession, wrapListener, lifecycle, prelude...)
-}
-
-func newGrokFixtureWithOptions(t *testing.T, options grokOptions, instructions string, configure func(*serviceConfig), changeSession func(object), wrapListener func(net.Listener) net.Listener, lifecycle *Lifecycle, prelude ...string) *realtimeFixture {
+func newGrokFixtureWithOptions(t *testing.T, options grokOptions, configure func(*serviceConfig), changeSession func(object), wrapListener func(net.Listener) net.Listener, lifecycle *Lifecycle, prelude ...string) *realtimeFixture {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	t.Cleanup(cancel)
@@ -76,7 +70,7 @@ func newGrokFixtureWithOptions(t *testing.T, options grokOptions, instructions s
 			return
 		}
 		update.Session["model"] = options.model
-		if !matchesGrokSession(update.Session, instructions, options) {
+		if !matchesGrokSession(update.Session, "", options) {
 			t.Error("Grok session update must request manual PCM24 without tools")
 			return
 		}
@@ -215,7 +209,7 @@ func TestSavedDCSGrokOptionsReachExplicitStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := newGrokFixtureWithOptions(t, options, kikiapp.GeneralInstructions, nil, nil, nil, nil)
+	f := newGrokFixtureWithOptions(t, options, nil, nil, nil, nil)
 	p := realPeer(t, f.ln)
 	readyPeer(p, nil)
 	select {

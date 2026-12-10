@@ -2,6 +2,7 @@ package voice
 
 import (
 	"encoding/json"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"strings"
 )
 
@@ -137,6 +138,6 @@ func (s *voiceService) advanceTimerSpeech() {
 	}
 	op.writes <- providerAction{
 		providerActionID: providerActionID{kind: providerCreate, turn: g.token},
-		dispatch:         g.createDispatch, programSpeech: text,
+		dispatch:         g.createDispatch, announcement: true, instructions: kikiapp.AnnouncementInstructions(text),
 	}
 }
