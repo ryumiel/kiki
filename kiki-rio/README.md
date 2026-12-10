@@ -528,7 +528,7 @@ inert provider and synthesis peers. Listening devices and the live OpenAI
 service are outside these checks.
 
 ```sh
-go test ./internal/voice -run '^TestTrainingOwnerTiming$'
+(cd kiki-rio && go test ./internal/voice -run '^TestTrainingOwnerTiming$')
 ```
 
 ## Qualify Windows Training synthesis

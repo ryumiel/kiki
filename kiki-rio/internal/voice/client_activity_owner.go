@@ -385,7 +385,7 @@ func (s *voiceService) finishClientActivityJob(job clientActivityJob) {
 			}
 		} else if s.generation == job.audioGen {
 			if s.activityPlaybackTimedOut() {
-				s.loseReason("training_voice_unavailable")
+				s.loseReason(s.operation.activityPlaybackFailureReason())
 			} else if job.err == nil && validClientActivityOutput(job) {
 				g := job.audioGen
 				part := clientActivityPart

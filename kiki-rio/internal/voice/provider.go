@@ -49,7 +49,6 @@ const (
 	factCleared
 	factInputError
 	factPilotFinal
-	factPilotPartial
 	factAssistantItem
 	factHistoryEdited
 	factHistoryRejected

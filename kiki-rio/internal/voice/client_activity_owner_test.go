@@ -744,37 +744,45 @@ func TestClientActivityOwnerFailedSpeechRetiresDrill(t *testing.T) {
 	}
 }
 
-func TestClientActivityOwnerPlaybackDeadlineRetiresIncompleteDrill(t *testing.T) {
-	cfg := activityOwnerFixtureConfig()
-	clock := newInterruptionClock()
-	cfg.activityPlaybackNow = clock.now
-	cfg.activityPlaybackTimer = func(duration time.Duration) (<-chan time.Time, func()) {
-		if duration != 60*time.Second {
-			t.Error("incorrect Training delivery deadline", duration)
-		}
-		return clock.tick, func() {}
-	}
-	p := attachOwnerFixture(t, startActivityOwnerFixture(t, cfg), false)
-	initial := p.admission()
-	p.startVoice()
-	media := p.until("client_activity_fact", object{"event": "media"})
-	id := p.request("speak", ownerMediaTask(media, "0", "synthetic briefing"))
-	done := p.until("output_done", nil)
-	p.answer(id, "executed")
-	p.send(object{"type": "playback", "operation_id": media["operation_id"],
-		"output_id": done["output_id"], "state": "playing", "played_samples": 1})
-	p.send(object{"type": "heartbeat"})
-	p.until("heartbeat", nil)
-	clock.nanos.Add(int64(60 * time.Second))
-	clock.tick <- clock.now()
-	p.until("output_abort", object{"reason": "training_voice_unavailable"})
-	p.untilWithout("activity_state", object{"selection": nil, "unavailable_client_activity": "flight_training"}, "client_activity_fact")
-	p.send(object{"type": "playback", "operation_id": media["operation_id"], "output_id": done["output_id"],
-		"state": "complete", "played_samples": done["final_samples"]})
-	p.send(object{"type": "heartbeat"})
-	p.untilWithout("heartbeat", nil, "client_activity_fact", "output_audio", "output_done")
-	if p.admission()["incarnation"] == initial["incarnation"] {
-		t.Fatal("fresh Start reused the expired drill")
+func TestClientActivityOwnerPlaybackDeadlineRetiresIncompleteOutput(t *testing.T) {
+	for _, tc := range []struct{ activity, reason string }{
+		{LegacyTrainingActivity, "training_voice_unavailable"},
+		{"workspace-playback", "provider_lost"},
+	} {
+		t.Run(tc.activity, func(t *testing.T) {
+			cfg := activityOwnerFixtureConfig()
+			clock := newInterruptionClock()
+			cfg.activityPlaybackNow = clock.now
+			cfg.activityPlaybackTimer = func(duration time.Duration) (<-chan time.Time, func()) {
+				if duration != 60*time.Second {
+					t.Error("incorrect activity delivery deadline", duration)
+				}
+				return clock.tick, func() {}
+			}
+			p := attachOwnerFixture(t, startActivityOwnerFixture(t, cfg), false)
+			p.activityID = tc.activity
+			initial := p.admission()
+			p.startVoice()
+			media := p.until("client_activity_fact", object{"event": "media"})
+			id := p.request("speak", ownerMediaTask(media, "0", "synthetic briefing"))
+			done := p.until("output_done", nil)
+			p.answer(id, "executed")
+			p.send(object{"type": "playback", "operation_id": media["operation_id"],
+				"output_id": done["output_id"], "state": "playing", "played_samples": 1})
+			p.send(object{"type": "heartbeat"})
+			p.until("heartbeat", nil)
+			clock.nanos.Add(int64(60 * time.Second))
+			clock.tick <- clock.now()
+			p.until("output_abort", object{"reason": tc.reason})
+			p.untilWithout("activity_state", object{"selection": nil, "unavailable_client_activity": tc.activity}, "client_activity_fact")
+			p.send(object{"type": "playback", "operation_id": media["operation_id"], "output_id": done["output_id"],
+				"state": "complete", "played_samples": done["final_samples"]})
+			p.send(object{"type": "heartbeat"})
+			p.untilWithout("heartbeat", nil, "client_activity_fact", "output_audio", "output_done")
+			if p.admission()["incarnation"] == initial["incarnation"] {
+				t.Fatal("fresh Start reused the expired activity")
+			}
+		})
 	}
 }
 

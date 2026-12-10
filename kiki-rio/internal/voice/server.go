@@ -562,7 +562,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		case <-correctionExpired:
 			s.expireCorrection(s.operation.interrupt.current)
 		case <-playbackExpired:
-			s.loseReason("training_voice_unavailable")
+			s.loseReason(s.operation.activityPlaybackFailureReason())
 		case <-setupExpired:
 			s.setupFailed(s.operation, nil)
 		case <-expired:
@@ -576,7 +576,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				s.finishGeneration()
 				s.programFailure(g.origin, g.programProposal.command, "request_not_explicit")
 			} else if s.generation != nil && s.generation.activityOutput != nil {
-				s.loseReason("training_voice_unavailable")
+				s.loseReason(s.operation.activityPlaybackFailureReason())
 			} else {
 				s.lose()
 			}
@@ -664,7 +664,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 					s.config.afterWriterFinal(e.state)
 				}
 				if s.activityPlaybackTimedOut() {
-					s.loseReason("training_voice_unavailable")
+					s.loseReason(s.operation.activityPlaybackFailureReason())
 					break
 				}
 				if p := s.current; p == e.peer && p.delivery == e.state && p.output != 0 && e.state.drainPending {
@@ -847,7 +847,7 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		return
 	}
 	if (cmd.kind == "playback" || cmd.kind == "utterance_start") && s.activityPlaybackTimedOut() {
-		const reason = "training_voice_unavailable"
+		reason := s.operation.activityPlaybackFailureReason()
 		s.loseReason(reason)
 		if cmd.kind == "utterance_start" && p.reply(cmd, "not_ready", reason) != nil {
 			s.detach(p)

@@ -765,20 +765,20 @@ func realtimePilotTranscript(raw []byte, grok bool) providerFact {
 	return providerFact{kind: factPilotFinal, item: m.Item, text: text}
 }
 
-func realtimePilotPartial(raw []byte) providerFact {
+func realtimePilotDelta(raw []byte) (item, text string, ok bool) {
 	var m struct {
 		Item  string             `json:"item_id"`
 		Index *int               `json:"content_index"`
 		Delta realtimeTranscript `json:"delta"`
 	}
 	if !utf8.Valid(raw) || json.Unmarshal(raw, &m) != nil || !validRealtimeID(m.Item) || m.Index == nil || *m.Index != 0 || m.Delta == nil {
-		return providerFact{}
+		return "", "", false
 	}
 	text, valid := m.Delta.decodedText()
 	if !valid || text == "" {
-		return providerFact{}
+		return "", "", false
 	}
-	return providerFact{kind: factPilotPartial, item: m.Item, text: text}
+	return m.Item, text, true
 }
 
 type realtimeHeader struct {
@@ -1045,14 +1045,10 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				}
 			}
 		case "conversation.item.input_audio_transcription.delta":
-			fact = realtimePilotPartial(raw)
-			if !p.grok && fact.kind == factPilotPartial {
-				asr.add(fact.item, fact.text, raw)
-			}
-			if _, retired := inputHistory.items[fact.item]; retired {
-				fact = providerFact{}
-			} else if dispatched != nil {
-				fact.action = dispatched.providerActionID
+			if !p.grok {
+				if item, delta, ok := realtimePilotDelta(raw); ok {
+					asr.add(item, delta, raw)
+				}
 			}
 		case "response.created":
 			id := h.Response.ID
