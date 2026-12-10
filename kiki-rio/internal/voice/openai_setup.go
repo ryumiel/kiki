@@ -23,20 +23,6 @@ const (
 	personalRate          = 24000
 )
 
-const generalRole = `You are Kiki, a general conversation companion.
-Keep responses brief and use English for push-to-talk conversation.`
-
-const generalInstructions = generalRole + `
-You have no action tools or access to live cockpit state.
-Do not claim to perform external actions or access live systems.`
-
-const personalInstructions = generalRole + `
-You cannot act on external systems or access live cockpit state.
-Do not claim to perform external actions or access live systems.
-When explicitly asked for real-world time, use a timestamp from this request's device clock result and identify it as the capturing device's local time.
-If there is no device clock result yet and the device clock function is offered, call it.
-If the function is not offered or the result has no timestamp, say the capturing device's clock is unavailable and do not substitute another clock.`
-
 var errPersonalSetup = errors.New("openai personal setup failed")
 
 // ServeOpenAI reads the selected source only for a new operation that the
@@ -227,20 +213,6 @@ type personalSessionConfig struct {
 		Input  personalInputConfig  `json:"input"`
 		Output personalOutputConfig `json:"output"`
 	} `json:"audio"`
-}
-
-func standaloneInstructions(prompts object) string {
-	return withPersonalPreferences(generalInstructions, prompts)
-}
-
-func withPersonalPreferences(instructions string, prompts object) string {
-	if profile, _ := prompts["user_profile"].(string); profile != "" {
-		instructions += "\n\nUser profile:\n" + profile
-	}
-	if persona, _ := prompts["ai_persona"].(string); persona != "" {
-		instructions += "\n\nAI persona:\n" + persona
-	}
-	return instructions
 }
 
 func expectedPersonalSession(prompts object) personalSessionConfig {

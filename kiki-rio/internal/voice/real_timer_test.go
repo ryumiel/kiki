@@ -102,12 +102,14 @@ func TestRealTimerVoiceToolIsOfferedAndInvoked(t *testing.T) {
 			}
 			turn := response["metadata"].(object)["turn"].(string)
 			f.provider(responseCreated("timer-response", turn))
-			f.provider(object{"type": "response.done", "response": object{
+			terminal := object{"type": "response.done", "response": object{
 				"id": "timer-response", "status": "completed", "output": []object{{
 					"type": "function_call", "status": "completed", "id": "timer-item", "call_id": "timer-call",
 					"name": "start_real_timer", "arguments": `{"duration_seconds":1,"reminder":"fuel"}`,
 				}},
-			}})
+			}}
+			f.provider(terminal)
+			f.provider(terminal)
 			item := f.wsCommand("conversation.item.create")["item"].(object)
 			if item["call_id"] != "timer-call" {
 				t.Fatal(item)
@@ -150,8 +152,12 @@ func TestGrokRealTimerVoiceTool(t *testing.T) {
 	f.provider(f.committed("grok-pilot"))
 	p.reply(5)
 	f.provider(object{"type": "response.created", "response": object{"id": "grok-timer"}})
-	f.provider(object{"type": "response.function_call_arguments.done", "call_id": "grok-timer-call", "name": "start_real_timer", "arguments": `{"duration_seconds":1,"reminder":"fuel"}`})
-	f.provider(object{"type": "response.done", "response_id": "grok-timer", "response": object{"status": "completed", "output": []object{{"type": "function_call", "id": "grok-timer-item", "call_id": "grok-timer-call"}}}})
+	arguments := object{"type": "response.function_call_arguments.done", "call_id": "grok-timer-call", "name": "start_real_timer", "arguments": `{"duration_seconds":1,"reminder":"fuel"}`}
+	terminal := object{"type": "response.done", "response_id": "grok-timer", "response": object{"status": "completed", "output": []object{{"type": "function_call", "id": "grok-timer-item", "call_id": "grok-timer-call"}}}}
+	f.provider(arguments)
+	f.provider(terminal)
+	f.provider(arguments)
+	f.provider(terminal)
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	if item["call_id"] != "grok-timer-call" {
 		t.Fatal(item)
