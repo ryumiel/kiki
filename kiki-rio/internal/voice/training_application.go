@@ -3,12 +3,12 @@ package voice
 import (
 	"context"
 	"fmt"
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
 )
 
@@ -421,4 +421,58 @@ func validTrainingDirection(d trainingDirection) bool {
 		return false
 	}
 	return true
+}
+
+// fitTrainingContext preserves the current role input and removes older
+// evidence in the application's priority order when the encoder runs out of room.
+func fitTrainingContext(context object, encode func(object) ([]byte, bool)) ([]byte, bool) {
+	if b, ok := encode(context); ok {
+		return b, true
+	}
+	if scene, ok := context["scene"].(object); ok {
+		delete(scene, "recentConversation")
+		scene["historyOmitted"] = "context_capacity"
+	}
+	if b, ok := encode(context); ok {
+		return b, true
+	}
+	if _, ok := context["reference"]; ok {
+		delete(context, "reference")
+		context["referenceOmitted"] = "context_capacity"
+	}
+	if b, ok := encode(context); ok {
+		return b, true
+	}
+	if scene, ok := context["scene"].(object); ok {
+		if latest, ok := scene["latestAttempt"].(object); ok {
+			delete(latest, "reference")
+			delete(latest, "advisory")
+			latest["referenceOmitted"] = "context_capacity"
+		}
+	}
+	if b, ok := encode(context); ok {
+		return b, true
+	}
+	if scene, ok := context["scene"].(object); ok {
+		if latest, ok := scene["latestAttempt"].(object); ok {
+			scene["latestAttempt"] = object{"status": "unavailable", "stage": latest["stage"], "evidenceOmitted": "context_capacity"}
+		}
+	}
+	if b, ok := encode(context); ok {
+		return b, true
+	}
+	return nil, false
+}
+
+func trainingTranscriptionHints() (prompt string, keywords, languages []string) {
+	return "A training-only naval aviation radio conversation at Fallon.",
+		[]string{"Navy Fallon Tower", "Gunfighter"}, []string{"en"}
+}
+
+func trainingDirectorToolDefinition() object {
+	return object{"type": "function", "name": "radio_scene", "description": "Choose the current released learner turn's scenario action and natural role dialogue.", "parameters": object{"type": "object", "properties": object{"action": object{"type": "string", "enum": []string{"brief", "clearance", "clarify", "complete", "instructor"}}, "speaker": object{"type": "string", "enum": []string{"tower", "instructor"}}, "slow": object{"type": "boolean"}, "context": object{"type": "string", "maxLength": 400}, "dialogue": object{"type": "string", "maxLength": 1600}}, "required": []string{"action", "speaker", "slow", "context", "dialogue"}}}
+}
+
+func trainingAssessorToolDefinition() object {
+	return object{"type": "function", "name": "private_assessment", "description": "Privately assess current shared transcript by meaning, without changing the scenario.", "parameters": object{"type": "object", "properties": object{"summary": object{"type": "string", "maxLength": 600}, "result": object{"type": "string", "enum": []string{"correct", "needs_practice", "unclear", "conversation"}}}, "required": []string{"summary", "result"}}}
 }

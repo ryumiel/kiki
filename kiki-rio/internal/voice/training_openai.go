@@ -21,9 +21,10 @@ func trainingSessionConfigs(delay string) (object, object, object, error) {
 		return nil, nil, nil, errPersonalSetup
 	}
 	format := object{"type": "audio/pcm", "rate": personalRate}
-	trans := object{"type": "transcription", "audio": object{"input": object{"format": format, "transcription": object{"model": "gpt-live-transcribe", "prompt": "A training-only naval aviation radio conversation at Fallon.", "keywords": []string{"Navy Fallon Tower", "Gunfighter"}, "languages": []string{"en"}, "delay": delay}, "turn_detection": nil}}}
+	prompt, keywords, languages := trainingTranscriptionHints()
+	trans := object{"type": "transcription", "audio": object{"input": object{"format": format, "transcription": object{"model": "gpt-live-transcribe", "prompt": prompt, "keywords": keywords, "languages": languages, "delay": delay}, "turn_detection": nil}}}
 	directorText, instructorText := trainingRoleInstructions()
-	tool := object{"type": "function", "name": "radio_scene", "description": "Choose the current released learner turn's scenario action and natural role dialogue.", "parameters": object{"type": "object", "properties": object{"action": object{"type": "string", "enum": []string{"brief", "clearance", "clarify", "complete", "instructor"}}, "speaker": object{"type": "string", "enum": []string{"tower", "instructor"}}, "slow": object{"type": "boolean"}, "context": object{"type": "string", "maxLength": 400}, "dialogue": object{"type": "string", "maxLength": 1600}}, "required": []string{"action", "speaker", "slow", "context", "dialogue"}}}
+	tool := trainingDirectorToolDefinition()
 	makeRole := func(instructions string, tools []object) object {
 		return object{"type": "realtime", "model": personalModel, "instructions": instructions, "tools": tools, "reasoning": object{"effort": "minimal"}, "audio": object{"input": object{"format": format, "transcription": nil, "turn_detection": nil}, "output": object{"format": format, "voice": personalVoice}}}
 	}
@@ -153,7 +154,7 @@ func (s personalSetup) openTrainingText(ctx context.Context, access string, conf
 func trainingAssessorConfig() object {
 	format := object{"type": "audio/pcm", "rate": personalRate}
 	instructions := kikiapp.TrainingAssessmentInstructions(trainingPromptFacts(), trainingLessonPolicy)
-	tool := object{"type": "function", "name": "private_assessment", "description": "Privately assess current shared transcript by meaning, without changing the scenario.", "parameters": object{"type": "object", "properties": object{"summary": object{"type": "string", "maxLength": 600}, "result": object{"type": "string", "enum": []string{"correct", "needs_practice", "unclear", "conversation"}}}, "required": []string{"summary", "result"}}}
+	tool := trainingAssessorToolDefinition()
 	return object{"type": "realtime", "model": personalModel, "instructions": instructions, "tools": []object{tool}, "reasoning": object{"effort": "minimal"}, "output_modalities": []string{"text"}, "audio": object{"input": object{"format": format, "transcription": nil, "turn_detection": nil}, "output": object{"format": format, "voice": personalVoice}}}
 }
 

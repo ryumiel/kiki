@@ -359,43 +359,14 @@ func (p *trainingProvider) directorRequest(input trainingInput, request string) 
 }
 
 func marshalTrainingContext(context object) ([]byte, error) {
-	encode := func() ([]byte, bool) { b, err := json.Marshal(context); return b, err == nil && len(b) <= 16000 }
-	if b, ok := encode(); ok {
-		return b, nil
+	encoded, ok := fitTrainingContext(context, func(value object) ([]byte, bool) {
+		b, err := json.Marshal(value)
+		return b, err == nil && len(b) <= 16000
+	})
+	if !ok {
+		return nil, errTrainingDirector
 	}
-	if scene, ok := context["scene"].(object); ok {
-		delete(scene, "recentConversation")
-		scene["historyOmitted"] = "context_capacity"
-	}
-	if b, ok := encode(); ok {
-		return b, nil
-	}
-	if _, ok := context["reference"]; ok {
-		delete(context, "reference")
-		context["referenceOmitted"] = "context_capacity"
-	}
-	if b, ok := encode(); ok {
-		return b, nil
-	}
-	if scene, ok := context["scene"].(object); ok {
-		if latest, ok := scene["latestAttempt"].(object); ok {
-			delete(latest, "reference")
-			delete(latest, "advisory")
-			latest["referenceOmitted"] = "context_capacity"
-		}
-	}
-	if b, ok := encode(); ok {
-		return b, nil
-	}
-	if scene, ok := context["scene"].(object); ok {
-		if latest, ok := scene["latestAttempt"].(object); ok {
-			scene["latestAttempt"] = object{"status": "unavailable", "stage": latest["stage"], "evidenceOmitted": "context_capacity"}
-		}
-	}
-	if b, ok := encode(); ok {
-		return b, nil
-	}
-	return nil, errTrainingDirector
+	return encoded, nil
 }
 
 // directorTerminal accepts one complete function call for the claimed response.
