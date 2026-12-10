@@ -311,7 +311,14 @@ type clientActivityTurn struct {
 
 func (s *voiceService) clientActivityTurn(p *voiceAttachment) *clientActivityTurn {
 	a := s.activities.client
-	if a == nil || a.ctx == nil || !a.ownerAuthorized() || (!a.definition.driven && !p.clientActivityAccess()) {
+	if a == nil || a.ctx == nil || !a.ownerAuthorized() {
+		return nil
+	}
+	if a.definition.driven {
+		if s.operation == nil || s.operation.activityOwner != a {
+			return nil
+		}
+	} else if !p.clientActivityAccess() {
 		return nil
 	}
 	owner := a.definition.publication.peer

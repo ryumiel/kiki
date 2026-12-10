@@ -1944,14 +1944,12 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 			return p.replyAndStatus(c, "not_ready", "context_changed")
 		}
 	}
-	var activityOwner *clientActivity
-	if p.shared {
-		activityOwner = s.drivenActivity()
-		if activityOwner != nil && !activityOwner.ownerAuthorized() {
-			return p.replyAndStatus(c, "not_ready", "activity_owner_required")
-		}
+	activityOwner := s.drivenActivity()
+	if activityOwner != nil && !activityOwner.ownerAuthorized() {
+		return p.replyAndStatus(c, "not_ready", "activity_owner_required")
 	}
-	if required := s.config.requiredActivity; required != "" && (activityOwner == nil || activityOwner.definition.id != required) {
+	if required := s.config.requiredActivity; required != "" &&
+		(!p.shared || activityOwner == nil || activityOwner.definition.id != required) {
 		return p.replyAndStatus(c, "not_ready", "activity_owner_required")
 	}
 	var hosted *hostedTraining

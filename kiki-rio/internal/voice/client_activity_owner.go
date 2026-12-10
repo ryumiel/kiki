@@ -100,7 +100,7 @@ func (s *voiceService) syncClientActivityMedia() {
 		return
 	}
 	var next clientActivityMedia
-	if p, op := s.current, s.operation; p != nil && op != nil && p.ready &&
+	if p, op := s.current, s.operation; p != nil && op != nil && op.activityOwner == a && p.ready &&
 		p.mediaOwner && !p.epoch.revoked.Load() && op.provider != nil {
 		next.op, next.peer, next.epoch = op, p, p.epoch
 	}

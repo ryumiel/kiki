@@ -355,15 +355,44 @@ func TestClientActivityOwnerRequiredForVoiceStart(t *testing.T) {
 	voice.startVoice()
 }
 
+type activityRevocationListener struct {
+	net.Listener
+	ownerRevoked <-chan struct{}
+	legacyMedia  bool
+	accepted     byte
+}
+
+func (l *activityRevocationListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.accepted++
+	var revoked <-chan struct{} = l.ownerRevoked
+	if l.accepted > 1 {
+		revoked = make(chan struct{})
+	}
+	return capabilityFixtureConn{
+		sharedFixtureConn: sharedFixtureConn{Conn: conn, legacy: l.legacyMedia && l.accepted == 2},
+		device:            [16]byte{l.accepted},
+		revoked:           revoked,
+	}, nil
+}
+
 func TestClientActivityOwnerRevocationFencesAdmittedProviderWrite(t *testing.T) {
+	t.Run("shared media", func(t *testing.T) { testActivityOwnerRevocation(t, false) })
+	t.Run("legacy media", func(t *testing.T) { testActivityOwnerRevocation(t, true) })
+}
+
+func testActivityOwnerRevocation(t *testing.T, legacyMedia bool) {
+	t.Helper()
 	revoked := make(chan struct{})
 	writeEntered, resumeWrite := make(chan struct{}), make(chan struct{})
 	actorHeld, resumeActor := make(chan struct{}), make(chan struct{})
 	defer close(resumeActor)
 	defer close(resumeWrite)
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
-		return &capabilityFixtureListener{Listener: ln,
-			enrollment: &capabilityEnrollment{device: [16]byte{1}, revoked: revoked}}
+		return &activityRevocationListener{Listener: ln, ownerRevoked: revoked, legacyMedia: legacyMedia}
 	}, nil, func(cfg *serviceConfig) {
 		fixture := activityOwnerFixtureConfig()
 		cfg.activityModel, cfg.activitySpeech = fixture.activityModel, fixture.activitySpeech
@@ -385,10 +414,26 @@ func TestClientActivityOwnerRevocationFencesAdmittedProviderWrite(t *testing.T) 
 			}
 		}
 	})
-	voice := attachOwnerFixture(t, f.ln, false)
 	owner := attachOwnerFixture(t, f.ln, true)
 	owner.activityID = "workspace_review"
 	owner.admission()
+
+	var voice *ownerFixturePeer
+	if legacyMedia {
+		conn, err := net.DialTimeout("tcp", f.ln.Addr().String(), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		if err := conn.SetDeadline(time.Now().Add(6 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		voice = &ownerFixturePeer{peer: peer{t, conn, bufio.NewReaderSize(conn, maxLine)}}
+		voice.send(object{"type": "hello", "request_id": 1, "version": 3})
+		voice.until("hello_reply", object{"result": "ok"})
+	} else {
+		voice = attachOwnerFixture(t, f.ln, false)
+	}
 	voice.startVoice()
 	f.watch(f.peers)
 	status := voice.until("status", object{"provider": "ready"})
@@ -416,7 +461,7 @@ func TestClientActivityOwnerRevocationFencesAdmittedProviderWrite(t *testing.T) 
 	case <-time.After(100 * time.Millisecond):
 	}
 	resumeActor <- struct{}{}
-	voice.until("activity_state", object{"selection": nil, "unavailable_client_activity": owner.activityID})
+	owner.until("activity_state", object{"selection": nil, "unavailable_client_activity": owner.activityID})
 }
 
 func TestClientActivityOwnerRevocationFencesTransportClaim(t *testing.T) {
