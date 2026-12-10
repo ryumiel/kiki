@@ -705,6 +705,7 @@ type generation struct {
 	programReplaced        bool
 
 	instructor                   bool
+	trainingDirectorPending      bool
 	trainingReservation          *trainingReservation
 	trainingAudible              bool
 	roleText                     string
@@ -1804,7 +1805,7 @@ func (s *voiceService) revokeDeliveryForTransition(p *voiceAttachment, ending bo
 func (s *voiceService) cancelTrainingDirection(op *voiceOperation, epoch *deliveryEpoch) bool {
 	g := s.generation
 	provider, training := op.provider.(*trainingProvider)
-	if !training || op.directorRecovering || g == nil || g.role || g.instructor || g.epoch != epoch {
+	if !training || op.directorRecovering || g == nil || !g.trainingDirectorPending || g.epoch != epoch {
 		return true
 	}
 	op.directorRecovering = true
@@ -3097,15 +3098,21 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 				s.retireTrainingDraft(op)
 				return
 			}
-			if !provider.acceptTrainingInput(final) {
-				s.lose()
-			}
+			s.sendTrainingInput(provider, final)
 			return
 		}
 		if !receiver.acceptTrainingFinal(op, pilot.origin, pilot.epoch, g.token, f.item, f.text) {
 			s.lose()
 		}
 	}
+}
+
+func (s *voiceService) sendTrainingInput(provider *trainingProvider, input trainingInput) {
+	if !provider.acceptTrainingInput(input) {
+		s.lose()
+		return
+	}
+	s.generation.trainingDirectorPending = true
 }
 
 type trainingDraftReceiver interface {
@@ -3203,6 +3210,7 @@ func (s *voiceService) trainingDirection(result *trainingDirectorResult) {
 	if op == nil || op != in.Operation || p == nil || p != in.Peer || p.epoch != in.Epoch || in.Epoch.revoked.Load() || g == nil || g.origin != p || g.epoch != in.Epoch || g.token != in.Turn || s.pilot == nil || s.pilot.item != in.Item || !s.pilot.published {
 		return
 	}
+	g.trainingDirectorPending = false
 	if op.roleBusy {
 		copy := *result
 		op.deferredDirection = &copy
@@ -3337,7 +3345,9 @@ func (s *voiceService) onProvider(f providerFact) {
 			if final := op.pendingFinal; final != nil {
 				op.pendingFinal = nil
 				if s.current == final.Peer && final.Peer.epoch == final.Epoch && s.generation != nil && s.generation.token == final.Turn {
-					if provider, ok := op.provider.(*trainingProvider); !ok || !provider.acceptTrainingInput(*final) {
+					if provider, ok := op.provider.(*trainingProvider); ok {
+						s.sendTrainingInput(provider, *final)
+					} else {
 						s.lose()
 					}
 				}

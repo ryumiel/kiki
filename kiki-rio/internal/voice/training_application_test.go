@@ -283,7 +283,13 @@ func TestTrainingDisconnectSeparatesVoicePauseFromDrillRetirement(t *testing.T) 
 	}
 }
 
-func TestTrainingVoiceDisconnectRecoversPendingDirector(t *testing.T) {
+func TestTrainingVoiceDisconnectRecoversOnlySubmittedDirectorWork(t *testing.T) {
+	t.Run("waiting for transcription", func(t *testing.T) { testTrainingVoiceDisconnectDirector(t, false) })
+	t.Run("Director request submitted", func(t *testing.T) { testTrainingVoiceDisconnectDirector(t, true) })
+}
+
+func testTrainingVoiceDisconnectDirector(t *testing.T, submitted bool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	director := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -299,7 +305,7 @@ func TestTrainingVoiceDisconnectRecoversPendingDirector(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.CloseNow()
-	provider := &trainingProvider{director: conn, directorRecovery: make(chan struct{}, 1)}
+	provider := &trainingProvider{director: conn, directorRecovery: make(chan struct{}, 1), inputs: make(chan trainingInput, 1)}
 	provider.installDirectorRecovery(func(context.Context) (*websocket.Conn, error) {
 		return nil, nil // Dispatch the recovery completion below.
 	})
@@ -317,18 +323,23 @@ func TestTrainingVoiceDisconnectRecoversPendingDirector(t *testing.T) {
 	s.current, s.operation = voice, op
 	state := startTestTrainingOwner(s, newTrainingScene())
 	s.reserveGeneration(1, voice)
+	if submitted {
+		s.sendTrainingInput(provider, state.input(op, voice, voice.epoch, 1, "pilot", trainingLessonInitial))
+	}
 
 	s.detach(voice)
-	select {
-	case <-provider.directorRecovery:
-	default:
-		t.Fatal("detach did not cancel and schedule recovery of the departed peer's Director request")
-	}
-	if s.generation != nil || s.training.current(op) != state || !s.voicePaused || !op.directorRecovering {
-		t.Fatal("Director cancellation failed to preserve the paused operation")
+	if (len(provider.directorRecovery) != 0) != submitted || s.generation != nil ||
+		s.training.current(op) != state || !s.voicePaused || op.directorRecovering != submitted {
+		t.Fatalf("disconnect failed to preserve the drill and cancel only submitted work: submitted=%v", submitted)
 	}
 	delete(s.retiring, voice)
-	s.onProvider(providerFact{kind: factTrainingRecovered})
+	if s.admissionBlocked() != submitted {
+		t.Fatal("voice selection should wait only for actual Director recovery")
+	}
+	if submitted {
+		<-provider.directorRecovery
+		s.onProvider(providerFact{kind: factTrainingRecovered})
+	}
 	if err := s.selectVoice(next, command{data: object{"request_id": float64(1),
 		"conversation_id": s.shared.id, "voice_revision": strconv.FormatUint(s.voiceRevision, 10)}}); err != nil ||
 		s.current != next || s.training.current(op) != state {
