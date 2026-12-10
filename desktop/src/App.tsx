@@ -14,6 +14,7 @@ import { DcsObservationView } from "./components/DcsObservationView";
 import { DeploymentSettings } from "./components/DeploymentSettings";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FrontendShell } from "./components/FrontendShell";
+import { IntegrationRioActivity } from "./components/IntegrationRioActivity";
 import { IntentTestingTab } from "./components/intents/IntentTestingTab";
 import { GlobalHeader } from "./components/layout/GlobalHeader";
 import { GlobalStatusBar } from "./components/layout/GlobalStatusBar";
@@ -168,6 +169,7 @@ function RuntimeApp({
       }
       footer={<GlobalStatusBar />}
     >
+      <IntegrationRioActivity visible={surfaceVisible} />
       {activeTab === "dashboard" && (
         <ErrorBoundary viewName="Dashboard">
           <DashboardView />

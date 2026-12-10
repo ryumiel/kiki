@@ -47,6 +47,10 @@ export const changeClientActivity = (
     "client_activity",
     { epoch, conversationId, operation },
   );
+export const getIntegrationActivity = () =>
+  invokeCommand<
+    [string, string, NonNullable<ClientSnapshot["shared_activity"]>] | null
+  >("get_integration_activity");
 const ownedEffect = <T>(request: NativeOwnedEffectRequest) =>
   invokeCommand<T>("client_owned_effect", { request });
 export const reserveOwnedEffect = (effect: NativeOwnedEffectKind) =>

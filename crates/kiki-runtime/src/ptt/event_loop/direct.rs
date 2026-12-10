@@ -630,6 +630,22 @@ async fn run_selected(
                     let _ = request.result.send(Err(io::Error::other("Rio connection changed before the restart")));
                 }
             }
+            activity = async {
+                match &input.shared_restart {
+                    Some(control) => control.receive_activity().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(request) = activity {
+                    if let Some(peer) = peer.as_mut().filter(|peer| !peer.closed) {
+                        if let Some(socket) = peer.socket.protected() {
+                            socket.change_activity(request, &mut peer.attachment);
+                            continue;
+                        }
+                    }
+                    let _ = request.result.send(Err(io::Error::other("Rio activity connection changed")));
+                }
+            }
             command = async {
                 match &input.lifecycle {
                     Some(inbox) => inbox.lock().await.recv().await,
@@ -2194,6 +2210,13 @@ impl Peer {
         if let Some(id) = self
             .socket
             .protected()
+            .and_then(ProtectedFramed::take_cancelled_activity)
+        {
+            self.attachment.cancel_queued_activity(id);
+        }
+        if let Some(id) = self
+            .socket
+            .protected()
             .and_then(ProtectedFramed::take_cancelled_restart)
         {
             self.attachment.cancel_queued_restart(id);
@@ -2762,6 +2785,15 @@ impl Peer {
         let socket = self.socket.protected().expect("protected Rio socket");
         let front = self.attachment.outgoing_front();
         let Some(frame) = front else { return Ok(()) };
+        if frame["type"] == "activity_request" && !socket.activity_write_is_current(frame) {
+            if let Some(id) = frame["request_id"]
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+            {
+                self.attachment.cancel_queued_activity(id);
+            }
+            return self.retire_replaced_protected_write();
+        }
         let selection = socket
             .voice_selection_id()
             .filter(|id| frame["type"] == voice_handoff::SELECT && frame["request_id"] == *id);

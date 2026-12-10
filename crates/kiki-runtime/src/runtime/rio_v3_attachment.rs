@@ -180,6 +180,7 @@ fn keep_during_operation_reset(message: &Value) -> bool {
         message["type"].as_str(),
         Some(
             "conversation_restart"
+                | "activity_request"
                 | "capability_publish_v2"
                 | "capability_result"
                 | "core_relay_publish_v2"
@@ -736,6 +737,7 @@ impl Attachment {
                 message["type"].as_str(),
                 Some(
                     "conversation_restart"
+                        | "activity_request"
                         | "conversation_voice_select"
                         | "capability_publish_v2"
                         | "capability_result"
@@ -802,6 +804,17 @@ impl Attachment {
         }
         self.outgoing.push(frame);
         true
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn queue_activity(&mut self, frame: Value) {
+        self.outgoing.push(frame);
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn cancel_queued_activity(&mut self, id: u32) {
+        self.outgoing
+            .retain(|message| message["type"] != "activity_request" || message["request_id"] != id);
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]

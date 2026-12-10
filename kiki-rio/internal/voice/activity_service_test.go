@@ -239,7 +239,8 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		publish = replay.Publication
 		publish["request_id"] = 2
 	}
-	definition := object{"activity_id": "dcs", "definition_revision": fixtureCoreRef, "instructions": "Use the registered fixture clock."}
+	definition := object{"activity_id": "dcs", "definition_revision": fixtureCoreRef,
+		"instructions": "Use the registered fixture clock. If the ownship source is unavailable, report that the readings are unavailable."}
 	if registered {
 		p.send(publish)
 		if reply := p.read("core_relay_publish_reply"); reply["result"] != "invalid" {
@@ -247,7 +248,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		}
 		publish["request_id"] = 30
 		publish["activity_definition"] = definition
-		publish["context"] = object{"aircraft": "Fixture Plane"}
+		publish["context"] = object{"source": "Fixture Integration"}
 	}
 	p.send(publish)
 	publication := p.read("core_relay_publish_reply")
@@ -283,13 +284,16 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	if registered {
 		instructions := response["instructions"].(string)
 		if !strings.Contains(instructions, definition["instructions"].(string)) ||
-			!strings.Contains(instructions, "Fixture Plane") ||
+			!strings.Contains(instructions, "Fixture Integration") ||
 			strings.Contains(instructions, "Use read_simulator_clock for mission time") {
 			t.Fatal(instructions)
 		}
 	}
 	tools, _ := response["tools"].([]any)
 	tools = withoutRioReminders(tools)
+	if registered && slices.ContainsFunc(tools, func(tool any) bool { return tool.(object)["name"] == "query_flight_state" }) {
+		t.Fatal("no verified ownship source was published", tools)
+	}
 	if stage == "confirmed_write_survives_outage" {
 		verifyConfirmedRelayWrite(t, f, p, op, publication, response)
 		return
@@ -786,6 +790,26 @@ func TestCoreWithdrawalDoesNotReplyAfterActivityBroadcastDetachesProvider(t *tes
 	}
 }
 
+type coreReconnectFixtureListener struct {
+	*capabilityFixtureListener
+	core <-chan chan struct{}
+}
+
+func (l coreReconnectFixtureListener) Accept() (net.Conn, error) {
+	conn, err := l.capabilityFixtureListener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case enrollment := <-l.core:
+		peer := conn.(capabilityFixtureConn)
+		peer.device, peer.revoked = [16]byte{1}, enrollment
+		return peer, nil
+	default:
+		return conn, nil
+	}
+}
+
 func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 	t.Run("legacy relay", func(t *testing.T) { testActivityAndRelayNegotiation(t, false) })
 	t.Run("registered activity", func(t *testing.T) { testActivityAndRelayNegotiation(t, true) })
@@ -794,8 +818,15 @@ func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 func testActivityAndRelayNegotiation(t *testing.T, registered bool) {
 	// Only the first protected installation receives the fixture's explicit grant.
 	var granted <-chan struct{}
+	coreClaims := make(chan chan struct{}, 1)
+	enrollment := make(chan struct{})
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
-		return &capabilityFixtureListener{Listener: ln}
+		listener := &capabilityFixtureListener{Listener: ln}
+		if registered {
+			coreClaims <- enrollment
+			return coreReconnectFixtureListener{capabilityFixtureListener: listener, core: coreClaims}
+		}
+		return listener
 	}, nil, func(c *serviceConfig) {
 		c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
 			if granted == nil && e.device == ([16]byte{1}) {
@@ -934,11 +965,31 @@ func testActivityAndRelayNegotiation(t *testing.T, registered bool) {
 	}
 	sendPublication(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 4, "core_instance_id": "core-two", "capabilities": []object{},
 		"previous_publication_id": publication["publication_id"], "mission_state": object{"status": "no_mission"}})
-	if reply := core.read("core_relay_publish_reply"); reply["result"] != "ok" || reply["publication_id"] == publication["publication_id"] {
-		t.Fatal(reply)
+	replacement := core.read("core_relay_publish_reply")
+	if replacement["result"] != "ok" || replacement["publication_id"] == publication["publication_id"] {
+		t.Fatal(replacement)
 	}
 	if state := app.read("activity_state"); state["selection"] != nil || state["activity_revision"] != "2" {
 		t.Fatal("replacement restored a selection ended while offline", state)
+	}
+	if registered {
+		if err := core.c.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if state := app.read("activity_state"); state["selection"] != nil || len(state["cores"].([]any)) != 0 {
+			t.Fatal(state)
+		}
+		coreClaims <- enrollment
+		core, _ = join(offers, want)
+		sendPublication(object{"type": coreRelayPublish, "context": object{}, "request_id": 5,
+			"core_instance_id": "core-two", "capabilities": []object{}, "mission_state": object{"status": "no_mission"}})
+		if reply := core.read("core_relay_publish_reply"); reply["result"] != "ok" ||
+			reply["provider_id"] == replacement["provider_id"] || reply["core_ref"] != replacement["core_ref"] {
+			t.Fatal(reply)
+		}
+		if state := app.read("activity_state"); state["selection"] != nil || state["activity_revision"] != "2" || len(state["cores"].([]any)) != 1 {
+			t.Fatal("reconnect restored a selection ended while offline", state)
+		}
 	}
 	request(4, "start", "1")
 	if reply := app.read("activity_reply"); reply["result"] != "stale" {

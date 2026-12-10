@@ -50,7 +50,7 @@ pub(crate) fn publication(
         publication["activity_definition"] = json!({
             "activity_id": "dcs",
             "definition_revision": "00000000000000000000000000000001",
-            "instructions": "Use the simulator clock for mission time and for time without a qualifier. Use qualified ownship state for flight status and for status without a qualifier."
+            "instructions": "Use the simulator clock for mission time and for time without a qualifier. Use qualified ownship state for flight status and for status without a qualifier when the source is offered. If the source is unavailable, report that the readings are unavailable."
         });
     }
     publication

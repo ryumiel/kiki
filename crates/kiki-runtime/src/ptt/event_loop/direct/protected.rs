@@ -7,6 +7,7 @@ use std::{
     task::{Context, Poll},
 };
 
+use kiki_desktop_contracts::activity::{ActivityClient, Operation, SnapshotEffect};
 use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
 use kiki_desktop_contracts::shared_conversation::{Cursor, FrameKind};
 use kiki_desktop_contracts::voice_handoff::{self, VoiceRole, VoiceState};
@@ -15,10 +16,10 @@ use tokio::io::{AsyncBufRead, AsyncRead, BufReader, ReadBuf};
 
 use crate::audio::DesktopAdmission;
 use crate::protected_rio_transport::{
-    ConversationRef, ConversationRestart, FrameStep, ProtectedRioAlpn, ProtectedRioFrame,
-    ProtectedRioStream, RestartRequest,
+    ActivityRequest, ConversationRef, ConversationRestart, FrameStep, ProtectedRioAlpn,
+    ProtectedRioFrame, ProtectedRioStream, RestartRequest,
 };
-use crate::runtime::rio_v3_attachment::Framed;
+use crate::runtime::rio_v3_attachment::{Attachment, Framed};
 
 #[cfg(windows)]
 use super::voice_trace::VoiceTrace;
@@ -195,7 +196,9 @@ pub(super) struct ProtectedFramed {
     restart_control: Option<ConversationRestart>,
     pending_restart: Option<(u32, RestartRequest)>,
     voice_negotiated: bool,
-    activity_negotiated: bool,
+    activities: ActivityClient,
+    activity_epoch: String,
+    pending_activity: Option<(u32, ActivityRequest)>,
     voice_state: Option<VoiceState>,
     pending_voice: Option<(u32, RestartRequest)>,
     voice_admission: Option<(u32, VoiceState, RestartRequest)>,
@@ -259,7 +262,9 @@ impl ProtectedFramed {
             restart_control: None,
             pending_restart: None,
             voice_negotiated: false,
-            activity_negotiated: false,
+            activities: ActivityClient::default(),
+            activity_epoch: uuid::Uuid::new_v4().simple().to_string(),
+            pending_activity: None,
             voice_state: None,
             pending_voice: None,
             voice_admission: None,
@@ -281,6 +286,7 @@ impl ProtectedFramed {
     pub(super) fn enable_restart(&mut self, control: ConversationRestart) {
         self.restart_control = Some(control);
         self.publish_conversation();
+        self.publish_activity();
     }
 
     fn publish_conversation(&self) {
@@ -295,6 +301,119 @@ impl ProtectedFramed {
                 voice: self.voice_state,
             }));
         }
+    }
+
+    fn publish_activity(&self) {
+        if let (Some(control), Some((conversation, _))) = (
+            &self.restart_control,
+            self.shared
+                .as_ref()
+                .and_then(|shared| shared.cursor.ready()),
+        ) {
+            control.publish_activity(
+                &self.connection,
+                &self.activity_epoch,
+                conversation,
+                self.activities.snapshot(),
+            );
+        }
+    }
+
+    pub(super) fn change_activity(
+        &mut self,
+        request: ActivityRequest,
+        attachment: &mut Attachment,
+    ) {
+        if self.pending_activity.is_none() && self.owns_activity(&request) {
+            if let Operation::List = request.operation {
+                if let Some(snapshot) = self.activities.snapshot() {
+                    let _ = request.result.send(Ok(snapshot.clone()));
+                    return;
+                }
+            }
+            if let Some(id) = attachment.reserve_capability_request() {
+                let frame = match &request.operation {
+                    Operation::Start {
+                        activity,
+                        activity_revision,
+                        target,
+                    } if self.activities.owns_revision(activity_revision) => self.activities.start(
+                        id,
+                        *activity,
+                        target.as_ref().map(|target| target.borrowed()),
+                    ),
+                    Operation::End {
+                        activity,
+                        activity_revision,
+                    } if self.activities.owns_revision(activity_revision) => {
+                        self.activities.end(id, *activity)
+                    }
+                    _ => None,
+                };
+                if let Some(frame) = frame {
+                    attachment.queue_activity(frame);
+                    self.pending_activity = Some((id, request));
+                    return;
+                }
+            }
+        }
+        let _ = request.result.send(Err(io::Error::other(
+            "The displayed Rio activity changed or is unavailable",
+        )));
+    }
+
+    fn owns_activity(&self, request: &ActivityRequest) -> bool {
+        self.shared
+            .as_ref()
+            .and_then(|shared| shared.cursor.ready())
+            .is_some_and(|(conversation, _)| request.owns(&self.connection, conversation))
+    }
+
+    pub(super) fn activity_write_is_current(&self, message: &Value) -> bool {
+        self.pending_activity.as_ref().is_some_and(|(id, request)| {
+            message["request_id"] == *id && self.owns_activity(request)
+        })
+    }
+
+    pub(super) fn take_cancelled_activity(&mut self) -> Option<u32> {
+        if self
+            .pending_activity
+            .as_ref()
+            .is_some_and(|(_, request)| !self.owns_activity(request))
+        {
+            return self.pending_activity.take().map(|(id, _)| id);
+        }
+        None
+    }
+
+    fn finish_activity(&mut self, message: &Value) {
+        if !self.activity_write_is_current(message) {
+            return;
+        }
+        let (_, request) = self
+            .pending_activity
+            .take()
+            .expect("matching activity reply");
+        let revisions = message["activity_revision"]
+            .as_str()
+            .and_then(|value| value.parse::<u64>().ok())
+            .zip(
+                message["state_revision"]
+                    .as_str()
+                    .and_then(|value| value.parse::<u64>().ok()),
+            );
+        let result = self
+            .activities
+            .snapshot()
+            .filter(|snapshot| {
+                message["result"] == "ok"
+                    && revisions.is_some_and(|(activity, state)| {
+                        snapshot.activity_revision >= activity && snapshot.state_revision >= state
+                    })
+            })
+            .cloned()
+            .ok_or_else(|| io::Error::other("Rio did not confirm a current activity state"));
+        let _ = request.result.send(result);
     }
 
     pub(super) fn restart(
@@ -508,8 +627,7 @@ impl ProtectedFramed {
     pub(super) fn negotiate_capabilities(&mut self, reply: &Value) {
         self.device_capabilities.negotiate(self.shared(), reply);
         self.voice_negotiated = voice_handoff::negotiated(self.shared(), reply);
-        self.activity_negotiated =
-            kiki_desktop_contracts::activity::negotiated(self.shared(), reply);
+        self.activities = ActivityClient::from_hello(self.shared(), reply);
     }
 
     pub(super) fn offers_core_relay(&self) -> bool {
@@ -672,7 +790,7 @@ impl ProtectedFramed {
         };
         match message["type"].as_str() {
             Some("activity_state" | "activity_reply") => {
-                if !self.activity_negotiated || shared.cursor.ready().is_none() {
+                if !self.activities.enabled() || shared.cursor.ready().is_none() {
                     return Err(io::Error::other(
                         "Rio activity received before negotiated recovery",
                     ));
@@ -681,6 +799,25 @@ impl ProtectedFramed {
                     .get_ref()
                     .0
                     .validate_shared_server_frame(message)?;
+                if shared
+                    .cursor
+                    .ready()
+                    .is_some_and(|(id, _)| message["conversation_id"] == id)
+                {
+                    if message["type"] == "activity_state" {
+                        match self.activities.receive_state(message) {
+                            SnapshotEffect::Applied => self.publish_activity(),
+                            SnapshotEffect::Ignored => {}
+                            SnapshotEffect::ListRequired => {
+                                return Err(io::Error::other(
+                                    "Conflicting Rio activity state requires reconnect",
+                                ))
+                            }
+                        }
+                    } else {
+                        self.finish_activity(message);
+                    }
+                }
                 Ok(true)
             }
             Some(voice_handoff::STATE | voice_handoff::REPLY) => {
@@ -784,6 +921,8 @@ impl ProtectedFramed {
                     shared.accept(message)?,
                     FrameKind::Ready | FrameKind::Restart
                 ) {
+                    self.activities.sync_conversation(&shared.cursor);
+                    self.publish_activity();
                     self.publish_conversation();
                 }
                 Ok(true)
@@ -828,6 +967,7 @@ impl ProtectedFramed {
             control.withdraw(&self.connection);
         }
         self.pending_restart = None;
+        self.pending_activity = None;
         self.pending_voice = None;
         self.selected_voice = None;
         self.voice_admission = None;
@@ -909,6 +1049,150 @@ mod tests {
         fn abort(&mut self) {}
     }
 
+    #[tokio::test]
+    async fn integration_activity_controls_fence_offline_end_and_reconnect() {
+        use kiki_desktop_contracts::activity::{Activity, Selection};
+
+        const CONVERSATION: &str = "0123456789abcdef0123456789abcdef";
+        const CORE: &str = "123456789abcdef0123456789abcdef0";
+        let control = ConversationRestart::default();
+        let peer = |negotiated| {
+            let mut peer = ProtectedFramed::new(Box::new(EnvelopeFixture::default()));
+            let features = if negotiated {
+                vec![kiki_desktop_contracts::activity::FEATURE]
+            } else {
+                vec![]
+            };
+            peer.negotiate_capabilities(&json!({ "optional_features":features }));
+            peer.enable_restart(control.clone());
+            peer.accept_shared(&json!({"type":"status"})).unwrap();
+            for kind in ["conversation_snapshot", "conversation_ready"] {
+                peer.accept_shared(&json!({"type":kind,"conversation_id":CONVERSATION,"seq":"0"}))
+                    .unwrap();
+            }
+            peer
+        };
+        let activity = |revision: &str, state: &str, selection: Value, ready: bool| {
+            let cores = if ready {
+                json!([{"core_ref": CORE, "name":"Fixture Core", "availability":"ready_no_mission"}])
+            } else {
+                json!([])
+            };
+            json!({"type":"activity_state", "conversation_id":CONVERSATION, "activity_revision": revision,
+                "state_revision":state, "selection":selection, "cores":cores})
+        };
+        let initial = activity("0", "0", Value::Null, true);
+        let mut unauthorized = peer(false);
+        assert!(unauthorized.accept_shared(&initial).is_err());
+        assert!(control.activity().is_none());
+        assert!(control
+            .change_activity("invalid", CONVERSATION, Operation::List)
+            .await
+            .is_err());
+        drop(unauthorized);
+
+        let mut authorized = peer(true);
+        authorized.accept_shared(&initial).unwrap();
+        let (epoch, _, _) = control.activity().unwrap();
+        let start = {
+            let control = control.clone();
+            let epoch = epoch.clone();
+            tokio::spawn(async move {
+                control
+                    .change_activity(
+                        &epoch,
+                        CONVERSATION,
+                        Operation::Start {
+                            activity: Activity::Dcs,
+                            activity_revision: "0".into(),
+                            target: None,
+                        },
+                    )
+                    .await
+            })
+        };
+        let mut attachment = Attachment::after_handshake(1);
+        authorized.change_activity(control.receive_activity().await.unwrap(), &mut attachment);
+        let frame = attachment.outgoing_front().unwrap();
+        assert_eq!(frame["op"], "start");
+        assert_eq!(frame["activity_revision"], "0");
+        assert!(authorized.activity_write_is_current(frame));
+        let id = frame["request_id"].clone();
+        attachment.acknowledge_write();
+        authorized
+            .accept_shared(&activity(
+                "1",
+                "1",
+                json!({"activity":"dcs","core_ref":CORE,"availability":"ready_no_mission"}),
+                true,
+            ))
+            .unwrap();
+        authorized.accept_shared(&json!({"type":"activity_reply","request_id":id,
+            "conversation_id":CONVERSATION,"result":"ok","activity_revision":"1","state_revision":"1"})).unwrap();
+        assert!(matches!(
+            start.await.unwrap().unwrap().selection,
+            Some(Selection::Dcs { .. })
+        ));
+
+        authorized
+            .accept_shared(&activity(
+                "1",
+                "2",
+                json!({"activity":"dcs","core_ref":CORE,"availability":"offline"}),
+                false,
+            ))
+            .unwrap();
+        let end = {
+            let control = control.clone();
+            let epoch = epoch.clone();
+            tokio::spawn(async move {
+                control
+                    .change_activity(
+                        &epoch,
+                        CONVERSATION,
+                        Operation::End {
+                            activity: Activity::Dcs,
+                            activity_revision: "1".into(),
+                        },
+                    )
+                    .await
+            })
+        };
+        authorized.change_activity(control.receive_activity().await.unwrap(), &mut attachment);
+        let frame = attachment.outgoing_front().unwrap();
+        assert_eq!(frame["op"], "end");
+        assert_eq!(frame["activity_revision"], "1");
+        let id = frame["request_id"].clone();
+        attachment.acknowledge_write();
+        authorized
+            .accept_shared(&activity("2", "3", Value::Null, false))
+            .unwrap();
+        authorized.accept_shared(&json!({"type":"activity_reply","request_id":id,
+            "conversation_id":CONVERSATION,"result":"ok","activity_revision":"2","state_revision":"3"})).unwrap();
+        assert!(end.await.unwrap().unwrap().selection.is_none());
+
+        drop(authorized);
+        let mut replacement = peer(true);
+        replacement
+            .accept_shared(&activity("2", "4", Value::Null, true))
+            .unwrap();
+        let (replacement_epoch, _, state) = control.activity().unwrap();
+        assert_ne!(replacement_epoch, epoch);
+        assert!(state.selection.is_none());
+        assert!(control
+            .change_activity(
+                &epoch,
+                CONVERSATION,
+                Operation::End {
+                    activity: Activity::Dcs,
+                    activity_revision: "2".into(),
+                }
+            )
+            .await
+            .is_err());
+        assert!(attachment.outgoing_front().is_none());
+    }
+
     #[test]
     fn old_only_rio_keeps_shared_conversation_without_publication() {
         use crate::protected_rio_transport::verified_core_relay::relay_fixture;
@@ -925,7 +1209,7 @@ mod tests {
         for kind in ["conversation_snapshot", "conversation_ready"] {
             assert!(peer.accept_shared(&json!({"type":kind,"conversation_id":"0123456789abcdef0123456789abcdef","seq":"0"})).unwrap());
         }
-        assert!(peer.activity_negotiated);
+        assert!(peer.activities.enabled());
         assert!(!peer.needs_clock_publication());
         assert!(peer
             .refresh_core_relay(|| panic!("unexpected publication"))

@@ -486,9 +486,13 @@ then includes its activity ID, definition revision and instructions as
 the module's availability, context and capabilities. Rio uses the registered
 instructions only for a turn bound to the selected current Core publication.
 Without the combined feature, the relay uses the original publication fields.
-The Frontend and Integration clients continue to use *activity-selection/1*
-to select and end the same activity. The verified relay retains Core
-invocation and result authority.
+The Frontend and protected Integration main windows share the activity controls.
+Integration reads the latest authenticated activity snapshot through
+**get_integration_activity** and uses the same **client_activity** command as
+Frontend. Integration sends selection and End on its existing protected
+attachment using *activity-selection/1*. Admission matches the displayed
+connection, conversation and selection revision. The verified relay retains
+Core invocation and result authority.
 
 `dcs-core-relay/2` is negotiated independently of activity selection. Rio
 requires a trusted grant bound to the active Integration enrollment before

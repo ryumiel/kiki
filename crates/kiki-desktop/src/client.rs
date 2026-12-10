@@ -1361,6 +1361,28 @@ pub async fn client_select_voice(
     Err(denied("Connect to a shared Rio conversation"))
 }
 
+#[cfg(not(target_os = "ios"))]
+pub type IntegrationActivitySnapshot = (String, String, kiki_desktop_contracts::activity::Snapshot);
+
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+pub fn get_integration_activity(
+    window: tauri::Webview,
+) -> Result<Option<IntegrationActivitySnapshot>, DesktopCommandError> {
+    if window.label() != "main" {
+        return Err(denied("Read Rio activity from the main window"));
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        use tauri::Manager;
+        Ok(window
+            .try_state::<kiki_runtime::protected_rio_transport::ConversationRestart>()
+            .and_then(|control| control.activity()))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    Ok(None)
+}
+
 #[tauri::command]
 pub async fn client_activity(
     window: tauri::Webview,
@@ -1371,6 +1393,18 @@ pub async fn client_activity(
 ) -> Result<kiki_desktop_contracts::activity::Snapshot, DesktopCommandError> {
     if window.label() != "main" {
         return Err(denied("Change Rio activity from the main window"));
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        use tauri::Manager;
+        if let Some(control) =
+            window.try_state::<kiki_runtime::protected_rio_transport::ConversationRestart>()
+        {
+            return control
+                .change_activity(&epoch, &conversation_id, operation)
+                .await
+                .map_err(|error| denied(&error.to_string()));
+        }
     }
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     {

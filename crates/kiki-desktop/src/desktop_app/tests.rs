@@ -538,3 +538,15 @@ fn test_decode_invalid_ogg_opus_returns_descriptive_error() {
             || error_text.contains("Invalid")
     );
 }
+
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn only_integration_main_view_gets_the_protected_runtime_activity_route() {
+    use super::{integration_activity_allowed, ApplicationRole, DeploymentMode};
+    let local = Some(DeploymentMode::LocalRuntime);
+    assert!(integration_activity_allowed(ApplicationRole::Integration, local, "main"));
+    assert!(!integration_activity_allowed(ApplicationRole::Integration, local, "settings"));
+    assert!(!integration_activity_allowed(ApplicationRole::Frontend, local, "main"));
+    assert!(!integration_activity_allowed(ApplicationRole::Integration, Some(DeploymentMode::RioClient), "main"));
+}
