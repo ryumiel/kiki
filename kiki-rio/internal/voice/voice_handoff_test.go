@@ -422,7 +422,7 @@ func TestSharedVoiceHandoffContinuesTrainingAndFencesAssessment(t *testing.T) {
 			}
 			a, b := newPeer(), newPeer()
 			scene := newTrainingScene()
-			provider := &trainingProvider{scene: scene, assessmentJobs: make(chan trainingAssessmentJob, 1)}
+			provider := &trainingProvider{scene: scene}
 			op := &voiceOperation{origin: a, state: conversation{id: "operation"}, provider: provider}
 			s := &voiceService{peers: map[*voiceAttachment]struct{}{a: {}, b: {}}, current: a, operation: op}
 			s.shared.open()

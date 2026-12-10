@@ -101,157 +101,6 @@ func (*trainingProvider) streamedTowerPhrase(arguments string) (trainingDirectio
 	return d, phrase, true
 }
 
-var errTrainingAssessment = errors.New("training assessment unavailable")
-
-func (p *trainingProvider) exchangeAssessor(ctx context.Context, conn *websocket.Conn, input trainingInput, request string) (string, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	raw, err := p.assessorRequest(input, request)
-	if err != nil || conn == nil || ctx.Err() != nil {
-		return "", "", errTrainingAssessment
-	}
-	conn.SetReadLimit(maxLine)
-	if conn.Write(ctx, websocket.MessageText, raw) != nil {
-		return "", "", errTrainingAssessment
-	}
-	response, completedItem := "", ""
-	for ctx.Err() == nil {
-		kind, frame, e := conn.Read(ctx)
-		if e != nil || kind != websocket.MessageText || !utf8.Valid(frame) {
-			return "", "", errTrainingAssessment
-		}
-		var header struct {
-			Type       string `json:"type"`
-			ResponseID string `json:"response_id"`
-			Response   struct {
-				ID       string            `json:"id"`
-				Metadata map[string]string `json:"metadata"`
-			} `json:"response"`
-		}
-		if json.Unmarshal(frame, &header) != nil {
-			return "", "", errTrainingAssessment
-		}
-		if benignDirectorEvent(directorEventHeader{Type: header.Type}, frame) {
-			continue
-		}
-		switch header.Type {
-		case "response.created":
-			if response != "" || !validRealtimeID(header.Response.ID) || header.Response.Metadata["request"] != request {
-				return "", "", errTrainingAssessment
-			}
-			response = header.Response.ID
-		case "response.done":
-			if response == "" {
-				return "", "", errTrainingAssessment
-			}
-			return p.assessorTerminal(frame, request, response, completedItem)
-		case "conversation.item.done":
-			id := trainingToolItemID(frame, "private_assessment")
-			if response == "" || id == "" || (completedItem != "" && completedItem != id) {
-				return "", "", errTrainingAssessment
-			}
-			completedItem = id
-		case "response.output_item.added", "response.output_item.done", "response.function_call_arguments.delta", "response.function_call_arguments.done":
-			if response == "" || header.ResponseID != response {
-				return "", "", errTrainingAssessment
-			}
-		default:
-			return "", "", errTrainingAssessment
-		}
-	}
-	return "", "", errTrainingAssessment
-}
-
-func (p *trainingProvider) assessorRequest(input trainingInput, request string) ([]byte, error) {
-	if !validRealtimeID(request) || input.Turn == 0 || !utf8.ValidString(input.Text) || strings.TrimSpace(input.Text) == "" {
-		return nil, errTrainingAssessment
-	}
-	var pending any
-	if input.Scene.Pending != "" {
-		pending = input.Scene.Pending
-	}
-	context := object{"phase": "released", "scene": object{"stage": input.Scene.Stage, "pending": pending}, "finalTranscript": object{"text": input.Text, "unclear": false}, "lesson": object{"initial": trainingLessonInitial, "readback": trainingLessonReadback}, "policy": trainingLessonPolicy, "reference": p.trainingReference(input)}
-	encoded, err := marshalTrainingContext(context)
-	if err != nil {
-		return nil, errTrainingAssessment
-	}
-	return json.Marshal(object{"type": "response.create", "event_id": request, "response": object{"conversation": "none", "metadata": object{"request": request}, "output_modalities": []string{"text"}, "max_output_tokens": 1800, "tool_choice": object{"type": "function", "name": "private_assessment"}, "input": []object{{"type": "message", "role": "user", "content": []object{{"type": "input_text", "text": string(encoded)}}}}}})
-}
-
-func (*trainingProvider) assessorTerminal(raw []byte, request, response, completedItem string) (string, string, error) {
-	if len(raw) > maxLine || !utf8.Valid(raw) || !validRealtimeID(request) || !validRealtimeID(response) {
-		return "", "", errTrainingAssessment
-	}
-	var event struct {
-		Type     string `json:"type"`
-		Response struct {
-			ID       string            `json:"id"`
-			Status   string            `json:"status"`
-			Metadata map[string]string `json:"metadata"`
-			Output   []struct {
-				Type      string `json:"type"`
-				ID        string `json:"id"`
-				Name      string `json:"name"`
-				Arguments string `json:"arguments"`
-			} `json:"output"`
-		} `json:"response"`
-	}
-	if json.Unmarshal(raw, &event) != nil || event.Type != "response.done" || event.Response.ID != response || event.Response.Status != "completed" || event.Response.Metadata["request"] != request || len(event.Response.Output) != 1 {
-		return "", "", errTrainingAssessment
-	}
-	call := event.Response.Output[0]
-	if call.Type != "function_call" || !validRealtimeID(call.ID) || call.Name != "private_assessment" || (completedItem != "" && call.ID != completedItem) || len(call.Arguments) > 16000 || !utf8.ValidString(call.Arguments) {
-		return "", "", errTrainingAssessment
-	}
-	decoder := json.NewDecoder(strings.NewReader(call.Arguments))
-	token, err := decoder.Token()
-	if err != nil || token != json.Delim('{') {
-		return "", "", errTrainingAssessment
-	}
-	seen := map[string]bool{}
-	summary, result := "", ""
-	for decoder.More() {
-		keyToken, e := decoder.Token()
-		if e != nil {
-			return "", "", errTrainingAssessment
-		}
-		key, ok := keyToken.(string)
-		if !ok || seen[key] {
-			return "", "", errTrainingAssessment
-		}
-		seen[key] = true
-		var value realtimeTranscript
-		if decoder.Decode(&value) != nil {
-			return "", "", errTrainingAssessment
-		}
-		text, valid := value.decodedText()
-		if !valid {
-			return "", "", errTrainingAssessment
-		}
-		switch key {
-		case "summary":
-			summary = text
-		case "result":
-			result = text
-		default:
-			return "", "", errTrainingAssessment
-		}
-	}
-	if _, err = decoder.Token(); err != nil || len(seen) != 2 || utf8.RuneCountInString(summary) > 600 {
-		return "", "", errTrainingAssessment
-	}
-	var extra any
-	if decoder.Decode(&extra) != io.EOF {
-		return "", "", errTrainingAssessment
-	}
-	switch result {
-	case "correct", "needs_practice", "unclear", "conversation":
-	default:
-		return "", "", errTrainingAssessment
-	}
-	return summary, result, nil
-}
-
 // exchangeDirector is the sole reader and writer for a single isolated request.
 // Cancellation retires this socket; a later request requires fresh transport.
 func (p *trainingProvider) exchangeDirector(ctx context.Context, input trainingInput, request string) (trainingDirection, error) {
@@ -278,39 +127,6 @@ type directorEventHeader struct {
 		ID       string            `json:"id"`
 		Metadata map[string]string `json:"metadata"`
 	} `json:"response"`
-}
-
-// Item notifications bind identity only. The response terminal owns the result.
-func trainingToolItemID(raw []byte, name string) string {
-	var event struct {
-		Item struct {
-			ID   string `json:"id"`
-			Type string `json:"type"`
-			Name string `json:"name"`
-		} `json:"item"`
-	}
-	if json.Unmarshal(raw, &event) != nil || event.Item.Type != "function_call" || event.Item.Name != name || !validRealtimeID(event.Item.ID) {
-		return ""
-	}
-	return event.Item.ID
-}
-
-func benignDirectorEvent(h directorEventHeader, raw []byte) bool {
-	if h.Type == "rate_limits.updated" {
-		var event struct {
-			RateLimits []json.RawMessage `json:"rate_limits"`
-		}
-		return json.Unmarshal(raw, &event) == nil && event.RateLimits != nil
-	}
-	if h.Type == "session.created" || h.Type == "session.updated" {
-		var event struct {
-			Session struct {
-				ID string `json:"id"`
-			} `json:"session"`
-		}
-		return json.Unmarshal(raw, &event) == nil && validRealtimeID(event.Session.ID)
-	}
-	return false
 }
 
 func retiredDirectorEvent(h directorEventHeader, raw []byte, retired map[string]struct{}) bool {
@@ -498,7 +314,7 @@ func (p *trainingProvider) exchangeDirectorRead(ctx context.Context, conn *webso
 				}
 			}
 		case "response.output_item.added", "response.output_item.done":
-			id := trainingToolItemID(frame, "radio_scene")
+			id := realtimeToolItemID(frame, "radio_scene")
 			if response == "" || header.ResponseID != response || id == "" || (item != "" && item != id) {
 				return zero, errTrainingDirector
 			}
@@ -511,13 +327,13 @@ func (p *trainingProvider) exchangeDirectorRead(ctx context.Context, conn *webso
 				return zero, errTrainingDirector
 			}
 		case "conversation.item.done":
-			id := trainingToolItemID(frame, "radio_scene")
+			id := realtimeToolItemID(frame, "radio_scene")
 			if response == "" || id == "" || (item != "" && item != id) {
 				return zero, errTrainingDirector
 			}
 			item = id
 		case "rate_limits.updated", "session.created":
-			if !benignDirectorEvent(header, frame) {
+			if !benignRealtimeEvent(header.Type, frame) {
 				return zero, errTrainingDirector
 			}
 			continue
@@ -834,16 +650,6 @@ func (p *trainingProvider) trainingReference(input trainingInput) object {
 	return object{"advisory": true, "source": "lexical_patterns_not_semantic_verdict", "checks": checks, "courtesyPresent": courtesy}
 }
 
-type trainingAssessmentJob struct {
-	input trainingInput
-	id    trainingTurnID
-	ctx   context.Context
-}
-type trainingAssessmentResult struct {
-	job             trainingAssessmentJob
-	summary, result string
-}
-
 // Only the serialized service owner may call recordAssessment.
 func (p *trainingProvider) recordAssessment(id trainingTurnID, summary, result string) bool {
 	if p.scene == nil || !utf8.ValidString(summary) || utf8.RuneCountInString(summary) > 600 {
@@ -915,15 +721,9 @@ type trainingProvider struct {
 	credentialsClose func()
 	instructor       *realtimeProvider
 	inputs           chan trainingInput
-	assessmentJobs   chan trainingAssessmentJob
-	assessmentMu     sync.Mutex
-	assessmentWake   chan struct{}
+	assessor         privateTaskWorker[trainingAssessmentJob, trainingAssessmentVerdict]
 	scene            *trainingScene
 	closeOnce        sync.Once
-	assessorMu       sync.Mutex
-	assessorOpen     func(context.Context) (*websocket.Conn, error)
-	assessor         *websocket.Conn
-	closed           bool
 	latestAssessment *trainingAssessmentRecord // service owner only
 	interrupted      object                    // service owner only; bounded public delivery evidence
 }
@@ -975,152 +775,6 @@ func (p *trainingProvider) recoverDirector(ctx context.Context) error {
 	return nil
 }
 
-func (p *trainingProvider) installAssessor(open func(context.Context) (*websocket.Conn, error)) {
-	p.assessorMu.Lock()
-	defer p.assessorMu.Unlock()
-	if !p.closed {
-		p.assessorOpen = open
-	}
-}
-
-func (p *trainingProvider) assessmentSignal() <-chan struct{} {
-	p.assessmentMu.Lock()
-	defer p.assessmentMu.Unlock()
-	if p.assessmentWake == nil {
-		p.assessmentWake = make(chan struct{}, 1)
-	}
-	return p.assessmentWake
-}
-
-func (p *trainingProvider) enqueueAssessment(job trainingAssessmentJob) bool {
-	p.assessmentMu.Lock()
-	defer p.assessmentMu.Unlock()
-	if p.assessmentWake == nil {
-		p.assessmentWake = make(chan struct{}, 1)
-	}
-	select {
-	case p.assessmentJobs <- job:
-	default:
-		old := <-p.assessmentJobs
-		if old.ctx == nil || old.ctx.Err() == nil {
-			p.assessmentJobs <- old
-			return false
-		}
-		p.assessmentJobs <- job
-	}
-	select {
-	case p.assessmentWake <- struct{}{}:
-	default:
-	}
-	return true
-}
-
-func (p *trainingProvider) takeAssessment() (trainingAssessmentJob, bool) {
-	p.assessmentMu.Lock()
-	defer p.assessmentMu.Unlock()
-	select {
-	case job := <-p.assessmentJobs:
-		return job, true
-	default:
-		return trainingAssessmentJob{}, false
-	}
-}
-
-func (p *trainingProvider) startAssessor(ctx context.Context, emit func(providerFact) bool) {
-	wake := p.assessmentSignal()
-	p.assessorMu.Lock()
-	open := p.assessorOpen
-	p.assessorOpen = nil
-	p.assessorMu.Unlock()
-	go func() {
-		var conn *websocket.Conn
-		if open != nil {
-			conn, _ = open(ctx)
-		}
-		p.assessorMu.Lock()
-		if p.closed || ctx.Err() != nil {
-			p.assessorMu.Unlock()
-			if conn != nil {
-				conn.CloseNow()
-			}
-			return
-		}
-		p.assessor = conn
-		p.assessorMu.Unlock()
-		defer func() {
-			if conn != nil {
-				conn.CloseNow()
-			}
-			p.assessorMu.Lock()
-			p.assessor = nil
-			p.assessorMu.Unlock()
-		}()
-		recoverable := false
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-wake:
-				job, ok := p.takeAssessment()
-				if !ok {
-					continue
-				}
-				jobCtx := job.ctx
-				if jobCtx == nil {
-					jobCtx = ctx
-				}
-				if jobCtx.Err() != nil {
-					continue
-				}
-				if conn == nil && recoverable && open != nil {
-					recoverable = false
-					replacement, _ := open(jobCtx)
-					p.assessorMu.Lock()
-					if p.closed || ctx.Err() != nil || jobCtx.Err() != nil {
-						p.assessorMu.Unlock()
-						if replacement != nil {
-							replacement.CloseNow()
-						}
-						if ctx.Err() != nil {
-							return
-						}
-						if jobCtx.Err() != nil {
-							recoverable = true
-							continue
-						}
-					} else {
-						conn, p.assessor = replacement, replacement
-						p.assessorMu.Unlock()
-					}
-				}
-				summary, result := "", "unavailable"
-				if conn != nil {
-					var err error
-					summary, result, err = p.exchangeAssessor(jobCtx, conn, job.input, fmt.Sprintf("assessment-%d", job.input.Turn))
-					if err != nil {
-						conn.CloseNow()
-						conn = nil
-						p.assessorMu.Lock()
-						p.assessor = nil
-						p.assessorMu.Unlock()
-						recoverable = jobCtx.Err() != nil && ctx.Err() == nil
-						summary, result = "", "unavailable"
-					}
-				}
-				if ctx.Err() != nil {
-					return
-				}
-				if jobCtx.Err() != nil {
-					continue
-				}
-				if !emit(providerFact{kind: factTrainingAssessment, assessment: &trainingAssessmentResult{job: job, summary: summary, result: result}}) {
-					return
-				}
-			}
-		}
-	}()
-}
-
 func newTrainingProvider(sockets map[string]*websocket.Conn) (*trainingProvider, error) {
 	trans, director, instructor := sockets["transcription"], sockets["director"], sockets["instructor"]
 	if trans == nil || director == nil || instructor == nil || trans == director || trans == instructor || director == instructor {
@@ -1133,7 +787,7 @@ func newTrainingProvider(sockets map[string]*websocket.Conn) (*trainingProvider,
 	}
 	transcription := newRealtimeProvider(trans)
 	transcription.trainingInput = true
-	return &trainingProvider{transcription: transcription, director: director, directorRecovery: make(chan struct{}, 1), instructor: newRealtimeProvider(instructor), inputs: make(chan trainingInput, 1), assessmentJobs: make(chan trainingAssessmentJob, 1), scene: newTrainingScene()}, nil
+	return &trainingProvider{transcription: transcription, director: director, directorRecovery: make(chan struct{}, 1), instructor: newRealtimeProvider(instructor), inputs: make(chan trainingInput, 1), scene: newTrainingScene()}, nil
 }
 
 func (p *trainingProvider) acceptTrainingFinal(op *voiceOperation, peer *voiceAttachment, epoch *deliveryEpoch, turn uint64, item, text string) bool {
@@ -1244,7 +898,7 @@ func (p *trainingProvider) run(ctx context.Context, emit func(providerFact) bool
 					}
 				}
 				var event directorEventHeader
-				if received.kind != websocket.MessageText || !utf8.Valid(received.frame) || json.Unmarshal(received.frame, &event) != nil || (!benignDirectorEvent(event, received.frame) && !retiredDirectorEvent(event, received.frame, retired)) {
+				if received.kind != websocket.MessageText || !utf8.Valid(received.frame) || json.Unmarshal(received.frame, &event) != nil || (!benignRealtimeEvent(event.Type, received.frame) && !retiredDirectorEvent(event, received.frame, retired)) {
 					errs <- errTrainingDirector
 					return
 				}
@@ -1305,19 +959,7 @@ func (p *trainingProvider) run(ctx context.Context, emit func(providerFact) bool
 
 func (p *trainingProvider) close() {
 	p.closeOnce.Do(func() {
-		p.assessorMu.Lock()
-		p.closed = true
-		conn, open := p.assessor, p.assessorOpen
-		p.assessor, p.assessorOpen = nil, nil
-		p.assessorMu.Unlock()
-		if conn != nil {
-			conn.CloseNow()
-		}
-		if open != nil {
-			ctx, cancel := context.WithCancel(context.Background())
-			cancel()
-			open(ctx)
-		}
+		p.assessor.close()
 		p.transcription.close()
 		p.directorMu.Lock()
 		director := p.director
