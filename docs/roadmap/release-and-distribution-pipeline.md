@@ -16,7 +16,7 @@ The project currently has no release automation, no changelog, no binary distrib
 - CI validates correctness (clippy, tests, contracts) and dependency auditing, but does not produce distributable artifacts.
 - Tauri bundle configuration has `"targets": "all"` but no CI job invokes `cargo tauri build`.
 - No `CHANGELOG.md` or automated changelog generation exists.
-- Version numbers are declared independently in every crate manifest under `crates/`, in `crates/kiki-desktop/tauri.conf.json`, `desktop/package.json`, and `rio/package.json`, with no unification.
+- Version numbers are declared independently in every crate manifest under `crates/`, in `crates/kiki-desktop/tauri.conf.json`, and in `desktop/package.json`, with no unification.
 - `cargo audit` and `npm audit` already run in CI, but release-specific packaging and distribution steps are still absent.
 - No code signing or notarization is configured.
 - No Tauri updater plugin or update server URL is configured.

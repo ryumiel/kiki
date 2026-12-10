@@ -214,24 +214,19 @@ Select the emitted `.xctestrun` as `KIKI_UI_XCTESTRUN`. For a physical runner, u
 `-destination 'generic/platform=iOS'` and external
 `DEVELOPMENT_TEAM="$KIKI_TEST_TEAM"` instead of disabling signing. Provisioning,
 installation and physical execution belong to the operator; no team or device
-identifier is committed. Set `KIKI_UI_ENDPOINT` for the selected test route and run one explicitly selected case.
-[Current protected product route](#dcs-and-fallon-on-a-paired-rio-host)
+identifier is committed. With the installed app disconnected, run the idle
+controls check on the selected destination.
 
 ```bash
-TEST_RUNNER_KIKI_UI_ENDPOINT="$KIKI_UI_ENDPOINT" \
-  xcodebuild test-without-building -xctestrun "$KIKI_UI_XCTESTRUN" \
+xcodebuild test-without-building -xctestrun "$KIKI_UI_XCTESTRUN" \
   -destination "$KIKI_UI_DESTINATION" -parallel-testing-enabled NO \
-  -only-testing:KikiClientUITests/ClientIdleUITests/testGeneralAudioTurn
+  -only-testing:KikiClientUITests/ClientIdleUITests/testInstalledClientIdleControls
 ```
 
-The command above is one representative case. The complete test selectors,
-environment inputs and assertions live in
-[ClientIdleUITests.swift](../../crates/kiki-desktop/ios/UITests/ClientIdleUITests.swift).
 Use `platform=iOS Simulator,id=...` or `platform=iOS,id=...` for the destination.
-`TEST_RUNNER_` forwards configuration to the runner, not the subject app. Select
-one case deliberately: permission cases reset Kiki's protected resource, and
-connected cases can start capture/playback. A skipped or zero-test invocation
-establishes no result.
+The [idle test](../../crates/kiki-desktop/ios/UITests/ClientIdleUITests.swift)
+checks the app's disconnected controls without opening a voice session. For a
+connected v3 session, follow the [paired Go Rio procedure](#dcs-and-fallon-on-a-paired-rio-host).
 
 For physical acoustic tests, keep Device Hub screen interaction off during
 capture. [Apple documents the camera/microphone access conflict](https://developer.apple.com/documentation/xcode/interacting-with-your-app-in-device-hub).
