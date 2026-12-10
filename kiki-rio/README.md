@@ -185,19 +185,23 @@ only to the Rio operator.
 
 ```json
 {
-  "repository": "ssh://git@rio-memory/owner/rio-memory.git",
+  "repository": "ssh://git@memory.example.net/owner/rio-memory.git",
   "branch": "main",
   "path": "preferences/replies.md",
-  "state_file": "/absolute/private/rio-memory.db"
+  "state_file": "/absolute/private/rio-memory.db",
+  "ssh": {
+    "identity_file": "/absolute/private/rio-memory-key",
+    "known_hosts_file": "/absolute/private/rio-memory-known-hosts"
+  }
 }
 ```
 
-Use an absolute Windows path in JSON with forward slashes, for example
-`C:/Users/operator/private/rio-memory.db`. Configure the OpenSSH alias with
-a dedicated identity, `IdentitiesOnly yes`, and a verified host key. Git
-opens a dedicated SSH connection in batch mode with strict host-key
-checking. A local absolute repository path is supported for synthetic
-fixtures.
+Use absolute Windows paths in JSON with forward slashes, for example
+`C:/Users/operator/private/rio-memory.db`. For SSH, use the server's
+hostname and provide one dedicated key and a known-hosts file containing
+the server's verified host key. Rio opens a dedicated connection in batch
+mode using those files and strict host-key checking. For a synthetic local
+fixture, use an absolute repository path and omit `ssh`.
 
 Add one `Reply detail: brief` or `Reply detail: detailed` line to the
 configured Markdown file. Rio uses the selected value as a first-response
@@ -243,8 +247,9 @@ includes a published commit or the current revision associated with a
 held proposal. After three failed attempts and a final reconciliation,
 `unavailable` waits for operator action. Use
 `go run ./cmd/kiki-rio memory retry reply-detail-1` to authorize another
-bounded attempt with the same ID and base. Reconsider a stale proposal from
-the new revision before submitting a fresh ID.
+bounded attempt with the same ID and base. Status retains the unconfirmed revision of an
+inconclusive push through outages, restart and operator retry. Reconsider
+a stale proposal from the new revision before submitting a fresh ID.
 
 The fixture uses a dedicated local repository and a mock Realtime peer.
 These commands print the synthetic revisions and candidate outcomes.

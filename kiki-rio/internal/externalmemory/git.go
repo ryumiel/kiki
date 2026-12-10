@@ -18,7 +18,9 @@ const (
 	maxMarkdown   = 16 * 1024
 	acceptedRef   = "refs/kiki/accepted"
 	gitDeadline   = 8 * time.Second
-	gitSSHCommand = "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes" +
+	gitSSHCommand = `ssh -T -F none -o "IdentityFile=\"$KIKI_RIO_MEMORY_SSH_IDENTITY\""` +
+		` -o "UserKnownHostsFile=\"$KIKI_RIO_MEMORY_SSH_HOSTS\"" -o GlobalKnownHostsFile=none` +
+		" -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes" +
 		" -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ClearAllForwardings=yes" +
 		" -o ConnectTimeout=5 -o ServerAliveInterval=3 -o ServerAliveCountMax=2"
 )
@@ -85,6 +87,12 @@ func (r *gitRepository) run(ctx context.Context, input string, env []string, arg
 		"GIT_SSH_COMMAND="+gitSSHCommand,
 		"LC_ALL=C",
 	)
+	if ssh := r.config.SSH; ssh != nil {
+		command.Env = append(command.Env,
+			"KIKI_RIO_MEMORY_SSH_IDENTITY="+filepath.ToSlash(ssh.IdentityFile),
+			"KIKI_RIO_MEMORY_SSH_HOSTS="+filepath.ToSlash(ssh.KnownHostsFile),
+		)
+	}
 	command.Env = append(command.Env, env...)
 	var stdout boundedOutput
 	command.Stdout = &stdout

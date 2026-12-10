@@ -21,6 +21,12 @@ type Config struct {
 	Path       string     `json:"path"`
 	StateFile  string     `json:"state_file"`
 	Publisher  *Publisher `json:"publisher,omitempty"`
+	SSH        *SSH       `json:"ssh,omitempty"`
+}
+
+type SSH struct {
+	IdentityFile   string `json:"identity_file"`
+	KnownHostsFile string `json:"known_hosts_file"`
 }
 
 type Publisher struct {
@@ -74,6 +80,11 @@ func (c Config) validate() error {
 		if _, password := remote.User.Password(); password {
 			return errors.New("external memory repository URL must not contain a password")
 		}
+		if c.SSH == nil || !literalSSHFile(c.SSH.IdentityFile) || !literalSSHFile(c.SSH.KnownHostsFile) {
+			return errors.New("external memory SSH requires absolute, literal identity_file and known_hosts_file paths")
+		}
+	} else if c.SSH != nil {
+		return errors.New("external memory SSH settings require an SSH repository URL")
 	}
 	if !branchPattern.MatchString(c.Branch) || !pathPattern.MatchString(c.Path) ||
 		path.Clean(c.Path) != c.Path || strings.Contains(c.Path, "..") {
@@ -97,6 +108,10 @@ func (c Config) validate() error {
 		}
 	}
 	return nil
+}
+
+func literalSSHFile(filename string) bool {
+	return filepath.IsAbs(filename) && !strings.ContainsAny(filepath.ToSlash(filename), "\x00\r\n\"\\$%")
 }
 
 type Detail string

@@ -107,8 +107,31 @@ func TestExternalMemoryReconciliation(t *testing.T) {
 		accepted = revision
 		return errors.New("synthetic lost acknowledgement")
 	})
-	if got := status(proposal.ID).Candidate; got.State != reconciling || got.Attempts != 1 || fixture.Head() != accepted {
+	if got := status(proposal.ID).Candidate; got.State != reconciling || got.Attempts != 1 ||
+		got.UnconfirmedRevision != accepted || fixture.Head() != accepted {
 		t.Fatalf("uncertain candidate = %+v", got)
+	}
+
+	// Keep the inconclusive push evidence during an outage and after operator retry.
+	missingAfterPush := fixture.Origin + ".lost-ack"
+	if err := os.Rename(fixture.Origin, missingAfterPush); err != nil {
+		t.Fatal(err)
+	}
+	for range maxAttempts {
+		run(runtime, repo, noPush)
+	}
+	if got := status(proposal.ID).Candidate; got.State != unavailable || got.UnconfirmedRevision != accepted {
+		t.Fatalf("lost acknowledgement during outage = %+v", got)
+	}
+	runtime, repo = open()
+	if err := config.Retry(proposal.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(proposal.ID).Candidate; got.State != queued || got.UnconfirmedRevision != accepted {
+		t.Fatalf("operator retry erased unconfirmed revision: %+v", got)
+	}
+	if err := os.Rename(missingAfterPush, fixture.Origin); err != nil {
+		t.Fatal(err)
 	}
 
 	// The human can fast-forward to a merge with the accepted correction as its
@@ -127,7 +150,7 @@ func TestExternalMemoryReconciliation(t *testing.T) {
 	runtime, repo = open()
 	run(runtime, repo, noPush)
 	got := status(proposal.ID).Candidate
-	if got.State != published || got.Revision != accepted {
+	if got.State != published || got.Revision != accepted || got.UnconfirmedRevision != "" {
 		t.Fatalf("lost acknowledgement recovery = %+v, want %s", got, accepted)
 	}
 	if actual := fixture.Git(fixture.Origin, "show", accepted+":"+testfixture.Path); actual !=
@@ -197,7 +220,8 @@ func TestExternalMemoryReconciliation(t *testing.T) {
 	offline := status(pending.ID)
 	if offline.Refresh != "unavailable" || offline.AgeSeconds == nil ||
 		offline.Snapshot == nil || *offline.Snapshot != lastGood || runtime.Snapshot() != lastGood ||
-		offline.Candidate.State != unavailable || offline.Candidate.Attempts != maxAttempts {
+		offline.Candidate.State != unavailable || offline.Candidate.Attempts != maxAttempts ||
+		offline.Candidate.UnconfirmedRevision != "" {
 		t.Fatalf("outage: %+v, candidate %+v", offline, offline.Candidate)
 	}
 	if err := os.Rename(outage, fixture.Origin); err != nil {

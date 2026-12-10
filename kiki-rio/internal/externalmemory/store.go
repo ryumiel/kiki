@@ -49,10 +49,11 @@ func (c Candidate) validate() error {
 
 type record struct {
 	Candidate
-	ObservedTurn Observation `json:"observed_turn"`
-	State        string      `json:"state"`
-	Attempts     int         `json:"attempts"`
-	Revision     string      `json:"revision,omitempty"`
+	ObservedTurn        Observation `json:"observed_turn"`
+	State               string      `json:"state"`
+	Attempts            int         `json:"attempts"`
+	Revision            string      `json:"revision,omitempty"`
+	UnconfirmedRevision string      `json:"unconfirmed_revision,omitempty"`
 }
 
 const (

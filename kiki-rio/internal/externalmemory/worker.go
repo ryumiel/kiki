@@ -150,6 +150,9 @@ func (r *Runtime) cycle(ctx context.Context, repo *gitRepository, push func(cont
 func (r *Runtime) reconcile(ctx context.Context, repo *gitRepository, c record, head, markdown string, detail Detail, invalid bool, push func(context.Context, string, string) error) error {
 	finish := func(state, revision string) error {
 		c.State, c.Revision = state, revision
+		if state != unavailable && state != heldIDConflict {
+			c.UnconfirmedRevision = ""
+		}
 		return r.config.saveCandidate(c, true)
 	}
 	retry := func() error {
@@ -194,6 +197,7 @@ func (r *Runtime) reconcile(ctx context.Context, repo *gitRepository, c record, 
 	}
 	// Persist uncertainty before Git can affect the remote. A process that
 	// stops here recovers by searching accepted history before any new push.
+	c.UnconfirmedRevision = revision
 	if err := retry(); err != nil {
 		return err
 	}
