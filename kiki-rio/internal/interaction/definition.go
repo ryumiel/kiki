@@ -46,6 +46,7 @@ type Policy struct {
 	Capture           func() Preference
 	Compatibility     func(CompatibilityTurn) string
 	ConversationTools func(hostedCompatibility bool) []map[string]any
+	ReservedToolNames []string
 }
 
 // CompatibilityTurn describes an unregistered turn that still uses a

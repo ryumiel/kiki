@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
 func TestMalformedStatusCannotAuthorizeReuseOrStop(t *testing.T) {
@@ -149,5 +151,27 @@ func TestShutdownFenceStopsNewHello(t *testing.T) {
 	}
 	if got := s.snapshot(); got.State != "stopping" || got.Address != "" || got.Clients != nil {
 		t.Fatalf("retiring service returned readiness or an actionable roster: %#v", got)
+	}
+}
+
+func TestManagedVoiceContextRetainsApplicationPolicyUntilRetirement(t *testing.T) {
+	signal, stop := context.WithCancel(t.Context())
+	defer stop()
+	const instructions = "Synthetic managed policy"
+	signal = interaction.WithPolicy(signal, interaction.Policy{
+		Define: func(interaction.Turn) interaction.Definition {
+			return interaction.Definition{Instructions: instructions}
+		},
+	})
+	voice, retire := managedVoiceContext(signal)
+	defer retire()
+	stop()
+	policy := interaction.PolicyFrom(voice)
+	if voice.Err() != nil || policy.Define == nil || policy.Define(interaction.Turn{}).Instructions != instructions {
+		t.Fatal("service context lost its installed policy or retired before the service fence")
+	}
+	retire()
+	if voice.Err() == nil {
+		t.Fatal("service retirement did not cancel the voice context")
 	}
 }

@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"github.com/ryumiel/kiki/kiki-rio/internal/lifecycle"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
@@ -133,7 +135,8 @@ func TestCommandExplicitOpenAISelection(t *testing.T) {
 			t.Fatalf("unexpected process setting lookup: %s", key)
 			return ""
 		}
-	}, func(_ context.Context, listener net.Listener, path string) error {
+	}, func(ctx context.Context, listener net.Listener, path string) error {
+		assertGeneralLaunchPolicy(t, ctx)
 		calls++
 		if !listener.Addr().(*net.TCPAddr).IP.IsLoopback() || path != fixturePath {
 			t.Error("explicit configuration did not reach the loopback serving boundary")
@@ -160,7 +163,8 @@ func TestCommandExplicitGrokSelection(t *testing.T) {
 	}, func(context.Context, net.Listener, string) error {
 		t.Error("Grok selection activated OpenAI")
 		return nil
-	}, func(_ context.Context, listener net.Listener, key string) error {
+	}, func(ctx context.Context, listener net.Listener, key string) error {
+		assertGeneralLaunchPolicy(t, ctx)
 		calls++
 		if !listener.Addr().(*net.TCPAddr).IP.IsLoopback() || key != fixtureKey {
 			t.Error("Grok selection did not pass its credential to the loopback serving boundary")
@@ -200,8 +204,13 @@ func TestCommandProtectedProviderDispatch(t *testing.T) {
 			err := run(context.Background(), tc.args, strings.NewReader(""), io.Discard, io.Discard, func(string) string {
 				t.Fatal("protected CLI looked up a provider credential before managed dispatch")
 				return ""
-			}, nil, nil, func(_ context.Context, config lifecycle.Config, _ string, _ func(string)) error {
+			}, unreachableProvider, unreachableProvider, func(ctx context.Context, config lifecycle.Config, _ string, _ func(string)) error {
 				calls++
+				if config.RequiredActivity == "" {
+					assertGeneralLaunchPolicy(t, ctx)
+				} else if interaction.PolicyFrom(ctx).Define != nil {
+					t.Fatal("owner-required Training inherited the General persona")
+				}
 				if config.PairingProfile != "fixture" || config.Provider != tc.wantProvider || config.Listen != "127.0.0.1:0" ||
 					(config.RequiredActivity == "flight_training") != (tc.name == "protected Training") {
 					t.Errorf("unexpected managed configuration: %#v", config)
@@ -216,6 +225,21 @@ func TestCommandProtectedProviderDispatch(t *testing.T) {
 				t.Fatalf("protected launch did not reach managed service: %v", err)
 			}
 		})
+	}
+}
+
+func unreachableProvider(context.Context, net.Listener, string) error {
+	return errors.New("unexpected foreground provider")
+}
+
+func assertGeneralLaunchPolicy(t *testing.T, ctx context.Context) {
+	t.Helper()
+	policy := interaction.PolicyFrom(ctx)
+	if policy.Define == nil || policy.Compatibility == nil || policy.Capture != nil {
+		t.Fatalf("unexpected General policy at launch")
+	}
+	if got := policy.Define(interaction.Turn{UseGeneralInstructions: true}).Instructions; got != kikiapp.PersonalInstructions {
+		t.Fatalf("General launch selected unexpected instructions: %q", got)
 	}
 }
 

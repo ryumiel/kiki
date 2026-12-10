@@ -2,14 +2,20 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory"
+	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory/testfixture"
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 func TestCommandExternalMemoryCandidateCustody(t *testing.T) {
@@ -76,5 +82,61 @@ func TestCommandExternalMemoryCandidateCustody(t *testing.T) {
 	}
 	if err := command("retry", id); err == nil {
 		t.Fatal("retry accepted a held candidate")
+	}
+}
+
+func TestCommandForegroundOpenAIMemoryPolicy(t *testing.T) {
+	fixture := testfixture.New(t)
+	cfg := externalmemory.Config{
+		Repository: fixture.Origin, Branch: "main", Path: testfixture.Path,
+		StateFile: filepath.Join(t.TempDir(), "memory.db"),
+	}
+	filename := filepath.Join(t.TempDir(), "memory.json")
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filename, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	err = runTest(ctx, []string{"-provider", "openai"}, io.Discard, io.Discard,
+		func(key string) string {
+			if key == memoryConfigSetting {
+				return filename
+			}
+			return ""
+		}, func(ctx context.Context, _ net.Listener, _ string) error {
+			policy := interaction.PolicyFrom(ctx)
+			if policy.Define == nil || policy.Capture == nil {
+				t.Fatal("foreground OpenAI did not install the configured memory policy")
+			}
+			timer := time.NewTicker(20 * time.Millisecond)
+			defer timer.Stop()
+			for {
+				preference := policy.Capture()
+				if preference.Observe != nil {
+					got := policy.Define(interaction.Turn{UseGeneralInstructions: true, Preference: preference}).Instructions
+					if !strings.HasPrefix(got, kikiapp.PersonalInstructions) || !strings.Contains(got, "prefer a concise answer") {
+						t.Fatalf("unexpected projected preference: %q", got)
+					}
+					preference.Observe()
+					return nil
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-timer.C:
+				}
+			}
+		}, unreachableProvider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observations, err := cfg.Observations()
+	if err != nil || len(observations) != 1 || observations[0].Revision != fixture.Head() ||
+		observations[0].Path != testfixture.Path {
+		t.Fatalf("launch observation = %+v, error = %v", observations, err)
 	}
 }

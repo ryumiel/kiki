@@ -63,10 +63,8 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 	for _, tool := range slices.Concat(realTimerTools, conditionalAlertTools, flightNoteTools) {
 		used[tool["name"].(string)] = true
 	}
-	if offers := s.config.turnPolicy.ConversationTools; offers != nil {
-		for _, tool := range offers(s.config.hostedTraining != nil) {
-			used[tool["name"].(string)] = true
-		}
+	for _, name := range s.config.turnPolicy.ReservedToolNames {
+		used[name] = true
 	}
 	add := func(d object, device *capabilityPublication) string {
 		tool := maps.Clone(d["tool"].(object))

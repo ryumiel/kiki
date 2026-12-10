@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
@@ -110,6 +111,8 @@ func newGrokFixtureWithOptions(t *testing.T, options grokOptions, configure func
 		configure(&cfg)
 	}
 	t.Cleanup(startTestVoice(t, ctx, func(ctx context.Context) error {
+		ctx = interaction.WithPolicy(ctx, cfg.turnPolicy)
+		cfg.turnPolicy = interaction.Policy{}
 		return serveVoice(ctx, ln, cfg)
 	}))
 	return f

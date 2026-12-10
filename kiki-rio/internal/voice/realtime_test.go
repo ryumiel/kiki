@@ -18,6 +18,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
@@ -125,6 +126,8 @@ func newRealtimeTransportFixture(t *testing.T, wrap func(net.Listener) net.Liste
 		if cfg.trainingWriter == nil && cfg.legacyHostedActivity() {
 			cfg.trainingWriter = fixtureTrainingWriter
 		}
+		ctx = interaction.WithPolicy(ctx, cfg.turnPolicy)
+		cfg.turnPolicy = interaction.Policy{}
 		return serveVoice(ctx, ln, cfg)
 	})
 	t.Cleanup(stop)

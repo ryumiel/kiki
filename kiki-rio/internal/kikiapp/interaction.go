@@ -52,7 +52,12 @@ func DefineInteraction(turn interaction.Turn) interaction.Definition {
 }
 
 func GeneralPolicy() interaction.Policy {
+	reservedTools := make([]string, 0, len(rioConversationTools))
+	for _, tool := range rioConversationTools {
+		reservedTools = append(reservedTools, tool["name"].(string))
+	}
 	return interaction.Policy{
+		ReservedToolNames: reservedTools,
 		Define:            DefineInteraction,
 		ConversationTools: ConversationTools,
 		Compatibility: func(turn interaction.CompatibilityTurn) string {

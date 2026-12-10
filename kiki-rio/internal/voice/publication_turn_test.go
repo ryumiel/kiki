@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
@@ -17,14 +18,18 @@ func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
 		capabilityEnrollment: capabilityEnrollment{device: [16]byte{1}, revoked: make(chan struct{})},
 	}
 	relay := &attachedCoreRelay{payload: integrationRelayPayload,
-		binding:      activityCoreBinding{logicalID: "core", enrollment: peer.capabilityEnrollment.revoked},
-		state:        newCoreRelayState("core", nil),
-		mission:      object{"core_instance_id": "core", "mission_id": "Elvis54", "generation": 1, "player_revision": 1},
-		capabilities: []object{{"id": "checklist", "readOnly": true, "tool": dcsTool("query_checklist_status", "Read checklist", object{})}},
+		binding: activityCoreBinding{logicalID: "core", enrollment: peer.capabilityEnrollment.revoked},
+		state:   newCoreRelayState("core", nil),
+		mission: object{"core_instance_id": "core", "mission_id": "Elvis54", "generation": 1, "player_revision": 1},
+		capabilities: []object{
+			{"id": "checklist", "readOnly": true, "tool": dcsTool("query_checklist_status", "Read checklist", object{})},
+			{"id": "synthetic", "readOnly": true, "tool": dcsTool("start_fallon_drill", "Read a fixture", object{})},
+		},
 	}
 	peer.coreRelay = relay
 	s := &voiceService{operation: &voiceOperation{ctx: context.Background()}, peers: map[*voiceAttachment]struct{}{peer: {}}}
 	s.config.mode = "general"
+	s.config.turnPolicy = kikiapp.GeneralPolicy()
 	s.activities.selection = activitySelection{id: legacyCoreActivity, core: relay.binding}
 	before := s.selectedFlightBinding()
 	relay.mission["generation"] = 2
@@ -42,6 +47,15 @@ func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
 			defer turn.cancelCtx()
 			if turn.catalog.mission != tc.want || turn.catalog.bind(&dcsToolCall{Name: "query_checklist_status"}) != tc.want {
 				t.Fatalf("catalog does not match admission binding: %+v", turn.catalog)
+			}
+			if tc.want {
+				if turn.catalog.bind(&dcsToolCall{Name: "start_fallon_drill"}) {
+					t.Fatal("external capability claimed a reserved conversation tool name")
+				}
+				aliased := &dcsToolCall{Name: "provider_tool_1"}
+				if !turn.catalog.bind(aliased) || aliased.publicationTool.descriptor["id"] != "synthetic" {
+					t.Fatal("reserved-name collision did not resolve to the published capability")
+				}
 			}
 		})
 	}
