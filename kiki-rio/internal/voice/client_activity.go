@@ -9,7 +9,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
 const (
@@ -378,12 +378,14 @@ func (*clientActivityTurn) isTurnLocalRead(*dcsToolCall) bool    { return true }
 func (t *clientActivityTurn) observationCurrent() bool {
 	return t.claim(func() bool { return true })
 }
-func (t *clientActivityTurn) interactionContext(first, followup, _ bool) *kikiapp.TurnContext {
+func (t *clientActivityTurn) interactionContext(_, followup, _ bool) *interaction.TurnContext {
 	tools := t.tools
 	if followup {
 		tools = []object{}
 	}
-	return &kikiapp.TurnContext{First: first, Instructions: t.instructions, Tools: tools}
+	return &interaction.TurnContext{Registered: true, Definition: interaction.Definition{
+		Revision: t.activity.definition.revision, Instructions: t.instructions, Tools: tools,
+	}}
 }
 
 type clientActivityCall struct {

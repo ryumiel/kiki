@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -98,7 +99,7 @@ func TestTimerSpeechWaitsForPilotAndUsesExistingOutput(t *testing.T) {
 	s.advanceTimerSpeech()
 	select {
 	case action := <-op.writes:
-		if action.kind != providerCreate || action.programSpeech != "Your timer is complete. Check fuel." {
+		if action.kind != providerCreate || !action.announcement || action.instructions != kikiapp.AnnouncementInstructions("Your timer is complete. Check fuel.") {
 			t.Fatalf("unexpected output: %+v", action)
 		}
 	default:
@@ -217,8 +218,8 @@ func TestMissionTimerRemindersStayWithTheirIDs(t *testing.T) {
 	for _, expected := range []string{"Your mission timer is complete. check fuel", "Your mission timer is complete. contact tower"} {
 		s.advanceTimerSpeech()
 		action := <-op.writes
-		if action.programSpeech != expected {
-			t.Fatalf("got speech %q, want %q", action.programSpeech, expected)
+		if !action.announcement || action.instructions != kikiapp.AnnouncementInstructions(expected) {
+			t.Fatalf("got speech %q, want %q", action.instructions, expected)
 		}
 		s.generation = nil
 	}

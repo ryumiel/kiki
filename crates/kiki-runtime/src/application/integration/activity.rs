@@ -3,6 +3,9 @@ use serde_json::{json, Value};
 
 use super::core_relay_write::MissionRef;
 
+const CORE_INTERACTION: &str =
+    include_str!("../../../../../kiki-rio/internal/kikiapp/core_interaction.txt");
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum MissionObservation {
     Unavailable,
@@ -47,10 +50,14 @@ pub(crate) fn publication(
         "capabilities": capabilities
     });
     if registered {
+        let policy = CORE_INTERACTION.trim_end().replace("\r\n", "\n");
+        let instructions = format!(
+            "{policy}\nUse the simulator clock for mission or unspecified time. Use qualified ownship state for flight or unspecified status when offered. If a source is unavailable, say the readings are unavailable."
+        );
         publication["activity_definition"] = json!({
             "activity_id": "dcs",
-            "definition_revision": "00000000000000000000000000000001",
-            "instructions": "Use the simulator clock for mission time and for time without a qualifier. Use qualified ownship state for flight status and for status without a qualifier when the source is offered. If the source is unavailable, report that the readings are unavailable."
+            "definition_revision": "00000000000000000000000000000002",
+            "instructions": instructions
         });
     }
     publication

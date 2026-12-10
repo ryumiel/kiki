@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 const testLowFuelWarning = "PLT_WARN_LFUELLOW"
@@ -236,7 +235,7 @@ func checkConditionalAlertVoicePath(t *testing.T, provider, kind string) {
 		t.Fatal(err)
 	}
 	if provider == "grok" {
-		f := newGrokFixtureWithListener(t, kikiapp.GeneralInstructions, func(c *serviceConfig) {
+		f := newGrokFixtureWithListener(t, func(c *serviceConfig) {
 			c.mode, c.dcs = "dcs", route
 		}, nil, nil, nil)
 		p := realPeer(t, f.ln)

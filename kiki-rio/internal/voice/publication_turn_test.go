@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
@@ -94,17 +93,10 @@ func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
 			wrap := func(l net.Listener) net.Listener { return &capabilityFixtureListener{Listener: l} }
 			var f *realtimeFixture
 			if adapter == "Grok" {
-				f = newGrokFixtureWithListener(t, kikiapp.GeneralInstructions, nil, nil, wrap, nil)
+				f = newGrokFixtureWithListener(t, nil, nil, wrap, nil)
 			} else if adapter == "OpenAI end" {
 				f = newRealtimeFixtureWithConfig(t, wrap, nil, func(cfg *serviceConfig) {
-					setup := cfg.setup
-					cfg.setup = func(ctx context.Context, prompts object) (streamingProvider, error) {
-						p, err := setup(ctx, prompts)
-						if err == nil {
-							p.(*realtimeProvider).generalEndTool = true
-						}
-						return p, err
-					}
+					cfg.generalEndTool = true
 				})
 			} else {
 				f = newRealtimeFixture(t, wrap)
@@ -199,7 +191,7 @@ func TestPublicationReplacementUpdatesProviderToolSets(t *testing.T) {
 			wrap := func(l net.Listener) net.Listener { return &capabilityFixtureListener{Listener: l} }
 			var f *realtimeFixture
 			if adapter == "Grok" {
-				f = newGrokFixtureWithListener(t, kikiapp.GeneralInstructions, nil, nil, wrap, nil)
+				f = newGrokFixtureWithListener(t, nil, nil, wrap, nil)
 			} else {
 				f = newRealtimeFixture(t, wrap)
 			}

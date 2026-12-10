@@ -110,18 +110,20 @@ and operator commands are documented in the
 
 ## Conversation and media providers
 
-The voice service supplies current activity, authorized publications and
-provider capabilities to the [Kiki application definition](../../kiki-rio/internal/kikiapp/interaction.go).
-The definition returns instructions, tool descriptors and proposal categories
-to both adapters. OpenAI encodes these on explicit response requests. Grok
-encodes them in session updates before committing audio and before tool
-continuations. Device context is data in the instructions. The service still
-checks the selected publication before dispatch.
+Voice setup establishes provider transport and audio settings with empty
+instructions and offers. At turn admission, the selected module supplies the
+instruction text, definition revision, and the catalog for that interaction.
+The service adds authorized context as data and checks the captured publication
+again before execution. OpenAI encodes the definition on its response request.
+Grok installs the same definition before committing audio and before a tool
+continuation. A continuation keeps the admitted instructions and only the
+offers authorized at that stage.
 
 | Policy | Owner and source |
 | --- | --- |
-| General and Personal instructions, local tool offers and announcement instructions | [Kiki interaction definition](../../kiki-rio/internal/kikiapp/interaction.go). The voice service supplies the available tools and preferences for each route. OpenAI General retains its end tool. |
-| DCS observations and continuations | The [DCS application policy](../../kiki-rio/internal/kikiapp/dcs.go) supplies mission and cockpit instructions and read continuation eligibility. The [DCS route](../../kiki-rio/internal/voice/dcs_interaction.go) supplies available descriptors, verifies authority and qualifies observations against Core. It returns context updates and write or withdrawal decisions to the adapter. |
+| Registered instructions and capabilities | The [client activity owner](../../kiki-rio/internal/voice/client_activity.go) or the [Integration publication](../../crates/kiki-runtime/src/application/integration/activity.rs) supplies the definition and catalog. |
+| General conversation and application tools | The [Kiki interaction policy](../../kiki-rio/internal/kikiapp/interaction.go) supplies General preferences and service-owned offers where the application enables them. OpenAI General retains its end tool. |
+| Standalone Core compatibility | The [DCS route](../../kiki-rio/internal/voice/dcs_interaction.go) supplies the admitted definition, verifies authority and qualifies observations against Core. |
 | Pilot alerts, flight notes and mission reminders | The [Core module policy](../../kiki-rio/internal/coremodule/pilot_policy.go) owns operation-scoped application state and returns tool results or announcements. Rio owns the output slot and schedules announcements with the same input and playback rules as other conversation output. |
 | Training composition | Frontend and Integration use the same [native Training owner](../../crates/kiki-desktop/src/client_training.rs) for role inputs, scene and progression. Rio runs generic model tasks, speech synthesis and playback receipt validation. Standalone Training requires the protected owner before voice Start. |
 | Provider encoding and settlement | The OpenAI and Grok codecs own event shape, correlation and history edits. The client activity model task forwards correlated argument deltas only for opted-in public output. Rio owns cancellation and settles already dispatched effects under their original authority. |
@@ -142,11 +144,11 @@ dispatch. It settles late or uncertain effects using the original call and
 conversation identities. Manual snapshots and accepted relay observations feed
 the same application policy.
 
-The application definition depends only on the Go standard library. The
-voice service projects route state into its inputs, and the codecs consume
-its outputs at their wire boundaries. Core remains the authority for
-execution and observation validity. Foreground standalone OpenAI General
-continues to be the route that applies external reply preferences.
+The [provider input type](../../kiki-rio/internal/interaction/definition.go)
+carries the admitted revision inside Rio. The adapters encode instructions and
+offers for the provider and use the admitted route for proposal correlation.
+Core remains the authority for execution and observation validity. Foreground
+standalone OpenAI General applies external reply preferences.
 
 Offline adapter fixtures verify neutral device context, intent arguments,
 publication replacement, and suppression of replayed timer calls. Live model

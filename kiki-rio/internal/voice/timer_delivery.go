@@ -2,6 +2,8 @@ package voice
 
 import (
 	"strings"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 // timerExpired reaches the service's serialized event loop. The originating
@@ -91,7 +93,7 @@ func (s *voiceService) advanceTimerSpeech() {
 	}
 	op.writes <- providerAction{
 		providerActionID: providerActionID{kind: providerCreate, turn: g.token},
-		dispatch:         g.createDispatch, programSpeech: text,
+		dispatch:         g.createDispatch, announcement: true, instructions: kikiapp.AnnouncementInstructions(text),
 	}
 }
 

@@ -256,38 +256,25 @@ func (f *setupFixture) expectCounts(source, mint, upgrade int32) {
 	}
 }
 
-func (f *setupFixture) expectEffectiveUpdate(expected object) {
+func (f *setupFixture) expectEffectiveUpdate() {
 	f.t.Helper()
 	update := f.wsCommand("session.update")
-	if !reflect.DeepEqual(update["session"], fixtureGeneralSession(expected)) {
-		f.t.Fatal("effective setup request did not match the General profile")
+	if !reflect.DeepEqual(update["session"], fixtureNeutralSession()) {
+		f.t.Fatal("effective setup request did not match the neutral profile")
 	}
 }
 
-func (f *setupFixture) confirm(prompts object) {
+func (f *setupFixture) confirm() {
 	f.t.Helper()
-	f.provider(object{"type": "session.updated", "session": fixtureGeneralSession(prompts)})
+	f.provider(object{"type": "session.updated", "session": fixtureNeutralSession()})
 }
 
 // The peer owns its contract fixture independently of the connector. In
 // particular, building the reply with the client's builder would hide an
 // outgoing prompt, rate or profile regression from both peer assertions.
-func fixtureGeneralSession(prompts object) object {
-	text := "You are Kiki, a general conversation companion.\n" +
-		"Keep responses brief and use English for push-to-talk conversation.\n" +
-		"You cannot act on external systems or access live cockpit state.\n" +
-		"Do not claim to perform external actions or access live systems.\n" +
-		"When explicitly asked for real-world time, use a timestamp from this request's device clock result and identify it as the capturing device's local time.\n" +
-		"If there is no device clock result yet and the device clock function is offered, call it.\n" +
-		"If the function is not offered or the result has no timestamp, say the capturing device's clock is unavailable and do not substitute another clock."
-	if value, ok := prompts["user_profile"].(string); ok && value != "" {
-		text = fmt.Sprintf("%s\n\nUser profile:\n%s", text, value)
-	}
-	if value, ok := prompts["ai_persona"].(string); ok && value != "" {
-		text = fmt.Sprintf("%s\n\nAI persona:\n%s", text, value)
-	}
+func fixtureNeutralSession() object {
 	return object{
-		"type": "realtime", "model": "gpt-realtime-2.1", "instructions": text, "tools": []any{},
+		"type": "realtime", "model": "gpt-realtime-2.1", "instructions": "", "tools": []any{},
 		"audio": object{
 			"input": object{
 				"format":         object{"type": "audio/pcm", "rate": float64(24000)},
@@ -307,11 +294,11 @@ func TestPersonalSetupTLSRoundTrip(t *testing.T) {
 	prompts := object{"user_profile": "synthetic profile", "ai_persona": "synthetic persona"}
 	p.send(object{"type": "start", "request_id": 3, "prompts": prompts})
 	f.watch(f.peers)
-	f.expectEffectiveUpdate(prompts)
+	f.expectEffectiveUpdate()
 	f.provider(object{"type": "session.created"})
 	f.wsBarrier()
 	heartbeat(p)
-	f.confirm(prompts)
+	f.confirm()
 	op := p.reply(3)["operation_id"]
 	p.status(op, false, false)
 	f.expectCounts(1, 1, 1)
@@ -358,12 +345,12 @@ func TestPersonalSetupPendingReattach(t *testing.T) {
 	prompts := object{"user_profile": "original synthetic profile"}
 	a.send(object{"type": "start", "request_id": 7, "prompts": prompts})
 	f.watch(f.peers)
-	f.expectEffectiveUpdate(prompts)
+	f.expectEffectiveUpdate()
 	a.c.Close()
 	b := replacementPeer(t, f.ln, f.ctx)
 	heartbeat(b)
 	f.expectCounts(1, 1, 1)
-	f.confirm(prompts)
+	f.confirm()
 	status := b.read("status")
 	op, ok := status["operation_id"].(string)
 	if !ok || len(op) != 32 || status["provider"] != "ready" ||
@@ -384,7 +371,7 @@ func TestPersonalSetupPendingEndClosesSocket(t *testing.T) {
 	readyPeer(p, nil)
 	p.send(object{"type": "start", "request_id": 3})
 	f.watch(f.peers)
-	f.expectEffectiveUpdate(nil)
+	f.expectEffectiveUpdate()
 	p.send(object{"type": "end", "request_id": 4, "operation_id": nil})
 	p.reply(4)
 	p.status(nil, false, false)
@@ -451,14 +438,14 @@ func TestPersonalSetupEffectiveConfigFailure(t *testing.T) {
 			readyPeer(p, nil)
 			p.send(object{"type": "start", "request_id": 3})
 			f.watch(f.peers)
-			f.expectEffectiveUpdate(nil)
+			f.expectEffectiveUpdate()
 			if scenario == "mismatch" {
-				changed := fixtureGeneralSession(nil)
+				changed := fixtureNeutralSession()
 				changed["audio"].(object)["input"].(object)["transcription"] = object{"model": "synthetic-mismatch"}
 				f.provider(object{"type": "session.updated", "session": changed})
 			}
 			if strings.HasPrefix(scenario, "case-alias") {
-				raw, err := json.Marshal(fixtureGeneralSession(nil))
+				raw, err := json.Marshal(fixtureNeutralSession())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -618,8 +605,8 @@ func TestPersonalSetupDeadlineReleasesOwnerWhileSourceHeld(t *testing.T) {
 			}
 			p.send(object{"type": "start", "request_id": 5})
 			f.watch(f.peers)
-			f.expectEffectiveUpdate(nil)
-			f.confirm(nil)
+			f.expectEffectiveUpdate()
+			f.confirm()
 			op := p.reply(5)["operation_id"]
 			p.status(op, false, false)
 			f.expectCounts(2, 1, 1)

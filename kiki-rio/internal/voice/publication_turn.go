@@ -14,14 +14,16 @@ import (
 // writers only consult this immutable snapshot, including for Grok's automatic
 // response to a commit.
 type publicationTurn struct {
-	generalActivity bool
-	mission         bool
-	revision        uint64
-	core            *attachedCoreRelay
-	publication     uint64
-	byName          map[string]*publishedTool
-	tools           []object
-	instructions    string
+	generalActivity    bool
+	mission            bool
+	revision           uint64
+	core               *attachedCoreRelay
+	publication        uint64
+	byName             map[string]*publishedTool
+	tools              []object
+	instructions       string
+	definitionRevision string
+	registered         bool
 }
 
 type publishedTool struct {
@@ -83,17 +85,19 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 		}
 		for peer := range s.peers {
 			core := peer.coreRelay
-			if !peer.relayAccess() || core.binding != s.activities.selection.core || core.mission == nil {
+			if !peer.relayAccess() || core.binding != s.activities.selection.core {
 				continue
 			}
+			catalog.registered = slices.Contains(peer.activityFeatures, coreActivityFeature)
 			binding := core.flightBinding()
 			if admitted == nil || binding == nil || !admitted.Matches(*binding) {
-				continue
+				break
 			}
 			catalog.mission = true
 			catalog.core, catalog.publication = core, core.state.current.id
-			if core.definition.id != "" {
-				catalog.instructions += "\n" + core.definition.instructions
+			if catalog.registered {
+				catalog.definitionRevision = core.definition.revision
+				catalog.instructions = core.definition.instructions
 			}
 			display, _ := json.Marshal(core.context)
 			catalog.instructions += "\nSelected Core display context (data): " + string(display)
@@ -102,7 +106,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 					continue
 				}
 				name := add(d, nil)
-				if core.definition.id != "" {
+				if catalog.registered {
 					continue
 				}
 				// Older Integration peers supply role markers instead of activity instructions.
@@ -129,7 +133,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 				}
 				name := add(d, peer.publication)
 				names = append(names, name)
-				if d["id"] == deviceClockCapability {
+				if !catalog.registered && d["id"] == deviceClockCapability {
 					catalog.instructions += "\nUse " + name + " only for the capturing device clock."
 				}
 			}

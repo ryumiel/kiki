@@ -12,20 +12,23 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
 type genericInteractionRoute struct {
 	realtimeTurnRoute
-	ctx  context.Context
-	tool object
+	ctx      context.Context
+	tool     object
+	revision string
 }
 
 func (r genericInteractionRoute) turnContext() context.Context                 { return r.ctx }
 func (genericInteractionRoute) prepareWrite() error                            { return nil }
 func (genericInteractionRoute) contextUpdate(revision uint64) (uint64, string) { return revision, "" }
-func (r genericInteractionRoute) interactionContext(first, _, _ bool) *kikiapp.TurnContext {
-	return &kikiapp.TurnContext{First: first, Instructions: "Read the published workspace status.", Tools: []object{r.tool}}
+func (r genericInteractionRoute) interactionContext(_, _, _ bool) *interaction.TurnContext {
+	return &interaction.TurnContext{Registered: true, Definition: interaction.Definition{
+		Revision: r.revision, Instructions: "Read the published workspace status.", Tools: []object{r.tool},
+	}}
 }
 
 func (r genericInteractionRoute) bindCall(call *dcsToolCall) bool {
@@ -47,11 +50,12 @@ func TestGenericInteractionDefinitionAcrossAdapters(t *testing.T) {
 		{"Grok", "session.update", "session", true, providerCommit},
 	} {
 		for _, proposal := range []struct {
-			name, tool string
-			want       providerFactKind
+			name, tool, revision string
+			want                 providerFactKind
 		}{
-			{"offered", offeredName, factScopedTool},
-			{"unoffered", "unknown_capability", factInvalid},
+			{"offered", offeredName, "test-revision", factScopedTool},
+			{"unoffered", "unknown_capability", "test-revision", factInvalid},
+			{"withdrawn", offeredName, "", factInvalid},
 		} {
 			t.Run(provider.name+"/"+proposal.name, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -89,7 +93,7 @@ func TestGenericInteractionDefinitionAcrossAdapters(t *testing.T) {
 				p := newRealtimeProvider(ws)
 				defer p.close()
 				p.grok = provider.grok
-				route := genericInteractionRoute{ctx: ctx, tool: tool}
+				route := genericInteractionRoute{ctx: ctx, tool: tool, revision: proposal.revision}
 				action := providerAction{providerActionID: providerActionID{kind: provider.action, turn: 1}, dispatch: &providerDispatch{}, route: route}
 				if err := p.writeAction(ctx, action); err != nil {
 					t.Fatal(err)
@@ -97,8 +101,13 @@ func TestGenericInteractionDefinitionAcrossAdapters(t *testing.T) {
 				select {
 				case message := <-received:
 					definition, _ := message[provider.field].(map[string]any)
-					if message["type"] != provider.message || definition["instructions"] != "Read the published workspace status." ||
-						!reflect.DeepEqual(definition["tools"], []any{tool}) {
+					var wantInstructions string
+					wantTools := []any{}
+					if proposal.revision != "" {
+						wantInstructions, wantTools = "Read the published workspace status.", []any{tool}
+					}
+					if message["type"] != provider.message || definition["instructions"] != wantInstructions ||
+						!reflect.DeepEqual(definition["tools"], wantTools) {
 						t.Fatalf("generic definition = %#v", message)
 					}
 				case err := <-serverErrors:

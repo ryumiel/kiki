@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 func boolRef(value bool) *bool { return &value }
@@ -186,7 +185,7 @@ func TestFlightNoteQuietAtProviderBoundary(t *testing.T) {
 				configure := func(c *serviceConfig) { c.mode, c.dcs, c.noteStoreDir = "dcs", route, dir }
 				var f *realtimeFixture
 				if provider == "grok" {
-					f = newGrokFixtureWithListener(t, kikiapp.GeneralInstructions, configure, nil, nil, nil)
+					f = newGrokFixtureWithListener(t, configure, nil, nil, nil)
 				} else {
 					f = newRealtimeFixtureWithConfig(t, nil, nil, configure)
 				}
