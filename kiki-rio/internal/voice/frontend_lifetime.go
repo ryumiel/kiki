@@ -2,12 +2,68 @@ package voice
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"io"
 	"net"
 	"sync"
 )
 
 type frontendLifetimeKey struct{}
+type supervisedRelayKey struct{}
+
+// WithSupervisedRelay enables shared framing only for the native launcher
+// socket admitted by WithFrontendLifetime.
+func WithSupervisedRelay(ctx context.Context) context.Context {
+	return context.WithValue(ctx, supervisedRelayKey{}, true)
+}
+
+// supervisedRelayConn carries one connection-local grant. The listener creates
+// it only after verifying the launcher owns the accepted native socket.
+type supervisedRelayConn struct {
+	*integrationDCSConn
+	device [16]byte
+}
+
+func newSupervisedRelayConn(ctx context.Context, conn net.Conn) *supervisedRelayConn {
+	lifetime, cancel := context.WithCancel(ctx)
+	peer := &supervisedRelayConn{
+		integrationDCSConn: &integrationDCSConn{Conn: conn, ctx: lifetime, cancel: cancel},
+	}
+	rand.Read(peer.device[:])
+	return peer
+}
+
+func (c *supervisedRelayConn) SharedConversation() bool { return true }
+func (c *supervisedRelayConn) PairingRevoked() bool     { return c.ctx.Err() != nil }
+func (c *supervisedRelayConn) ClaimPairingAttachment() bool {
+	return c.ctx.Err() == nil
+}
+func (c *supervisedRelayConn) PairingAttachmentRetired() {}
+
+func (c *supervisedRelayConn) PairingCapabilityEnrollment() ([16]byte, <-chan struct{}) {
+	return c.device, c.ctx.Done()
+}
+
+func (c *supervisedRelayConn) ClaimCoreRelay() (string, string, <-chan struct{}, func(func() bool) bool, func()) {
+	return hex.EncodeToString(c.device[:]), "Local Core", c.ctx.Done(), func(begin func() bool) bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.ctx.Err() == nil && begin()
+	}, nil
+}
+
+// Both supervised launch modes have the same provider transport fence.
+func supervisedVoiceOwner(conn net.Conn) *integrationDCSConn {
+	switch peer := conn.(type) {
+	case *integrationDCSConn:
+		return peer
+	case *supervisedRelayConn:
+		return peer.integrationDCSConn
+	default:
+		return nil
+	}
+}
 
 type frontendLifetime struct {
 	mu         sync.Mutex

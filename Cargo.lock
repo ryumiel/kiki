@@ -3689,6 +3689,7 @@ dependencies = [
  "ctrlc",
  "futures-util",
  "gilrs",
+ "jsonschema",
  "kiki-api",
  "kiki-core",
  "kiki-dcs",

@@ -36,8 +36,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	// The supervisor appends this private transport selector after the normal
 	// provider options. Direct Core discovery uses the public --connect-core option.
-	integration := len(args) != 0 && args[len(args)-1] == "--integration-supervised-dcs"
-	if integration {
+	supervisedRelay := len(args) != 0 && args[len(args)-1] == "--integration-supervised-relay"
+	if supervisedRelay {
 		args = args[:len(args)-1]
 	}
 	flags := flag.NewFlagSet("kiki-rio", flag.ContinueOnError)
@@ -52,7 +52,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	usesCore := integration || *connectCore
+	usesCore := supervisedRelay || *connectCore
 	var listenExplicit, profileExplicit bool
 	flags.Visit(func(f *flag.Flag) {
 		switch f.Name {
@@ -96,7 +96,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		*pairingProfile != "" || serve == nil || *address != "127.0.0.1:0") {
 		return errors.New("supervised Frontend Rio requires a General provider on a private ephemeral loopback listener")
 	}
-	if integration && (*connectCore || *frontend || command != "" || *isolated || *mode != "general" ||
+	if supervisedRelay && (*connectCore || *frontend || command != "" || *isolated || *mode != "general" ||
 		*pairingProfile != "" || serve == nil || *address != "127.0.0.1:0") {
 		return errors.New("supervised Integration Rio requires DCS on a private ephemeral loopback listener")
 	}
@@ -121,12 +121,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if managed && *provider == "grok" && *pairingProfile == "" {
 		return errors.New("managed Grok General requires a pairing profile")
 	}
-	if usesCore {
-		if integration {
-			route, err = voice.NewSupervisedDCSRoute(lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"))
-		} else {
-			route, err = voice.NewDCSRoute(lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"), lookup("KIKI_IPC_TOKEN"))
-		}
+	if *connectCore {
+		route, err = voice.NewDCSRoute(lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"), lookup("KIKI_IPC_TOKEN"))
 		if err != nil {
 			return err
 		}
@@ -144,13 +140,14 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if *frontend {
 		return serveFrontend(ctx, *address, credential, stdin, stdout, serve)
 	}
-	if integration {
-		return serveIntegrationDCS(ctx, *address, stdin, stdout, route, func(ctx context.Context, ln net.Listener) error {
+	if supervisedRelay {
+		return serveSupervised(ctx, *address, stdin, stdout, func(ctx context.Context, ln net.Listener, _ frontendPeer) error {
 			diagnostics := lookup("KIKI_RIO_OWNED_DCS") == "1"
+			ctx = voice.WithSupervisedRelay(ctx)
 			if *provider == "grok" {
-				return voice.ServeDCSGrok(ctx, ln, credential, route, diagnostics)
+				return voice.ServeSupervisedRelayGrok(ctx, ln, credential, diagnostics)
 			}
-			return voice.ServeDCSOpenAI(ctx, ln, credential, route, diagnostics)
+			return voice.ServeSupervisedRelayOpenAI(ctx, ln, credential, diagnostics)
 		})
 	}
 	if *provider == "openai" && *mode == "general" && route == nil {

@@ -248,7 +248,7 @@ func TestDirectCoreFlagDoesNotSelectSupervisedTransport(t *testing.T) {
 		want string
 	}{
 		{[]string{"-provider", "openai", "-dcs"}, "flag provided but not defined"},
-		{[]string{"-provider", "openai", "--connect-core", "--integration-supervised-dcs"}, "supervised Integration Rio requires"},
+		{[]string{"-provider", "openai", "--connect-core", "--integration-supervised-relay"}, "supervised Integration Rio requires"},
 	} {
 		err := runTest(context.Background(), tc.args, io.Discard, io.Discard, func(key string) string {
 			t.Fatalf("unexpected credential lookup: %s", key)
@@ -260,21 +260,6 @@ func TestDirectCoreFlagDoesNotSelectSupervisedTransport(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("%v returned %v, want %q", tc.args, err, tc.want)
 		}
-	}
-}
-
-func TestPrivateIntegrationSelectorRequiresItsOwnCoreEndpoints(t *testing.T) {
-	err := runTest(context.Background(), []string{"-provider", "openai", "--integration-supervised-dcs"}, io.Discard, io.Discard, func(key string) string {
-		if key != "CORE_WS_URL" && key != "CORE_HTTP_URL" {
-			t.Fatalf("unexpected setting for supervised route construction: %s", key)
-		}
-		return ""
-	}, func(context.Context, net.Listener, string) error {
-		t.Fatal("supervised server started without Core endpoints")
-		return nil
-	}, nil)
-	if err == nil || !strings.Contains(err.Error(), "supervised DCS requires explicit IPv4 Core endpoints") {
-		t.Fatalf("private selector did not choose the supervised route: %v", err)
 	}
 }
 

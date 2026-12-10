@@ -96,6 +96,26 @@ enum Phase {
 }
 
 impl VerifiedCoreRelay {
+    pub(crate) fn select_supervised_activity(
+        &self,
+        activities: &kiki_desktop_contracts::activity::ActivityClient,
+        id: u32,
+    ) -> Option<Value> {
+        use kiki_desktop_contracts::activity::{Activity, Target};
+
+        if !matches!(self.phase, Phase::Active { .. }) {
+            return None;
+        }
+        let snapshot = activities.snapshot()?;
+        let [core] = snapshot.cores.as_slice() else {
+            return None;
+        };
+        if snapshot.selection.is_some() {
+            return None;
+        }
+        activities.start(id, Activity::Dcs, Some(Target::CoreRef(&core.core_ref)))
+    }
+
     pub(crate) fn negotiate_activity_definition(&mut self, hello: &Value) {
         self.publish_activity_definition =
             hello["optional_features"]

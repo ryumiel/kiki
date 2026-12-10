@@ -627,6 +627,7 @@ fn environment_block(command: &Command) -> io::Result<Vec<u16>> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ForegroundRoute;
     use super::*;
 
     #[test]
@@ -693,7 +694,7 @@ mod tests {
                 .arg("fixture-argument-must-not-escape")
                 .env("KIKI_TEST_RIO_DIAGNOSTIC", "fixture-value-must-not-escape");
             let error = manager
-                .start_foreground_locked(command, None, false)
+                .start_foreground_locked(command, None, ForegroundRoute::Voice)
                 .unwrap_err();
             format!("{:#}", anyhow::Error::new(error))
         };
@@ -706,7 +707,7 @@ mod tests {
         let mut fixture = Command::new("cmd");
         fixture.args(["/D", "/C", "exit", "23"]);
         manager
-            .start_foreground_locked(fixture, None, false)
+            .start_foreground_locked(fixture, None, ForegroundRoute::Voice)
             .unwrap();
         assert!(manager
             .rio_process

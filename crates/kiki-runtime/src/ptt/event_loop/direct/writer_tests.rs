@@ -1978,6 +1978,238 @@ async fn owned_tx4_capture_fences_retirement_during_native_build() {
 }
 
 #[tokio::test]
+#[ignore = "requires an isolated KIKI_DATA_DIR and explicitly staged native Go Rio"]
+async fn supervised_shared_core_publication_rotates_on_socket_replacement() {
+    use crate::configuration::ConfigurationOwner;
+    use crate::runtime::dcs_attachment::OwnedDcsEvent;
+    use crate::supervisor::{ProcessManager, RioPreferences};
+    use kiki_desktop_contracts::rio_voice::RioProvider;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    timeout(Duration::from_secs(24), async {
+        let profile = std::path::PathBuf::from(std::env::var_os("KIKI_DATA_DIR").unwrap());
+        assert!(profile.is_dir());
+        let binary = std::env::var_os("KIKI_TEST_OWNED_RIO_EXE").unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let dir = workspace.path().join("kiki-rio");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::copy(
+            binary,
+            ProcessManager::foreground_executable_beside(&dir.join("unused")),
+        )
+        .unwrap();
+        assert!(
+            !ProcessManager::foreground_executable_beside(&std::env::current_exe().unwrap())
+                .exists()
+        );
+        let manager =
+            Arc::new(ProcessManager::new(workspace.path().into(), Default::default()).unwrap());
+        let issuer = Arc::new(crate::runtime::dcs_attachment::DcsAttachmentIssuer::default());
+        let (events, mut voice_events) = mpsc::channel(8);
+        issuer.set_event_sink(events);
+        manager.set_integration_dcs_issuer(issuer);
+        manager.set_core_ipc_token("inert-core-fixture-token".into());
+        #[cfg(windows)]
+        manager.select_integration_rio_path(crate::supervisor::IntegrationRioPath::Foreground);
+        let configuration = ConfigurationOwner::fixture();
+        configuration
+            .replace_rio_preferences(
+                &serde_json::to_vec(&RioPreferences {
+                    provider: RioProvider::OpenAi,
+                    openai_auth_path: Some(profile.join("absent-openai.json")),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        manager.start_integration_rio(&configuration).unwrap();
+
+        let writes = Arc::new(AtomicUsize::new(0));
+        let source: CoreRelaySource = Arc::new({
+            let writes = writes.clone();
+            move || verified_core_relay::relay_fixture("fixture-core", writes.clone())
+        });
+        let admission = Arc::new(DesktopAdmission::default());
+        let (_mixer, output) = crate::audio::AudioMixer::new_test(24_000);
+        let sink = Arc::new(crate::audio::MixerHandle::new(output)).estimated_sink();
+        let open = |generation| {
+            dial_peer(
+                DialTarget::Owned(manager.clone(), admission.clone(), Some(source.clone())),
+                sink.clone(),
+                generation,
+            )
+        };
+        let connect = |result: PeerDial| {
+            result.peer.unwrap_or_else(|| {
+                panic!(
+                    "supervised shared handshake: {:?}; {:?}",
+                    result.diagnostic, result.failure
+                )
+            })
+        };
+        let mut first = connect(open(1).await);
+        let instance = first.instance.clone();
+        // Normal Start must wait for a selected publication. A refusal
+        // leaves the socket ready for a fresh Start after publication.
+        expect_start_result(&mut first, "context_changed").await;
+        let (old, old_state) = publish(&mut first, &admission).await;
+        expect_start_result(&mut first, "context_changed").await;
+        let second = manager.connect_integration_foreground_rio().await;
+        assert!(matches!(second, Err(error) if error.kind() == io::ErrorKind::AlreadyExists));
+        let old_call = invocation(&old, &old_state, "1");
+        first.accept_core_relay(&admission, &old_call).unwrap();
+        let result = first.attachment.outgoing_front().unwrap();
+        assert_eq!(result["result"], "executed");
+        assert_eq!(result["provider_id"], old["provider_id"]);
+        assert_eq!(result["publication_id"], old["publication_id"]);
+        assert_eq!(result["call_id"], "1");
+        first.attachment.acknowledge_write();
+
+        first
+            .socket
+            .protected()
+            .unwrap()
+            .queue_supervised_activity(&mut first.attachment);
+        let request = first.attachment.outgoing_front().unwrap();
+        assert_eq!(request["target_core_ref"], old["core_ref"]);
+        let id = request["request_id"].clone();
+        first.flush_parked_control_with_deadline().await.unwrap();
+        loop {
+            let message = first.socket.read().await.unwrap();
+            first.apply_parked_control(&message).await.unwrap();
+            if message["type"] == "activity_reply" && message["request_id"] == id {
+                assert_eq!(message["result"], "ok", "{message}");
+                break;
+            }
+        }
+
+        expect_start_result(&mut first, "openai_auth_required").await;
+
+        // Supply inert ordered frames at the authenticated receive boundary.
+        // The product child stays credential-free throughout this fixture.
+        assert!(matches!(voice_events.try_recv().unwrap(), OwnedDcsEvent::Ready(_)));
+        let handler = PttHandler::new();
+        assert!(first.attachment.start_with_prompts(None));
+        let id = first.attachment.outgoing_front().unwrap()["request_id"].clone();
+        first.attachment.acknowledge_write();
+        first.apply_message(&handler, &json!({
+            "type":"reply","request_id":id,"operation_id":OPERATION,
+            "result":"ok","reason":"operation_started"
+        })).unwrap();
+        first.attachment.status(Some(OPERATION.to_owned()), None);
+        let (conversation, seq) = first.socket.protected().unwrap().shared_cursor().unwrap();
+        let conversation = conversation.to_owned();
+        let transcript = |offset: u64, operation: &str, speaker: &str| json!({
+            "type":"conversation_event","seq":(seq + offset).to_string(),"conversation_id":conversation,
+            "event":{"type":"transcript","operation_id":operation,"speaker":speaker,"final":true,"text":"inert fixture"}
+        });
+        let pilot = transcript(1u64, OPERATION, "pilot");
+        let rio = transcript(2u64, OPERATION, "rio");
+        for (frame, expected) in [(&pilot, "pilot"), (&rio, "kiki")] {
+            first.apply(&handler, &admission, SocketStep::Read(Ok(frame.clone()))).unwrap();
+            match voice_events.try_recv().unwrap() {
+                OwnedDcsEvent::Transcript {speaker, text, is_final, ..} => {
+                    assert_eq!(speaker, expected);
+                    assert_eq!(text, "inert fixture");
+                    assert!(is_final);
+                }
+                _ => panic!("expected a live Core transcript"),
+            }
+        }
+        first.apply(&handler, &admission, SocketStep::Read(Ok(rio["event"].clone()))).unwrap();
+        assert!(voice_events.try_recv().is_err());
+        assert!(first.apply(&handler, &admission, SocketStep::Read(Ok(rio))).is_err());
+        first.apply(&handler, &admission, SocketStep::Read(Ok(transcript(3u64, "123456789abcdef00123456789abcdef", "rio")))).unwrap();
+        assert!(voice_events.try_recv().is_err());
+        drop(first);
+
+        let mut replacement = connect(open(2).await);
+        assert_eq!(replacement.instance, instance);
+        let (current, state) = publish(&mut replacement, &admission).await;
+        assert!(state["selection"].is_null());
+        assert_ne!(old["provider_id"], current["provider_id"]);
+        assert_eq!(
+            old["publication_id"], current["publication_id"],
+            "publication IDs are scoped to the provider"
+        );
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        replacement
+            .accept_core_relay(&admission, &old_call)
+            .unwrap();
+        assert_eq!(
+            replacement.attachment.outgoing_front().unwrap()["result"],
+            "rejected"
+        );
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        let current_call = invocation(&current, &state, "2");
+        let launch = replacement.socket.retirement().unwrap();
+        manager.stop_rio().unwrap();
+        assert!(launch.while_active(|| Ok(())).is_err());
+        assert!(replacement.socket.writable().await.is_err());
+        assert!(replacement
+            .accept_core_relay(&admission, &current_call)
+            .is_err());
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+    })
+    .await
+    .unwrap();
+
+    async fn expect_start_result(peer: &mut Peer, reason: &str) {
+        assert!(peer.attachment.start_with_prompts(None));
+        let id = peer.attachment.outgoing_front().unwrap()["request_id"].clone();
+        peer.flush_parked_control_with_deadline().await.unwrap();
+        let handler = PttHandler::new();
+        loop {
+            let message = peer.socket.read().await.unwrap();
+            peer.apply_message(&handler, &message).unwrap();
+            if message["type"] == "reply" && message["request_id"] == id {
+                assert_eq!(message["reason"], reason, "{message}");
+                break;
+            }
+        }
+    }
+
+    // A synthetic inert server invocation exercises the production receive
+    // gate using the conversation and publication from the actual child.
+    fn invocation(publication: &Value, state: &Value, call_id: &str) -> Value {
+        json!({
+            "type":"core_relay_invoke", "conversation_id":state["conversation_id"],
+            "provider_id":publication["provider_id"], "publication_id":publication["publication_id"],
+            "read_only":true, "capability_id":"flight_state", "arguments":{}, "call_id":call_id
+        })
+    }
+
+    async fn publish(peer: &mut Peer, admission: &DesktopAdmission) -> (Value, Value) {
+        let socket = peer.socket.protected().unwrap();
+        assert!(socket.shared() && socket.offers_core_relay());
+        // Only the local relay fixture can publish. The normal provider
+        // configuration has an absent credential and no provider is opened.
+        peer.refresh_core_relay(admission).unwrap();
+        peer.flush_parked_control_with_deadline().await.unwrap();
+        let mut reply = None;
+        loop {
+            let message = peer.socket.read().await.unwrap();
+            if message["type"] == "core_relay_publish_reply" {
+                assert_eq!(message["result"], "ok", "{message}");
+                peer.accept_core_relay(admission, &message).unwrap();
+                reply = Some(message);
+            } else {
+                peer.apply_parked_control(&message).await.unwrap();
+                if message["type"] == "activity_state"
+                    && message["cores"]
+                        .as_array()
+                        .is_some_and(|cores| cores.len() == 1)
+                {
+                    return (
+                        reply.expect("publication reply before activity state"),
+                        message,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn verified_voice_status_clears_after_context_denial_end_and_provider_loss() {
     use crate::supervisor::{ProcessManager, RioVoiceState};
 
@@ -2006,7 +2238,11 @@ async fn verified_voice_status_clears_after_context_denial_end_and_provider_loss
     let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
     let sink = Arc::new(crate::audio::MixerHandle::new(writer)).estimated_sink();
     let open = |generation| {
-        let dial = dial_peer(DialTarget::Owned(manager.clone()), sink.clone(), generation);
+        let dial = dial_peer(
+            DialTarget::Owned(manager.clone(), Arc::new(DesktopAdmission::default()), None),
+            sink.clone(),
+            generation,
+        );
         async move {
             let result = dial.await;
             result.peer.unwrap_or_else(|| {

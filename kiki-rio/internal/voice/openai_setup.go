@@ -52,6 +52,16 @@ func (source personalSource) checkCredential(ctx context.Context, authPath strin
 	return err
 }
 
+// ServeSupervisedRelayOpenAI uses the same provider transport with the
+// launcher-owned activity and the foreground credential diagnostics.
+func ServeSupervisedRelayOpenAI(ctx context.Context, ln net.Listener, authPath string, diagnostics bool) error {
+	return serveOpenAI(ctx, ln, authPath, func(setup personalSetup) serviceConfig {
+		config := realtimeConfig(setup.connect, nil, false, false)
+		config.credentialDiagnostics = diagnostics
+		return config
+	})
+}
+
 func ServeManagedOpenAI(ctx context.Context, ln net.Listener, authPath string, lifecycle Lifecycle) error {
 	return serveOpenAIGeneral(ctx, ln, authPath, &lifecycle)
 }

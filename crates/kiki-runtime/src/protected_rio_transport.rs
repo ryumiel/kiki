@@ -1,4 +1,4 @@
-//! Desktop Integration's in-process boundary for an already authenticated Rio stream.
+//! Desktop Integration's in-process boundary for an already verified Rio stream.
 
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -32,7 +32,7 @@ pub enum ProtectedRioConnectError {
     Transport(#[source] io::Error),
 }
 
-/// Owns the authenticated TLS connection and the complete unread v3 byte stream.
+/// Owns a verified connection and the complete unread v3 byte stream.
 pub trait ProtectedRioIo: Send {
     fn alpn(&self) -> ProtectedRioAlpn;
 
@@ -51,23 +51,23 @@ pub trait ProtectedRioIo: Send {
     /// Validates a parsed Shared conversation envelope without I/O or mutation.
     fn validate_shared_server_frame(&self, frame: &serde_json::Value) -> io::Result<()>;
 
-    /// Reads decrypted bytes without writing TLS records to the socket.
+    /// Reads application bytes without submitting output to the socket.
     fn poll_read_plain(
         &mut self,
         cx: &mut Context<'_>,
         dst: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>>;
 
-    /// Waits for socket readiness without submitting TLS records.
+    /// Waits for socket readiness without submitting output.
     fn poll_write_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>>;
 
-    /// Accepts plaintext into TLS for the current frame without touching the socket.
+    /// Stages application bytes for the current frame without touching the socket.
     fn try_queue_plain(&mut self, bytes: &[u8]) -> io::Result<usize>;
 
-    /// Attempts one bounded socket write. Success means all TLS output is submitted.
+    /// Attempts bounded socket submission. Success means all staged output is submitted.
     fn try_flush_tls(&mut self) -> io::Result<()>;
 
-    /// Discards TLS output and closes the owned socket without flushing.
+    /// Discards staged output and closes the owned socket without flushing.
     fn abort(&mut self);
 }
 
@@ -349,7 +349,7 @@ pub(crate) enum FrameStep {
     Submitted,
 }
 
-/// Tracks one frame until every accepted plaintext byte has been flushed as TLS.
+/// Tracks one frame until every accepted application byte has been submitted.
 pub(crate) struct ProtectedRioFrame {
     bytes: Vec<u8>,
     accepted: usize,

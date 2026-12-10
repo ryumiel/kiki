@@ -54,14 +54,14 @@ argument schemas, units and domain outcomes. Rio selects a tool from speech
 and renders its answer. The CLI accepts explicit JSON and prints the result.
 Transport envelopes and trace IDs can differ.
 
-The local CLI and supervised Rio discover the catalog over HTTP. Shared Rio
-receives the same definitions in a bound Core publication. A read-only turn
-offers only reads. A direct Rio connection started with `--connect-core`
-uses the same HTTP catalog and binding as the CLI. A manual voice peer starts with
-entries marked `readOnly: true`. A peer that authenticates with the Core IPC
-credential before Start receives the full current catalog. Core validates the
-same bound HTTP requests for Rio and the CLI. If Core
-cannot supply a current catalog, the turn has no DCS tools.
+The local CLI discovers the catalog over HTTP. Protected and supervised
+Integration publish the same definitions through the shared relay with a
+verified Core binding. The documented standalone `--connect-core` route uses
+the HTTP catalog and binding. A manual voice peer starts with entries marked
+`readOnly: true`. A peer that authenticates with the Core IPC credential
+before Start receives the full current catalog. Core validates requests for
+all three entry points. When Core cannot supply a current catalog, the turn
+has no DCS tools.
 
 | Tool IDs | Core availability | Behavior |
 | --- | --- | --- |

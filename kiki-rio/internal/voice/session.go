@@ -173,7 +173,7 @@ func (a *attachment) handle(c command) error {
 		return errWire
 	}
 	// The decoder permits a null operation ID only for End before Start is acknowledged.
-	if id := m["operation_id"]; id != nil && id != a.session.id && !(a.dcs != nil && c.kind == "outcomes") {
+	if id := m["operation_id"]; id != nil && id != a.session.id && !(a.outcomes != nil && c.kind == "outcomes") {
 		if _, req := m["request_id"]; req {
 			return a.reply(c, "stale", "operation_stale")
 		}
@@ -312,7 +312,7 @@ func (a *attachment) handle(c command) error {
 		}
 		return a.status("playback_progress")
 	case "outcomes":
-		if a.dcs != nil {
+		if a.outcomes != nil {
 			return a.send(a.outcomes(c))
 		}
 		return a.send(object{"type": "outcomes_snapshot", "request_id": m["request_id"], "operation_id": a.id(), "retention": "not_retained", "records": []object{}})

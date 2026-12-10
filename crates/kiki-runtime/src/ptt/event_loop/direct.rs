@@ -98,7 +98,9 @@ impl DirectDesktopInput {
         }
         self.owned_foreground
             .clone()
-            .map(DialTarget::Owned)
+            .map(|manager| {
+                DialTarget::Owned(manager, self.admission.clone(), self.core_relay.clone())
+            })
             .or_else(|| self.managed.clone().map(DialTarget::Managed))
     }
 }
@@ -995,6 +997,11 @@ async fn run_selected(
                         #[cfg(windows)]
                         { decision = "stale_or_retired_epoch"; }
                         ctx.ptt_handler.publish_local_start(epoch, || {
+                            if prompts.is_ok() {
+                                if let Some(socket) = peer.socket.protected() {
+                                    socket.queue_supervised_activity(&mut peer.attachment);
+                                }
+                            }
                             let queued = match prompts {
                                 Ok(Some(sets)) if prompt_sets => peer.attachment.start_with_prompt_sets(sets),
                                 Ok(prompts) => peer.attachment.start_with_prompts(prompts),
@@ -1563,7 +1570,11 @@ enum DialTarget {
         Arc<DesktopAdmission>,
         Option<CoreRelaySource>,
     ),
-    Owned(Arc<crate::supervisor::ProcessManager>),
+    Owned(
+        Arc<crate::supervisor::ProcessManager>,
+        Arc<DesktopAdmission>,
+        Option<CoreRelaySource>,
+    ),
     Managed(ManagedRioConnector),
     Loopback(SocketAddr),
 }
@@ -1604,9 +1615,9 @@ impl HandshakeStage {
 fn dial_peer(target: DialTarget, sink: Arc<dyn AudioPlaybackSink>, generation: u64) -> DialPeer {
     Box::pin(async move {
         let protected = matches!(&target, DialTarget::Protected(..));
-        let managed = matches!(&target, DialTarget::Owned(_) | DialTarget::Managed(_));
+        let managed = matches!(&target, DialTarget::Owned(..) | DialTarget::Managed(_));
         let deadline = match target {
-            DialTarget::Owned(_) | DialTarget::Managed(_) | DialTarget::Protected(..) => {
+            DialTarget::Owned(..) | DialTarget::Managed(_) | DialTarget::Protected(..) => {
                 Duration::from_secs(6)
             }
             DialTarget::Loopback(_) => Duration::from_secs(1),
@@ -1614,7 +1625,7 @@ fn dial_peer(target: DialTarget, sink: Arc<dyn AudioPlaybackSink>, generation: u
         #[cfg(test)]
         let endpoint = match &target {
             DialTarget::Loopback(endpoint) => Some(*endpoint),
-            DialTarget::Owned(_) | DialTarget::Managed(_) | DialTarget::Protected(..) => None,
+            DialTarget::Owned(..) | DialTarget::Managed(_) | DialTarget::Protected(..) => None,
         };
         #[cfg(test)]
         let mut stage = HandshakeStage::TcpConnect;
@@ -1830,16 +1841,27 @@ impl Peer {
                 (socket, None, Some(admission))
             }
 
-            DialTarget::Owned(manager) => {
+            DialTarget::Owned(manager, admission, source) => {
                 let (stream, instance, retirement) = manager
                     .connect_integration_foreground_rio()
                     .await?
                     .into_parts();
-                (
-                    PeerSocket::Tcp(Framed::from_owned_stream(stream, retirement)),
-                    Some(instance),
-                    None,
-                )
+                if retirement.uses_shared_relay() {
+                    let source = source
+                        .ok_or_else(|| io::Error::other("supervised Rio requires local Core"))?;
+                    let mut socket = PeerSocket::new_supervised(stream, retirement)?;
+                    socket
+                        .protected()
+                        .expect("supervised shared socket")
+                        .bind_local_core(source);
+                    (socket, Some(instance), Some(admission))
+                } else {
+                    (
+                        PeerSocket::Tcp(Framed::from_owned_stream(stream, retirement)),
+                        Some(instance),
+                        None,
+                    )
+                }
             }
             DialTarget::Managed(connect) => {
                 let (stream, instance) = connect().await?;
@@ -1894,12 +1916,15 @@ impl Peer {
         let shared = socket.protected().is_some_and(|socket| socket.shared());
         let mut hello = json!({"type":"hello","request_id":1,"version":3});
         if shared {
-            let mut features = vec![
-                device_capabilities::FEATURE,
-                voice_handoff::FEATURE,
-                kiki_desktop_contracts::activity::FEATURE,
-                device_capabilities::SAVED_PROGRAMS,
-            ];
+            let mut features = vec![device_capabilities::FEATURE];
+            let standalone = socket.retirement().is_none();
+            if standalone {
+                features.push(voice_handoff::FEATURE);
+            }
+            features.push(kiki_desktop_contracts::activity::FEATURE);
+            if standalone {
+                features.push(device_capabilities::SAVED_PROGRAMS);
+            }
             if socket
                 .protected()
                 .is_some_and(|socket| socket.offers_core_relay())
@@ -1935,11 +1960,16 @@ impl Peer {
         if let Some(trace) = socket.protected().and_then(ProtectedFramed::voice_trace) {
             trace.hello(reply["mode"] == "general", shared);
         }
+        let mode = if shared && instance.is_some() {
+            "dcs".into()
+        } else {
+            reply["mode"].as_str().unwrap_or_default().to_owned()
+        };
         let mut peer = Self {
             socket,
             instance,
             attachment: Attachment::after_handshake(generation),
-            mode: reply["mode"].as_str().unwrap_or_default().to_owned(),
+            mode,
             lease: None,
             capture: None,
             voice_media: None,
@@ -2002,6 +2032,11 @@ impl Peer {
                     }
                     if message["result"] != "ok" {
                         return Err(io::Error::other("v3 media readiness rejected"));
+                    }
+                    if shared {
+                        if let Some(launch) = peer.socket.retirement() {
+                            launch.publish_dcs_voice_message(&message, None)?;
+                        }
                     }
                     break;
                 }
@@ -2082,7 +2117,19 @@ impl Peer {
         if let Some(update) = update {
             launch.publish_voice_state(update)?;
         }
-        launch.publish_dcs_voice_message(message, self.attachment.operation())?;
+        // A shared transcript reaches this point only after ordered-frame
+        // validation. Publish after the receive guard has released its lock.
+        let event = &message["event"];
+        let voice_message = if !launch.uses_shared_relay() || message["type"] == "reply" {
+            Some(message)
+        } else if message["type"] == "conversation_event" && event["type"] == "transcript" {
+            Some(event)
+        } else {
+            None
+        };
+        if let Some(voice_message) = voice_message {
+            launch.publish_dcs_voice_message(voice_message, self.attachment.operation())?;
+        }
         Ok(())
     }
 
@@ -2571,14 +2618,21 @@ impl Peer {
         message: &Value,
         expired: bool,
     ) -> io::Result<()> {
+        let launch = self.socket.retirement();
         let socket = self.socket.protected().ok_or(io::ErrorKind::InvalidData)?;
         let frame = if message["type"] == "core_relay_invoke" {
             admission
                 .publish(|| {
-                    if expired {
-                        socket.reject_expired_core_read(message)
-                    } else {
-                        socket.receive_core_relay(message)
+                    let mut receive = || {
+                        if expired {
+                            socket.reject_expired_core_read(message)
+                        } else {
+                            socket.receive_core_relay(message)
+                        }
+                    };
+                    match &launch {
+                        Some(launch) => launch.while_active(receive),
+                        None => receive(),
                     }
                 })
                 .ok_or(io::ErrorKind::Interrupted)??
