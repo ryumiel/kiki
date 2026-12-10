@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
-func (p *realtimeProvider) configureGrokTurn(ctx context.Context, eventID string, definition interactionDefinition) error {
+func (p *realtimeProvider) configureGrokTurn(ctx context.Context, eventID string, definition kikiapp.Definition) error {
 	return writeJSONMessage(ctx, p.conn, object{
 		"type": "session.update", "event_id": eventID,
-		"session": object{"instructions": definition.instructions, "tools": definition.tools},
+		"session": object{"instructions": definition.Instructions, "tools": definition.Tools},
 	})
 }
 

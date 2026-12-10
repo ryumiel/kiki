@@ -13,6 +13,8 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 const (
@@ -221,7 +223,7 @@ type personalSessionConfig struct {
 
 func expectedPersonalSession(prompts object) personalSessionConfig {
 	cfg := personalSessionConfig{
-		Type: "realtime", Model: personalModel, Instructions: withPersonalPreferences(personalInstructions, prompts),
+		Type: "realtime", Model: personalModel, Instructions: kikiapp.WithPersonalPreferences(kikiapp.PersonalInstructions, prompts),
 		Tools: []json.RawMessage{},
 	}
 	format := personalAudioFormat{Type: "audio/pcm", Rate: personalRate}

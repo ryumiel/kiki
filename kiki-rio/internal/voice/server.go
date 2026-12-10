@@ -19,6 +19,8 @@ import (
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 const (
@@ -2831,12 +2833,12 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 			p.capabilityEnrollment.active() && s.operationMode() == "general" {
 			action.rioTools = true
 			if action.dcs == nil {
-				action.instructions = withPersonalPreferences(personalInstructions, s.state.prompts)
+				action.instructions = kikiapp.WithPersonalPreferences(kikiapp.PersonalInstructions, s.state.prompts)
 			}
 		}
 		if action.dcs == nil && in.memory.Revision != "" {
 			if action.instructions == "" {
-				action.instructions = withPersonalPreferences(personalInstructions, s.state.prompts)
+				action.instructions = kikiapp.WithPersonalPreferences(kikiapp.PersonalInstructions, s.state.prompts)
 			}
 			action.instructions += externalReplyDetail(in.memory.Detail)
 			s.config.memory.Observe(in.memory)

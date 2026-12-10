@@ -57,12 +57,12 @@ func TestPilotSteeringReadDoesNotAuthorizeMutation(t *testing.T) {
 	provider := &realtimeProvider{}
 	settlement := &realtimeDCSSettlement{}
 	seen := make(map[string]struct{})
-	continuation := realtimeCreate{dcs: turn, followup: true, readFollowup: true, sequence: 2}
+	continuation := realtimeCreate{route: turn, followup: true, readFollowup: true, sequence: 2}
 	proposal := &providerFact{tool: &dcsToolCall{Name: "execute_jester", CallID: "change"}}
 	if provider.acceptDCSTool(continuation, settlement, seen, proposal) {
 		t.Fatal("a steering read continuation admitted a mutation")
 	}
-	initial := realtimeCreate{dcs: turn, dcsFirst: true}
+	initial := realtimeCreate{route: turn, dcsFirst: true}
 	if !provider.acceptDCSTool(initial, settlement, seen, proposal) {
 		t.Fatal("an explicit initial steering request was rejected")
 	}
@@ -73,7 +73,7 @@ func TestPilotChecklistNarrationHasNoCoreAction(t *testing.T) {
 	turn := &dcsTurn{attachment: &integrationDCSConn{}}
 	turn.baseline.Store(&coreContext{})
 	provider := &realtimeProvider{}
-	continuation := realtimeCreate{dcs: turn, followup: true, readFollowup: true}
+	continuation := realtimeCreate{route: turn, followup: true, readFollowup: true}
 	proposal := &providerFact{tool: &dcsToolCall{Name: "execute_checklist", CallID: "advance"}}
 	if provider.acceptDCSTool(continuation, &realtimeDCSSettlement{}, map[string]struct{}{}, proposal) {
 		t.Fatal("narration continuation advanced a Core checklist")

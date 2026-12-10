@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"net"
 	"slices"
 	"strings"
@@ -13,7 +14,7 @@ import (
 func TestDCSGrokToolContinuation(t *testing.T) {
 	var requests atomic.Int32
 	core := newLifecycleFixture(t, &requests)
-	instructions := generalInstructions + "\n\nUser profile:\nSynthetic cockpit profile" +
+	instructions := kikiapp.GeneralInstructions + "\n\nUser profile:\nSynthetic cockpit profile" +
 		"\n\nAI persona:\nSynthetic cockpit persona"
 	var wantTools, wantReads []string
 	var catalog ownedCoreCatalog

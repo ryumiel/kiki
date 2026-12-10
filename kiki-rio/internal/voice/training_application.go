@@ -3,7 +3,10 @@ package voice
 import (
 	"context"
 	"fmt"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+	"regexp"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
@@ -243,4 +246,179 @@ func (p *trainingOperationState) instructorReviewContext() object {
 		latest["reference"] = trainingReference(trainingInput{Text: snapshot.Attempt.Transcript, Scene: trainingSceneContext{Stage: snapshot.Attempt.Stage}})
 	}
 	return out
+}
+
+func trainingPromptFacts() object {
+	return object{"brief": trainingLessonBrief, "initial": trainingLessonInitial,
+		"clearance": trainingLessonClearance, "readback": trainingLessonReadback, "complete": trainingLessonComplete}
+}
+
+func trainingRoleInstructions() (string, string) {
+	return kikiapp.TrainingRoleInstructions(trainingPromptFacts(), trainingLessonPolicy)
+}
+
+func trainingDirectorContext(input trainingInput) object {
+	var pending any
+	if input.Scene.Pending != "" {
+		pending = input.Scene.Pending
+	}
+	context := object{"phase": "released", "turn": object{"turn": input.Turn, "inputItem": input.Item}, "scene": object{"stage": input.Scene.Stage, "pending": pending, "recentConversation": input.Scene.Recent}, "lesson": trainingPromptFacts(), "policy": trainingLessonPolicy, "finalTranscript": object{"text": input.Text, "unclear": false}}
+	context["reference"] = trainingReference(input)
+	context["sceneProtocol"] = trainingSceneProtocol(input.Scene)
+	if input.Interrupted != nil {
+		context["interruptedDelivery"] = input.Interrupted
+	}
+	if input.Draft {
+		context["phase"] = "speculative"
+		delete(context, "finalTranscript")
+		context["provisionalTranscript"] = object{"text": input.Text, "unclear": false}
+	}
+	return context
+}
+
+func trainingSceneProtocol(scene trainingSceneContext) object {
+	var current, pending, task any
+	if scene.Pending == "" && scene.Stage != trainingComplete {
+		if scene.Stage == trainingInitial {
+			current = "initial_call"
+		} else if scene.Stage == trainingReadback {
+			current = "readback"
+		}
+	}
+	if scene.Pending != "" {
+		speaker := "tower"
+		if scene.Pending == trainingBrief {
+			speaker = "instructor"
+		}
+		pending = object{"prompt": scene.Pending, "action": scene.Pending, "speaker": speaker, "scope": "complete_prompt", "status": "not_fully_heard"}
+	}
+	eligible := scene.Stage != trainingComplete && scene.Pending != trainingClearance
+	if eligible {
+		if scene.Stage == trainingInitial {
+			task = "initial_call"
+		} else if scene.Stage == trainingReadback {
+			task = "readback"
+		}
+	}
+	protocol := object{"pendingDelivery": pending, "briefingDelivery": object{"eligible": eligible, "preservesStage": scene.Stage, "taskAfterFullBriefingPlayback": task}, "promptByAction": object{"brief": "brief", "instructor": nil, "clearance": "clearance", "clarify": nil, "complete": nil}, "currentTransmission": current, "transmissionScope": "one_current_turn", "retryUnit": current}
+	if scene.Stage == trainingInitial && scene.Pending == "" {
+		protocol["initialCallFacts"] = []string{"recipient", "callsign", "holding_short", "runway", "readiness"}
+	}
+	return protocol
+}
+
+func trainingReference(input trainingInput) object {
+	stage := input.Scene.Stage
+	if stage != trainingReadback {
+		stage = trainingInitial
+	}
+	items, courtesy := trainingAdvisories(input.Text, stage)
+	checks := make([]object, 0, len(items))
+	for _, v := range items {
+		checks = append(checks, object{"item": v.Item, "patternMatched": v.Matched, "referencePhrase": v.Reference})
+	}
+	return object{"advisory": true, "source": "lexical_patterns_not_semantic_verdict", "checks": checks, "courtesyPresent": courtesy}
+}
+
+// instructorSceneContext excludes internal operation and peer identities.
+func instructorSceneContext(scene trainingSceneContext) object {
+	var pending any
+	if scene.Pending != "" {
+		pending = scene.Pending
+	}
+	latest := object{"status": "none"}
+	if attempt := scene.Attempt; attempt != nil {
+		advisory := make([]object, 0, len(attempt.Advisory))
+		for _, a := range attempt.Advisory {
+			advisory = append(advisory, object{"item": a.Item, "reference": a.Reference, "matched": a.Matched})
+		}
+		latest = object{"status": attempt.State, "stage": attempt.Stage, "transcript": attempt.Transcript, "transcriptOmitted": attempt.TranscriptOmitted, "advisory": advisory, "courtesy": attempt.Courtesy}
+	}
+	return object{"stage": scene.Stage, "pending": pending, "latestAttempt": latest, "recentConversation": scene.Recent}
+}
+
+func trainingAssessmentContext(input trainingInput) object {
+	var pending any
+	if input.Scene.Pending != "" {
+		pending = input.Scene.Pending
+	}
+	return object{"phase": "released", "scene": object{"stage": input.Scene.Stage, "pending": pending}, "finalTranscript": object{"text": input.Text, "unclear": false}, "lesson": object{"initial": trainingLessonInitial, "readback": trainingLessonReadback}, "policy": trainingLessonPolicy, "reference": trainingReference(input)}
+}
+
+var trainingDecimal = regexp.MustCompile(`([0-9])\.([0-9])`)
+var trainingNonWord = regexp.MustCompile(`[^a-z0-9]+`)
+var trainingPosition = regexp.MustCompile(`\bholding short( of)?( the)?( runway)? three one left\b`)
+var trainingExtraHeading = regexp.MustCompile(`\bheading zero four zero (zero|one|two|three|four|five|six|seven|eight|nine|[0-9]+)\b`)
+var trainingExtraFrequency = regexp.MustCompile(`\bpoint two (zero|one|two|three|four|five|six|seven|eight|nine|[0-9]+)\b`)
+var trainingCorrection = regexp.MustCompile(`\b(heading|runway|frequency|departure)\s+((zero|one|two|three|four|five|six|seven|eight|nine|left|right|point|[0-9]+)\s+)+correction\s+(heading|runway|frequency|departure)?\s*`)
+
+// trainingAdvisories are private lexical observations, never semantic verdicts.
+func trainingAdvisories(text string, stage trainingStage) ([]trainingAdvisory, bool) {
+	t := strings.ToLower(text)
+	t = trainingDecimal.ReplaceAllString(t, `${1} point ${2}`)
+	t = trainingNonWord.ReplaceAllString(t, " ")
+	tokens := strings.Fields(t)
+	digits := []string{"zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"}
+	expanded := make([]string, 0, len(tokens))
+	for _, token := range tokens {
+		if len(token) == 1 && token[0] >= '0' && token[0] <= '9' {
+			expanded = append(expanded, digits[token[0]-'0'])
+			continue
+		}
+		switch token {
+		case "11", "eleven":
+			token = "one one"
+		case "31l":
+			token = "three one left"
+		case "31r":
+			token = "three one right"
+		case "31":
+			token = "three one"
+		case "13":
+			token = "one three"
+		case "040", "40", "forty":
+			token = "zero four zero"
+		case "360":
+			token = "three six zero"
+		case "oh":
+			token = "zero"
+		case "decimal":
+			token = "point"
+		}
+		expanded = append(expanded, token)
+	}
+	t = " " + strings.Join(expanded, " ") + " "
+	t = strings.ReplaceAll(t, " take off ", " takeoff ")
+	t = strings.ReplaceAll(t, " three sixty ", " three six zero ")
+	t = strings.ReplaceAll(t, " thirty one ", " three one ")
+	t = trainingCorrection.ReplaceAllString(t, `${1} `)
+	has := func(phrase string) bool { return strings.Contains(t, " "+phrase+" ") }
+	position := trainingPosition.MatchString(t)
+	ready := (has("ready for departure") || has("ready for takeoff")) && !has("not ready")
+	takeoff := (has("cleared takeoff") || has("cleared for takeoff")) && !(has("not") || has("never") || has("no") || has("aren t") || has("isn t"))
+	initial := []trainingAdvisory{{Item: "Recipient", Reference: "Navy Fallon Tower", Matched: has("navy fallon tower") || has("fallon tower")}, {Item: "Callsign", Reference: "Gunfighter One One", Matched: has("gunfighter one one")}, {Item: "Position/runway", Reference: "Holding short of Runway Three One Left", Matched: position}, {Item: "Readiness", Reference: "Ready for departure or ready for takeoff", Matched: ready}}
+	readback := []trainingAdvisory{{Item: "Callsign", Reference: "Gunfighter One One", Matched: has("gunfighter one one")}, {Item: "Runway", Reference: "Runway Three One Left", Matched: has("runway three one left")}, {Item: "Takeoff", Reference: "Cleared for takeoff", Matched: takeoff}, {Item: "Heading", Reference: "Heading zero four zero", Matched: has("heading zero four zero") && !trainingExtraHeading.MatchString(t)}, {Item: "Frequency", Reference: "Frequency three six zero point two", Matched: has("three six zero point two") && !trainingExtraFrequency.MatchString(t)}}
+	if stage == trainingInitial {
+		return initial, has("good morning")
+	}
+	if stage == trainingReadback {
+		return readback, has("good morning")
+	}
+	return nil, false
+}
+
+func validTrainingDirection(d trainingDirection) bool {
+	switch d.Action {
+	case trainingBrief, trainingCoach:
+		if d.Speaker != trainingInstructor || d.Dialogue != "" {
+			return false
+		}
+	case trainingClearance, trainingClarify, trainingFinish:
+		if d.Speaker != trainingTower || strings.TrimSpace(d.Dialogue) == "" || d.Context != "" {
+			return false
+		}
+	default:
+		return false
+	}
+	return true
 }

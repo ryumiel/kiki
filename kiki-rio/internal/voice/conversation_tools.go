@@ -16,14 +16,12 @@ var rioConversationTools = []object{
 	dcsTool("get_kiki_status", "Report Kiki connection, voice operation and Rio activity status. Do not use this for aircraft readings.", object{}),
 }
 
-const rioConversationRouting = "\nUse get_kiki_status for explicit Kiki status or an unspecified status without a current mission. Use the capturing device clock for real-world time or unspecified time without a mission. When a requested source is missing, report it unavailable. Change activities only on an explicit request. Send a single tool call before speaking."
-
 func decodeRioConversationTool(raw []byte, fact *providerFact) bool {
 	if !endConversationIdentityIsUnambiguous(raw, fact.response) {
 		return false
 	}
 	candidate := *fact
-	call, err := dcsResponseCall(raw, &candidate)
+	call, err := decodeRealtimeCall(raw, &candidate, nil)
 	if err != nil || call == nil || candidate.part.item != "" {
 		return false
 	}

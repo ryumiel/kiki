@@ -8,6 +8,8 @@ import (
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory/testfixture"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 func TestExternalMemoryRefreshAppliesToNextGeneralTurn(t *testing.T) {
@@ -71,7 +73,7 @@ func TestExternalMemoryRefreshAppliesToNextGeneralTurn(t *testing.T) {
 		p.reply(request)
 		response := f.wsCommand("response.create")["response"].(object)
 		instructions, _ := response["instructions"].(string)
-		if !strings.Contains(instructions, want) || !strings.Contains(instructions, personalInstructions) ||
+		if !strings.Contains(instructions, want) || !strings.Contains(instructions, kikiapp.PersonalInstructions) ||
 			strings.Contains(instructions, revised) || strings.Contains(instructions, "Do not transmit") {
 			t.Fatalf("unexpected instructions for %s: %q", item, instructions)
 		}
