@@ -363,7 +363,9 @@ go test -count=1 -v ./internal/voice -run '^TestStandaloneCoreThroughCLI$'
 The test builds and launches the CLI with `-provider grok --connect-core`.
 A Go build overlay points the Grok adapter at a loopback fixture. The inert
 Core fixture checks scoped reads, peer credential proof, confirmed and
-rejected requests, and lost-reply settlement across a replacement Core.
+rejected requests, and lost-reply settlement. It also drops the Core stream
+inside an active operation and verifies that the replacement binding serves
+the next turn without replaying an earlier effect.
 
 ### Verify with the native Core fixture
 
