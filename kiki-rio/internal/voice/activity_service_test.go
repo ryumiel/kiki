@@ -57,6 +57,10 @@ func TestRegisteredIntegrationActivityUsesCorePublication(t *testing.T) {
 	testSelectedActivityTool(t, "registered_mission_clock")
 }
 
+func TestCoreDefinitionWithdrawalPreservesDeviceOffers(t *testing.T) {
+	testSelectedActivityTool(t, "registered_mission_clock", "registered_withdrawal")
+}
+
 // The Core ingress test verifies these same frames at the publication boundary.
 func TestObservedCoreClockReplay(t *testing.T) {
 	testSelectedActivityTool(t, "current_mission_clock", "observed_core")
@@ -307,17 +311,38 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	p.status(op, false, false)
 	expectSharedEvent(p, "conversation_event", initial, "1", "state")
 	f.watch(f.peers)
+	if stage == "registered_withdrawal" {
+		p.send(object{"type": coreRelayWithdraw, "request_id": 31,
+			"provider_id": publication["provider_id"], "publication_id": publication["publication_id"]})
+		p.read("activity_state")
+		if reply := p.read("core_relay_withdraw_reply"); reply["result"] != "settled" {
+			t.Fatal(reply)
+		}
+	}
 	pcm := testPCM(12, 9)
 	sendTurn(p, op, 6, 1, pcm)
 	f.commit(pcm)
 	f.provider(f.committed("checklist-pilot"))
 	response := f.wsCommand("response.create")["response"].(object)
+	if stage == "registered_withdrawal" {
+		instructions := response["instructions"].(string)
+		tools := response["tools"].([]any)
+		offers := func(name string) bool {
+			return slices.ContainsFunc(tools, func(tool any) bool { return tool.(object)["name"] == name })
+		}
+		if strings.Contains(instructions, definition["instructions"].(string)) ||
+			offers("read_simulator_clock") || offers("execute_checklist") ||
+			!offers(deviceClockCapability) || !offers("get_kiki_status") {
+			t.Fatal("withdrawal changed offers owned by the device or retained the Core definition", response)
+		}
+		return
+	}
 	if registered {
 		instructions := response["instructions"].(string)
 		if !strings.Contains(instructions, definition["instructions"].(string)) ||
 			!strings.Contains(instructions, "Fixture Integration") ||
 			strings.Contains(instructions, "Use read_simulator_clock for mission time") ||
-			strings.Contains(instructions, "DCS profile") {
+			strings.Contains(instructions, "You are Kiki") {
 			t.Fatal(instructions)
 		}
 	}
@@ -350,7 +375,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	if len(tools) != wantTools || !slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == "execute_checklist" }) ||
 		!slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == deviceClockCapability }) ||
 		slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == "start_fallon_drill" }) ||
-		(!registered && !strings.Contains(response["instructions"].(string), "DCS profile")) {
+		!strings.Contains(response["instructions"].(string), "DCS profile") {
 		t.Fatal(response)
 	}
 	if tool == "get_mission_time" {

@@ -120,8 +120,8 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 	if admitted != nil && admitted.Registered {
 		definition = admitted.Definition
 		switch {
-		case definition.Revision == "":
-			// Withdrawal can leave an activity selected without a publication.
+		case definition.Revision == "" && !admitted.AllowApplicationOffers:
+			// A withdrawn definition cannot offer its old tools.
 			definition = interaction.Definition{Tools: []object{}}
 		case admitted.AllowApplicationOffers && action.legacyInteraction != nil:
 			definition = action.legacyInteraction(admitted)

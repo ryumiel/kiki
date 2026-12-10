@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
@@ -21,9 +22,10 @@ func (t *dcsTurn) turnContext() context.Context {
 func (t *dcsTurn) interactionContext(first, followup, readFollowup bool) *interaction.TurnContext {
 	tools := t.availableTools(followup, readFollowup)
 	if t.catalog != nil && t.catalog.registered {
+		instructions := kikiapp.WithPersonalPreferences(t.catalog.instructions, t.prompts)
 		return &interaction.TurnContext{
 			Registered: true, AllowApplicationOffers: true,
-			Definition: interaction.Definition{Revision: t.catalog.definitionRevision, Instructions: t.catalog.instructions, Tools: tools},
+			Definition: interaction.Definition{Revision: t.catalog.definitionRevision, Instructions: instructions, Tools: tools},
 			First:      first, AllowConditions: t.offersConditionAlerts(), AllowProgram: true,
 		}
 	}
@@ -35,6 +37,12 @@ func (t *dcsTurn) interactionContext(first, followup, readFollowup bool) *intera
 }
 
 func (t *dcsTurn) contextUpdate(previous uint64) (uint64, string) {
+	if t.catalog != nil && t.catalog.registered {
+		if t.missionVersion <= previous {
+			return previous, ""
+		}
+		return t.missionVersion, "Activity context transitions (data): " + strconv.FormatUint(t.missionVersion-previous, 10)
+	}
 	return t.core.ContextUpdate(t.missionVersion, previous)
 }
 
