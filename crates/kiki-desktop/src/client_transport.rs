@@ -2423,6 +2423,12 @@ impl Worker {
         }
         let operation = match operation {
             client_activity_transport::Operation::TrainingStart { expected_revision } => {
+                if self.device_capabilities.activity_publication().is_none() {
+                    let _ = reply.send(Err(unavailable(
+                        "Rio has not confirmed this client's publication",
+                    )));
+                    return;
+                }
                 self.training.start(expected_revision, reply);
                 return;
             }
@@ -5675,6 +5681,9 @@ impl Drop for Worker {
 
 fn recovery_guidance(reason: &str) -> Option<String> {
     match reason {
+        "activity_owner_required" => Some(
+            "Connect a Training-capable Frontend to a protected Rio profile and select Flight Training before voice Start.".into(),
+        ),
         "configure_native_provider" | "provider_unavailable" | "PROVIDER_LOST" => Some(format!(
             "Rio provider unavailable ({reason}). Check the provider configuration, credentials/authentication and connection in Rio, then explicitly Start a new operation."
         )),

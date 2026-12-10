@@ -166,7 +166,8 @@ func TestAssessmentCapacityOneWithActualSocket(t *testing.T) {
 			releaseRead()
 			select {
 			case got := <-facts:
-				if got.assessment.job.input.Turn != 3 || got.assessment.result != "correct" || accepted.Load() != 2 {
+				result, ok := got.module.(*trainingAssessmentResult)
+				if !ok || result.job.input.Turn != 3 || result.result != "correct" || accepted.Load() != 2 {
 					t.Fatal(got)
 				}
 				t.Log("fresh turn=3 result=correct; real sockets=2; retired slot skipped")

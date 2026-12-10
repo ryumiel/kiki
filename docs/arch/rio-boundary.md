@@ -283,12 +283,11 @@ The owner advances the drill on a verified receipt for its current
 reservation. Private assessment failure marks evidence unavailable and leaves
 tower playback available. See the
 [Training state ownership decision](../adr/standalone-training-state-ownership.md)
-for the owner lifetime and supported rollback.
+for the owner lifetime.
 
-The explicit standalone
-[Fallon Training route](../../kiki-rio/README.md#fallon-training) enters the
-[Go Training owner](../../kiki-rio/internal/voice/training_application.go)
-and uses a host-local operation and role voice.
+The standalone [Fallon Training route](../../kiki-rio/README.md#fallon-training)
+uses the same native owner through a protected profile. Listener readiness
+is independent of drill admission and provider setup.
 
 The training spec defines the first drill, implemented through the directed
 adapter and native client. Runtime support does not establish completion of its

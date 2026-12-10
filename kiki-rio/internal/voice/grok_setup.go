@@ -7,10 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
-	"regexp"
-	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -41,83 +37,22 @@ func defaultGrokOptions() grokOptions {
 	return grokOptions{model: grokModel, voice: grokVoice, reasoning: "high"}
 }
 
-var grokModelIdentifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
-
-// The configured Integration child receives KIKI_DATA_DIR from its launcher.
-func dcsGrokOptions(platform string, lookup func(string) string) (grokOptions, error) {
-	if (platform == "windows" || platform == "darwin") && lookup("KIKI_RIO_DCS_PROFILE_OPTIONS") == "1" {
-		return readDCSGrokOptions(lookup("KIKI_DATA_DIR"))
-	}
-	return defaultGrokOptions(), nil
-}
-
-func readDCSGrokOptions(root string) (grokOptions, error) {
-	options := defaultGrokOptions()
-	if !filepath.IsAbs(root) {
-		return options, nil
-	}
-	data, err := os.ReadFile(filepath.Join(root, "config", "settings.json"))
-	var settings struct {
-		XAI json.RawMessage `json:"xai"`
-	}
-	if err != nil || json.Unmarshal(data, &settings) != nil {
-		return options, nil
-	}
-	var xai map[string]json.RawMessage
-	if json.Unmarshal(settings.XAI, &xai) != nil {
-		return options, nil
-	}
-	var model, voice string
-	if json.Unmarshal(xai["model"], &model) == nil {
-		model = strings.TrimSpace(model)
-		if model != "" && model != "grok-2-realtime" {
-			if !grokModelIdentifier.MatchString(model) {
-				return grokOptions{}, errors.New("invalid xAI model identifier")
-			}
-			options.model = model
-		}
-	}
-	if json.Unmarshal(xai["voice"], &voice) == nil && strings.TrimSpace(voice) != "" {
-		options.voice = strings.TrimSpace(voice)
-	}
-	if value, present := xai["reasoning_effort"]; present {
-		var reasoning *string
-		if json.Unmarshal(value, &reasoning) != nil || (reasoning != nil && *reasoning != "high" && *reasoning != "none") {
-			return grokOptions{}, errors.New("invalid xai.reasoning_effort: expected high or none")
-		}
-		if reasoning != nil {
-			options.reasoning = *reasoning
-		}
-	}
-	return options, nil
-}
-
 // ServeGrok configures one provider session per admitted Start.
 func ServeGrok(ctx context.Context, ln net.Listener, key string) error {
-	return serveGrok(ctx, ln, key, nil, nil, false)
+	return serveGrokGeneral(ctx, ln, key, nil)
 }
 
 func ServeManagedGrok(ctx context.Context, ln net.Listener, key string, lifecycle Lifecycle) error {
-	return serveGrok(ctx, ln, key, nil, &lifecycle, false)
+	return serveGrokGeneral(ctx, ln, key, &lifecycle)
 }
 
-// ServeDCSGrok uses the configured simulator route for DCS voice turns.
-func ServeDCSGrok(ctx context.Context, ln net.Listener, key string, route *DCSRoute, credentialDiagnostics bool) error {
-	if route == nil {
-		return errGrokSetup
-	}
-	return serveGrok(ctx, ln, key, route, nil, credentialDiagnostics)
+func serveGrokGeneral(ctx context.Context, ln net.Listener, key string, lifecycle *Lifecycle) error {
+	return serveGrok(ctx, ln, key, defaultGrokOptions(), func(setup grokSetup) serviceConfig {
+		return setup.serviceConfig(lifecycle)
+	})
 }
 
-func serveGrok(ctx context.Context, ln net.Listener, key string, route *DCSRoute, lifecycle *Lifecycle, credentialDiagnostics bool) error {
-	options := defaultGrokOptions()
-	if route != nil {
-		var err error
-		options, err = dcsGrokOptions(runtime.GOOS, os.Getenv)
-		if err != nil {
-			return err
-		}
-	}
+func serveGrok(ctx context.Context, ln net.Listener, key string, options grokOptions, compose func(grokSetup) serviceConfig) error {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	defer transport.CloseIdleConnections()
@@ -128,16 +63,11 @@ func serveGrok(ctx context.Context, ln net.Listener, key string, route *DCSRoute
 		},
 	}
 	setup := grokSetup{key: strings.TrimSpace(key), url: grokURL, client: client, options: options}
-	config := setup.serviceConfig(route, lifecycle)
-	config.credentialDiagnostics = credentialDiagnostics
-	return serveVoice(ctx, ln, config)
+	return serveVoice(ctx, ln, compose(setup))
 }
 
-func (s grokSetup) serviceConfig(route *DCSRoute, lifecycle *Lifecycle) serviceConfig {
+func (s grokSetup) serviceConfig(lifecycle *Lifecycle) serviceConfig {
 	config := grokServiceConfig(s.connect, nil)
-	if route != nil {
-		config.mode, config.dcs = "dcs", route
-	}
 	config.lifecycle = lifecycle
 	return config
 }

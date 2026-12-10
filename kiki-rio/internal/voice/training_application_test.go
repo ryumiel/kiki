@@ -82,7 +82,7 @@ func TestTrainingWriterCutoverAndRollbackAtActivityBoundary(t *testing.T) {
 				return bind(state, r, 2), in
 			}
 			assess := func(in trainingInput, summary string) {
-				s.onProvider(providerFact{kind: factTrainingAssessment, assessment: &trainingAssessmentResult{
+				s.onProvider(providerFact{module: &trainingAssessmentResult{
 					job: trainingAssessmentJob{input: in, id: in.trainingTurn()}, summary: summary, result: "correct",
 				}})
 			}
@@ -367,7 +367,7 @@ func testTrainingVoiceDisconnectDirector(t *testing.T, draft, settled, submit, r
 	}
 	if recover {
 		<-provider.directorRecovery
-		s.onProvider(providerFact{kind: factTrainingRecovered})
+		s.onProvider(providerFact{module: trainingDirectorRecovered{}})
 	}
 	if err := s.selectVoice(next, command{data: object{"request_id": float64(1),
 		"conversation_id": s.shared.id, "voice_revision": strconv.FormatUint(s.voiceRevision, 10)}}); err != nil ||

@@ -55,10 +55,11 @@ type native struct {
 }
 
 type Config struct {
-	Listen         string
-	Provider       string
-	ListenExplicit bool
-	PairingProfile string
+	Listen                string
+	Provider              string
+	ListenExplicit        bool
+	PairingProfile        string
+	ActivityOwnerRequired bool
 }
 
 type service struct {
@@ -87,6 +88,9 @@ func (s *service) snapshot() Status {
 		status.Clients = &clients
 		status.Address, status.Listen, status.Provider = s.address, s.config.Listen, s.config.Provider
 		status.PairingProfile = s.config.PairingProfile
+		if s.config.ActivityOwnerRequired {
+			status.ActivityOwner = "required"
+		}
 	}
 	return status
 }
@@ -431,6 +435,11 @@ func managedGeneralVoice(ctx context.Context, config Config) (func(context.Conte
 		// The same-user child inherits the source selector. The startup check
 		// neither contacts OpenAI nor retains the token.
 		path := os.Getenv("RIO_CODEX_AUTH_PATH")
+		if config.ActivityOwnerRequired {
+			return func(ctx context.Context, listener net.Listener, lifecycle voice.Lifecycle) error {
+				return voice.ServeManagedOpenAIOwnerRequired(ctx, listener, path, lifecycle)
+			}, nil
+		}
 		if err := voice.CheckOpenAICredential(ctx, path); err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

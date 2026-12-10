@@ -288,26 +288,22 @@ and start its foreground v3 listener:
 
 ```sh
 bash kiki-rio/scripts/build-macos-training.sh "$PWD/target/macos-training"
-target/macos-training/kiki-rio -provider openai -mode training -listen 127.0.0.1:7202
+target/macos-training/kiki-rio -provider openai -mode training -pairing-profile training -listen 127.0.0.1:7202
 ```
 
-Select Start and wait for readiness. Start is silent. Ask for the briefing to
-begin the drill. Training uses the fixed Fallon lesson, does not
-use DCS or Core, and ignores client prompt overrides. The Instructor is a
-separate public voice; tower speech comes from the local role provider. Missing
-required provider setup or role speech fails visibly. Private assessment is
-optional and its failure does not block the tower. End, required service loss,
-or client detach ends the drill; reconnect to idle and select Start again.
+Issue `kiki-rio pair-code` from a second terminal and enroll a
+[Training-capable Frontend](#protected-deterministic-rio). Select Flight
+Training in that client and start the drill. The native client owns the scene
+and Rio owns provider and playback lifetimes. Ask for the briefing after
+voice Start. Private assessment runs separately from the public response.
+End, required service loss, or owner detach retires the drill. Reconnection
+requires a new Training Start.
 
-On Apple Silicon, update both Desktop and Rio to use the longer Training
-restart wait. Select Start once after End. Rio waits up to 30 seconds
-for the previous synthesis to finish and discards its audio. Once the voice
-is free, Rio has nine seconds to load the model and connect the providers.
-End or disconnect cancels the waiting Start. If the wait expires, Rio reports
-`training_voice_unavailable`. Retry once the previous synthesis finishes.
-If it stays stuck, press Ctrl+C in the foreground Rio terminal. If Rio still
-waits for synthesis to finish, use Activity Monitor to force quit that
-`kiki-rio` process. Relaunch the Training listener, reconnect and select Start.
+The unpaired `-mode training` listener reports `activity_owner_required` to a
+voice Start. Launch with a pairing profile and enroll a supported Frontend to
+run the drill. A protected listener can become ready before the owner connects
+or a provider credential is configured. The configured provider and local
+synthesis must be available when the client uses voice.
 
 The [v3 protocol](../docs/ipc/rio-voice-v3.md#training) describes playback and
 interruption. Synthetic tests establish transport behavior, not live semantic,
@@ -545,8 +541,8 @@ MinGW. The normal Go build and the macOS build do not require these tools.
 
 Set `RIO_TRAINING_CUDA_DIR` to the absolute provisioning directory described
 below. Build with `go build -tags training_cuda ./cmd/kiki-rio` and start
-`kiki-rio.exe -provider openai -mode training` with the normal Training provider
-configuration.
+`kiki-rio.exe -provider openai -mode training -pairing-profile training`
+with the [Training provider configuration](#fallon-training).
 
 Create a local qualification directory with the following layout.
 

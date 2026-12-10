@@ -317,6 +317,40 @@ func TestClientActivityOwnerGuardedRegistrationAndRemoteEnd(t *testing.T) {
 	}
 }
 
+func TestClientActivityOwnerRequiredForVoiceStart(t *testing.T) {
+	config := activityOwnerFixtureConfig()
+	config.requireActivityOwner = true
+	listener := startActivityOwnerFixture(t, config)
+	voice := attachOwnerFixture(t, listener, false)
+	owner := attachOwnerFixture(t, listener, true)
+
+	assertDenied := func(id int) {
+		t.Helper()
+		voice.send(object{"type": "media_ready", "request_id": id, "ready": true})
+		voice.until("reply", object{"request_id": float64(id), "result": "ok"})
+		voice.send(object{"type": "start", "request_id": id + 1})
+		voice.until("reply", object{"request_id": float64(id + 1), "result": "not_ready",
+			"reason": "activity_owner_required", "operation_id": nil})
+	}
+	assertDenied(30)
+	started := owner.admission()
+	voice.startVoice()
+	owner.until("client_activity_fact", object{"event": "media", "incarnation": started["incarnation"]})
+
+	if err := owner.c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	voice.until("activity_state", object{"selection": nil, "unavailable_client_activity": "flight_training"})
+	assertDenied(32)
+
+	replacement := attachOwnerFixture(t, listener, true)
+	fresh := replacement.admission()
+	if fresh["incarnation"] == started["incarnation"] {
+		t.Fatal("replacement inherited the retired drill")
+	}
+	voice.startVoice()
+}
+
 func TestClientActivityOwnerInterruptedFirstFrameClaimsLateProgress(t *testing.T) {
 	claimed, send, written, settle := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 	allowSend, allowSettle := sync.OnceFunc(func() { close(send) }), sync.OnceFunc(func() { close(settle) })

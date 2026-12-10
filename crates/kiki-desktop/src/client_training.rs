@@ -88,7 +88,7 @@ impl Training {
     fn project_owner(&self) {
         if let Some(source) = &self.source {
             source.set_training_owner(crate::client_state::TrainingOwner {
-                ready: crate::client::client_training_allowed() && self.incremental,
+                ready: self.incremental,
                 active: self.incarnation.is_some(),
             });
         }

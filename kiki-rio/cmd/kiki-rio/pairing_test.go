@@ -552,10 +552,106 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 				t.Fatal("could not issue Native Frontend fixture invitation")
 			}
 			defer clear(raw)
-			runNativeClientActivityJourney(t, frontend, invitation)
+			runNativeClientActivityJourney(t, frontend, invitation, "")
 		})
 	}
 	stop(afterRevoke)
+	if trainingProduct := os.Getenv("KIKI_TEST_RIO_TRAINING_PRODUCT"); trainingProduct != "" {
+		t.Run("StandaloneTrainingOwner", func(t *testing.T) {
+			frontend := os.Getenv("KIKI_TEST_CLIENT_ACTIVITY_FRONTEND")
+			if frontend == "" {
+				t.Fatal("set KIKI_TEST_CLIENT_ACTIVITY_FRONTEND to the built native test worker")
+			}
+			process = exec.CommandContext(ctx, trainingProduct, "-provider", "openai", "-mode", "training",
+				"-pairing-profile", hostA, "-listen", original.Address)
+			process.Env = append(process.Environ(), "RIO_CODEX_AUTH_PATH="+filepath.Join(t.TempDir(), "absent.json"))
+			process.Stdout, process.Stderr = io.Discard, os.Stderr
+			if err := process.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if process.ProcessState == nil {
+					_ = process.Process.Kill()
+					_ = process.Wait()
+				}
+			}()
+			var ready lifecycle.Status
+			for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); {
+				if status, err := lifecycle.Inspect(ctx); err == nil && status.State == "ready" {
+					ready = status
+					break
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+			if ready.PairingProfile != hostA || ready.ActivityOwner != "required" {
+				t.Fatal("standalone Training did not become ready with owner admission required")
+			}
+			general := command("rio", "-provider", "openai", "-pairing-profile", hostA, "-listen", ready.Address)
+			general.Stderr = nil
+			if _, err := general.Output(); err == nil {
+				t.Fatal("General launch reused the owner-required listener")
+			}
+			raw, err := net.DialTimeout("tcp", ready.Address, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = raw.SetDeadline(time.Now().Add(time.Second))
+			_, _ = raw.Write([]byte("{\"type\":\"hello\",\"request_id\":1,\"version\":3}\n"))
+			var response map[string]any
+			err = json.NewDecoder(raw).Decode(&response)
+			_ = raw.Close()
+			if err == nil {
+				t.Fatal("plaintext peer reached the protected application protocol")
+			}
+			withoutOwner, mediaWrite, mediaRead := connectCore(profile)
+			send(mediaWrite, map[string]any{"type": "hello", "request_id": 1, "version": 3})
+			readFrame(mediaRead, "hello_reply")
+			send(mediaWrite, map[string]any{"type": "media_ready", "request_id": 2, "ready": true})
+			if media := readFrame(mediaRead, "reply"); media["request_id"] != float64(2) || media["result"] != "ok" {
+				t.Fatalf("media fixture failed to become ready: %v", media)
+			}
+			send(mediaWrite, map[string]any{"type": "start", "request_id": 3})
+			if start := readFrame(mediaRead, "reply"); start["request_id"] != float64(3) ||
+				start["result"] != "not_ready" || start["reason"] != "activity_owner_required" || start["operation_id"] != nil {
+				t.Fatalf("protected voice started before owner admission: %v", start)
+			}
+			_ = withoutOwner.Close()
+			observer, write, read := connectCore(profile)
+			defer observer.Close()
+			send(write, map[string]any{"type": "hello", "request_id": 1, "version": 3,
+				"optional_features": []string{"activity-selection/1", "device-capabilities/2",
+					"client-activity/1", "client-activity-owner/1", "client-activity-observer/1"}})
+			if initial := readFrame(read, "activity_state"); initial["selection"] != nil {
+				t.Fatal("Training started before owner admission")
+			}
+			invitation, err := lifecycle.PairCode(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ownerProfile := filepath.Join(t.TempDir(), "A")
+			first := runNativeClientActivityJourney(t, frontend, invitation, ownerProfile)
+			assertRetired := func() {
+				t.Helper()
+				selected := readFrame(read, "activity_state")
+				for selected["selection"] == nil {
+					selected = readFrame(read, "activity_state")
+				}
+				for selected["selection"] != nil {
+					selected = readFrame(read, "activity_state")
+				}
+				if selected["unavailable_client_activity"] != "flight_training" {
+					t.Fatalf("owner loss did not report unavailability: %v", selected)
+				}
+			}
+			assertRetired()
+			fresh := runNativeClientActivityJourney(t, frontend, lifecycle.Invitation{Address: ready.Address}, ownerProfile)
+			if fresh == first {
+				t.Fatal("reconnected native Training owner reused the retired drill")
+			}
+			assertRetired()
+			stop(ready)
+		})
+	}
 }
 
 // Real Rio above covers a different persisted identity. This peer observes

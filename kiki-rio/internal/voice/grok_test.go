@@ -108,7 +108,7 @@ func newGrokFixtureWithOptions(t *testing.T, options grokOptions, instructions s
 	}
 	f := &realtimeFixture{t: t, ctx: ctx, ln: ln, peers: peers, commands: make(chan object, 32)}
 	setup := grokSetup{key: key, url: "wss" + strings.TrimPrefix(server.URL, "https"), client: server.Client(), options: options}
-	cfg := setup.serviceConfig(nil, lifecycle)
+	cfg := setup.serviceConfig(lifecycle)
 	if configure != nil {
 		configure(&cfg)
 	}

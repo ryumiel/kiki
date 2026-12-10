@@ -99,6 +99,12 @@ selector. Desktop clients limited to unpaired loopback reject protected
 profiles at launch and attachment. The CLI controls all supported protected
 profiles through the same-user management channel.
 
+Ready status for the protected standalone Training launch also includes
+`"owner":"required"`. This configuration uses OpenAI and a pairing profile.
+Start or reuse distinguishes it from an ordinary General launch even when the
+provider, profile and address match. The protected voice service becomes ready
+before admitting an activity or initializing its provider operation.
+
 On Windows, launch Integration with the protected listener's fixed loopback
 address and host profile. For a new Rio, choose an unused port such as the one in
 this PowerShell example. Core uses `7202` for its audio WebSocket by default.

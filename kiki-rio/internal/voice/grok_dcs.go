@@ -138,7 +138,7 @@ func (g *grokResponse) finishDCS(raw []byte, owners map[string]string, pilotItem
 			if g.item != "" && f.part.item == "" {
 				return errRealtime
 			}
-			f.kind = factDCSTool
+			f.kind = factScopedTool
 		}
 	}
 	return nil

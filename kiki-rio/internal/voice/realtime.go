@@ -1171,7 +1171,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					if grokReply.finishDCS(raw, grokItems, inputHistory.items, &fact) != nil ||
 						!rememberGrokDCSTerminal(dcsItems, inputHistory.items, &fact) {
 						fact.kind = factInvalid
-					} else if fact.kind == factDCSTool {
+					} else if fact.kind == factScopedTool {
 						local := create.localProposals[fact.tool.Name] != 0
 						if (!local && !create.route.bindCall(fact.tool)) || !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
 							fact.kind = factInvalid

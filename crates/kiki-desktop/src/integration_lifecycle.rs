@@ -110,7 +110,7 @@ impl IntegrationLifecycle {
         });
         app.manage(PreviewProcess(Mutex::new(None)));
         #[cfg(any(windows, target_os = "macos"))]
-        if let Some(target) = protected_rio.filter(|_| crate::client::client_training_allowed()) {
+        if let Some(target) = protected_rio {
             let folder = crate::desktop_rio_profile::folder(app.handle())
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
             let (client, losses) = crate::client::ClientState::training_observer(target.address, folder)?;

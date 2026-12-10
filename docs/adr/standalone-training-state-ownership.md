@@ -46,10 +46,12 @@ Director and playback available.
 
 The native owner is the paired default when Rio advertises incremental
 activity output. It requires a General provider with model-task support and a
-platform role voice adapter. A host explicitly launched in standalone Training
-or local DCS compatibility mode retains its Go composition. The paired
-rollback uses KIKI_CLIENT_TRAINING=0 on the Rio host and the desktop client.
-End an active drill before changing modes, then select and Start a new drill.
+platform role voice adapter. The protected authoring attachment is required
+for paired and standalone Training. The standalone listener can become ready
+before the owner connects. An unpaired client receives
+`activity_owner_required` on voice Start. Connect a supported Frontend to a
+protected profile, then select and Start a new drill. The local Integration
+compatibility route retains its existing scoped Core authority.
 
 The external Markdown memory authority continues to follow the
 [external memory decision](external-markdown-memory-authority.md).

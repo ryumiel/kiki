@@ -17,11 +17,15 @@ type assistantPart struct {
 	index int
 }
 
+// Module events run on the voice actor after the emitting operation is
+// validated. The module still owns semantic and turn admission.
+type moduleProviderEvent interface {
+	apply(*voiceService)
+}
+
 type providerFact struct {
-	instructor  bool
-	direction   *trainingDirectorResult
-	stream      *trainingStreamEvent
-	assessment  *trainingAssessmentResult
+	auxiliary   bool
+	module      moduleProviderEvent
 	kind        providerFactKind
 	token       uint64
 	response    string
@@ -45,11 +49,6 @@ type providerFactKind uint8
 
 const (
 	factCreated providerFactKind = iota + 1
-	factTrainingDirection
-	factTrainingAssessment
-	factTrainingRecovered
-	factTrainingDraft
-	factTrainingStream
 	factPCM
 	factPartDone
 	factTerminal
@@ -62,14 +61,20 @@ const (
 	factAssistantItem
 	factHistoryEdited
 	factHistoryRejected
-	factDCSTool
-	factDCSObservationWithdrawn
+	factScopedTool
+	factObservationWithdrawn
 	factScopedMediaInvalid
 	factEndConversation
 	factDeviceClock
 	factRioConversationTool
 	factSavedProgram
 )
+
+// A compound provider can reject events from a lane that cannot own the
+// current input or generation.
+type providerFactGate interface {
+	acceptFact(*generation, providerFact) bool
+}
 
 type voiceProvider interface {
 	run(context.Context, func(providerFact) bool) error

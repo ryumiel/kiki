@@ -25,12 +25,12 @@ func (p *realtimeProvider) acceptDCSTool(create realtimeCreate, settlement *real
 		settlement.lateAudio = fact.part
 	}
 	p.rememberDCSHistory(call.ItemID)
-	fact.kind = factDCSTool
+	fact.kind = factScopedTool
 	return true
 }
 
 func checkRealtimeObservation(create realtimeCreate, fact providerFact, emit func(providerFact) bool) bool {
 	return !create.followup || create.route == nil || create.route.turnContext().Err() != nil ||
 		create.route.observationCurrent() ||
-		emit(providerFact{kind: factDCSObservationWithdrawn, token: fact.token, response: fact.response})
+		emit(providerFact{kind: factObservationWithdrawn, token: fact.token, response: fact.response})
 }

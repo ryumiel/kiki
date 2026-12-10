@@ -26,6 +26,8 @@ pub(crate) struct Ready {
     provider: String,
     #[serde(default, deserialize_with = "present_profile")]
     profile: Option<String>,
+    #[serde(default, deserialize_with = "present_profile")]
+    owner: Option<String>,
     roster: String,
     revision: String,
     pub(crate) clients: Vec<Client>,
@@ -150,6 +152,7 @@ pub(crate) async fn retire<S: AsyncRead + AsyncWrite + Unpin>(
 impl Ready {
     fn is_valid(&self) -> bool {
         self.profile.is_none()
+            && self.owner.is_none()
             && matches!(self.provider.as_str(), "deterministic" | "openai")
             && self.valid_ready_shape()
     }
@@ -159,6 +162,10 @@ impl Ready {
             .as_deref()
             .is_some_and(crate::integration_protected_rio::valid_local_profile)
             && matches!(self.provider.as_str(), "deterministic" | "openai" | "grok")
+            && self
+                .owner
+                .as_deref()
+                .is_none_or(|owner| owner == "required" && self.provider == "openai")
             && self.valid_ready_shape()
     }
 
