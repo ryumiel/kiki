@@ -7,6 +7,12 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
+// These remain the compatibility defaults for the existing provider definitions.
+var (
+	conditionalAlertTools = coremodule.ConditionalAlertTools
+	flightNoteTools       = coremodule.FlightNoteTools
+)
+
 var integrationRelayPayload = relayPayloadPolicy{
 	validObservation:     coremodule.ValidPilotAlertObservation,
 	purpose:              coremodule.LegacyPublicationPurpose,
@@ -20,18 +26,21 @@ var integrationRelayPayload = relayPayloadPolicy{
 // publications. Installing it grants no attachment or invocation authority.
 func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 	cfg.relayPayload = integrationRelayPayload
-	cfg.application = newIntegrationOperation
+	store := coremodule.FlightNoteStore{Dir: cfg.noteStoreDir}
+	cfg.application = func(op *voiceOperation) operationApplicationPolicy {
+		return newIntegrationOperation(op, store)
+	}
 	return runVoice(ctx, ln, cfg)
 }
 
 type integrationOperation struct {
 	operation *voiceOperation
-	store     flightNoteStore
+	store     coremodule.FlightNoteStore
 	pilot     coremodule.PilotPolicy
 	timers    coremodule.MissionTimers[*dcsToolCall]
 }
 
-func newIntegrationOperation(op *voiceOperation, store flightNoteStore) operationApplicationPolicy {
+func newIntegrationOperation(op *voiceOperation, store coremodule.FlightNoteStore) operationApplicationPolicy {
 	return &integrationOperation{operation: op, store: store}
 }
 

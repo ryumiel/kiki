@@ -1,5 +1,7 @@
 package voice
 
+import "github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+
 func decode(line []byte) (command, error) {
 	return (relayPayloadPolicy{}).decodeShared(line, false)
 }
@@ -26,7 +28,7 @@ func coreDCSDescriptor(d object) (object, bool) {
 
 func (op *voiceOperation) fixtureApplication() *integrationOperation {
 	if op.application == nil {
-		op.application = newIntegrationOperation(op, flightNoteStore{})
+		op.application = newIntegrationOperation(op, coremodule.FlightNoteStore{})
 	}
 	app := op.application.(*integrationOperation)
 	app.operation = op

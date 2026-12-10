@@ -19,7 +19,7 @@ func TestMissionTransitionPreservesConversationAndRetiresMissionTimers(t *testin
 	op := &voiceOperation{ctx: ctx, dcsLast: old, dcsCurrent: old, dcsConfirmed: old, application: &integrationOperation{timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"mission-timer": "fuel"}}},
 		pendingTimerSpeech: []timerExpired{{kind: "mission", timerID: "mission-timer"}, {kind: "real", timerID: "real-timer"}}}
 	s := &voiceService{operation: op}
-	op.fixtureApplication().store = s.noteStore
+	op.fixtureApplication()
 
 	s.updateDCSContext(op, nil)
 	if s.operation != op || op.dcsMissionVersion != 0 {
@@ -52,7 +52,7 @@ func TestSeatChangePreservesMissionTimer(t *testing.T) {
 	next.Binding.Revision = 2
 	op := &voiceOperation{dcsLast: old, dcsCurrent: old, application: &integrationOperation{timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"timer": "fuel"}}}}
 	s := &voiceService{operation: op}
-	op.fixtureApplication().store = s.noteStore
+	op.fixtureApplication()
 	s.updateDCSContext(op, &next)
 	if op.dcsMissionVersion != 1 || op.fixtureApplication().timers.Reminders["timer"] != "fuel" {
 		t.Fatal("seat transition did not retain mission timers or update conversation context")
@@ -67,7 +67,7 @@ func TestLateOldWriterCannotFenceReplacement(t *testing.T) {
 	op := &voiceOperation{dcsLast: next, dcsCurrent: next}
 	g := &generation{token: 7, origin: &voiceAttachment{}, dcs: &dcsTurn{ctx: context.Background()}}
 	s := &voiceService{operation: op, generation: g}
-	op.fixtureApplication().store = s.noteStore
+	op.fixtureApplication()
 	s.retireDCSWriterTurn(dcsWriterWithdrawal{operation: op, turn: 7, rejected: &old})
 	if op.dcsCurrent != next || op.dcsFenced != nil {
 		t.Fatal("late rejection of old flight fenced replacement flight")
@@ -82,7 +82,7 @@ func TestLateOldCoreSnapshotCannotReplaceNewCore(t *testing.T) {
 	next.Lifecycle.Status = "active"
 	op := &voiceOperation{dcsLast: old, dcsConfirmed: old, dcsCurrent: old}
 	s := &voiceService{operation: op}
-	op.fixtureApplication().store = s.noteStore
+	op.fixtureApplication()
 	s.updateDCSContext(op, next)
 	s.updateDCSContext(op, old)
 	if op.dcsCurrent != next || op.dcsMissionVersion != 1 {
@@ -100,7 +100,7 @@ func TestTimerResultUsesTurnVersionForSharedAndDirect(t *testing.T) {
 			op := &voiceOperation{dcsMissionVersion: 1, application: &integrationOperation{timers: coremodule.MissionTimers[*dcsToolCall]{PendingStarts: map[*dcsToolCall]bool{call: true}}}}
 			g := &generation{retired: true, dcs: &dcsTurn{missionVersion: 0}}
 			s := &voiceService{operation: op}
-			op.fixtureApplication().store = s.noteStore
+			op.fixtureApplication()
 			s.onDCSToolResult(dcsToolResult{operation: op, generation: g, call: call, result: object{"outcome": "executed", "timer_id": "new"}})
 			if op.fixtureApplication().timers.Reminders["new"] != "fuel" {
 				t.Fatal("current mission timer result was lost after seat transition")
@@ -118,7 +118,7 @@ func TestTimerResultUsesTurnVersionForSharedAndDirect(t *testing.T) {
 func TestOldMissionTimerReceiptIsRetained(t *testing.T) {
 	op := &voiceOperation{state: conversation{id: "operation"}}
 	s := &voiceService{operation: op}
-	op.fixtureApplication().store = s.noteStore
+	op.fixtureApplication()
 	call := &dcsToolCall{Name: "start_mission_timer", Arguments: `{"duration_seconds":60}`}
 	s.settleDCSOutcome(dcsToolResult{operation: op, call: call, result: object{"trace_id": "trace", "outcome": "executed"}})
 	if len(s.outcomes) != 1 || s.outcomes[0].wire["intent_id"] != "start_mission_timer" {
@@ -138,7 +138,7 @@ func TestContextChangeCancelsUnsentDispatchWithoutEndingConversation(t *testing.
 	turn.core.Baseline.Store(old)
 	g := &generation{origin: p, dcs: turn}
 	s := &voiceService{operation: op, current: p, generation: g}
-	op.fixtureApplication().store = s.noteStore
+	op.fixtureApplication()
 	s.updateDCSContext(op, next)
 	if s.operation != op || turn.core.Baseline.Load() != nil || turn.dispatch.start() {
 		t.Fatal("old flight still had unsent dispatch authority or lost its conversation")
@@ -180,7 +180,7 @@ func TestWaitingPTTKeepsContextFromRequestUntilAdmission(t *testing.T) {
 	op := &voiceOperation{dcsCurrent: old}
 	p := &voiceAttachment{attachment: &attachment{}}
 	s := &voiceService{operation: op}
-	op.fixtureApplication().store = s.noteStore
+	op.fixtureApplication()
 	c := command{data: object{"request_id": float64(6), "utterance_id": float64(2)}}
 	w := s.waitingInput(p, c, &outputCorrection{})
 	op.interrupt.waiting = w

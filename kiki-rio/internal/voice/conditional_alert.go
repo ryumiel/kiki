@@ -1,9 +1,5 @@
 package voice
 
-import "github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
-
-var conditionalAlertTools = coremodule.ConditionalAlertTools
-
 func (t *dcsTurn) offersConditionAlerts() bool {
 	if t == nil || t.commonOnly {
 		return false

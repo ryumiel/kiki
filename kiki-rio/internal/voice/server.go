@@ -81,7 +81,7 @@ type serviceConfig struct {
 	lifecycle                *Lifecycle
 	foreground               *frontendLifetime
 	relayPayload             relayPayloadPolicy
-	application              func(*voiceOperation, flightNoteStore) operationApplicationPolicy
+	application              func(*voiceOperation) operationApplicationPolicy
 	coreRelayGrant           func(capabilityEnrollment) (coreRelayGrant, bool)
 }
 
@@ -749,7 +749,6 @@ type generation struct {
 }
 
 type voiceService struct {
-	noteStore          flightNoteStore
 	workers            sync.WaitGroup
 	ctx                context.Context
 	config             serviceConfig
@@ -800,8 +799,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	s := &voiceService{
-		noteStore: flightNoteStore{dir: cfg.noteStoreDir},
-		ctx:       ctx, config: cfg, events: make(chan any),
+		ctx: ctx, config: cfg, events: make(chan any),
 		peers: make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{}),
 		fences: make(map[*deliveryEpoch]*voiceAttachment),
 	}
@@ -1972,7 +1970,7 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel, dcsActions: hosted == nil && p.dcsActions,
 		sharedID: s.shared.id, hostedTraining: hosted, briefing: briefing, activityOwner: activityOwner}
 	if s.config.application != nil && (p.shared || s.config.dcs != nil) {
-		op.application = s.config.application(op, s.noteStore)
+		op.application = s.config.application(op)
 	}
 	s.operation = op
 	if p.shared {

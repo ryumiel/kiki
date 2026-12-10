@@ -22,7 +22,7 @@ func TestConditionalETAAlertUsesUpdatesAndRespectsCancellation(t *testing.T) {
 	defer cancel()
 	op := &voiceOperation{ctx: ctx}
 	s := &voiceService{operation: op}
-	op.fixtureApplication().store = s.noteStore
+	op.fixtureApplication()
 	binding := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
 	observation := coremodule.ConditionalObservation{Binding: binding, CurrentDestinationID: stringRef("waypoint-1"), Destinations: []coremodule.ConditionalDestination{{ID: "waypoint-1", ETASeconds: floatRef(450)}}}
 	op.fixtureApplication().pilot.ObserveCondition(observation, op.fixtureApplication())
@@ -79,7 +79,7 @@ func TestConditionalWarningBaselineAndRecurrence(t *testing.T) {
 	defer cancel()
 	op := &voiceOperation{ctx: ctx}
 	s := &voiceService{operation: op}
-	op.fixtureApplication().store = s.noteStore
+	op.fixtureApplication()
 	b := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
 	o := coremodule.ConditionalObservation{Binding: b, WarningStates: map[string]bool{"gear": true, "fuel": false}}
 	op.fixtureApplication().pilot.ObserveCondition(o, op.fixtureApplication())
@@ -111,7 +111,7 @@ func TestConditionalWarningContextAndActivityEnd(t *testing.T) {
 	op := &voiceOperation{ctx: ctx, provider: &realtimeProvider{}, writes: make(chan providerAction, 2)}
 	p := &voiceAttachment{attachment: &attachment{ready: true}}
 	s := &voiceService{operation: op, current: p}
-	op.fixtureApplication().store = s.noteStore
+	op.fixtureApplication()
 	s.activities.selection.kind = activityDCS
 	binding := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
 	observation := coremodule.ConditionalObservation{Binding: binding}
@@ -158,7 +158,7 @@ func TestConditionalDestinationIdentityAndGating(t *testing.T) {
 	defer cancel()
 	op := &voiceOperation{ctx: ctx}
 	s := &voiceService{operation: op}
-	op.fixtureApplication().store = s.noteStore
+	op.fixtureApplication()
 	b := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
 	o := coremodule.ConditionalObservation{Binding: b, Destinations: []coremodule.ConditionalDestination{
 		{ID: "a", Label: "Home"}, {ID: "b", Label: "Home"}, {ID: "c", Label: "FIELD"},
@@ -342,7 +342,7 @@ func TestWarningPartialSamplesDoNotImplyClearOrNewInitialState(t *testing.T) {
 	defer cancel()
 	op := &voiceOperation{ctx: ctx}
 	s := &voiceService{operation: op}
-	op.fixtureApplication().store = s.noteStore
+	op.fixtureApplication()
 	b := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
 	o := coremodule.ConditionalObservation{Binding: b, WarningStates: map[string]bool{"gear": true, "fuel": false}}
 	op.fixtureApplication().pilot.ObserveCondition(o, op.fixtureApplication())

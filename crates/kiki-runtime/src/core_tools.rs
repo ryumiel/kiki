@@ -7,7 +7,7 @@ fn structured_tools() -> &'static [Value] {
     static SCHEMAS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
     SCHEMAS.get_or_init(|| {
         serde_json::from_str(include_str!(
-            "../../../kiki-rio/internal/voice/dcs_query_tools.json"
+            "../../../kiki-rio/internal/coremodule/dcs_query_tools.json"
         ))
         .expect("embedded DCS query schemas")
     })
