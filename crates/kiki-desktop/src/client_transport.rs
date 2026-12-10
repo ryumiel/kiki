@@ -55,7 +55,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 #[path = "client_transport_offline_peer_driver.rs"]
 mod client_transport_offline_peer_driver;
 
@@ -3926,7 +3926,7 @@ impl Worker {
             self.advertise_media_ready();
             return;
         }
-        #[cfg(all(test, target_os = "macos"))]
+        #[cfg(all(test, any(target_os = "macos", windows)))]
         if input.as_deref() == Some("fixture mic") && output.as_deref() == Some("fixture speaker") {
             self.media = Some(DeviceMedia::test_idle());
             self.advertise_media_ready();

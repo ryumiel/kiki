@@ -372,7 +372,34 @@ func testHostedFallonTransition(t *testing.T, scenario string) {
 		}
 		return
 	}
-	hostedPlayback(owner, hosted)
+	if scenario == "qualified playback" {
+		output := hostedReadPlayback(owner, hosted)
+		other, otherIdentity := join()
+		if otherIdentity["role"] != "observer" {
+			t.Fatal(otherIdentity)
+		}
+		hostedCompletePlayback(other, hosted, output)
+		// EOF confirms that Rio handled the observer's playback report.
+		for {
+			if _, err := readLine(other.r); err != nil {
+				if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+					t.Fatal("observer playback was not rejected")
+				}
+				break
+			}
+		}
+		select {
+		case <-drained:
+			t.Fatal("observer advanced the selected Training writer")
+		default:
+		}
+		hostedCompletePlayback(owner, hosted, output)
+		hostedRead(owner, "status", func(m object) bool {
+			return m["operation_id"] == hosted && m["output_active"] == false
+		})
+	} else {
+		hostedPlayback(owner, hosted)
+	}
 	select {
 	case state := <-drained:
 		if state.Pending != "" {

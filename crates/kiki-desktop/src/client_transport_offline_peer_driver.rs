@@ -33,11 +33,17 @@ fn offline_native_peer_driver() {
     let endpoint = std::env::var("KIKI_NATIVE_ENDPOINT").expect("explicit private endpoint");
     let path = PathBuf::from(&endpoint);
     assert!(path.is_absolute(), "endpoint must be absolute");
-    let mut selected = Endpoint::select(
-        path,
-        std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
-    )
-    .expect("valid explicit test endpoint");
+    let mut selected = if let Ok(address) = std::env::var("KIKI_TEST_TRAINING_ENDPOINT") {
+        let address: std::net::SocketAddr = address.parse().expect("numeric Training fixture");
+        assert!(address.ip().is_loopback() && address.port() != 0);
+        Endpoint::TcpV3(address)
+    } else {
+        Endpoint::select(
+            path,
+            std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
+        )
+        .expect("valid explicit test endpoint")
+    };
     // The protected qualification keeps its fixture credentials in process memory.
     let socket = if std::env::var("KIKI_APPLE_VOICE_ROUTE").as_deref() == Ok("protected") {
         let Endpoint::TcpV3(address) = selected else {
@@ -198,6 +204,7 @@ fn offline_native_peer_driver() {
                 let _ = response(rx);
                 report(op, &snapshot);
             }
+            #[cfg(target_os = "macos")]
             "samples" => {
                 let count = command["count"].as_u64().expect("sample count") as usize;
                 assert!(
@@ -210,6 +217,7 @@ fn offline_native_peer_driver() {
                 report(op, &snapshot);
             }
             "snapshot" => report(op, &snapshot),
+            #[cfg(target_os = "macos")]
             "media" => {
                 let (tx, mut rx) = oneshot::channel();
                 worker
@@ -232,6 +240,7 @@ fn offline_native_peer_driver() {
                 );
                 io::stdout().flush().expect("flush media report");
             }
+            #[cfg(target_os = "macos")]
             "drain" => {
                 let frames = command["frames"].as_u64().expect("device frames") as usize;
                 assert!((1..=48_000).contains(&frames), "bounded device frames");
@@ -240,6 +249,7 @@ fn offline_native_peer_driver() {
                     .expect("drain output");
                 report(op, &snapshot);
             }
+            #[cfg(target_os = "macos")]
             "input_fault" => {
                 worker.send(Command::FailInput).expect("fail input");
                 report(op, &snapshot);
