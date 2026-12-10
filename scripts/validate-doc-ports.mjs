@@ -102,13 +102,6 @@ function extractPorts() {
     },
   ]);
 
-  extract("rio/src/conversation/role-voice.ts", [
-    {
-      re: /RIO_ROLE_VOICE_URL\s*\?\?\s*"http:\/\/127\.0\.0\.1:(\d+)"/,
-      name: "RIO_ROLE_VOICE_URL",
-    },
-  ]);
-
   return defs;
 }
 
@@ -215,7 +208,6 @@ function main() {
     "target",
     ".git",
     ".sisyphus",
-    "rio/node_modules",
     "desktop/node_modules",
   ];
 
@@ -226,10 +218,6 @@ function main() {
     const abs = path.join(ROOT, f);
     if (fs.existsSync(abs)) mdFiles.push(abs);
   }
-
-  // rio/README.md
-  const agentReadme = path.join(ROOT, "rio", "README.md");
-  if (fs.existsSync(agentReadme)) mdFiles.push(agentReadme);
 
   // docs/ tree
   mdFiles.push(...collectMarkdownFiles(path.join(ROOT, "docs"), excludeDirs));

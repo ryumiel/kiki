@@ -17,7 +17,7 @@ v2 clients. Kiki's existing Rust/Tauri desktop is the first implementation targe
 Airbridge is not a delivery or acceptance dependency.
 [ADR-021](../adr/conversation-provider-and-core-simulation.md) owns the decision;
 [Rio boundary](../arch/rio-boundary.md) owns topology and trust boundaries;
-[Rio architecture](../../rio/architecture.md) owns internal seams and current limits.
+[Rio boundary](../arch/rio-boundary.md) owns internal seams and current limits.
 
 For macOS Frontend v3, see the [Rio voice v3 lifecycle](../ipc/rio-voice-v3.md#provider-and-client-migration-requirements)
 for End, detachment and reconnect behavior by mode.
@@ -310,7 +310,7 @@ listed only default MacBook Air Microphone and MacBook Air Speakers, each
 at 48 kHz; no headset was listed. No microphone capture or speaker playback
 was activated. The selected route was `openai-personal` with profile
 `gpt-realtime-2.1` / `marin` / `en` / `ptt` through the production credential
-reader. [Rio's probe record](../../rio/README.md#live-openai-compatibility-probe)
+reader. [historical Rio's probe record](https://github.com/ryumiel/kiki/blob/13d9c8026c0ac7c19279d824a5d889c29000d86e/rio/README.md#live-openai-compatibility-probe)
 owns the fixed synthetic input, invocation and safe results. The first
 attempt failed at stage `tool`, with zero accepted tools and zero counted
 audio samples. Its safe report predates wire-event diagnostics, so raw
@@ -331,7 +331,7 @@ third, separately authorized adapter invocation on 2026-10-05 (Asia/Seoul) at
 `8eb04bd30ee47645c7d04deff12f2b369a45c5ab` passed with the same personal
 route, profile and fixed fixture. It observed one expected synthetic tool/result
 continuation, separately discarded initial and continuation audio, cancellation,
-zero-playback reconciliation and disconnect. [Rio's probe record](../../rio/README.md#live-openai-compatibility-probe)
+zero-playback reconciliation and disconnect. [historical Rio's probe record](https://github.com/ryumiel/kiki/blob/13d9c8026c0ac7c19279d824a5d889c29000d86e/rio/README.md#live-openai-compatibility-probe)
 owns its counts and safe report. This device-free adapter pass establishes
 neither Core execution nor physical playback; all probe elapsed times are total
 run duration, not acoustic stop latency.
@@ -509,10 +509,10 @@ they do not establish complete NC-01–NC-08 qualification.
 
 | Evidence system and stable reference | Checked concern and result | Follow-up owner |
 | --- | --- | --- |
-| Git source: [provider interface](../../rio/src/conversation/provider.ts) | Inspected: optional identified native adapter events, input, cancellation and history reconciliation coexist with legacy provider callbacks | [Rio architecture](../../rio/architecture.md) |
-| Git source: [session](../../rio/src/conversation/session.ts), [native session tests](../../rio/src/conversation/native-session.test.ts) | Inspected: operation admission, input/output accounting, identified retirement facts, pending-connect cancellation and independent bounded observed outcomes are implemented at the Rio session seam | Rio session implementation |
-| Git source: [gateway](../../rio/src/transport/native-gateway.ts), [gateway tests](../../rio/src/transport/native-gateway.test.ts), [composition](https://github.com/ryumiel/kiki/blob/de4c4df59ae8e894c4ae7d4b8466cb3c50bc88fa/rio/src/index.ts), [actual-peer runner](../../rio/tests/sim/native-client.ts) | The offline runner exercises the Rust worker with production Rio and authenticated Core simulation, including production source selection; the scoped first-Mac journey is delivered; broader physical qualification remains limited | [Native-client IPC](../ipc/native-client.md) |
-| Git tests: [control-loop simulation](../../rio/tests/sim/control-loop.ts) | Existing Core validation/fault fixture; not run as native-client qualification and does not prove NC-01–NC-08 | Rio/client integration verification |
+| Git source: [historical provider interface](https://github.com/ryumiel/kiki/blob/13d9c8026c0ac7c19279d824a5d889c29000d86e/rio/src/conversation/provider.ts) | Inspected: optional identified native adapter events, input, cancellation and history reconciliation coexist with legacy provider callbacks | [Rio boundary](../arch/rio-boundary.md) |
+| Git source: [historical session](https://github.com/ryumiel/kiki/blob/13d9c8026c0ac7c19279d824a5d889c29000d86e/rio/src/conversation/session.ts), [historical native session tests](https://github.com/ryumiel/kiki/blob/13d9c8026c0ac7c19279d824a5d889c29000d86e/rio/src/conversation/native-session.test.ts) | Inspected: operation admission, input/output accounting, identified retirement facts, pending-connect cancellation and independent bounded observed outcomes are implemented at the Rio session seam | Rio session implementation |
+| Git source: [historical gateway](https://github.com/ryumiel/kiki/blob/13d9c8026c0ac7c19279d824a5d889c29000d86e/rio/src/transport/native-gateway.ts), [historical gateway tests](https://github.com/ryumiel/kiki/blob/13d9c8026c0ac7c19279d824a5d889c29000d86e/rio/src/transport/native-gateway.test.ts), [composition](https://github.com/ryumiel/kiki/blob/de4c4df59ae8e894c4ae7d4b8466cb3c50bc88fa/rio/src/index.ts), [historical actual-peer runner](https://github.com/ryumiel/kiki/blob/13d9c8026c0ac7c19279d824a5d889c29000d86e/rio/tests/sim/native-client.ts) | The offline runner exercises the Rust worker with production Rio and authenticated Core simulation, including production source selection; the scoped first-Mac journey is delivered; broader physical qualification remains limited | [Native-client IPC](../ipc/native-client.md) |
+| Git tests: [historical control-loop simulation](https://github.com/ryumiel/kiki/blob/13d9c8026c0ac7c19279d824a5d889c29000d86e/rio/tests/sim/control-loop.ts) | Existing Core validation/fault fixture; not run as native-client qualification and does not prove NC-01–NC-08 | Rio/client integration verification |
 | Git source: [desktop startup](../../crates/kiki-desktop/src/main.rs), [client worker](../../crates/kiki-desktop/src/client_transport.rs), [device owner](../../crates/kiki-desktop/src/native_media.rs) | Independent client composition skips local Core preflight and RuntimeWiring; software socket, admission, capture and measured playback tests exercise desktop ownership. The scoped first-Mac journey is delivered; broader physical qualification remains limited | [Desktop architecture boundaries](../../desktop/README.md#architecture-boundaries) |
 | Repository decision: [ADR-021](../adr/conversation-provider-and-core-simulation.md) | Implemented ownership direction; the [local client IPC](../ipc/native-client.md) owns the current transport contract; broader deployment qualification remains limited | Rio adapter and runtime composition |
 

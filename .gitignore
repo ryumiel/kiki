@@ -29,7 +29,6 @@ Thumbs.db
 .vscode/
 test-results/
 desktop/test-results/
-rio/dist/
 
 # vr-compositor output artifacts
 vr-compositor/test-output/

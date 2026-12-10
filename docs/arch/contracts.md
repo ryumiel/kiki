@@ -16,11 +16,11 @@ export registration, validation and regeneration procedures.
   `generate-enums.js` reads its named data files and the intent catalog, validates
   all four independent version owners, then emits their constants without fallback.
 - **Outputs:** `scripts/codegen/generate-types.js` owns
-  `{rio,desktop}/src/contracts/generated-types.ts`.
-  `scripts/codegen/generate-enums.js` owns `rio/src/contracts/index.ts` and
-  `crates/kiki-core/src/contracts/mod.rs`. The sibling `schema.rs` is handwritten.
+  `desktop/src/contracts/generated-types.ts`.
+  `scripts/codegen/generate-enums.js` owns
+  `tests/fixtures/contracts/index.ts` and `crates/kiki-core/src/contracts/mod.rs`. The sibling `schema.rs` is handwritten.
 - **Check:** `npm run generate:contracts -- --check` freshly generates
-  and formats all four artifacts in private staging, then compares them with the
+  and formats all artifacts in private staging, then compares them with the
   repository. This command needs root `npm ci` and `rustfmt`; it does not compile
   the desktop app or process ts-rs artifacts.
 - **Publish:** `npm run generate:contracts` explicitly publishes the
@@ -69,8 +69,8 @@ failures propagate before publication. Check mode never writes or restores
 repository artifacts, on success, drift or failure.
 
 Inventory is the union of actual staged emissions and repository files carrying
-the relevant generator banner within `desktop/src/contracts`, `rio/src/contracts`
-and `crates/kiki-core/src/contracts`. Symlinks and unexpected staged files fail
+the relevant generator banner within `desktop/src/contracts`,
+`tests/fixtures/contracts`, and `crates/kiki-core/src/contracts`. Symlinks and unexpected staged files fail
 closed. Comparison reports changed, missing, newly emitted and obsolete outputs;
 Git checkout CRLF conversion is normalized for comparison. Each pipeline owns
 only its artifacts, excluding handwritten siblings. Explicit publication removes
@@ -89,8 +89,8 @@ preflight and explicit formatter destinations cover those separate boundaries.
 | File pattern | Owner pipeline |
 |---|---|
 | `contracts/*.schema.json`, `contracts/schemas/*.schema.json` | Pipeline 1 input only when named by `generate-types.js`; otherwise the registry names its readers |
-| `{desktop,rio}/src/contracts/generated-types.ts` | Pipeline 1 output |
-| `rio/src/contracts/index.ts`, `crates/kiki-core/src/contracts/mod.rs` | Pipeline 1 output |
+| `desktop/src/contracts/generated-types.ts` | Pipeline 1 output |
+| `tests/fixtures/contracts/index.ts`, `crates/kiki-core/src/contracts/mod.rs` | Pipeline 1 output |
 | `desktop/src/contracts/<Name>.ts` with ts-rs banner | Pipeline 2 output |
 
 Generated artifacts are committed conveniences, never edited by hand. Their

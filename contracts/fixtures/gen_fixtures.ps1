@@ -1,7 +1,6 @@
 # gen_fixtures.ps1 — Regenerate binary wire contract test fixtures
 #
-# These fixtures are shared between the Rust and TypeScript codec test suites
-# to verify byte-for-byte agreement on the binary audio frame wire format.
+# The Rust codec tests compare these bytes with the binary audio wire format.
 #
 # Wire format (6-byte header + optional PCM16 LE payload):
 #   Byte 0:     msgType       (0x02 = MSG_TYPE_AUDIO_CAPTURE)
@@ -12,9 +11,8 @@
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File contracts/fixtures/gen_fixtures.ps1
 #
-# After regeneration, run both test suites to confirm agreement:
+# After regeneration, verify the codec and contracts:
 #   cargo test -p kiki-dcs
-#   npm exec -- vitest run --dir rio/src/transport binary-audio.contract.test.ts
 #   npm run validate:contracts
 #
 # See contracts/fixtures/README.md for full documentation.

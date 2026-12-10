@@ -96,11 +96,7 @@ export function isUnder(rel, roots) {
 }
 
 function isModuleDoc(rel) {
-  return (
-    rel.startsWith("crates/") ||
-    rel.startsWith("rio/") ||
-    rel.startsWith("desktop/")
-  );
+  return rel.startsWith("crates/") || rel.startsWith("desktop/");
 }
 
 export function isTemplateOrGuidelineExample(rel) {

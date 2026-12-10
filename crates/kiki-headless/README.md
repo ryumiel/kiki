@@ -50,8 +50,8 @@ It supervises the control and HTTP server tasks; either task exiting unexpectedl
 shuts down its sibling and returns a startup/runtime error instead of leaving a
 partially available simulation running.
 
-See [the simulation runbook](../../rio/README.md#offline-macos-two-process-simulation)
-for fixture tokens, scenario selection, two-process startup and bounded verification.
+The simulation accepts an IPC test token and an explicit scenario; run
+`cargo run --bin kiki-headless --no-default-features -- --help` for options.
 
 ## Related Docs
 

@@ -141,7 +141,7 @@ export function generateEnums(rootDir, outputRoot = rootDir) {
     "export type Intent = CommsIntent | ChecklistIntent | SystemIntent | JesterIntent;",
     "",
     "export type ToolRequest = {",
-    '  expected_context?: import("./generated-types").Binding;',
+    '  expected_context?: import("../../../desktop/src/contracts/generated-types").Binding;',
     "  version: string;",
     "  intent: Intent;",
     "  payload?: Record<string, unknown>;",
@@ -193,7 +193,7 @@ export function generateEnums(rootDir, outputRoot = rootDir) {
     "",
   ];
 
-  const tsDir = path.join(outputRoot, "rio", "src", "contracts");
+  const tsDir = path.join(outputRoot, "tests", "fixtures", "contracts");
   fs.mkdirSync(tsDir, { recursive: true });
   fs.writeFileSync(path.join(tsDir, "index.ts"), tsLines.join("\n"));
 

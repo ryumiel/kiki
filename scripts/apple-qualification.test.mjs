@@ -200,7 +200,7 @@ const resources = [
 // Copy only the bounded runtime inputs; these fixtures contain no checkout or user data.
 function resourceFixture() {
   const fixture = mkdtempSync(join(fixtureRoot, "kiki-apple-input-test-"));
-  mkdirSync(join(fixture, "rio"));
+  mkdirSync(join(fixture, "kiki-rio"));
   for (const resource of resources) {
     mkdirSync(dirname(join(fixture, resource)), { recursive: true });
     writeFileSync(
@@ -865,7 +865,7 @@ test("native smoke discovers checkout resources while each attempt owns private 
     const fs = require('node:fs');
     const path = require('node:path');
     const assert = require('node:assert/strict');
-    assert(fs.statSync('rio').isDirectory());
+    assert(fs.statSync('kiki-rio').isDirectory());
     const resources = ${JSON.stringify(resources)};
     for (const resource of resources) JSON.parse(fs.readFileSync(resource, 'utf8'));
     fs.writeFileSync(path.join(process.env.HOME, 'home-probe'), 'private');
@@ -925,7 +925,7 @@ test("invalid checkout context rejects before launching a child", async () => {
   );
   const marker = join(diagnostics, "launched");
   const fixtures = [];
-  for (const missing of ["rio", ...resources]) {
+  for (const missing of ["kiki-rio", ...resources]) {
     const fixture = resourceFixture();
     fixtures.push({ workspace: fixture, missing });
     rmSync(join(fixture, missing), { recursive: true });

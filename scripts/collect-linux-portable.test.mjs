@@ -18,7 +18,6 @@ import {
   loadCoverage,
 } from "./ci-coverage.mjs";
 import {
-  FALLBACK_INTEGRATION,
   PORTABLE_PACKAGES,
   selectHarnesses,
   selectToolsYamlDisabledHarness,
@@ -367,11 +366,10 @@ writeFileSync(
     (_, specifier) =>
       `from ${JSON.stringify(new URL(specifier, producerUrl).href)}`,
   ) +
-    "\nexport { validatePortableCollectedExecution, collectFallbackIntegration, validateSourceCollectedExecution, validateToolsYamlDisabledCollectedExecution };\n",
+    "\nexport { validatePortableCollectedExecution, validateSourceCollectedExecution, validateToolsYamlDisabledCollectedExecution };\n",
 );
 const {
   validatePortableCollectedExecution,
-  collectFallbackIntegration,
   validateSourceCollectedExecution,
   validateToolsYamlDisabledCollectedExecution,
 } = await import(pathToFileURL(privateModule).href);
@@ -418,18 +416,8 @@ function coverageFixture() {
   const harnesses = selectHarnesses(encode(records), metadata).map(
     (h, index) => {
       writeFileSync(h.executable, "synthetic binary bytes");
-      const inventory = [
-        "synthetic::current_case",
-        ...(h.package === "kiki-runtime" && h.cargoTarget.kind.includes("lib")
-          ? [FALLBACK_INTEGRATION]
-          : []),
-      ].sort();
-      const outcomes = Object.fromEntries(
-        inventory.map((n) => [
-          n,
-          n === FALLBACK_INTEGRATION ? "ignored" : "ok",
-        ]),
-      );
+      const inventory = ["synthetic::current_case"];
+      const outcomes = { "synthetic::current_case": "ok" };
       writeFileSync(
         join(directory, `list-${index}.stdout.log`),
         listing(inventory),
@@ -447,29 +435,13 @@ function coverageFixture() {
       };
     },
   );
-  const runtime = harnesses.find(
-    (h) => h.package === "kiki-runtime" && h.cargoTarget.kind.includes("lib"),
-  );
-  const fallback = {
-    checkout: "a".repeat(40),
-    test: FALLBACK_INTEGRATION,
-    executable: runtime.executable,
-    executableSha256: runtime.executableSha256,
-    cargoTarget: runtime.cargoTarget,
-    compilerFeatures: runtime.compiler.features,
-    outcomes: { [FALLBACK_INTEGRATION]: "ok" },
-  };
-  writeFileSync(
-    join(directory, "fallback-integration.stdout.log"),
-    outputFor(fallback.outcomes),
-  );
   return {
     context,
     records,
     output: directory,
-    checkout: fallback.checkout,
+    checkout: "a".repeat(40),
     report: {
-      checkout: fallback.checkout,
+      checkout: "a".repeat(40),
       target: "x86_64-unknown-linux-gnu",
       profile: "test",
       defaultFeatures: false,
@@ -477,7 +449,6 @@ function coverageFixture() {
       enabledFeatures: ["kiki-tools/scenario-yaml"],
       harnesses,
       resolvedWorkspaceFeatures: collectFeatures(encode(records), metadata),
-      explicitFallbackIntegration: fallback,
     },
   };
 }
@@ -524,130 +495,13 @@ for (const [name, mutate] of [
     "changed binary",
     (f) => writeFileSync(f.report.harnesses[0].executable, "replaced"),
   ],
-  ["missing fallback", (f) => delete f.report.explicitFallbackIntegration],
-  [
-    "wrong fallback binary",
-    (f) => (f.report.explicitFallbackIntegration.executable += "-wrong"),
-  ],
-  [
-    "wrong fallback bytes",
-    (f) =>
-      (f.report.explicitFallbackIntegration.executableSha256 = "f".repeat(64)),
-  ],
-  [
-    "wrong fallback checkout",
-    (f) => (f.report.explicitFallbackIntegration.checkout = "b".repeat(40)),
-  ],
-  [
-    "wrong fallback features",
-    (f) =>
-      (f.report.explicitFallbackIntegration.compilerFeatures = [
-        "audio-hardware",
-      ]),
-  ],
-  [
-    "primary fallback relabeled pass",
-    (f) => {
-      const h = f.report.harnesses.find(
-        (h) =>
-          h.package === "kiki-runtime" && h.cargoTarget.kind.includes("lib"),
-      );
-      h.outcomes[FALLBACK_INTEGRATION] = "ok";
-    },
-  ],
   ["missing raw listing", (f) => rmSync(join(f.output, "list-0.stdout.log"))],
-  [
-    "missing supplemental pass",
-    (f) => rmSync(join(f.output, "fallback-integration.stdout.log")),
-  ],
 ])
   test(`current collection rejects ${name}`, () => {
     const f = coverageFixture();
     mutate(f);
     assert.throws(() => checkCollected(f));
   });
-test("exact fallback retains primary identity and rejects binary changes or ignored output", async (t) => {
-  const directory = mkdtempSync(join(tmpdir(), "kiki-fallback-bytes-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const executable = join(directory, "runtime");
-  const packageDirectory = join(directory, "crates", "kiki-runtime");
-  const bytes = "owned fixture bytes; never executed";
-  const runtime = {
-    executable,
-    executableSha256: fixtureHash(bytes),
-    cargoTarget: {
-      package: "kiki-runtime",
-      kind: ["lib"],
-      name: "kiki_runtime",
-    },
-    compiler: { features: [] },
-  };
-  const output = outputFor({ [FALLBACK_INTEGRATION]: "ok" });
-  writeFileSync(executable, bytes);
-  const seen = [];
-  const result = await collectFallbackIntegration(
-    async (...args) => {
-      seen.push(args);
-      return output;
-    },
-    runtime,
-    "b".repeat(40),
-    packageDirectory,
-  );
-  assert.equal(result.executableSha256, runtime.executableSha256);
-  assert.equal(result.checkout, "b".repeat(40));
-  assert.deepEqual(result.compilerFeatures, []);
-  assert.deepEqual(seen, [
-    [
-      "fallback-integration",
-      executable,
-      [FALLBACK_INTEGRATION, "--ignored", "--exact", "--format", "pretty"],
-      90_000,
-      packageDirectory,
-    ],
-  ]);
-  writeFileSync(executable, "changed before run");
-  await assert.rejects(
-    collectFallbackIntegration(
-      async () => {
-        assert.fail("must not run changed binary");
-      },
-      runtime,
-      "b".repeat(40),
-      packageDirectory,
-    ),
-    /before fallback/,
-  );
-  writeFileSync(executable, bytes);
-  await assert.rejects(
-    collectFallbackIntegration(
-      async () => {
-        writeFileSync(executable, "changed while running");
-        return output;
-      },
-      runtime,
-      "b".repeat(40),
-      packageDirectory,
-    ),
-    /during fallback/,
-  );
-  writeFileSync(executable, bytes);
-  await assert.rejects(
-    collectFallbackIntegration(
-      async () =>
-        output
-          .replace("... ok", "... ignored")
-          .replace(
-            "1 passed; 0 failed; 0 ignored",
-            "0 passed; 0 failed; 1 ignored",
-          ),
-      runtime,
-      "b".repeat(40),
-      packageDirectory,
-    ),
-  );
-});
-
 // Synthetic in-memory acceptance exercises the real shared validator; production
 // Current synthetic input exercises validators; it supplies no native qualification.
 function sourceCollectionFixture() {

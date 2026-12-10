@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const path = require("node:path");
-const { builtBinary } = require("../rio/tests/sim/native-client.ts");
+const { builtBinary } = require("./native-build.ts");
 
 assert.equal(
   process.argv.length,

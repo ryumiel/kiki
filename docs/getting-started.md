@@ -9,12 +9,9 @@ For macOS and iPhone debugging, use the [Apple development verification guide](g
 
 ## Offline macOS preparation
 
-For device-free development, start with [Rio's two-process simulation](../rio/README.md#offline-macos-two-process-simulation).
-This path needs Rust, Node.js and the repository dependencies. DCS, Windows, Vosk, HOTAS, VR,
-cloud credentials and microphone access are not required. It runs real Core validation against
-explicit simulated state/execution and does not qualify live devices or providers.
-Use `npm run validate:macos-preparation` for aggregate offline preparation checks; the default
-`validate:local` continues to include native-feature tests that require a Vosk library.
+For device-free development, use the [isolated deterministic Go Rio service](../kiki-rio/README.md#isolated-deterministic-rio).
+Use `npm run validate:macos-preparation` for aggregate offline preparation checks.
+The default `validate:local` includes native-feature tests that require a Vosk library.
 
 ### macOS Frontend and Integration lifecycle
 
@@ -612,7 +609,7 @@ cargo build --locked -p kiki-headless --no-default-features
 ```
 
 For explicit simulation, use `-- --simulate ready` with an IPC test token. See
-[the exact two-terminal commands](../rio/README.md#offline-macos-two-process-simulation).
+[headless simulation](../crates/kiki-headless/README.md) for setup.
 The default binary without `--simulate` retains the normal runtime composition.
 
 ### Portable Rust feature selection
@@ -677,10 +674,10 @@ powershell -NoProfile -File scripts/run-ipc-smoke.ps1 -BinaryPath target/dev/deb
 node scripts/ipc-smoke.windows.test.mjs target/debug/kiki-headless.exe
 ```
 
-The smoke uses the existing Core/Rio simulation composition and verifies an
+The smoke connects a Node test peer to headless Core in simulation mode and verifies an
 authenticated handshake, synchronized state and a correlated successful tool
 result. It does not qualify normal app/CLI bootstrap, audio, live DCS, devices or
-cloud providers. The root Node dependencies load the TypeScript simulation peer. Each attempt
+cloud providers. Install the root npm dependencies before running it. Each attempt
 prints a unique `logs/ipc-smoke-<id>/` directory; `-LogDirectory` selects a new,
 absent directory and `-TimeoutSeconds` bounds the protocol test (default 30).
 Diagnostics survive success and failure. Credentials remain process-local.
@@ -828,7 +825,7 @@ those checks finish.
 | Rio | Run `go test ./...` in `kiki-rio/`. | Run `npm run test:shared-fixtures` for shared fixtures and IPC peer changes. |
 | Docs or CI policy | `npm run validate:docs` or `npm run test:qualification` | Run the affected platform or workflow when selection, inputs, or artifact handling changes. |
 
-The root fixture suite exercises the serialization fixture, runtime IPC peer, and Apple fixture host. The two Apple offline compatibility journeys still launch the TypeScript v2 service under test. Their results cover that legacy peer only.
+The root fixture suite exercises serialization tooling and the runtime IPC peer. On macOS, the local and protected v3 journeys exercise Go Rio with the Rust Frontend worker.
 
 Cargo's development profile uses debug level 1 and optimization level 0.
 Tests inherit those defaults. To enable full debug symbols for the current
@@ -989,11 +986,10 @@ delivery. Physical audio routing requires its usual platform check.
 
 ### Shared state fixtures
 
-When run on its own, Rio's cross-language state-client test generates the Rust
-fixture in the ignored `contracts/fixtures/unified-state-full.json`. The full
-`validate:local` run shares the workspace test's private fixture between Rio's
-state-client test and contract validation. CI downloads the current-run Rust
-artifact and uses artifact mode. The strict consumer requires both the payload
+Standalone contract validation generates the Rust fixture at
+`contracts/fixtures/unified-state-full.json`. During `validate:local`, contract
+validation reuses the private fixture from the workspace test. CI downloads the
+current-run Rust artifact and uses artifact mode. The strict consumer requires both the payload
 and its provenance and compares the independently selected
 `KIKI_FIXTURE_EXPECTED_CHECKOUT`, repository,
 run/attempt, Linux producer configuration, schema hashes and payload hash. Missing
@@ -1072,7 +1068,6 @@ kiki/
 │   ├── kiki-vr-compositor/   # VR atlas rendering and shared-memory producer
 │   ├── kiki-cli/             # Runtime-backed command line
 │   └── kiki-tools/           # VAICOM and DCS operational CLIs
-├── rio/                # Legacy TypeScript compatibility fixtures
 ├── desktop/            # Tauri frontend and build config
 ├── contracts/          # JSON schemas and contracts
 ├── scripts/            # Build and run scripts

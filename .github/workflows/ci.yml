@@ -600,16 +600,8 @@ jobs:
           KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact
         run: npm run validate:contracts
 
-      - name: Run cross-language integration tests
-        env:
-          KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact
-        run: npx --no-install vitest run rio/src/core/state-client.integration.test.ts
-
       - name: Validate intent contract drift
         run: node scripts/validate-intent-contracts.mjs
-
-      - name: Simulate transcripts
-        run: npm run test:transcript-fixture
 
   desktop-ipc-boundary:
     needs: [select]

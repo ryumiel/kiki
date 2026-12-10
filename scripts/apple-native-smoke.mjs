@@ -92,8 +92,8 @@ export async function nativeSmoke({
   let resourceContext = workspace;
   try {
     assert(statSync(workspace).isDirectory());
-    resourceContext = "rio";
-    assert(statSync(join(workspace, "rio")).isDirectory());
+    resourceContext = "kiki-rio";
+    assert(statSync(join(workspace, "kiki-rio")).isDirectory());
     // Match the checked-out catalog inputs used by RuntimeWiring's speech stage.
     const resources = [
       "_grammar_tokens.json",

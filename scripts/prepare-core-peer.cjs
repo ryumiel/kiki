@@ -307,7 +307,9 @@ function prepareCorePeer({
 function preparePeerForTests(selected, options = {}) {
   const env = options.env || process.env;
   if (
-    !selected.some((file) => file.replaceAll("\\", "/").includes("/tests/e2e/"))
+    !selected.some((file) =>
+      file.replaceAll("\\", "/").includes("/tests/fixtures/ipc/"),
+    )
   )
     return;
   if (env.KIKI_E2E_LIVE_CORE === "1") return;

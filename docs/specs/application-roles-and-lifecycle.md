@@ -32,7 +32,7 @@ first use the same-root stopped initialization and launch steps in
 [Windows desktop roles](../getting-started.md#windows-desktop-roles). Frontend
 uses application identity `com.kiki.desktop`. Integration uses
 `com.kiki.integration`. Rio retains its entrypoint in
-[Rio's runbook](../../rio/README.md).
+[Go Rio guide](../../kiki-rio/README.md).
 
 Frontend fixes its role before loading configuration or allocating services.
 Missing, old, corrupt or unsupported Frontend settings cannot select LocalRuntime
@@ -76,7 +76,7 @@ Integration owns runtime settings, DCS/audio/PTT/applied VR configuration,
 per-aircraft bindings including automatic updates, and the existing runtime
 environment/legacy xAI credential store. Frontend owns its distinct
 `config/frontend.json` presentation, selected-target and native-device preferences.
-Rio's [native provider credential source](../../rio/src/conversation/openai-credentials.ts)
+Rio's [provider credential source](../../kiki-rio/internal/voice/openai_credentials.go)
 retains its custody; neither app copies or receives those secrets. Core tokens
 and Integration administration credentials retain separate purposes.
 

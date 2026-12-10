@@ -34,7 +34,7 @@ function generatedConstants(root) {
       "utf8",
     ),
     typescript: fs.readFileSync(
-      path.join(root, "rio/src/contracts/index.ts"),
+      path.join(root, "tests/fixtures/contracts/index.ts"),
       "utf8",
     ),
   };
@@ -52,10 +52,10 @@ test("context requests and unified state reuse the schema-owned binding and snap
     );
     assert.match(
       generated.typescript,
-      /expected_context\?: import\("\.\/generated-types"\)\.Binding/,
+      /expected_context\?: import\("\.\.\/\.\.\/\.\.\/desktop\/src\/contracts\/generated-types"\)\.Binding/,
     );
     const types = fs.readFileSync(
-      path.join(root, "rio/src/contracts/generated-types.ts"),
+      path.join(root, "desktop/src/contracts/generated-types.ts"),
       "utf8",
     );
     assert.match(types, /context\?: ContextSnapshot/);
@@ -133,7 +133,7 @@ test("rejects invalid wire-version owners before it writes generated output", ()
   for (const invalid of invalidOwners) {
     const root = fixtureRoot();
     try {
-      const output = path.join(root, "rio/src/contracts/index.ts");
+      const output = path.join(root, "tests/fixtures/contracts/index.ts");
       fs.mkdirSync(path.dirname(output), { recursive: true });
       fs.writeFileSync(output, "preserve this output\n");
       const file = invalid.name.includes("envelope")
@@ -189,7 +189,7 @@ test("native directional generation preserves typed variants and mode applicabil
   try {
     await generateTypes(root);
     const generated = fs.readFileSync(
-      path.join(root, "rio/src/contracts/generated-types.ts"),
+      path.join(root, "desktop/src/contracts/generated-types.ts"),
       "utf8",
     );
     const native = generated.slice(
@@ -201,13 +201,7 @@ test("native directional generation preserves typed variants and mode applicabil
     assert.match(native, /mode: "general"/);
     assert.match(native, /core: "not_applicable"/);
     assert.doesNotMatch(native, /\[k: string\]/);
-    assert.equal(
-      generated,
-      fs.readFileSync(
-        path.join(root, "desktop/src/contracts/generated-types.ts"),
-        "utf8",
-      ),
-    );
+    assert.equal(fs.existsSync(path.join(root, "rio")), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

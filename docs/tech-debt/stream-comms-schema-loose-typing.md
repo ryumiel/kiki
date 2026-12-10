@@ -4,7 +4,7 @@
 
 - `contracts/schemas/state-comms-payload.schema.json`
 - `crates/kiki-api/src/stream.rs` (`emit_state()`)
-- `rio/src/contracts/generated-types.ts` (generated `StateCommsPayload`)
+- `desktop/src/contracts/generated-types.ts` (generated `StateCommsPayload`)
 
 ## Impact
 

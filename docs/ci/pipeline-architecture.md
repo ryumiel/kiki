@@ -435,9 +435,8 @@ are diagnostics, not a checked-in inventory or cross-job qualification receipt.
 `node scripts/collect-linux-portable.mjs` remains a manual collection command on
 actual Linux x86_64 from a clean committed checkout. It retains explicit portable
 package/feature selection, compiler-emitted harness discovery, actual listing and
-execution, doctests, the real runtime/Rio fallback, standalone platform/bootstrap
-source tests, normal CLI/headless lifecycles and deterministic two-process
-simulation. Rio dependencies must be installed. Each command has a bounded
+execution, doctests, standalone platform/bootstrap source tests and normal
+CLI/headless lifecycles. Each command has a bounded
 deadline and owned process-group cleanup; wrappers remain unset and compilation
 uses a fresh target with dependency-cache observations reported separately.
 Direct libtest launches use Cargo's package working directory so tests can
@@ -448,9 +447,8 @@ DCS dependency defaults/scenario-yaml and explicitly enables tools scenario-yaml
 All actual compiler contexts enforce those capabilities and reject hardware,
 gamepad and Vosk leakage. A separate no-default tools build executes the exact
 YAML-disabled loader assertion, with its own compiler, target and binary proof.
-The ignored primary runtime fallback must execute separately with the exact same
-primary executable bytes, checkout, target and features. Those named assertions
-are live requirements, not exhaustive historical test inventories.
+Those named assertions are live requirements, not exhaustive historical test
+inventories.
 
 Current metadata and actual listings replace the fixed target/context/suite/member
 counts and imported-state admission projections. New current tests run without
@@ -1300,8 +1298,7 @@ The end of `rust` builds `kiki-headless` and runs the ordinary
 [`scripts/run-ipc-smoke.ps1`](../../scripts/run-ipc-smoke.ps1) smoke on Windows.
 It selects dynamic loopback ports without reserving default ports, allowing
 Kiki and DCS to remain running on the shared machine. It exercises the existing
-`kiki-headless --simulate ready` and the TypeScript simulation peer loaded by
-`scripts/ipc-smoke-peer.cjs`. It checks production
+`kiki-headless --simulate ready` and the dedicated WebSocket test peer in `scripts/ipc-smoke-peer.cjs`. It checks production
 control/state servers, authenticated health/state access, handshake, state
 synchronization, and a correlated successful tool result using simulated
 execution. This does not qualify normal CLI/app bootstrap, Core audio, DCS,

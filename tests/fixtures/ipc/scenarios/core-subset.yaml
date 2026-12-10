@@ -1,0 +1,45 @@
+{
+  "metadata": {
+    "name": "Core Intent Subset",
+    "description": "Regression tests for 6 core intents covering COMMS, CHK, SYS, and JESTER categories",
+    "version": "0.1.0"
+  },
+  "test_cases": [
+    {
+      "name": "Tanker refuel request",
+      "expected_intent": "COMMS.TANKER_REQUEST_REFUEL",
+      "ipc_payload": {
+        "intent": "COMMS.TANKER_REQUEST_REFUEL"
+      }
+    },
+    {
+      "name": "Ground power on",
+      "expected_intent": "COMMS.GROUND_POWER_ON",
+      "ipc_payload": {
+        "intent": "COMMS.GROUND_POWER_ON"
+      }
+    },
+    {
+      "name": "Startup checklist",
+      "expected_intent": "CHK.STARTUP",
+      "ipc_payload": {
+        "action": "start"
+      }
+    },
+    {
+      "name": "Reset seat position",
+      "expected_intent": "SYS.RESET_SEAT_POSITION",
+      "ipc_payload": {}
+    },
+    {
+      "name": "Jester radar TWS mode",
+      "expected_intent": "JESTER.RADAR_TWS",
+      "ipc_payload": {}
+    },
+    {
+      "name": "Jester select Phoenix",
+      "expected_intent": "JESTER.WEAPON_PHOENIX",
+      "ipc_payload": {}
+    }
+  ]
+}

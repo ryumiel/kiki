@@ -286,7 +286,7 @@ recordings, learner profiles, or persistent training history.
 | --- | --- |
 | Run without Core or DCS | Rio must avoid Core resources, authentication, token lookup, and reconnect attempts. Provider authentication is still required; its failure cannot fall back to Core. |
 | Identify Training accurately | The [native-client schema](../../contracts/native-client.schema.json) and [native IPC guide](../ipc/native-client.md) report Training explicitly, with Core not applicable. Unknown modes and incompatible peers fail before media. |
-| Interpret the current response reliably | The [provider boundary](../../rio/src/conversation/provider.ts) carries committed operation/utterance/authority identity. The Training adapter must prove exact input-item and response association; fixture proof does not qualify the live service. |
+| Interpret the current response reliably | The provider boundary carries committed operation/utterance/authority identity. The Training adapter must prove exact input-item and response association; fixture proof does not qualify the live service. |
 | Deliver associated coaching | Verify structured model decisions, lifecycle guards, fixed lesson data, streaming response identity and interruption history. Evaluate spoken semantics with live cases; do not claim a deterministic semantic guarantee. |
 | Remain isolated | DCS tools must be unavailable and unexpected proposals rejected before dispatch, even with Core running. Preserve General/DCS behavior and native peer compatibility checks. |
 
@@ -420,13 +420,9 @@ physical qualification remain necessary before claiming delivery.
 ## Evidence and agent context
 
 GitHub [General qualification evidence](https://github.com/ryumiel/kiki/pull/347)
-supports reuse of the same-Mac media baseline, not Training acceptance. The
-[OpenAI adapter](../../rio/src/conversation/openai.ts) owns the persistent provider
-conversation and streaming media. The
-[Training adapter](../../rio/src/conversation/training-directed.ts) initializes the
-lesson and coordinates independent dialogue and assessment. The
-[scene lifecycle](../../rio/src/conversation/training-scene.ts) owns Host scenario
-state and measured prompt prerequisites. Live and physical qualification remain separate.
+supports reuse of the same-Mac media baseline, not Training acceptance. The [Go Training runtime](../../kiki-rio/internal/voice/training.go) owns the
+provider composition. The [scene implementation](../../kiki-rio/internal/voice/training_scene.go)
+owns scenario state. Live and physical qualification remain separate.
 
 ### Maintainer source evidence
 

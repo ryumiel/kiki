@@ -7,6 +7,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import readline from "node:readline";
+import WebSocket from "ws";
 
 // Started inside a Windows Job Object by run-ipc-smoke.ps1. This controller
 // also runs on POSIX for focused local protocol verification, not Windows proof.
@@ -183,30 +184,40 @@ async function main() {
     ...urls,
     KIKI_IPC_TOKEN:
       fault === "bad-token" ? randomBytes(32).toString("hex") : token,
-    RIO_ENABLE_CAPABILITY_STREAM: "false",
   });
   const ready = await waitEvent(
     rio,
     (event) => event.event === "ready",
     "Rio authenticated handshake/state synchronization",
   );
-  assert.equal(ready.simulation, true);
   assert(
     Number.isInteger(ready.revision),
     "ready must report synchronized state revision",
   );
+  const competing = new WebSocket(urls.CORE_WS_URL);
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("Competing peer was not rejected")),
+        Math.max(1, Math.min(5000, deadline - Date.now())),
+      );
+      competing.on("error", () => {});
+      competing.once("close", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  } finally {
+    competing.terminate();
+  }
+  check("single peer admission");
   const callId = randomBytes(16).toString("hex");
   rio.child.stdin.write(
     `${JSON.stringify({
       op: "tool",
-      proposal: {
-        callId,
-        name: "execute_comm",
-        arguments: {
-          intent: "COMMS.TANKER_REQUEST_REFUEL",
-          recipient: "Texaco",
-        },
-      },
+      callId,
+      intent: "COMMS.TANKER_REQUEST_REFUEL",
+      payload: { recipient: "Texaco", input: "radio" },
     })}\n`,
   );
   const result = await waitEvent(
@@ -214,7 +225,7 @@ async function main() {
     (event) => event.event === "result" && event.callId === callId,
     "correlated tool response",
   );
-  assert.equal(result.result?.success, true, "tool must execute successfully");
+  assert.equal(result.result?.executed, true, "tool must execute successfully");
   assert.equal(result.result?.outcome, "executed");
   log("result.json", `${JSON.stringify({ passed: true, ready, result })}\n`);
 }

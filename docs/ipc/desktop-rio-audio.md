@@ -15,7 +15,7 @@ This is a **separate WebSocket pathway** from the Core-Rio IPC (port 7200). Kiki
 - **PTT Start**: `contracts/ptt-start.schema.json`
 - **Audio Capture**: Binary frame layout (no JSON schema, see [Message Format](#message-format))
 - **Fallback Audio Metadata**: `contracts/fallback-audio.schema.json`
-- **Wire Contract Fixtures**: `contracts/fixtures/` — shared binary `.bin` fixtures + `manifest.json` consumed by both Rust and TS test suites to verify byte-for-byte codec agreement (see `contracts/fixtures/README.md`)
+- **Wire Contract Fixtures**: `contracts/fixtures/` — shared binary `.bin` fixtures + `manifest.json` checked by the Rust codec tests and contract validator (see `contracts/fixtures/README.md`)
 
 ## Transport
 
@@ -31,12 +31,7 @@ The fallback URL includes an explicit `/` before the authentication query.
 Omitting it can produce an invalid WebSocket HTTP request target when the token
 is appended. Rio accepts both the root and `/audio` paths.
 
-The Rust request-line regression runs in the normal suite. To additionally test
-the production sender against Rio's authenticated audio server on an ephemeral
-port, run `npm ci` from the repository root, then
-`cargo test -p kiki-runtime --lib fallback_authenticated_sender_reaches_real_rio_transport -- --ignored`.
-This explicit integration test checks metadata, PCM bytes, and the final sentinel
-without connecting to a cloud provider; it uses the root Node dependencies.
+The Rust request-line regression runs in the normal suite.
 
 ## Message Format
 
@@ -162,7 +157,7 @@ Rio uses `PttChannelContext` to build a system prompt for the AI:
 
 - **No-Listener Gating**: If `has_listener()` returns false for the resolved channel, audio is NOT streamed. An overlay notification is shown instead.
 - **Lazy Connection**: The desktop app attempts connection to Rio's audio server on first PTT press if not already connected.
-- **Token Authentication**: When Rio runs with an IPC token, the desktop client appends it as the `token` query parameter on the upgrade URL (`kiki_core::ipc_token::append_token_query`); Rio's audio server validates the token in its connection handler after upgrade and closes an unauthorized socket with code 1008 (`rio/src/transport/audio-ws.ts`).
+- **Token Authentication**: When Rio runs with an IPC token, the desktop client appends it as the `token` query parameter on the upgrade URL (`kiki_core::ipc_token::append_token_query`); Rio's audio server validates the token in its connection handler after upgrade and closes an unauthorized socket with code 1008.
 - **First-Press-Wins**: Only one PTT channel can be active at a time. If a button is already held, subsequent presses are ignored.
 - **Pre-roll**: Audio capture runs continuously with a 500ms ring buffer. On PTT press, the buffer is drained as the first audio chunk to avoid clipping the first syllable.
 - **Single Writer**: Only one task sends frames to the WS. No shared mutex on the socket.
@@ -244,7 +239,7 @@ in Kiki's Rust desktop client layer, presentation in its Tauri frontend, and the
 provider connection inside Rio. Desktop client mode must work without a local
 Core/runtime bootstrap; the existing local-runtime desktop composition remains. The [local native-client boundary](native-client.md) has its own implemented v2
 contract; it does not extend this legacy PCM protocol. The offline simulation CLI carries no audio. See
-[Rio architecture](../../rio/architecture.md) for current seams and transition gaps, and
+[Rio boundary](../arch/rio-boundary.md) for current seams and transition gaps, and
 [native-client behavior](../specs/native-client-voice-session.md) for intended lifecycle
 semantics. Cancelling speech does not imply cancellation or undo of a Core command.
 

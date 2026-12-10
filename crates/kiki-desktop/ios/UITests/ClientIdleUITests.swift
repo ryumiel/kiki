@@ -275,28 +275,6 @@ final class ClientIdleUITests: XCTestCase {
     }
 
     /// Simulator proof of fresh-entry selection; use only the deterministic Host.
-    func testFixtureFreshResponseProgression() throws {
-        continueAfterFailure = false
-        let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
-        app.activate()
-        try requireIdle(app)
-        try enterEndpointAndConnect(app, try configuredEndpoint())
-        try settlePermissions(app, allowLAN: true, requireLANPrompt: false)
-        try waitUntil("General fixture readiness") { app.staticTexts["General"].exists && app.staticTexts["Ready to start"].exists }
-        app.buttons["Start"].firstMatch.tap()
-        try waitUntil("fixture Start admitted") { app.staticTexts["Session active"].exists }
-        for turn in 1...2 {
-            let before = try responseEntryCount(app)
-            XCTAssertNil(freshResponse(app, after: before), "An old response must not satisfy a new turn")
-            try holdPTT(app, phase: "FRESH_FIXTURE_\(turn)", seconds: 1)
-            try waitForFreshResponse(app, after: before, fragments: [["deterministic fixture tone"]])
-            // Fixture media is exactly one second. This is settling time only;
-            // the Host's accepted complete ledger supplies completion evidence.
-            RunLoop.current.run(until: Date().addingTimeInterval(2))
-        }
-        try endAndRequireIdleClosure(app)
-    }
-
     private let responseRoles: Set<String> = ["Rio", "Tower", "Instructor"]
 
     private func namedSnapshot(_ name: String, in node: XCUIElementSnapshot) -> XCUIElementSnapshot? {
@@ -398,47 +376,11 @@ final class ClientIdleUITests: XCTestCase {
         print("KIKI_UI_PHASE \(phase)_LISTEN_WINDOW_END")
     }
 
-    func testFixtureCaptureLossThenExplicitRecovery() throws {
-        try fixtureLossThenRecovery(phase: "CAPTURE_LOSS")
-    }
-
-    func testFixturePlaybackLossThenExplicitRecovery() throws {
-        try fixtureLossThenRecovery(phase: "PLAYBACK_LOSS")
-    }
-
-    private func fixtureLossThenRecovery(phase: String) throws {
-        continueAfterFailure = false
-        let endpoint = try configuredEndpoint()
-        guard let recovery = ProcessInfo.processInfo.environment["KIKI_UI_RECOVERY_ENDPOINT"], !recovery.isEmpty else {
-            throw XCTSkip("Set TEST_RUNNER_KIKI_UI_RECOVERY_ENDPOINT to a separately prestarted General fixture")
-        }
-        let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
-        app.activate()
-        try connectGeneralIdle(app, endpoint: endpoint)
-        try startGeneral(app)
-        // Host fault modes fence at the first admitted input frame or partial
-        // playback acknowledgement. No timed Host restart or acoustic input needed.
-        // Cold physical VP graph setup can exceed one second; allow native PCM
-        // admission before release so the Host can trigger the selected fault.
-        try holdPTT(app, phase: phase, seconds: 3)
-        try requireRetiredAndEmpty(app)
-        print("KIKI_UI_PHASE \(phase)_RETIRED")
-        try connectGeneralIdle(app, endpoint: recovery)
-        try requireEmptyTranscript(app)
-        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
-        print("KIKI_UI_PHASE \(phase)_EXPLICIT_RECOVERY_IDLE")
-        try startGeneral(app)
-        try requireEmptyTranscript(app)
-        try endAndRequireIdleClosure(app)
-        XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
-        print("KIKI_UI_PHASE \(phase)_FRESH_START_END_IDLE")
-    }
-
     /// Operator actions are explicitly selected; this test cannot certify the
     /// physical route, lock or OS interruption from a UI retirement alone.
     func testOperatorMediaRetirementThenExplicitRecovery() throws {
         #if targetEnvironment(simulator)
-        throw XCTSkip("Selected physical hardware/operator journey; fixture UI retirement is tested separately")
+        throw XCTSkip("Selected physical hardware/operator journey")
         #else
         continueAfterFailure = false
         let endpoint = try configuredEndpoint()
