@@ -47,8 +47,9 @@ again and start a fresh incarnation. See the
 Core publishes DCS queries and cockpit or radio actions and remains the authority
 for simulator state and execution. Integration supplies the DCS/VR experience,
 verifies the local Core instance it runs before registering it, and relays that
-Core's publications, invocations, and results. Frontend and Integration can each
-publish and execute their own device capabilities. Independently connected
+Core's publications, invocations, and results. Integration registers its
+activity definition with the current Core publication. Frontend and Integration
+can each publish and execute their own device capabilities. Independently connected
 modules use their own paired installation and publish their own capabilities.
 
 Rio binds a hosted Core registration to the paired Integration enrollment and

@@ -143,6 +143,8 @@ export function installBrowserState() {
       switch (command) {
         case "stop_ptt_listening":
           return undefined;
+        case "get_integration_activity":
+          return null;
         case "get_bootstrap":
           return {
             current_mode: "local_runtime",

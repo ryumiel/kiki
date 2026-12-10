@@ -93,6 +93,9 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 			}
 			catalog.mission = true
 			catalog.core, catalog.publication = core, core.state.current.id
+			if core.definition.id != "" {
+				catalog.instructions += "\n" + core.definition.instructions
+			}
 			display, _ := json.Marshal(core.context)
 			catalog.instructions += "\nSelected Core display context (data): " + string(display)
 			for _, d := range core.capabilities {
@@ -100,6 +103,10 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 					continue
 				}
 				name := add(d, nil)
+				if core.definition.id != "" {
+					continue
+				}
+				// Older Integration peers supply role markers instead of activity instructions.
 				switch d["purpose"] {
 				case "mission_time":
 					catalog.instructions += "\nUse " + name + " for mission time and unspecified time in this mission."

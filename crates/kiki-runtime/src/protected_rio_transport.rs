@@ -135,6 +135,37 @@ pub struct ConversationRestart {
     current: Arc<parking_lot::Mutex<Option<ConversationRef>>>,
     queue: tokio::sync::mpsc::Sender<RestartRequest>,
     inbox: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<RestartRequest>>>,
+    activity: Arc<parking_lot::Mutex<Option<ActivityTarget>>>,
+    activity_queue: tokio::sync::mpsc::Sender<ActivityRequest>,
+    activity_inbox: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<ActivityRequest>>>,
+}
+
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+#[derive(Clone)]
+struct ActivityTarget {
+    connection: Arc<()>,
+    epoch: String,
+    conversation: String,
+    snapshot: kiki_desktop_contracts::activity::Snapshot,
+}
+
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+pub(crate) struct ActivityRequest {
+    target: ActivityTarget,
+    pub(crate) operation: kiki_desktop_contracts::activity::Operation,
+    pub(crate) result:
+        tokio::sync::oneshot::Sender<io::Result<kiki_desktop_contracts::activity::Snapshot>>,
+}
+
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+impl ActivityRequest {
+    pub(crate) fn owns(&self, connection: &Arc<()>, conversation: &str) -> bool {
+        !self.result.is_closed() && self.targets(connection, conversation)
+    }
+
+    pub(crate) fn targets(&self, connection: &Arc<()>, conversation: &str) -> bool {
+        Arc::ptr_eq(connection, &self.target.connection) && conversation == self.target.conversation
+    }
 }
 
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
@@ -156,10 +187,14 @@ pub(crate) struct RestartRequest {
 impl Default for ConversationRestart {
     fn default() -> Self {
         let (queue, inbox) = tokio::sync::mpsc::channel(1);
+        let (activity_queue, activity_inbox) = tokio::sync::mpsc::channel(1);
         Self {
             current: Arc::default(),
             queue,
             inbox: Arc::new(tokio::sync::Mutex::new(inbox)),
+            activity: Arc::default(),
+            activity_queue,
+            activity_inbox: Arc::new(tokio::sync::Mutex::new(activity_inbox)),
         }
     }
 }
@@ -212,11 +247,77 @@ impl ConversationRestart {
         })
     }
 
+    pub fn activity(&self) -> Option<(String, String, kiki_desktop_contracts::activity::Snapshot)> {
+        self.activity.lock().as_ref().map(|target| {
+            (
+                target.epoch.clone(),
+                target.conversation.clone(),
+                target.snapshot.clone(),
+            )
+        })
+    }
+
+    pub async fn change_activity(
+        &self,
+        epoch: &str,
+        conversation: &str,
+        operation: kiki_desktop_contracts::activity::Operation,
+    ) -> io::Result<kiki_desktop_contracts::activity::Snapshot> {
+        let target = self
+            .activity
+            .lock()
+            .as_ref()
+            .filter(|target| target.epoch == epoch && target.conversation == conversation)
+            .cloned()
+            .ok_or_else(|| io::Error::other("The displayed Rio activity is no longer available"))?;
+        let (result, completed) = tokio::sync::oneshot::channel();
+        self.activity_queue
+            .try_send(ActivityRequest {
+                target,
+                operation,
+                result,
+            })
+            .map_err(|_| io::Error::other("Rio is already handling an activity request"))?;
+        tokio::time::timeout(std::time::Duration::from_secs(5), completed)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| io::Error::other("Rio did not confirm the activity request"))?
+    }
+
+    pub(crate) fn publish_activity(
+        &self,
+        connection: &Arc<()>,
+        epoch: &str,
+        conversation: &str,
+        snapshot: Option<&kiki_desktop_contracts::activity::Snapshot>,
+    ) {
+        let mut activity = self.activity.lock();
+        if let Some(snapshot) = snapshot {
+            *activity = Some(ActivityTarget {
+                connection: connection.clone(),
+                epoch: epoch.into(),
+                conversation: conversation.into(),
+                snapshot: snapshot.clone(),
+            });
+        } else if activity
+            .as_ref()
+            .is_some_and(|target| Arc::ptr_eq(connection, &target.connection))
+        {
+            *activity = None;
+        }
+    }
+
+    pub(crate) async fn receive_activity(&self) -> Option<ActivityRequest> {
+        self.activity_inbox.lock().await.recv().await
+    }
+
     pub(crate) fn publish(&self, current: Option<ConversationRef>) {
         *self.current.lock() = current;
     }
 
     pub(crate) fn withdraw(&self, connection: &Arc<()>) {
+        self.publish_activity(connection, "", "", None);
         let mut current = self.current.lock();
         if current
             .as_ref()

@@ -1017,6 +1017,20 @@
           "maxLength": 128,
           "pattern": "^[^\\u0000]+$"
         },
+        "activity_definition": {
+          "type": "object",
+          "properties": {
+            "activity_id": { "const": "dcs" },
+            "definition_revision": { "$ref": "#/definitions/conversation_id" },
+            "instructions": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            }
+          },
+          "required": ["activity_id", "definition_revision", "instructions"],
+          "additionalProperties": false
+        },
         "capabilities": {
           "type": "array",
           "maxItems": 16,

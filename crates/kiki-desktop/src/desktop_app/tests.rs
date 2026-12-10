@@ -538,3 +538,52 @@ fn test_decode_invalid_ogg_opus_returns_descriptive_error() {
             || error_text.contains("Invalid")
     );
 }
+
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn only_integration_main_view_gets_the_protected_runtime_activity_route() {
+    use super::{integration_activity_allowed, ApplicationRole, DeploymentMode};
+    let local = Some(DeploymentMode::LocalRuntime);
+    assert!(integration_activity_allowed(ApplicationRole::Integration, local, "main"));
+    assert!(!integration_activity_allowed(ApplicationRole::Integration, local, "settings"));
+    assert!(!integration_activity_allowed(ApplicationRole::Frontend, local, "main"));
+    assert!(!integration_activity_allowed(ApplicationRole::Integration, Some(DeploymentMode::RioClient), "main"));
+}
+
+#[cfg(windows)]
+#[test]
+fn integration_activity_ipc_does_not_require_frontend_managed_state() {
+    use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY};
+    use tauri::webview::InvokeRequest;
+    use serde_json::json;
+
+    // Integration installs the protected control and deliberately has no Frontend ClientState.
+    let app = mock_builder()
+        .manage(kiki_runtime::protected_rio_transport::ConversationRestart::default())
+        .invoke_handler(tauri::generate_handler![super::client::client_activity])
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    for (label, expected) in [
+        ("main", "The displayed Rio activity is no longer available"),
+        ("other", "Change Rio activity from the main window"),
+    ] {
+        let window = tauri::WebviewWindowBuilder::new(&app, label, Default::default()).build().unwrap();
+        for op in ["start", "end"] {
+            let request = InvokeRequest {
+                cmd: "client_activity".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: "http://tauri.localhost".parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(json!({
+                    "epoch":"fixture", "conversationId":"0123456789abcdef0123456789abcdef",
+                    "operation":{"op":op, "activity":"dcs", "activity_revision":"0"},
+                })),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            };
+            let result = get_ipc_response(&window, request).expect_err("fixture has no attached Rio");
+            assert_eq!(result["message"], expected);
+        }
+    }
+}

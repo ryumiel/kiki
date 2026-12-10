@@ -1874,6 +1874,89 @@ describe("deployment composition", () => {
     ).toBe(false);
   });
 
+  it("uses the shared activity controls in the Integration runtime", async () => {
+    const conversationId = "11111111111111111111111111111111";
+    const core = {
+      core_ref: "22222222222222222222222222222222",
+      name: "Fixture Core",
+      availability: "ready_no_mission",
+    } as const;
+    let activity: NonNullable<ClientSnapshot["shared_activity"]> = {
+      activity_revision: "4",
+      state_revision: "6",
+      selection: null,
+      cores: [core],
+    };
+    invoke.mockImplementation(async (command: string, args) => {
+      if (command === "get_bootstrap") {
+        return { ...bootstrap, current_mode: "local_runtime" };
+      }
+      if (command === "get_integration_activity") {
+        return ["fixture-epoch", conversationId, activity];
+      }
+      if (command === "client_activity") {
+        const start = args.operation.op === "start";
+        activity = {
+          activity_revision: start ? "5" : "6",
+          state_revision: start ? "7" : "8",
+          selection: start
+            ? {
+                activity: "dcs",
+                core_ref: core.core_ref,
+                availability: "offline",
+              }
+            : null,
+          cores: [],
+        };
+        return activity;
+      }
+      return null;
+    });
+
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Select DCS activity" }),
+    );
+    expect(
+      await screen.findByText(
+        "DCS · Core status unavailable",
+        {},
+        { timeout: 3000 },
+      ),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "DCS 활동 종료" }));
+    expect(
+      await screen.findByRole(
+        "button",
+        { name: "Select DCS activity" },
+        { timeout: 3000 },
+      ),
+    ).toBeDisabled();
+    expect(
+      invoke.mock.calls.filter(([command]) => command === "client_activity"),
+    ).toEqual([
+      [
+        "client_activity",
+        {
+          epoch: "fixture-epoch",
+          conversationId,
+          operation: { op: "start", activity: "dcs", activity_revision: "4" },
+        },
+      ],
+      [
+        "client_activity",
+        {
+          epoch: "fixture-epoch",
+          conversationId,
+          operation: { op: "end", activity: "dcs", activity_revision: "5" },
+        },
+      ],
+    ]);
+    expect(
+      invoke.mock.calls.some(([command]) => command === "client_select_voice"),
+    ).toBe(false);
+  });
+
   it("allows another Start when the admitted operation retires before its post-acknowledgement read", async () => {
     let generation = 0;
     invoke.mockImplementation(

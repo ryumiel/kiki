@@ -630,6 +630,20 @@ async fn run_selected(
                     let _ = request.result.send(Err(io::Error::other("Rio connection changed before the restart")));
                 }
             }
+            activity = async {
+                match &input.shared_restart {
+                    Some(control) => control.receive_activity().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(request) = activity {
+                    if let Some(peer) = peer.as_mut().filter(|peer| !peer.closed) {
+                        peer.change_activity(request);
+                    } else {
+                        let _ = request.result.send(Err(io::Error::other("Rio activity connection changed")));
+                    }
+                }
+            }
             command = async {
                 match &input.lifecycle {
                     Some(inbox) => inbox.lock().await.recv().await,
@@ -1890,7 +1904,11 @@ impl Peer {
                 .protected()
                 .is_some_and(|socket| socket.offers_core_relay())
             {
-                features.push(verified_core_relay::FEATURE);
+                features.extend([
+                    verified_core_relay::FEATURE,
+                    kiki_desktop_contracts::activity::MODULE_FEATURE,
+                    verified_core_relay::ACTIVITY_FEATURE,
+                ]);
             }
             hello["optional_features"] = json!(features);
         }
@@ -2187,6 +2205,9 @@ impl Peer {
     }
 
     fn reap(&mut self, epochs: &Epochs) -> io::Result<()> {
+        if let Some(socket) = self.socket.protected() {
+            socket.maintain_activity(&mut self.attachment)?;
+        }
         if let Some(id) = self
             .socket
             .protected()
@@ -2441,7 +2462,21 @@ impl Peer {
         }
     }
 
+    fn change_activity(&mut self, request: crate::protected_rio_transport::ActivityRequest) {
+        if let Some(socket) = self.socket.protected() {
+            socket.change_activity(request, &mut self.attachment);
+        } else {
+            let _ = request
+                .result
+                .send(Err(io::Error::other("Rio activity connection changed")));
+        }
+    }
+
     async fn wait_for_runtime(mut self, mut claim: oneshot::Receiver<oneshot::Sender<Peer>>) {
+        let activity_control = self
+            .socket
+            .protected()
+            .and_then(|socket| socket.activity_control());
         let mut tick = tokio::time::interval(Duration::from_millis(100));
         loop {
             tokio::select! {
@@ -2454,17 +2489,26 @@ impl Peer {
                     }
                     return;
                 }
+                activity = async {
+                    match &activity_control {
+                        Some(control) => control.receive_activity().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if let Some(request) = activity {
+                        self.change_activity(request);
+                        if self.flush_parked_control_with_deadline().await.is_err() { return; }
+                    }
+                }
                 _ = tick.tick() => {
-                    if self.refresh_device_clock().is_err() || !tokio::time::timeout(Duration::from_secs(2), self.flush_parked_control()).await.is_ok_and(|r|r.is_ok()) { return; }
+                    if self.refresh_device_clock().is_err() || self.flush_parked_control_with_deadline().await.is_err() { return; }
                 }
                 message = self.socket.read() => {
                     let result = match message {
                         Ok(message) => self.apply_parked_control(&message).await,
                         Err(error) => Err(error),
                     };
-                    if result.is_err()
-                        || !tokio::time::timeout(Duration::from_secs(2), self.flush_parked_control())
-                            .await.is_ok_and(|result| result.is_ok()) {
+                    if result.is_err() || self.flush_parked_control_with_deadline().await.is_err() {
                         return;
                     }
                 }
@@ -2489,8 +2533,15 @@ impl Peer {
         }
     }
 
+    async fn flush_parked_control_with_deadline(&mut self) -> io::Result<()> {
+        tokio::time::timeout(Duration::from_secs(2), self.flush_parked_control())
+            .await
+            .map_err(|_| io::ErrorKind::TimedOut)?
+    }
+
     async fn flush_parked_control(&mut self) -> io::Result<()> {
         let socket = self.socket.protected().ok_or(io::ErrorKind::NotConnected)?;
+        socket.maintain_activity(&mut self.attachment)?;
         while let Some(message) = self.attachment.outgoing_front() {
             socket.send_control(message, None).await?;
             self.attachment.acknowledge_write();
@@ -2758,6 +2809,15 @@ impl Peer {
         let socket = self.socket.protected().expect("protected Rio socket");
         let front = self.attachment.outgoing_front();
         let Some(frame) = front else { return Ok(()) };
+        if frame["type"] == "activity_request" && !socket.activity_write_is_current(frame) {
+            if let Some(id) = frame["request_id"]
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+            {
+                self.attachment.cancel_queued_activity(id);
+            }
+            return self.retire_replaced_protected_write();
+        }
         let selection = socket
             .voice_selection_id()
             .filter(|id| frame["type"] == voice_handoff::SELECT && frame["request_id"] == *id);

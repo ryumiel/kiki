@@ -9,6 +9,7 @@ import (
 const (
 	activityFeature              = "activity-selection/1"
 	coreRelayFeature             = "dcs-core-relay/2"
+	coreActivityFeature          = "core-activity-registration/1"
 	activityRequest              = "activity_request"
 	coreRelayPublish             = "core_relay_publish_v2"
 	coreRelayWithdraw            = "core_relay_withdraw"
@@ -95,8 +96,15 @@ func activityText(v any) bool {
 }
 
 func validCoreRelayPublication(m object) bool {
-	if !fields(m, "type request_id core_instance_id capabilities mission_state context", "previous_publication_id observation_validity") || !activityText(m["core_instance_id"]) {
+	if !fields(m, "type request_id core_instance_id capabilities mission_state context", "previous_publication_id observation_validity activity_definition") || !activityText(m["core_instance_id"]) {
 		return false
+	}
+	if value, present := m["activity_definition"]; present {
+		definition, ok := value.(object)
+		metadata, valid := decodeActivityDefinition(definition)
+		if !ok || !valid || metadata.id != "dcs" || !fields(definition, "activity_id definition_revision instructions", "") {
+			return false
+		}
 	}
 	if validity, present := m["observation_validity"]; present && !validRelayObservationValidity(validity) {
 		return false

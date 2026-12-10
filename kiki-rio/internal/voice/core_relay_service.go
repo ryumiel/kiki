@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -38,6 +39,7 @@ type attachedCoreRelay struct {
 	mission            object
 	validity           map[string]string
 	missionUnavailable bool
+	definition         activityDefinition
 	context            object
 	capabilities       []object
 	calls              map[coreRelayCallRef]relayCompletion
@@ -258,7 +260,8 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		}
 		return nil
 	case coreRelayPublish:
-		if c.invalidCapabilityBody {
+		definition, hasDefinition := m["activity_definition"].(object)
+		if c.invalidCapabilityBody || hasDefinition != slices.Contains(p.activityFeatures, coreActivityFeature) {
 			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
 		}
 		previous := relayPublicationID(m["previous_publication_id"])
@@ -282,6 +285,9 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		reply := object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": relayChangeStatus(status)}
 		if status == coreRelayAccepted {
 			relay.receipt = nil
+			if hasDefinition {
+				relay.definition, _ = decodeActivityDefinition(definition)
+			}
 			relay.context, _ = m["context"].(object)
 			relay.capabilities, _ = publicationDescriptors(m["capabilities"].([]any), true)
 			relay.mission, _ = missionState["binding"].(object)
@@ -316,6 +322,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		if status == coreRelayAccepted {
 			result = "settled"
 			relay.mission, relay.capabilities, relay.context = nil, nil, nil
+			relay.definition = activityDefinition{}
 			relay.validity = nil
 			s.retireCoreRelayReadSpeech(relay, publication)
 			s.broadcastActivity()

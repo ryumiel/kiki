@@ -275,7 +275,10 @@ func testClientActivityBackpressure(t *testing.T, operation string) {
 	}
 	p.send = func(frame object) error { return p.enqueue(deliveryItem{message: frame}) }
 	p.publication = &capabilityPublication{peer: p}
-	p.clientActivity = &clientActivityDefinition{id: "workspace", revision: newConversationID(), publication: p.publication}
+	p.clientActivity = &clientActivityDefinition{
+		activityDefinition: activityDefinition{id: "workspace", revision: newConversationID()},
+		publication:        p.publication,
+	}
 	a := &clientActivity{definition: p.clientActivity}
 	var broadcasts []object
 	observer := &voiceAttachment{attachment: &attachment{hello: true, activityFeatures: []string{activityFeature}}}

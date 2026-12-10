@@ -478,6 +478,24 @@ defines the request, reply and invocation frames.
 
 ### DCS Core relay
 
+Integration can negotiate *core-activity-registration/1* together with
+*client-activity/1* and *dcs-core-relay/2*. Rio acknowledges the combined
+feature only for a protected attachment with a Core relay grant. Integration
+then includes its activity ID, definition revision and instructions as
+**activity_definition** in each Core publication. The same publication carries
+the module's availability, context and capabilities. Rio uses the registered
+instructions only for a turn bound to the selected current Core publication.
+Without the combined feature, the relay uses the original publication fields.
+The Frontend and protected Integration main windows share the activity controls.
+Integration reads the latest authenticated activity snapshot through
+**get_integration_activity** and uses the same **client_activity** command as
+Frontend. Integration sends selection and End on its existing protected
+attachment using *activity-selection/1*. Admission matches the displayed
+connection, conversation and selection revision. Integration can send End
+while its protected attachment waits for a replacement Core runtime. A lost
+reply or state hides the controls until a correlated List returns current
+state. The verified relay retains Core invocation and result authority.
+
 `dcs-core-relay/2` is negotiated independently of activity selection. Rio
 requires a trusted grant bound to the active Integration enrollment before
 advertising it. Ordinary pairing and general device capability publication
