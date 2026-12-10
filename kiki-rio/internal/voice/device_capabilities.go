@@ -161,7 +161,7 @@ func (call *capabilityCall) claimWriting(provider *voiceAttachment) bool {
 			call.state.CompareAndSwap(capabilityQueued, capabilityWriting)
 	}
 	if call.activity != nil {
-		return call.activity.claim(claim)
+		return call.activity.turn.claim(claim)
 	}
 	if authorization := call.authorization; authorization != nil {
 		origin := authorization.origin
@@ -414,7 +414,9 @@ func publicationDescriptors(raw []any, core bool) ([]object, bool) {
 			return nil, false
 		}
 		if core {
-			if _, exists := definition["saved_program"]; exists {
+			_, savedProgram := definition["saved_program"]
+			_, activityScoped := definition["activity_scoped"]
+			if savedProgram || activityScoped {
 				return nil, false
 			}
 			if purpose, exists := definition["purpose"]; exists {

@@ -70,7 +70,7 @@ func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 		t.Fatalf("activity negotiation failed: %v", hello)
 	}
 	conversation := read("conversation_ready", 0)["conversation_id"]
-	tool := dcsTool("workspace_status", "Read the workspace status.", object{})
+	tool := clientActivityFixtureTool()
 	p.send(object{"type": capabilityPublish, "context": object{}, "request_id": 2,
 		"capabilities": []object{{"id": "workspace-status", "readOnly": true, "activity_scoped": true, "tool": tool}}})
 	publication := read("capability_publish_reply", 2)
@@ -165,20 +165,44 @@ func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 		result["result"] != "executed" || result["data"].(object)["clean"] != true {
 		t.Fatal(item)
 	}
-	f.wsCommand("response.create")
+	continuation := f.wsCommand("response.create")
+	const continuationID = "workspace-continuation"
+	if grok {
+		f.provider(object{"type": "response.created", "response": object{"id": continuationID}})
+		grokAudio(f, continuationID, 0)
+	} else {
+		metadata := continuation["response"].(object)["metadata"]
+		f.provider(object{"type": "response.created", "response": object{"id": continuationID, "metadata": metadata}})
+		f.provider(responsePCM(continuationID, pcm))
+		f.provider(responsePartDone(continuationID))
+		f.provider(responseTerminal(continuationID))
+	}
+	audio := read("output_audio", 0)
+	if grok {
+		f.provider(object{"type": "response.audio.done", "response_id": continuationID})
+		grokTerminal(f, continuationID, "completed")
+	}
+	done := read("output_done", 0)
+	if audio["output_id"] != done["output_id"] || audio["operation_id"] != operation {
+		t.Fatal("continuation audio did not settle on the original operation")
+	}
+	p.send(object{"type": "playback", "operation_id": operation, "output_id": done["output_id"],
+		"played_samples": done["final_samples"], "state": "complete"})
 }
 
 func TestClientActivityRevocationFencesQueuedCapabilityAtWriter(t *testing.T) {
-	for _, revoke := range []string{"scope", "end", "media", "replacement"} {
+	for _, revoke := range []string{"scope", "end", "media", "replacement", "owner"} {
 		t.Run(revoke, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			a := &clientActivity{ctx: ctx, cancel: cancel, scopeRevision: 1}
-			turn := &clientActivityTurn{activity: a, ctx: ctx, serial: 1}
-			origin := &deliveryEpoch{}
-			p := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})}}
-			call := &capabilityCall{activity: &clientActivityCall{turn: turn, origin: p, epoch: origin}}
-			writing := &capabilityCall{activity: &clientActivityCall{turn: turn, origin: p, epoch: origin}}
+			epoch := &deliveryEpoch{}
+			providerRevoked := make(chan struct{})
+			p := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{revoked: providerRevoked}}
+			def := &clientActivityDefinition{publication: &capabilityPublication{peer: p}}
+			a := &clientActivity{definition: def, ctx: ctx, cancel: cancel, scopeRevision: 1}
+			turn := &clientActivityTurn{activity: a, ctx: ctx, serial: 1, origin: p, epoch: epoch}
+			call := &capabilityCall{activity: &clientActivityCall{turn: turn}}
+			writing := &capabilityCall{activity: &clientActivityCall{turn: turn}}
 			if !writing.claimWriting(p) {
 				t.Fatal("live call was not dispatched")
 			}
@@ -188,18 +212,130 @@ func TestClientActivityRevocationFencesQueuedCapabilityAtWriter(t *testing.T) {
 			case "end":
 				cancel()
 			case "media":
-				origin.revoked.Store(true)
+				epoch.revoked.Store(true)
+			case "owner":
+				close(providerRevoked)
 			case "replacement":
-				a.definition = &clientActivityDefinition{publication: &capabilityPublication{peer: p}}
 				s := &voiceService{activities: sharedActivities{client: a, selection: activitySelection{kind: activityClient}}}
 				s.retireClientActivityOwner(p)
 				if s.activities.selection.kind != activityNone {
 					t.Fatal("replacement retained the original selection")
 				}
 			}
-			if call.claimWriting(p) || call.state.Load() != capabilityQueued || writing.state.Load() != capabilityWriting {
+			if turn.claimResult() || call.claimWriting(p) || call.state.Load() != capabilityQueued || writing.state.Load() != capabilityWriting {
 				t.Fatal("revocation lost the ordering between queued and dispatched calls")
 			}
 		})
 	}
+}
+
+func TestClientActivityBackpressureRetiresBeforeReply(t *testing.T) {
+	conn, other := net.Pipe()
+	defer conn.Close()
+	defer other.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p := &voiceAttachment{
+		attachment: &attachment{session: &conversation{}, hello: true, activityFeatures: []string{clientActivityFeature}},
+		conn:       conn, out: make(chan deliveryItem), epoch: &deliveryEpoch{},
+		capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})},
+		capabilityNegotiated: true, capabilityProvider: newConversationID(),
+	}
+	p.publication = &capabilityPublication{peer: p}
+	p.clientActivity = &clientActivityDefinition{id: "workspace", revision: newConversationID(), publication: p.publication}
+	a := &clientActivity{definition: p.clientActivity, incarnation: newConversationID(), ctx: ctx, cancel: cancel}
+	s := &voiceService{
+		current: p, peers: map[*voiceAttachment]struct{}{p: {}},
+		shared:     sharedConversation{id: newConversationID()},
+		operation:  &voiceOperation{ctx: ctx, cancel: cancel},
+		fences:     make(map[*deliveryEpoch]*voiceAttachment),
+		retiring:   make(map[*voiceAttachment]struct{}),
+		activities: sharedActivities{selection: activitySelection{kind: activityClient}, client: a},
+	}
+	reply := s.handleClientActivity(p, object{"request_id": float64(1), "op": "end", "conversation_id": s.shared.id,
+		"activity_id": a.definition.id, "definition_revision": a.definition.revision, "incarnation": a.incarnation})
+	if reply != net.ErrClosed || s.current != nil || s.operation != nil || s.activities.client != nil {
+		t.Fatalf("End did not retire the saturated attachment: %v", reply)
+	}
+}
+
+func TestClientActivityScopedDefinitionIsDeviceOnly(t *testing.T) {
+	tool := clientActivityFixtureTool()
+	scoped := object{"id": "workspace-status", "readOnly": true, "activity_scoped": true, "tool": tool}
+	if _, valid := capabilityDescriptors([]any{scoped}); !valid {
+		t.Fatal("device publication rejected valid scoped descriptor")
+	}
+	frame := object{"type": coreRelayPublish, "request_id": 1, "core_instance_id": "legacy",
+		"capabilities": []any{scoped}, "context": object{}, "mission_state": object{"status": "current",
+			"binding": object{"core_instance_id": "legacy", "mission_id": "test", "generation": float64(1), "player_revision": float64(1)}}}
+	if validCoreRelayPublication(frame) {
+		t.Fatal("legacy Core publication accepted a client-only descriptor")
+	}
+	delete(scoped, "activity_scoped")
+	if !validCoreRelayPublication(frame) {
+		t.Fatal("legacy Core publication rejected a compatible descriptor")
+	}
+}
+
+func TestClientActivityPublicationReplacementSettlesOriginalWrites(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p := &voiceAttachment{
+		attachment: &attachment{hello: true, activityFeatures: []string{clientActivityFeature}}, out: make(chan deliveryItem, 10),
+		capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})},
+		capabilityNegotiated: true, capabilityProvider: newConversationID(),
+	}
+	p.send = func(frame object) error { return p.enqueue(deliveryItem{message: frame}) }
+	old := &capabilityPublication{peer: p, revision: newConversationID()}
+	p.publication = old
+	def := &clientActivityDefinition{publication: old}
+	a := &clientActivity{definition: def, incarnation: newConversationID(), ctx: ctx, cancel: cancel}
+	turn := &clientActivityTurn{activity: a, ctx: ctx}
+	s := &voiceService{
+		peers: map[*voiceAttachment]struct{}{p: {}}, shared: sharedConversation{id: newConversationID()},
+		activities:      sharedActivities{selection: activitySelection{kind: activityClient}, client: a},
+		capabilityCalls: make(map[string]*capabilityCall),
+	}
+	results := make(map[string]string)
+	tool := capabilitySelection{publication: old, definition: object{
+		"id": "workspace-status", "readOnly": true, "activity_scoped": true,
+		"tool": clientActivityFixtureTool(),
+	}}
+	// As on the connection writer, claim the first invocation and leave
+	// the second enqueued until after the replacement is handled.
+	for _, label := range []string{"writing", "queued"} {
+		finish := func(result, _ string, _ object) { results[label] = result }
+		if !s.invokeCapabilityCall(tool, s.shared.id, newConversationID(), object{}, finish, nil, &clientActivityCall{turn: turn, private: true}) {
+			t.Fatal("could not admit fixture call")
+		}
+	}
+	writing, queued := (<-p.out).capability, (<-p.out).capability
+	defer writing.timer.Stop()
+	defer queued.timer.Stop()
+	if !writing.claimWriting(p) {
+		t.Fatal("could not claim original call")
+	}
+	if err := s.publishCapabilities(p, command{data: object{"request_id": 3, "context": object{}, "capabilities": []any{}}}); err != nil {
+		t.Fatal(err)
+	}
+	if queued.claimWriting(p) || results["queued"] != "rejected" || old == p.publication || s.activities.client != nil {
+		t.Fatal("replacement did not retire the queued call and its incarnation")
+	}
+	m := object{"call_id": writing.id, "conversation_id": s.shared.id, "provider_id": p.capabilityProvider,
+		"publication_id": p.publication.revision, "result": "executed", "output": object{"clean": true}}
+	s.receiveCapabilityResult(p, command{data: m})
+	if results["writing"] != "" {
+		t.Fatal("successor publication settled an earlier call")
+	}
+	m["publication_id"] = old.revision
+	s.receiveCapabilityResult(p, command{data: m})
+	if results["writing"] != "executed" || len(s.capabilityCalls) != 0 {
+		t.Fatal("original dispatch did not settle exactly once")
+	}
+}
+
+func clientActivityFixtureTool() object {
+	tool := dcsTool("workspace_status", "Read the workspace status.", object{})
+	tool["parameters"].(object)["required"] = []any{}
+	return tool
 }

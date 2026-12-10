@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 pub const FEATURE: &str = "client-activity/1";
 pub(super) const REQUEST: &str = "client_activity_request";
+const MAX_CALLS: usize = 16;
+const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Module {
     pub id: String,
@@ -16,6 +18,7 @@ pub struct Module {
 }
 
 pub struct Invocation {
+    pub call_id: String,
     pub capability_id: String,
     pub arguments: Value,
     pub result: oneshot::Sender<Option<Value>>,
@@ -38,14 +41,25 @@ pub enum Operation {
     },
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Effect {
+    Register,
+    Selection,
+    Start,
+    End,
+    Context(u64),
+    PrivateTask,
+}
+
 struct Request {
-    operation: &'static str,
+    effect: Effect,
     reply: OwnedReply<Value>,
 }
 
 struct Call {
     result: oneshot::Receiver<Option<Value>>,
     frame: Value,
+    deadline: Instant,
 }
 
 #[derive(Default)]
@@ -117,20 +131,25 @@ impl Owner {
     }
 
     pub(super) fn request(
-        &mut self,
+        &self,
         conversation: &str,
         operation: Operation,
         publication: Option<&str>,
-    ) -> Option<(&'static str, Value)> {
+    ) -> Option<(Effect, Value)> {
         let module = self.module.as_ref()?;
-        if !self.negotiated {
+        if !self.negotiated
+            || self
+                .replies
+                .values()
+                .any(|r| r.effect != Effect::PrivateTask)
+        {
             return None;
         }
         let mut fields = json!({
             "conversation_id": conversation, "activity_id": module.id,
             "definition_revision": module.revision,
         });
-        let op = match operation {
+        let (op, effect) = match operation {
             Operation::Install(_) => return None,
             Operation::Register => {
                 fields["publication_id"] = json!(publication?);
@@ -140,29 +159,28 @@ impl Owner {
                     .iter()
                     .map(|d| &d["id"])
                     .collect::<Vec<_>>());
-                "register"
+                ("register", Effect::Register)
             }
             Operation::Select | Operation::Start | Operation::Release => {
                 fields["activity_revision"] = json!(self.activity_revision.as_ref()?);
                 match operation {
-                    Operation::Select => "select",
-                    Operation::Start => "start",
-                    _ => "release",
+                    Operation::Select => ("select", Effect::Selection),
+                    Operation::Start => ("start", Effect::Start),
+                    _ => ("release", Effect::Selection),
                 }
             }
             Operation::End => {
-                fields["incarnation"] = json!(self.incarnation.take()?);
-                "end"
+                fields["incarnation"] = json!(self.incarnation.as_ref()?);
+                ("end", Effect::End)
             }
             Operation::Context { revision, detail } => {
                 fields["incarnation"] = json!(self.incarnation.as_ref()?);
-                if revision < self.scope_revision {
+                if revision == 0 || revision < self.scope_revision {
                     return None;
                 }
-                self.scope_revision = revision;
                 fields["scope_revision"] = json!(revision.to_string());
                 fields["detail"] = json!(detail);
-                "context"
+                ("context", Effect::Context(revision))
             }
             Operation::PrivateTask {
                 capability_id,
@@ -171,15 +189,15 @@ impl Owner {
                 fields["incarnation"] = json!(self.incarnation.as_ref()?);
                 fields["capability_id"] = json!(capability_id);
                 fields["arguments"] = arguments;
-                "private_task"
+                ("private_task", Effect::PrivateTask)
             }
         };
         fields["op"] = json!(op);
-        Some((op, fields))
+        Some((effect, fields))
     }
 
-    pub(super) fn expect(&mut self, id: i32, operation: &'static str, reply: OwnedReply<Value>) {
-        self.replies.insert(id, Request { operation, reply });
+    pub(super) fn expect(&mut self, id: i32, effect: Effect, reply: OwnedReply<Value>) {
+        self.replies.insert(id, Request { effect, reply });
     }
 
     pub(super) fn receive(&mut self, id: i32, message: Value, conversation: Option<&str>) {
@@ -193,11 +211,16 @@ impl Owner {
             return;
         }
         self.activity_revision = message["activity_revision"].as_str().map(str::to_owned);
-        if request.operation == "start" && message["result"] == "ok" {
-            self.incarnation = message["incarnation"].as_str().map(str::to_owned);
-            self.scope_revision = 0;
-        } else if request.operation == "register" && message["result"] == "ok" {
-            self.incarnation = None;
+        if message["result"] == "ok" {
+            match request.effect {
+                Effect::Start => {
+                    self.incarnation = message["incarnation"].as_str().map(str::to_owned);
+                    self.scope_revision = 0;
+                }
+                Effect::Register | Effect::End => self.incarnation = None,
+                Effect::Context(revision) => self.scope_revision = revision,
+                Effect::Selection | Effect::PrivateTask => {}
+            }
         }
         let _ = request.reply.send(Ok(message));
     }
@@ -227,6 +250,13 @@ impl Owner {
         let capability = message["capability_id"].as_str()?;
         if !self.negotiated
             || message["publication_id"] != revision
+            || self.calls.len() >= MAX_CALLS
+            || self.replies.values().any(|r| {
+                matches!(
+                    r.effect,
+                    Effect::End | Effect::Register | Effect::Context(_)
+                )
+            })
             || message["definition_revision"] != module.revision
             || message["scope_revision"]
                 .as_str()
@@ -243,6 +273,7 @@ impl Owner {
         if module
             .calls
             .try_send(Invocation {
+                call_id: id.to_string(),
                 capability_id: capability.to_owned(),
                 arguments: message["arguments"].clone(),
                 result: send,
@@ -256,6 +287,7 @@ impl Owner {
             Call {
                 result,
                 frame: rejected,
+                deadline: Instant::now() + CALL_TIMEOUT,
             },
         );
         None
@@ -263,9 +295,14 @@ impl Owner {
 
     pub(super) fn settled(&mut self) -> Vec<Value> {
         let mut frames = Vec::new();
+        let now = Instant::now();
         self.calls.retain(|_, call| {
             match call.result.try_recv() {
-                Err(oneshot::error::TryRecvError::Empty) => return true,
+                Err(oneshot::error::TryRecvError::Empty) if now < call.deadline => return true,
+                Err(_) => {
+                    call.frame["result"] = json!("unknown");
+                    call.frame["reason"] = json!("completion_unconfirmed");
+                }
                 Ok(Some(output)) if output.is_object() => {
                     call.frame["result"] = json!("executed");
                     call.frame["output"] = output;
@@ -276,5 +313,84 @@ impl Owner {
             false
         });
         frames
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn started_owner() -> (Owner, mpsc::Receiver<Invocation>) {
+        let (calls, receiver) = mpsc::sync_channel(1);
+        let owner = Owner {
+            negotiated: true,
+            module: Some(Module {
+                id: "activity".into(),
+                revision: "definition".into(),
+                instructions: "report status".into(),
+                capabilities: vec![json!({"id":"status", "readOnly":true})],
+                calls,
+            }),
+            incarnation: Some("incarnation".into()),
+            ..Owner::default()
+        };
+        (owner, receiver)
+    }
+
+    fn call(owner: &mut Owner, id: usize) -> Option<Value> {
+        owner.invoke(&json!({
+            "conversation_id":"conversation","provider_id":"owner","publication_id":"publication",
+            "activity_incarnation":"incarnation","definition_revision":"definition","scope_revision":"0",
+            "call_id":id.to_string(),"capability_id":"status","read_only":true,"arguments":{}
+        }), Some("conversation"), Some(("owner", "publication")))
+    }
+
+    #[test]
+    fn lifecycle_changes_only_after_a_successful_reply() {
+        let (mut owner, _receiver) = started_owner();
+        let context_update = Operation::Context {
+            revision: 1,
+            detail: "fresh".into(),
+        };
+        assert!(owner
+            .request("conversation", context_update, None)
+            .is_some());
+        assert_eq!(owner.scope_revision, 0);
+        let (effect, _) = owner.request("conversation", Operation::End, None).unwrap();
+        assert_eq!(owner.incarnation.as_deref(), Some("incarnation"));
+        let (send, _receive) = oneshot::channel();
+        owner.expect(1, effect, send);
+        assert_eq!(call(&mut owner, 1).unwrap()["result"], "rejected");
+        owner.receive(
+            1,
+            json!({"conversation_id":"conversation","result":"stale"}),
+            Some("conversation"),
+        );
+        assert!(owner
+            .request("conversation", Operation::End, None)
+            .is_some());
+    }
+
+    #[test]
+    fn unanswered_invocations_hold_only_bounded_native_slots() {
+        let (mut owner, receiver) = started_owner();
+        let mut held = Vec::new();
+        for id in 1..=MAX_CALLS {
+            assert!(call(&mut owner, id).is_none());
+            held.push(receiver.try_recv().unwrap());
+        }
+        assert_eq!(
+            call(&mut owner, MAX_CALLS + 1).unwrap()["result"],
+            "rejected"
+        );
+        assert!(owner.settled().is_empty());
+        for call in owner.calls.values_mut() {
+            call.deadline = Instant::now();
+        }
+        let expired = owner.settled();
+        assert_eq!(expired.len(), MAX_CALLS);
+        assert!(expired.iter().all(|reply| reply["result"] == "unknown"));
+        assert!(call(&mut owner, MAX_CALLS + 2).is_none());
+        assert_eq!(held.len(), MAX_CALLS);
     }
 }

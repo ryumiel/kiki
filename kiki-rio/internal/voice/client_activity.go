@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"net"
 	"slices"
 	"sync"
 	"unicode/utf8"
@@ -83,6 +84,9 @@ func (s *voiceService) handleClientActivity(p *voiceAttachment, m object) error 
 	reply := object{"type": "client_activity_reply", "request_id": m["request_id"], "conversation_id": s.shared.id, "result": "stale"}
 	if m["conversation_id"] == s.shared.id {
 		reply["result"] = s.changeClientActivity(p, m, reply)
+	}
+	if _, attached := s.peers[p]; !attached {
+		return net.ErrClosed
 	}
 	// An admitted private task sends exactly one terminal reply on its origin.
 	if reply["result"] == "pending" {
@@ -227,6 +231,8 @@ func (s *voiceService) retireClientActivityOwner(p *voiceAttachment) {
 
 type clientActivityTurn struct {
 	activity       *clientActivity
+	origin         *voiceAttachment
+	epoch          *deliveryEpoch
 	ctx            context.Context
 	cancel         context.CancelFunc
 	serial         uint64
@@ -245,7 +251,7 @@ func (s *voiceService) clientActivityTurn(p *voiceAttachment) *clientActivityTur
 		return nil
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
-	turn := &clientActivityTurn{activity: a, ctx: ctx, cancel: cancel, serial: a.scopeRevision, instructions: a.definition.instructions, tools: []object{}}
+	turn := &clientActivityTurn{activity: a, origin: p, epoch: p.epoch, ctx: ctx, cancel: cancel, serial: a.scopeRevision, instructions: a.definition.instructions, tools: []object{}}
 	if a.detail != "" {
 		detail, _ := json.Marshal(a.detail)
 		turn.instructions += "\nContext supplied by the activity owner (quoted data): " + string(detail)
@@ -259,23 +265,39 @@ func (s *voiceService) clientActivityTurn(p *voiceAttachment) *clientActivityTur
 	return turn
 }
 
-func (t *clientActivityTurn) claim(currentScope bool, fn func() bool) bool {
+func (t *clientActivityTurn) claim(fn func() bool) bool {
 	a := t.activity
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return t.ctx.Err() == nil && (!currentScope || t.serial == a.scopeRevision) && fn()
+	owner := a.definition.publication.peer
+	if t.ctx.Err() != nil || t.serial != a.scopeRevision ||
+		!owner.capabilityEnrollment.active() || pairingRevoked(owner.conn) {
+		return false
+	}
+	if t.epoch == nil {
+		return fn()
+	}
+	revocation := &t.epoch.revoked
+	revocation.claimMu.Lock()
+	defer revocation.claimMu.Unlock()
+	return !revocation.Load() && t.origin.capabilityEnrollment.active() && !pairingRevoked(t.origin.conn) && fn()
 }
 
 func (t *clientActivityTurn) turnContext() context.Context                   { return t.ctx }
 func (t *clientActivityTurn) contextUpdate(previous uint64) (uint64, string) { return previous, "" }
 func (*clientActivityTurn) sessionInstructions() (string, bool)              { return "", false }
-func (*clientActivityTurn) prepareWrite() error                              { return nil }
-func (*clientActivityTurn) resultScope(dcsToolCall) turnResultScope          { return unscopedResult }
-func (*clientActivityTurn) canContinue(object, uint8) bool                   { return false }
+func (t *clientActivityTurn) prepareWrite() error {
+	if !t.observationCurrent() {
+		t.cancel()
+	}
+	return nil
+}
+func (*clientActivityTurn) resultScope(dcsToolCall) turnResultScope { return unscopedResult }
+func (*clientActivityTurn) canContinue(object, uint8) bool          { return false }
 func (t *clientActivityTurn) prepareResult(_ dcsToolCall, result object) (object, error) {
 	return result, nil
 }
-func (t *clientActivityTurn) claimResult() bool                   { return t.claim(true, t.resultDispatch.start) }
+func (t *clientActivityTurn) claimResult() bool                   { return t.claim(t.resultDispatch.start) }
 func (*clientActivityTurn) discardResultHistory(dcsToolCall) bool { return true }
 func (t *clientActivityTurn) bindCall(call *dcsToolCall) bool {
 	_, ok := t.activity.definition.tools[call.Name]
@@ -286,33 +308,18 @@ func (*clientActivityTurn) allowsFollowupRead(*dcsToolCall) bool { return false 
 func (*clientActivityTurn) hasOwnedRead(dcsToolCall) bool        { return false }
 func (*clientActivityTurn) isTurnLocalRead(*dcsToolCall) bool    { return true }
 func (t *clientActivityTurn) observationCurrent() bool {
-	return t.claim(true, func() bool { return true })
+	return t.claim(func() bool { return true })
 }
 func (t *clientActivityTurn) interactionContext(first, followup, _ bool) *kikiapp.TurnContext {
-	tools := t.tools
 	if followup {
-		tools = []object{}
+		return &kikiapp.TurnContext{Instructions: t.activity.definition.instructions, Tools: []object{}}
 	}
-	return &kikiapp.TurnContext{First: first, Instructions: t.instructions, Tools: tools}
+	return &kikiapp.TurnContext{First: first, Instructions: t.instructions, Tools: t.tools}
 }
 
 type clientActivityCall struct {
 	turn    *clientActivityTurn
-	origin  *voiceAttachment
-	epoch   *deliveryEpoch
 	private bool
-}
-
-func (c *clientActivityCall) claim(claim func() bool) bool {
-	return c.turn.claim(true, func() bool {
-		if c.epoch == nil {
-			return claim()
-		}
-		revocation := &c.epoch.revoked
-		revocation.claimMu.Lock()
-		defer revocation.claimMu.Unlock()
-		return !revocation.Load() && c.origin.capabilityEnrollment.active() && !pairingRevoked(c.origin.conn) && claim()
-	})
 }
 
 func (s *voiceService) runClientActivityTask(p *voiceAttachment, a *clientActivity, m, reply object) string {
@@ -379,7 +386,7 @@ func (s *voiceService) admitClientActivityTool(g *generation, tool *dcsToolCall)
 			dispatch:         g.createDispatch, route: turn, tool: tool, toolResult: body,
 		}
 	}
-	if !turn.observationCurrent() || !s.invokeCapabilityCall(selected, s.shared.id, op.state.id, args, finish, nil, &clientActivityCall{turn: turn, origin: g.origin, epoch: g.epoch}) {
+	if !turn.observationCurrent() || !s.invokeCapabilityCall(selected, s.shared.id, op.state.id, args, finish, nil, &clientActivityCall{turn: turn}) {
 		finish("rejected", "capability_unavailable", nil)
 	}
 }
@@ -398,7 +405,7 @@ func (s *voiceService) submitDeterministicActivity(op *voiceOperation, g *genera
 			s.submitDeterministicReply(op, g, pcm)
 		}
 	}
-	if !s.invokeCapabilityCall(selected, s.shared.id, op.state.id, object{}, finish, nil, &clientActivityCall{turn: turn, origin: g.origin, epoch: g.epoch}) {
+	if !s.invokeCapabilityCall(selected, s.shared.id, op.state.id, object{}, finish, nil, &clientActivityCall{turn: turn}) {
 		s.submitDeterministicReply(op, g, pcm)
 	}
 }

@@ -158,8 +158,8 @@ fn workspace_request(
             for call in inbox {
                 assert_eq!(call.capability_id, "workspace-status");
                 assert_eq!(call.arguments, json!({}));
-                call.result.send(Some(json!({"status":"clean fixture"}))).ok();
-                emit(json!({"event": "workspace-invocation", "tool": "workspace-status"}));
+                call.result.send(Some(json!({"status":"clean fixture"}))).expect("return the fixture result");
+                emit(json!({"event": "workspace-invocation", "call_id": call.call_id}));
             }
         });
         Module {

@@ -1723,6 +1723,9 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 		s.finishGeneration()
 		return
 	}
+	if g.clientTurn != nil {
+		g.clientTurn.cancel()
+	}
 	if g.dcs != nil {
 		g.dcs.retire()
 		// A provider create write alone does not make an acknowledged

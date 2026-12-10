@@ -198,14 +198,18 @@ func runNativeClientActivityJourney(t *testing.T, frontend string, invitation li
 	}()
 	reader := bufio.NewScanner(output)
 	reader.Buffer(make([]byte, 4096), 256*1024)
-	invoked := 0
+	var invoked []string
 	event := func(kind string) map[string]any {
 		t.Helper()
 		for reader.Scan() {
 			var frame map[string]any
 			if json.Unmarshal(reader.Bytes(), &frame) == nil {
 				if frame["event"] == "workspace-invocation" {
-					invoked++
+					id, ok := frame["call_id"].(string)
+					if !ok || slices.Contains(invoked, id) {
+						t.Fatal("Native Frontend invocation lost its identity")
+					}
+					invoked = append(invoked, id)
 				}
 				if frame["event"] == kind {
 					return frame
@@ -259,7 +263,12 @@ func runNativeClientActivityJourney(t *testing.T, frontend string, invitation li
 		request("release", "release")
 		waitFor(func(frame map[string]any) bool {
 			media := frame["media"].(map[string]any)
-			if invoked != i+1 || media["played_samples"] != float64(481*(i+1)) {
+			if len(invoked) != i+1 || media["played_samples"] != float64(481*(i+1)) {
+				return false
+			}
+			expected := "capability-" + invoked[i] + " executed workspace-status: capability_executed"
+			actions := frame["snapshot"].(map[string]any)["observed_actions"].([]any)
+			if !slices.Contains(actions, any(expected)) {
 				return false
 			}
 			count := 0
