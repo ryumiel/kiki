@@ -52,7 +52,7 @@ pub(crate) fn publication(
     if registered {
         let policy = CORE_INTERACTION.trim_end().replace("\r\n", "\n");
         let instructions = format!(
-            "{policy}\nUse an offered simulator clock for mission or unspecified time and ownship state for flight or unspecified status. For unspecified requests without a mission source, use device time or app status if offered. Report unavailable sources."
+            "{policy}\nUse the simulator clock for mission or unspecified time. Use qualified ownship state for flight or unspecified status when offered. If a source is unavailable, say the readings are unavailable."
         );
         publication["activity_definition"] = json!({
             "activity_id": "dcs",
