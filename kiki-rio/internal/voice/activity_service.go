@@ -307,7 +307,7 @@ func (s *voiceService) broadcastActivity() {
 	}
 	s.activities.view = view
 	s.activities.broadcastSelectionRevision = s.activities.selectionRevision
-	s.activities.stateRevision++
+	s.activities.stateRevision = max(s.activities.stateRevision+1, s.activities.selectionRevision)
 	frame := s.activitySnapshot()
 	var failed []*voiceAttachment
 	for p := range s.peers {

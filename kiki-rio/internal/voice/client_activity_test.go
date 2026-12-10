@@ -253,6 +253,15 @@ func TestClientActivityRevocationFencesQueuedCapabilityAtWriter(t *testing.T) {
 }
 
 func TestClientActivityBackpressureRetiresBeforeReply(t *testing.T) {
+	for _, operation := range []string{"start", "end"} {
+		t.Run(operation, func(t *testing.T) {
+			testClientActivityBackpressure(t, operation)
+		})
+	}
+}
+
+func testClientActivityBackpressure(t *testing.T, operation string) {
+	t.Helper()
 	conn, other := net.Pipe()
 	defer conn.Close()
 	defer other.Close()
@@ -264,21 +273,48 @@ func TestClientActivityBackpressureRetiresBeforeReply(t *testing.T) {
 		capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})},
 		capabilityNegotiated: true, capabilityProvider: newConversationID(),
 	}
+	p.send = func(frame object) error { return p.enqueue(deliveryItem{message: frame}) }
 	p.publication = &capabilityPublication{peer: p}
 	p.clientActivity = &clientActivityDefinition{id: "workspace", revision: newConversationID(), publication: p.publication}
-	a := &clientActivity{definition: p.clientActivity, incarnation: newConversationID(), ctx: ctx, cancel: cancel}
-	s := &voiceService{
-		current: p, peers: map[*voiceAttachment]struct{}{p: {}},
-		shared:     sharedConversation{id: newConversationID()},
-		operation:  &voiceOperation{ctx: ctx, cancel: cancel},
-		fences:     make(map[*deliveryEpoch]*voiceAttachment),
-		retiring:   make(map[*voiceAttachment]struct{}),
-		activities: sharedActivities{selection: activitySelection{kind: activityClient}, client: a},
+	a := &clientActivity{definition: p.clientActivity}
+	var broadcasts []object
+	observer := &voiceAttachment{attachment: &attachment{hello: true, activityFeatures: []string{activityFeature}}}
+	observer.send = func(frame object) error {
+		if frame["type"] == "activity_state" {
+			broadcasts = append(broadcasts, frame)
+		}
+		return nil
 	}
-	reply := s.handleClientActivity(p, object{"request_id": float64(1), "op": "end", "conversation_id": s.shared.id,
-		"activity_id": a.definition.id, "definition_revision": a.definition.revision, "incarnation": a.incarnation})
+	s := &voiceService{
+		ctx: t.Context(), current: p, peers: map[*voiceAttachment]struct{}{p: {}, observer: {}},
+		shared:    sharedConversation{id: newConversationID()},
+		operation: &voiceOperation{ctx: ctx, cancel: cancel},
+		fences:    make(map[*deliveryEpoch]*voiceAttachment),
+		retiring:  make(map[*voiceAttachment]struct{}),
+		activities: sharedActivities{selection: activitySelection{kind: activityClient}, client: a,
+			selectionRevision: 1, broadcastSelectionRevision: 1, stateRevision: 1},
+	}
+	request := object{"request_id": float64(1), "op": operation, "conversation_id": s.shared.id,
+		"activity_id": a.definition.id, "definition_revision": a.definition.revision}
+	wantRevision := uint64(3)
+	if operation == "end" {
+		a.incarnation, a.ctx, a.cancel = newConversationID(), ctx, cancel
+		request["incarnation"] = a.incarnation
+		wantRevision = 2
+	} else {
+		request["activity_revision"] = "1"
+	}
+	reply := s.handleClientActivity(p, request)
 	if reply != net.ErrClosed || s.current != nil || s.operation != nil || s.activities.client != nil {
-		t.Fatalf("End did not retire the saturated attachment: %v", reply)
+		t.Fatalf("%s did not retire the saturated attachment: %v", operation, reply)
+	}
+	if len(broadcasts) != 1 {
+		t.Fatalf("legacy observer received %d activity state changes", len(broadcasts))
+	}
+	snapshot := broadcasts[0]
+	revision, state := relayWireID(snapshot["activity_revision"]), relayWireID(snapshot["state_revision"])
+	if revision != wantRevision || state < revision || snapshot["selection"] != nil {
+		t.Fatalf("legacy observer received an unusable snapshot: %v", snapshot)
 	}
 }
 
