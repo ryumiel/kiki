@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -56,7 +57,7 @@ func TestTrainingRetiredAssessmentCancelsWorkerAndSkipsQueuedJob(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	p := &trainingProvider{assessmentJobs: make(chan trainingAssessmentJob, 1)}
+	p := &trainingProvider{}
 	p.installAssessor(func(ctx context.Context) (*websocket.Conn, error) {
 		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
 		return c, err
@@ -64,7 +65,7 @@ func TestTrainingRetiredAssessmentCancelsWorkerAndSkipsQueuedJob(t *testing.T) {
 	facts := make(chan providerFact, 2)
 	p.startAssessor(ctx, func(f providerFact) bool { facts <- f; return true })
 	retired, retire := context.WithCancel(ctx)
-	if !p.enqueueAssessment(trainingAssessmentJob{input: trainingInput{Turn: 1, Text: "first"}, ctx: retired}) {
+	if !p.enqueueAssessment(retired, trainingAssessmentJob{input: trainingInput{Turn: 1, Text: "first"}}) {
 		t.Fatal("first not queued")
 	}
 	select {
@@ -72,11 +73,11 @@ func TestTrainingRetiredAssessmentCancelsWorkerAndSkipsQueuedJob(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("first assessment not sent")
 	}
-	if !p.enqueueAssessment(trainingAssessmentJob{input: trainingInput{Turn: 2, Text: "queued"}, ctx: retired}) {
+	if !p.enqueueAssessment(retired, trainingAssessmentJob{input: trainingInput{Turn: 2, Text: "queued"}}) {
 		t.Fatal("second not queued")
 	}
 	retire()
-	if !p.enqueueAssessment(trainingAssessmentJob{input: trainingInput{Turn: 3, Text: "successor"}, ctx: ctx}) {
+	if !p.enqueueAssessment(ctx, trainingAssessmentJob{input: trainingInput{Turn: 3, Text: "successor"}}) {
 		t.Fatal("successor not queued")
 	}
 	select {
@@ -179,11 +180,6 @@ func TestTrainingAssessorExchangeJoinsCreatedAndTerminal(t *testing.T) {
 	if err != nil || summary != "Runway omitted." || result != "needs_practice" {
 		t.Fatalf("%q %q %v", summary, result, err)
 	}
-}
-
-type assessorCodec interface {
-	assessorRequest(trainingInput, string) ([]byte, error)
-	assessorTerminal([]byte, string, string, string) (string, string, error)
 }
 
 type assessmentRecorder interface {
@@ -457,7 +453,7 @@ func TestTrainingAssessorWorkerReturnsPrivateAssociatedResult(t *testing.T) {
 	if err := scene.begin(id, "radio call", true); err != nil {
 		t.Fatal(err)
 	}
-	p := &trainingProvider{scene: scene, assessmentJobs: make(chan trainingAssessmentJob, 1)}
+	p := &trainingProvider{scene: scene}
 	p.installAssessor(func(ctx context.Context) (*websocket.Conn, error) {
 		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
 		return c, err
@@ -465,7 +461,7 @@ func TestTrainingAssessorWorkerReturnsPrivateAssociatedResult(t *testing.T) {
 	facts := make(chan providerFact, 1)
 	p.startAssessor(ctx, func(f providerFact) bool { facts <- f; return true })
 	input := trainingInput{Turn: 1, Text: "radio call", Scene: scene.context()}
-	if !p.enqueueAssessment(trainingAssessmentJob{input: input, id: id}) {
+	if !p.enqueueAssessment(ctx, trainingAssessmentJob{input: input, id: id}) {
 		t.Fatal("assessment not queued")
 	}
 	select {
@@ -482,10 +478,7 @@ func TestTrainingAssessorWorkerReturnsPrivateAssociatedResult(t *testing.T) {
 }
 
 func TestTrainingAssessorCodecIsPrivateAndRejectsMismatchedResults(t *testing.T) {
-	codec, ok := any(&trainingProvider{}).(assessorCodec)
-	if !ok {
-		t.Fatal("assessor codec is missing")
-	}
+	codec := &trainingProvider{}
 	input := trainingInput{Turn: 9, Item: "private-item", Text: "current radio call", Scene: trainingSceneContext{Stage: trainingInitial, Attempt: &trainingAttempt{ID: trainingTurnID{Operation: "private-operation", Peer: "private-peer", Epoch: 44, Turn: 9}, Transcript: "older attempt"}}}
 	raw, err := codec.assessorRequest(input, "request-9")
 	if err != nil {
@@ -501,7 +494,7 @@ func TestTrainingAssessorCodecIsPrivateAndRejectsMismatchedResults(t *testing.T)
 		t.Fatal("invalid request")
 	}
 	response := request["response"].(map[string]any)
-	if response["conversation"] != "none" || response["tool_choice"].(map[string]any)["name"] != "private_assessment" {
+	if response["conversation"] != "none" || !reflect.DeepEqual(response["output_modalities"], []any{"text"}) || response["tool_choice"].(map[string]any)["name"] != "private_assessment" {
 		t.Fatal(request)
 	}
 	terminal := object{"type": "response.done", "response": object{"id": "response-9", "status": "completed", "metadata": object{"request": "request-9"}, "output": []object{{"type": "function_call", "id": "call-9", "name": "private_assessment", "arguments": `{"summary":"Runway was omitted.","result":"needs_practice"}`}}}}
@@ -512,11 +505,18 @@ func TestTrainingAssessorCodecIsPrivateAndRejectsMismatchedResults(t *testing.T)
 		}
 		return b
 	}
-	summary, verdict, err := codec.assessorTerminal(encode(terminal), "request-9", "response-9", "call-9")
+	validate := func(request, response, item string) (string, string, error) {
+		arguments, err := privateTextTaskTerminal(encode(terminal), request, response, item, trainingAssessmentTool)
+		if err != nil {
+			return "", "", err
+		}
+		return decodeTrainingAssessment(arguments)
+	}
+	summary, verdict, err := validate("request-9", "response-9", "call-9")
 	if err != nil || verdict != "needs_practice" || summary != "Runway was omitted." {
 		t.Fatalf("got %q %q: %v", summary, verdict, err)
 	}
-	if _, _, err := codec.assessorTerminal(encode(terminal), "request-9", "response-9", "other-call"); err == nil {
+	if _, _, err := validate("request-9", "response-9", "other-call"); err == nil {
 		t.Fatal("terminal did not match the completed assessment item")
 	}
 	for _, tc := range []struct{ name, request, response, args string }{
@@ -528,7 +528,7 @@ func TestTrainingAssessorCodecIsPrivateAndRejectsMismatchedResults(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			terminal["response"].(object)["output"].([]object)[0]["arguments"] = tc.args
-			if _, _, err := codec.assessorTerminal(encode(terminal), tc.request, tc.response, "call-9"); err == nil {
+			if _, _, err := validate(tc.request, tc.response, "call-9"); err == nil {
 				t.Fatal("invalid assessment accepted")
 			}
 		})
@@ -545,26 +545,27 @@ func TestCurrentAssessmentWithRetiredBufferedSlot(t *testing.T) {
 			defer cancel()
 			retired, retire := context.WithCancel(ctx)
 			s := new(voiceService)
-			provider := &trainingProvider{assessmentJobs: make(chan trainingAssessmentJob, 1)}
+			provider := &trainingProvider{}
 			op := &voiceOperation{ctx: ctx, state: conversation{id: "training"}}
 			peer := &voiceAttachment{epoch: &deliveryEpoch{}, epochID: 2}
 			fresh := trainingInput{Operation: op, Peer: peer, Epoch: peer.epoch, Turn: 3, Text: "fresh"}
-			provider.assessmentJobs <- trainingAssessmentJob{input: trainingInput{Turn: 2, Text: "retired"}, ctx: retired}
+			if !provider.enqueueAssessment(retired, trainingAssessmentJob{input: trainingInput{Turn: 2, Text: "retired"}}) {
+				t.Fatal("retired assessment was not queued")
+			}
 			retire()
 			if !buffered {
-				<-provider.assessmentJobs
+				provider.assessor.take()
 			}
 			s.startTrainingAssessment(op, provider, fresh)
 			if unavailable := op.assessmentPending; unavailable != nil {
 				t.Errorf("fresh turn=%d prematurely marked %s", unavailable.job.input.Turn, unavailable.result)
 			}
-			select {
-			case queued := <-provider.assessmentJobs:
-				if queued.input.Turn != 3 {
-					t.Errorf("buffer still holds retired turn=%d", queued.input.Turn)
-				}
-			default:
-				t.Error("current assessment was not queued")
+			queued := provider.assessor.take()
+			if queued == nil {
+				t.Fatal("current assessment was not queued")
+			}
+			if queued.job.input.Turn != 3 {
+				t.Errorf("buffer still holds retired turn=%d", queued.job.input.Turn)
 			}
 		})
 	}

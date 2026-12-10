@@ -3135,8 +3135,8 @@ func (s *voiceService) startTrainingAssessment(op *voiceOperation, provider *tra
 	if op.assessmentEpochCtx == nil {
 		op.assessmentEpochCtx, op.assessmentEpochCancel = context.WithCancel(op.ctx)
 	}
-	job := trainingAssessmentJob{input: in, id: id, ctx: op.assessmentEpochCtx}
-	if !provider.enqueueAssessment(job) {
+	job := trainingAssessmentJob{input: in, id: id}
+	if !provider.enqueueAssessment(op.assessmentEpochCtx, job) {
 		op.assessmentPending = &trainingAssessmentResult{job: job, result: "unavailable"}
 	}
 }

@@ -109,7 +109,7 @@ func TestAssessmentCapacityOneWithActualSocket(t *testing.T) {
 				return tcp, nil
 			}}
 			defer transport.CloseIdleConnections()
-			provider := &trainingProvider{assessmentJobs: make(chan trainingAssessmentJob, 1), scene: newTrainingScene()}
+			provider := &trainingProvider{scene: newTrainingScene()}
 			provider.installAssessor(func(c context.Context) (*websocket.Conn, error) {
 				conn, _, err := websocket.Dial(c, "ws"+strings.TrimPrefix(server.URL, "http"), &websocket.DialOptions{HTTPClient: &http.Client{Transport: transport}})
 				if err == nil {
@@ -131,7 +131,7 @@ func TestAssessmentCapacityOneWithActualSocket(t *testing.T) {
 			// Wait for its entry so cancellation cannot win before Read.
 			waitSignal(t, ctx, oldResponseRead)
 			begin(2)
-			if len(provider.assessmentJobs) != 1 {
+			if !hasQueuedAssessment(provider) {
 				t.Fatal("old pending slot not held")
 			}
 			if phase != "live-full" {
@@ -142,7 +142,7 @@ func TestAssessmentCapacityOneWithActualSocket(t *testing.T) {
 				waitSignal(t, ctx, readReturned)
 				if phase == "retired-buffer-worker-drained" {
 					releaseRead()
-					for len(provider.assessmentJobs) != 0 && ctx.Err() == nil {
+					for hasQueuedAssessment(provider) && ctx.Err() == nil {
 						runtime.Gosched()
 					}
 					if ctx.Err() != nil {
@@ -160,7 +160,7 @@ func TestAssessmentCapacityOneWithActualSocket(t *testing.T) {
 				return
 			}
 			if op.assessmentPending != nil {
-				t.Fatalf("RED: first fresh turn=%d result=%s; canceled slot=%d; real sockets=%d", op.assessmentPending.job.input.Turn, op.assessmentPending.result, len(provider.assessmentJobs), accepted.Load())
+				t.Fatalf("RED: first fresh turn=%d result=%s; real sockets=%d", op.assessmentPending.job.input.Turn, op.assessmentPending.result, accepted.Load())
 			}
 			releaseRead()
 			select {
@@ -174,4 +174,10 @@ func TestAssessmentCapacityOneWithActualSocket(t *testing.T) {
 			}
 		})
 	}
+}
+
+func hasQueuedAssessment(provider *trainingProvider) bool {
+	provider.assessor.mu.Lock()
+	defer provider.assessor.mu.Unlock()
+	return provider.assessor.pending != nil
 }
